@@ -605,6 +605,14 @@ mod tests {
     }
 
     #[test]
+    fn contains_counts_letter_case() {
+        // `Text.includes` lowers to `CONTAINS`, so this pins both.
+        assert!(!compare_values(&s("Urgent memo"), FilterOperator::Contains, &s("urgent")).unwrap());
+        assert!(!compare_values(&s("urgent memo"), FilterOperator::Contains, &s("Urgent")).unwrap());
+        assert!(compare_values(&s("urgent memo"), FilterOperator::Contains, &s("urgent")).unwrap());
+    }
+
+    #[test]
     fn null_is_the_one_loose_comparison() {
         assert!(compare_to_null(FilterOperator::Eq, &Js::Undefined));
         assert!(compare_to_null(FilterOperator::Eq, &Js::Null));

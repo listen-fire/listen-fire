@@ -170,10 +170,10 @@ code = Text.upper(Text.trim(msg.Subject))
 
 ### Text.includes
 
-`Text.includes(text, part)` → `boolean` — whether the text contains `part`, ignoring case. The same test as `CONTAINS` in a `WHERE`.
+`Text.includes(text, part)` → `boolean` — whether the text contains `part`. Letter case counts, as in JavaScript's `includes`; to ignore it, lower both sides. The same test as `CONTAINS` in a `WHERE`.
 
 ```
-urgent = Text.includes(msg.Subject, "urgent")
+urgent = Text.includes(Text.lower(msg.Subject), "urgent")
 ```
 
 ### Text.length
