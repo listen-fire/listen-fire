@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.16.1] - 2026-11-21
+
+A patch of the 0.16 key, from embedding the engine in a game. **Which pins it reads:** `0.16.x`, as 0.16.0 did; every program that checked and ran under 0.16.0 checks and runs the same. It accepts more programs (narrowing), makes runs that always failed work (a listen firing an imported function), and stops a listen judge firing for records its filter refuses. A movement that relies on the new narrowing is refused by a 0.16.0 host's check. **Rust API:** a struct built by its fields gains one: `PlanArrival` (`scoped`), `ParseRefusal` (`loc`), `answer::Answer` (`walks`) and `RecordPosition` (`held`); `PresenceProof::Field` carries `path` where it carried `property`.
+
 - The embedding docs and the engine's doc comments say what a check answers: a clean or warning-only check answers with its diagnostics, and a check with an error throws `MOVENG_CHECK`, its error diagnostics (each with its span) in the error's `details`. They said the check answered "every diagnostic" as data. No behaviour changes.
 - The handbook's guard checks the narrowing it teaches: a test through `?.` proving the field (`held?.Score != null`, then `held.Score > 3`), `exists(c.Previous) && c.Previous.Stage`, a field of a held record tested in the same condition, and a call to the right of a test. Its captured catalog gains a small reduced `airtable` entry, whose change type holds `Previous` and `Current` as records, so a probe can read a record held in a field. The handbook's text says a test proves the whole path and the call to its right is checked under it.
 - The adapter protocol says what a module's value lists do: `enumValues` is closed (an unlisted value is an error, `MOV_ENUM_UNKNOWN_VALUE`; `cardinality: "many"` for a list of tags) and `knownValues` is open (an unlisted value warns, `MOV_VALUE_UNLISTED`; `knownValuePattern` exempts ids). A set the module owns should be closed, since a misspelt tag in a listen on an open list only warns. Documentation only.

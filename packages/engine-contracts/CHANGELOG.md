@@ -1,5 +1,14 @@
 # @listen-fire/engine-contracts
 
+## 0.16.1
+
+### Patch Changes
+
+- c017316: The check answer lists each walk a function makes from a connection (`walks`): the function, the connection and its module, where it is written, whether it is a wait, and each hop as a listen plan's (its edge, the record types it leaves and lands on, its alias and its WHERE whole). A walk inside `exists(…)`, a call's argument, a hop's WHERE or a closure is listed; text in a string never is. `functionWalksOf(answer)` (`@listen-fire/engine`) reads them, typed by `FunctionWalk` and `WalkHop` (`@listen-fire/engine-contracts`); with `isPurePredicate` a host tells whether the engine hands a hop's WHERE to the module.
+- 4cd55d2: The adapter protocol and the catalog's field type say what `required` (a write must give the field) and `mayBeAbsent` (a read may find it missing) mean, with an example each. A field a read may find missing needs `mayBeAbsent`, whatever `required` says.
+- 4a2026c: The listen judge no longer fires a listen whose earlier hop is filtered by a WHERE the arrival does not carry the record for (a hop its plan marks `resolved` that `carries` does not name). Only the host can judge that hop, by listing its members and keeping the arrivals under those that match. An arrival is now judged on such a plan only when its host says it did that (`scoped: true` on the judge's arrival; `listenFires` takes it as `delivery.scoped`). Without it, the verdict is `{ undecided }` where it was `{ fires: true }` for every member alike. listen-fire scopes arrivals itself and is unchanged; the embed kit already refuses such a listen at save.
+- 34a21d0: The adapter protocol and the catalog's field type say what `enumValues` (closed: an unlisted value is an error; `cardinality: "many"` for a list of tags) and `knownValues` (open: an unlisted value warns) do.
+
 ## 0.16.0
 
 ### Minor Changes

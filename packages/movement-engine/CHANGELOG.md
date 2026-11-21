@@ -1,5 +1,16 @@
 # @listen-fire/engine
 
+## 0.16.1
+
+### Patch Changes
+
+- c017316: The check answer lists each walk a function makes from a connection (`walks`): the function, the connection and its module, where it is written, whether it is a wait, and each hop as a listen plan's (its edge, the record types it leaves and lands on, its alias and its WHERE whole). A walk inside `exists(…)`, a call's argument, a hop's WHERE or a closure is listed; text in a string never is. `functionWalksOf(answer)` (`@listen-fire/engine`) reads them, typed by `FunctionWalk` and `WalkHop` (`@listen-fire/engine-contracts`); with `isPurePredicate` a host tells whether the engine hands a hop's WHERE to the module.
+- 8bccb74: The docs say what a check answers: a clean or warning-only check answers with its diagnostics, and a check with an error throws `MOVENG_CHECK`, its error diagnostics (each with its span) in `details`.
+- f2d41bc: The engine's log lines go to stderr by default, never stdout, which belongs to the program that embeds it; `routeEngineLogsTo` takes them as before. The line each run logs (`movement engine: engine=rust run=… outcome=…`) is at debug, so outside development it is not logged at all.
+- 6aa3037: A listen can fire a function the listening file imports (`import { frog } from "lib/frog"`, then `listen to … fire frog`). Such a listen checked clean, but every run of it failed `MOVENG_NOT_FOUND`. The engine now runs the function its import binds, in its library's scope, an aliased import (`{ frog as f }`, fired as `f`) by its local name. The check stamps the waits off the function's parameter in its library, and `triggerAwaitsOf` reads them there when it is handed the check's `link` (a new optional input).
+- 4a2026c: The listen judge no longer fires a listen whose earlier hop is filtered by a WHERE the arrival does not carry the record for (a hop its plan marks `resolved` that `carries` does not name). Only the host can judge that hop, by listing its members and keeping the arrivals under those that match. An arrival is now judged on such a plan only when its host says it did that (`scoped: true` on the judge's arrival; `listenFires` takes it as `delivery.scoped`). Without it, the verdict is `{ undecided }` where it was `{ fires: true }` for every member alike. listen-fire scopes arrivals itself and is unchanged; the embed kit already refuses such a listen at save.
+- d6f5bfb: A source that does not parse is refused at its line and column, as data. The Rust checker's refusal carries `loc` (`{ error: { message, loc: { line, col } } }` from the artifact), `RustCheckRefused` has `loc` (absent for a snapshot that does not load), and the engine's `MOVENG_PARSE` from `parsePinned` and `checkPinnedInRust` carries `{ loc }` as its details. It is still a refusal, and its message is unchanged.
+
 ## 0.16.0
 
 ### Minor Changes
