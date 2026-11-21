@@ -6,7 +6,9 @@
 // native check). The `check.program` host call (rust_host.ts), which only a
 // segment started without the native check makes, is answered by the same
 // checker as data (`checkAnswerInRust`): its diagnostics, the import link and
-// the checker's stamps.
+// the checker's stamps. A clean or warning-only check answers; a check with an
+// error throws MOVENG_CHECK, its error diagnostics (each with its span) in the
+// error's `details`.
 //
 // The stamps are what the checker settles on nodes that the engine reads: on
 // a write's spread the fields it stands for, on a graph's spread what it
@@ -94,8 +96,10 @@ export function checkPinnedInRust(input: CheckInput): Diagnostic[] {
   return diagnostics;
 }
 
-/** `checkPinnedInRust`, answered as data (the `check.program` host call):
- *  every diagnostic, the import link and the checker's stamps. */
+/** `checkPinnedInRust`, answered as data (the `check.program` host call): the
+ *  import link, the checker's stamps and the diagnostics of a clean or
+ *  warning-only check. A check with an error throws MOVENG_CHECK, its error
+ *  diagnostics (each with its span) in `details`. */
 export function checkAnswerInRust(input: CheckInput): CheckAnswer {
   const languageVersion = input.languageVersion ?? LANGUAGE_VERSION;
   parsePinned(input);
