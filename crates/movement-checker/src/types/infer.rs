@@ -28,7 +28,7 @@ use super::narrowing::{PresenceProof, exists_subject, is_position_terminal, nega
 use super::unions::{join_field_types, join_positions, joined_under, one_record_of};
 use super::pinned_member::pinned_member;
 use super::union_walk::{MemberOnly, Subject, member_only};
-use super::position::{EdgeLanding, Position, describe_position, edge_landing, edge_landing_describing, position_ref_in, refine_selected, unselected_members, instance_of_ref, lookup_property_type, narrow_present, narrow_present_node};
+use super::position::{EdgeLanding, Position, describe_position, edge_landing, edge_landing_describing, position_ref_in, refine_selected, unselected_members, instance_of_ref, lookup_property_type, narrow_present, narrow_present_node, narrow_present_path};
 use super::stdlib::{answer_may_be_absent, bare_coercer_returns, movement_meta_key_type, stdlib_function_by_id};
 
 /// What the typing asks of the scope it types in (the TypeScript's
@@ -689,12 +689,20 @@ impl<'a> Typing<'a> {
                         self.narrowed_roots.insert(root.clone(), present);
                     }
                 }
-                PresenceProof::Field { root, property } => {
-                    if let Some(dict) = self.dict_with_key_present(root, property) {
+                PresenceProof::Field { root, path } => {
+                    if let [property] = path.as_slice()
+                        && let Some(dict) = self.dict_with_key_present(root, property)
+                    {
                         self.narrowed_scalars.insert(root.clone(), dict);
                         continue;
                     }
-                    if let Some(present) = self.walk_start(root).as_ref().and_then(|r| narrow_present(r, property)) {
+                    if let Some((held, maybe_absent)) = self.held_by_name(root) {
+                        if let Some(present) = narrow_held(&held, maybe_absent, path) {
+                            self.narrowed_scalars.insert(root.clone(), present);
+                        }
+                        continue;
+                    }
+                    if let Some(present) = self.walk_start(root).as_ref().and_then(|r| narrow_present_path(r, path)) {
                         self.narrowed_roots.insert(root.clone(), present);
                     }
                 }
@@ -914,6 +922,11 @@ impl<'a> Typing<'a> {
         };
         let chain = dot_chain(terminal).unwrap_or_default();
         let read = FieldRead { root, property, rest: chain.get(1..).unwrap_or_default() };
+        // Past a held record the read is spelled from where it started (`m.Row.Owner`).
+        let label = match held {
+            Some(held) => format!("{}.{}", held.subject, crate::families::values::quote_name(property)),
+            None => read.label(),
+        };
         if crate::families::walks::report_edge_read_as_field(self, record, &read, held) {
             return Some(None);
         }
@@ -926,7 +939,7 @@ impl<'a> Typing<'a> {
         if holds_record(record, property)
             && let Some(Ty::HeldRecord(fields)) = field.as_ref().map(strip_absent)
         {
-            let held = HeldRead { spelled: format!("'{}'", read.label()), subject: read.label(), holder: read.root, held: fields };
+            let held = HeldRead { spelled: format!("'{label}'"), subject: label, holder: read.root, held: fields };
             return Some(self.read_off_held(&held, is_maybe_absent(field.as_ref()) && !optional, past_steps, past));
         }
         let next = match past {
@@ -1989,6 +2002,15 @@ struct ScalarFieldRead {
     root: String,
     field: String,
     scalar: FieldlessScalar,
+}
+
+/// What a name holding a held record (`r = c.Previous`) holds once `path`
+/// off it is proven present: the record, present, with the path narrowed.
+/// `None` when there is nothing to narrow.
+pub fn narrow_held(held: &HeldRecord, maybe_absent: bool, path: &[String]) -> Option<Ty> {
+    let position = if maybe_absent { Position::MaybeEmpty(Box::new(held.position.clone())) } else { held.position.clone() };
+    let narrowed = narrow_present_path(&position, path)?;
+    Some(Ty::HeldRecord(Rc::new(HeldRecord { position: narrowed, live_edge: held.live_edge.clone() })))
 }
 
 /// `a.b.c`'s names, when the read is dots and nothing else.

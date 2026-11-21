@@ -60,6 +60,16 @@ describe('the Rust checker through its binding', () => {
     ]);
   });
 
+  it('narrows a value tested on the left of `&&` in an `if` condition, for an index read and a call', () => {
+    const source =
+      'import { slack } from adapters\ns = connect slack\nfunction low(t: <text>) { return Text.lower(t) }\nfunction go() {\n  l = s-[h:Messages ORDER BY h.Channel]->\n' +
+      '  if (l[0] != null && l[0].Channel == "x") { return 1 }\n  if (l[0] != null && low(l[0].Channel) == "x") { return 2 }\n  return 0\n}\n';
+    const errors = checkSourceInRust(source, SNAPSHOT, { languageVersion: LANGUAGE_VERSION }).filter((d) => d.severity === undefined);
+    expect(errors).toEqual([]);
+    const refused = checkSourceInRust(source.replace('l[0] != null && low', 'l[1] != null && low'), SNAPSHOT, { languageVersion: LANGUAGE_VERSION }).filter((d) => d.severity === undefined);
+    expect(refused.map((d) => d.code)).toEqual(['MOV_ABSENT_REQUIRED']);
+  });
+
   it("names the library a diagnostic came from in `file`", () => {
     const found = checkSourceInRust('import { helper } from "lib/broken"\nfunction go(t: <text>) {\n  x = 1\n}\n', SNAPSHOT, { languageVersion: LANGUAGE_VERSION });
     expect(found).toEqual([expect.objectContaining({ code: 'MOV_IMPORT_FILE_INVALID', file: 'lib/broken' })]);

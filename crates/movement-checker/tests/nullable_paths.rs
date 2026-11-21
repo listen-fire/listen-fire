@@ -124,3 +124,60 @@ fn a_call_right_of_a_test_is_checked_under_its_proof() {
         "  return low(a.Name)",
     ]);
 }
+
+/// A test proves a path, as TypeScript narrows `a.b.c`: past a record held
+/// in a field (`m.Row.Score`), through any number of them, and through a
+/// name the held record is bound to (`r = m.Row`). A path's proof proves
+/// each field before it too.
+#[test]
+fn a_test_proves_a_path_through_records_held_in_fields() {
+    assert_clean(&[
+        "  if (m.Row != null && m.Row.Score != null && m.Row.Score > 3) { return 1 }\n  return 0",
+        "  return exists(m.Row) && m.Row.Score != null && m.Row.Score > 3",
+        "  if (exists(m.Row)) {\n    if (m.Row.Score != null) {\n      if (m.Row.Score > 3) { return 1 }\n    }\n  }\n  return 0",
+        "  if (m.Row == null) { return 0 }\n  if (m.Row.Score == null) { return 0 }\n  return m.Row.Score > 3",
+        "  if (m.Row?.Score != null) { return m.Row.Score > 3 }\n  return false",
+        "  if (m.Row?.Owner?.Score != null) { return m.Row.Owner.Score > 3 }\n  return false",
+        "  return exists(m.Row) && exists(m.Row.Owner) && m.Row.Owner.Score != null && m.Row.Owner.Score > 3",
+        "  if (exists(m.Row) && m.Row.Stage != null) { write s-[:Messages]-> { Name: m.Row.Stage } }\n  return 0",
+        // A record a walk found, then a record it holds.
+        "  return a != null && a.Row != null && a.Row.Score != null && a.Row.Score > 3",
+        "  return a != null && a.Current != null && a.Current.Current != null && low(a.Current.Current.Name) == \"x\"",
+        // With a call on the right: the game's `exists(c.Previous) && f(c.Previous.Stage)`.
+        "  if (exists(m.Row) && m.Row.Stage != null && low(m.Row.Stage) == \"applied\") { return 1 }\n  return 0",
+        "  if (exists(m.Row)) {\n    if (m.Row.Stage != null) { return low(m.Row.Stage) }\n  }\n  return \"\"",
+        // A name bound to a held record: `a = c.Previous`, then `a != null && a.X != null && a.X.Y`.
+        "  p = m.Current\n  return p != null && p.Current != null && low(p.Current.Name) == \"x\"",
+        "  r = m.Row\n  if (r != null && r.Score != null && r.Score > 3) { return 1 }\n  return 0",
+        "  r = m.Row\n  if (r?.Score != null) { return r.Score > 3 }\n  return false",
+        "  r = m.Row\n  if (r == null) { return 0 }\n  if (r.Score == null) { return 0 }\n  return r.Score > 3",
+        "  r = m.Row\n  if (r != null && r.Owner != null && r.Owner.Score != null) { return r.Owner.Score > 3 }\n  return false",
+    ]);
+    assert_refused(&[
+        // A field read off `a.X` with no test of `a.X`: TypeScript refuses it too.
+        "  return exists(m.Row) && m.Row.Score > 3",
+        "  return m.Row != null && m.Row.Owner.Stage == \"x\"",
+        "  p = m.Current\n  return p != null && p.Current.Name == \"x\"",
+        // The wrong connective.
+        "  return m.Row.Score != null || m.Row.Score > 3",
+        // Another field, another held record, another path.
+        "  return m.Row?.Stage != null && m.Row.Score > 3",
+        "  return exists(m.Row) && m.Row.Score != null && m.Current.Score > 3",
+        "  return m.Row?.Owner?.Score != null && m.Row.Score > 3",
+        // A name's proof is not the field's it was copied from.
+        "  r = m.Row\n  if (r?.Score != null) { return m.Row.Score > 3 }\n  return false",
+        // A call's result is never narrowed: each call answers anew.
+        "  return first(s-[h:Messages ORDER BY h.Name]->)?.Row != null && first(s-[h:Messages ORDER BY h.Name]->).Row.Score > 3",
+    ]);
+}
+
+/// A read through a record held past another names the whole path, so its
+/// suggested test is one that checks.
+#[test]
+fn a_refused_deep_read_names_the_path_it_reads_through() {
+    assert_eq!(
+        errors("  return m.Row != null && m.Row.Owner.Stage == \"x\""),
+        ["MOV_ABSENT_REQUIRED 'm.Row.Owner' may be absent, and 'm.Row.Owner.Stage' reads through it. Read it with `m.Row.Owner?.Stage` (absent when 'm.Row.Owner' is), or test it first: `exists(m.Row.Owner) && m.Row.Owner.Stage …`, or read it inside `if (exists(m.Row.Owner)) { … }`. (see handbook: front#maybe-absent)"]
+    );
+    assert_clean(&["  return m.Row != null && exists(m.Row.Owner) && m.Row.Owner.Stage == \"x\""]);
+}

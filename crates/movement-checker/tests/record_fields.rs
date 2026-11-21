@@ -50,7 +50,7 @@ fn catalog() -> CatalogSnapshot {
             "Candidates Change": change("Candidates"),
             "Row": { "properties": { "Id": "text" }, "edges": {} },
             "Candidates": {
-                "properties": { "Id": "text", "Name": "text", "Score": "number", "Stage": { "kind": "enum", "options": ["Applied", "Interview", "Rejected"] } },
+                "properties": { "Id": "text", "Name": "text", "Score": "number", "Rating": { "kind": "maybeAbsent", "of": "number" }, "Stage": { "kind": "enum", "options": ["Applied", "Interview", "Rejected"] } },
                 "edges": { "Role": { "target": "Row" } }
             }
         },
@@ -151,8 +151,23 @@ fn exists_narrows_a_row_present_where_it_holds() {
         "if (c.Previous != null) {\n    x = c.Previous.Score + 1\n  }",
         "r = c.Previous\n  if (exists(r)) {\n    x = r.Score + 1\n  }",
         "r = c.Previous\n  x = exists(r) && r.Stage == \"Applied\"",
+        // A field of the row that may be absent, tested on its own path.
+        "x = exists(c.Previous) && c.Previous.Rating != null && c.Previous.Rating > 1",
+        "x = c.Previous?.Rating != null && c.Previous.Rating > 1",
+        "if (exists(c.Previous)) {\n    if (c.Previous.Rating != null) {\n      x = c.Previous.Rating > 1\n    }\n  }",
+        "if (c.Previous == null) {\n    return 0\n  }\n  if (c.Previous.Rating == null) {\n    return 0\n  }\n  x = c.Previous.Rating > 1",
     ] {
         assert_eq!(candidates(body), clean, "{body}");
+    }
+    for body in [
+        // The field itself untested.
+        "x = exists(c.Previous) && c.Previous.Rating > 1",
+        // One row's field proved is not the other's.
+        "x = exists(c.Previous) && c.Previous.Rating != null && c.Current.Rating > 1",
+        "x = c.Previous.Rating != null || c.Previous.Rating > 1",
+    ] {
+        let found = codes(&candidates(body)).into_iter().map(String::from).collect::<Vec<_>>();
+        assert!(!found.is_empty() && found.iter().all(|code| code == "MOV_ABSENT_REQUIRED"), "{body}: {found:?}");
     }
     for body in [
         // The wrong connective proves nothing on the right.
@@ -320,6 +335,18 @@ fn a_held_row_bound_to_a_name_reads_its_fields() {
     assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"]);
     assert!(found[0].1.contains("`exists(r) && r.Score …`"), "{found:#?}");
     assert_eq!(candidates("r = c.Previous\n  if (r != null) {\n    x = r.Score + 1\n  }"), Vec::<(String, String)>::new());
+    // A field of it that may be absent, proved through the name.
+    for body in [
+        "r = c.Previous\n  x = r != null && r.Rating != null && r.Rating > 1",
+        "r = c.Previous\n  if (r?.Rating != null) {\n    x = r.Name\n  }",
+        "r = c.Previous\n  if (r?.Rating != null) {\n    x = r.Rating > 1\n  }",
+        "r = c.Previous\n  if (r == null) {\n    return 0\n  }\n  if (r.Rating == null) {\n    return 0\n  }\n  x = r.Rating > 1",
+    ] {
+        assert_eq!(candidates(body), Vec::<(String, String)>::new(), "{body}");
+    }
+    // The name's proof is not the field's it was read from, as TypeScript
+    // narrows a reference, never what it was copied from.
+    assert_eq!(codes(&candidates("r = c.Previous\n  if (r?.Rating != null) {\n    x = c.Previous.Rating > 1\n  }")), ["MOV_ABSENT_REQUIRED", "MOV_ABSENT_REQUIRED"]);
 }
 
 #[test]

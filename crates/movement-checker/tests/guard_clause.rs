@@ -107,3 +107,21 @@ fn an_index_read_tested_on_the_left_of_and_is_present_on_the_right() {
     assert_eq!(absent(&format!("{list}  if (l[0] == null) {{ return 0 }}\n  if (l[0].`Name` == \"a\") {{ return 1 }}\n  return 0")), Vec::<String>::new());
     assert_eq!(absent(&format!("{list}  if (l[1] != null && l[0].`Name` == \"a\") {{ return 1 }}\n  return 0")).len(), 1);
 }
+
+/// A guard clause on a path two records deep: each leaves when its field is
+/// missing, so below both the field the second reads is present.
+#[test]
+fn a_guard_clause_proves_a_path_through_a_held_record() {
+    let catalog = r#"{"adapters":{"chat":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
+      "Channel":{"properties":{"Name":"text","Pinned":{"kind":"maybeAbsent","of":{"kind":"record","position":{"kind":"position","position":"Note"}}}},"edges":{}},
+      "Note":{"properties":{"Votes":{"kind":"maybeAbsent","of":"number"}},"edges":{}}},
+      "collections":{"Channels":{"target":"Channel"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
+    let errors = |body: &str| -> Vec<String> {
+        let source = format!("import {{ `@lf/chat` as chat }} from adapters\nc = connect chat\n\nfunction go(x: <c-[:Channel]->>) {{\n{body}\n}}\n");
+        let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+        let found = check_source(&source, &CatalogSnapshot::load(catalog).unwrap(), options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        found.into_iter().filter(|d| d.is_error()).map(|d| d.message).collect()
+    };
+    assert_eq!(errors("  if (x.Pinned == null) { fail(\"none\") }\n  if (x.Pinned.Votes == null) { return 0 }\n  return x.Pinned.Votes > 1"), Vec::<String>::new());
+    assert_eq!(errors("  if (x.Pinned == null) { fail(\"none\") }\n  return x.Pinned.Votes > 1").len(), 1);
+}

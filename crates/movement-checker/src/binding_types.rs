@@ -20,7 +20,7 @@ use crate::types::position::{ClosureParam, ClosureType, Instance, PlaneType, Pos
 use crate::types::scope_env::{ScopeEnv, SymbolTypes};
 use crate::types::field::is_maybe_absent;
 use crate::types::narrowing::PresenceProof;
-use crate::types::position::{narrow_present, narrow_present_node};
+use crate::types::position::{narrow_present_node, narrow_present_path};
 use crate::types::{TypeEnv, Typing};
 
 impl Checker<'_> {
@@ -119,18 +119,22 @@ impl Checker<'_> {
                         }
                     }
                 }
-                PresenceProof::Field { property, .. } => {
-                    if symbol.types.pos.is_none()
-                        && let Some(map) = symbol.types.field.as_ref().and_then(|f| crate::types::infer::dict_with_member_present(f, property))
-                    {
+                PresenceProof::Field { path, .. } => {
+                    let field = symbol.types.field.as_ref().filter(|_| symbol.types.pos.is_none());
+                    let member = match path.as_slice() {
+                        [property] => field.and_then(|f| crate::types::infer::dict_with_member_present(f, property)),
+                        _ => None,
+                    };
+                    if let Some(map) = member {
                         narrowed.types.field = Some(map);
-                        let narrowed = self.scopes.add_symbol(narrowed);
-                        self.scopes.declare(into, narrowed);
-                        continue;
+                    } else if let Some(Ty::HeldRecord(held)) = field.map(strip_absent) {
+                        let Some(present) = crate::types::infer::narrow_held(held, is_maybe_absent(field), path) else { continue };
+                        narrowed.types.field = Some(present);
+                    } else {
+                        let Some(position) = symbol_position(&symbol.types) else { continue };
+                        let Some(position) = narrow_present_path(&position, path) else { continue };
+                        narrowed.types.pos = Some(position);
                     }
-                    let Some(position) = symbol_position(&symbol.types) else { continue };
-                    let Some(position) = narrow_present(&position, property) else { continue };
-                    narrowed.types.pos = Some(position);
                 }
                 PresenceProof::Binding { .. } => {
                     if symbol.types.pos.is_none() && symbol.types.field.is_some() {

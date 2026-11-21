@@ -279,7 +279,7 @@ fn presence_proofs_read_conditions() {
         vec![
             PresenceProof::Binding { root: "x".to_string() },
             PresenceProof::NonBlank { root: "y".to_string(), property: Some("f".to_string()) },
-            PresenceProof::Field { root: "y".to_string(), property: "f".to_string() },
+            PresenceProof::Field { root: "y".to_string(), path: vec!["f".to_string()] },
         ]
     );
     let negated = expression_of_text("ISNULL(x) OR y == NULL").unwrap();

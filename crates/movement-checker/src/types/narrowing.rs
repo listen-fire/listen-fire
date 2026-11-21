@@ -11,8 +11,9 @@ pub const POSITION_SENTINEL: &str = "__movement_position__";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PresenceProof {
-    /// `r.field` is present.
-    Field { root: String, property: String },
+    /// `r.field` is present; `r.a.b` and so `r.a` too, as TypeScript
+    /// narrows a reference path: the fields read off `root`, in order.
+    Field { root: String, path: Vec<String> },
     /// The name itself is present.
     Binding { root: String },
     /// The text (or list) is not blank; proves no presence of its own.
@@ -33,7 +34,7 @@ impl PresenceProof {
     pub fn about(&self, name: &str) -> PresenceProof {
         let root = name.to_string();
         match self {
-            PresenceProof::Field { property, .. } => PresenceProof::Field { root, property: property.clone() },
+            PresenceProof::Field { path, .. } => PresenceProof::Field { root, path: path.clone() },
             PresenceProof::Binding { .. } | PresenceProof::Entry { .. } => PresenceProof::Binding { root },
             PresenceProof::NonBlank { property, .. } => PresenceProof::NonBlank { root, property: property.clone() },
         }
@@ -96,6 +97,29 @@ pub fn direct_field_read(expr: &Expression) -> Option<(String, String)> {
     }
 }
 
+/// `r.a.b`: a name and the fields read off it, by dots alone.
+pub fn field_path(expr: &Expression) -> Option<(String, Vec<String>)> {
+    let Expression::Traverse { alias_root: Some(root), steps, expression, .. } = expr else { return None };
+    if !steps.is_empty() {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut read = &**expression;
+    loop {
+        match read {
+            Expression::Property { property_type_id, .. } => {
+                path.push(property_type_id.clone());
+                return Some((root.clone(), path));
+            }
+            Expression::Traverse { alias_root: Some(field), steps, expression, .. } if steps.is_empty() => {
+                path.push(field.clone());
+                read = expression;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// `bareName`.
 pub fn bare_name(expr: &Expression) -> Option<&str> {
     match expr {
@@ -117,15 +141,18 @@ fn where_field_read(expr: &Expression) -> Option<(String, String)> {
 }
 
 fn presence_subject(expr: &Expression) -> Option<PresenceProof> {
-    if let Some((root, property)) = direct_field_read(expr).or_else(|| where_field_read(expr)) {
-        return Some(PresenceProof::Field { root, property });
+    if let Some((root, path)) = field_path(expr) {
+        return Some(PresenceProof::Field { root, path });
+    }
+    if let Some((root, property)) = where_field_read(expr) {
+        return Some(PresenceProof::Field { root, path: vec![property] });
     }
     if let Some((root, index)) = entry_read(expr) {
         let root = root.to_string();
         // `d["a"]` is the member `d.a`, one entry however it is spelled, as
         // TypeScript narrows `d["a"]` and `d.a` alike.
         return Some(match index {
-            StaticValue::String(property) => PresenceProof::Field { root, property: property.clone() },
+            StaticValue::String(property) => PresenceProof::Field { root, path: vec![property.clone()] },
             index => PresenceProof::Entry { root, index: index.clone() },
         });
     }
@@ -212,8 +239,8 @@ fn blank_test<'e>(op: FilterOperator, left: &'e Expression, right: &'e Expressio
 
 fn non_blank_proof(subject: &Expression) -> Vec<PresenceProof> {
     match presence_subject(subject) {
-        Some(PresenceProof::Field { root, property }) => vec![PresenceProof::NonBlank { root, property: Some(property) }],
-        Some(PresenceProof::Entry { .. }) | None => Vec::new(),
+        Some(PresenceProof::Field { root, mut path }) if path.len() == 1 => vec![PresenceProof::NonBlank { root, property: path.pop() }],
+        Some(PresenceProof::Field { .. } | PresenceProof::Entry { .. }) | None => Vec::new(),
         Some(proof) => vec![PresenceProof::NonBlank { root: proof.root().to_string(), property: None }],
     }
 }

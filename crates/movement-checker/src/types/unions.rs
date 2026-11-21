@@ -168,10 +168,12 @@ fn merge_one_type(a: &Position, b: &Position) -> Option<Merged> {
         (Position::Position(x), Position::Position(y)) if same_starting_point(a, b) => {
             let present = shared_present(&x.present, &y.present);
             let write_typed = super::position::join_write_typed(x.write_typed.as_ref(), y.write_typed.as_ref());
-            Some(if present.len() == x.present.len() && super::position::same_write_typed(x.write_typed.as_ref(), write_typed.as_ref()) {
+            // A held record either side narrowed is read as declared: the
+            // two narrowings are not compared, so neither is kept.
+            Some(if present.len() == x.present.len() && x.held.is_empty() && super::position::same_write_typed(x.write_typed.as_ref(), write_typed.as_ref()) {
                 Merged::Same
             } else {
-                Merged::New(Box::new(Position::Position(super::position::RecordPosition { present, write_typed, ..x.clone() })))
+                Merged::New(Box::new(Position::Position(super::position::RecordPosition { present, write_typed, held: Default::default(), ..x.clone() })))
             })
         }
         _ => same_starting_point(a, b).then_some(Merged::Same),

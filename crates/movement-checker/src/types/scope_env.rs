@@ -74,8 +74,8 @@ impl ScopeEnv<'_> {
     pub fn entry_of(&self, proof: &PresenceProof) -> Option<(EntryRead, PresenceProof)> {
         match proof {
             PresenceProof::Entry { root, index } => Some((self.entry_read(root, index)?, proof.clone())),
-            PresenceProof::Field { root, property } if !self.entry_reads.contains_key(root) => {
-                let index = StaticValue::String(property.clone());
+            PresenceProof::Field { root, path } if path.len() == 1 && !self.entry_reads.contains_key(root) => {
+                let index = StaticValue::String(path[0].clone());
                 Some((self.entry_read(root, &index)?, PresenceProof::Entry { root: root.clone(), index }))
             }
             other => self.entry_reads.get(other.root()).map(|(entry, _)| (entry.clone(), other.clone())),

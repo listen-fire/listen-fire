@@ -3,7 +3,7 @@
 //! union of them, a write handle, an extracted node, a closure, a node a
 //! construct mints, or one of those that may be empty. The arrow plane.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -313,6 +313,10 @@ pub struct RecordPosition {
     pub display: Option<String>,
     /// Fields a guard in scope has proven present.
     pub present: BTreeSet<String>,
+    /// The records fields of this one hold, by field, where a guard in scope
+    /// narrowed them (`c.Previous.Stage != null` narrows `Previous`'s
+    /// `Stage`): what a read past the field reads.
+    pub held: BTreeMap<String, Position>,
     pub run_built: bool,
     /// The record is a function's parameter: what its body needs of it is
     /// filed here (`FieldsNeed`).
@@ -456,6 +460,7 @@ impl Position {
             narrows: None,
             display: None,
             present: BTreeSet::new(),
+            held: BTreeMap::new(),
             run_built: false,
             parameter: None,
             write_typed: None,
@@ -664,6 +669,13 @@ pub fn lookup_property_type(position: Option<&Position>, property: &str) -> Opti
                 (_, Some(written)) => written.clone(),
                 (Some(declared), None) => declared,
                 (None, None) => return None,
+            };
+            let typed = match (p.held.get(property), strip_absent(&typed)) {
+                (Some(narrowed), Ty::HeldRecord(held)) => {
+                    let narrowed = Ty::HeldRecord(Rc::new(super::field::HeldRecord { position: narrowed.clone(), live_edge: held.live_edge.clone() }));
+                    if is_maybe_absent(Some(&typed)) { maybe_absent(narrowed) } else { narrowed }
+                }
+                _ => typed,
             };
             Some(if p.present.contains(property) { strip_absent(&typed).clone() } else { typed })
         }
@@ -918,6 +930,47 @@ pub fn narrow_present(position: &Position, property: &str) -> Option<Position> {
             Some(Position::Position(narrowed))
         }
         Position::Meta { .. } | Position::Union(_) | Position::Handle(_) | Position::Closure(_) => None,
+    }
+}
+
+/// `position` with the field at the end of `path` proven present, and each
+/// field before it, as TypeScript narrows `a.b.c` and so `a.b`: past the
+/// first field, the record that field holds is narrowed. `None` when there
+/// is nothing to narrow, or a field before the last holds no record.
+pub fn narrow_present_path(position: &Position, path: &[String]) -> Option<Position> {
+    let (first, rest) = path.split_first()?;
+    if rest.is_empty() {
+        return narrow_present(position, first);
+    }
+    match position {
+        Position::MaybeEmpty(of) => is_maybe_absent(lookup_property_type(Some(position), first).as_ref())
+            .then(|| narrow_present_path(of, path).unwrap_or_else(|| (**of).clone())),
+        Position::OneOf(members) => {
+            let narrowed: Vec<Option<Position>> = members.iter().map(|member| narrow_present_path(member, path)).collect();
+            if narrowed.iter().all(Option::is_none) {
+                return None;
+            }
+            let each: Vec<&Position> = narrowed.iter().zip(members).map(|(n, m)| n.as_ref().unwrap_or(m)).collect();
+            super::unions::join_positions(&each).map(|joined| joined.position)
+        }
+        Position::Position(p) => {
+            let field = lookup_property_type(Some(position), first)?;
+            let Ty::HeldRecord(held) = strip_absent(&field) else { return None };
+            let inner = narrow_present_path(&held.position, rest);
+            let outer = narrow_present(position, first);
+            if inner.is_none() && outer.is_none() {
+                return None;
+            }
+            let mut narrowed = match outer {
+                Some(Position::Position(outer)) => outer,
+                _ => p.clone(),
+            };
+            if let Some(inner) = inner {
+                narrowed.held.insert(first.clone(), inner);
+            }
+            Some(Position::Position(narrowed))
+        }
+        Position::Extract { .. } | Position::Local(_) | Position::Meta { .. } | Position::Union(_) | Position::Handle(_) | Position::Closure(_) => None,
     }
 }
 

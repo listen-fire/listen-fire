@@ -141,6 +141,8 @@ fn an_index_read_is_narrowed_by_what_it_reads() {
         format!("{D}  if (d[\"a\"] != null && d[\"a\"].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
         format!("{L}  if (l[0] == null) {{\n    return 0\n  }} else if (l[1] != null && l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 2"),
         format!("{L}  if (l[1] == null || l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
+        // Read inside a call on the right.
+        format!("{L}  if (l[1] != null && low(l[1].Name) == \"a\") {{\n    return 1\n  }}\n  return 0\n}}\nfunction low(t: <text>) {{\n  return Text.lower(t)"),
     ] {
         assert_eq!(check(&clean), Vec::<String>::new(), "{clean}");
     }
