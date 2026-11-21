@@ -447,6 +447,16 @@ reads every declaration from it, the listen declarations included.
   upgrade (`--all`). A field with any other `kind` is silently dropped, and the
   type's position is then left open: automations may read any field name
   off it unchecked. Add `"cardinality": "many"` for a list.
+- `required` and `mayBeAbsent` answer two questions. `required` is for writes:
+  `true` says a write must give the field. `mayBeAbsent` is for reads:
+  `true` says a read may find the field missing, so the checker types it as
+  possibly absent and a program tests it before using it. A field a read may
+  find missing needs `"mayBeAbsent": true`, whatever `required` says:
+  `"required": false` says nothing about reads, and without `mayBeAbsent` a
+  test such as `hp != null` is reported as always true
+  (`MOV_PRESENCE_TEST_CONSTANT`). A field every create must give but a read
+  can miss:
+  `{ "fieldId": "Hp", "kind": "number", "writable": true, "required": true, "mayBeAbsent": true }`.
 - Fields and references pass through with whatever extra keys you declare.
   On a reference Listen-Fire reads:
   - `readable` — defaults to true; `false` marks a write-only edge;

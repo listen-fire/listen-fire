@@ -807,6 +807,12 @@ export const schemaFieldDescriptorSchema = z.object({
    * check time (MOV_WRITE_ONLY_PROPERTY) instead of silently yielding null.
    */
   readable: z.boolean().optional(),
+  /**
+   * For WRITES: `true` says a write must give this field. Says nothing about
+   * reads: a field a read may find missing needs `mayBeAbsent`, whatever
+   * `required` is. Example: `required: true, mayBeAbsent: true` is a field
+   * every create gives but a read can still miss.
+   */
   required: z.boolean(),
   /**
    * A read of this type must pin this field in its WHERE with `==`
@@ -888,8 +894,11 @@ export const schemaFieldDescriptorSchema = z.object({
   owned: z.object({ name: z.string().min(1), allowPattern: z.string().optional(), format: z.enum(['cron', 'timeZone']).optional() }).optional(),
   /** With `kind: 'record'`: the type of the record it holds, by its type id. */
   record: z.object({ typeId: z.string().min(1) }).optional(),
-  /** A record may not hold the field at all (a change's row before, when
-   *  the row was created): a read of it may be absent. Absent ⇒ false. */
+  /** For READS: `true` says a read may find the field missing (a change's
+   *  row before, when the row was created; an optional number), so the
+   *  checker types it as possibly absent and a program tests it first.
+   *  Absent ⇒ false, however `required` is set. Example:
+   *  `{ fieldId: 'Hp', kind: 'number', writable: true, required: false, mayBeAbsent: true }`. */
   mayBeAbsent: z.boolean().optional(),
   /** With `kind: 'string'` or `'number'`: the module vouches for the value
    *  under these names (`claim:email/address`). A brand narrows the type, as
