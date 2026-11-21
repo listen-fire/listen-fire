@@ -3527,6 +3527,55 @@ mod tests {
         assert_eq!(done["cost"], json!([{ "source": "adapter:scraper", "microdollars": 1500.0 }]), "{done}");
     }
 
+    /// A plugin call to the right of a test runs only when the test lets the
+    /// engine reach it (`&&`, `||`, a conditional, an `if`'s condition), as
+    /// the checker reads it: with the value absent, the plugin is never
+    /// asked; with it present, it is asked once. `?.` guards the read, not
+    /// the call: the plugin is asked with the absent value.
+    #[test]
+    fn a_plugin_call_right_of_a_test_runs_only_when_the_test_lets_it() {
+        let run = |body: &str, payload: Json| {
+            let source = format!(
+                "import {{ email }} from adapters\nimport {{ `@lf/game` as game }} from plugins\ninbox = connect email\nfunction m(msg: <inbox-[:message]->>) {{\n  who = msg.`sender`\n  boss = msg.`owner`\n{body}\n}}"
+            );
+            let mut catalog = serde_json::from_str::<Json>(CATALOG).unwrap();
+            catalog["adapters"]["email"]["schemas"][""]["positions"]["message"]["properties"]["sender"] = json!({ "kind": "maybeAbsent", "of": "text" });
+            catalog["adapters"]["email"]["schemas"][""]["positions"]["message"]["properties"]["owner"] =
+                json!({ "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "message" } } });
+            catalog["plugins"] = json!({ "stacks_of": {
+                "args": ["id", "def"], "requiredArgs": ["id", "def"], "priced": false, "package": "@lf/game",
+                "argTypes": { "id": "text", "def": "text" }, "output": { "kind": "record", "fields": { "Stacks": "number" } },
+            } });
+            let mut input = segment_input(&source, json!(["o", []]), &[]);
+            input["catalog"] = catalog;
+            input["nativeCheck"] = json!(true);
+            let asked = RefCell::new(Vec::<Json>::new());
+            let (done, _) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+                ("llm.transforms", "invoke") => {
+                    asked.borrow_mut().push(env::json_of_js(&env::decode(&request.args["config"]).unwrap())["id"].clone());
+                    json!({ "value": wire(json!({ "data": { "Stacks": 2 } })) })
+                }
+                ("clock", "now") => json!({ "value": { "nowIso": "2026-10-07T12:00:00.000Z" } }),
+                _ => plain_host(payload.clone())(request),
+            });
+            assert!(done.get("failed").is_none() && done.get("thrown").is_none(), "{body}: {done}");
+            asked.into_inner()
+        };
+        let absent = json!({ "subject": "Hi" });
+        let present = json!({ "subject": "Hi", "sender": "u1" });
+        for body in [
+            "  up = exists(who) && game.stacksOf(who, \"def:a\").Stacks > 0",
+            "  up = who != null ? game.stacksOf(who, \"def:a\").Stacks > 0 : false",
+            "  up = !exists(who) || game.stacksOf(who, \"def:a\").Stacks > 0",
+            "  if (exists(who) && game.stacksOf(who, \"def:a\").Stacks > 0) { up = true }",
+            "  if (who != null) { up = game.stacksOf(who, \"def:a\").Stacks > 0 }",
+        ] {
+            assert_eq!(run(body, absent.clone()), Vec::<Json>::new(), "{body}");
+            assert_eq!(run(body, present.clone()), vec![json!("u1")], "{body}");
+        }
+        assert_eq!(run("  up = game.stacksOf(boss?.`subject`, \"def:a\").Stacks > 0", absent), vec![Json::Null]);
+    }
+
     /// A run that meets its cost cap pauses before the statement that would
     /// spend, and its resume, with the usage reset, runs that statement and
     /// the rest: the call before the pause is not made again.
