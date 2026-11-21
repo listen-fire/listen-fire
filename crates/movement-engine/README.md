@@ -406,7 +406,7 @@ does").
 - **One log line per segment**, at the decision point:
   `movement engine: engine=rust|ts run=<id> outcome=<outcome>` (the outcome
   only for a Rust segment that ended at its check, or failed a check
-  mid-run). At info for a Rust segment; at debug for a TypeScript one.
+  mid-run). At debug.
 - **`rustRunStats`** (rust_stats.ts): `segments`, the segments this engine
   started; `unsupported`, those that failed because it would not run them,
   by reason (each is a checker or engine bug); `endedAtCheck`, runs that

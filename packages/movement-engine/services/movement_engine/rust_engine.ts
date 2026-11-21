@@ -267,10 +267,11 @@ function failedCheckMidRun(input: Pick<RunMovementInput, 'runId' | 'dryRun'>): v
 
 /**
  * The one log line per segment that says how it ended on the Rust engine
- * (`ran`, or why it did not), and the engine recorded on the run's row.
+ * (`ran`, or why it did not), at debug: one line per run is noise to an
+ * embedder. And the engine recorded on the run's row.
  */
 export function noteEngine(input: Pick<RunMovementInput, 'runId' | 'dryRun'>, outcome: string): void {
-  logger.info(`movement engine: engine=rust run=${input.runId ?? '-'} outcome=${outcome}`);
+  logger.debug(`movement engine: engine=rust run=${input.runId ?? '-'} outcome=${outcome}`);
   // A rehearsal has no run row.
   if (input.runId !== undefined && input.dryRun !== true) recordRunEngine({ runId: input.runId, engine: 'rust' });
 }

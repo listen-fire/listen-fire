@@ -1,7 +1,8 @@
 // The engine's logger: four levels, each line handed to ONE hook. The default
-// hook prints to the console in the format the platform has always printed
-// (text, coloured in development, or one JSON object per line under
-// LOG_FORMAT=json). A shell replaces the hook to take the lines itself — the
+// hook prints to stderr in the format the platform has always printed (text,
+// coloured in development, or one JSON object per line under
+// LOG_FORMAT=json): stdout is the embedding program's own. A shell replaces
+// the hook to take the lines itself — the
 // hosted product hands them to its own winston logger, the CLI to its output,
 // a test to a capture — so the engine carries no logging library.
 
@@ -56,9 +57,10 @@ export function formatEngineLogLine(
     : `${shownLevel}: ${prefix}${message}`;
 }
 
-/** Prints to stdout, every level, as winston's console transport did. */
+/** Prints to stderr, every level: what the engine logs never mixes into the
+ *  output of the program that embeds it. */
 export const consoleLogHook: EngineLogHook = (line) => {
-  process.stdout.write(`${formatEngineLogLine(line)}\n`);
+  process.stderr.write(`${formatEngineLogLine(line)}\n`);
 };
 
 let hook: EngineLogHook = consoleLogHook;

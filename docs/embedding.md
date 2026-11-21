@@ -39,7 +39,7 @@ The public entries of `@listen-fire/engine` you will use:
 | `public/adapter` | what an adapter is |
 | `public/models` | the model registry and map, the run's spend and cost cap |
 | `public/run-host` | the store and rules for runs that park (`await`, `sleep`) |
-| `public/log` | the engine's log lines: `routeEngineLogsTo` hands them to your own logger (the default prints to the console) |
+| `public/log` | the engine's log lines: `routeEngineLogsTo` hands them to your own logger (the default prints to stderr, never stdout) |
 | `public/testing` | for your tests: the store contract suite your own store must pass |
 
 ## The shape of it

@@ -1,6 +1,7 @@
 // The engine package's public entries: each one loads (no import cycle breaks
 // at load), carries the answers its comment promises, and the injectable
-// logger takes the engine's log lines and gives the console back.
+// logger takes the engine's log lines and gives the console back. Unrouted,
+// the lines go to stderr: stdout is the embedding program's.
 
 import * as engine from '../../../public/movement-engine';
 import * as host from '../../../public/host';
@@ -26,6 +27,7 @@ import * as segmentContext from '../../../public/segment-context';
 import * as provenance from '../../../public/provenance';
 import * as limits from '../../../public/limits';
 import { logger, routeEngineLogsTo, type EngineLogSink } from '../../../public/log';
+import { noteEngine } from '../rust_engine';
 
 describe('public entries', () => {
   it('the engine entry runs, resumes and checks', () => {
@@ -102,5 +104,35 @@ describe('routeEngineLogsTo', () => {
     logger.warn('after');
     restoreOuter();
     expect(outer.map((l) => l.message)).toEqual(['after']);
+  });
+});
+
+describe('the default log hook', () => {
+  it('prints to stderr and leaves stdout to the embedder, the line each run logs included', () => {
+    const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      noteEngine({ runId: 'r1', dryRun: true }, 'ran');
+      logger.warn('careful');
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr.mock.calls.map(([text]) => String(text))).toEqual([expect.stringContaining('careful')]);
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+
+  it('logs the line each run logs at debug', () => {
+    const lines: Parameters<EngineLogSink>[0][] = [];
+    const debug = jest.spyOn(logger, 'debug');
+    const restore = routeEngineLogsTo((line) => lines.push(line));
+    try {
+      noteEngine({ runId: 'r1', dryRun: true }, 'ran');
+      expect(debug).toHaveBeenCalledWith('movement engine: engine=rust run=r1 outcome=ran');
+      expect(lines.filter((line) => line.level !== 'debug')).toEqual([]);
+    } finally {
+      restore();
+      debug.mockRestore();
+    }
   });
 });

@@ -572,7 +572,7 @@ describe('a program that fails its check', () => {
     const seen: string[] = [];
     const recorded: RunEngineRecord[] = [];
     setRunEngineRecorder((record) => recorded.push(record));
-    const logged = jest.spyOn(logger, 'info');
+    const logged = jest.spyOn(logger, 'debug');
     const error: unknown = await runMovement({
       source: PRELUDE + failing,
       event: webhook({}),
