@@ -89,9 +89,10 @@ impl Checker<'_> {
         self.narrow_declared(proofs, scope, into);
     }
 
-    /// A hoisted read of an entry, narrowed by what its scope proved about the entry.
-    pub(crate) fn narrow_entry_read(&mut self, name: &str, entry: &crate::types::narrowing::EntryRead, scope: ScopeId) {
-        let chain: Vec<ScopeId> = self.scopes.chain(scope).collect();
+    /// A hoisted read of an entry, declared in `scope`, narrowed by what
+    /// `proven` (`scope` or a scope under it) proved about the entry.
+    pub(crate) fn narrow_entry_read(&mut self, name: &str, entry: &crate::types::narrowing::EntryRead, proven: ScopeId, scope: ScopeId) {
+        let chain: Vec<ScopeId> = self.scopes.chain(proven).collect();
         let proofs: Vec<PresenceProof> =
             self.proven_entries.iter().filter(|(at, proven, _)| chain.contains(at) && proven == entry).map(|(_, _, proof)| proof.about(name)).collect();
         self.narrow_declared(&proofs, scope, scope);

@@ -96,3 +96,14 @@ fn the_right_side_of_a_presence_test_sees_the_record_there() {
     assert_eq!(absent("  return x == null && count(x-[:Messages]->) > 0").len(), 1);
     assert_eq!(absent("  return x != null || count(x-[:Messages]->) > 0").len(), 1);
 }
+
+/// An index read tested and read in one `if` condition, joined by `&&`:
+/// each conjunct is checked on its own, and the read on the right sees the
+/// test on its left.
+#[test]
+fn an_index_read_tested_on_the_left_of_and_is_present_on_the_right() {
+    let list = "  l = c-[h:Channels ORDER BY h.Name]->\n";
+    assert_eq!(absent(&format!("{list}  if (l[0] != null && l[0].`Name` == \"a\") {{ return 1 }}\n  return 0")), Vec::<String>::new());
+    assert_eq!(absent(&format!("{list}  if (l[0] == null) {{ return 0 }}\n  if (l[0].`Name` == \"a\") {{ return 1 }}\n  return 0")), Vec::<String>::new());
+    assert_eq!(absent(&format!("{list}  if (l[1] != null && l[0].`Name` == \"a\") {{ return 1 }}\n  return 0")).len(), 1);
+}

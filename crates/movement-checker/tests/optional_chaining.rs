@@ -136,6 +136,11 @@ fn an_index_read_is_narrowed_by_what_it_reads() {
         format!("{L}  return l[1]?.Name != null && l[1].Topic == \"a\""),
         format!("{D}  return d[\"a\"] != null && d[\"a\"].Name == \"a\""),
         format!("{D}  if (d[\"a\"] != null) {{\n    return d[\"a\"].Name\n  }}\n  return \"none\""),
+        // In an `if` condition, where each conjunct is checked on its own.
+        format!("{L}  if (l[1] != null && l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
+        format!("{D}  if (d[\"a\"] != null && d[\"a\"].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
+        format!("{L}  if (l[0] == null) {{\n    return 0\n  }} else if (l[1] != null && l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 2"),
+        format!("{L}  if (l[1] == null || l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
     ] {
         assert_eq!(check(&clean), Vec::<String>::new(), "{clean}");
     }
@@ -148,6 +153,9 @@ fn an_index_read_is_not_narrowed_by_another_value() {
         format!("{L}  return l[1].Name == \"a\" && l[1] != null"),
         // Another index.
         format!("{L}  return l[0] != null && l[1].Name == \"a\""),
+        format!("{L}  if (l[1].Name == \"a\" && l[1] != null) {{\n    return 1\n  }}\n  return 0"),
+        format!("{L}  if (l[0] != null && l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
+        format!("{L}  if (l[1] != null || l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
         // The name rebound (refused itself, MOV_REBOUND_NAME): another list,
         // as an assignment ends TypeScript's narrowing.
         format!("{L}  if (l[1] == null) {{ fail(\"none\") }}\n{L}  return l[1].Name"),
@@ -193,6 +201,7 @@ fn exists_of_an_index_read_narrows_it() {
     for clean in [
         format!("{L}  if (exists(l[1])) {{\n    return l[1].Name\n  }}\n  return \"none\""),
         format!("{L}  return exists(l[1]) && l[1].Name == \"a\""),
+        format!("{L}  if (exists(l[1]) && l[1].Name == \"a\") {{\n    return 1\n  }}\n  return 0"),
         format!("{L}  return !exists(l[1]) || l[1].Name == \"a\""),
         format!("{L}  if (!exists(l[1])) {{ fail(\"none\") }}\n  return l[1].Name"),
         format!("{D}  return exists(d[\"a\"]) && d[\"a\"].Name == \"a\""),

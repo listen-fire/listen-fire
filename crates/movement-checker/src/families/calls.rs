@@ -30,7 +30,7 @@ use movement_parser::ast::{RValue, MovementDeclaration, ArmExpression, CallArg, 
 use movement_parser::lowering::HeldAsData;
 use movement_parser::lowering::expression::{Expression, StaticValue};
 
-use movement_parser::tree::{At, MExpr, MapMember, StringPart};
+use movement_parser::tree::{At, BinaryOp, MExpr, MapMember, StringPart};
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -77,6 +77,7 @@ pub enum Callee {
 
 use crate::types::field::Ty;
 use crate::types::infer::Typing;
+use crate::types::narrowing::{negative_presence_proofs, presence_proofs};
 use crate::types::position::{ClosureParam, ClosureType, PlaneType, Position, ReturnShape, describe_position};
 
 /// A call's argument rules, before its result is typed, in the order
@@ -456,6 +457,42 @@ fn nested_calls<'t>(tree: &'t MExpr, runs: &dyn Fn(&MExpr) -> bool, into: &mut V
     }
 }
 
+/// The tests the engine has passed when it reaches `target` inside `tree`,
+/// outermost first, each with whether it held: the left side of every `&&`
+/// above it (held), of every `||` (failed), and a conditional's condition
+/// (held for its `then`, failed for its `else`). The engine reaches no
+/// operand it does not need (movement-engine nested.rs, `short_circuit_of`).
+/// A later `coalesce` argument is reached when the earlier ones are absent,
+/// which proves nothing present. False when `target` is not inside `tree`.
+fn tests_passed_before<'t>(tree: &'t MExpr, target: At, passed: &mut Vec<(&'t MExpr, bool)>) -> bool {
+    let at = tree.at();
+    if at == target {
+        return true;
+    }
+    if target.start < at.start || at.end < target.end {
+        return false;
+    }
+    let after = |test: &'t MExpr, held: bool, operand: &'t MExpr, passed: &mut Vec<(&'t MExpr, bool)>| {
+        passed.push((test, held));
+        let found = tests_passed_before(operand, target, passed);
+        if !found {
+            passed.pop();
+        }
+        found
+    };
+    match tree {
+        MExpr::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, .. } => {
+            tests_passed_before(left, target, passed) || after(left, *op == BinaryOp::And, right, passed)
+        }
+        MExpr::If { condition, then, else_, .. } => {
+            tests_passed_before(condition, target, passed)
+                || after(condition, true, then, passed)
+                || else_.as_deref().is_some_and(|else_| after(condition, false, else_, passed))
+        }
+        _ => value_children(tree).into_iter().any(|child| tests_passed_before(child, target, passed)),
+    }
+}
+
 /// `hoistingMemberReads`' widening: the calls whose value a member access reads.
 fn member_read_calls(tree: &MExpr, into: &mut Vec<At>) {
     if let MExpr::Member { object, .. } = tree
@@ -586,7 +623,13 @@ impl Checker<'_> {
         let written = self.written_text(slot).to_string();
         self.note_hoisted(&rewritten, written);
         let units: Vec<u16> = slot.raw.encode_utf16().collect();
+        let tree = movement_parser::expr::parse_expression(&slot.raw).ok();
         for HoistedCall { at, span, name, callee } in calls {
+            // The call is checked where the engine reaches it: under what
+            // the tests before it proved, as TypeScript narrows `f(a.x)` on
+            // the right of `a != null &&`.
+            let reached = self.scope_reaching(tree.as_ref(), at, &rewritten, scope);
+            let at_call = reached.unwrap_or(scope);
             if let Some(value) = self.file_value.clone()
                 && self.return_stack.is_empty()
             {
@@ -599,7 +642,7 @@ impl Checker<'_> {
                 Ok(value) => {
                     self.open_effect_frame();
                     self.enter_nested_call(slot.span, at);
-                    bound = self.check_rvalue(value, scope, None, span);
+                    bound = self.check_rvalue(value, at_call, None, span);
                     self.leave_nested_call();
                     let row = self.close_effect_frame();
                     let callee = match value {
@@ -623,7 +666,7 @@ impl Checker<'_> {
             // The name holds what the call hands back, as a binding of it
             // would (`boundCallShape`), typed in the order a binding is.
             if let Ok(value) = &parsed
-                && let Some(types) = self.bound_types(Some(&name), value, &bound, scope)
+                && let Some(types) = self.bound_types(Some(&name), value, &bound, at_call)
             {
                 self.set_types(scope, &name, types);
             }
@@ -633,11 +676,44 @@ impl Checker<'_> {
                 self.typing_env(scope).entry_read(root, index)
             });
             if let Some(entry) = entry {
-                self.narrow_entry_read(&name, &entry, scope);
+                // The name is read once, where it was written, so what was
+                // proved there narrows it in the slot's own scope.
+                self.narrow_entry_read(&name, &entry, at_call, scope);
                 self.entry_reads.insert(name, (entry, written.trim().to_string()));
             }
         }
         Some(rewritten)
+    }
+
+    /// A scope under `scope` holding what the tests the engine passes before
+    /// it reaches the call at `at` prove present, each test read in the
+    /// rewritten slot (an earlier call by the name it was hoisted to). None
+    /// when they prove nothing.
+    fn scope_reaching(&mut self, tree: Option<&MExpr>, at: At, rewritten: &ExprSlot, scope: ScopeId) -> Option<ScopeId> {
+        let mut passed = Vec::new();
+        if !tests_passed_before(tree?, at, &mut passed) || passed.is_empty() {
+            return None;
+        }
+        let units: Vec<u16> = rewritten.raw.encode_utf16().collect();
+        let mut reached = None;
+        for (test, held) in passed {
+            let test_at = test.at();
+            let Some(text) = units.get(test_at.start..test_at.end).map(String::from_utf16_lossy) else { continue };
+            let Ok(test) = crate::slots::expression_of_slot(&ExprSlot::plain(text, rewritten.span)) else { continue };
+            let within = reached.unwrap_or(scope);
+            let proofs = {
+                let env = self.typing_env(within);
+                let mut typing = Typing::new(&env, rewritten.span);
+                let mut type_of = |o: &Expression| typing.infer(o);
+                if held { presence_proofs(&test, &mut type_of) } else { negative_presence_proofs(&test, &mut type_of) }
+            };
+            if proofs.is_empty() {
+                continue;
+            }
+            let inner = *reached.get_or_insert_with(|| self.scopes.open(Some(scope)));
+            self.declare_presence(&proofs, inner, inner);
+        }
+        reached
     }
 
     /// `hoistNestedCalls`, the rewrite: each call an expression runs (in
