@@ -15,6 +15,7 @@ import {
   pureLeafReads,
 } from '../../expression/filter';
 import type { Expression } from '../../expression/types';
+import { isPurePredicate as fromMainEntry, type Expression as MainEntryExpression } from '../../index';
 
 // `t.firedAt` — the exact AST the formula parser emits for a bare alias
 // followed by `.field`: an alias-rooted traverse with EMPTY steps wrapping the
@@ -201,5 +202,15 @@ describe('zero-step traverse — runtime leaf-read contract', () => {
     expect(
       evaluatePredicate(predicate, { read: (n) => (tooEarly as Record<string, unknown>)[n] }),
     ).toBe(false);
+  });
+});
+
+describe('isPurePredicate from the main entry', () => {
+  it('is the one the engine pushes a WHERE down by, for a host to read a plan or a walk with', () => {
+    expect(fromMainEntry).toBe(isPurePredicate);
+    const read: MainEntryExpression = { type: 'compare', op: 'eq', left: { type: 'property', propertyTypeId: 'Name' }, right: { type: 'static', value: 'x' } };
+    const call: MainEntryExpression = { type: 'function', fn: 'Text.lower', args: [{ type: 'property', propertyTypeId: 'Name' }] };
+    expect(fromMainEntry(read)).toBe(true);
+    expect(fromMainEntry(call)).toBe(false);
   });
 });

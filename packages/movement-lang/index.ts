@@ -22,6 +22,10 @@ export * from './expression/bridge';
 export * from './expression/chunk';
 export * from './expression/file_value';
 export * from './expression/density';
+// Whether the engine hands a hop's WHERE to the module: only a pure one (no
+// call, no walk) is sent.
+export { isPurePredicate } from './expression/filter';
+export type { Expression } from './expression/types';
 export * from './catalog/types';
 export * from './checker/handbook_pointers';
 export * from './checker/fixes';
