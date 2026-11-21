@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { WireArrival, listenPlanSchema, triggerEventSchema, type Arrival, type Expression, type ListenPlan } from 'engine-contracts';
+import { listenArrivalCasesSchema } from 'engine-contracts/conformance';
 import { z } from 'zod';
 
 import { parsePinned } from '../../../movement_engine/program_check';
@@ -163,6 +164,30 @@ describe('which listens an arrival is judged against', () => {
     expect(listenFires(listen, { edge: 'Notes', key: 'note:n1', gone: true }, delivered, 0)).toBeNull();
     expect(listenFires(listen, note('keep', { notFor: listen.pipeline }), delivered, 0)).toBeNull();
     expect(listenFires(listen, note('keep', { notFor: 'listen:notes:copy:11111111' }), delivered, 0)).toEqual({ fires: true });
+  });
+
+  describe('a listen whose earlier hop is filtered by a WHERE its arrivals do not carry the record for', () => {
+    // The judge's table's `twins`: listen to world-[t:Things WHERE t.Tag == "cursed"]->-[h:HitsDealt]-> fire struck
+    const arrivals = listenArrivalCasesSchema.parse(JSON.parse(readFileSync(join(__dirname, '../../../../../engine-contracts/conformance/listen-arrivals.json'), 'utf8')));
+    const twins: PlannedListen = { plan: arrivals.plans.twins.plan, pipeline: 'listen:world:struck:00000000' };
+    const hit = (under: string): Arrival => ({ edge: 'HitsDealt', key: under, identity: `hit-${under}`, landing: { recordId: `hit-${under}`, recordType: 'Hit', fields: { Id: `hit-${under}`, Damage: 7 } } });
+    const world = { adapterType: 'world' };
+
+    it('cannot judge a hit by the cursed sword or by its uncursed twin when the host does not say it scoped the arrival', () => {
+      for (const under of ['sword-cursed', 'sword-plain']) {
+        expect(listenFires(twins, hit(under), world, 0)).toEqual({ undecided: expect.stringContaining('filters `Things` by a WHERE') });
+      }
+    });
+
+    it('fires only the cursed sword for a host that lists the cursed things and hands over only the hits under them, scoped', () => {
+      // What the host's listing of Things WHERE Tag == "cursed" kept.
+      const kept = new Set(['sword-cursed']);
+      const fired = ['sword-cursed', 'sword-plain'].filter((under) => {
+        const verdict = kept.has(under) ? listenFires(twins, hit(under), { ...world, scoped: true }, 0) : null;
+        return verdict !== null && 'fires' in verdict;
+      });
+      expect(fired).toEqual(['sword-cursed']);
+    });
   });
 
   describe('a listen whose filter calls a host function', () => {

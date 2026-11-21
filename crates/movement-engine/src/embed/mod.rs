@@ -245,7 +245,11 @@ impl Listen {
     /// judged against the plan's filters. A record of another record type
     /// skips; an `Undecided` verdict runs nothing, and says why, which a host
     /// reports rather than drops; an `Asks` verdict names the host functions
-    /// to ask before judging again.
+    /// to ask before judging again. A hop the plan marks `resolved` whose
+    /// record the arrival does not carry is the host's to judge: it lists
+    /// that hop's members, keeps those that match, and hands over only an
+    /// arrival under one of them, saying so (`arrival.scoped`). Unscoped,
+    /// such an arrival is `Undecided`, never fired under every member.
     pub fn judge(&self, arrival: &PlanArrival, judging: Judging<'_>) -> ListenVerdict {
         let named = |record: &ArrivedRecord| match record.record_type.as_ref().and_then(|t| self.field_ids.get(t)) {
             Some(ids) => ArrivedRecord { fields: crate::listen_judge::named_fields(&record.fields, ids), ..record.clone() },
@@ -852,12 +856,43 @@ mod tests {
             landing: ArrivedRecord { record_type: Some(record_type.into()), fields: json!({ "subject": subject }), unknown: Vec::new() },
             parents: Vec::new(),
             taken_applied: false,
+            scoped: false,
         };
         let none = PluginAnswers::default();
         let at_zero = Judging { now_ms: 0.0, answers: &none };
         assert_eq!(found[0].judge(&arrival("Message", "Hi"), at_zero), ListenVerdict::Fires);
         assert_eq!(found[0].judge(&arrival("Message", "Bye"), at_zero), ListenVerdict::Skips { hop: 0, reason: None });
         assert!(matches!(found[0].judge(&arrival("Draft", "Hi"), at_zero), ListenVerdict::Skips { reason: Some(_), .. }), "another record type's edge of that name");
+    }
+
+    /// A listen whose earlier hop is filtered by a WHERE the arrival does not
+    /// carry the record for is the host's to scope: a hit by the cursed
+    /// sword and one by its uncursed twin look alike to the judge, so it
+    /// fires neither until its host says it kept the arrival to the things
+    /// it lists.
+    #[test]
+    fn a_listen_on_a_hop_its_arrival_does_not_carry_waits_for_its_host_to_scope_it() {
+        const WORLD: &str = r#"{"adapters":{"world":{"constructionArgs":[],"canFire":false,"schemas":{"":{"positions":{
+            "Thing":{"properties":{"Id":"text","Tag":"text"},"edges":{"HitsDealt":{"target":"Hit","readable":false,"listenable":true,"identity":"Id","delivery":"scope"}},"propertyCapabilities":{"Tag":{"filterOperators":["eq"]}}},
+            "Hit":{"properties":{"Id":"text"},"edges":{}}},
+            "collections":{"Things":{"target":"Thing","membersChange":{"relistEverySeconds":300},"capability":{"filter":"native","supportsLimit":false}}}}}}},"credentials":{},"plugins":{}}"#;
+        let source = "import { world } from adapters\nw = connect world\nfunction struck(h: <w-[:Hit]->>) {\n  return h.Id\n}\nlisten to w-[t:Things WHERE t.Tag == \"cursed\"]->-[:HitsDealt]-> fire struck\n";
+        let found = listens(source, &Catalog::from_json(WORLD).unwrap(), LANGUAGE_VERSION).unwrap();
+        assert_eq!(found.len(), 1);
+        let hit = |under: &str, scoped: bool| PlanArrival {
+            edge: "HitsDealt".into(),
+            key: Some(under.into()),
+            landing: ArrivedRecord { record_type: Some("Hit".into()), fields: json!({ "Id": format!("hit-{under}") }), unknown: Vec::new() },
+            parents: Vec::new(),
+            taken_applied: false,
+            scoped,
+        };
+        let none = PluginAnswers::default();
+        let at_zero = Judging { now_ms: 0.0, answers: &none };
+        for twin in ["sword-cursed", "sword-plain"] {
+            assert!(matches!(found[0].judge(&hit(twin, false), at_zero), ListenVerdict::Undecided { .. }), "{twin}, unscoped");
+        }
+        assert_eq!(found[0].judge(&hit("sword-cursed", true), at_zero), ListenVerdict::Fires, "the host listed the cursed sword and kept the hit to it");
     }
 
     /// A host with no store cannot park: the run fails naming what it

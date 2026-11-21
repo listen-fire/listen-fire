@@ -184,6 +184,11 @@ pub enum HopJudged {
     /// last hop always is.
     Arrival,
     /// The host lists the hop's members and keeps those that match, again
-    /// whenever they may have changed.
+    /// whenever they may have changed: the module says listing them again
+    /// is cheap. The judge judges it against the record an arrival carries
+    /// for it, where the last edge carries one (`carries`); otherwise only
+    /// the host can, by handing the judge just the arrivals under the
+    /// members it kept, and saying so (the arrival's `scoped`). An arrival
+    /// not scoped is undecided.
     Resolved,
 }

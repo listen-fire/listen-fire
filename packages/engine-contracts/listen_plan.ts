@@ -16,7 +16,11 @@ import { listenFilterSchema } from './expression/expression';
 
 /** How the host honours a hop's filter: nothing to judge; judged on each
  *  arrival against the record it carries (the last hop always is); or by
- *  listing the hop's members and keeping those that match. */
+ *  listing the hop's members and keeping those that match (`resolved`). A
+ *  `resolved` hop promises only that its members can be listed again
+ *  cheaply: the judge judges it on an arrival that carries its record
+ *  (`carries`), and otherwise the host does, handing the judge only the
+ *  arrivals under the members it kept (`PlanArrival.scoped`). */
 export const hopJudgedSchema = z.enum(['none', 'arrival', 'resolved']);
 export type HopJudged = z.infer<typeof hopJudgedSchema>;
 
@@ -150,6 +154,12 @@ export interface PlanArrival {
   /** Its module applied the plan's taken parts (a filtered poll or
    *  subscription). Absent or false, the judge evaluates them too. */
   takenApplied?: boolean;
+  /** Its host kept it to the records the plan's `resolved` hops list: it
+   *  listed each such hop's members, kept those that match, and hands the
+   *  judge only an arrival under one of them, as listen-fire does. Absent or
+   *  false, a `resolved` hop whose record the arrival does not carry cannot
+   *  be judged, and the arrival is undecided. */
+  scoped?: boolean;
 }
 
 /** A record an arrival carries, its landing or a parent: the record type its
@@ -176,6 +186,7 @@ export const planArrivalSchema: z.ZodType<PlanArrival> = z
     landing: arrivedRecordSchema,
     parents: z.array(arrivedRecordSchema.nullable()).optional(),
     takenApplied: z.boolean().optional(),
+    scoped: z.boolean().optional(),
   })
   .strict();
 

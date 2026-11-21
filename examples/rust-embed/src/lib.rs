@@ -226,7 +226,7 @@ impl Game {
     pub fn fire(&mut self, event: GameEvent) {
         let GameEvent::MonsterSlain { monster, by } = event;
         let landing = ArrivedRecord { record_type: Some("Monster".into()), fields: serde_json::json!({ "Name": monster, "Slayer": by }), unknown: Vec::new() };
-        let arrival = PlanArrival { edge: "Slain".into(), key: None, landing, parents: Vec::new(), taken_applied: false };
+        let arrival = PlanArrival { edge: "Slain".into(), key: None, landing, parents: Vec::new(), taken_applied: false, scoped: false };
         let now_ms = self.clock.epoch_ms();
         let mut functions = Vec::new();
         for listen in self.listens.iter().filter(|l| l.adapter == "world" && l.edge == "Slain") {

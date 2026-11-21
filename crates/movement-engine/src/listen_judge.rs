@@ -9,7 +9,10 @@
 //! host resolves by listing whose record the listen's last edge carries, the
 //! carried record preferred to the listing, which a host that lists no
 //! members (an embedded one) cannot do. Any other hop the host resolves is
-//! the host's scope check. A hop's checked part is
+//! the host's scope check: the judge cannot see that hop's record, so it
+//! judges such an arrival only when its host says it made the check
+//! (`scoped`), and otherwise leaves it undecided rather than fire it under
+//! every record the hop lists. A hop's checked part is
 //! always evaluated, and its taken part too unless the arrival's module says
 //! it applied it: the host re-checks every conjunct the module did not
 //! confirm it took.
@@ -76,6 +79,13 @@ pub struct PlanArrival {
     /// subscription); absent, it did not, and the judge evaluates them.
     #[serde(default)]
     pub taken_applied: bool,
+    /// Its host kept it to the records the plan's resolved hops list: it
+    /// listed each such hop's members, kept those that match, and hands the
+    /// judge only an arrival under one of them, as listen-fire does. Absent,
+    /// a resolved hop whose record the arrival does not carry cannot be
+    /// judged, and the arrival is undecided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scoped: bool,
 }
 
 /// A record an arrival carries, its landing or a parent: the record type its
@@ -369,6 +379,11 @@ fn judge_traversal(whole: &ListenPlan, plan: &ListenPlan, arrival: &PlanArrival,
     }
     let records: Vec<Option<Js>> = carried.iter().map(|record| record.map(|record| js_of_json(&record.fields))).collect();
     let unknown: Vec<&[String]> = carried.iter().map(|record| record.map_or(&[][..], |record| record.unknown.as_slice())).collect();
+    if !arrival.scoped
+        && let Some(reason) = unscoped(whole, plan)
+    {
+        open.get_or_insert(Open::Unknown(UndecidedReason::Unjudgeable(reason)));
+    }
     let judge = Judge { plan, records: &records, unknown: &unknown, judging };
     for (i, hop) in plan.hops.iter().enumerate().filter(|(i, hop)| judged_here(plan, *i, hop)) {
         match judge.hop(i, hop, arrival.taken_applied) {
@@ -397,6 +412,27 @@ fn judged_here(plan: &ListenPlan, i: usize, hop: &PlanHop) -> bool {
         HopJudged::Resolved => carries_hop(plan, i),
         HopJudged::None => false,
     }
+}
+
+/// Why an arrival its host did not scope cannot be judged by `plan` (the
+/// listen `whole`'s own traversal, or one member's): a hop its host lists
+/// whose record the arrival does not carry, which only a host that lists
+/// its members can judge. None when the plan has no such hop.
+fn unscoped(whole: &ListenPlan, plan: &ListenPlan) -> Option<String> {
+    let mut edges: Vec<&str> = Vec::new();
+    for (i, hop) in plan.hops.iter().enumerate() {
+        if hop.judged == HopJudged::Resolved && !carries_hop(plan, i) && !edges.contains(&hop.edge.as_str()) {
+            edges.push(&hop.edge);
+        }
+    }
+    (!edges.is_empty()).then(|| {
+        let edges: Vec<String> = edges.iter().map(|edge| format!("`{edge}`")).collect();
+        format!(
+            "the listen that fires {} filters {} by a WHERE its module's arrivals do not carry the record for: only a host that lists those members, and keeps this arrival to the ones that match, can judge it, and this one did not say it did (`scoped`)",
+            whole.movement,
+            edges.join(", ")
+        )
+    })
 }
 
 /// Whether the listen's last edge carries hop `i`'s record: the k-th hop on
@@ -794,7 +830,7 @@ mod tests {
             let name = case["case"].as_str().unwrap();
             let hop = json!({ "edge": "Records", "from": "", "to": "Record", "alias": "r", "taken": case["filter"], "judged": "arrival" });
             let plan: ListenPlan = serde_json::from_value(json!({ "movement": "m", "connection": "c", "adapter": "a", "hops": [hop] })).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let arrival = PlanArrival { edge: "Records".into(), key: None, landing: ArrivedRecord { record_type: Some("Record".into()), fields: case["fields"].clone(), unknown: Vec::new() }, parents: Vec::new(), taken_applied: false };
+            let arrival = PlanArrival { edge: "Records".into(), key: None, landing: ArrivedRecord { record_type: Some("Record".into()), fields: case["fields"].clone(), unknown: Vec::new() }, parents: Vec::new(), taken_applied: false, scoped: false };
             let fires = judge_arrival(&plan, &arrival, Judging { now_ms: 0.0, answers: &PluginAnswers::default() }) == Verdict::Fires;
             assert_eq!(fires, case["holds"].as_bool().unwrap(), "{name}");
         }
@@ -843,7 +879,7 @@ mod tests {
         // Onto a union: the landing's own type.
         let onto = plans("listen to crm-[t:Things WHERE t.Name == \"Ann\"]-> fire g\n");
         assert_eq!(onto[0].members.iter().map(|m| m.hops[0].to.as_str()).collect::<Vec<_>>(), ["Person", "Company"]);
-        let thing = |record_type: &str, name: &str| PlanArrival { edge: "Things".into(), key: None, landing: record(record_type, json!({"Name": name})), parents: Vec::new(), taken_applied: false };
+        let thing = |record_type: &str, name: &str| PlanArrival { edge: "Things".into(), key: None, landing: record(record_type, json!({"Name": name})), parents: Vec::new(), taken_applied: false, scoped: false };
         assert_eq!(verdict(&onto, &thing("Person", "Ann")), json!({"fires": true}));
         assert_eq!(verdict(&onto, &thing("Company", "Ann")), json!({"fires": true}));
         assert_eq!(verdict(&onto, &thing("Company", "Bo")), json!({"skips": 0}), "the member it is of judges its filter");
@@ -856,7 +892,7 @@ mod tests {
 
         // Through a union: the parent the arrival carries.
         let through = plans("listen to crm-[:Subjects]->-[:Notes]-> fire f\n");
-        let note = |parent: &str| PlanArrival { edge: "Notes".into(), key: None, landing: record("Note", json!({"Text": "hi"})), parents: vec![Some(record(parent, json!({"Name": "Acme"})))], taken_applied: false };
+        let note = |parent: &str| PlanArrival { edge: "Notes".into(), key: None, landing: record("Note", json!({"Text": "hi"})), parents: vec![Some(record(parent, json!({"Name": "Acme"})))], taken_applied: false, scoped: false };
         assert_eq!(verdict(&through, &note("Company")), json!({"fires": true}));
         assert_eq!(verdict(&through, &note("Person")), json!({"fires": true}));
         assert_eq!(
@@ -891,7 +927,7 @@ mod tests {
     /// module did not filter.
     fn message(channel: &str, name: &str, email: &str) -> PlanArrival {
         let fields = json!({ "Id": "m1", "Channel": channel, "Name": name, "User Email": email });
-        PlanArrival { edge: "Messages".into(), key: None, landing: ArrivedRecord { record_type: Some("Message".into()), fields, unknown: Vec::new() }, parents: Vec::new(), taken_applied: false }
+        PlanArrival { edge: "Messages".into(), key: None, landing: ArrivedRecord { record_type: Some("Message".into()), fields, unknown: Vec::new() }, parents: Vec::new(), taken_applied: false, scoped: false }
     }
 
     fn answered(email: &str, answer: PluginAnswer) -> PluginAnswers {

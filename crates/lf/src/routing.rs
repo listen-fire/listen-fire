@@ -202,6 +202,11 @@ impl Listen {
             landing,
             parents: arrival.parents.iter().map(arrived).collect(),
             taken_applied: arrival.taken_applied,
+            // listen-fire keeps an arrival to the records its listen's
+            // resolved hops list before it runs it (`FileSet::watches_under`,
+            // where a delivery's runs start and where one is replayed), so
+            // a verdict judged before that check starts nothing it refuses.
+            scoped: true,
         }))
     }
 

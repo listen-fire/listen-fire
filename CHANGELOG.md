@@ -20,6 +20,8 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+- The listen judge answers undecided, where it answered fires, for a listen whose earlier hop is filtered by a WHERE the arrival does not carry the record for (a `resolved` hop the plan's `carries` does not name), unless the host says it kept the arrival to the records that hop lists (`scoped: true` on the judge's arrival, `delivery.scoped` on `listenFires`, `PlanArrival::scoped` in Rust). A host that did not scope such an arrival fired the listen under every member: a hit by a cursed sword and one by its uncursed twin both fired `listen to world-[t:Things WHERE t.Tag == "cursed"]->-[:HitsDealt]-> fire struck`. No program's meaning changes: the filter always said only the cursed sword. `listen-fire` scopes arrivals itself, and runs exactly what it ran; the embed kit refuses such a listen at save, as before. A Rust embedder building a `PlanArrival` by its fields adds `scoped`.
+
 ## [0.16.0] - 2026-11-13
 
 A new compatibility key. A type can carry brands, a listen's filter and a wait's `WHERE` can call a pure function (a built-in, or a plugin member that declares itself pure) and the judge asks the host for its answer, and who acted is a claim a module publishes where `Actor`, `@user_*` and `@actor_*` stood. **Which pins it reads:** `0.16.x` only; a project or automation pinned to `0.15.x` is refused by name ("validate it under 0.16.0 and upgrade it"). **To upgrade:** run `listen-fire upgrade`; it reports each break below as a refusal or a warning for the author to answer, and moves the pin once every file checks clean (`--all` accepts the warnings). See `docs/language/migrating-to-0.16.md`.

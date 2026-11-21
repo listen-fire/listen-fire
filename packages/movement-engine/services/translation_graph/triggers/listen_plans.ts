@@ -204,8 +204,14 @@ export function plannedListensOf(input: { file: string; program: Program; plans:
  * verdict runs nothing, and the host says why. A listen whose filter calls a
  * host function asks it (`{asks}`) until `answers` answer what it reached;
  * one that calls none never asks.
+ *
+ * A hop its plan marks `resolved` whose record the arrival does not carry
+ * is the host's to judge, not this call's: the host lists that hop's members,
+ * keeps those that match, and passes `delivery.scoped` only for an arrival
+ * under one of them (its `key`), as listen-fire does. Without `scoped`, such
+ * a listen's verdict is undecided, never a fire under every member.
  */
-export function listenFires(listen: PlannedListen, arrival: Arrival, delivery: { adapterType: string; credentialName?: string }, nowMs: number, answers?: PluginAnswers): Judgement | null {
+export function listenFires(listen: PlannedListen, arrival: Arrival, delivery: { adapterType: string; credentialName?: string; scoped?: boolean }, nowMs: number, answers?: PluginAnswers): Judgement | null {
   const { plan } = listen;
   if ('gone' in arrival || plan.adapter !== delivery.adapterType || lastEdgeOf(plan) !== arrival.edge) return null;
   if (!listenHearsCredential(listen.credentialName, delivery.credentialName) || arrival.notFor === listen.pipeline) return null;
@@ -217,6 +223,7 @@ export function listenFires(listen: PlannedListen, arrival: Arrival, delivery: {
       landing: arrivedRecord(arrival.landing),
       ...(arrival.parents !== undefined ? { parents: arrival.parents.map((parent) => (parent === null ? null : arrivedRecord(parent))) } : {}),
       ...(arrival.takenApplied === true ? { takenApplied: true } : {}),
+      ...(delivery.scoped === true ? { scoped: true } : {}),
     },
     { nowMs, ...(answers !== undefined ? { answers } : {}) },
   );
