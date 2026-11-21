@@ -130,6 +130,10 @@ pub struct Checker<'c> {
     /// What the walk resolved, noted for the story analysis (crate::story);
     /// `None`, and nothing noted, unless a story was asked for.
     pub story: Option<Box<crate::story::Recording>>,
+    /// Each walk from a connection typed in the program's own text, by the
+    /// span of the slot or head it is in (crate::walk_list); `None`, and
+    /// nothing noted, unless they were asked for.
+    pub(crate) walks: Option<Vec<(Span, crate::walk_list::NotedWalk)>>,
 }
 
 /// What a closure's caller supplies (`checkClosure`'s `suppliedParams`): the
@@ -298,6 +302,7 @@ impl<'c> Checker<'c> {
             packages: Default::default(),
             extents: Vec::new(),
             story: None,
+            walks: None,
         }
     }
 

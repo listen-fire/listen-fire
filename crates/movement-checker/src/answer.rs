@@ -178,12 +178,12 @@ impl Checker<'_> {
     }
 }
 
-/// `checkAnswer`: `{diagnostics, stamps, link?, listens?}` for `program`, as the
+/// `checkAnswer`: `{diagnostics, stamps, link?, listens?, walks?}` for `program`, as the
 /// TypeScript's check answers the engine. A stamp whose node is not where
 /// the walk recorded it is left out, and named in `unplaced` for a test to
 /// find (never sent).
 pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> Answer {
-    let (diagnostics, mut checker) = crate::run_check(program, catalog, options);
+    let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, crate::Noting { story: false, walks: true });
     checker.stamp_wait_entries();
     let listens = checker.listens.take_plans();
     checker.stamp_carried_awaits(program, &listens);
@@ -210,7 +210,8 @@ pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: Check
     }
     let link = link.map(|link| link_json(link, catalog));
     let unwatched = checker.listens.take_unwatched();
-    Answer { diagnostics, stamps, link, listens, unwatched, unplaced }
+    let walks = crate::walk_list::function_walks(program, checker.walks.as_deref().unwrap_or_default());
+    Answer { diagnostics, stamps, link, listens, walks, unwatched, unplaced }
 }
 
 /// What `check_answer` answers.
@@ -220,6 +221,9 @@ pub struct Answer {
     pub link: Option<Json>,
     /// How the host watches each `listen to <traversal>`, in source order.
     pub listens: Vec<movement_parser::listen_plan::ListenPlan>,
+    /// Each walk a function of the program makes from a connection
+    /// (crate::walk_list).
+    pub walks: Vec<crate::walk_list::FunctionWalk>,
     /// Where each `listen to <traversal>` the check refuses is written: it
     /// has no plan, so no host watches it (never sent).
     pub unwatched: Vec<movement_parser::ast::Span>,
@@ -235,6 +239,9 @@ impl Answer {
         }
         if !self.listens.is_empty() {
             answer["listens"] = serde_json::to_value(&self.listens).expect("a plan is always JSON");
+        }
+        if !self.walks.is_empty() {
+            answer["walks"] = serde_json::to_value(&self.walks).expect("a walk is always JSON");
         }
         answer
     }

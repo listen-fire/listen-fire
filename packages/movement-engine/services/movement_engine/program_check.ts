@@ -25,6 +25,7 @@
 // is the right-hand side the call reads as, `start` and `end` its extent in
 // the slot's text (UTF-16 offsets).
 
+import { functionWalkSchema } from 'engine-contracts';
 import {
   LANGUAGE_VERSION,
   languageVersionDiagnostic,
@@ -33,6 +34,7 @@ import {
 } from 'movement-lang';
 import { rustParseProgram } from 'movement-lang/parser/rust_parser';
 
+import type { FunctionWalk } from 'engine-contracts';
 import type { CatalogSnapshot, CheckAnswer, Diagnostic, LanguageVersion, Program } from 'movement-lang';
 
 import { MovementEngineError } from './errors';
@@ -103,6 +105,15 @@ export function checkAnswerInRust(input: CheckInput): CheckAnswer {
   });
   throwIfBlocking(answer.diagnostics);
   return answer;
+}
+
+/** Each walk a function of the checked program makes from a connection, as
+ *  its check answers them (`walks`), in the order the check typed them: a
+ *  host reads which lookups its modules will be asked, and with
+ *  `isPurePredicate` whether a hop's WHERE is handed to the module. None
+ *  when it makes none. */
+export function functionWalksOf(answer: CheckAnswer): FunctionWalk[] {
+  return answer.walks === undefined ? [] : functionWalkSchema.array().parse(answer.walks);
 }
 
 /** MOVENG_CHECK for any blocking diagnostic: error severity, except the

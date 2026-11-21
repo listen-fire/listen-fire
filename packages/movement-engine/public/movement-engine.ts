@@ -26,6 +26,7 @@ export * as programCheck from '../services/movement_engine/program_check';
 export {
   checkAnswerInRust,
   checkPinnedInRust,
+  functionWalksOf,
   parsePinned,
   throwIfBlocking,
   type CheckAnswer,
@@ -35,6 +36,7 @@ export {
   type Stamp,
 } from '../services/movement_engine/program_check';
 export { checkInputOf } from '../services/movement_engine/rust_run';
+export type { FunctionWalk, WalkHop } from 'engine-contracts';
 
 /** This release of the engine, which is the language it reads
  *  (`LANGUAGE_VERSION`): a run pinned to a release of another compatibility

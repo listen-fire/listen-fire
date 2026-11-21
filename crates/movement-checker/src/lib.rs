@@ -23,6 +23,7 @@ pub mod slots;
 pub mod story;
 pub mod types;
 mod version;
+pub mod walk_list;
 
 pub use diagnostic::{Diagnostic, Severity};
 
@@ -54,17 +55,27 @@ pub fn check_program(program: &Program, catalog: &CatalogSnapshot, options: Chec
 /// own release's language: a pin is the host's to hold to the rule before
 /// asking (`language_version_diagnostic`).
 pub(crate) fn run_check<'c>(program: &Program, catalog: &'c CatalogSnapshot, options: CheckOptions<'c>) -> (Vec<Diagnostic>, checker::Checker<'c>) {
-    run_check_with(program, catalog, options, false)
+    run_check_with(program, catalog, options, Noting::default())
 }
 
-/// `run_check`, with the story's recorder on when `story` (crate::story).
-pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot, options: CheckOptions<'c>, story: bool) -> (Vec<Diagnostic>, checker::Checker<'c>) {
+/// What a check notes besides its diagnostics, each off unless asked for.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Noting {
+    /// The story's recording (crate::story).
+    pub story: bool,
+    /// Each function's walks from a connection (crate::walk_list).
+    pub walks: bool,
+}
+
+/// `run_check`, noting what `noting` asks for.
+pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot, options: CheckOptions<'c>, noting: Noting) -> (Vec<Diagnostic>, checker::Checker<'c>) {
     let resolves_files = catalog.files.is_some();
     let mut link = resolves_files.then(|| families::imports::link_imports(program, catalog));
     let problems = link.as_mut().map(|l| std::mem::take(&mut l.problems)).unwrap_or_default();
     let mut checker = checker::Checker::new(catalog, &options, resolves_files);
     checker.imports = families::imports::ImportState::new(link);
-    checker.story = story.then(Box::default);
+    checker.story = noting.story.then(Box::default);
+    checker.walks = noting.walks.then(Vec::new);
     checker.last_import = program.statements.iter().rev().find_map(|s| match s {
         movement_parser::ast::Statement::Import(import) => Some(import.span),
         _ => None,

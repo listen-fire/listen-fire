@@ -132,14 +132,16 @@ export interface LinkData {
 }
 
 /** The check as the engine's `check.program` request is answered: every
- *  diagnostic, the import link, the checker's stamps, and a plan per
- *  `listen to <traversal>` that checked clean (absent when there is none),
- *  as JSON: the engine reads them (`listenPlansOf`). */
+ *  diagnostic, the import link, the checker's stamps, a plan per
+ *  `listen to <traversal>` that checked clean, and each walk a function makes
+ *  from a connection (each absent when there is none), as JSON: the engine
+ *  reads them (`listenPlansOf`, `functionWalksOf`). */
 export interface CheckAnswer {
   diagnostics: Diagnostic[];
   link?: LinkData;
   stamps: Stamp[];
   listens?: unknown[];
+  walks?: unknown[];
 }
 
 /** `checkSourceInRust` as data (crates/movement-checker/src/answer.rs). */
@@ -157,6 +159,7 @@ export function checkAnswerInRust(source: string, snapshot: CatalogSnapshot, opt
     stamps: json.stamps.map(stampOf),
     ...(json.link !== undefined ? { link: linkOf(json.link) } : {}),
     ...(Array.isArray(json.listens) ? { listens: json.listens } : {}),
+    ...(Array.isArray(json.walks) ? { walks: json.walks } : {}),
   };
 }
 

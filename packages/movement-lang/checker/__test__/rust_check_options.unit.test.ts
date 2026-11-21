@@ -96,6 +96,30 @@ describe('the Rust checker through its binding', () => {
     expect(refused.loc).toBeUndefined();
   });
 
+  it("answers each function's walks from a connection, and none written in text", () => {
+    const source =
+      'import { slack } from adapters\ns = connect slack\nfunction f() {\n  n = count(s-[m:Messages WHERE m.Channel == "general"]->)\n  t = "s-[m:Messages]->"\n  return n\n}\n';
+    const answer = checkAnswerInRust(source, SNAPSHOT, { languageVersion: LANGUAGE_VERSION });
+    expect(answer.diagnostics.filter((d) => d.severity === undefined)).toEqual([]);
+    expect(answer.walks).toEqual([
+      {
+        movement: 'f',
+        connection: 's',
+        adapter: 'slack',
+        hops: [
+          {
+            edge: 'Messages',
+            from: '',
+            to: 'Message',
+            alias: 'm',
+            filter: { type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'Channel', fieldOnly: true }, right: { type: 'static', value: 'general' } },
+          },
+        ],
+        span: { start: { line: 4, col: 7 }, end: expect.any(Object) },
+      },
+    ]);
+  });
+
   it("names the library a diagnostic came from in `file`", () => {
     const found = checkSourceInRust('import { helper } from "lib/broken"\nfunction go(t: <text>) {\n  x = 1\n}\n', SNAPSHOT, { languageVersion: LANGUAGE_VERSION });
     expect(found).toEqual([expect.objectContaining({ code: 'MOV_IMPORT_FILE_INVALID', file: 'lib/broken' })]);

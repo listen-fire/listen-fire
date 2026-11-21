@@ -155,6 +155,8 @@ pub struct Observed {
     /// `exists` (its start, then each landing), or a source a built-in
     /// declares it reads (`files`).
     pub(crate) reads: Vec<Vec<Option<String>>>,
+    /// Each walk from a connection, outermost first (crate::walk_list).
+    pub(crate) walks: Vec<crate::walk_list::NotedWalk>,
 }
 
 /// `instanceOfType`: the system a position is in, by its binding's name.
@@ -260,7 +262,7 @@ fn symbol_kind_name(kind: SymbolKind) -> &'static str {
     }
 }
 
-fn contains(outer: &Span, inner: &Span) -> bool {
+pub(crate) fn contains(outer: &Span, inner: &Span) -> bool {
     let before = |a: movement_parser::ast::Loc, b: movement_parser::ast::Loc| (a.line, a.col) <= (b.line, b.col);
     before(outer.start, inner.start) && before(inner.end, outer.end)
 }
@@ -339,12 +341,23 @@ impl Checker<'_> {
 
     /// The walk a typing is about to make inside an expression is observed.
     pub(crate) fn observing(&self) -> Option<Box<Observed>> {
-        self.recording().then(Box::default)
+        (self.recording() || self.listing_walks()).then(Box::default)
+    }
+
+    /// Whether the walks typed now are listed: they were asked for, and this
+    /// is the program's own text walked for its diagnostics (as `recording`).
+    fn listing_walks(&self) -> bool {
+        self.walks.is_some() && self.type_only == 0 && self.imports.current_path().is_none()
     }
 
     /// Notes what a typing of the slot at `span` observed.
     pub(crate) fn record_observed(&mut self, span: Span, scope: ScopeId, observed: Option<Box<Observed>>) {
-        let Some(observed) = observed else { return };
+        let Some(mut observed) = observed else { return };
+        if self.listing_walks()
+            && let Some(walks) = self.walks.as_mut()
+        {
+            walks.extend(std::mem::take(&mut observed.walks).into_iter().map(|walk| (span, walk)));
+        }
         let Some(recording) = self.recorder() else { return };
         if observed.ai || observed.now || !observed.reads.is_empty() {
             recording.sites.push(EffectSite { span, ai: observed.ai, now: observed.now, reads: observed.reads });
@@ -541,7 +554,7 @@ pub fn refused_story_analysis(pin: &str) -> Option<Json> {
 
 /// Checks `program` with the recorder on, and answers what the walk recorded.
 pub fn analyze_story(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> StoryAnalysis {
-    let (diagnostics, checker) = crate::run_check_with(program, catalog, options, true);
+    let (diagnostics, checker) = crate::run_check_with(program, catalog, options, crate::Noting { story: true, walks: false });
     let json = Writer::new(&checker, program).write();
     StoryAnalysis { diagnostics, json }
 }

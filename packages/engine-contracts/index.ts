@@ -23,6 +23,7 @@ export * from './expression/schemas';
 // (zod-inferred) types, as it did before, so the two stars do not collide.
 export type { FilterOperator, TraversalStep } from './expression/schemas';
 export * from './file_ref';
+export * from './function_walk';
 export * from './guids';
 export * from './handbook_section';
 export * from './host_families';

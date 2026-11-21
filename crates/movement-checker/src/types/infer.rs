@@ -783,6 +783,11 @@ impl<'a> Typing<'a> {
 
     /// `walkSteps`: where a walk from `start` lands, its aliases bound.
     pub fn walk_steps(&mut self, start: Option<Position>, steps: &[TraversalStep], awaited: bool) -> Option<Position> {
+        // A walk from a connection is listed before the walks its WHEREs make.
+        let listed = match (&self.observed, &start) {
+            (Some(observed), Some(Position::Meta { .. })) if !self.describing && !self.address => Some((observed.walks.len(), start.clone())),
+            _ => None,
+        };
         let mut root = self.step_root.take();
         let mut landings = Vec::new();
         let mut current = start;
@@ -856,6 +861,12 @@ impl<'a> Typing<'a> {
             landings.push(current.clone());
         }
         self.awaited = awaited;
+        if let Some((at, start)) = listed
+            && let Some(walk) = crate::walk_list::noted(start.as_ref(), steps, &landings, awaited)
+            && let Some(observed) = self.observed.as_mut()
+        {
+            observed.walks.insert(at, walk);
+        }
         self.last_edge_schema = last_edge_schema;
         self.last_landings = landings;
         self.last_ordering = ordering;
