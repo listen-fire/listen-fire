@@ -146,7 +146,7 @@ fn check_text(source: &str, catalog: &CatalogSnapshot, from_pin: Option<&str>) -
     let options = CheckOptions { upgrading_from: from_pin, limiting_function: None, zones: &NativeZones };
     match movement_checker::check_source(source, catalog, options) {
         Ok(diagnostics) => diagnostics,
-        Err(refusal) => parse_refusal(refusal.message, 1, 1),
+        Err(refusal) => parse_refusal(refusal.message, refusal.loc.line, refusal.loc.col),
     }
 }
 

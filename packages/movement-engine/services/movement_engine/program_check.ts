@@ -53,7 +53,8 @@ export interface CheckInput {
   upgradingFrom?: LanguageVersion;
 }
 
-/** The pin, the parse: MOVENG_LANGUAGE_VERSION or MOVENG_PARSE. */
+/** The pin, the parse: MOVENG_LANGUAGE_VERSION, or MOVENG_PARSE with where
+ *  the parser stopped as its details (`{ loc }`, 1-based). */
 export function parsePinned(input: Pick<CheckInput, 'source' | 'languageVersion'>): Program {
   const languageVersion = input.languageVersion ?? LANGUAGE_VERSION;
   // The pin is answered before the source is read: a version this release
@@ -68,7 +69,7 @@ export function parsePinned(input: Pick<CheckInput, 'source' | 'languageVersion'
   const parsed = rustParseProgram(input.source, languageVersion);
   if (!parsed.ok) {
     const { message, loc } = parsed.refusal;
-    throw new MovementEngineError('MOVENG_PARSE', `${message} (line ${loc.line}, col ${loc.col})`);
+    throw new MovementEngineError('MOVENG_PARSE', `${message} (line ${loc.line}, col ${loc.col})`, { loc });
   }
   return parsed.value;
 }

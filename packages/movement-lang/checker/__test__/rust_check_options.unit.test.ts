@@ -1,11 +1,12 @@
 // What the TypeScript binding hands the Rust checker and reads back beyond a
 // diagnostic's code and message: the plugin a host limits a listen's senders
 // with (`limitingFunction`), which puts the check in an open listen's fix on
-// an upgrade, and the library a diagnostic came from (`file`).
+// an upgrade, the library a diagnostic came from (`file`), and where a source
+// that does not parse was refused (`loc`).
 
 import { LANGUAGE_VERSION } from '../../language_version';
 import type { CatalogSnapshot } from '../../service/snapshot';
-import { checkSourceInRust } from '../rust_checker';
+import { RustCheckRefused, checkAnswerInRust, checkSourceInRust } from '../rust_checker';
 
 const EMAIL = { kind: 'branded', of: 'text', brands: ['claim:email/address'] };
 
@@ -68,6 +69,31 @@ describe('the Rust checker through its binding', () => {
     expect(errors).toEqual([]);
     const refused = checkSourceInRust(source.replace('l[0] != null && low', 'l[1] != null && low'), SNAPSHOT, { languageVersion: LANGUAGE_VERSION }).filter((d) => d.severity === undefined);
     expect(refused.map((d) => d.code)).toEqual(['MOV_ABSENT_REQUIRED']);
+  });
+
+  it('refuses a source that does not parse at its line and column, from the check and its answer alike', () => {
+    const broken = 'function f() {\n  x = \n}\n';
+    for (const check of [checkSourceInRust, checkAnswerInRust]) {
+      let refused: unknown;
+      try {
+        check(broken, SNAPSHOT, { languageVersion: LANGUAGE_VERSION });
+      } catch (error) {
+        refused = error;
+      }
+      expect(refused).toBeInstanceOf(RustCheckRefused);
+      expect(refused).toMatchObject({ message: "Expected a value after '=' at line 2, column 7", loc: { line: 2, col: 7 } });
+    }
+  });
+
+  it('refuses a snapshot that does not load at no place in the source', () => {
+    let refused: unknown;
+    try {
+      checkSourceInRust('function f() {}\n', JSON.parse('{"adapters": 1}'), { languageVersion: LANGUAGE_VERSION });
+    } catch (error) {
+      refused = error;
+    }
+    if (!(refused instanceof RustCheckRefused)) throw new Error(`not a refusal: ${String(refused)}`);
+    expect(refused.loc).toBeUndefined();
   });
 
   it("names the library a diagnostic came from in `file`", () => {

@@ -36,6 +36,19 @@ describe('public entries', () => {
     expect(engine.ENGINE_VERSION).toMatch(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
   });
 
+  it('refuses a source that does not parse at the line and column it stopped at', () => {
+    const refused = (() => {
+      try {
+        engine.parsePinned({ source: 'function f() {\n  x = \n}\n' });
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(refused).toBeInstanceOf(errors.MovementEngineError);
+    expect(refused).toMatchObject({ code: 'MOVENG_PARSE', message: expect.stringContaining('(line 2, col 7)'), details: { loc: { line: 2, col: 7 } } });
+  });
+
   it('the other entries carry their families', () => {
     expect(Object.keys(host.HOST_FAMILIES).length).toBeGreaterThan(0);
     expect(typeof host.adapterTable).toBe('function');

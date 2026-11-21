@@ -555,7 +555,7 @@ pub fn story_analysis_json(source: &str, catalog_json: &str, options: CheckOptio
     };
     match movement_parser::stmt::parse_program(&form_of_text(source), false) {
         Ok(program) => analyze_story(&program, &catalog, options).to_json(),
-        Err(e) => json!({ "error": { "message": format!("{} at line {}, column {}", e.message, e.loc.line, e.loc.col) } }),
+        Err(e) => crate::ParseRefusal::of(e).to_json(),
     }
 }
 

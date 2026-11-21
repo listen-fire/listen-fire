@@ -28,6 +28,13 @@ fn a_script_that_does_not_check_is_refused_before_it_runs() {
 }
 
 #[test]
+fn a_script_that_does_not_parse_is_refused_at_its_line() {
+    let broken = SCRIPT.replace("await sleep(1h)", "await sleep(1h");
+    let problems = Game::new(&broken).err().expect("refused");
+    assert!(problems.starts_with("7:17 MOV_PARSE"), "the refusal names the line and column it stopped at: {problems}");
+}
+
+#[test]
 fn a_listen_fires_only_on_a_monster_its_where_takes() {
     let dragons_only = SCRIPT.replace("listen to game-[:Slain]->", "listen to game-[m:Slain WHERE m.Name == \"Dragon\"]->");
     let mut game = Game::new(&dragons_only).expect("the script checks");

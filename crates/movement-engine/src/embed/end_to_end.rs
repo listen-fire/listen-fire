@@ -1719,3 +1719,16 @@ fn a_run_built_from_an_arrival_reads_its_landing() {
     let stamped = created.get("mutationContext").and_then(|context| context.get("occurredAt")).and_then(Data::as_text);
     assert_eq!(stamped, Some("2026-03-01T09:00:00.000Z"), "stamped with when it happened, not the run's now");
 }
+
+/// A source that does not parse is one problem, at the line and column the
+/// parser stopped at, as any other problem is.
+#[test]
+fn a_source_that_does_not_parse_is_refused_at_its_line_and_column() {
+    let source = movement("", "  x = \n  write game-[:notes]-> { Title: \"t\" }\n");
+    let problems = errors(&source);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let refused = &problems[0];
+    assert_eq!(refused.code, "MOV_PARSE");
+    assert!(refused.message.contains(&format!("at line {}, column {}", refused.line, refused.column)), "{refused:?}");
+    assert_eq!((refused.line, refused.column), (4, 7), "{refused:?}");
+}

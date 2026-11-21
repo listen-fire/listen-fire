@@ -29,17 +29,23 @@ export interface RustCheckOptions {
 }
 
 /** A source the Rust checker could not check: it does not parse, or the
- *  snapshot does not load. */
+ *  snapshot does not load. A source that does not parse is refused at `loc`,
+ *  where the parser stopped (1-based); a snapshot is refused at no place in
+ *  the source, and has none. */
 export class RustCheckRefused extends Error {
-  constructor(message: string) {
+  readonly loc?: Loc;
+
+  constructor(message: string, loc?: Loc) {
     super(message);
     this.name = 'RustCheckRefused';
+    this.loc = loc;
   }
 
-  /** The refusal an artifact's `{error: {message}}` reply carries. */
+  /** The refusal an artifact's `{error: {message, loc?}}` reply carries. */
   static of(json: unknown): RustCheckRefused {
     const error = isRecord(json) && isRecord(json.error) ? json.error : undefined;
-    return new RustCheckRefused(typeof error?.message === 'string' ? error.message : 'the Rust checker refused the check');
+    const message = typeof error?.message === 'string' ? error.message : 'the Rust checker refused the check';
+    return new RustCheckRefused(message, error?.loc !== undefined ? locOf(error.loc) : undefined);
   }
 }
 

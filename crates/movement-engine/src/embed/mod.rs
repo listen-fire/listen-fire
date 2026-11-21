@@ -164,7 +164,8 @@ impl Default for Catalog {
     }
 }
 
-/// One problem the checker found.
+/// One problem the checker found, at its line and column (1-based); a pin
+/// this release does not read is at neither (0, 0).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Problem {
     pub code: String,
@@ -192,7 +193,7 @@ pub fn check(source: &str, catalog: &Catalog, language_version: &str) -> Vec<Pro
     }
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
     match movement_checker::check_source(source, &catalog.snapshot, options) {
-        Err(refusal) => vec![Problem { code: "MOV_PARSE".into(), message: external(&refusal.message), line: 0, column: 0, severity: Severity::Error }],
+        Err(refusal) => vec![Problem { code: "MOV_PARSE".into(), message: external(&refusal.message), line: refusal.loc.line, column: refusal.loc.col, severity: Severity::Error }],
         Ok(diagnostics) => diagnostics
             .into_iter()
             .map(|d| Problem {
