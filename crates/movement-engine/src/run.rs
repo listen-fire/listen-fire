@@ -823,10 +823,10 @@ impl Run<'_> {
     }
 
     async fn execute(&self) -> Result<Json, Stop> {
-        let (movement, index, scope) = self.prepare().await?;
-        let path = format!("/statements/{index}/body");
+        let (movement, declaration, scope) = self.prepare().await?;
+        let path = format!("{declaration}/body");
         let ran = match &self.input.resume {
-            None => match self.enter_trigger(&format!("/statements/{index}"), &movement.params[0], &scope).await {
+            None => match self.enter_trigger(&declaration, &movement.params[0], &scope).await {
                 Ok(()) => self.body(&movement.body, &scope, &Address::default(), &path, 0).await.map(|flow| matches!(flow, Flow::Returned)),
                 Err(stop) => Err(stop),
             },
@@ -892,27 +892,41 @@ impl Run<'_> {
 
     // ── prepareMovement ──
 
-    async fn prepare(&self) -> Result<(MovementDeclaration, usize, Rc<Scope>), Stop> {
-        let file = Scope::of_file(DeclaringFile::Root);
+    /// The entry movement, the engine AST path of its declaration, and the
+    /// scope its body runs in, its parameter bound to the trigger.
+    async fn prepare(&self) -> Result<(MovementDeclaration, String, Rc<Scope>), Stop> {
+        let root = Scope::of_file(DeclaringFile::Root);
         let statements = &self.checked.root.program.statements;
         let mut movements = Vec::new();
         for statement in statements {
             if let Statement::Movement(m) = statement {
-                file.declare(m.name.clone(), Binding::Movement(Rc::new(MovementRef { name: m.name.clone(), file: DeclaringFile::Root })));
+                root.declare(m.name.clone(), Binding::Movement(Rc::new(MovementRef { name: m.name.clone(), file: DeclaringFile::Root })));
                 movements.push(m);
             }
         }
-        let movement = self.select_movement(&movements)?.clone();
-        let index = statements
-            .iter()
-            .position(|s| matches!(s, Statement::Movement(m) if m.name == movement.name && m.span == movement.span))
-            .expect("the movement picked is one of the program's");
+        let (movement, written, index) = match entry_of(&movements, self.input.movement_name.as_deref()) {
+            Some(movement) => {
+                let index = statements
+                    .iter()
+                    .position(|s| matches!(s, Statement::Movement(m) if m.name == movement.name && m.span == movement.span))
+                    .expect("the movement picked is one of the program's");
+                (movement.clone(), DeclaringFile::Root, index)
+            }
+            None => self.imported_entry()?,
+        };
         *self.movement_name.borrow_mut() = movement.name.clone();
         // The root's scope is the one a library's import of a name falls
         // back to only by name; it is set before the file statements run so
         // a library built meanwhile sees it.
-        *self.file_scope.borrow_mut() = Some(file.clone());
-        self.interpret_file(&DeclaringFile::Root, &file).await?;
+        *self.file_scope.borrow_mut() = Some(root.clone());
+        self.interpret_file(&DeclaringFile::Root, &root).await?;
+        // An imported entry runs in its library's scope, as a call to it
+        // does: its parameter's type names that file's connections.
+        let file = match &written {
+            DeclaringFile::Root => root.clone(),
+            DeclaringFile::Library(path) => self.library_scope(path).await?,
+        };
+        let declaration = crate::program::in_file(&written, &format!("/statements/{index}"));
         if movement.params.len() != 1 {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
@@ -988,7 +1002,7 @@ impl Run<'_> {
                     _ => event_get(&self.event, "payload"),
                 };
                 movement_scope.declare(param.name.clone(), Binding::Value(ValueBinding { value: payload, trail: Some(Trail::default()), many: false }));
-                return Ok((movement, index, movement_scope));
+                return Ok((movement, declaration, movement_scope));
             }
             _ => {
                 return Err(Stop::Thrown(Failure::unsupported(
@@ -1018,7 +1032,7 @@ impl Run<'_> {
         self.call_stack.borrow_mut().push(movement.name.clone());
         let movement_scope = file.child();
         movement_scope.declare(param.name.clone(), self.trigger_binding());
-        Ok((movement, index, movement_scope))
+        Ok((movement, declaration, movement_scope))
     }
 
     /// `interpretFileStatement` over a file's statements other than its
@@ -1145,16 +1159,35 @@ impl Run<'_> {
         }
     }
 
-    fn select_movement<'m>(&self, movements: &[&'m MovementDeclaration]) -> Result<&'m MovementDeclaration, Stop> {
-        entry_of(movements, self.input.movement_name.as_deref()).ok_or_else(|| {
+    /// The entry the root file does not declare: the movement its import
+    /// of the name binds (`import { frog } from "lib/frog"`, or `{ frog as
+    /// f }` fired as `f`), as the link resolved it, with its library and
+    /// its place there; else MOVENG_NOT_FOUND.
+    fn imported_entry(&self) -> Result<(MovementDeclaration, DeclaringFile, usize), Stop> {
+        let wanted = self.input.movement_name.as_deref().filter(|w| !w.is_empty());
+        let imports = self.checked.imports_of(&DeclaringFile::Root);
+        let movement = |import: &&crate::program::Import| import.kind == "movement";
+        let found = wanted.and_then(|wanted| {
+            imports.iter().filter(movement).find(|i| i.local == wanted).or_else(|| {
+                let folded = crate::js::to_lower_case(wanted);
+                imports.iter().filter(movement).find(|i| crate::js::to_lower_case(&i.local) == folded)
+            })
+        });
+        let declared = found.and_then(|import| {
+            let written = DeclaringFile::Library(import.file.clone());
+            let statements = &self.checked.file(&written)?.program.statements;
+            statements.iter().enumerate().find_map(|(index, s)| match s {
+                Statement::Movement(m) if m.name == import.name => Some((m.clone(), written.clone(), index)),
+                _ => None,
+            })
+        });
+        declared.ok_or_else(|| {
+            let found = self.checked.root.program.statements.iter().filter(|s| matches!(s, Statement::Movement(_))).count();
             Stop::Thrown(Failure::engine(
                 "MOVENG_NOT_FOUND",
-                match self.input.movement_name.as_deref() {
-                    Some(name) if !name.is_empty() => format!("no movement named '{name}' in this program"),
-                    _ => format!(
-                        "expected exactly one movement declaration (found {}) — pass movementName to pick one",
-                        movements.len()
-                    ),
+                match wanted {
+                    Some(name) => format!("no movement named '{name}' in this program"),
+                    None => format!("expected exactly one movement declaration (found {found}) — pass movementName to pick one"),
                 },
             ))
         })

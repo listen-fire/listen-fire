@@ -36,7 +36,7 @@ fn catalog(library: &str) -> Catalog {
 /// The library connects `chat` as `slack_a` and returns its `#general`.
 fn library(credential: &str) -> String {
     format!(
-        "import {{ chat }} from adapters\nimport {{ {credential} }} from credentials\nslack_a = connect chat using {credential}\nexport function general() {{\n  ch = only(slack_a-[c:Channels WHERE c.Name == \"general\"]->)\n  return ch\n}}\n"
+        "import {{ chat }} from adapters\nimport {{ {credential} }} from credentials\nslack_a = connect chat using {credential}\nexport function general() {{\n  ch = only(slack_a-[c:Channels WHERE c.Name == \"general\"]->)\n  return ch\n}}\nexport function answer(msg: <slack_a-[:Message]->>) {{\n  ch = general()\n  if (ch == null) {{ fail(\"no general\") }}\n  write ch-[:Messages]-> {{ Text: \"re ${{msg.Text}}\" }}\n}}\nexport function answer_later(msg: <slack_a-[:Message]->>) {{\n  await sleep(1h)\n  answer(msg)\n}}\n"
     )
 }
 
@@ -192,4 +192,52 @@ fn a_returned_record_parked_and_resumed_still_goes_to_the_system_it_came_from() 
         let [(instance, "createRecord", _)] = writes.as_slice() else { panic!("{:?}", chat.calls) };
         assert_eq!(*instance, "chat:other", "{connection}");
     }
+}
+
+/// A listen in the caller that fires the library's function by its import:
+/// `name` the function's name in the library, `local` the caller's for it.
+fn firing(name: &str, local: &str) -> String {
+    let imported = if name == local { name.to_string() } else { format!("{name} as {local}") };
+    format!("import {{ chat }} from adapters\nimport {{ team }} from credentials\nimport {{ {imported} }} from \"lib/channels\"\nslack_b = connect chat using team\nlisten to slack_b-[:Message]-> fire {local}\n")
+}
+
+fn fired(source: String, function: &str) -> RunInput {
+    input("team", source).function(function)
+}
+
+/// The text of each message written, with the workspace it went to.
+fn posted(chat: &Chat) -> Vec<(String, String)> {
+    chat.writes().into_iter().map(|(instance, _, args)| (instance.to_string(), args.get("fields").and_then(|f| f.get("Text")).and_then(Data::as_text).unwrap_or_default().to_string())).collect()
+}
+
+#[test]
+fn a_listen_fires_an_imported_function_in_its_library_s_scope() {
+    for (name, local) in [("answer", "answer"), ("answer", "reply")] {
+        let input = fired(firing(name, local), local);
+        let mut chat = Chat::default();
+        let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut chat), &input)));
+        assert_eq!(ran.function, name, "the run names the function it ran");
+        assert_eq!(posted(&chat), [("chat:team".to_string(), "re hello".to_string())], "{local}");
+    }
+}
+
+#[test]
+fn an_imported_function_that_parks_resumes_in_its_library() {
+    let input = fired(firing("answer_later", "later"), "later");
+    let (mut chat, mut parks) = (Chat::default(), super::end_to_end::Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut chat).store(&mut parks), &input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    assert_eq!(posted(&chat), []);
+    let timer = parks.timers.remove(0);
+    let resumed = block_on(resume(&mut Hosts::new().adapters(&mut chat).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap();
+    assert!(matches!(resumed, Outcome::Finished(_)), "{resumed:?}");
+    assert_eq!(posted(&chat), [("chat:team".to_string(), "re hello".to_string())]);
+}
+
+#[test]
+fn a_name_neither_declared_nor_imported_is_still_not_found() {
+    let input = fired(firing("answer", "answer"), "nobody");
+    let failed = block_on(run(&mut Hosts::new().adapters(&mut Chat::default()), &input)).unwrap();
+    let Outcome::Failed(failure) = failed else { panic!("{failed:?}") };
+    assert_eq!((failure.code.as_deref(), failure.message.as_str()), (Some("MOVENG_NOT_FOUND"), "no movement named 'nobody' in this program"));
 }

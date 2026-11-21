@@ -131,15 +131,12 @@ impl Checker<'_> {
     /// After the walk: on the parameter of the function each of `plans`
     /// fires, the edges awaited off each record type its arrivals carry (the
     /// type its carried hop lands on), by that type. A function fired by
-    /// several listens holds what each carries.
+    /// several listens holds what each carries. An imported function's
+    /// parameter is stamped in its library, where its run enters.
     pub(crate) fn stamp_carried_awaits(&mut self, program: &Program, plans: &[ListenPlan]) {
-        let mut on_params: Vec<(Span, BTreeMap<String, BTreeSet<String>>)> = Vec::new();
+        let mut on_params: Vec<(StampSite, BTreeMap<String, BTreeSet<String>>)> = Vec::new();
         for plan in plans.iter().flat_map(ListenPlan::member_plans) {
-            let fired = program.statements.iter().find_map(|s| match s {
-                Statement::Movement(declared) if declared.name == plan.movement => declared.params.first(),
-                _ => None,
-            });
-            let Some(param) = fired else { continue };
+            let Some(param) = self.fired_parameter(program, &plan.movement) else { continue };
             for carried in &plan.carries {
                 let Some(hop) = plan.hops.iter().find(|hop| &hop.edge == carried) else { continue };
                 let edges: BTreeSet<String> =
@@ -147,20 +144,38 @@ impl Checker<'_> {
                 if edges.is_empty() {
                     continue;
                 }
-                let at = match on_params.iter().position(|(span, _)| *span == param.span) {
+                let at = match on_params.iter().position(|(site, _)| *site == param) {
                     Some(at) => at,
                     None => {
-                        on_params.push((param.span, BTreeMap::new()));
+                        on_params.push((param.clone(), BTreeMap::new()));
                         on_params.len() - 1
                     }
                 };
                 on_params[at].1.entry(hop.to.clone()).or_default().extend(edges);
             }
         }
-        for (span, by_type) in on_params {
+        for (site, by_type) in on_params {
             let by_type = by_type.into_iter().map(|(record_type, edges)| (record_type, edges.into_iter().collect())).collect();
-            self.stamp_at(StampSite::in_program(span), StampKind::CarriedAwaits(by_type));
+            self.stamp_at(site, StampKind::CarriedAwaits(by_type));
         }
+    }
+
+    /// Where the parameter of the function `name` is declared: in `program`,
+    /// else in the library the program's import of `name` resolves to.
+    fn fired_parameter(&self, program: &Program, name: &str) -> Option<StampSite> {
+        let first_param = |statements: &[Statement], name: &str| {
+            statements.iter().find_map(|s| match s {
+                Statement::Movement(declared) if declared.name == name => declared.params.first().map(|p| p.span),
+                _ => None,
+            })
+        };
+        if let Some(span) = first_param(&program.statements, name) {
+            return Some(StampSite::in_program(span));
+        }
+        let link = self.imports.link()?;
+        let exported = link.imports.get(name).filter(|e| e.is_movement)?;
+        let library = link.files.get(&exported.file)?;
+        first_param(&library.program.statements, &exported.name).map(|span| StampSite::in_library(&exported.file, span))
     }
 
     /// After the walk: a carried record whose waits cannot be keyed by the

@@ -343,21 +343,35 @@ fn plans_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Progr
     // the eager export (`ExprSlot::eager`), which the checker never reads.
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
     let answer = movement_checker::answer::check_answer(program, catalog, options);
-    let planned = answer.listens.into_iter().map(|plan| {
-        let awaits = trigger_awaits_of(program, &answer.stamps, &plan);
-        (plan, awaits)
+    let planned = answer.listens.iter().map(|plan| {
+        let awaits = trigger_awaits_of(program, &answer, plan);
+        (plan.clone(), awaits)
     });
     (planned.collect(), answer.unwatched.iter().map(|at| unwatched(*at, "does not check")).chain(settings).collect())
 }
 
 /// The edges the check stamps on the parameter of the function `plan` fires,
-/// declared in `program`, where a run of it enters its trigger
-/// (`/statements/<index>/params/0`): those awaited off the trigger, and off
-/// each record type its arrival carries, by that type.
-fn trigger_awaits_of(program: &movement_parser::ast::Program, stamps: &[serde_json::Value], plan: &ListenPlan) -> TriggerAwaits {
-    let Some(index) = program.statements.iter().position(|s| matches!(s, Statement::Movement(declared) if declared.name == plan.movement)) else { return TriggerAwaits::default() };
-    let path = format!("/statements/{index}/params/0");
-    let on_param = || stamps.iter().filter(|stamp| stamp.get("file").is_none() && stamp.get("path").and_then(serde_json::Value::as_str) == Some(path.as_str()));
+/// where a run of it enters its trigger (`<declaration>/params/0`): those
+/// awaited off the trigger, and off each record type its arrival carries, by
+/// that type. The function is declared in `program`, or in the library the
+/// check's link resolves `program`'s import of its name to, whose stamps name
+/// that file.
+fn trigger_awaits_of(program: &movement_parser::ast::Program, answer: &movement_checker::answer::Answer, plan: &ListenPlan) -> TriggerAwaits {
+    let declared = program.statements.iter().position(|s| matches!(s, Statement::Movement(declared) if declared.name == plan.movement));
+    let (file, declaration) = match declared {
+        Some(index) => (None, format!("/statements/{index}")),
+        None => {
+            let imports = answer.link.as_ref().and_then(|link| link.get("imports")).and_then(serde_json::Value::as_array);
+            let imported = imports.into_iter().flatten().find(|i| i.get("local").and_then(serde_json::Value::as_str) == Some(plan.movement.as_str()) && i.get("kind").and_then(serde_json::Value::as_str) == Some("movement"));
+            let place = |key: &str| imported.and_then(|i| i.get(key)).and_then(serde_json::Value::as_str).map(str::to_string);
+            let (Some(file), Some(declaration)) = (place("file"), place("declaration")) else { return TriggerAwaits::default() };
+            (Some(file), declaration)
+        }
+    };
+    let path = format!("{declaration}/params/0");
+    let on_param = || {
+        answer.stamps.iter().filter(|stamp| stamp.get("file").and_then(serde_json::Value::as_str) == file.as_deref() && stamp.get("path").and_then(serde_json::Value::as_str) == Some(path.as_str()))
+    };
     let edges = |edges: &serde_json::Value| edges.as_array().map(|edges| edges.iter().filter_map(|e| e.as_str().map(str::to_string)).collect::<Vec<_>>());
     let own = on_param().find_map(|stamp| edges(stamp.get("opensWaits")?)).unwrap_or_default();
     let by_type = on_param().find_map(|stamp| stamp.get("carriedAwaits")?.as_object());
@@ -603,6 +617,23 @@ pub(crate) mod tests {
         }
         let read = listens_across(&Parsed::each(&[file("connections", connections), file("welcome", traversal)], &[]), &catalog);
         assert_eq!(read.unwatched, ["welcome.mvt:7:1 the listen that fires welcome does not check, so nothing would fire it"]);
+    }
+
+    /// A function a listen fires by its import waits where the library
+    /// declares it: its parameter's stamps are the library's.
+    #[test]
+    fn a_listen_firing_an_imported_function_opens_the_waits_its_library_stamps() {
+        let library = "import { acme_crm as crm_kind } from adapters\ncrm = connect crm_kind\nexport function discuss(c: <crm-[:Company]->>) {\n  k = await new c-[:Comments]->\n  return k.Text\n}\n";
+        let root = "import { acme_crm as crm_kind } from adapters\nimport { discuss as talk } from \"lib/discuss\"\ncrm = connect crm_kind\nlisten to crm-[:Company]-> fire talk\n";
+        let catalog = CRM_CATALOG.replace(r#""plugins":{}}"#, &format!(r#""plugins":{{}},"files":{{"lib/discuss":{{"source":{}}}}}}}"#, serde_json::to_string(library).unwrap()));
+        let files = vec![
+            MovementFile { name: "main".into(), path: PathBuf::from("main.mvt"), source: root.into(), version: None },
+            MovementFile { name: "lib/discuss".into(), path: PathBuf::from("lib/discuss.mvt"), source: library.into(), version: None },
+        ];
+        let read = listens_across(&Parsed::each(&files, &[]), &js(&catalog));
+        assert_eq!(read.unwatched, Vec::<String>::new());
+        let [talk] = read.listens.as_slice() else { panic!("{:?}", read.listens) };
+        assert_eq!((talk.movement_name.as_str(), talk.trigger_awaits.own.as_slice()), ("talk", ["Comments".to_string()].as_slice()));
     }
 
     #[test]

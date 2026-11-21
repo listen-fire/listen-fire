@@ -607,11 +607,15 @@ impl Checker<'_> {
         let Some(last) = steps.last().map(|s| s.edge_type_id.as_str()) else { return };
         let Some(id) = self.resolve_reference(&statement.movement, statement.span, scope) else { return };
         let kind = self.scopes.symbol(id).kind;
+        // An import the link did not resolve to a function is opaque, as a
+        // call to it is: its import is refused (or warned unresolvable) where
+        // it is written. One it resolved is the library's function, checked
+        // below as one this file declares.
         if kind == SymbolKind::FileImport {
             return;
         }
         if kind != SymbolKind::Movement {
-            let message = format!("'{}' is {}, not a movement — 'fire' names a movement declared in this file", statement.movement, kind.describe());
+            let message = format!("'{}' is {}, not a movement — 'fire' names a function this file declares or imports", statement.movement, kind.describe());
             self.report(codes::CALL_NOT_MOVEMENT, message, statement.span);
             return;
         }

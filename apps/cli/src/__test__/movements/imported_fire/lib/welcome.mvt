@@ -1,0 +1,11 @@
+import { greeting } from "lib/greeting"
+
+crm = connect #acme_crm using acme
+
+# Welcomes the company at once and follows it up an hour later, each line
+# worded by a function the next library declares.
+export function welcome(company: <crm-[:Company]->>) {
+  write crm-[:Company]-> { Name: greeting("Welcome", company.Name) }
+  await sleep(1h)
+  write crm-[:Company]-> { Name: greeting("Follow up", company.Name) }
+}

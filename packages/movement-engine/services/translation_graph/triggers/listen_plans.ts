@@ -301,22 +301,33 @@ export interface TriggerAwaits {
   carried: Readonly<Record<string, readonly string[]>>;
 }
 
-/** The edges the check stamps on the parameter of the function `plan` fires,
- *  which `program` declares: where a run of it enters its trigger, and so
- *  the waits a delivery opens for the run as it is kept
- *  (crates/lf/src/routing.rs `trigger_awaits_of`). Those awaited off the
- *  trigger (`opensWaits`), and off each record type the arrival carries
- *  (`carriedAwaits`), by that type. `stamps` is the check's of `program`. */
-export function triggerAwaitsOf(input: { program: Program; stamps: CheckAnswer['stamps']; plan: ListenPlan }): TriggerAwaits {
+/** The edges the check stamps on the parameter of the function `plan` fires:
+ *  where a run of it enters its trigger, and so the waits a delivery opens
+ *  for the run as it is kept (crates/lf/src/routing.rs `trigger_awaits_of`).
+ *  Those awaited off the trigger (`opensWaits`), and off each record type the
+ *  arrival carries (`carriedAwaits`), by that type. `stamps` and `link` are
+ *  the check's of `program`. The function is one `program` declares, or one
+ *  it imports (`import { frog } from "lib/frog"`), found through `link`, whose
+ *  stamps are its library's. */
+export function triggerAwaitsOf(input: { program: Program; stamps: CheckAnswer['stamps']; link?: CheckAnswer['link']; plan: ListenPlan }): TriggerAwaits {
   const { plan } = input;
-  const index = input.program.statements.findIndex((statement) => statement.kind === 'movement' && statement.name === plan.movement);
-  if (index === -1) return { own: [], carried: {} };
-  const path = `/statements/${index}/params/0`;
-  const onParam = input.stamps.filter((stamp) => stamp.file === undefined && stamp.path === path);
+  const declared = declarationOf(input.program, input.link, plan.movement);
+  if (declared === undefined) return { own: [], carried: {} };
+  const path = `${declared.declaration}/params/0`;
+  const onParam = input.stamps.filter((stamp) => stamp.file === declared.file && stamp.path === path);
   // The parameter's one stamp of each, as listen-fire reads them (`trigger_awaits_of`).
   const own = onParam.flatMap((stamp) => ('opensWaits' in stamp ? [[...stamp.opensWaits]] : []))[0] ?? [];
   const carried = onParam.flatMap((stamp) => ('carriedAwaits' in stamp ? [stamp.carriedAwaits] : []))[0] ?? {};
   return { own, carried };
+}
+
+/** Where the function `name` is declared: in `program` (no file), else in
+ *  the library `link` resolves `program`'s import of `name` to. */
+function declarationOf(program: Program, link: CheckAnswer['link'], name: string): { file?: string; declaration: string } | undefined {
+  const index = program.statements.findIndex((statement) => statement.kind === 'movement' && statement.name === name);
+  if (index !== -1) return { declaration: `/statements/${index}` };
+  const imported = link?.imports.find((linked) => linked.local === name && linked.kind === 'movement');
+  return imported === undefined ? undefined : { file: imported.file, declaration: imported.declaration };
 }
 
 /** The receipt a listen takes of `arrival` as it runs it, so a redelivery

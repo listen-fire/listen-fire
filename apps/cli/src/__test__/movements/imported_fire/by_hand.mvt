@@ -1,0 +1,4 @@
+import { croak as frog } from "lib/greeting"
+
+# Run by hand, under the name this file imports it by.
+listen to manual-[:Invocations]-> fire frog

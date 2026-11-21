@@ -1,0 +1,7 @@
+export function greeting(word: <text>, name: <text>) {
+  return "${word} ${name}"
+}
+
+export function croak(run: <manual-[:Invocations]->>) {
+  return "ribbit ${run.Text}"
+}

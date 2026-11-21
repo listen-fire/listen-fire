@@ -84,6 +84,11 @@ impl StampSite {
     pub(crate) fn in_program(span: Span) -> StampSite {
         StampSite { file: None, nested: Vec::new(), span }
     }
+
+    /// The node at `span` in the library at `path`, outside any nested call.
+    pub(crate) fn in_library(path: &str, span: Span) -> StampSite {
+        StampSite { file: Some(path.to_string()), nested: Vec::new(), span }
+    }
 }
 
 /// One stamp as recorded.

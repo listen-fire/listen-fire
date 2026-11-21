@@ -8,10 +8,11 @@ import { join } from 'node:path';
 
 import { WireArrival, listenPlanSchema, triggerEventSchema, type Arrival, type Expression, type ListenPlan } from 'engine-contracts';
 import { listenArrivalCasesSchema } from 'engine-contracts/conformance';
+import { mockCatalogSnapshot } from 'movement-lang';
 import { z } from 'zod';
 
-import { parsePinned } from '../../../movement_engine/program_check';
-import { arrivalReceiptKey, arrivalTriggerOf, explainArrival, listenFires, listenPipeline, listenSchemaOf, plannedListensOf, type PlannedListen } from '../listen_plans';
+import { checkAnswerInRust, parsePinned } from '../../../movement_engine/program_check';
+import { arrivalReceiptKey, arrivalTriggerOf, explainArrival, listenFires, listenPipeline, listenPlansOf, listenSchemaOf, plannedListensOf, triggerAwaitsOf, type PlannedListen } from '../listen_plans';
 
 // Test data, not a published export: read where the repository keeps it.
 const pipelines = z
@@ -228,5 +229,45 @@ describe('which listens an arrival is judged against', () => {
   it.each(triggers.cases)('hands the run the arrival as listen-fire does: $name', ({ pipelineInputId, adapterType, now, arrival, trigger }) => {
     if ('gone' in arrival) throw new Error('a gone arrival fires no run');
     expect(arrivalTriggerOf({ pipelineInputId, adapterType, arrival, now: new Date(now) })).toEqual(trigger);
+  });
+});
+
+describe('the waits a delivery opens for the function a listen fires', () => {
+  const crm = mockCatalogSnapshot({
+    adapters: {
+      acme_crm: {
+        constructionArgs: [],
+        schema: {
+          positions: {
+            Company: { properties: { Name: 'text' }, edges: { Comments: { target: 'Comment', listenable: true, delivery: 'connection' } } },
+            Comment: { properties: { Text: 'text' }, edges: {} },
+          },
+          collections: { Company: { target: 'Company', listenable: true, delivery: 'connection' } },
+          writableRoots: {},
+        },
+      },
+    },
+  });
+  const library = `import { acme_crm } from adapters
+crm = connect acme_crm
+export function discuss(c: <crm-[:Company]->>) {
+  k = await new c-[:Comments]->
+  return k.Text
+}
+`;
+
+  it('are read off the library that declares an imported function, through the check’s link', () => {
+    const source = `import { acme_crm } from adapters
+import { discuss as talk } from "lib/discuss"
+crm = connect acme_crm
+listen to crm-[:Company]-> fire talk
+`;
+    const answer = checkAnswerInRust({ source, catalog: { ...crm, files: { 'lib/discuss': { source: library } } } });
+    const [plan] = listenPlansOf(answer);
+    expect(plan.movement).toBe('talk');
+    const program = parsePinned({ source });
+    expect(triggerAwaitsOf({ program, stamps: answer.stamps, link: answer.link, plan })).toEqual({ own: ['Comments'], carried: {} });
+    // Without the link, the function is not this file's: nothing to open.
+    expect(triggerAwaitsOf({ program, stamps: answer.stamps, plan })).toEqual({ own: [], carried: {} });
   });
 });
