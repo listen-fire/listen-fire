@@ -12,7 +12,7 @@ use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::Value;
 
 const CATALOG: &str = r#"{"adapters":{"at":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
-  "Table":{"properties":{"Name":"text","Topic":"text"},"edges":{}}},
+  "Table":{"properties":{"Name":"text","Topic":"text","Score":{"kind":"maybeAbsent","of":"number"},"Rank":{"kind":"maybeAbsent","of":"number"}},"edges":{}}},
   "collections":{"Tables":{"target":"Table"}},
   "writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
 
@@ -69,7 +69,7 @@ fn a_field_is_never_read_off_a_record_a_walk_may_not_find() {
 fn optional_chaining_reads_it_and_narrowing_proves_it_there() {
     for clean in [
         format!("{T}  return t?.Name"),
-        format!("{T}  if (t?.Topic != null) {{\n    return t.Topic\n  }}\n  return \"none\""),
+        format!("{T}  if (t?.Name != null) {{\n    return t.Topic\n  }}\n  return \"none\""),
         format!("{T}  if (exists(t)) {{\n    return t.Name\n  }}\n  return \"none\""),
         format!("{T}  if (t != null) {{\n    return t.Name\n  }}\n  return \"none\""),
         format!("{T}  return exists(t) && t.Name == \"a\""),
@@ -78,6 +78,32 @@ fn optional_chaining_reads_it_and_narrowing_proves_it_there() {
         format!("{T}  if (t != null) {{\n    return t?.Name\n  }}\n  return \"none\""),
     ] {
         assert_eq!(check(&clean), Vec::<String>::new(), "{clean}");
+    }
+}
+
+/// `t?.F != null` proves `t` and `t.F` both, as TypeScript narrows `t.F`
+/// after `t?.F != null`. Only a use that needs the field present (an ordered
+/// comparison) shows it: a return or an `==` accepts a missing value.
+#[test]
+fn a_test_through_optional_chaining_proves_the_field_too() {
+    for clean in [
+        format!("{T}  if (t?.Score != null) {{\n    return t.Score > 1\n  }}\n  return false"),
+        format!("{T}  if (exists(t?.Score)) {{\n    return t.Score > 1\n  }}\n  return false"),
+        format!("{T}  return t?.Score != null && t.Score > 1"),
+        format!("{T}  if (t?.Score != null && t.Score > 1) {{\n    return 1\n  }}\n  return 0"),
+        format!("{T}  if (t?.Score == null) {{ fail(\"none\") }}\n  return t.Score > 1"),
+        format!("{T}  return t?.Score == null || t.Score > 1"),
+    ] {
+        assert_eq!(check(&clean), Vec::<String>::new(), "{clean}");
+    }
+    // One field's proof is never another's.
+    for refused in [
+        format!("{T}  if (t?.Score != null) {{\n    return t.Rank > 1\n  }}\n  return false"),
+        format!("{T}  return t?.Score != null && t.Rank > 1"),
+        format!("{T}  return t?.Score != null || t.Score > 1"),
+    ] {
+        let found = check(&refused);
+        assert!(!found.is_empty() && found.iter().all(|d| d.starts_with("MOV_ABSENT_REQUIRED")), "{refused}: {found:?}");
     }
 }
 

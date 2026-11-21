@@ -879,7 +879,9 @@ pub fn record_field_types(position: &Position) -> Option<IndexMap<String, Option
 /// when there is nothing to narrow.
 pub fn narrow_present(position: &Position, property: &str) -> Option<Position> {
     match position {
-        Position::MaybeEmpty(of) => is_maybe_absent(lookup_property_type(Some(position), property).as_ref()).then(|| (**of).clone()),
+        // `x?.F != null` proves both: the record, and the field on it.
+        Position::MaybeEmpty(of) => is_maybe_absent(lookup_property_type(Some(position), property).as_ref())
+            .then(|| narrow_present(of, property).unwrap_or_else(|| (**of).clone())),
         // The proof discharges the field in each record it may be.
         Position::OneOf(members) => {
             let narrowed: Vec<Option<Position>> = members.iter().map(|member| narrow_present(member, property)).collect();
