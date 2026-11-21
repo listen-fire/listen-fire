@@ -8038,6 +8038,82 @@
         }
       }
     },
+    "airtable": {
+      "canFire": true,
+      "constructionArgs": [
+        {
+          "name": "credentials",
+          "kind": "credential",
+          "required": true
+        }
+      ],
+      "description": "Airtable bases and their tables' rows, and a change for each row an edit touched.",
+      "package": "@lf/airtable",
+      "schemas": {
+        "hiring": {
+          "positions": {
+            "Candidate": {
+              "properties": {
+                "Name": "text",
+                "Stage": "text",
+                "Score": {
+                  "kind": "maybeAbsent",
+                  "of": "number"
+                }
+              },
+              "edges": {}
+            },
+            "Candidate Change": {
+              "properties": {
+                "Id": "text",
+                "Kind": {
+                  "kind": "enum",
+                  "options": [
+                    "created",
+                    "updated",
+                    "deleted"
+                  ]
+                },
+                "Current": {
+                  "kind": "maybeAbsent",
+                  "of": {
+                    "kind": "record",
+                    "position": {
+                      "kind": "position",
+                      "position": "Candidate"
+                    }
+                  }
+                },
+                "Previous": {
+                  "kind": "maybeAbsent",
+                  "of": {
+                    "kind": "record",
+                    "position": {
+                      "kind": "position",
+                      "position": "Candidate"
+                    }
+                  }
+                }
+              },
+              "edges": {
+                "Record": {
+                  "target": "Candidate"
+                }
+              }
+            }
+          },
+          "collections": {
+            "Candidates": {
+              "target": "Candidate"
+            },
+            "Candidate Changes": {
+              "target": "Candidate Change"
+            }
+          },
+          "writableRoots": {}
+        }
+      }
+    },
     "kg": {
       "canFire": true,
       "constructionArgs": [],
@@ -8517,6 +8593,11 @@
     "my_slack": {
       "adapters": [
         "slack"
+      ]
+    },
+    "hiring": {
+      "adapters": [
+        "airtable"
       ]
     }
   },

@@ -31,6 +31,10 @@
       "gmail": {
         "capturedAt": "2026-11-02",
         "via": "lf catalog over a project connecting the real @lf/gmail module against fake-channels' Gmail: the whole gmail entry"
+      },
+      "airtable": {
+        "capturedAt": "2026-11-21",
+        "via": "reduced by hand from the real @lf/airtable module's describeTableChange (modules/airtable/schema_catalog.ts), through the projection's rules (a field of kind record becomes a record of the named position, mayBeAbsent becomes maybeAbsent): only the held record fields a probe reads (Previous, Current) and two of the table's own fields (Stage, Score), the whole entry otherwise absent. Exists so a probe can read a record held in a field."
       }
     }
   },
@@ -441,6 +445,16 @@
           }
         }
       }
+    },
+    "airtable": {
+      "constructionArgs": [
+        {
+          "name": "credentials",
+          "kind": "credential",
+          "required": true
+        }
+      ],
+      "description": "Airtable bases and their tables' rows, and a change for each row an edit touched."
     }
   },
   "schemas": {
@@ -4542,6 +4556,68 @@
         }
       },
       "supportsInPlaceUpdate": true
+    },
+    "airtable": {
+      "positions": {
+        "Candidate": {
+          "properties": {
+            "Name": "text",
+            "Stage": "text",
+            "Score": {
+              "kind": "maybeAbsent",
+              "of": "number"
+            }
+          },
+          "edges": {}
+        },
+        "Candidate Change": {
+          "properties": {
+            "Id": "text",
+            "Kind": {
+              "kind": "enum",
+              "options": [
+                "created",
+                "updated",
+                "deleted"
+              ]
+            },
+            "Current": {
+              "kind": "maybeAbsent",
+              "of": {
+                "kind": "record",
+                "position": {
+                  "kind": "position",
+                  "position": "Candidate"
+                }
+              }
+            },
+            "Previous": {
+              "kind": "maybeAbsent",
+              "of": {
+                "kind": "record",
+                "position": {
+                  "kind": "position",
+                  "position": "Candidate"
+                }
+              }
+            }
+          },
+          "edges": {
+            "Record": {
+              "target": "Candidate"
+            }
+          }
+        }
+      },
+      "collections": {
+        "Candidates": {
+          "target": "Candidate"
+        },
+        "Candidate Changes": {
+          "target": "Candidate Change"
+        }
+      },
+      "writableRoots": {}
     }
   }
 }

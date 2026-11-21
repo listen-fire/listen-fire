@@ -150,6 +150,21 @@
     "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Gather`(m: <inbox-[:Emails]->>, n: <number>) {\n  pdfs    = m-[a:Attachments WHERE a.`Content Type` == \"application/pdf\"]->.File\n  content = [m.Body, ...pdfs, \"end\"]\n  inline  = [m.Subject, ...m-[a:Attachments]->.File]\n  head    = content[0]\n  mixed   = Text.join([m.Subject, n], \" \")\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        m.Subject\n    Description: \"${head} ${mixed} ${count(inline)}\"\n  }\n}\n\n"
   },
   {
+    "chapter": "expressions",
+    "construct": "a test through ?. proves the field it reads, a held record bound to a name too",
+    "source": "\nhr = connect `@lf/airtable` using hiring\n\nfunction `Strong`(c: <hr-[:Candidate Changes]->>) {\n  held = c.Previous\n  if (held?.Score != null) {\n    strong = held.Score > 3\n  }\n  if (exists(c.Current?.Score)) {\n    now = c.Current.Score > 3\n  }\n}\n"
+  },
+  {
+    "chapter": "expressions",
+    "construct": "exists(c.Previous) && c.Previous.Stage, and a field of the held record tested in the same condition",
+    "source": "\nhr = connect `@lf/airtable` using hiring\n\nfunction `Moved`(c: <hr-[:Candidate Changes]->>) {\n  from_applied = exists(c.Previous) && c.Previous.Stage == \"Applied\"\n  not_interview = !exists(c.Previous) || c.Previous.Stage != \"Interview\"\n  was_strong = exists(c.Previous) && c.Previous.Score != null && c.Previous.Score > 3\n}\n"
+  },
+  {
+    "chapter": "expressions",
+    "construct": "a call to the right of a test sees what the test proved",
+    "source": "\nhr = connect `@lf/airtable` using hiring\n\nfunction shout(s: <text>) {\n  return Text.upper(s)\n}\n\nfunction `Loud`(c: <hr-[:Candidate Changes]->>) {\n  was_loud = exists(c.Previous) && shout(c.Previous.Stage) == \"APPLIED\"\n  label = exists(c.Current) ? shout(c.Current.Stage) : \"\"\n}\n"
+  },
+  {
     "chapter": "writes",
     "construct": "bare-handle link statements between written handles",
     "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  a = write crm-[:Companies]-> { Name: m.Subject }\n  b = write crm-[:People]-> { Name: m.From }\n  link a -[:employs]-> b\n}\n"

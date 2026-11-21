@@ -76,6 +76,7 @@ const CREDENTIAL_ADAPTERS: Record<string, string> = {
   team_whatsapp: 'whatsapp',
   my_github: 'github',
   my_slack: 'slack',
+  hiring: 'airtable',
 };
 
 /**
@@ -94,6 +95,7 @@ const CAPTURED_PACKAGES: Record<string, string> = {
   github: '@lf/github',
   forms: '@lf/forms',
   gmail: '@lf/gmail',
+  airtable: '@lf/airtable',
 };
 
 const EMAIL_CLAIM: { kind: 'branded'; of: 'text'; brands: string[] } = { kind: 'branded', of: 'text', brands: ['claim:email/address'] };

@@ -251,7 +251,7 @@ A separate and stronger thing is a value typed as *possibly not there at all* �
 - **a named \`match\`.** \`existing = match crm-[:Companies]-> { … }\` is the record or absent; test \`existing == null\` (the \`else\` arm sees it present) or \`!= null\` before reading a field off it or linking it;
 - **a record held in a field.** A field may hold a record: a value with typed fields, such as a change's row before and after (\`c.Previous\`, \`c.Current\`). Its fields are read with \`.\` (\`c.Current.Stage\`); it has no edges, so the record as it is now is reached by its edge (\`c-[:Record]->\`). \`c.Previous\` is absent on a created row, and a field read through it with \`.\` is refused until tested: \`c.Previous?.Stage\` reads it (absent on a created row), or test it first, \`exists(c.Previous) && c.Previous.Stage == "Applied"\`, \`!exists(c.Previous) || c.Previous.Stage != "Interview"\`, or inside \`if (exists(c.Previous)) { … }\` (in a \`WHERE\`: \`AND\`, \`OR\`, \`NOT\`);
 - **a \`race\` slot** — \`r[0]\` reads what the first arm of a \`race\` returned, and only the arm that settled first has its slot filled, so every slot off a \`race\` may be absent. (A \`map\` over a list of functions runs every one, so its slots are not.)
-- **a field read off a record that may not be there.** \`details = extractOne(…)\` may have found nothing, so \`details.summary\` is refused, as TypeScript refuses it under strict null checks. Read it with \`details?.summary\`, which is \`text | absent\`: absent when \`details\` is, so \`details?.summary == null\` holds then. Or test \`exists(details)\` (or \`details != null\`) first and read \`details.summary\` after. \`details?.summary != null\` proves \`details\` present too. A graph literal's required field refuses such a value too: declare the field \`<text | null>\`, or fall back.
+- **a field read off a record that may not be there.** \`details = extractOne(…)\` may have found nothing, so \`details.summary\` is refused, as TypeScript refuses it under strict null checks. Read it with \`details?.summary\`, which is \`text | absent\`: absent when \`details\` is, so \`details?.summary == null\` holds then. Or test \`exists(details)\` (or \`details != null\`) first and read \`details.summary\` after. \`details?.summary != null\` proves \`details\` and \`details.summary\` present, so \`details.summary\` can be compared or written after it. A graph literal's required field refuses such a value too: declare the field \`<text | null>\`, or fall back.
 - **a typed extracted field, and a lookup by a computed key.** A \`<number>\`, \`<date>\`, \`<boolean>\` or set-of-values field of an \`extract\` is something the model was asked for and may not have found, so reading one is \`T | absent\` — a write field takes it with the \`?:\` fill rather than plainly. A text field is never absent: one the model did not find reads as \`""\`, so test it with \`!= ""\` — a null test on it is refused. Annotate it \`<text | null>\` to have a missing one arrive null instead: it is then \`text | absent\` like the rest, and a null test narrows it. \`d[key]\` with a key worked out at run time is the same: a key that is not there reads nothing.
 
 Reading such a value is always fine, and so is interpolating it — it prints as nothing. Testing it needs no guard either. \`==\` and \`!=\` take it on either side: a missing value equals only \`null\`, so \`o.stage == "Seed"\` is false and \`o.stage != "Seed"\` true when the model found nothing. A condition takes a \`<boolean>\` that may be missing and reads a missing one as false — \`if (o.viable) { … }\`, \`o.viable ? a : b\`, \`a && o.viable\`, \`!o.viable\`.
@@ -267,7 +267,7 @@ Four things discharge it, and one of them always fits:
   \`\`\`
 
 - **Gate on it with a traversal.** A block headed by the landing runs only when the landing is there, and everything inside it knows so: \`q-[a:Response]-> { … }\`.
-- **Test it with \`==\`.** Comparing against \`null\` (\`x == null\` / \`x != null\`) is the dedicated presence test, and the one place \`==\` is deliberately loose: \`null\` and absent mean the same thing here, so it's legal against *any* possibly-missing value. Comparing against a present value works too and narrows the same way (\`if (a.Answer == "pursue") { … }\` is legal even though \`a.Answer\` may be absent). Either way, the arm that took the comparison knows the value is present — and for \`== null\` used as a guard clause (\`if (x == null) { fail("…") }\`), so does everything **after** the \`if\`, not just the arm. A test on a field read off a bound record proves the record too (\`if (channel?.Topic != null)\`), so that arm may write off \`channel\`. The value-level form \`x != null ? … : …\` narrows only its first branch. See *narrowing-past-a-guard* in the branching chapter.
+- **Test it with \`==\`.** Comparing against \`null\` (\`x == null\` / \`x != null\`) is the dedicated presence test, and the one place \`==\` is deliberately loose: \`null\` and absent mean the same thing here, so it's legal against *any* possibly-missing value. Comparing against a present value works too and narrows the same way (\`if (a.Answer == "pursue") { … }\` is legal even though \`a.Answer\` may be absent). Either way, the arm that took the comparison knows the value is present — and for \`== null\` used as a guard clause (\`if (x == null) { fail("…") }\`), so does everything **after** the \`if\`, not just the arm. A test on a field read off a bound record proves the record and the field (\`if (channel?.Topic != null)\`), so that arm may write off \`channel\` and read \`channel.Topic\`. A test proves the whole path, as TypeScript's does: \`c.Previous.Score != null\` proves \`c.Previous.Score\`, and a field of \`c.Previous\` that has no test of its own stays refused. A call written to the right of a test is checked under it, since a run reaches the call only when the test held: \`exists(c.Previous) && shout(c.Previous.Stage)\`. The value-level form \`x != null ? … : …\` narrows only its first branch. See *narrowing-past-a-guard* in the branching chapter.
 - **Fall back with \`coalesce\`.** \`coalesce(a, b)\` answers the first of its arguments that has a value, so the moment one of them always does — a literal, or anything already known to be there — the result always does too: \`Name: coalesce(only(msg-[:Attachments]->.Name), "no attachment")\`. A \`coalesce\` whose arguments might *all* be empty is itself possibly-empty and is refused in the same places, so the one-argument form discharges nothing at all.
 
 For a list that may hold absent members, drop them (\`List.sum(List.compact(xs))\`) or fill them (\`List.sum(map(xs, (x) => coalesce(x, 0)))\`) before folding.
@@ -696,6 +696,52 @@ function \`Gather\`(m: <inbox-[:Emails]->>, n: <number>) {
   }
 }
 
+`,
+    },
+    {
+      construct: 'a test through ?. proves the field it reads, a held record bound to a name too',
+      status: 'runs',
+      probe: `
+hr = connect \`@lf/airtable\` using hiring
+
+function \`Strong\`(c: <hr-[:Candidate Changes]->>) {
+  held = c.Previous
+  if (held?.Score != null) {
+    strong = held.Score > 3
+  }
+  if (exists(c.Current?.Score)) {
+    now = c.Current.Score > 3
+  }
+}
+`,
+    },
+    {
+      construct: 'exists(c.Previous) && c.Previous.Stage, and a field of the held record tested in the same condition',
+      status: 'runs',
+      probe: `
+hr = connect \`@lf/airtable\` using hiring
+
+function \`Moved\`(c: <hr-[:Candidate Changes]->>) {
+  from_applied = exists(c.Previous) && c.Previous.Stage == "Applied"
+  not_interview = !exists(c.Previous) || c.Previous.Stage != "Interview"
+  was_strong = exists(c.Previous) && c.Previous.Score != null && c.Previous.Score > 3
+}
+`,
+    },
+    {
+      construct: 'a call to the right of a test sees what the test proved',
+      status: 'runs',
+      probe: `
+hr = connect \`@lf/airtable\` using hiring
+
+function shout(s: <text>) {
+  return Text.upper(s)
+}
+
+function \`Loud\`(c: <hr-[:Candidate Changes]->>) {
+  was_loud = exists(c.Previous) && shout(c.Previous.Stage) == "APPLIED"
+  label = exists(c.Current) ? shout(c.Current.Stage) : ""
+}
 `,
     },
   ],
