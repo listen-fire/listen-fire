@@ -783,6 +783,9 @@ export const schemaFieldDescriptorSchema = z.object({
   fieldId: z.string(),
   displayName: z.string(),
   kind: schemaFieldKindSchema,
+  /** With `kind: 'enum'`: a CLOSED list. A literal not in it is an error
+   *  (`MOV_ENUM_UNKNOWN_VALUE`); with `cardinality: 'many'`, each tag of a list
+   *  is checked. Example: `enumValues: ['cursed', 'heavy'], cardinality: 'many'`. */
   enumValues: z.array(z.string()).optional(),
   /**
    * OPEN known-values (distinct from `enumValues`, a closed set): live values

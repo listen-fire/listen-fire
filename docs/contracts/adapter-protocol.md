@@ -457,6 +457,18 @@ reads every declaration from it, the listen declarations included.
   (`MOV_PRESENCE_TEST_CONSTANT`). A field every create must give but a read
   can miss:
   `{ "fieldId": "Hp", "kind": "number", "writable": true, "required": true, "mayBeAbsent": true }`.
+- `enumValues` and `knownValues` list a text field's values. `enumValues`
+  (with `"kind": "enum"`) is a closed list: a literal not in it is an error
+  (`MOV_ENUM_UNKNOWN_VALUE`), with a suggestion. Add `"cardinality": "many"`
+  for a list of tags, each checked against it:
+  `{ "fieldId": "Tags", "kind": "enum", "enumValues": ["cursed", "heavy"], "cardinality": "many" }`.
+  `knownValues` (with `"kind": "string"`) is an open list, for values your
+  module can name but may not name all of, such as channel names: a literal
+  not in it is a warning (`MOV_VALUE_UNLISTED`), because it may be new.
+  `knownValuePattern` (a regular expression) keeps matching values, ids for
+  example, from warning. Declare a list closed when the set is yours: a
+  misspelt tag in a listen on an open list only warns, and the listen never
+  fires.
 - Fields and references pass through with whatever extra keys you declare.
   On a reference Listen-Fire reads:
   - `readable` — defaults to true; `false` marks a write-only edge;
