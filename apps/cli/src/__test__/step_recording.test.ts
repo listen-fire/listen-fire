@@ -3,8 +3,8 @@
 // listens to the CRM's companies and fires `welcome` from `lib/welcome`,
 // which binds a line worded by `lib/greeting`, writes it under a condition,
 // sleeps, and writes a follow-up; `by_hand` fires `lib/greeting`'s `croak` as
-// `frog`. A CLI run records each step's place unless `--record` says
-// otherwise, and keeps its level for its resume.
+// `frog`. A CLI run records nothing new unless `--record` says so, and keeps
+// its level for its resume.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,9 +50,9 @@ function inOrder(text: string, patterns: RegExp[]): void {
   }
 }
 
-test('listen-fire run places each step by default, across its park, and shows no value', () => {
+test('listen-fire run --record places places each step, across its park, and shows no value', () => {
   const dir = project('step_recording');
-  const runId = welcomed(dir);
+  const runId = welcomed(dir, '--record', 'places');
   const { text, json } = shown(dir, runId);
   // One write before the park and one after: each is its own segment's first.
   const writes = json.run.trace.filter((entry) => entry.kind === 'write');
@@ -97,10 +97,20 @@ test("listen-fire run --record none keeps today's kinds and strips their data", 
   assert.doesNotMatch(JSON.stringify(json.run.trace), /Vireo/);
 });
 
+test("listen-fire run with no --record stores today's trace", () => {
+  const dir = project('step_recording');
+  const runId = welcomed(dir);
+  const { text, json } = shown(dir, runId);
+  const kinds = new Set(json.run.trace.map((entry) => entry.kind));
+  for (const kind of ['recording', 'statement', 'assign', 'call', 'return', 'write', 'parked']) assert.equal(kinds.has(kind), false, `no ${kind} entry`);
+  assert.equal(json.run.trace.some((entry) => 'address' in entry || 'place' in entry), false);
+  assert.doesNotMatch(text, /^ {2}\S+:\d+ {2}/m);
+});
+
 test("a library two movements import is named by one hash, its text's", () => {
   const dir = project('step_recording');
-  const main = welcomed(dir);
-  const frog = lf(dir, 'run', 'frog', '--text', 'hop');
+  const main = welcomed(dir, '--record', 'places');
+  const frog = lf(dir, 'run', 'frog', '--text', 'hop', '--record', 'places');
   assert.equal(frog.code, 0, frog.out);
   const frogId = /^run (\S+) /m.exec(frog.out)?.[1] ?? '';
   const greeting = `sha256:${createHash('sha256').update(readFileSync(resolve(__dirname, 'movements/step_recording/lib/greeting.mvt'))).digest('hex')}`;

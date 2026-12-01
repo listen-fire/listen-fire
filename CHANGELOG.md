@@ -30,7 +30,7 @@ A patch of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`, as 0.1
 - From `places` on, a `write` entry carries `writeIndex`, its stored record's position in the segment's `writes` (the number provenance cites), so a host can join a step to the write it made. A failed write has none; a resumed segment's list starts again at 0. Without a recording option the entry is as it was.
 - From `places` on, a `literal` origin in a write's field provenance carries `file`, the `sha256:` name a place's file has, so a value set in an imported library is told from the root file's lines. Without a recording option the origin is as it was.
 - At `values`, a `gate` names what its condition read (`reads`), a `plugin` its `args` and `result`, and a traversal's `block` its landings (`landed`, with `recorded` from `places` on).
-- `listen-fire run --record <none|places|values>` (`places` when absent; a run's resumes and reruns record alike), and `listen-fire runs show` prints each recorded step at its file and line, with its values when it has them.
+- `listen-fire run --record <none|places|values>` (nothing recorded when absent, so the stored trace is as it was; a run's resumes and reruns record alike), and `listen-fire runs show` prints each recorded step at its file and line, with its values when it has them.
 - Existing entries keep their members and meaning; no pin changes and no checker diagnostic.
 
 ## [0.16.1] - 2026-11-21

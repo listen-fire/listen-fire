@@ -72,14 +72,22 @@ test('@lf/pdf as a process: pdf.render stores a PDF, written to the file field, 
 
 test('@lf/pdf warns on the run, naming the module, when a character prints as "?"', () => {
   const dir = pdfProject('pdf.render("Vireo 東京")');
-  // A warning's message is data the default recording level leaves out.
-  const run = lf(dir, 'run', '--event', 'events/company_created.json', '--record', 'values');
+  const run = lf(dir, 'run', '--event', 'events/company_created.json');
   assert.equal(run.code, 0, run.out);
   assert.ok(storedPdfs(dir)[0]?.includes('(Vireo ??) Tj'));
   const warnings = runTrace(dir).filter((e) => e.kind === 'warning');
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0]?.code, 'MOVENG_PLUGIN_WARNING');
   assert.match(String(warnings[0]?.message), /@lf\/pdf.*東 京.*Unicode PDF module/s);
+});
+
+test('a run with no --record keeps its warning messages and adds no recorded kinds', () => {
+  const dir = pdfProject('pdf.render("Vireo 東京")');
+  const run = lf(dir, 'run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  const trace = runTrace(dir);
+  assert.match(String(trace.find((e) => e.kind === 'warning')?.message), /@lf\/pdf.*Unicode PDF module/s);
+  assert.equal(trace.some((e) => ['recording', 'statement', 'assign'].includes(String(e.kind))), false);
 });
 
 test('File.from(…, "pdf") is refused by listen-fire check, with the plugin call as the fix', () => {

@@ -277,9 +277,10 @@ pub struct Session {
     /// The lines said once in this session (`says_once`).
     said: RefCell<BTreeSet<String>>,
     /// The level the runs this session starts record their steps at
-    /// (docs/contracts/run-trace.md): `places` unless `run --record` says
-    /// otherwise. A resumed or rerun run records at its own.
-    recording: &'static str,
+    /// (docs/contracts/run-trace.md): none unless `run --record` says, so a
+    /// run's stored trace is as it was before recording existed. A resumed
+    /// or rerun run records at its own.
+    recording: Option<&'static str>,
 }
 
 impl Drop for Session {
@@ -446,7 +447,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         refused: Default::default(),
         watch_failed: Default::default(),
         said: Default::default(),
-        recording: "places",
+        recording: None,
     };
     let opening = if routes_listens { crate::resolve::Opening::Routing } else { crate::resolve::Opening::Kept };
     for line in crate::resolve::open(&session, &set, opening).await? {
@@ -842,12 +843,10 @@ impl RunFacts {
 }
 
 impl Session {
-    /// The session, its new runs recording at `level` (`run --record`)
-    /// rather than at `places`.
+    /// The session, its new runs recording at `level` (`run --record`);
+    /// with none, they set no recording option.
     pub fn recording_at(mut self, level: Option<&'static str>) -> Session {
-        if let Some(level) = level {
-            self.recording = level;
-        }
+        self.recording = level;
         self
     }
 
@@ -1591,7 +1590,7 @@ impl Session {
             dry_run,
             trigger_mark: came_in.trigger_mark,
             chain: came_in.chain.to_vec(),
-            recording: Some(Js::Obj(obj! { "level" => Js::str(self.recording) })),
+            recording: self.recording.map(|level| Js::Obj(obj! { "level" => Js::str(level) })),
         };
         let input = facts.to_js().to_json();
         let start = RunStart { id: run_id, file: &file.name, movement: &facts.movement_name, started_at: &fired_at, input: &input, delivery_id: came_in.delivery_id, team_id: None };

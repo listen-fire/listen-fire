@@ -38,7 +38,7 @@ When a connection cannot be described (its server is down, its credential refuse
 
 - `entry`: `fired`, `resumed` or `rerun`. `status`: `completed`, `parked`, `failed` or `leaseLost`.
 - `ok` is false when any run failed. `dryRunWrites` is an array only under `--dry-run`.
-- `--record <none|places|values>`: what the run's trace records of each step ([run-trace.md](contracts/run-trace.md)), `places` when absent. The run keeps its level, so its resumes and reruns record alike. `runs show` prints a recorded step at its file and line.
+- `--record <none|places|values>`: what the run's trace records of each step ([run-trace.md](contracts/run-trace.md)), nothing recorded when absent, so the stored trace is as it always was. The run keeps its level, so its resumes and reruns record alike. `runs show` prints a recorded step at its file and line.
 - `writeRecords`: each write this entry into the run made, in order, as `runs show` lists them (below), a dry run's with `committed` false. Without `--json`, a line per write follows the run's line.
 - `redelivered`: lines for listens that had already seen the event's idempotency key.
 - `returned`: what the movement returned, once the run has completed (`null` before then, or when it returned nothing). It is `{ "value" }`; `{ "json" }`, its JSON as a text, when it nests more than 64 levels deep; `{ "truncated": true, "bytes", "preview" }` when its JSON is over 64 KiB (`preview` is the start of that JSON); or `{ "unwritable": "<why>" }` for a value with no plain form, such as a function. A file in the value is its reference (`__brand`, `name`, `contentType`, `size`, `source`: its owner and handle), never its bytes.

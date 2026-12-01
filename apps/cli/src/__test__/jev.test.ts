@@ -126,7 +126,7 @@ test('listen-fire run asks Jev both questions, writes the answers, and records w
     const expected = fake.requests.map((r) => Math.ceil(Math.ceil(JSON.stringify(r.body).length / 4) * 0.042)).reduce((a, b) => a + b, 0);
     console.log(JSON.stringify({ costMicrodollars: record.run?.costMicrodollars, expected }));
     assert.equal(record.run?.costMicrodollars, expected);
-    assert.deepEqual(record.run?.trace?.filter((e) => e.plugin !== undefined).map((e) => e.plugin), ['@lf/jev/score', '@lf/jev/classify']);
+    assert.deepEqual(record.run?.trace?.map((e) => e.plugin), ['@lf/jev/score', '@lf/jev/classify']);
   } finally {
     await fake.close();
   }
