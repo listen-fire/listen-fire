@@ -695,7 +695,7 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     expect(JSON.stringify(placed.result?.trace)).not.toContain('hi');
   });
 
-  it("hands a recorded write's index in the segment's writes through to the host", async () => {
+  it.each(['places', 'values'] as const)("hands a recorded write's index in the segment's writes through to the host at level %s", async (level) => {
     const WRITES = ['function m(msg: <inbox-[:message]->>) {', '  write crm-[:companies]-> { name: "a" }', '  write crm-[:companies]-> { name: "b" }', '}'].join('\n');
     const crm: Adapter = {
       ...fakeEmail().adapter,
@@ -706,7 +706,7 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     const ran = await runOn({
       source: WRITES,
       event: webhook({ text: 'hi' }),
-      recording: { level: 'places' },
+      recording: { level },
       host: () => ({ adapters: { resolve: ({ adapterType }) => (adapterType === 'attio' ? crm : email) } }),
     });
     expect(ran.error).toBeUndefined();
@@ -715,6 +715,7 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
       expect.objectContaining({ kind: 'write', outcome: 'landed', writeIndex: 0 }),
       expect.objectContaining({ kind: 'write', outcome: 'landed', writeIndex: 1 }),
     ]);
+    if (level === 'values') expect(writes[0]).toHaveProperty('values');
   });
 
   it("a run with no recording option has today's trace", async () => {
