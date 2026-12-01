@@ -244,7 +244,7 @@ impl Run<'_> {
                 }
                 let next = id_of(at(&frame, "next")).unwrap_or(0) as usize;
                 let journal = self.rehydrate_journal(&items(at(&frame, "journal")), &park).await?;
-                let site = Rc::new(Site { address: stmt_address.clone(), scope: scope.clone(), calls: RefCell::new(crate::flow::Calls { next, completed: journal, replay: Vec::new() }) });
+                let site = Rc::new(Site { address: stmt_address.clone(), scope: scope.clone(), calls: RefCell::new(crate::flow::Calls { next, completed: journal, replay: Vec::new() }), place: statements.get(index).and_then(|statement| self.recorder.place(&scope.written_in(), statement.span().start)) });
                 segment += 1;
                 let chain = chains.get(segment).cloned().unwrap_or_default();
                 let call_address = stmt_address.call(descent_index);
@@ -692,7 +692,7 @@ impl Run<'_> {
             Ok(Some(value)) => Some(value),
             Err(Stop::Thrown(failure)) if run.on_error != crate::collection::OnError::Error && crate::collection::is_member_failure(&failure) => {
                 if run.on_error == crate::collection::OnError::Warn {
-                    state.trace.push(crate::collection::member_left_out(spelling, *member, None, &failure));
+                    state.trace.push(self.traced(crate::collection::member_left_out(spelling, *member, None, &failure), None));
                 }
                 None
             }

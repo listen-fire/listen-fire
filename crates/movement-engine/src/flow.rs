@@ -22,7 +22,7 @@ use std::task::{Context, Poll, Waker};
 
 use crate::bindings::{Binding, Scope};
 use crate::run::{Address, Run};
-use crate::trace::TraceEntry;
+use crate::recording::{Place, Traced};
 
 // ── The write ledger's order (write_ledger.ts) ──
 
@@ -131,17 +131,19 @@ impl Calls {
 
 /// The statement running in a flow: its address, the scope it runs in
 /// (what a park inside one of its calls writes as the caller's, and what a
-/// re-run of it runs in again) and its calls.
+/// re-run of it runs in again), its calls, and where it is written when the
+/// trace records places.
 #[derive(Debug)]
 pub(crate) struct Site {
     pub address: Address,
     pub scope: Rc<Scope>,
     pub calls: RefCell<Calls>,
+    pub place: Option<Place>,
 }
 
 impl Site {
-    pub fn new(address: Address, scope: Rc<Scope>, replay: Vec<(usize, CallRecord)>) -> Rc<Site> {
-        Rc::new(Site { address, scope, calls: RefCell::new(Calls { next: 0, completed: Vec::new(), replay }) })
+    pub fn new(address: Address, scope: Rc<Scope>, replay: Vec<(usize, CallRecord)>, place: Option<Place>) -> Rc<Site> {
+        Rc::new(Site { address, scope, calls: RefCell::new(Calls { next: 0, completed: Vec::new(), replay }), place })
     }
 }
 
@@ -316,7 +318,10 @@ pub(crate) fn cross_run_names(requests: &[LockRequest]) -> Vec<String> {
 pub(crate) struct FlowState {
     /// Its trace entries, spliced into the enclosing flow's in the flows'
     /// own order once they stop.
-    pub trace: Vec<TraceEntry>,
+    pub trace: Vec<Traced>,
+    /// Whether its trace holds an entry of a kind every host reads
+    /// (crate::trace `FlowTrace`).
+    pub urgent: bool,
     /// The functions this flow is inside (`callStack`, copied at the fork).
     pub call_stack: Vec<String>,
     /// The statements this flow is inside, innermost last.
@@ -334,7 +339,7 @@ pub(crate) struct FlowState {
 impl Run<'_> {
     /// Swaps the running flow's state with `state`.
     pub(crate) fn swap_flow(&self, state: &mut FlowState) {
-        self.trace.swap(&mut state.trace);
+        self.trace.swap(&mut state.trace, &mut state.urgent);
         std::mem::swap(&mut *self.call_stack.borrow_mut(), &mut state.call_stack);
         std::mem::swap(&mut *self.call_sites.borrow_mut(), &mut state.sites);
         std::mem::swap(&mut *self.boundaries.borrow_mut(), &mut state.boundaries);
@@ -350,6 +355,7 @@ impl Run<'_> {
     pub(crate) fn open_flow(&self, order: WriteOrder) -> FlowState {
         FlowState {
             trace: Vec::new(),
+            urgent: false,
             call_stack: self.call_stack.borrow().clone(),
             sites: self.call_sites.borrow().clone(),
             boundaries: self.boundaries.borrow().clone(),

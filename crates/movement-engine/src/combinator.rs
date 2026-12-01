@@ -39,7 +39,7 @@ use crate::run::{Address, Failure, Flow, RETURN_SLOT, Run, Stop};
 use crate::trace::TraceEntry;
 
 /// How one lane's arm ended, with the trace it wrote.
-type LaneEnding = (Ended, Vec<TraceEntry>);
+type LaneEnding = (Ended, Vec<crate::recording::Traced>);
 
 /// One arm, as a body to run (`ArmInvocation`): a closure written in place
 /// sees the scope around it; a name brings what it captured (a closure's
@@ -67,11 +67,11 @@ enum Ended {
 pub(crate) fn arm_left_empty(kind: CombinatorKind, index: usize, count: usize, failure: &Failure) -> TraceEntry {
     TraceEntry::Warning {
         code: "MOVENG_COLLECTION_MEMBER_FAILED".into(),
-        message: format!(
+        message: Some(format!(
             "'{}' left the slot of arm {index} of {count} null, because the arm failed: {}",
             kind.word(),
             crate::collection::error_message(failure)
-        ),
+        )),
     }
 }
 
@@ -124,7 +124,7 @@ impl Run<'_> {
                 let ended = match ended {
                     Ended::Failed(Stop::Thrown(failure)) if on_error != OnError::Error && is_member_failure(&failure) => {
                         if on_error == OnError::Warn {
-                            state.trace.push(arm_left_empty(expr.kind, index, count, &failure));
+                            state.trace.push(self.traced(arm_left_empty(expr.kind, index, count, &failure), None));
                         }
                         Ended::Settled(null_slot())
                     }

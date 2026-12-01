@@ -58,6 +58,11 @@ impl Address {
         std::iter::successors(self.0.as_deref(), |step| step.parent.0.as_deref())
     }
 
+    /// The index of every fan-out iteration step (`i j`), innermost first.
+    pub fn iterations(&self) -> impl Iterator<Item = usize> + '_ {
+        self.steps().filter(|step| step.kind == 'i').map(|step| step.index)
+    }
+
     /// `parseAddress`, `None` for a text that does not read.
     pub fn parse(text: &str) -> Option<Address> {
         if text.is_empty() {

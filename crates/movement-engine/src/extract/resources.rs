@@ -79,7 +79,7 @@ impl Run<'_> {
                 };
                 self.trace(TraceEntry::Warning {
                     code: FILE_BYTES_UNAVAILABLE.into(),
-                    message: format!("The run could not fetch {name}{detail}. Whatever read it went on without its contents."),
+                    message: Some(format!("The run could not fetch {name}{detail}. Whatever read it went on without its contents.")),
                 });
             }
         }

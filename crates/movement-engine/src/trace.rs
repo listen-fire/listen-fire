@@ -8,21 +8,28 @@
 //! and once more as the segment ends (a park, a failure). A flow other than
 //! the run's (a `parallel` arm) will keep its own buffer until it joins,
 //! then splice it into the run's in arm order.
+//!
+//! A host's recording option (crate::recording) places each entry and adds
+//! the kinds a debugger steps through; with none, the trace is as it was.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use crate::env;
 use crate::js::{self, Js};
+use crate::recording::{Level, TRACE_VERSION, Traced};
 
 #[derive(Debug, Clone)]
 pub enum TraceEntry {
-    /// A movement pinned to a deprecated language version.
-    Warning { code: String, message: String },
+    /// Something the run went past: its code, and its text (absent where
+    /// the recording option strips it).
+    Warning { code: String, message: Option<String> },
     /// One `if` arm's condition, evaluated.
     Gate { outcome: bool },
     /// A null read of a field a raw-payload position does not carry, with
-    /// the first 30 keys it does.
-    FieldMiss { binding: String, field: String, available: Vec<String> },
+    /// the first 30 keys it does (absent where the recording option strips
+    /// them).
+    FieldMiss { binding: String, field: String, available: Option<Vec<String>> },
     /// A traversal block's head, as written, and how many landings it
     /// yielded: the body runs once per landing.
     Block { root: String, positions: usize },
@@ -31,15 +38,22 @@ pub enum TraceEntry {
     Extraction(Members),
     /// One plugin invocation, a stage's or a plain call's.
     Plugin(Members),
-    /// One `AI()` call: its prompt (cut at 300 characters), whether the
-    /// model answered, and the tier, model and effort it was asked at.
-    Ai { prompt: String, has_value: bool, tier: Option<&'static str>, model: String, effort: Option<String> },
+    /// One `AI()` call: its prompt (cut at 300 characters; absent where the
+    /// recording option strips it), whether the model answered, and the
+    /// tier, model and effort it was asked at.
+    Ai { prompt: Option<String>, has_value: bool, tier: Option<&'static str>, model: String, effort: Option<String> },
     /// One `READ(file)`: the file's name and type, and its text's length or
     /// why there is none.
     Read(Members),
     /// One `CHUNKS(…)`: how many pieces, each one's size, the mode, and in
     /// the entities mode each piece's estimate.
     Chunks(Members),
+    /// A recorded segment's opening (crate::recording): the level it records
+    /// at and the files its places name, each by its text's hash, with the
+    /// import path it is linked at (none for the root).
+    Recording { level: Level, files: Vec<(Rc<str>, Option<String>)> },
+    /// A statement starts.
+    Statement,
 }
 
 /// An entry's members (all but `kind`), in the order the TypeScript writes
@@ -63,7 +77,16 @@ impl Members {
             self.set(&key, value);
         }
     }
+
+    /// These members but `keys`.
+    pub fn without(&self, keys: &[&str]) -> Members {
+        Members(self.0.iter().filter(|(key, _)| !keys.contains(&key.as_str())).cloned().collect())
+    }
 }
+
+/// The warnings whose text is the engine's own, never the run's data: kept
+/// where the recording option strips the rest.
+const DATALESS_WARNINGS: &[&str] = &["RUN_PAUSED_COST_CAP"];
 
 impl TraceEntry {
     /// The entry as expression.ts's `MovementTraceEntry` object.
@@ -71,23 +94,33 @@ impl TraceEntry {
         let kind = |k: &str| ("kind", Js::str(k));
         match self {
             TraceEntry::Warning { code, message } => {
-                env::object_of(vec![kind("warning"), ("code", Js::str(code.clone())), ("message", Js::str(message.clone()))])
+                let mut members = vec![kind("warning"), ("code", Js::str(code.clone()))];
+                if let Some(message) = message {
+                    members.push(("message", Js::str(message.clone())));
+                }
+                env::object_of(members)
             }
             TraceEntry::Gate { outcome } => env::object_of(vec![kind("gate"), ("outcome", Js::Bool(*outcome))]),
-            TraceEntry::FieldMiss { binding, field, available } => env::object_of(vec![
-                kind("field_miss"),
-                ("binding", Js::str(binding.clone())),
-                ("field", Js::str(field.clone())),
-                ("available", Js::array(available.iter().map(|k| Js::str(k.clone())).collect())),
-            ]),
-            TraceEntry::Ai { prompt, has_value, tier, model, effort } => env::object_of(vec![
-                kind("ai"),
-                ("prompt", Js::str(prompt.clone())),
-                ("hasValue", Js::Bool(*has_value)),
-                ("tier", tier.map_or(Js::Null, Js::str)),
-                ("model", Js::str(model.clone())),
-                ("effort", effort.clone().map_or(Js::Null, Js::str)),
-            ]),
+            TraceEntry::FieldMiss { binding, field, available } => {
+                let mut members = vec![kind("field_miss"), ("binding", Js::str(binding.clone())), ("field", Js::str(field.clone()))];
+                if let Some(available) = available {
+                    members.push(("available", Js::array(available.iter().map(|k| Js::str(k.clone())).collect())));
+                }
+                env::object_of(members)
+            }
+            TraceEntry::Ai { prompt, has_value, tier, model, effort } => {
+                let mut members = vec![kind("ai")];
+                if let Some(prompt) = prompt {
+                    members.push(("prompt", Js::str(prompt.clone())));
+                }
+                members.extend([
+                    ("hasValue", Js::Bool(*has_value)),
+                    ("tier", tier.map_or(Js::Null, Js::str)),
+                    ("model", Js::str(model.clone())),
+                    ("effort", effort.clone().map_or(Js::Null, Js::str)),
+                ]);
+                env::object_of(members)
+            }
             TraceEntry::Block { root, positions } => {
                 env::object_of(vec![kind("block"), ("root", Js::str(root.clone())), ("positions", Js::Number(*positions as f64))])
             }
@@ -105,36 +138,101 @@ impl TraceEntry {
                 }
                 Js::object(object)
             }
+            TraceEntry::Recording { level, files } => env::object_of(vec![
+                kind("recording"),
+                ("traceVersion", Js::Number(f64::from(TRACE_VERSION))),
+                ("level", Js::str(level.word())),
+                ("files", Js::array(files.iter().map(|(file, path)| env::object_of(vec![("file", Js::str(&**file)), ("path", path.as_deref().map_or(Js::Null, Js::str))])).collect())),
+            ]),
+            TraceEntry::Statement => env::object_of(vec![kind("statement")]),
+        }
+    }
+
+    /// A kind a host that set no recording option already reads: one the
+    /// trace carried before recording, and so one whose landing asks for a
+    /// hand-over.
+    pub fn predates_recording(&self) -> bool {
+        match self {
+            TraceEntry::Warning { .. }
+            | TraceEntry::Gate { .. }
+            | TraceEntry::FieldMiss { .. }
+            | TraceEntry::Block { .. }
+            | TraceEntry::Extraction(_)
+            | TraceEntry::Plugin(_)
+            | TraceEntry::Ai { .. }
+            | TraceEntry::Read(_)
+            | TraceEntry::Chunks(_) => true,
+            TraceEntry::Recording { .. } | TraceEntry::Statement => false,
+        }
+    }
+
+    /// The entry without the members that carry the event's or a connected
+    /// system's data (a prompt, a payload's keys, extracted entities, file
+    /// names, a plugin's or a failure's texts): what a recording below the
+    /// values level keeps. Outcomes, counts, timings, kinds and model names
+    /// stay.
+    pub fn without_data(self) -> TraceEntry {
+        match self {
+            TraceEntry::Warning { code, message } => {
+                let message = message.filter(|_| DATALESS_WARNINGS.contains(&code.as_str()));
+                TraceEntry::Warning { code, message }
+            }
+            TraceEntry::FieldMiss { binding, field, .. } => TraceEntry::FieldMiss { binding, field, available: None },
+            TraceEntry::Ai { has_value, tier, model, effort, .. } => TraceEntry::Ai { prompt: None, has_value, tier, model, effort },
+            TraceEntry::Extraction(members) => TraceEntry::Extraction(members.without(&["files", "reply", "retried", "entities", "coerced"])),
+            TraceEntry::Read(members) => TraceEntry::Read(members.without(&["name", "contentType", "detail"])),
+            TraceEntry::Plugin(members) => TraceEntry::Plugin(members.without(&["url", "fields", "outcome"])),
+            entry @ (TraceEntry::Gate { .. } | TraceEntry::Block { .. } | TraceEntry::Chunks(_) | TraceEntry::Recording { .. } | TraceEntry::Statement) => entry,
         }
     }
 }
 
 /// One flow's trace entries not yet handed to the host, in the order they
 /// landed.
+///
+/// Only an entry of a kind that predates recording makes the buffer urgent:
+/// a statement whose entries are all recording's own asks for no hand-over,
+/// so a host sees as many `trace.append`s as it did before it asked to
+/// record; those entries go with the next urgent hand-over, or as the
+/// segment closes.
 #[derive(Debug, Default)]
 pub struct FlowTrace {
-    pending: RefCell<Vec<TraceEntry>>,
+    pending: RefCell<Vec<Traced>>,
+    urgent: Cell<bool>,
 }
 
 impl FlowTrace {
-    pub fn push(&self, entry: TraceEntry) {
+    pub fn push(&self, entry: Traced) {
+        if entry.entry.predates_recording() {
+            self.urgent.set(true);
+        }
         self.pending.borrow_mut().push(entry);
     }
 
     /// Several entries, after those already waiting: a joined flow's.
-    pub fn extend(&self, entries: Vec<TraceEntry>) {
+    pub fn extend(&self, entries: Vec<Traced>) {
+        if entries.iter().any(|traced| traced.entry.predates_recording()) {
+            self.urgent.set(true);
+        }
         self.pending.borrow_mut().extend(entries);
     }
 
-    /// The buffer exchanged for `other`: the running flow's for another's
-    /// (crate::flow).
-    pub fn swap(&self, other: &mut Vec<TraceEntry>) {
+    /// The buffer and its urgency exchanged for `other`'s: the running
+    /// flow's for another's (crate::flow).
+    pub fn swap(&self, other: &mut Vec<Traced>, urgent: &mut bool) {
         std::mem::swap(&mut *self.pending.borrow_mut(), other);
+        *urgent = self.urgent.replace(*urgent);
+    }
+
+    /// Whether an entry of a kind every host reads waits.
+    pub fn urgent(&self) -> bool {
+        self.urgent.get()
     }
 
     /// Everything buffered, emptying the buffer: the next `trace.append`'s
     /// entries, or a joined flow's for its parent to splice.
-    pub fn take(&self) -> Vec<TraceEntry> {
+    pub fn take(&self) -> Vec<Traced> {
+        self.urgent.set(false);
         std::mem::take(&mut *self.pending.borrow_mut())
     }
 
@@ -149,7 +247,7 @@ impl FlowTrace {
 
     /// The entries from `from` on, to finish one in place once the statement
     /// that wrote them knows the rest (an extraction's emitted entities).
-    pub fn amend(&self, from: usize, amend: impl FnOnce(&mut [TraceEntry])) {
+    pub fn amend(&self, from: usize, amend: impl FnOnce(&mut [Traced])) {
         let mut pending = self.pending.borrow_mut();
         let from = from.min(pending.len());
         amend(&mut pending[from..]);

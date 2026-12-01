@@ -396,8 +396,10 @@ pub(crate) fn reply_digest(reply: &Reply, why: &[&str], focus: Option<&(String, 
 
 /// `recordExtractedEntities` with the sample already read off the tree.
 pub(crate) fn record_traced_entities(run: &Run<'_>, from: usize, (entities, truncated): (Js, Js)) {
+    // Below the values level the entities are the run's data, never traced.
+    let strips = run.recorder.strips();
     run.trace.amend(from, |entries| {
-        let target = entries.iter_mut().rev().find_map(|entry| match entry {
+        let target = entries.iter_mut().rev().find_map(|traced| match &mut traced.entry {
             TraceEntry::Extraction(members) if !matches!(members.get("skipped"), Some(Js::String(why)) if why == "no_enrichment") => Some(members),
             _ => None,
         });
@@ -407,6 +409,7 @@ pub(crate) fn record_traced_entities(run: &Run<'_>, from: usize, (entities, trun
         }
         if let Js::Object(object) = &entities
             && !object.entries().is_empty()
+            && !strips
         {
             target.set("entities", entities.clone());
         }

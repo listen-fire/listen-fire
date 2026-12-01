@@ -616,12 +616,7 @@ fn a_field_of_a_walk_bound_to_a_name_reads_as_the_walk_does() {
 /// one model at different efforts, so the model alone cannot tell them apart.
 #[test]
 fn a_model_call_s_trace_entry_names_its_tier_model_and_effort() {
-    let traced_by = |source: &str, reply: Json| {
-        assert_eq!(errors(source), vec![]);
-        let (mut world, mut model, mut traced) = (World::default(), Model { reply: Data::from(reply), calls: Vec::new() }, Traced::default());
-        finished(block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model).trace(&mut traced), &input(source))));
-        traced.0
-    };
+    let traced_by = |source: &str, reply: Json| -> Vec<Data> { traced_asking(source, None, reply).into_iter().map(Data::from).collect() };
     let of_kind = |entries: &[Data], kind: &str| -> Vec<(Option<String>, Option<String>, Option<String>)> {
         let text = |e: &Data, key: &str| e.get(key).and_then(Data::as_text).map(str::to_string);
         entries.iter().filter(|e| e.get("kind").and_then(Data::as_text) == Some(kind)).map(|e| (text(e, "tier"), text(e, "model"), text(e, "effort"))).collect()
@@ -778,13 +773,14 @@ impl Modules for Answers {
     }
 }
 
-/// The trace a run appends, entry by entry.
+/// The trace a run appends, entry by entry, and how many appends it took.
 #[derive(Default)]
-struct Traced(Vec<Data>);
+struct Traced(Vec<Data>, usize);
 
 impl Trace for Traced {
     fn append(&mut self, entries: Vec<Data>) -> HostFuture<()> {
         self.0.extend(entries);
+        self.1 += 1;
         ready(Ok(()))
     }
 }
@@ -1731,4 +1727,92 @@ fn a_source_that_does_not_parse_is_refused_at_its_line_and_column() {
     assert_eq!(refused.code, "MOV_PARSE");
     assert!(refused.message.contains(&format!("at line {}, column {}", refused.line, refused.column)), "{refused:?}");
     assert_eq!((refused.line, refused.column), (4, 7), "{refused:?}");
+}
+
+// ── step recording ──
+
+/// JSON as a test writes it: a whole number is an integer, as `json!` reads
+/// one, whatever float the trace carried it as.
+fn as_written(value: Json) -> Json {
+    match value {
+        Json::Number(n) if n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 9.0e15) && !n.is_i64() && !n.is_u64() => json!(n.as_f64().unwrap() as i64),
+        Json::Array(items) => Json::Array(items.into_iter().map(as_written).collect()),
+        Json::Object(map) => Json::Object(map.into_iter().map(|(k, v)| (k, as_written(v))).collect()),
+        other => other,
+    }
+}
+
+/// The trace `source` appends, recorded as `recording` asks (none: no
+/// option), with a model answering `reply`, and how many appends it took.
+fn traced_counted(source: &str, recording: Option<Recording>, reply: Json) -> (Vec<Json>, usize) {
+    assert_eq!(errors(source), vec![]);
+    let (mut world, mut model, mut traced) = (World::default(), Model { reply: Data::from(reply), calls: Vec::new() }, Traced::default());
+    let mut library = Library { read: Vec::new(), rendered: Vec::new() };
+    let mut asked = input(source);
+    asked.recording = recording;
+    finished(block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model).files(&mut library).trace(&mut traced), &asked)));
+    (traced.0.iter().map(|entry| as_written(entry.to_json())).collect(), traced.1)
+}
+
+fn traced_asking(source: &str, recording: impl Into<Option<Recording>>, reply: Json) -> Vec<Json> {
+    traced_counted(source, recording.into(), reply).0
+}
+
+fn traced_with(source: &str, recording: impl Into<Option<Recording>>) -> (Vec<Json>, usize) {
+    traced_counted(source, recording.into(), Json::Null)
+}
+
+const SLAIN: &str = "  if (monster.Name == \"Dragon\") {\n    write game-[:notes]-> { Title: \"slain\" }\n  }\n";
+
+#[test]
+fn a_recorded_run_places_each_entry_at_its_file_line_and_address() {
+    let source = movement("", SLAIN);
+    let (json, _) = traced_with(&source, Recording::places());
+    let file = crate::recording::file_hash(&source);
+    assert_eq!(json[0], json!({"kind": "recording", "traceVersion": 1, "level": "places", "files": [{"file": file, "path": null}]}));
+    assert!(json.contains(&json!({"kind": "gate", "outcome": true, "address": "s0", "place": {"file": file, "line": 4, "col": 7}})), "{json:#?}");
+    let statements: Vec<(String, u64)> =
+        json.iter().filter(|e| e["kind"] == "statement").map(|e| (e["address"].as_str().unwrap().into(), e["place"]["line"].as_u64().unwrap())).collect();
+    assert_eq!(statements, vec![("s0".into(), 4), ("s0.b0.s0".into(), 5)]);
+}
+
+const DESCRIBED: &str = "  line = ai(\"Describe ${monster.Name}\")\n";
+
+fn described() -> Json {
+    json!({ "value": "x", "has_value": true })
+}
+
+#[test]
+fn an_absent_option_is_todays_trace_and_its_requests() {
+    let (json, appends) = traced_with(&movement("", SLAIN), None);
+    assert_eq!(json, vec![json!({"kind": "gate", "outcome": true})]);
+    assert_eq!(appends, 1);
+    let json = traced_asking(&movement("", DESCRIBED), None, described());
+    assert_eq!(json, vec![json!({"kind": "ai", "prompt": "Describe Dragon", "hasValue": true, "tier": null, "model": "haiku", "effort": "low"})]);
+}
+
+#[test]
+fn level_none_keeps_todays_kinds_without_their_data() {
+    let source = movement("", DESCRIBED);
+    let json = traced_asking(&source, Recording::none(), described());
+    assert_eq!(json, vec![json!({"kind": "ai", "hasValue": true, "tier": null, "model": "haiku", "effort": "low"})]);
+    let (json, appends) = traced_with(&movement("", SLAIN), Recording::none());
+    assert_eq!(json, vec![json!({"kind": "gate", "outcome": true})]);
+    assert_eq!(appends, 1);
+    let json = traced_asking(&source, Recording::places(), described());
+    let ai: Vec<&Json> = json.iter().filter(|e| e["kind"] == "ai").collect();
+    let file = crate::recording::file_hash(&source);
+    assert_eq!(ai, vec![&json!({"kind": "ai", "hasValue": true, "tier": null, "model": "haiku", "effort": "low", "address": "s0", "place": {"file": file, "line": 4, "col": 3}})]);
+}
+
+#[test]
+fn new_entries_alone_ask_for_no_hand_over_until_the_segment_closes() {
+    let source = movement("", "  a = 1\n  b = 2\n");
+    assert_eq!(traced_with(&source, None).1, 0);
+    assert_eq!(traced_with(&source, Recording::none()).1, 0);
+    let (json, appends) = traced_with(&source, Recording::places());
+    assert_eq!(appends, 1);
+    assert_eq!(json[0]["kind"], "recording");
+    let addresses: Vec<&str> = json.iter().filter(|e| e["kind"] == "statement").map(|e| e["address"].as_str().unwrap()).collect();
+    assert_eq!(addresses, vec!["s0", "s1"]);
 }

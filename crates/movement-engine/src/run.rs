@@ -68,6 +68,7 @@ use crate::host::{self, Instance, ResolveAdapter, Role};
 use crate::js::{self, Js, JsObject};
 use crate::program::{self, Checked, DeclaredShape, DeclaringFile};
 use crate::stdlib::Surroundings;
+use crate::recording::{Recorder, Recording, Traced};
 use crate::trace::{FlowTrace, TraceEntry};
 use crate::{env_services, js_date};
 
@@ -176,6 +177,10 @@ pub struct SegmentInput {
     /// Off for a host that reads no such member.
     #[serde(default)]
     pub records_returned: bool,
+    /// What the host asks the trace to record (crate::recording). Absent:
+    /// the trace as it was before recording existed.
+    #[serde(default)]
+    pub recording: Option<Recording>,
 }
 
 /// A field that is there, null included (serde reads a null `Option` as
@@ -409,6 +414,8 @@ pub(crate) struct Run<'a> {
     pub(crate) misses: RefCell<Vec<(String, String)>>,
     /// The run's own flow's trace, not yet handed to the host.
     pub(crate) trace: FlowTrace,
+    /// What the host asked the trace to record, and what it has spent.
+    pub(crate) recorder: Recorder,
     pub(crate) movement_name: RefCell<String>,
     /// The writes, in program order (`MovementRunResult.writes`).
     pub(crate) writes: RefCell<Vec<Rc<WriteRecord>>>,
@@ -569,6 +576,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     if let Some(reason) = input.resume.as_ref().and_then(|resume| crate::park::resume_refusal_in(&resume.state, Some(&checked))) {
         return Err(Stop::Thrown(Failure::engine("MOVENG_UNSUPPORTED", format!("this run's parked state does not read ({reason})"))));
     }
+    let recorder = Recorder::new(input.recording.clone(), &checked, 0);
     Ok(Run {
         host,
         input,
@@ -577,6 +585,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         now_ms,
         catalog,
         checked,
+        recorder,
         import_originals: RefCell::default(),
         source: RefCell::default(),
         source_instance: RefCell::default(),
@@ -823,6 +832,9 @@ impl Run<'_> {
     }
 
     async fn execute(&self) -> Result<Json, Stop> {
+        if let Some(header) = self.recorder.header() {
+            self.record(header);
+        }
         let (movement, declaration, scope) = self.prepare().await?;
         let path = format!("{declaration}/body");
         let ran = match &self.input.resume {
@@ -1409,8 +1421,10 @@ impl Run<'_> {
                     return Err(Stop::Cancelled);
                 }
                 // The statement is the site of the calls it makes.
-                let site = crate::flow::Site::new(at.clone(), scope.clone(), replay.take().unwrap_or_default());
+                let place = self.recorder.place(&scope.written_in(), statement.span().start);
+                let site = crate::flow::Site::new(at.clone(), scope.clone(), replay.take().unwrap_or_default(), place);
                 self.call_sites.borrow_mut().push(site);
+                self.record(TraceEntry::Statement);
                 let ran = self.statement_at(statement, scope, &at, &format!("{path}/{index}")).await;
                 self.call_sites.borrow_mut().pop();
                 let flow = ran?;
@@ -1555,7 +1569,7 @@ impl Run<'_> {
             Statement::If(statement) => {
                 for (index, arm) in statement.arms.iter().enumerate() {
                     let taken = self.condition(&arm.condition, scope).await?;
-                    self.trace(TraceEntry::Gate { outcome: taken });
+                    self.trace_placed(TraceEntry::Gate { outcome: taken }, arm.condition.span.start);
                     if taken {
                         return self.arm(&arm.body, scope, &at.branch(index), &format!("{path}/arms/{index}/body")).await;
                     }
@@ -2031,13 +2045,13 @@ impl Run<'_> {
             if !matches!(detail, Js::Undefined) {
                 entry.set("detail", detail);
             }
-            self.trace.push(TraceEntry::Read(entry));
+            self.trace(TraceEntry::Read(entry));
             return Ok(Evaluated { value: Js::Undefined, prov: Prov::Built(Trail::default()) });
         }
         let text = event_get(&answer, "text");
         let mut entry = named.clone();
         entry.set("chars", Js::Number(js::len_chars(&text.to_js_string()) as f64));
-        self.trace.push(TraceEntry::Read(entry));
+        self.trace(TraceEntry::Read(entry));
         let mut origin = vec![("kind", Js::str("file"))];
         let raw_text_id = event_get(&answer, "rawTextId");
         if !matches!(raw_text_id, Js::Undefined) {
@@ -2072,7 +2086,7 @@ impl Run<'_> {
         let answer = self.priced(host::llm::client_call(self.segment(), call, self.ledger.budget())).await?;
         let value = ai_answer(&event_get(&answer, "parsedJson"));
         let traced = crate::extract::emission::cut(prompt, AI_TRACE_PROMPT_CHARS);
-        self.trace.push(TraceEntry::Ai { prompt: traced, has_value: !value.is_nullish(), tier: settings.tier, model: settings.model, effort: settings.effort });
+        self.trace(TraceEntry::Ai { prompt: Some(traced), has_value: !value.is_nullish(), tier: settings.tier, model: settings.model, effort: settings.effort });
         Ok(value)
     }
 
@@ -2224,14 +2238,50 @@ impl Run<'_> {
         }
         self.misses.borrow_mut().push((instance_name.to_string(), field.to_string()));
         let available = keys.into_iter().take(30).collect();
-        self.trace(TraceEntry::FieldMiss { binding: instance_name.to_string(), field: field.to_string(), available });
+        self.trace(TraceEntry::FieldMiss { binding: instance_name.to_string(), field: field.to_string(), available: Some(available) });
     }
 
     // ── Host calls ──
 
-    /// An entry on the run's trace, handed to the host when its statement ends.
+    /// An entry on the run's trace, handed to the host when its statement
+    /// ends: placed at the running statement where the recording option
+    /// asks, stripped of its data below the values level.
     pub(crate) fn trace(&self, entry: TraceEntry) {
-        self.trace.push(entry);
+        self.trace.push(self.traced(entry, None));
+    }
+
+    /// An entry placed at `at`, in the running statement's file, rather than
+    /// at the statement's start (a gate at its condition).
+    pub(crate) fn trace_placed(&self, entry: TraceEntry, at: movement_parser::ast::Loc) {
+        self.trace.push(self.traced(entry, Some(at)));
+    }
+
+    /// An entry of a kind recording adds: traced only at `places` and
+    /// `values`, and only within the iterations a fan-out records.
+    pub(crate) fn record(&self, entry: TraceEntry) {
+        if !self.recorder.adds_kinds() {
+            return;
+        }
+        if self.call_sites.borrow().last().is_some_and(|site| !self.recorder.places(&site.address)) {
+            return;
+        }
+        self.trace.push(self.traced(entry, None));
+    }
+
+    /// `entry` as the running statement traces it: its address and place
+    /// where the recording option asks for them, its data stripped below the
+    /// values level.
+    pub(crate) fn traced(&self, entry: TraceEntry, at: Option<movement_parser::ast::Loc>) -> Traced {
+        let entry = if self.recorder.strips() { entry.without_data() } else { entry };
+        let sites = self.call_sites.borrow();
+        let Some(site) = sites.last().filter(|site| self.recorder.places(&site.address)) else {
+            return Traced { entry, address: None, place: None };
+        };
+        let place = match at {
+            Some(at) => self.recorder.place(&site.scope.written_in(), at),
+            None => site.place.clone(),
+        };
+        Traced { entry, address: Some(site.address.encode()), place }
     }
 
     /// The run's flow's buffered entries, in one `trace.append`; nothing
@@ -2247,6 +2297,11 @@ impl Run<'_> {
         if !lines.is_empty() {
             // A line the shim could not write is not the run's failure.
             let _ = self.ask(host::log::write(lines)).await;
+        }
+        // A statement that traced only recording's own kinds asks nothing:
+        // they go with the next hand-over, as many as there were before.
+        if !closing && !self.trace.urgent() {
+            return Ok(());
         }
         let entries = self.trace.take();
         if entries.is_empty() {
@@ -2434,7 +2489,7 @@ impl Reader for Reading<'_, '_> {
     }
 
     fn trace(&self, entry: TraceEntry) {
-        self.run.trace.push(entry);
+        self.run.trace(entry);
     }
 
     fn resource_field(&self, field: &str) -> Option<Evaluated> {
@@ -3739,6 +3794,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         event: Js::Undefined,
         now_ms: 0.0,
         catalog: movement_parser::catalog::types::CatalogSnapshot::load(input.catalog.get()).unwrap(),
+        recorder: Recorder::new(None, &checked, 0),
         checked,
         import_originals: RefCell::default(),
         source: RefCell::default(),

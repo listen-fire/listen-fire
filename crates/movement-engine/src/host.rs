@@ -526,10 +526,10 @@ pub mod trace {
     /// Entries appended to the run's trace as they land. `closing` marks the
     /// hand-over as the segment ends (the shim's own marker, never the
     /// host's): its failure is logged, not the run's.
-    pub fn append(segment: &str, entries: &[crate::trace::TraceEntry], closing: bool) -> Request {
+    pub fn append(segment: &str, entries: &[crate::recording::Traced], closing: bool) -> Request {
         // On the eval wire, so each entry's members keep the TypeScript's
         // order (serde's maps sort them).
-        let entries = crate::env::encode_plain(&crate::js::Js::array(entries.iter().map(crate::trace::TraceEntry::to_js).collect()));
+        let entries = crate::env::encode_plain(&crate::js::Js::array(entries.iter().map(crate::recording::Traced::to_js).collect()));
         let mut args = json!({ "entries": entries, "wire": true });
         if closing {
             args["closing"] = json!(true);

@@ -1008,7 +1008,7 @@ impl Run<'_> {
                 self.ask(host::park::commit_limit_pause(self.segment(), &cap)).await.map_err(Stop::Thrown)?;
             }
             self.limit_paused.set(true);
-            self.trace(TraceEntry::Warning { code: "RUN_PAUSED_COST_CAP".into(), message: cap.paused_message() });
+            self.trace(TraceEntry::Warning { code: "RUN_PAUSED_COST_CAP".into(), message: Some(cap.paused_message()) });
         }
         self.suspend_flow(at, scope).await
     }

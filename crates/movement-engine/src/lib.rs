@@ -62,6 +62,7 @@ pub mod program;
 pub mod reading;
 mod resume;
 pub mod record;
+pub mod recording;
 pub mod run;
 pub mod stdlib;
 pub mod trace;

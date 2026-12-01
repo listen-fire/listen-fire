@@ -135,7 +135,7 @@ impl Run<'_> {
                 if judge_unavailable.is_some() {
                     self.trace(crate::trace::TraceEntry::Warning {
                         code: "MOVENG_MATCH_JUDGE_UNAVAILABLE".into(),
-                        message: format!("{reason}; the judge was unavailable, so the match was treated as finding nothing"),
+                        message: Some(format!("{reason}; the judge was unavailable, so the match was treated as finding nothing")),
                     });
                 }
                 let absent = Binding::Value(env::ValueBinding { value: Js::Null, trail: None, many: false });

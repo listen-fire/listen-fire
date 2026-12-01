@@ -105,6 +105,13 @@ macro_rules! statements {
                     $(Statement::$variant(_) => $kind,)*
                 }
             }
+
+            /// Where the statement is written.
+            pub fn span(&self) -> Span {
+                match self {
+                    $(Statement::$variant(s) => s.span,)*
+                }
+            }
         }
 
     };
@@ -1056,4 +1063,16 @@ pub struct PluginCall {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positional: Vec<ExprSlot>,
     pub span: Span,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statement_span_is_each_variants_own() {
+        let program = crate::stmt::parse_program("x = 1\nif (x == 1) {\n  y = 2\n}\n", false).unwrap();
+        assert_eq!(program.statements[0].span().start, Loc { line: 1, col: 1 });
+        assert_eq!(program.statements[1].span().start, Loc { line: 2, col: 1 });
+    }
 }

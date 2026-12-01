@@ -214,7 +214,7 @@ pub(crate) fn member_left_out(spelling: &str, index: usize, count: Option<usize>
     let of = count.map_or_else(String::new, |count| format!(" of {count}"));
     TraceEntry::Warning {
         code: "MOVENG_COLLECTION_MEMBER_FAILED".into(),
-        message: format!("'{spelling}' left out the member at index {index}{of}, because its function failed: {}", error_message(failure)),
+        message: Some(format!("'{spelling}' left out the member at index {index}{of}, because its function failed: {}", error_message(failure))),
     }
 }
 
@@ -484,7 +484,7 @@ impl Run<'_> {
         let parked: RefCell<Vec<usize>> = RefCell::default();
         let failure: RefCell<Option<(usize, Stop)>> = RefCell::default();
         let next = std::cell::Cell::new(0usize);
-        let traces: RefCell<Vec<Option<Vec<TraceEntry>>>> = RefCell::new(vec![None; indices.len()]);
+        let traces: RefCell<Vec<Option<Vec<crate::recording::Traced>>>> = RefCell::new(vec![None; indices.len()]);
         let spliced = std::cell::Cell::new(0usize);
         let splice = || {
             let mut traces = traces.borrow_mut();
@@ -516,7 +516,7 @@ impl Run<'_> {
                     }
                     Err(Stop::Thrown(failed)) if run.on_error != OnError::Error && is_member_failure(&failed) => {
                         if run.on_error == OnError::Warn {
-                            state.trace.push(member_left_out(spelling, index, Some(run.members.len()), &failed));
+                            state.trace.push(self.traced(member_left_out(spelling, index, Some(run.members.len()), &failed), None));
                         }
                         answers.borrow_mut()[index] = Some(None);
                     }

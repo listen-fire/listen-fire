@@ -846,6 +846,7 @@ dependencies = [
  "listen-fire-parser",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "stacker",
  "url",
 ]

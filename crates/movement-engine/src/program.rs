@@ -100,12 +100,14 @@ pub enum Stamp {
 }
 
 /// One parsed file: its typed AST, the same tree as JSON (what AST paths
-/// point into), and the checker's stamps on it by path.
+/// point into), the checker's stamps on it by path, and the name a recorded
+/// trace gives its text (crate::recording `file_hash`).
 #[derive(Debug, Clone)]
 pub struct File {
     pub program: ast::Program,
     pub tree: Json,
     pub stamps: BTreeMap<String, Stamp>,
+    pub hash: std::rc::Rc<str>,
 }
 
 /// A name the program (or a library) imports from a file, its declaration
@@ -305,7 +307,7 @@ pub fn parse(source: &str) -> Result<File, Json> {
     }
     let program = movement_parser::stmt::parse_program(source, false).map_err(|e| json!(e))?;
     let tree = serde_json::to_value(&program).expect("an AST is always JSON");
-    let file = File { program, tree, stamps: BTreeMap::new() };
+    let file = File { program, tree, stamps: BTreeMap::new(), hash: crate::recording::file_hash(source).into() };
     KEPT.with(|kept| kept.borrow_mut().keep(source, &file));
     Ok(file)
 }

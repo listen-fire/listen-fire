@@ -43,6 +43,7 @@ use crate::executor::{ProtocolError, Step};
 /// The language this engine reads: the toolchain release. A movement pinned
 /// to a release of another compatibility key is refused by name.
 pub use movement_parser::version::LANGUAGE_VERSION;
+pub use crate::recording::{Level as RecordingLevel, Recording};
 
 /// The host families a run may ask, each one optional.
 #[derive(Default)]
@@ -554,6 +555,9 @@ pub struct RunInput {
     /// kept ([`Store::wait_mark`]): the trigger's record entered there, so a
     /// wait on it reads what arrived since. None: it enters when the run starts.
     pub trigger_mark: Option<i64>,
+    /// What the trace records ([`Recording`]); none: the trace as it was
+    /// before recording existed.
+    pub recording: Option<Recording>,
 }
 
 impl RunInput {
@@ -568,6 +572,7 @@ impl RunInput {
             dry_run: false,
             cost_cap_microdollars: None,
             trigger_mark: None,
+            recording: None,
         }
     }
     pub fn function(mut self, function: impl Into<String>) -> RunInput {
@@ -576,6 +581,10 @@ impl RunInput {
     }
     pub fn catalog(mut self, catalog: Catalog) -> RunInput {
         self.catalog = catalog;
+        self
+    }
+    pub fn recording(mut self, recording: Recording) -> RunInput {
+        self.recording = Some(recording);
         self
     }
 }
@@ -764,6 +773,9 @@ fn input_text(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_i
     }
     if let Some(mark) = input.trigger_mark {
         head["triggerMark"] = json!(mark);
+    }
+    if let Some(recording) = &input.recording {
+        head["recording"] = json!(recording);
     }
     match entry {
         Entry::Run => {}

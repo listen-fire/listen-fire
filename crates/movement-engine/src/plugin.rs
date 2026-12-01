@@ -220,10 +220,10 @@ impl Run<'_> {
         entry.set("returned", Js::str(if handed_back { "value" } else { "absent" }));
         self.trace(TraceEntry::Plugin(entry));
         if let Some(message) = misfit_note {
-            self.trace(TraceEntry::Warning { code: "MOVENG_PLUGIN_WARNING".into(), message });
+            self.trace(TraceEntry::Warning { code: "MOVENG_PLUGIN_WARNING".into(), message: Some(message) });
         }
         for message in &result.warnings {
-            self.trace(TraceEntry::Warning { code: "MOVENG_PLUGIN_WARNING".into(), message: message.clone() });
+            self.trace(TraceEntry::Warning { code: "MOVENG_PLUGIN_WARNING".into(), message: Some(message.clone()) });
         }
         Ok(binding)
     }
