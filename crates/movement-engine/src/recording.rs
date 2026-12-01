@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::address::Address;
+use crate::bindings::Binding;
 use crate::env;
 use crate::js::{Js, JsObject};
 use crate::program::{Checked, DeclaringFile};
@@ -197,6 +198,11 @@ impl Recorder {
         self.level().is_some_and(|level| level >= Level::Places)
     }
 
+    /// Whether entries carry recorded values: at `values`.
+    pub fn adds_values(&self) -> bool {
+        self.level() == Some(Level::Values)
+    }
+
     /// Whether today's entries lose their data members: below `values`.
     pub fn strips(&self) -> bool {
         matches!(self.level(), Some(Level::None | Level::Places))
@@ -232,16 +238,193 @@ impl Recorder {
     pub fn value_bytes(&self) -> usize {
         self.spent.get()
     }
+
+    /// The caps, at `values`: below it no value is built.
+    fn values(&self) -> Option<&Recording> {
+        self.recording.as_ref().filter(|recording| recording.level == Level::Values)
+    }
+
+    /// What `binding` holds, recorded: at `values` only. A binding with no
+    /// plain form (a function, a connection) is recorded as why not.
+    pub fn value(&self, binding: &Binding) -> Option<RecordedValue> {
+        let recording = self.values()?;
+        Some(match plain_of(binding) {
+            Ok(plain) => RecordedValue::of(&plain, recording),
+            Err(why) => RecordedValue::unrecorded(why),
+        })
+    }
+
+    /// `value` recorded as it is: at `values` only.
+    pub fn plain(&self, value: &Js) -> Option<RecordedValue> {
+        let recording = self.values()?;
+        Some(match crate::record::plain_value_of(value) {
+            Ok(plain) => RecordedValue::of(&plain, recording),
+            Err(_) => RecordedValue::unrecorded("not plain data"),
+        })
+    }
+}
+
+/// A binding read down to plain data, or why it has none.
+fn plain_of(binding: &Binding) -> Result<Js, &'static str> {
+    let held = match binding {
+        Binding::Value(value) => value.value.clone(),
+        Binding::Movement(_) | Binding::Closure(_) => return Err("a function"),
+        Binding::Plugin(_) => return Err("a plugin"),
+        Binding::Instance(_) | Binding::Opaque { .. } => return Err("a connection"),
+        Binding::Shape(_) => return Err("a node declaration"),
+        Binding::Event
+        | Binding::Handle(_)
+        | Binding::Node(_)
+        | Binding::Landed(_)
+        | Binding::Extracted { .. }
+        | Binding::Positions(_)
+        | Binding::Tuple(_)
+        | Binding::ShapePosition(_)
+        | Binding::Resource(_) => crate::record::held(binding.clone()),
+    };
+    crate::record::plain_value_of(&held).map_err(|_| "not plain data")
+}
+
+/// A value a step set or saw, capped: what was cut is stated beside it,
+/// never marked inside it, where the run's own data could spell the mark.
+#[derive(Debug, Clone)]
+pub struct RecordedValue {
+    pub value: Js,
+    /// Each cut, in the order a walk of the value meets it.
+    pub cuts: Vec<Cut>,
+    /// Why the value is not recorded (`value` is then null).
+    pub unrecorded: Option<String>,
+}
+
+/// Where a value was cut (an RFC 6901 pointer into it) and how long the
+/// text or list there was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cut {
+    Text { at: String, chars: usize },
+    List { at: String, items: usize },
+}
+
+impl RecordedValue {
+    /// `value` (plain data) under the caps: a text longer than its cap cut
+    /// back to a whole character at or under it, a list to its first items.
+    pub fn of(value: &Js, recording: &Recording) -> RecordedValue {
+        let mut cuts = Vec::new();
+        let value = capped(value, recording, &mut String::new(), &mut cuts);
+        RecordedValue { value, cuts, unrecorded: None }
+    }
+
+    pub fn unrecorded(why: &str) -> RecordedValue {
+        RecordedValue { value: Js::Null, cuts: Vec::new(), unrecorded: Some(why.to_string()) }
+    }
+
+    /// `{value, cuts?, unrecorded?}`.
+    pub fn to_js(&self) -> Js {
+        let mut members = vec![("value", self.value.clone())];
+        if !self.cuts.is_empty() {
+            let cuts = self
+                .cuts
+                .iter()
+                .map(|cut| match cut {
+                    Cut::Text { at, chars } => env::object_of(vec![("at", Js::str(at.clone())), ("chars", Js::Number(*chars as f64))]),
+                    Cut::List { at, items } => env::object_of(vec![("at", Js::str(at.clone())), ("items", Js::Number(*items as f64))]),
+                })
+                .collect();
+            members.push(("cuts", Js::array(cuts)));
+        }
+        if let Some(why) = &self.unrecorded {
+            members.push(("unrecorded", Js::str(why.clone())));
+        }
+        env::object_of(members)
+    }
+}
+
+/// The value with its texts and lists cut, each cut noted at `at`.
+fn capped(value: &Js, recording: &Recording, at: &mut String, cuts: &mut Vec<Cut>) -> Js {
+    crate::deep::walking(|| match value {
+        Js::String(text) => {
+            let text = text.as_str();
+            let units: usize = text.chars().map(char::len_utf16).sum();
+            if units <= recording.max_text_chars {
+                return value.clone();
+            }
+            let mut kept = 0;
+            let mut end = 0;
+            for (index, c) in text.char_indices() {
+                if kept + c.len_utf16() > recording.max_text_chars {
+                    break;
+                }
+                kept += c.len_utf16();
+                end = index + c.len_utf8();
+            }
+            cuts.push(Cut::Text { at: at.clone(), chars: units });
+            Js::str(&text[..end])
+        }
+        Js::Array(list) => {
+            let items = list.items();
+            if items.len() > recording.max_list_items {
+                cuts.push(Cut::List { at: at.clone(), items: items.len() });
+            }
+            let kept = items
+                .iter()
+                .take(recording.max_list_items)
+                .enumerate()
+                .map(|(index, item)| {
+                    let length = at.len();
+                    at.push('/');
+                    at.push_str(&index.to_string());
+                    let item = capped(item, recording, at, cuts);
+                    at.truncate(length);
+                    item
+                })
+                .collect();
+            Js::array(kept)
+        }
+        Js::Object(object) => {
+            let mut kept = JsObject::new();
+            for (key, item) in object.entries() {
+                let length = at.len();
+                at.push('/');
+                at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                kept.set(key.clone(), capped(item, recording, at, cuts));
+                at.truncate(length);
+            }
+            Js::object(kept)
+        }
+        other => other.clone(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value as Json, json};
 
     #[test]
     fn a_file_is_named_by_the_sha256_of_its_text() {
         assert_eq!(file_hash("x = 1\n"), "sha256:9e26bf369911c45c243c684147b23fc9e1dcfcf257d299a1c632016a6fcd33f4");
+    }
+
+    fn recorded(value: Json, recording: Recording) -> Json {
+        let value = env::js_of_json(&value);
+        env::json_of_js(&RecordedValue::of(&value, &recording).to_js())
+    }
+
+    #[test]
+    fn a_long_text_is_cut_at_its_cap_with_its_length_noted() {
+        let recording = Recording { max_text_chars: 5, ..Recording::values() };
+        assert_eq!(recorded(json!("abcdefghij"), recording), json!({"value": "abcde", "cuts": [{"at": "", "chars": 10}]}));
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_surrogate_pair() {
+        let recording = Recording { max_text_chars: 3, ..Recording::values() };
+        assert_eq!(recorded(json!("ab😀c"), recording), json!({"value": "ab", "cuts": [{"at": "", "chars": 5}]}));
+    }
+
+    #[test]
+    fn a_long_list_keeps_its_first_items_and_its_count_at_any_depth() {
+        let recording = Recording { max_list_items: 2, ..Recording::values() };
+        assert_eq!(recorded(json!({"rows": [0, 1, 2, 3, 4]}), recording), json!({"value": {"rows": [0, 1]}, "cuts": [{"at": "/rows", "items": 5}]}));
     }
 
     #[test]

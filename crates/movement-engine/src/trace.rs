@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use crate::env;
 use crate::js::{self, Js};
-use crate::recording::{Level, TRACE_VERSION, Traced};
+use crate::recording::{Level, RecordedValue, TRACE_VERSION, Traced};
 
 #[derive(Debug, Clone)]
 pub enum TraceEntry {
@@ -54,6 +54,23 @@ pub enum TraceEntry {
     Recording { level: Level, files: Vec<(Rc<str>, Option<String>)> },
     /// A statement starts.
     Statement,
+    /// A name bound, and (at `values`) what to.
+    Assign { name: String, value: Option<RecordedValue> },
+    /// A function entered: the body it runs is under `frame`; (at `values`)
+    /// its arguments by parameter.
+    Call { callee: String, frame: String, args: Option<Vec<(String, RecordedValue)>> },
+    /// A function returned to its caller (one that threw traces none); (at
+    /// `values`) what it returned.
+    Return { callee: String, frame: String, value: Option<RecordedValue> },
+}
+
+/// `{param: RecordedValue}`, in the order given.
+pub(crate) fn recorded_by_name(values: &[(String, RecordedValue)]) -> Js {
+    let mut object = js::JsObject::new();
+    for (name, value) in values {
+        object.set(name.clone(), value.to_js());
+    }
+    Js::object(object)
 }
 
 /// An entry's members (all but `kind`), in the order the TypeScript writes
@@ -145,6 +162,27 @@ impl TraceEntry {
                 ("files", Js::array(files.iter().map(|(file, path)| env::object_of(vec![("file", Js::str(&**file)), ("path", path.as_deref().map_or(Js::Null, Js::str))])).collect())),
             ]),
             TraceEntry::Statement => env::object_of(vec![kind("statement")]),
+            TraceEntry::Assign { name, value } => {
+                let mut members = vec![kind("assign"), ("name", Js::str(name.clone()))];
+                if let Some(value) = value {
+                    members.push(("value", value.to_js()));
+                }
+                env::object_of(members)
+            }
+            TraceEntry::Call { callee, frame, args } => {
+                let mut members = vec![kind("call"), ("callee", Js::str(callee.clone())), ("frame", Js::str(frame.clone()))];
+                if let Some(args) = args {
+                    members.push(("args", recorded_by_name(args)));
+                }
+                env::object_of(members)
+            }
+            TraceEntry::Return { callee, frame, value } => {
+                let mut members = vec![kind("return"), ("callee", Js::str(callee.clone())), ("frame", Js::str(frame.clone()))];
+                if let Some(value) = value {
+                    members.push(("value", value.to_js()));
+                }
+                env::object_of(members)
+            }
         }
     }
 
@@ -162,7 +200,7 @@ impl TraceEntry {
             | TraceEntry::Ai { .. }
             | TraceEntry::Read(_)
             | TraceEntry::Chunks(_) => true,
-            TraceEntry::Recording { .. } | TraceEntry::Statement => false,
+            TraceEntry::Recording { .. } | TraceEntry::Statement | TraceEntry::Assign { .. } | TraceEntry::Call { .. } | TraceEntry::Return { .. } => false,
         }
     }
 
@@ -182,7 +220,15 @@ impl TraceEntry {
             TraceEntry::Extraction(members) => TraceEntry::Extraction(members.without(&["files", "reply", "retried", "entities", "coerced"])),
             TraceEntry::Read(members) => TraceEntry::Read(members.without(&["name", "contentType", "detail"])),
             TraceEntry::Plugin(members) => TraceEntry::Plugin(members.without(&["url", "fields", "outcome"])),
-            entry @ (TraceEntry::Gate { .. } | TraceEntry::Block { .. } | TraceEntry::Chunks(_) | TraceEntry::Recording { .. } | TraceEntry::Statement) => entry,
+            // Recording's own kinds carry values only at `values`.
+            entry @ (TraceEntry::Gate { .. }
+            | TraceEntry::Block { .. }
+            | TraceEntry::Chunks(_)
+            | TraceEntry::Recording { .. }
+            | TraceEntry::Statement
+            | TraceEntry::Assign { .. }
+            | TraceEntry::Call { .. }
+            | TraceEntry::Return { .. }) => entry,
         }
     }
 }

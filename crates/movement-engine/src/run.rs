@@ -1474,6 +1474,7 @@ impl Run<'_> {
                     _ => self.entry_at(path).await?,
                 };
                 self.assign(&assign.name, &assign.value, scope, at, path).await?;
+                self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound)) });
                 if let Some(bound) = entry.as_ref().and(scope.resolve(&assign.name)) {
                     self.enter(entry, &[bound]).await?;
                 }
@@ -2259,12 +2260,19 @@ impl Run<'_> {
     /// An entry of a kind recording adds: traced only at `places` and
     /// `values`, and only within the iterations a fan-out records.
     pub(crate) fn record(&self, entry: TraceEntry) {
+        self.record_with(|_| entry);
+    }
+
+    /// `record` of an entry built only where it is traced: its values are
+    /// read (and, at `values`, spent) for no entry that is dropped.
+    pub(crate) fn record_with(&self, build: impl FnOnce(&Recorder) -> TraceEntry) {
         if !self.recorder.adds_kinds() {
             return;
         }
         if self.call_sites.borrow().last().is_some_and(|site| !self.recorder.places(&site.address)) {
             return;
         }
+        let entry = build(&self.recorder);
         self.trace.push(self.traced(entry, None));
     }
 

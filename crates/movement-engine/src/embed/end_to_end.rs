@@ -1745,12 +1745,18 @@ fn as_written(value: Json) -> Json {
 /// The trace `source` appends, recorded as `recording` asks (none: no
 /// option), with a model answering `reply`, and how many appends it took.
 fn traced_counted(source: &str, recording: Option<Recording>, reply: Json) -> (Vec<Json>, usize) {
-    assert_eq!(errors(source), vec![]);
-    let (mut world, mut model, mut traced) = (World::default(), Model { reply: Data::from(reply), calls: Vec::new() }, Traced::default());
-    let mut library = Library { read: Vec::new(), rendered: Vec::new() };
     let mut asked = input(source);
     asked.recording = recording;
-    finished(block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model).files(&mut library).trace(&mut traced), &asked)));
+    traced_run(&asked, World::default(), reply)
+}
+
+/// The trace `asked` appends against `world`, with a model answering
+/// `reply`, and how many appends it took.
+fn traced_run(asked: &RunInput, mut world: World, reply: Json) -> (Vec<Json>, usize) {
+    assert_eq!(errors(&asked.source), vec![]);
+    let (mut model, mut traced) = (Model { reply: Data::from(reply), calls: Vec::new() }, Traced::default());
+    let mut library = Library { read: Vec::new(), rendered: Vec::new() };
+    finished(block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model).files(&mut library).trace(&mut traced), asked)));
     (traced.0.iter().map(|entry| as_written(entry.to_json())).collect(), traced.1)
 }
 
@@ -1815,4 +1821,52 @@ fn new_entries_alone_ask_for_no_hand_over_until_the_segment_closes() {
     assert_eq!(json[0]["kind"], "recording");
     let addresses: Vec<&str> = json.iter().filter(|e| e["kind"] == "statement").map(|e| e["address"].as_str().unwrap()).collect();
     assert_eq!(addresses, vec!["s0", "s1"]);
+}
+
+#[test]
+fn a_call_is_entered_with_its_arguments_and_left_with_its_result() {
+    let greet = "function greet(name: <text>) {\n  return \"hi ${name}\"\n}\n";
+    let source = movement(greet, "  line = greet(monster.Name)\n");
+    let file = crate::recording::file_hash(&source);
+    let at = |line, col| json!({"file": file, "line": line, "col": col});
+    let (json, _) = traced_with(&source, Recording::values());
+    let steps: Vec<Json> = json.into_iter().filter(|e| e["kind"] != "recording").collect();
+    assert_eq!(
+        steps,
+        vec![
+            json!({"kind": "statement", "address": "s0", "place": at(7, 3)}),
+            json!({"kind": "call", "callee": "greet", "frame": "s0.c0", "args": {"name": {"value": "Dragon"}}, "address": "s0", "place": at(7, 3)}),
+            json!({"kind": "statement", "address": "s0.c0.s0", "place": at(3, 3)}),
+            json!({"kind": "return", "callee": "greet", "frame": "s0.c0", "value": {"value": "hi Dragon"}, "address": "s0", "place": at(7, 3)}),
+            json!({"kind": "assign", "name": "line", "value": {"value": "hi Dragon"}, "address": "s0", "place": at(7, 3)}),
+        ]
+    );
+    let (json, _) = traced_with(&source, Recording::places());
+    let steps: Vec<Json> = json.into_iter().filter(|e| e["kind"] != "recording").collect();
+    assert_eq!(
+        steps,
+        vec![
+            json!({"kind": "statement", "address": "s0", "place": at(7, 3)}),
+            json!({"kind": "call", "callee": "greet", "frame": "s0.c0", "address": "s0", "place": at(7, 3)}),
+            json!({"kind": "statement", "address": "s0.c0.s0", "place": at(3, 3)}),
+            json!({"kind": "return", "callee": "greet", "frame": "s0.c0", "address": "s0", "place": at(7, 3)}),
+            json!({"kind": "assign", "name": "line", "address": "s0", "place": at(7, 3)}),
+        ]
+    );
+}
+
+#[test]
+fn a_huge_list_value_is_cut_to_twenty_items_and_its_texts_to_their_cap() {
+    let source = movement("", "  names = map(monster-[:Lair]->, (n) => monster.Name)\n");
+    let event = Event::new("world", Data::map([("Name", Data::text("x".repeat(3000))), ("Slayer", Data::text("Ada"))])).of_type("monster.slain").about("Monster", "m1");
+    let asked = RunInput::new(&source, event, NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap()).recording(Recording::values());
+    let world = World { lair: (0..500).map(|i| format!("note-{i}")).collect(), ..World::default() };
+    let (json, _) = traced_run(&asked, world, Json::Null);
+    let assigned: Vec<&Json> = json.iter().filter(|e| e["kind"] == "assign" && e["name"] == "names").collect();
+    assert_eq!(assigned.len(), 1);
+    let value = &assigned[0]["value"];
+    assert_eq!(value["value"], json!(vec!["x".repeat(2000); 20]));
+    let mut cuts = vec![json!({"at": "", "items": 500})];
+    cuts.extend((0..20).map(|i| json!({"at": format!("/{i}"), "chars": 3000})));
+    assert_eq!(value["cuts"], json!(cuts));
 }

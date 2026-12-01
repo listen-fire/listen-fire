@@ -28,6 +28,7 @@ use crate::bindings::{Binding, MovementRef, Scope};
 use crate::program;
 use crate::flow::Boundary;
 use crate::run::{Address, Failure, Flow, Run, Stop};
+use crate::trace::TraceEntry;
 
 type Called<'s> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Binding>, Stop>> + 's>>;
 
@@ -151,15 +152,17 @@ impl Run<'_> {
             self.enter_parameters(entries, &declaration.params, &callee).await?;
             self.call_stack.borrow_mut().push(declaration.name.clone());
             let address = self.call_address(event, at);
-            let ran = self.within_call(event, &name, self.body(&declaration.body, &callee, &address, &body_path, 0)).await;
+            let ran = self.within_call(event, &name, &evaluated, self.body(&declaration.body, &callee, &address, &body_path, 0)).await;
             self.call_stack.borrow_mut().pop();
-            match ran {
-                Ok(Flow::Returned) => Ok(callee.resolve_own(crate::run::RETURN_SLOT)),
+            let returned = match ran {
+                Ok(Flow::Returned) => callee.resolve_own(crate::run::RETURN_SLOT),
                 // Find-on-missing inside a callee ends the callee's scope;
                 // the caller goes on after the call.
-                Ok(Flow::FellThrough) | Err(Stop::EndedQuietly) => Ok(None),
-                Err(other) => Err(other),
-            }
+                Ok(Flow::FellThrough) | Err(Stop::EndedQuietly) => None,
+                Err(other) => return Err(other),
+            };
+            self.trace_return(&name, &address, returned.as_ref());
+            Ok(returned)
         })
     }
 
@@ -220,14 +223,17 @@ impl Run<'_> {
             }
             let name = call.callee.clone();
             let address = self.call_address(event, at);
-            let ran = self.within_call(event, &name, self.within_named_call(Some(&name), self.invoke_closure_bound(closure, bound, entries, &address))).await;
-            match ran {
-                Ok((Flow::Returned, child)) => Ok(child.resolve_own(crate::run::RETURN_SLOT)),
+            let args = bound.clone();
+            let ran = self.within_call(event, &name, &args, self.within_named_call(Some(&name), self.invoke_closure_bound(closure, bound, entries, &address))).await;
+            let returned = match ran {
+                Ok((Flow::Returned, child)) => child.resolve_own(crate::run::RETURN_SLOT),
                 // Find-on-missing inside the closure ends the closure's
                 // scope, as it ends a called movement's.
-                Ok((Flow::FellThrough, _)) | Err(Stop::EndedQuietly) => Ok(None),
-                Err(other) => Err(other),
-            }
+                Ok((Flow::FellThrough, _)) | Err(Stop::EndedQuietly) => None,
+                Err(other) => return Err(other),
+            };
+            self.trace_return(&name, &address, returned.as_ref());
+            Ok(returned)
         })
     }
 
@@ -283,12 +289,24 @@ impl Run<'_> {
     }
 
     /// `enterCallee`: `future` run inside the call's body boundary, so a park
-    /// below it records how to get back. A call made outside any statement
-    /// has no statement to be re-run by, and runs as it always did.
-    pub(crate) async fn within_call<T>(&self, event: &CallEvent, callee: &str, future: impl std::future::Future<Output = T>) -> T {
+    /// below it records how to get back, the call's entry on the trace
+    /// before it. A call made outside any statement has no statement to be
+    /// re-run by, and runs as it always did.
+    pub(crate) async fn within_call<T>(&self, event: &CallEvent, callee: &str, args: &[(String, Binding)], future: impl std::future::Future<Output = T>) -> T {
         let Some(site) = &event.site else { return future.await };
+        self.record_with(|recorder| TraceEntry::Call {
+            callee: callee.to_string(),
+            frame: site.address.call(event.index).encode(),
+            args: recorder.adds_values().then(|| args.iter().filter_map(|(name, bound)| Some((name.clone(), recorder.value(bound)?))).collect()),
+        });
         let next = site.calls.borrow().next;
         self.within_boundary(Boundary::Call { site: site.clone(), index: event.index, next, callee: callee.to_string() }, future).await
+    }
+
+    /// A call's return to its caller on the trace: the body under `frame`
+    /// handed back `value`.
+    pub(crate) fn trace_return(&self, callee: &str, frame: &Address, value: Option<&Binding>) {
+        self.record_with(|recorder| TraceEntry::Return { callee: callee.to_string(), frame: frame.encode(), value: value.and_then(|value| recorder.value(value)) });
     }
 
     /// `withinBoundary`: `future` run one body boundary deeper.
