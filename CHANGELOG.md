@@ -20,6 +20,14 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Added
+
+- A host can ask the run's trace to record each step: `recording` on the run's input ([run-trace.md](docs/contracts/run-trace.md); `SegmentInput.recording` and `RunInput::recording` in Rust). Absent, the trace is exactly today's. `none` keeps today's kinds without their data members; `places` adds each step's file, line and address and the new kinds; `values` adds what each step set or saw, capped (2,000 characters per text, 20 items per list, 20 iterations per fan-out, 256 KB of values per run, each overridable), and keeps today's members. `none` and `places` strip today's data members: `ai.prompt`, `field_miss.available`, an extraction's entities, files, replies and retries, a read's file name, type and detail, a plugin's url, fields and outcome, and every warning's message but the cost cap's.
+- The trace's places and addresses: each recorded entry names its statement's lexical address and where it is written, its file named by the SHA-256 of its text. New entries: `recording` (a segment's opening, naming its files), `statement`, `assign`, `call`, `return`, `write`, `failure` and `values_left_out`.
+- At `values`, a `gate` names what its condition read (`reads`), a `plugin` its `args` and `result`, and a traversal's `block` its landings (`landed`, with `recorded` from `places` on).
+- `listen-fire run --record <none|places|values>` (`places` when absent; a run's resumes and reruns record alike), and `listen-fire runs show` prints each recorded step at its file and line, with its values when it has them.
+- Existing entries keep their members and meaning; no pin changes and no checker diagnostic.
+
 ## [0.16.1] - 2026-11-21
 
 A patch of the 0.16 key, from embedding the engine in a game. **Which pins it reads:** `0.16.x`, as 0.16.0 did; every program that checked and ran under 0.16.0 checks and runs the same. It accepts more programs (narrowing), makes runs that always failed work (a listen firing an imported function), and stops a listen judge firing for records its filter refuses. A movement that relies on the new narrowing is refused by a 0.16.0 host's check. **Rust API:** a struct built by its fields gains one: `PlanArrival` (`scoped`), `ParseRefusal` (`loc`), `answer::Answer` (`walks`) and `RecordPosition` (`held`); `PresenceProof::Field` carries `path` where it carried `property`.

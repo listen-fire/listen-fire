@@ -782,6 +782,7 @@ answer:  void
 ```
 
 - The run's decision trace as it goes, so a caller can publish it before the run settles. The engine appends each run-level statement's new entries once the statement is done (never from inside a flow), and the rest as the segment ends. The whole trace is on the run's result either way, and what was appended equals it.
+- **Recording** (`RunInput.recording`, [run-trace.md](run-trace.md)): what the entries carry beyond today's. Absent, they are exactly today's. A statement whose new entries are all of the kinds a recording adds asks no `trace.append`: they go with the next statement that traces one of today's kinds, or as the segment ends, so a host gets as many requests as it did before it asked to record.
 - **Persist:** the caller's choice (production: the live run view). **Retry:** not idempotent; entries are appended in order, exactly once each.
 
 ### `clock`
@@ -851,6 +852,7 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 
 ## Changes
 
+- **Version 3, unchanged:** `trace.append` carries a recording option's places, addresses and kinds when the run's input asks for them (`RunInput.recording`, [run-trace.md](run-trace.md)); with none, its entries and requests are today's.
 - **Version 3 (0.16, who acted is a claim).** A method removed, so the version moves:
   - **`lookup`** is gone, with `lookup.resolveActingUser`: 0.16 retires `@user_*` and `@actor_*`. Who acted is a claim on what lands (a field whose type carries a brand), and who that is to a host is a host function's answer, a pure plugin the host serves ([Pure plugins and their answers](adapter-protocol.md#pure-plugins-and-their-answers)).
   - **`adapters.call`** no longer calls `getActorCandidates` or `extractActor` (adapter protocol 2.10).
