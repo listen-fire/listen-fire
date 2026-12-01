@@ -20,7 +20,9 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
-### Added
+## [0.16.2] - 2026-12-01
+
+A patch of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`, as 0.16.0 and 0.16.1 did; every program that checked and ran under 0.16.1 checks and runs the same, and a host that sets no recording option reads exactly the trace it read before.
 
 - A host can ask the run's trace to record each step: `recording` on the run's input ([run-trace.md](docs/contracts/run-trace.md); `SegmentInput.recording` and `RunInput::recording` in Rust). Absent, the trace is exactly today's. `none` keeps today's kinds without their data members; `places` adds each step's file, line and address and the new kinds; `values` adds what each step set or saw, capped (2,000 characters per text, 20 items per list, 20 iterations per fan-out, 256 KB of values per run, each overridable), and keeps today's members. `none` and `places` strip today's data members: `ai.prompt`, `field_miss.available`, an extraction's entities, files, replies and retries, a read's file name, type and detail, a plugin's url, fields and outcome, and every warning's message but the cost cap's.
 - The trace's places and addresses: each recorded entry names its statement's lexical address and where it is written, its file named by the SHA-256 of its text. New entries: `recording` (a segment's opening, naming its files), `statement`, `assign`, `call`, `return`, `write`, `failure`, `parked` and `values_left_out`.
