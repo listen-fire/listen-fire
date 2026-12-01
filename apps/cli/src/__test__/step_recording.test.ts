@@ -54,6 +54,9 @@ test('listen-fire run places each step by default, across its park, and shows no
   const dir = project('step_recording');
   const runId = welcomed(dir);
   const { text, json } = shown(dir, runId);
+  // One write before the park and one after: each is its own segment's first.
+  const writes = json.run.trace.filter((entry) => entry.kind === 'write');
+  assert.deepEqual(writes.map((entry) => entry.writeIndex), [0, 0]);
   inOrder(text, [
     /^ {2}lib\/welcome:6 {2}statement$/m,
     /^ {2}lib\/welcome:6 {2}call greeting$/m,

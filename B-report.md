@@ -89,3 +89,14 @@ Verification:
 Deviations:
 - Provenance `file` appears from `places`, not at `none`: `none` emits no `recording` entry, so a hash there could not be read against a file list.
 - `parked` also covers the cost cap's pause and `await until`, since they share the park.
+
+## Write index follow-up (2026-12-01)
+
+Controller ruling on stream C's question 3: a `write` trace entry names its stored record.
+
+- `write` carries `writeIndex` from `places` up: its record's position in the segment's `writes` (the number provenance cites). Absent for a write that stored no record (a failed one), and with no recording option or at `none`.
+- Index space is the segment's: a resumed segment's `writes` start again at 0, so does the index (pinned in the engine test and through the CLI, which shows 0 for the write before the park and 0 for the one after).
+- Concurrent flows: the index is renumbered into program order as entries are handed over (all joined flows' writes are final by then), matching the result's list. Not covered by a dedicated test.
+- Commits: source, docs, tests, CHANGELOG; the wasm rebuild in its own.
+- Verification: `cargo test -p listen-fire-engine` 313 lib passed; `cargo test -p listen-fire` 575 lib passed, integration passed; engine package 800 passed, type-check clean; engine-contracts 492 passed; `step_recording` CLI test with `lf-B`: 5 of 5.
+- Deviation: the existing places pin `a_write_is_traced_...` gained `"writeIndex": 0` (a pin at `places`, not at no option). The write test with a failing write uses a Failed outcome (no writes list on a failed run), so it checks the failed entry's absent index and the landed one's 0; the two landed writes are matched to stored externalIds in a separate run.
