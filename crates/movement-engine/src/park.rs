@@ -164,7 +164,22 @@ fn park_state_in(run: &Run<'_>, address: &str, binding_name: Option<&str>, leaf:
         let libraries = libraries.into_iter().map(|(path, source)| object_of(vec![("path", Js::str(path)), ("source", Js::str(source))])).collect();
         state.push(("libraries", Js::array(libraries)));
     }
+    // The run's recorded values are budgeted across its segments.
+    let spent = run.recorder.value_bytes();
+    if spent > 0 {
+        state.push(("recordedValueBytes", Js::Number(spent as f64)));
+    }
     Ok(object_of(state))
+}
+
+/// The bytes of recorded values a parked run had spent (none for a state
+/// that names none).
+pub(crate) fn recorded_value_bytes(state: &Json) -> usize {
+    let Ok(state) = crate::env::decode(state) else { return 0 };
+    match at(&state, "recordedValueBytes") {
+        Some(Js::Number(n)) if n.is_finite() && *n >= 0.0 => *n as usize,
+        _ => 0,
+    }
 }
 
 /// `{version: 1, address, bindingName, presenceBind?, scopeChain}`: a

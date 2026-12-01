@@ -465,6 +465,10 @@ export interface ParkedScopeState<C extends ParkedCode = CodeAsTree> {
   captured?: C extends CodeByPlace ? BindingDescriptor<C>[] : never;
   /** Version 3: the trigger's record's waits, by edge. */
   eventWaits?: C extends CodeByPlace ? ParkedWaits : never;
+  /** The bytes of recorded step values the run had spent when it parked
+   *  (run-trace.md's value budget, which is the run's, not a segment's).
+   *  Absent: none spent. */
+  recordedValueBytes?: number;
 }
 
 /** Version 3: a record's waits, by edge: the wait's id. */

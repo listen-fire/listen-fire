@@ -592,7 +592,8 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     if let Some(reason) = input.resume.as_ref().and_then(|resume| crate::park::resume_refusal_in(&resume.state, Some(&checked))) {
         return Err(Stop::Thrown(Failure::engine("MOVENG_UNSUPPORTED", format!("this run's parked state does not read ({reason})"))));
     }
-    let recorder = Recorder::new(input.recording.clone(), &checked, 0);
+    let carried = input.resume.as_ref().map_or(0, |resume| crate::park::recorded_value_bytes(&resume.state));
+    let recorder = Recorder::new(input.recording.clone(), &checked, carried);
     Ok(Run {
         host,
         input,
@@ -1494,7 +1495,7 @@ impl Run<'_> {
                     _ => self.entry_at(path).await?,
                 };
                 self.assign(&assign.name, &assign.value, scope, at, path).await?;
-                self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound)) });
+                self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: recorder.admitted(scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound))) });
                 if let Some(bound) = entry.as_ref().and(scope.resolve(&assign.name)) {
                     self.enter(entry, &[bound]).await?;
                 }
@@ -2308,7 +2309,7 @@ impl Run<'_> {
         }
         *self.placed_failure.borrow_mut() = Some(address);
         let (code, message) = failure_parts(failure);
-        self.record_with(|recorder| TraceEntry::Failure { code, message: recorder.plain(&Js::str(message)) });
+        self.record_with(|recorder| TraceEntry::Failure { code, message: recorder.admitted(recorder.plain(&Js::str(message))) });
     }
 
     /// Whether the running statement is placed on the trace: at `places`
@@ -2343,7 +2344,7 @@ impl Run<'_> {
                 reads.push((name, value));
             }
         }
-        Some(reads)
+        recorder.admit(&reads.iter().map(|(_, value)| value).collect::<Vec<_>>()).then_some(reads)
     }
 
     /// `entry` as the running statement traces it: its address and place
@@ -2380,6 +2381,9 @@ impl Run<'_> {
         // they go with the next hand-over, as many as there were before.
         if !closing && !self.trace.urgent() {
             return Ok(());
+        }
+        if closing && let Some(left_out) = self.recorder.closing() {
+            self.trace.push(Traced { entry: left_out, address: None, place: None });
         }
         let entries = self.trace.take();
         if entries.is_empty() {

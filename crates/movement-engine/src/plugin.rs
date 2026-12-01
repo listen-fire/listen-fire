@@ -219,10 +219,7 @@ impl Run<'_> {
         result.trace_into(&mut entry);
         entry.set("returned", Js::str(if handed_back { "value" } else { "absent" }));
         if let Some(recorder) = self.values_here() {
-            entry.set("args", recorded_args(recorder, config.entries()));
-            if let Some(result) = recorder.value(&binding) {
-                entry.set("result", result.to_js());
-            }
+            record_values(recorder, &mut entry, recorded_args(recorder, config.entries()), recorder.value(&binding));
         }
         self.trace(TraceEntry::Plugin(entry));
         if let Some(message) = misfit_note {
@@ -291,10 +288,7 @@ impl Run<'_> {
         entry.set("returned", Js::str(if matches!(value, Js::Null) { "absent" } else { "value" }));
         if let Some(recorder) = self.values_here() {
             let named: Vec<(String, Js)> = params.into_iter().zip(values).collect();
-            entry.set("args", recorded_args(recorder, &named));
-            if let Some(result) = recorder.plain(&value) {
-                entry.set("result", result.to_js());
-            }
+            record_values(recorder, &mut entry, recorded_args(recorder, &named), recorder.plain(&value));
         }
         self.trace(TraceEntry::Plugin(entry));
         Ok(value)
@@ -505,7 +499,19 @@ mod keyed_by_module {
 }
 
 /// A plugin's arguments by parameter, recorded.
-fn recorded_args(recorder: &crate::recording::Recorder, args: &[(String, Js)]) -> Js {
-    let recorded: Vec<(String, crate::recording::RecordedValue)> = args.iter().filter_map(|(name, value)| Some((name.clone(), recorder.plain(value)?))).collect();
-    crate::trace::recorded_by_name(&recorded)
+fn recorded_args(recorder: &crate::recording::Recorder, args: &[(String, Js)]) -> Vec<(String, crate::recording::RecordedValue)> {
+    args.iter().filter_map(|(name, value)| Some((name.clone(), recorder.plain(value)?))).collect()
+}
+
+/// A plugin entry's `args` and `result`, where the run's value budget
+/// admits them together.
+fn record_values(recorder: &crate::recording::Recorder, entry: &mut Members, args: Vec<(String, crate::recording::RecordedValue)>, result: Option<crate::recording::RecordedValue>) {
+    let values: Vec<&crate::recording::RecordedValue> = args.iter().map(|(_, value)| value).chain(result.iter()).collect();
+    if !recorder.admit(&values) {
+        return;
+    }
+    entry.set("args", crate::trace::recorded_by_name(&args));
+    if let Some(result) = result {
+        entry.set("result", result.to_js());
+    }
 }

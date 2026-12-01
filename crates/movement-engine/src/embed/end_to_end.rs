@@ -1942,3 +1942,104 @@ fn a_failure_is_placed_once_at_the_innermost_statement() {
     valued["message"] = json!({"value": "no plan for Dragon"});
     assert_eq!(failures(Recording::values()), vec![valued]);
 }
+
+#[test]
+fn a_run_past_its_value_budget_records_places_and_counts_the_steps_left_out() {
+    let body: String = (0..8).map(|n| format!("  a{n} = monster.Name\n")).collect();
+    let (json, _) = traced_with(&movement("", &body), Recording { max_value_bytes: 40, ..Recording::values() });
+    let assigned: Vec<&Json> = json.iter().filter(|e| e["kind"] == "assign").collect();
+    assert_eq!(assigned.len(), 8);
+    for (n, entry) in assigned.iter().enumerate() {
+        assert_eq!(entry["address"], json!(format!("s{n}")));
+        assert!(entry["place"].is_object());
+        let expected = if n < 5 { Some(&json!({"value": "Dragon"})) } else { None };
+        assert_eq!(entry.get("value"), expected, "a{n}");
+    }
+    assert_eq!(json.last(), Some(&json!({"kind": "values_left_out", "steps": 3})));
+}
+
+#[test]
+fn the_value_budget_is_the_runs_and_survives_a_park() {
+    let source = movement("", "  a = monster.Name\n  await sleep(1h)\n  b = monster.Name\n  c = monster.Name\n");
+    assert_eq!(errors(&source), vec![]);
+    let asked = input(&source).recording(Recording { max_value_bytes: 16, ..Recording::values() });
+    let (mut world, mut parks, mut first) = (World::default(), Parks::default(), Traced::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut first), &asked)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let first: Vec<Json> = first.0.iter().map(|e| as_written(e.to_json())).collect();
+    assert!(first.iter().all(|e| e["kind"] != "values_left_out"), "{first:#?}");
+    let timer = parks.timers.remove(0);
+    let mut second = Traced::default();
+    let done = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut second), &asked, &timer.state, Wake::Timer)).unwrap();
+    assert!(matches!(done, Outcome::Finished(_)), "{done:?}");
+    let second: Vec<Json> = second.0.iter().map(|e| as_written(e.to_json())).collect();
+    assert_eq!(second[0]["kind"], "recording");
+    let value_of = |name: &str| second.iter().find(|e| e["kind"] == "assign" && e["name"] == name).and_then(|e| e.get("value")).cloned();
+    assert_eq!(value_of("b"), Some(json!({"value": "Dragon"})));
+    assert_eq!(value_of("c"), None);
+    assert_eq!(second.last(), Some(&json!({"kind": "values_left_out", "steps": 1})));
+}
+
+#[test]
+fn below_the_values_level_no_event_or_record_data_reaches_the_trace() {
+    let event = Event::new(
+        "world",
+        Data::map([
+            ("Name", Data::text("Dragon")),
+            ("Slayer", Data::text("Ada")),
+            ("Scroll", Data::File(FileRef::made(1, FileDescriptor { name: Some("scroll.txt".into()), content_type: Some("text/plain".into()), size: Some(12.0), handle: Some("blob-1".into()) }))),
+        ]),
+    )
+    .of_type("monster.slain")
+    .about("Monster", "m1");
+    let shape = "node Person: \"each person named\" { name: <text> \"their name\" }";
+    let field = |value: &str| json!({ "value": value, "evidence": { "item": 0, "quote": value } });
+    let programs: Vec<(String, Json, Vec<&str>)> = vec![
+        (
+            "  t = monster.Name\n  if (t == \"Dragon\") {\n    write game-[:notes]-> { Title: t }\n  }\n  monster-[n:Lair]-> {\n    u = n.Title\n  }\n".to_string(),
+            Json::Null,
+            vec!["Dragon", "Cave"],
+        ),
+        ("  line = ai(\"Describe ${monster.Name}\")\n".to_string(), json!({ "value": "x", "has_value": true }), vec!["Dragon"]),
+        (
+            format!("  people = extract([monster.Name, monster.Slayer], {shape})\n  map(people, (p) => {{ write game-[:notes]-> {{ Title: p.name }} }})\n"),
+            json!({ "records": [{ "name": field("Dragon") }, { "name": field("Ada") }] }),
+            vec!["Dragon", "Ada"],
+        ),
+        ("  text = File.read(monster.Scroll)\n".to_string(), Json::Null, vec!["scroll.txt"]),
+    ];
+    let sentinels = ["Dragon", "Ada", "Cave", "scroll.txt"];
+    for (body, reply, own) in programs {
+        let source = movement("", &body);
+        for recording in [Recording::none(), Recording::places(), Recording::values()] {
+            let level = recording.level;
+            let asked = RunInput::new(&source, event.clone(), NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap()).recording(recording);
+            let (json, _) = traced_run(&asked, World::default(), reply.clone());
+            let text = serde_json::to_string(&json).unwrap();
+            if level == RecordingLevel::Values {
+                for sentinel in &own {
+                    assert!(text.contains(sentinel), "{sentinel} at values in {body}: {text}");
+                }
+            } else {
+                for sentinel in sentinels {
+                    assert!(!text.contains(sentinel), "{sentinel} at {level:?} in {body}: {text}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_arms_keep_their_own_addresses_and_splice_in_arm_order() {
+    let source = movement("function f(x: <text>) {\n  return x\n}\n", "  r = all(() => {\n    a = f(monster.Name)\n  }, () => {\n    b = f(monster.Slayer)\n  })\n");
+    let (json, _) = traced_with(&source, Recording::places());
+    let addressed: Vec<&str> = json.iter().filter_map(|e| e["address"].as_str()).collect();
+    let last_first = addressed.iter().rposition(|a| a.starts_with("s0.b0."));
+    let first_second = addressed.iter().position(|a| a.starts_with("s0.b1."));
+    assert!(matches!((last_first, first_second), (Some(last), Some(first)) if last < first), "{addressed:?}");
+    let frames: Vec<&str> = json.iter().filter(|e| e["kind"] == "call").map(|e| e["frame"].as_str().unwrap()).collect();
+    assert_eq!(frames.len(), 2, "{json:#?}");
+    assert!(frames[0].starts_with("s0.b0.") && frames[1].starts_with("s0.b1."), "{frames:?}");
+    let assigned = |name: &str| json.iter().find(|e| e["kind"] == "assign" && e["name"] == name).and_then(|e| e["address"].as_str()).unwrap().to_string();
+    assert!(assigned("a").starts_with("s0.b0.") && assigned("b").starts_with("s0.b1."), "{json:#?}");
+}

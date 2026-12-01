@@ -408,9 +408,9 @@ impl Run<'_> {
                     .filter_map(|field| Some((field.name.clone(), field.semantics?)))
                     .chain(write.spreads.iter().flatten().filter_map(|spread| Some((spread.source.clone(), spread.semantics?))))
                     .collect();
-                let values = record.as_ref().filter(|_| written.is_ok()).and_then(|record| recorder.plain(&record.get("writtenValues")));
+                let values = recorder.admitted(record.as_ref().filter(|_| written.is_ok()).and_then(|record| recorder.plain(&record.get("writtenValues"))));
                 let error = match &written {
-                    Err(Stop::Thrown(failure)) => recorder.plain(&Js::str(crate::run::failure_parts(failure).1)),
+                    Err(Stop::Thrown(failure)) => recorder.admitted(recorder.plain(&Js::str(crate::run::failure_parts(failure).1))),
                     _ => None,
                 };
                 TraceEntry::Write { outcome, modes, values, error }

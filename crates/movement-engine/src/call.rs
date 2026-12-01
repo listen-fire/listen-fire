@@ -297,7 +297,10 @@ impl Run<'_> {
         self.record_with(|recorder| TraceEntry::Call {
             callee: callee.to_string(),
             frame: site.address.call(event.index).encode(),
-            args: recorder.adds_values().then(|| args.iter().filter_map(|(name, bound)| Some((name.clone(), recorder.value(bound)?))).collect()),
+            args: recorder
+                .adds_values()
+                .then(|| args.iter().filter_map(|(name, bound)| Some((name.clone(), recorder.value(bound)?))).collect::<Vec<_>>())
+                .filter(|args| recorder.admit(&args.iter().map(|(_, value)| value).collect::<Vec<_>>())),
         });
         let next = site.calls.borrow().next;
         self.within_boundary(Boundary::Call { site: site.clone(), index: event.index, next, callee: callee.to_string() }, future).await
@@ -306,7 +309,7 @@ impl Run<'_> {
     /// A call's return to its caller on the trace: the body under `frame`
     /// handed back `value`.
     pub(crate) fn trace_return(&self, callee: &str, frame: &Address, value: Option<&Binding>) {
-        self.record_with(|recorder| TraceEntry::Return { callee: callee.to_string(), frame: frame.encode(), value: value.and_then(|value| recorder.value(value)) });
+        self.record_with(|recorder| TraceEntry::Return { callee: callee.to_string(), frame: frame.encode(), value: recorder.admitted(value.and_then(|value| recorder.value(value))) });
     }
 
     /// `withinBoundary`: `future` run one body boundary deeper.

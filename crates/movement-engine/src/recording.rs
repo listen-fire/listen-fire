@@ -169,13 +169,16 @@ pub struct Recorder {
     files: Vec<(DeclaringFile, Rc<str>)>,
     /// Bytes of recorded values spent, this segment and the run's before it.
     spent: Cell<usize>,
+    /// The steps this segment recorded without their values, the budget
+    /// spent.
+    left_out: Cell<usize>,
 }
 
 impl Recorder {
     pub fn new(recording: Option<Recording>, checked: &Checked, carried_value_bytes: usize) -> Recorder {
         let mut files = vec![(DeclaringFile::Root, checked.root.hash.clone())];
         files.extend(checked.files.iter().map(|(path, (file, _))| (DeclaringFile::Library(path.clone()), file.hash.clone())));
-        Recorder { recording, files, spent: Cell::new(carried_value_bytes) }
+        Recorder { recording, files, spent: Cell::new(carried_value_bytes), left_out: Cell::new(0) }
     }
 
     /// The level asked, `None` for a host that asked nothing.
@@ -242,6 +245,32 @@ impl Recorder {
     /// Bytes of recorded values the run has spent.
     pub fn value_bytes(&self) -> usize {
         self.spent.get()
+    }
+
+    /// One entry's values, admitted whole or not at all against the run's
+    /// budget: each spends the UTF-8 length of its value's JSON text. A
+    /// refusal counts one step left out.
+    pub fn admit(&self, values: &[&RecordedValue]) -> bool {
+        let Some(recording) = self.values() else { return false };
+        let cost: usize = values.iter().map(|recorded| serde_json::to_string(&env::json_of_js(&recorded.value)).map_or(0, |text| text.len())).sum();
+        if self.spent.get() + cost > recording.max_value_bytes {
+            self.left_out.set(self.left_out.get() + 1);
+            return false;
+        }
+        self.spent.set(self.spent.get() + cost);
+        true
+    }
+
+    /// `value`, where the budget admits it.
+    pub fn admitted(&self, value: Option<RecordedValue>) -> Option<RecordedValue> {
+        value.filter(|value| self.admit(&[value]))
+    }
+
+    /// The segment's closing entry, when it left any step's values out; the
+    /// count starts again after it.
+    pub fn closing(&self) -> Option<TraceEntry> {
+        let steps = self.left_out.replace(0);
+        (steps > 0).then_some(TraceEntry::ValuesLeftOut { steps })
     }
 
     /// The caps, at `values`: below it no value is built.

@@ -478,7 +478,7 @@ impl Run<'_> {
         // Recorded, the walk says how many of its iterations the trace
         // follows, and (at `values`) what those landed on.
         let recorded = self.placed_here().then(|| iterations.len().min(self.recorder.max_iterations()));
-        let landed = self.values_here().map(|recorder| iterations.iter().take(recorder.max_iterations()).filter_map(|(_, landing)| recorder.value(landing)).collect());
+        let landed = self.values_here().map(|recorder| iterations.iter().take(recorder.max_iterations()).filter_map(|(_, landing)| recorder.value(landing)).collect::<Vec<_>>()).filter(|landed| self.recorder.admit(&landed.iter().collect::<Vec<_>>()));
         self.trace(TraceEntry::Block { root: spell_path_head(&block.head), positions: iterations.len(), recorded, landed });
         let body = format!("{path}/block/body");
         let mut returned: Vec<Binding> = Vec::new();
