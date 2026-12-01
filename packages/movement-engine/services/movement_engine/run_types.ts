@@ -597,6 +597,9 @@ type TraceEntryKind =
   | {
       kind: 'write';
       outcome: 'landed' | 'not_landed' | 'failed';
+      /** Its record's position in the segment's `writes` (the number
+       *  provenance cites); absent for a write that stored no record. */
+      writeIndex?: number;
       modes?: Record<string, 'fill' | 'append' | 'append-missing'>;
       values?: RecordedValue;
       error?: RecordedValue;

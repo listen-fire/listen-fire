@@ -695,6 +695,28 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     expect(JSON.stringify(placed.result?.trace)).not.toContain('hi');
   });
 
+  it("hands a recorded write's index in the segment's writes through to the host", async () => {
+    const WRITES = ['function m(msg: <inbox-[:message]->>) {', '  write crm-[:companies]-> { name: "a" }', '  write crm-[:companies]-> { name: "b" }', '}'].join('\n');
+    const crm: Adapter = {
+      ...fakeEmail().adapter,
+      adapterType: 'attio',
+      createRecord: async () => ({ adapterType: 'attio', externalId: `c-${Math.random()}`, data: {} }),
+    };
+    const email = fakeEmail().adapter;
+    const ran = await runOn({
+      source: WRITES,
+      event: webhook({ text: 'hi' }),
+      recording: { level: 'places' },
+      host: () => ({ adapters: { resolve: ({ adapterType }) => (adapterType === 'attio' ? crm : email) } }),
+    });
+    expect(ran.error).toBeUndefined();
+    const writes = (ran.result?.trace ?? []).filter((entry) => entry.kind === 'write');
+    expect(writes).toEqual([
+      expect.objectContaining({ kind: 'write', outcome: 'landed', writeIndex: 0 }),
+      expect.objectContaining({ kind: 'write', outcome: 'landed', writeIndex: 1 }),
+    ]);
+  });
+
   it("a run with no recording option has today's trace", async () => {
     const ran = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }) });
     expect(ran.error).toBeUndefined();
