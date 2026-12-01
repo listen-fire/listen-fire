@@ -72,7 +72,8 @@ test('@lf/pdf as a process: pdf.render stores a PDF, written to the file field, 
 
 test('@lf/pdf warns on the run, naming the module, when a character prints as "?"', () => {
   const dir = pdfProject('pdf.render("Vireo 東京")');
-  const run = lf(dir, 'run', '--event', 'events/company_created.json');
+  // A warning's message is data the default recording level leaves out.
+  const run = lf(dir, 'run', '--event', 'events/company_created.json', '--record', 'values');
   assert.equal(run.code, 0, run.out);
   assert.ok(storedPdfs(dir)[0]?.includes('(Vireo ??) Tj'));
   const warnings = runTrace(dir).filter((e) => e.kind === 'warning');
