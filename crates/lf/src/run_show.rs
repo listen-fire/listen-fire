@@ -171,8 +171,8 @@ fn text(run: &Js, typing: &Typing) -> String {
     match field("trace").and_then(Js::as_array) {
         Some(trace) if !trace.is_empty() => {
             out.push(format!("trace ({}):", trace.len()));
-            for entry in trace {
-                out.push(format!("  {}", trace_line(entry, &mut cut)));
+            for line in trace_lines(&trace, &word("file"), &mut cut) {
+                out.push(format!("  {line}"));
             }
         }
         Some(_) => out.push("trace: empty".into()),
@@ -264,12 +264,112 @@ pub fn cut_note() -> String {
     format!("(a value over {VALUE_CHARS} characters is cut; --json shows it whole)")
 }
 
+/// The trace a line per entry. A recorded entry (docs/contracts/run-trace.md)
+/// starts with where its statement is written, `<file>:<line>`: the file by
+/// the import path the latest `recording` entry names it at, the run's own
+/// file (`root_file`) for the root.
+pub fn trace_lines(trace: &[Js], root_file: &str, cut: &mut bool) -> Vec<String> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut lines = Vec::with_capacity(trace.len());
+    for entry in trace {
+        if entry.get("kind").and_then(Js::as_str) == Some("recording") {
+            files = entry
+                .get("files")
+                .and_then(Js::as_array)
+                .unwrap_or_default()
+                .iter()
+                .map(|file| {
+                    let name = file.get("path").and_then(Js::as_str).unwrap_or(root_file).to_string();
+                    (file.get("file").and_then(Js::as_str).unwrap_or_default().to_string(), name)
+                })
+                .collect();
+        }
+        let line = trace_line(entry, cut);
+        let placed = entry.get("place").and_then(|place| {
+            let file = place.get("file").and_then(Js::as_str)?;
+            let name = files.iter().find(|(hash, _)| hash == file).map_or(file, |(_, name)| name.as_str());
+            Some(format!("{name}:{}", place.get("line").map(plain)?))
+        });
+        lines.push(match placed {
+            Some(at) => format!("{at}  {line}"),
+            None => line,
+        });
+    }
+    lines
+}
+
+/// A recorded value (`{value, cuts?, unrecorded?}`): its JSON, then each
+/// cut, prefixed by where it was made when not the whole value.
+fn recorded(recorded: &Js, cut: &mut bool) -> String {
+    if let Some(why) = recorded.get("unrecorded").and_then(Js::as_str) {
+        return format!("<unrecorded: {why}>");
+    }
+    let mut shown = value(recorded.get("value").unwrap_or(&Js::Null), cut);
+    for made in recorded.get("cuts").and_then(Js::as_array).unwrap_or_default() {
+        let at = made.get("at").and_then(Js::as_str).unwrap_or_default();
+        let at = if at.is_empty() { String::new() } else { format!("{at} ") };
+        match (made.get("chars"), made.get("items")) {
+            (Some(chars), _) => shown.push_str(&format!(" ({at}cut from {} characters)", plain(chars))),
+            (_, Some(items)) => shown.push_str(&format!(" ({at}cut from {} items)", plain(items))),
+            _ => {}
+        }
+    }
+    shown
+}
+
+/// `name: value, …` of a recorded entry's values by name.
+fn recorded_by_name(values: &Js, separator: &str, cut: &mut bool) -> String {
+    match values {
+        Js::Obj(members) => members.iter().map(|(name, value)| format!("{name}{separator}{}", recorded(value, cut))).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    }
+}
+
 /// One trace entry: its kind, then what it says.
 fn trace_line(entry: &Js, cut: &mut bool) -> String {
     let get = |k: &str| entry.get(k).filter(|v| !matches!(v, Js::Null)).map(plain).unwrap_or_default();
+    let member = |k: &str| entry.get(k).filter(|v| !matches!(v, Js::Null));
     match entry.get("kind").and_then(Js::as_str).unwrap_or("?") {
-        "gate" => format!("if: {}", get("outcome")),
-        "block" => format!("block {}: {} landings", get("root"), get("positions")),
+        "gate" => match member("reads").filter(|reads| matches!(reads, Js::Obj(members) if !members.is_empty())) {
+            Some(reads) => format!("if: {} ({})", get("outcome"), recorded_by_name(reads, " = ", cut)),
+            None => format!("if: {}", get("outcome")),
+        },
+        "block" => match member("recorded") {
+            Some(recorded) => format!("block {}: {} landings ({} recorded)", get("root"), get("positions"), plain(recorded)),
+            None => format!("block {}: {} landings", get("root"), get("positions")),
+        },
+        "recording" => format!("recording: {}", get("level")),
+        "statement" => "statement".to_string(),
+        "assign" => match member("value") {
+            Some(value) => format!("set {} = {}", get("name"), recorded(value, cut)),
+            None => format!("set {}", get("name")),
+        },
+        "call" => match member("args") {
+            Some(args) => format!("call {}({})", get("callee"), recorded_by_name(args, ": ", cut)),
+            None => format!("call {}", get("callee")),
+        },
+        "return" => match member("value") {
+            Some(value) => format!("return from {}: {}", get("callee"), recorded(value, cut)),
+            None => format!("return from {}", get("callee")),
+        },
+        "write" => {
+            let mut line = format!("write {}", get("outcome"));
+            if let Some(Js::Obj(modes)) = member("modes") {
+                line.push_str(&format!(" [{}]", modes.iter().map(|(field, mode)| format!("{field}: {}", plain(mode))).collect::<Vec<_>>().join(", ")));
+            }
+            if let Some(values) = member("values") {
+                line.push_str(&format!(" {}", recorded(values, cut)));
+            }
+            if let Some(error) = member("error") {
+                line.push_str(&format!(": {}", recorded(error, cut)));
+            }
+            line
+        }
+        "failure" => match member("message") {
+            Some(message) => format!("failed {}: {}", get("code"), recorded(message, cut)),
+            None => format!("failed {}", get("code")),
+        },
+        "values_left_out" => format!("values left out of {} steps (the run's value budget was spent)", get("steps")),
         "warning" => format!("warning {}: {}", get("code"), get("message")),
         "field_miss" => format!("field miss: {}.{} read null; the record has {}", get("binding"), get("field"), entry.get("available").and_then(Js::as_array).unwrap_or_default().iter().map(plain).collect::<Vec<_>>().join(", ")),
         "ai" => {
@@ -277,10 +377,11 @@ fn trace_line(entry: &Js, cut: &mut bool) -> String {
             format!("AI {} ({answered}): {}", get("model"), value(entry.get("prompt").unwrap_or(&Js::Null), cut))
         }
         // An entry this text does not know by kind (a plugin's, an
-        // extraction's) shows its members as they are.
+        // extraction's) shows its members as they are; its place leads the
+        // line.
         other => {
             let members: Vec<String> = match entry {
-                Js::Obj(members) => members.iter().filter(|(k, _)| *k != "kind").map(|(k, v)| format!("{k} {}", value(v, cut))).collect(),
+                Js::Obj(members) => members.iter().filter(|(k, _)| !matches!(k.as_str(), "kind" | "address" | "place")).map(|(k, v)| format!("{k} {}", value(v, cut))).collect(),
                 _ => Vec::new(),
             };
             format!("{other}: {}", members.join(", "))
@@ -407,5 +508,48 @@ mod tests {
         let shown = text(&run, &typed());
         assert!(shown.contains(&format!("returned: \"{}…", "x".repeat(VALUE_CHARS - 1))), "{shown}");
         assert!(shown.ends_with("(a value over 300 characters is cut; --json shows it whole)"), "{shown}");
+    }
+
+    #[test]
+    fn a_recorded_trace_shows_each_step_at_its_file_and_line() {
+        let trace = Js::parse(
+            br#"[{"kind":"recording","traceVersion":1,"level":"values","files":[{"file":"sha256:aa","path":null},{"file":"sha256:bb","path":"lib/greeting"}]},
+             {"kind":"statement","address":"s0","place":{"file":"sha256:aa","line":6,"col":3}},
+             {"kind":"call","callee":"greeting","frame":"s0.c0","args":{"word":{"value":"Welcome"}},"address":"s0","place":{"file":"sha256:aa","line":6,"col":3}},
+             {"kind":"statement","address":"s0.c0.s0","place":{"file":"sha256:bb","line":2,"col":3}},
+             {"kind":"return","callee":"greeting","frame":"s0.c0","value":{"value":"Welcome Vireo"},"address":"s0","place":{"file":"sha256:aa","line":6,"col":3}},
+             {"kind":"assign","name":"line","value":{"value":"Welcome Vireo"},"address":"s0","place":{"file":"sha256:aa","line":6,"col":3}},
+             {"kind":"gate","outcome":true,"reads":{"line":{"value":"Welcome Vireo"}},"address":"s1","place":{"file":"sha256:aa","line":7,"col":7}},
+             {"kind":"write","outcome":"failed","modes":{"Name":"fill"},"error":{"value":"Name taken"},"address":"s1.b0.s0","place":{"file":"sha256:aa","line":8,"col":5}},
+             {"kind":"values_left_out","steps":2}]"#,
+        )
+        .unwrap();
+        let mut run = run();
+        if let Js::Obj(fields) = &mut run {
+            fields.insert("file".into(), Js::str("main"));
+            fields.insert("trace".into(), trace);
+        }
+        let shown = text(&run, &typed());
+        let expected = [
+            "trace (9):",
+            "  recording: values",
+            "  main:6  statement",
+            "  main:6  call greeting(word: \"Welcome\")",
+            "  lib/greeting:2  statement",
+            "  main:6  return from greeting: \"Welcome Vireo\"",
+            "  main:6  set line = \"Welcome Vireo\"",
+            "  main:7  if: true (line = \"Welcome Vireo\")",
+            "  main:8  write failed [Name: fill]: \"Name taken\"",
+            "  values left out of 2 steps (the run's value budget was spent)",
+        ]
+        .join("\n");
+        assert!(shown.contains(&expected), "{shown}");
+    }
+
+    #[test]
+    fn a_cut_value_says_where_and_from_how_long() {
+        let value = Js::parse(br#"{"value":["xx"],"cuts":[{"at":"","items":500},{"at":"/0","chars":3000}]}"#).unwrap();
+        assert_eq!(recorded(&value, &mut false), r#"["xx"] (cut from 500 items) (/0 cut from 3000 characters)"#);
+        assert_eq!(recorded(&Js::parse(br#"{"value":null,"unrecorded":"a function"}"#).unwrap(), &mut false), "<unrecorded: a function>");
     }
 }

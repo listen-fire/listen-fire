@@ -1,0 +1,7 @@
+import { welcome } from "lib/welcome"
+
+crm = connect #acme_crm using acme
+
+# A company created in the CRM is welcomed by a function another file
+# declares: the listen fires it through the import.
+listen to crm-[:Company]-> fire welcome

@@ -1,0 +1,12 @@
+import { greeting } from "lib/greeting"
+
+crm = connect #acme_crm using acme
+
+export function welcome(company: <crm-[:Company]->>) {
+  line = greeting("Welcome", company.Name)
+  if (line != "") {
+    write crm-[:Company]-> { Name: line }
+  }
+  await sleep(1h)
+  write crm-[:Company]-> { Name: greeting("Follow up", company.Name) }
+}

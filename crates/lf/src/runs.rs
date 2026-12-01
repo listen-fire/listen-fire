@@ -276,6 +276,10 @@ pub struct Session {
     watch_failed: RefCell<Option<String>>,
     /// The lines said once in this session (`says_once`).
     said: RefCell<BTreeSet<String>>,
+    /// The level the runs this session starts record their steps at
+    /// (docs/contracts/run-trace.md): `places` unless `run --record` says
+    /// otherwise. A resumed or rerun run records at its own.
+    recording: &'static str,
 }
 
 impl Drop for Session {
@@ -442,6 +446,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         refused: Default::default(),
         watch_failed: Default::default(),
         said: Default::default(),
+        recording: "places",
     };
     let opening = if routes_listens { crate::resolve::Opening::Routing } else { crate::resolve::Opening::Kept };
     for line in crate::resolve::open(&session, &set, opening).await? {
@@ -771,6 +776,10 @@ struct RunFacts {
     /// The runs before it in its chain of writes and arrivals, oldest first
     /// (crate::loop_breaker): its writes are kept at this depth.
     chain: Vec<String>,
+    /// What its trace records (`{level}`), kept so every segment of the run,
+    /// and a rerun of it, records alike. None for a run started before
+    /// listen-fire recorded: its trace stays as it was.
+    recording: Option<Js>,
 }
 
 impl RunFacts {
@@ -787,6 +796,9 @@ impl RunFacts {
         }
         if !self.chain.is_empty() {
             facts.insert("chain".into(), Js::strings(self.chain.clone()));
+        }
+        if let Some(recording) = &self.recording {
+            facts.insert("recording".into(), recording.clone());
         }
         Js::Obj(facts)
     }
@@ -824,11 +836,21 @@ impl RunFacts {
             dry_run: facts.get("dryRun") == Some(&Js::Bool(true)),
             trigger_mark: None,
             chain: crate::loop_breaker::chain_in(&facts),
+            recording: facts.get("recording").cloned(),
         })
     }
 }
 
 impl Session {
+    /// The session, its new runs recording at `level` (`run --record`)
+    /// rather than at `places`.
+    pub fn recording_at(mut self, level: Option<&'static str>) -> Session {
+        if let Some(level) = level {
+            self.recording = level;
+        }
+        self
+    }
+
     /// The files the session runs now, and what is built from them.
     pub fn file_set(&self) -> Rc<FileSet> {
         self.file_set.borrow().clone()
@@ -1569,6 +1591,7 @@ impl Session {
             dry_run,
             trigger_mark: came_in.trigger_mark,
             chain: came_in.chain.to_vec(),
+            recording: Some(Js::Obj(obj! { "level" => Js::str(self.recording) })),
         };
         let input = facts.to_js().to_json();
         let start = RunStart { id: run_id, file: &file.name, movement: &facts.movement_name, started_at: &fired_at, input: &input, delivery_id: came_in.delivery_id, team_id: None };
@@ -1711,6 +1734,7 @@ impl Session {
             trigger_mark: facts.trigger_mark,
             entry,
             cost_cap_microdollars: self.project.cost_cap_microdollars,
+            recording: facts.recording.as_ref(),
         };
         let ran = run_segment(&host, input).await;
         let committed = host.adapters.committed.take();
@@ -1750,6 +1774,7 @@ impl Session {
             trigger_mark: None,
             entry: Entry::Walk { connection: walk.connection.to_string(), hops: walk.hops.to_vec(), limit: walk.limit },
             cost_cap_microdollars: self.project.cost_cap_microdollars,
+            recording: None,
         };
         crate::segment::read_positions(&host, input).await
     }
@@ -1991,6 +2016,7 @@ impl Session {
             dry_run: first.get("dryRun") == Some(&Js::Bool(true)),
             trigger_mark: None,
             chain: crate::loop_breaker::chain_in(&first),
+            recording: first.get("recording").cloned(),
         })
     }
 

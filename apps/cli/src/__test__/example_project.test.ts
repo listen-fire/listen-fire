@@ -106,7 +106,7 @@ listen to crm-[:Company]-> fire onboard
   );
   const event = { external: 'acme_crm', event: { arrivals: [{ edge: 'Company', identity: 'c-1', landing: { recordId: 'c-1', recordType: 'Company', fields: { id: 'c-1', Name: 'Vireo Robotics', hook_source: 'crm' } } }] } };
   writeFileSync(join(dir, 'events/company_landed.json'), JSON.stringify(event));
-  const run = lf(dir, 'run', '--event', 'events/company_landed.json');
+  const run = lf(dir, 'run', '--event', 'events/company_landed.json', '--record', 'none');
   assert.equal(run.code, 0, run.out);
   // The run's line stays a count; a line per write follows it, as `runs show` lists them.
   assert.match(run.out, /companies:onboard completed — 2 write\(s\), 0 trace entries\n {2}create acme_crm Company company-2: \{"Name":"Welcome Vireo Robotics"\}\n {2}update acme_crm Company c-1: \{"Name":"Onboarded Vireo Robotics"\}\n/);
@@ -164,7 +164,7 @@ function welcome_by_hand(go: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire welcome_by_hand
 `,
   );
-  const run = lf(dir, 'run', '--ephemeral', 'welcome_by_hand', '--text', 'Vireo Robotics');
+  const run = lf(dir, 'run', '--ephemeral', 'welcome_by_hand', '--text', 'Vireo Robotics', '--record', 'none');
   assert.equal(run.code, 0, run.out);
   assert.match(
     run.out,

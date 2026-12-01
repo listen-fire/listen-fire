@@ -77,8 +77,27 @@ const SERVES: &[&str] = &[
     "ids.mint",
 ];
 
-/// The trace entry kinds the engine appends (`traceEntry`).
-const TRACE_KINDS: &[&str] = &["gate", "warning", "block", "read", "ai", "extraction", "plugin", "chunks", "field_miss"];
+/// The trace entry kinds the engine appends (`traceEntry`): today's, and
+/// those a recording option adds (docs/contracts/run-trace.md).
+const TRACE_KINDS: &[&str] = &[
+    "gate",
+    "warning",
+    "block",
+    "read",
+    "ai",
+    "extraction",
+    "plugin",
+    "chunks",
+    "field_miss",
+    "recording",
+    "statement",
+    "assign",
+    "call",
+    "return",
+    "write",
+    "failure",
+    "values_left_out",
+];
 
 /// What a segment is entered as (`Resumption`).
 pub enum Entry {
@@ -111,6 +130,9 @@ pub struct SegmentInput<'a> {
     pub entry: Entry,
     /// The run's cost cap in microdollars (lf.yaml's `maxRunCostUsd`); None: no cap.
     pub cost_cap_microdollars: Option<f64>,
+    /// What the trace records (docs/contracts/run-trace.md); None: the
+    /// trace as it was before recording existed.
+    pub recording: Option<&'a Js>,
 }
 
 /// What a segment that ran came to.
@@ -349,6 +371,9 @@ fn input_text(host: &SegmentHost<'_>, input: &SegmentInput<'_>) -> Result<String
     }
     if let (Entry::Run, Some(mark)) = (&input.entry, input.trigger_mark) {
         segment.insert("triggerMark".into(), json!(mark));
+    }
+    if let Some(recording) = input.recording {
+        segment.insert("recording".into(), json_of_js(recording));
     }
     if let Some(frame_address) = settle {
         segment.insert("settle".into(), json!({ "frameAddress": frame_address }));
