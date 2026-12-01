@@ -1,5 +1,11 @@
 # @listen-fire/handbook
 
+## 0.16.2
+
+### Patch Changes
+
+- The handbook's core peer floor is 0.16.1. Its programs rely on the narrowing 0.16.1 added (a test through `?.`, a call to the right of a test), which a 0.16.0 core refuses.
+
 ## 0.16.1
 
 ### Patch Changes
