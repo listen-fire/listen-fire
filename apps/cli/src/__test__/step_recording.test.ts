@@ -61,8 +61,10 @@ test('listen-fire run places each step by default, across its park, and shows no
     /^ {2}lib\/welcome:6 {2}set line$/m,
     /^ {2}lib\/welcome:7 {2}if: true$/m,
     /^ {2}lib\/welcome:8 {2}write landed$/m,
+    /^ {2}lib\/welcome:\d+ {2}waits here \(the run parks\)$/m,
     /^ {2}lib\/welcome:11 {2}write landed$/m,
   ]);
+  assert.doesNotMatch(text, /if: false/);
   assert.doesNotMatch(JSON.stringify(json.run.trace), /Vireo/);
 });
 

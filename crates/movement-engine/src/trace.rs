@@ -73,6 +73,10 @@ pub enum TraceEntry {
     /// Where a thrown failure first left a statement: its code, and (at
     /// `values`) its message.
     Failure { code: String, message: Option<RecordedValue> },
+    /// The run waited here: the segment ends, the run parked. Recorded
+    /// instead of the `gate` a host with no recording option reads at a park
+    /// (a gate that was never a condition).
+    Parked,
     /// How many steps of the segment were recorded without their values,
     /// the run's value budget spent: the segment's last entry.
     ValuesLeftOut { steps: usize },
@@ -264,6 +268,7 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
+            TraceEntry::Parked => env::object_of(vec![kind("parked")]),
             TraceEntry::ValuesLeftOut { steps } => env::object_of(vec![kind("values_left_out"), ("steps", Js::Number(*steps as f64))]),
         }
     }
@@ -289,6 +294,7 @@ impl TraceEntry {
             | TraceEntry::Return { .. }
             | TraceEntry::Write { .. }
             | TraceEntry::Failure { .. }
+            | TraceEntry::Parked
             | TraceEntry::ValuesLeftOut { .. } => false,
         }
     }
@@ -320,6 +326,7 @@ impl TraceEntry {
             | TraceEntry::Return { .. }
             | TraceEntry::Write { .. }
             | TraceEntry::Failure { .. }
+            | TraceEntry::Parked
             | TraceEntry::ValuesLeftOut { .. }) => entry,
         }
     }

@@ -2241,7 +2241,7 @@ impl Run<'_> {
         let wake_at = js_date::to_iso_string(now + ms);
         let request = host::park::commit_timer_park(self.segment(), &address, self.encode(&state).map_err(Stop::Thrown)?, &wake_at);
         self.ask(request).await.map_err(Stop::Thrown)?;
-        self.trace(TraceEntry::Gate { outcome: false, reads: None });
+        self.trace_park();
         Err(Stop::Parked(address))
     }
 
@@ -2277,6 +2277,17 @@ impl Run<'_> {
     /// at the statement's start (a gate at its condition).
     pub(crate) fn trace_placed(&self, entry: TraceEntry, at: movement_parser::ast::Loc) {
         self.trace.push(self.traced(entry, Some(at)));
+    }
+
+    /// The statement parks the run. A host that asked to record places is
+    /// told the run waited; any other reads the `gate` the trace has always
+    /// carried at a park, which no condition produced.
+    pub(crate) fn trace_park(&self) {
+        if self.recorder.adds_kinds() {
+            self.record(TraceEntry::Parked);
+        } else {
+            self.trace(TraceEntry::Gate { outcome: false, reads: None });
+        }
     }
 
     /// An entry of a kind recording adds: traced only at `places` and
@@ -2590,6 +2601,9 @@ impl Reader for Reading<'_, '_> {
         let mut origin = vec![("kind", Js::str("literal"))];
         if let Some(span) = &self.span {
             origin.push(("span", span.clone()));
+            if let Some(file) = self.run.recorder.file_name(&self.scope.written_in()) {
+                origin.push(("file", Js::str(&*file)));
+            }
         }
         self.run.mint_origin(env::object_of(origin))
     }

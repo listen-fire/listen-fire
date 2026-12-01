@@ -369,6 +369,7 @@ fn trace_line(entry: &Js, cut: &mut bool) -> String {
             Some(message) => format!("failed {}: {}", get("code"), recorded(message, cut)),
             None => format!("failed {}", get("code")),
         },
+        "parked" => "waits here (the run parks)".to_string(),
         "values_left_out" => format!("values left out of {} steps (the run's value budget was spent)", get("steps")),
         "warning" => format!("warning {}: {}", get("code"), get("message")),
         "field_miss" => format!("field miss: {}.{} read null; the record has {}", get("binding"), get("field"), entry.get("available").and_then(Js::as_array).unwrap_or_default().iter().map(plain).collect::<Vec<_>>().join(", ")),
@@ -544,6 +545,21 @@ mod tests {
         ]
         .join("\n");
         assert!(shown.contains(&expected), "{shown}");
+    }
+
+    #[test]
+    fn a_parked_step_reads_as_a_wait_and_not_as_a_condition() {
+        let trace = Js::parse(br#"[{"kind":"recording","traceVersion":1,"level":"places","files":[{"file":"sha256:aa","path":null}]},
+             {"kind":"parked","address":"s2","place":{"file":"sha256:aa","line":10,"col":3}}]"#)
+        .unwrap();
+        let mut run = run();
+        if let Js::Obj(fields) = &mut run {
+            fields.insert("file".into(), Js::str("main"));
+            fields.insert("trace".into(), trace);
+        }
+        let shown = text(&run, &typed());
+        assert!(shown.contains("\n  main:10  waits here (the run parks)"), "{shown}");
+        assert!(!shown.contains("if: false"), "{shown}");
     }
 
     #[test]

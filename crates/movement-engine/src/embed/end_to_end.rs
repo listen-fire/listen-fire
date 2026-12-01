@@ -1958,6 +1958,33 @@ fn a_run_past_its_value_budget_records_places_and_counts_the_steps_left_out() {
     assert_eq!(json.last(), Some(&json!({"kind": "values_left_out", "steps": 3})));
 }
 
+/// A park is not a condition: recorded, it is a `parked` entry at the wait's
+/// line; with no recording option, or at `none`, it stays the `gate` the
+/// trace always carried there.
+#[test]
+fn a_park_is_recorded_as_a_wait_and_not_as_a_false_condition() {
+    let source = movement("", "  await sleep(1h)\n  write game-[:notes]-> { Title: \"done\" }\n");
+    let parked_trace = |recording: Option<Recording>| {
+        let mut asked = input(&source);
+        asked.recording = recording;
+        let (mut world, mut parks, mut traced) = (World::default(), Parks::default(), Traced::default());
+        let outcome = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut traced), &asked)).unwrap();
+        assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+        traced.0.iter().map(|entry| as_written(entry.to_json())).collect::<Vec<Json>>()
+    };
+    let file = crate::recording::file_hash(&source);
+    for recording in [Recording::places(), Recording::values()] {
+        let json = parked_trace(Some(recording));
+        assert!(json.iter().all(|e| e["kind"] != "gate"), "{json:#?}");
+        let parked: Vec<&Json> = json.iter().filter(|e| e["kind"] == "parked").collect();
+        assert_eq!(parked, [&json!({"kind": "parked", "address": "s0", "place": {"file": file, "line": 4, "col": 3}})]);
+    }
+    for recording in [None, Some(Recording::none())] {
+        let json = parked_trace(recording);
+        assert_eq!(json, vec![json!({"kind": "gate", "outcome": false})]);
+    }
+}
+
 #[test]
 fn the_value_budget_is_the_runs_and_survives_a_park() {
     let source = movement("", "  a = monster.Name\n  await sleep(1h)\n  b = monster.Name\n  c = monster.Name\n");

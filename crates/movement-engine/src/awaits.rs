@@ -99,7 +99,7 @@ impl Run<'_> {
         let wake_at = crate::js_date::to_iso_string(now + every_ms);
         let request = host::park::commit_timer_park(self.segment(), &address, self.encode(&state).map_err(Stop::Thrown)?, &wake_at);
         self.ask(request).await.map_err(Stop::Thrown)?;
-        self.trace(TraceEntry::Gate { outcome: false, reads: None });
+        self.trace_park();
         Err(Stop::Parked(address))
     }
 
@@ -284,7 +284,7 @@ impl Run<'_> {
         // interleave, so either the log woke the park or this read sees it.
         let again = self.arrived_while_parking(&judge).await;
         self.wake_if_arrived(&wait_id, again).await?;
-        self.trace(TraceEntry::Gate { outcome: false, reads: None });
+        self.trace_park();
         Err(Stop::Parked(address))
     }
 

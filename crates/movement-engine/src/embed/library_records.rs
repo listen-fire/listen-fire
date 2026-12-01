@@ -36,7 +36,7 @@ fn catalog(library: &str) -> Catalog {
 /// The library connects `chat` as `slack_a` and returns its `#general`.
 fn library(credential: &str) -> String {
     format!(
-        "import {{ chat }} from adapters\nimport {{ {credential} }} from credentials\nslack_a = connect chat using {credential}\nexport function general() {{\n  ch = only(slack_a-[c:Channels WHERE c.Name == \"general\"]->)\n  return ch\n}}\nexport function answer(msg: <slack_a-[:Message]->>) {{\n  ch = general()\n  if (ch == null) {{ fail(\"no general\") }}\n  write ch-[:Messages]-> {{ Text: \"re ${{msg.Text}}\" }}\n}}\nexport function answer_later(msg: <slack_a-[:Message]->>) {{\n  await sleep(1h)\n  answer(msg)\n}}\n"
+        "import {{ chat }} from adapters\nimport {{ {credential} }} from credentials\nslack_a = connect chat using {credential}\nexport function general() {{\n  ch = only(slack_a-[c:Channels WHERE c.Name == \"general\"]->)\n  return ch\n}}\nexport function answer(msg: <slack_a-[:Message]->>) {{\n  ch = general()\n  if (ch == null) {{ fail(\"no general\") }}\n  write ch-[:Messages]-> {{ Text: \"re ${{msg.Text}}\" }}\n}}\nexport function note(msg: <slack_a-[:Message]->>) {{\n  ch = general()\n  if (ch == null) {{ fail(\"no general\") }}\n  write ch-[:Messages]-> {{ Text: \"from the library\" }}\n}}\nexport function answer_later(msg: <slack_a-[:Message]->>) {{\n  await sleep(1h)\n  answer(msg)\n}}\n"
     )
 }
 
@@ -240,4 +240,28 @@ fn a_name_neither_declared_nor_imported_is_still_not_found() {
     let failed = block_on(run(&mut Hosts::new().adapters(&mut Chat::default()), &input)).unwrap();
     let Outcome::Failed(failure) = failed else { panic!("{failed:?}") };
     assert_eq!((failure.code.as_deref(), failure.message.as_str()), (Some("MOVENG_NOT_FOUND"), "no movement named 'nobody' in this program"));
+}
+
+/// The file a write field's literal is written in, as the write's
+/// provenance names it: the library's hash for a value set in the library,
+/// and no file at all for a host that asked for no recording.
+#[test]
+fn a_literal_set_in_a_library_names_that_library_s_file_in_the_write_s_provenance() {
+    let literal_origin = |recording: Option<Recording>| {
+        let mut input = fired(firing("note", "note"), "note");
+        input.recording = recording;
+        let mut chat = Chat::default();
+        let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut chat), &input)));
+        let [write] = ran.writes.as_slice() else { panic!("{:?}", ran.writes) };
+        serde_json::to_string(&write.to_json()).unwrap()
+    };
+    let library_hash = crate::recording::file_hash(&library("team"));
+    for recording in [Recording::places(), Recording::values()] {
+        let text = literal_origin(Some(recording));
+        assert!(text.contains(&format!("\"file\":\"{library_hash}\"")), "{text}");
+    }
+    for recording in [None, Some(Recording::none())] {
+        let text = literal_origin(recording);
+        assert!(text.contains("\"literal\"") && !text.contains("sha256:"), "{text}");
+    }
 }

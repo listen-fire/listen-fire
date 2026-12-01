@@ -225,6 +225,15 @@ impl Recorder {
         Some(Place { file: hash.clone(), line: at.line, col: at.col })
     }
 
+    /// The name `file`'s text goes by, at `places` and `values`: what a
+    /// `place` and a literal's provenance cite.
+    pub fn file_name(&self, file: &DeclaringFile) -> Option<Rc<str>> {
+        if !self.adds_kinds() {
+            return None;
+        }
+        self.files.iter().find(|(declared, _)| declared == file).map(|(_, hash)| hash.clone())
+    }
+
     /// The segment's opening entry, at `places` and `values`.
     pub fn header(&self) -> Option<TraceEntry> {
         let level = self.level().filter(|level| *level >= Level::Places)?;

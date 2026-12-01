@@ -86,10 +86,14 @@ interface RecordedValue {
   values?: RecordedValue; error?: RecordedValue }
 // Where a thrown failure first left a statement: once per failure.
 { kind: 'failure'; code: string; message?: RecordedValue }
+// The run parked at this statement (a sleep, an await, an until, the cost cap): it waits for a wake.
+{ kind: 'parked' }
 // How many steps the segment recorded without their values: its last entry.
 { kind: 'values_left_out'; steps: number }
 ```
 
+- **A park is `parked`, from `places` on.** With no recording option, and at `none`, a park is the `gate` with outcome `false` it has always been, though no condition was tested. From `places` the `gate` is replaced by `parked`, placed at the statement that waits, so a reader is never told a condition was false where none exists.
+- **Write provenance names its file, from `places` on.** A `literal` origin in a write's field provenance carries `file`, the same `sha256:` name a `place.file` has, beside its `span`: `{ kind: 'literal', file, span }`. It tells a value set in an imported library from the root file's, whose lines are the same numbers. With no recording option, and at `none`, the origin is as it was, with `span` alone.
 - **On today's kinds, at `values`:** a `gate` gains `reads`, each name its condition read with its value. A `plugin` gains `args` and `result`. A traversal's `block` gains `recorded` (at `places` too: how many iterations the trace follows) and `landed` (those iterations' records).
 - **A `map` member** traces no `call`: it is an iteration, as a walk's is.
 - **Parallel arms** keep their own addresses, under `b k`. Their entries are spliced into the run's trace in arm order.
@@ -105,4 +109,4 @@ interface RecordedValue {
 
 ## Changes
 
-- **Version 1:** the recording option, its three levels and caps, places and addresses, and the kinds `recording`, `statement`, `assign`, `call`, `return`, `write`, `failure` and `values_left_out`.
+- **Version 1:** the recording option, its three levels and caps, places and addresses, and the kinds `recording`, `statement`, `assign`, `call`, `return`, `write`, `failure`, `parked` and `values_left_out`; write provenance's `file`.

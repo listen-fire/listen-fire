@@ -75,8 +75,11 @@ export type ProvenanceOrigin =
   /** An `AI()` evaluation — prompt plus the origins of its inputs.
    *  Modelled for the value union; produced once the engine runs AI(). */
   | { kind: 'ai'; prompt: string; inputs: ProvenanceOrigin[] }
-  /** A literal in the movement text — the span locates it in the file. */
-  | { kind: 'literal'; span?: Span }
+  /** A literal in the movement text — the span locates it in the file.
+   *  `file` names that file (the `sha256:` name a recorded trace's
+   *  `place.file` has), present only when the host asked the trace to record
+   *  places or values. */
+  | { kind: 'literal'; span?: Span; file?: string }
   /** An ambient meta value (`@current_date`, `@current_timestamp`) —
    *  literal-ish: the value comes from the dispatch context, not from
    *  any record, so the key is the whole story. */
@@ -130,7 +133,7 @@ export type SummarisedOrigin =
       contentType?: string;
     }
   | { kind: 'ai'; prompt: string }
-  | { kind: 'literal'; span?: Span }
+  | { kind: 'literal'; span?: Span; file?: string }
   | { kind: 'meta'; key: string };
 
 /** One extraction call site, summarised once per run. */

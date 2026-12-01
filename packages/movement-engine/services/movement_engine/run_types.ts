@@ -603,6 +603,8 @@ type TraceEntryKind =
     }
   /** Where a thrown failure first left a statement. */
   | { kind: 'failure'; code: string; message?: RecordedValue }
+  /** The run parked here: it waits for a timer, a reply or a record. */
+  | { kind: 'parked' }
   /** How many steps the segment recorded without their values. */
   | { kind: 'values_left_out'; steps: number };
 
