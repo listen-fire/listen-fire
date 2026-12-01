@@ -32,6 +32,7 @@ use crate::js::{self, Js, JsObject};
 use crate::program::Stamp;
 use crate::flow::{LockMode, LockRequest};
 use crate::run::{Failure, Run, Stop};
+use crate::trace::{TraceEntry, WriteOutcome};
 use crate::unique::{self, Key};
 
 /// A write's firing record (expression.ts `WriteRecord`), held as the very
@@ -386,10 +387,42 @@ impl Run<'_> {
     /// checker's spread stamps are keyed.
     /// What it hands back is what a write argument passes on: the handle, or
     /// the landing a write into a run-built node's edge made or merged into.
+    /// Traced as one `write` entry where the recording option asks.
     pub(crate) async fn write(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<Binding, Stop> {
+        let before = self.writes.borrow().len();
+        let written = self.write_unrecorded(write, binding_name, scope, path).await;
+        if matches!(written, Ok(_) | Err(Stop::Thrown(_))) {
+            self.record_with(|recorder| {
+                let record = {
+                    let writes = self.writes.borrow();
+                    if writes.len() > before { writes.last().cloned() } else { None }
+                };
+                let outcome = match (&written, &record) {
+                    (Err(_), _) => WriteOutcome::Failed,
+                    (Ok(_), Some(record)) if matches!(record.get("committed"), Js::Bool(true)) => WriteOutcome::Landed,
+                    (Ok(_), _) => WriteOutcome::NotLanded,
+                };
+                let modes = write
+                    .fields
+                    .iter()
+                    .filter_map(|field| Some((field.name.clone(), field.semantics?)))
+                    .chain(write.spreads.iter().flatten().filter_map(|spread| Some((spread.source.clone(), spread.semantics?))))
+                    .collect();
+                let values = record.as_ref().filter(|_| written.is_ok()).and_then(|record| recorder.plain(&record.get("writtenValues")));
+                let error = match &written {
+                    Err(Stop::Thrown(failure)) => recorder.plain(&Js::str(crate::run::failure_parts(failure).1)),
+                    _ => None,
+                };
+                TraceEntry::Write { outcome, modes, values, error }
+            });
+        }
+        written
+    }
+
+    async fn write_unrecorded(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<Binding, Stop> {
         if let Some((target, own)) = self.bound_target_roots(&write.target, scope).await? {
             let rooted = WriteExpression { target, ..write.clone() };
-            let written = Box::pin(self.write(&rooted, binding_name, &own, path)).await?;
+            let written = Box::pin(self.write_unrecorded(&rooted, binding_name, &own, path)).await?;
             if let Some(name) = binding_name {
                 scope.declare(name, written.clone());
             }

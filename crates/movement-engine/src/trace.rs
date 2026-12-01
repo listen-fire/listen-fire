@@ -15,6 +15,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use movement_parser::ast::FieldWriteMode;
+
 use crate::env;
 use crate::js::{self, Js};
 use crate::recording::{Level, RecordedValue, TRACE_VERSION, Traced};
@@ -65,6 +67,42 @@ pub enum TraceEntry {
     /// A function returned to its caller (one that threw traces none); (at
     /// `values`) what it returned.
     Return { callee: String, frame: String, value: Option<RecordedValue> },
+    /// A write: whether it landed, each field's mode as written (program
+    /// text), and (at `values`) what it wrote or why it failed.
+    Write { outcome: WriteOutcome, modes: Vec<(String, FieldWriteMode)>, values: Option<RecordedValue>, error: Option<RecordedValue> },
+    /// Where a thrown failure first left a statement: its code, and (at
+    /// `values`) its message.
+    Failure { code: String, message: Option<RecordedValue> },
+}
+
+/// How a write ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// Its record is committed.
+    Landed,
+    /// It ran but nothing was committed (a rehearsal; a run-built record).
+    NotLanded,
+    /// The statement threw.
+    Failed,
+}
+
+impl WriteOutcome {
+    fn word(self) -> &'static str {
+        match self {
+            WriteOutcome::Landed => "landed",
+            WriteOutcome::NotLanded => "not_landed",
+            WriteOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// A field's write mode as the program spells it.
+fn mode_word(mode: FieldWriteMode) -> &'static str {
+    match mode {
+        FieldWriteMode::Fill => "fill",
+        FieldWriteMode::Append => "append",
+        FieldWriteMode::AppendMissing => "append-missing",
+    }
 }
 
 /// `{param: RecordedValue}`, in the order given.
@@ -199,6 +237,30 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
+            TraceEntry::Write { outcome, modes, values, error } => {
+                let mut members = vec![kind("write"), ("outcome", Js::str(outcome.word()))];
+                if !modes.is_empty() {
+                    let mut by_field = js::JsObject::new();
+                    for (field, mode) in modes {
+                        by_field.set(field.clone(), Js::str(mode_word(*mode)));
+                    }
+                    members.push(("modes", Js::object(by_field)));
+                }
+                if let Some(values) = values {
+                    members.push(("values", values.to_js()));
+                }
+                if let Some(error) = error {
+                    members.push(("error", error.to_js()));
+                }
+                env::object_of(members)
+            }
+            TraceEntry::Failure { code, message } => {
+                let mut members = vec![kind("failure"), ("code", Js::str(code.clone()))];
+                if let Some(message) = message {
+                    members.push(("message", message.to_js()));
+                }
+                env::object_of(members)
+            }
         }
     }
 
@@ -216,7 +278,13 @@ impl TraceEntry {
             | TraceEntry::Ai { .. }
             | TraceEntry::Read(_)
             | TraceEntry::Chunks(_) => true,
-            TraceEntry::Recording { .. } | TraceEntry::Statement | TraceEntry::Assign { .. } | TraceEntry::Call { .. } | TraceEntry::Return { .. } => false,
+            TraceEntry::Recording { .. }
+            | TraceEntry::Statement
+            | TraceEntry::Assign { .. }
+            | TraceEntry::Call { .. }
+            | TraceEntry::Return { .. }
+            | TraceEntry::Write { .. }
+            | TraceEntry::Failure { .. } => false,
         }
     }
 
@@ -244,7 +312,9 @@ impl TraceEntry {
             | TraceEntry::Statement
             | TraceEntry::Assign { .. }
             | TraceEntry::Call { .. }
-            | TraceEntry::Return { .. }) => entry,
+            | TraceEntry::Return { .. }
+            | TraceEntry::Write { .. }
+            | TraceEntry::Failure { .. }) => entry,
         }
     }
 }

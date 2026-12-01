@@ -1909,3 +1909,36 @@ fn a_gate_records_the_names_its_condition_read() {
     let plugin = json.iter().find(|e| e["kind"] == "plugin").unwrap();
     assert_eq!((gate.get("reads"), plugin.get("args"), plugin.get("result")), (None, None, None));
 }
+
+#[test]
+fn a_write_is_traced_with_its_outcome_and_modes_and_its_values_only_at_the_values_level() {
+    let source = movement("", "  write game-[:notes]-> { Title?: monster.Name }\n");
+    let file = crate::recording::file_hash(&source);
+    let writes = |recording: Recording| -> Vec<Json> { traced_with(&source, recording).0.into_iter().filter(|e| e["kind"] == "write").collect() };
+    let placed = json!({"kind": "write", "outcome": "landed", "modes": {"Title": "fill"}, "address": "s0", "place": {"file": file, "line": 4, "col": 3}});
+    assert_eq!(writes(Recording::places()), vec![placed.clone()]);
+    let mut valued = placed;
+    valued["values"] = json!({"value": {"Title": "Dragon"}});
+    assert_eq!(writes(Recording::values()), vec![valued]);
+}
+
+/// The trace of a run that fails, and its failure's code.
+fn traced_failing(source: &str, recording: Recording) -> Vec<Json> {
+    assert_eq!(errors(source), vec![]);
+    let (mut world, mut traced) = (World::default(), Traced::default());
+    let outcome = block_on(run(&mut Hosts::new().adapters(&mut world).trace(&mut traced), &input(source).recording(recording))).unwrap();
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    traced.0.iter().map(|entry| as_written(entry.to_json())).collect()
+}
+
+#[test]
+fn a_failure_is_placed_once_at_the_innermost_statement() {
+    let source = movement("function f(name: <text>) {\n  fail(\"no plan for ${name}\")\n}\n", "  f(monster.Name)\n");
+    let file = crate::recording::file_hash(&source);
+    let failures = |recording: Recording| -> Vec<Json> { traced_failing(&source, recording).into_iter().filter(|e| e["kind"] == "failure").collect() };
+    let placed = json!({"kind": "failure", "code": "MOVENG_ERROR", "address": "s0.c0.s0", "place": {"file": file, "line": 3, "col": 3}});
+    assert_eq!(failures(Recording::places()), vec![placed.clone()]);
+    let mut valued = placed;
+    valued["message"] = json!({"value": "no plan for Dragon"});
+    assert_eq!(failures(Recording::values()), vec![valued]);
+}

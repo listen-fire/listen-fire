@@ -357,6 +357,19 @@ impl Failure {
     }
 }
 
+/// A failure's code (its class where it has none) and its message, as the
+/// trace names it.
+pub(crate) fn failure_parts(failure: &Failure) -> (String, String) {
+    let json = failure.to_json();
+    let text = |key: &str| json.get(key).and_then(Json::as_str).map(str::to_string);
+    let code = text("code").or_else(|| text("class")).unwrap_or_else(|| "MOVENG_HOST".to_string());
+    let message = match failure {
+        Failure::Host(error) => error.message().to_string(),
+        _ => text("message").unwrap_or_default(),
+    };
+    (code, message)
+}
+
 /// `unsupported`'s message (expression.ts): an empty detail is none.
 pub(crate) fn unsupported_message(construct: &str, detail: &str) -> String {
     let detail = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
@@ -416,6 +429,9 @@ pub(crate) struct Run<'a> {
     pub(crate) trace: FlowTrace,
     /// What the host asked the trace to record, and what it has spent.
     pub(crate) recorder: Recorder,
+    /// The statement a thrown failure was traced at, so the statements it
+    /// leaves on its way out trace it no more.
+    pub(crate) placed_failure: RefCell<Option<String>>,
     pub(crate) movement_name: RefCell<String>,
     /// The writes, in program order (`MovementRunResult.writes`).
     pub(crate) writes: RefCell<Vec<Rc<WriteRecord>>>,
@@ -586,6 +602,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         catalog,
         checked,
         recorder,
+        placed_failure: RefCell::default(),
         import_originals: RefCell::default(),
         source: RefCell::default(),
         source_instance: RefCell::default(),
@@ -1426,6 +1443,9 @@ impl Run<'_> {
                 self.call_sites.borrow_mut().push(site);
                 self.record(TraceEntry::Statement);
                 let ran = self.statement_at(statement, scope, &at, &format!("{path}/{index}")).await;
+                if let Err(Stop::Thrown(failure)) = &ran {
+                    self.trace_failure(&at, failure);
+                }
                 self.call_sites.borrow_mut().pop();
                 let flow = ran?;
                 // A flow a fork started keeps its trace until it joins.
@@ -2272,6 +2292,23 @@ impl Run<'_> {
         }
         let entry = build(&self.recorder);
         self.trace.push(self.traced(entry, None));
+    }
+
+    /// A `failure` entry where a thrown failure first leaves a statement
+    /// (`at`, still running): the statements it leaves on its way out, each
+    /// a prefix of `at`, trace it no more.
+    pub(crate) fn trace_failure(&self, at: &Address, failure: &Failure) {
+        if !self.recorder.adds_kinds() {
+            return;
+        }
+        let address = at.encode();
+        let already = self.placed_failure.borrow().as_ref().is_some_and(|placed| *placed == address || placed.starts_with(&format!("{address}.")));
+        if already {
+            return;
+        }
+        *self.placed_failure.borrow_mut() = Some(address);
+        let (code, message) = failure_parts(failure);
+        self.record_with(|recorder| TraceEntry::Failure { code, message: recorder.plain(&Js::str(message)) });
     }
 
     /// Whether the running statement is placed on the trace: at `places`
@@ -3836,6 +3873,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         now_ms: 0.0,
         catalog: movement_parser::catalog::types::CatalogSnapshot::load(input.catalog.get()).unwrap(),
         recorder: Recorder::new(None, &checked, 0),
+        placed_failure: RefCell::default(),
         checked,
         import_originals: RefCell::default(),
         source: RefCell::default(),
