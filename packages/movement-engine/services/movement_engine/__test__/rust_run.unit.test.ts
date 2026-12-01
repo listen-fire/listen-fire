@@ -11,7 +11,7 @@
 
 import { LANGUAGE_VERSION, mockCatalogSnapshot, type InstanceSchema } from 'movement-lang';
 
-import { tenantIdOf } from 'engine-contracts';
+import { tenantIdOf, type Recording } from 'engine-contracts';
 import type { Adapter } from '../../translation_graph/adapter';
 import type { TriggerEvent } from '../../translation_graph/triggers/types';
 import type { MovementTraceEntry } from '../run_types';
@@ -136,6 +136,9 @@ interface Case {
   /** The checker refuses it: the run ends at its check and the engine is
    *  never asked. A case says so, or fails. */
   endsAtCheck?: true;
+  /** What the trace records; absent, today's trace (the cases that pin it
+   *  pass none). */
+  recording?: Recording;
 }
 
 /** One run: what it returned or threw, what the adapters were asked, what
@@ -153,6 +156,7 @@ async function runOn(c: Case) {
     credentialIds: credentialIdsFor(catalog, (name) => `cred-${name}`),
     ...(c.movementName !== undefined ? { movementName: c.movementName } : {}),
     ...(c.firedAt !== undefined ? { firedAt: c.firedAt } : {}),
+    ...(c.recording !== undefined ? { recording: c.recording } : {}),
     host: makeTestHost({
       adapters: {
         resolve: (request) => {
@@ -664,5 +668,58 @@ describe('a helper the entry calls', () => {
       movementName: 'm',
     });
     expect(result?.movementName).toBe('m');
+  });
+});
+
+describe('step recording (docs/contracts/run-trace.md)', () => {
+  const ASSIGNS = ['function m(msg: <inbox-[:message]->>) {', '  a = msg.`text`', '}'].join('\n');
+  const DESCRIBES = ['function m(msg: <inbox-[:message]->>) {', '  line = ai("Describe ${msg.`text`}")', '}'].join('\n');
+  const model = (): TestHostOverrides => ({
+    llm: { client: { call: async () => ({ parsedJson: { value: 'x', has_value: true } }) } },
+  });
+
+  it("hands a recorded run's places and values through to the host", async () => {
+    const ran = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }), recording: { level: 'values' } });
+    expect(ran.error).toBeUndefined();
+    const trace = ran.result?.trace ?? [];
+    expect(trace[0]).toMatchObject({ kind: 'recording', traceVersion: 1, level: 'values' });
+    const opening = trace[0];
+    if (opening?.kind !== 'recording') throw new Error('the trace opens with its recording entry');
+    expect(opening.files).toHaveLength(1);
+    expect(opening.files[0]?.file).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(trace).toContainEqual(expect.objectContaining({ kind: 'assign', name: 'a', value: { value: 'hi' }, address: 's0' }));
+    expect(ran.appends.flat()).toEqual(trace);
+
+    const placed = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }), recording: { level: 'places' } });
+    expect(placed.error).toBeUndefined();
+    expect(JSON.stringify(placed.result?.trace)).not.toContain('hi');
+  });
+
+  it("a run with no recording option has today's trace", async () => {
+    const ran = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }) });
+    expect(ran.error).toBeUndefined();
+    const trace = ran.result?.trace ?? [];
+    for (const entry of trace) {
+      expect(['recording', 'statement', 'assign']).not.toContain(entry.kind);
+      expect(entry).not.toHaveProperty('address');
+      expect(entry).not.toHaveProperty('place');
+    }
+    expect(trace).toEqual([]);
+    const gated = await runOn({ source: BINDINGS_AND_IF, event: webhook({ subject: 'Acme', text: 'a big deal' }) });
+    expect(gated.result?.trace).toEqual([
+      { kind: 'gate', outcome: true },
+      { kind: 'gate', outcome: false },
+    ]);
+  });
+
+  it('level none strips the data members of today\'s entries', async () => {
+    const ran = await runOn({ source: DESCRIBES, event: webhook({ text: 'hi' }), recording: { level: 'none' }, host: model });
+    expect(ran.error).toBeUndefined();
+    const ai = ran.result?.trace.find((entry) => entry.kind === 'ai');
+    expect(ai).toBeDefined();
+    expect(ai).not.toHaveProperty('prompt');
+    expect(JSON.stringify(ran.result?.trace)).not.toContain('hi');
+    const today = await runOn({ source: DESCRIBES, event: webhook({ text: 'hi' }), host: model });
+    expect(today.result?.trace.find((entry) => entry.kind === 'ai')).toMatchObject({ prompt: 'Describe hi' });
   });
 });

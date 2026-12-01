@@ -1,0 +1,108 @@
+# The run trace
+
+Version: 1
+
+The run trace is what the engine tells its host about a run as it goes: a statement at a time, over the `trace.append` request ([host-families.md](host-families.md)). A host that asks for step recording also learns where each step is written, and if it asks, what each step set or saw. A debugger reads it to step through a run line by line.
+
+- **The option:** `RunInput.recording` (`packages/engine-contracts/run_input.ts`; the Rust engine's `SegmentInput.recording` and the embedding's `RunInput::recording`). The host passes it on every entry of the run: the first segment, each resume and each race settlement.
+- **The type:** `MovementTraceEntry` (`@listen-fire/engine`'s `public/trace.ts`).
+- **Produced by:** `crates/movement-engine/src/trace.rs` and `crates/movement-engine/src/recording.rs`.
+
+## Versions
+
+- **The version is an integer**, stated at the top of this document and held by `RUN_TRACE_VERSION`. It is written as `traceVersion` on a recorded segment's opening `recording` entry. A trace with no recording option carries no version: it is the trace as it was before this contract existed.
+- **Refusal:** a reader handed another version refuses it by name.
+- **A reader skips no kind:** an unknown kind is refused by name. So a new kind of entry bumps the version, as does a member removed or renamed, or one whose meaning changed. A new optional member keeps it.
+
+## The option
+
+```ts
+interface Recording {
+  level: 'none' | 'places' | 'values';
+  maxTextChars?: number;     // default 2,000 (UTF-16 units)
+  maxListItems?: number;     // default 20
+  maxIterations?: number;    // default 20
+  maxValueBytes?: number;    // default 262,144 (256 KB), the run's
+}
+```
+
+- **Absent:** the trace exactly as it was before recording existed. Every entry keeps its members in their order, and the host gets the same `trace.append` requests. A host in another repository refuses kinds it does not know, so a new kind appears only when a host asks.
+- **`none`:** today's kinds only, with no place and no address. Each loses the members that carry the event's or a connected system's data (below).
+- **`places`:** `none`'s entries, each with its place and address, and the kinds a debugger steps through. No entry carries a value.
+- **`values`:** `places`, with what each step set or saw (capped), and today's members kept whole.
+
+### What `none` and `places` strip
+
+Below `values`, no data from the event or a connected system is in the trace at all. Each of today's kinds is still emitted, so its count and the number of requests stay. These members are left out, absent rather than null:
+
+| kind | left out | kept |
+|---|---|---|
+| `ai` | `prompt` | `hasValue`, `tier`, `model`, `effort` |
+| `field_miss` | `available` | `binding`, `field` |
+| `extraction` | `files`, `reply`, `retried`, `entities`, `coerced` | outcomes, counts, timings, model, tier and effort, `cache` |
+| `read` | `name`, `contentType`, `detail` | `chars`, `unreadable` |
+| `plugin` | `url`, `fields`, `outcome` | `plugin`, `durationMs`, `chars`, `returned` |
+| `warning` | `message`, but for `RUN_PAUSED_COST_CAP` | `code` |
+| `gate`, `block`, `chunks` | nothing | everything |
+
+## Places and addresses
+
+```ts
+interface TracePlace { file: string; line: number; col: number }
+```
+
+- **At `places` and `values`, every entry made inside a statement** carries `address` and `place` after its own members.
+- **`address`** is the statement's lexical address, as a park encodes it: `s i` the i-th statement of a body, `b k` an `if` arm or a parallel arm, `i j` a fan-out's j-th iteration, `c k` the body a statement's k-th call runs. It is stable across segments.
+- **`place`** is where the statement's text starts, 1-based, its column in UTF-16 units. A gate's is its condition's start.
+- **`file`** names the file by its text: `sha256:` and the lowercase hex SHA-256 of the text's UTF-8 bytes. It is the name `park.sources.save` gives a library's text, so it survives a rename. Each recorded segment opens with a `recording` entry that lists each file once, with the import path it is linked at.
+
+## The entries
+
+Today's kinds keep their members. Recording adds members after them, and the kinds below. Each value is a `RecordedValue`.
+
+```ts
+interface RecordedValue {
+  value: unknown;                          // plain JSON, capped
+  cuts?: ({ at: string; chars: number } | { at: string; items: number })[];
+  unrecorded?: string;                     // why there is no value (a function, say); value is then null
+}
+```
+
+- **A cut** is stated beside the value, never marked inside it. `at` is an RFC 6901 pointer into `value`, and `chars` or `items` is how long the text or list there was. A text is cut back to a whole character at or under `maxTextChars`. A list keeps its first `maxListItems`.
+
+```ts
+// A recorded segment's first entry.
+{ kind: 'recording'; traceVersion: 1; level: 'places' | 'values'; files: { file: string; path: string | null }[] }
+// A statement starts.
+{ kind: 'statement' }
+// A name was bound; `value` at values.
+{ kind: 'assign'; name: string; value?: RecordedValue }
+// A function was entered. `frame` is the address of the body it runs (`s0.c0`).
+{ kind: 'call'; callee: string; frame: string; args?: Record<string, RecordedValue> }
+// A function returned to its caller. A call that threw has none.
+{ kind: 'return'; callee: string; frame: string; value?: RecordedValue }
+// A write: its outcome, each field's mode as written, and at values what it wrote or why it failed.
+{ kind: 'write'; outcome: 'landed' | 'not_landed' | 'failed'; modes?: Record<string, 'fill' | 'append' | 'append-missing'>;
+  values?: RecordedValue; error?: RecordedValue }
+// Where a thrown failure first left a statement: once per failure.
+{ kind: 'failure'; code: string; message?: RecordedValue }
+// How many steps the segment recorded without their values: its last entry.
+{ kind: 'values_left_out'; steps: number }
+```
+
+- **On today's kinds, at `values`:** a `gate` gains `reads`, each name its condition read with its value. A `plugin` gains `args` and `result`. A traversal's `block` gains `recorded` (at `places` too: how many iterations the trace follows) and `landed` (those iterations' records).
+- **A `map` member** traces no `call`: it is an iteration, as a walk's is.
+- **Parallel arms** keep their own addresses, under `b k`. Their entries are spliced into the run's trace in arm order.
+
+## Caps
+
+- **Iterations:** an entry whose address passes an `i j` step with `j` at or past `maxIterations` gets no address, place or value. The new kinds are dropped there. Today's kinds are emitted as they always were.
+- **The value budget is the run's:** each entry's values are admitted whole or not at all, against `maxValueBytes` of their JSON text. A refused entry keeps its place and counts one step left out. The segment's last entry then says how many, as `values_left_out`. A park carries what the run had spent (`recordedValueBytes`, [park-state.md](park-state.md)).
+
+## The hand-over
+
+- A statement whose new entries are all of the kinds recording adds asks for no `trace.append`. They go with the next statement that traces one of today's kinds, or as the segment closes. So a host gets as many requests as it did before it asked to record.
+
+## Changes
+
+- **Version 1:** the recording option, its three levels and caps, places and addresses, and the kinds `recording`, `statement`, `assign`, `call`, `return`, `write`, `failure` and `values_left_out`.

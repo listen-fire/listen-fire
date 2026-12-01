@@ -17,6 +17,7 @@ import {
   PARK_STATE_VERSION,
   PROTOCOL_MINOR,
   PROTOCOL_VERSION,
+  RUN_TRACE_VERSION,
   STORY_ANALYSIS_VERSION,
   SYSTEM_CALLER_VERSION,
   hostMethodPaths,
@@ -110,6 +111,7 @@ describe('the contract versions are the ones docs/contracts/ states', () => {
     expect(/^Minor: (\d+)$/m.exec(read('adapter-protocol.md'))?.[1]).toBe(String(PROTOCOL_MINOR));
     expect(versionLine('system-caller.md')).toBe(SYSTEM_CALLER_VERSION);
     expect(versionLine('story-analysis.md')).toBe(STORY_ANALYSIS_VERSION);
+    expect(versionLine('run-trace.md')).toBe(RUN_TRACE_VERSION);
   });
 
   it('the index is the CONTRACTS table, contract by contract', () => {

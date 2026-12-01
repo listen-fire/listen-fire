@@ -102,7 +102,41 @@ export interface RunInput {
    *  it. Absent ⇒ the engine asks for the mark as the record enters the run.
    *  (The Rust engine; host families version 2.) */
   triggerMark?: number;
+  /** What the run's trace records beyond today's (docs/contracts/run-trace.md),
+   *  passed on every entry of the run. Absent ⇒ the trace exactly as it was
+   *  before recording existed. (The Rust engine.) */
+  recording?: Recording;
 }
+
+/** How much a run's trace records (docs/contracts/run-trace.md): `none` keeps
+ *  today's kinds without the members that carry the event's or a connected
+ *  system's data; `places` adds each step's file, line and address and the
+ *  kinds a debugger steps through; `values` adds what each step set or saw,
+ *  capped, and keeps today's members. */
+export type RecordingLevel = 'none' | 'places' | 'values';
+
+/** A host's recording option: the level, and the caps on recorded values
+ *  (each defaulting to `RECORDING_DEFAULTS`). */
+export interface Recording {
+  level: RecordingLevel;
+  /** A text is cut at this many UTF-16 units. */
+  maxTextChars?: number;
+  /** A list keeps this many of its first items. */
+  maxListItems?: number;
+  /** A fan-out body records this many of its first iterations. */
+  maxIterations?: number;
+  /** The run's recorded values stop at this many bytes of their JSON. */
+  maxValueBytes?: number;
+}
+
+/** The caps a recording option leaves out. No level: an absent option is
+ *  today's trace, not a level. */
+export const RECORDING_DEFAULTS = {
+  maxTextChars: 2000,
+  maxListItems: 20,
+  maxIterations: 20,
+  maxValueBytes: 262_144,
+} as const satisfies Omit<Required<Recording>, 'level'>;
 
 /** A segment's limits, each a whole positive number; an absent one is the
  *  engine's default (docs/contracts/run-limits.md). */

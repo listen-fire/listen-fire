@@ -11,7 +11,8 @@ import { runMovement } from '../../../public/movement-engine';
 
 import type { EngineHost } from '../host';
 import { driveEngine } from '../rust_engine';
-import { WireOut } from '../rust_wire';
+import { RustShimError, WireOut } from '../rust_wire';
+import { traceEntryOf } from '../rust_host';
 import type { QueuedWake } from '../host_kit';
 import { makeFakeParkSink, makeTestHost } from '../test_host';
 import { TEAM, hostWith, inSegment, request, scriptedEngine } from './scripted_engine';
@@ -316,5 +317,13 @@ describe('an await on a listenable edge, run in the Rust engine through the shim
       ['arrivals', { segmentId: expect.any(String), waitId: 'wait:thread:m-1' }],
     ]);
     expect(wakes).toEqual([{ teamId: TEAM, waitId: 'wait:thread:m-1' }]);
+  });
+});
+
+describe("the shim's reading of the trace", () => {
+  it('refuses a trace of another version by name', () => {
+    const read = () => traceEntryOf({ kind: 'recording', traceVersion: 2, level: 'places', files: [] });
+    expect(read).toThrow(RustShimError);
+    expect(read).toThrow(/run-trace.*2/);
   });
 });

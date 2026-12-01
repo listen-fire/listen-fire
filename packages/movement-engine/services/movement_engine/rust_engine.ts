@@ -485,6 +485,8 @@ function segmentInput(
       ...(resume?.settle !== undefined ? { settle: resume.settle } : {}),
       // Where the delivery that started the run was kept in the arrival log.
       ...(input.triggerMark !== undefined ? { triggerMark: input.triggerMark } : {}),
+      // What the trace records (docs/contracts/run-trace.md); absent, today's.
+      ...(input.recording !== undefined ? { recording: input.recording } : {}),
       source: input.source,
       // The engine checks the program itself (the Rust checker): a run on
       // this engine is held to it, and the host is never asked.

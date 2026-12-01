@@ -984,7 +984,7 @@ alone refuses it). What it writes is Unicode text, so it holds none.
 **The input** (`engine_start`): `{entry: "segment", source, languageVersion,
 movementName?, event, segmentId, credentialIds?, spend?, now,
 catalog, dryRun?, nativeCheck?, snapshotModels?, resume?, triggerMark?, settle?, limitPaused?, suspendAt?, serves,
-extractionFileChars?, maxCallDepth?, extractionTiers?, limits?, recordsReturned?}`. `segmentId` is the segment the run host opened (`segment.open`),
+extractionFileChars?, maxCallDepth?, extractionTiers?, limits?, recordsReturned?, recording?}`. `segmentId` is the segment the run host opened (`segment.open`),
 named on every host request; `credentialIds` maps an import's credential name
 to its id; `spend` is the run's account as the segment starts
 (`{priorMicrodollars, capBaselineMicrodollars, capMicrodollars?}`). `dryRun` is a
@@ -1020,7 +1020,10 @@ state;
 `{maxSteps?, maxTextBytes?, maxCollectionItems?, maxResultBytes?}`, each
 absent one the engine's default); `recordsReturned` says the host records
 what the movement returned: a segment in which the movement's body returns
-carries the value in its result (`returned`; off by default).
+carries the value in its result (`returned`; off by default); `recording` is
+what the trace records (docs/contracts/run-trace.md: `{level: "none" |
+"places" | "values", maxTextChars?, maxListItems?, maxIterations?,
+maxValueBytes?}`), absent for the trace as it was before recording existed.
 Other members are ignored.
 
 **Requests and answers.** An answer is `{value}`, `{}` for `undefined`, or

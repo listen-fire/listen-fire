@@ -90,6 +90,16 @@ const runInputSchema = z.object({
     .optional(),
   maxSegmentSeconds: z.number().optional(),
   triggerMark: z.number().int().optional(),
+  recording: z
+    .object({
+      level: z.enum(['none', 'places', 'values']),
+      maxTextChars: z.number().int().optional(),
+      maxListItems: z.number().int().optional(),
+      maxIterations: z.number().int().optional(),
+      maxValueBytes: z.number().int().optional(),
+    })
+    .strict()
+    .optional(),
 });
 
 const resumeInputSchema = runInputSchema.extend({

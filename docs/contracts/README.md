@@ -1,6 +1,6 @@
 # The contracts
 
-The movement core speaks seven contracts. Six are written down here with an integer version of its own, independent of the release tag and of the others, so an embedder, an adapter vendor or a second engine can say exactly what it speaks. The sixth, the language, is versioned by the release itself.
+The movement core speaks eight contracts. Seven are written down here with an integer version of its own, independent of the release tag and of the others, so an embedder, an adapter vendor or a second engine can say exactly what it speaks. The eighth, the language, is versioned by the release itself.
 
 | contract | document | current | supported | deprecated | on the wire |
 |---|---|---|---|---|---|
@@ -11,11 +11,12 @@ The movement core speaks seven contracts. Six are written down here with an inte
 | language-versions | [language-versions.md](language-versions.md) | the release | the release's compatibility key (0.16) | none | `languageVersion` beside every program |
 | system-caller | [system-caller.md](system-caller.md) | 1 | 1 | none | none: an in-process interface |
 | story-analysis | [story-analysis.md](story-analysis.md) | 2 | 1, 2 | 1 | `storyAnalysisVersion` on the analysis |
+| run-trace | [run-trace.md](run-trace.md) | 1 | 1 | none | `traceVersion` on a recorded segment's `recording` entry |
 
 - **Not a contract of its own:** [claims.md](claims.md) names the claims modules publish and the form of each value. [run-limits.md](run-limits.md) says what one segment may consume, and what holds a movement away from the network. [stranded-waits.md](stranded-waits.md) says what a host does with a wait whose record was deleted. [system-events.md](system-events.md) says what `@lf/system` reports of a host's runs and waits, and the records door that feeds it. [platform-adoption-0.13.md](platform-adoption-0.13.md) lists what a host other than `listen-fire` adopts for 0.13.
 - **Part of the adapter protocol:** every core slot's methods, carried over the protocol's one transport (within adapter protocol 2): [store-slot.md](store-slot.md), [limiter-slot.md](limiter-slot.md), [models-slot.md](models-slot.md), [judge-slot.md](judge-slot.md), [files-slot.md](files-slot.md), [browser-slot.md](browser-slot.md) (also what a module gets from the host's browser), [wake-slot.md](wake-slot.md), [ocr-slot.md](ocr-slot.md) (also what a module gets from the host's OCR) [secrets-slot.md](secrets-slot.md) and [movements-slot.md](movements-slot.md).
 - **This table is this release's.** A release states, contract by contract, the version it writes, the versions it reads, and the ones it will stop reading.
-- **The table is held equal to the code.** `CONTRACTS` (`packages/engine-contracts/versions.ts`) is test-held equal to this table's integer rows, and each document's version line to its constant (`CATALOG_SNAPSHOT_VERSION`, `PARK_STATE_VERSION`, `HOST_FAMILIES_VERSION`, `MANIFEST_PROTOCOL_VERSION`, `SYSTEM_CALLER_VERSION`, `STORY_ANALYSIS_VERSION`). The language row's key is held to `LANGUAGE_CONTRACT`, and its document's rule to both implementations.
+- **The table is held equal to the code.** `CONTRACTS` (`packages/engine-contracts/versions.ts`) is test-held equal to this table's integer rows, and each document's version line to its constant (`CATALOG_SNAPSHOT_VERSION`, `PARK_STATE_VERSION`, `HOST_FAMILIES_VERSION`, `MANIFEST_PROTOCOL_VERSION`, `SYSTEM_CALLER_VERSION`, `STORY_ANALYSIS_VERSION`, `RUN_TRACE_VERSION`). The language row's key is held to `LANGUAGE_CONTRACT`, and its document's rule to both implementations.
 
 ## How a version moves
 

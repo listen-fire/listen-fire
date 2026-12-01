@@ -33,6 +33,7 @@ interface ParkedScopeState {
   libraries?: ParkedLibrary[];       // version 2: every library the run linked, pinned
   captured?: BindingDescriptor[];    // version 3: an await on a wait, what its WHERE read of the run when first reached, in hole order (each a `value` or `recordValue`)
   eventWaits?: ParkedWaits;          // version 3: the trigger's record's waits
+  recordedValueBytes?: number;       // the bytes of recorded step values the run had spent (run-trace.md); absent: none
 }
 
 type ParkedWaits = Record<string, string>;   // version 3: by edge, the wait's id (a record already gone has one opened without a key)

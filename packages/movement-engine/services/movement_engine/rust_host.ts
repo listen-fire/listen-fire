@@ -24,7 +24,7 @@ import {
   type InstanceSchema,
   type Program,
 } from 'movement-lang';
-import { filesAtType, fileValueOf, isFileValue } from 'engine-contracts';
+import { RUN_TRACE_VERSION, filesAtType, fileValueOf, isFileValue } from 'engine-contracts';
 import type { Resource } from '../translation_graph/adapter';
 import { withResourceFile } from '../translation_graph/engine/files/resources';
 import { z } from 'zod';
@@ -569,7 +569,7 @@ const ROUTES: Record<string, Route> = {
     const entries = new WireOut({ files: wire.files }).read(request.entries);
     if (!Array.isArray(entries)) throw new RustShimError('trace.append entries are a list');
     if (request.closing !== undefined && request.closing !== true) throw new RustShimError('trace.append closing is true or absent');
-    context.trace.entries.push(...entries.map(traceEntry));
+    context.trace.entries.push(...entries.map(traceEntryOf));
     try {
       await publishTrace(context, host);
     } catch (error) {
@@ -839,20 +839,102 @@ class Plain {
   constructor(readonly json: unknown) {}
 }
 
-/** The trace entry kinds the Rust engine appends (crates/movement-engine/src/trace.rs). */
-function traceEntry(value: unknown): MovementRunResult['trace'][number] {
-  const entry = record(value, 'trace.append entry');
+type TraceEntry = MovementRunResult['trace'][number];
+
+/** A trace entry the Rust engine appended (crates/movement-engine/src/trace.rs,
+ *  docs/contracts/run-trace.md): its kind's members, then, where the host's
+ *  recording option asked, the statement's address and place. An unknown kind,
+ *  or a recorded trace of another run-trace version, is refused by name. */
+export function traceEntryOf(value: unknown): TraceEntry {
+  const { address, place, ...entry } = record(value, 'trace.append entry');
+  const placing = tracePlacing.safeParse({ address, place });
+  if (!placing.success) throw new RustShimError(`a trace entry's address and place do not read: ${placing.error.message}`);
+  const placed = entryOfKind(entry);
+  return {
+    ...placed,
+    ...(placing.data.address !== undefined ? { address: placing.data.address } : {}),
+    ...(placing.data.place !== undefined ? { place: placing.data.place } : {}),
+  };
+}
+
+const tracePlacing = z.strictObject({
+  address: z.string().optional(),
+  place: z.strictObject({ file: z.string(), line: z.number().int(), col: z.number().int() }).optional(),
+});
+
+const recordedValue = z.strictObject({
+  value: z.unknown(),
+  cuts: z.array(z.union([z.strictObject({ at: z.string(), chars: z.number() }), z.strictObject({ at: z.string(), items: z.number() })])).optional(),
+  unrecorded: z.string().optional(),
+});
+const recordedByName = z.record(z.string(), recordedValue);
+
+/** The kinds a recording adds (docs/contracts/run-trace.md), each read whole. */
+const recordedKinds = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('recording'),
+    traceVersion: z.literal(RUN_TRACE_VERSION),
+    level: z.enum(['places', 'values']),
+    files: z.array(z.strictObject({ file: z.string(), path: z.string().nullable() })),
+  }),
+  z.strictObject({ kind: z.literal('statement') }),
+  z.strictObject({ kind: z.literal('assign'), name: z.string(), value: recordedValue.optional() }),
+  z.strictObject({ kind: z.literal('call'), callee: z.string(), frame: z.string(), args: recordedByName.optional() }),
+  z.strictObject({ kind: z.literal('return'), callee: z.string(), frame: z.string(), value: recordedValue.optional() }),
+  z.strictObject({
+    kind: z.literal('write'),
+    outcome: z.enum(['landed', 'not_landed', 'failed']),
+    modes: z.record(z.string(), z.enum(['fill', 'append', 'append-missing'])).optional(),
+    values: recordedValue.optional(),
+    error: recordedValue.optional(),
+  }),
+  z.strictObject({ kind: z.literal('failure'), code: z.string(), message: recordedValue.optional() }),
+  z.strictObject({ kind: z.literal('values_left_out'), steps: z.number().int() }),
+]);
+
+function entryOfKind(entry: Record<string, unknown>): TraceEntry {
   switch (entry.kind) {
-    case 'gate':
+    case 'gate': {
       if (typeof entry.outcome !== 'boolean') throw new RustShimError('a gate trace entry has a boolean outcome');
-      return { kind: 'gate', outcome: entry.outcome };
+      const reads = recordedByName.optional().safeParse(entry.reads);
+      if (!reads.success) throw new RustShimError(`a gate trace entry's reads do not read: ${reads.error.message}`);
+      return { kind: 'gate', outcome: entry.outcome, ...(reads.data !== undefined ? { reads: reads.data } : {}) };
+    }
     case 'warning':
-      return { kind: 'warning', code: string(entry.code, 'a warning code'), message: string(entry.message, 'a warning message') };
+      return {
+        kind: 'warning',
+        code: string(entry.code, 'a warning code'),
+        ...(entry.message !== undefined ? { message: string(entry.message, 'a warning message') } : {}),
+      };
     case 'block': {
       const positions = entry.positions;
       if (typeof positions !== 'number' || !Number.isInteger(positions)) throw new RustShimError('a block trace entry counts its positions');
-      return { kind: 'block', root: string(entry.root, 'a block root'), positions };
+      const recorded = z.number().int().optional().safeParse(entry.recorded);
+      const landed = z.array(recordedValue).optional().safeParse(entry.landed);
+      if (!recorded.success || !landed.success) throw new RustShimError('a block trace entry counts the iterations it records and lists their landings');
+      return {
+        kind: 'block',
+        root: string(entry.root, 'a block root'),
+        positions,
+        ...(recorded.data !== undefined ? { recorded: recorded.data } : {}),
+        ...(landed.data !== undefined ? { landed: landed.data } : {}),
+      };
     }
+    case 'recording':
+      if (entry.traceVersion !== RUN_TRACE_VERSION) {
+        throw new RustShimError(
+          `the trace is of run-trace version ${JSON.stringify(entry.traceVersion) ?? 'none'}, which this shim does not read (supported: ${RUN_TRACE_VERSION})`,
+        );
+      }
+      return recordedKind(entry);
+    case 'statement':
+    case 'assign':
+    case 'call':
+    case 'return':
+    case 'write':
+    case 'failure':
+    case 'values_left_out':
+      return recordedKind(entry);
     case 'read':
       return readTraceEntry(entry);
     case 'ai':
@@ -882,19 +964,26 @@ function traceEntry(value: unknown): MovementRunResult['trace'][number] {
     }
     case 'field_miss': {
       const available = entry.available;
-      if (!Array.isArray(available) || !available.every((key) => typeof key === 'string')) {
+      if (available !== undefined && (!Array.isArray(available) || !available.every((key) => typeof key === 'string'))) {
         throw new RustShimError('a field_miss trace entry lists its available keys');
       }
       return {
         kind: 'field_miss',
         binding: string(entry.binding, 'a field_miss binding'),
         field: string(entry.field, 'a field_miss field'),
-        available,
+        ...(available !== undefined ? { available } : {}),
       };
     }
     default:
       throw new RustShimError(`the Rust engine appended a trace entry this shim does not know: ${String(entry.kind)}`);
   }
+}
+
+/** One of the kinds a recording adds, read whole. */
+function recordedKind(entry: Record<string, unknown>): TraceEntry {
+  const parsed = recordedKinds.safeParse(entry);
+  if (!parsed.success) throw new RustShimError(`a ${String(entry.kind)} trace entry does not read: ${parsed.error.message}`);
+  return parsed.data;
 }
 
 type ExtractionTraceEntry = Extract<MovementRunResult['trace'][number], { kind: 'extraction' }>;
@@ -928,7 +1017,7 @@ type AiTraceEntry = Extract<MovementRunResult['trace'][number], { kind: 'ai' }>;
  *  it; an artifact built before it named its tier, model and effort names none. */
 const aiTraceEntrySchema: z.ZodType<AiTraceEntry> = z.strictObject({
   kind: z.literal('ai'),
-  prompt: z.string(),
+  prompt: z.string().optional(),
   hasValue: z.boolean(),
   tier: z.string().nullable().optional(),
   model: z.string().optional(),
@@ -1004,6 +1093,8 @@ const pluginTraceEntrySchema: z.ZodType<PluginTraceEntry> = z.strictObject({
   skippedParam: z.string().optional(),
   outcome: z.string().optional(),
   returned: z.enum(['value', 'absent']).optional(),
+  args: recordedByName.optional(),
+  result: recordedValue.optional(),
 });
 
 /** The entry as the engine wrote it, in its own key order (a parse would

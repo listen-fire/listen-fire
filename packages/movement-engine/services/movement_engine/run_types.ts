@@ -284,15 +284,50 @@ export function isFileUnreadable(
  * One recorded decision point of a firing. Persisted onto the trigger
  * run's step diagnostics and rendered in the run's Recent-activity
  * expansion — the answer to "this run made no changes… why?".
+ *
+ * A host's recording option (docs/contracts/run-trace.md) places each entry
+ * at its statement (`address`, `place`) and adds the kinds a debugger steps
+ * through; below its `values` level, the members that carry the event's or a
+ * connected system's data are left out.
  */
-export type MovementTraceEntry =
+export type MovementTraceEntry = TraceEntryKind & TracePlacing;
+
+/** Where a recorded entry's statement is written: its file (`sha256:` and
+ *  its text's hash), and its start, 1-based. */
+export interface TracePlace {
+  file: string;
+  line: number;
+  col: number;
+}
+
+/** A cut a recorded value took: where (an RFC 6901 pointer into the value)
+ *  and how long the text or the list there was. */
+export type RecordedCut = { at: string; chars: number } | { at: string; items: number };
+
+/** A value a step set or saw, capped. */
+export interface RecordedValue {
+  value: unknown;
+  cuts?: RecordedCut[];
+  /** Why there is no value (a function, say); `value` is then null. */
+  unrecorded?: string;
+}
+
+/** What a recording places on every entry made inside a statement. */
+export type TracePlacing = {
+  /** The statement's lexical address, as a park encodes it. */
+  address?: string;
+  place?: TracePlace;
+};
+
+type TraceEntryKind =
   | {
       kind: 'field_miss';
       /** The binding read from (`msg`) and the field that was absent. */
       binding: string;
       field: string;
-      /** What the event actually carries (capped) — the self-repair hint. */
-      available: string[];
+      /** What the event actually carries (capped) — the self-repair hint.
+       *  Absent below the recording option's `values` level. */
+      available?: string[];
     }
   | {
       kind: 'extraction';
@@ -485,6 +520,10 @@ export type MovementTraceEntry =
        * so it never carries one.
        */
       returned?: 'value' | 'absent';
+      /** At the recording option's `values` level: the arguments by
+       *  parameter, and what came back. */
+      args?: Record<string, RecordedValue>;
+      result?: RecordedValue;
     }
   /**
    * One `READ(file)` — the file it was pointed at, and either how much text
@@ -524,7 +563,8 @@ export type MovementTraceEntry =
     }
   | {
       kind: 'ai';
-      prompt: string;
+      /** Absent below the recording option's `values` level. */
+      prompt?: string;
       hasValue: boolean;
       /** The tier written (`null` for none), the model asked and its effort
        *  (`null` when the tier leaves it to the model). */
@@ -539,9 +579,32 @@ export type MovementTraceEntry =
    * `onError: "warn"` (`MOVENG_COLLECTION_MEMBER_FAILED`; `message` names the
    * member and why its function failed).
    */
-  | { kind: 'warning'; code: string; message: string }
-  | { kind: 'gate'; outcome: boolean }
-  | { kind: 'block'; root: string; positions: number };
+  | { kind: 'warning'; code: string; message?: string }
+  /** `reads`, at the recording option's `values` level: each name the
+   *  condition read, with its value. */
+  | { kind: 'gate'; outcome: boolean; reads?: Record<string, RecordedValue> }
+  /** Recorded, a traversal's block says how many iterations the trace
+   *  follows, and at `values` those iterations' records. */
+  | { kind: 'block'; root: string; positions: number; recorded?: number; landed?: RecordedValue[] }
+  /** A recorded segment's first entry: its level and the files its places
+   *  name, each with the import path it is linked at (null for the root). */
+  | { kind: 'recording'; traceVersion: number; level: 'places' | 'values'; files: Array<{ file: string; path: string | null }> }
+  | { kind: 'statement' }
+  | { kind: 'assign'; name: string; value?: RecordedValue }
+  /** A function entered; `frame` is the address of the body it runs. */
+  | { kind: 'call'; callee: string; frame: string; args?: Record<string, RecordedValue> }
+  | { kind: 'return'; callee: string; frame: string; value?: RecordedValue }
+  | {
+      kind: 'write';
+      outcome: 'landed' | 'not_landed' | 'failed';
+      modes?: Record<string, 'fill' | 'append' | 'append-missing'>;
+      values?: RecordedValue;
+      error?: RecordedValue;
+    }
+  /** Where a thrown failure first left a statement. */
+  | { kind: 'failure'; code: string; message?: RecordedValue }
+  /** How many steps the segment recorded without their values. */
+  | { kind: 'values_left_out'; steps: number };
 
 /** One extracted entity as the trace carries it: the declared field names
  *  against display-ready values. A value that came back absent stays

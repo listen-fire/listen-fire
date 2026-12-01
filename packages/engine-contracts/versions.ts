@@ -45,6 +45,10 @@ export const HOST_FAMILIES_VERSION = 3;
  *  that also runs an older release's engine serves that one's version with it. */
 export const SUPPORTED_HOST_FAMILIES_VERSIONS: ReadonlySet<number> = new Set([3]);
 
+/** The run's trace as a recording host reads it (docs/contracts/run-trace.md),
+ *  carried as `traceVersion` on a recorded segment's opening entry. */
+export const RUN_TRACE_VERSION = 1;
+
 /** What a system caller verifier sees and answers (docs/contracts/system-caller.md):
  *  the in-process interface a host's system endpoints authenticate through. */
 export const SYSTEM_CALLER_VERSION = 1;
@@ -74,6 +78,8 @@ export const CONTRACTS = {
   },
   'adapter-protocol': { current: MANIFEST_PROTOCOL_VERSION, supported: [MANIFEST_PROTOCOL_VERSION], deprecated: [], minor: PROTOCOL_MINOR },
   'system-caller': { current: SYSTEM_CALLER_VERSION, supported: [SYSTEM_CALLER_VERSION], deprecated: [] },
+  // The run's trace, as a host that asks for step recording reads it.
+  'run-trace': { current: RUN_TRACE_VERSION, supported: [RUN_TRACE_VERSION], deprecated: [] },
   // The shape of what the check settled, for a surface that draws a movement's story (docs/contracts/story-analysis.md).
   'story-analysis': {
     current: STORY_ANALYSIS_VERSION,
