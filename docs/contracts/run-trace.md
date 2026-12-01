@@ -81,8 +81,9 @@ interface RecordedValue {
 { kind: 'call'; callee: string; frame: string; args?: Record<string, RecordedValue> }
 // A function returned to its caller. A call that threw has none.
 { kind: 'return'; callee: string; frame: string; value?: RecordedValue }
-// A write: its outcome, each field's mode as written, and at values what it wrote or why it failed.
-{ kind: 'write'; outcome: 'landed' | 'not_landed' | 'failed'; modes?: Record<string, 'fill' | 'append' | 'append-missing'>;
+// A write: its outcome, where its stored record sits in the segment's `writes` (absent when none was
+// stored, a failed write), each field's mode as written, and at values what it wrote or why it failed.
+{ kind: 'write'; outcome: 'landed' | 'not_landed' | 'failed'; writeIndex?: number; modes?: Record<string, 'fill' | 'append' | 'append-missing'>;
   values?: RecordedValue; error?: RecordedValue }
 // Where a thrown failure first left a statement: once per failure.
 { kind: 'failure'; code: string; message?: RecordedValue }
@@ -93,6 +94,7 @@ interface RecordedValue {
 ```
 
 - **A park is `parked`, from `places` on.** With no recording option, and at `none`, a park is the `gate` with outcome `false` it has always been, though no condition was tested. From `places` the `gate` is replaced by `parked`, placed at the statement that waits, so a reader is never told a condition was false where none exists.
+- **A `write` names its record, from `places` on.** `writeIndex` is the position of the write's stored record in the `writes` list of the segment the entry is in: the list the result carries, in program order, and the number a write's provenance cites (`{ kind: 'write', write }`, `origin.writeIndex`). It is a position, not data, so it appears at `places` and `values`; with no recording option, and at `none`, the entry is as it was. A write that stored no record (a failed one) has none, and takes no number from the next. **The index space is the segment's.** A run that parks and resumes has a `writes` list per segment, and a resumed segment's starts again at 0, so a reader joins an entry to the record in the same segment's list, never across segments. Writes of concurrent branches are listed by branch, not by when they landed, and the entry says the position the list has: the engine renumbers it when it hands the entry over.
 - **Write provenance names its file, from `places` on.** A `literal` origin in a write's field provenance carries `file`, the same `sha256:` name a `place.file` has, beside its `span`: `{ kind: 'literal', file, span }`. It tells a value set in an imported library from the root file's, whose lines are the same numbers. With no recording option, and at `none`, the origin is as it was, with `span` alone.
 - **On today's kinds, at `values`:** a `gate` gains `reads`, each name its condition read with its value. A `plugin` gains `args` and `result`. A traversal's `block` gains `recorded` (at `places` too: how many iterations the trace follows) and `landed` (those iterations' records).
 - **A `map` member** traces no `call`: it is an iteration, as a walk's is.
@@ -109,4 +111,4 @@ interface RecordedValue {
 
 ## Changes
 
-- **Version 1:** the recording option, its three levels and caps, places and addresses, and the kinds `recording`, `statement`, `assign`, `call`, `return`, `write`, `failure`, `parked` and `values_left_out`; write provenance's `file`.
+- **Version 1:** the recording option, its three levels and caps, places and addresses, and the kinds `recording`, `statement`, `assign`, `call`, `return`, `write`, `failure`, `parked` and `values_left_out`; write provenance's `file`; a `write`'s `writeIndex`.

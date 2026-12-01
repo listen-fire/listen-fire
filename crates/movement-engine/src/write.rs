@@ -393,9 +393,9 @@ impl Run<'_> {
         let written = self.write_unrecorded(write, binding_name, scope, path).await;
         if matches!(written, Ok(_) | Err(Stop::Thrown(_))) {
             self.record_with(|recorder| {
-                let record = {
+                let (record, index) = {
                     let writes = self.writes.borrow();
-                    if writes.len() > before { writes.last().cloned() } else { None }
+                    if writes.len() > before { (writes.last().cloned(), Some(writes.len() - 1)) } else { (None, None) }
                 };
                 let outcome = match (&written, &record) {
                     (Err(_), _) => WriteOutcome::Failed,
@@ -413,7 +413,7 @@ impl Run<'_> {
                     Err(Stop::Thrown(failure)) => recorder.admitted(recorder.plain(&Js::str(crate::run::failure_parts(failure).1))),
                     _ => None,
                 };
-                TraceEntry::Write { outcome, modes, values, error }
+                TraceEntry::Write { outcome, index, modes, values, error }
             });
         }
         written

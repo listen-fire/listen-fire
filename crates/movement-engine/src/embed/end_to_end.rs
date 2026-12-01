@@ -90,6 +90,8 @@ struct World {
     updated: Vec<(String, String)>,
     /// The notes in the monster's lair, by id; none: `note-lair` alone.
     lair: Vec<String>,
+    /// Titles whose creation the world refuses.
+    refused: Vec<String>,
 }
 
 impl World {
@@ -179,6 +181,9 @@ impl Adapters for World {
             "createRecord" => {
                 let record_type = call.args.get("recordType").and_then(Data::as_text).unwrap_or_default().to_string();
                 let fields = call.args.get("fields").cloned().unwrap_or(Data::Null);
+                if fields.get("Title").and_then(Data::as_text).is_some_and(|title| self.refused.iter().any(|refused| refused == title)) {
+                    return ready(Ok(AdapterReply::error("adapter_error", "the world refuses this note")));
+                }
                 let id = format!("{}-{}", record_type.to_lowercase(), self.calls.len());
                 if record_type == "Note" {
                     self.notes.push((id.clone(), fields.get("Title").and_then(Data::as_text).unwrap_or_default().to_string()));
@@ -1915,7 +1920,7 @@ fn a_write_is_traced_with_its_outcome_and_modes_and_its_values_only_at_the_value
     let source = movement("", "  write game-[:notes]-> { Title?: monster.Name }\n");
     let file = crate::recording::file_hash(&source);
     let writes = |recording: Recording| -> Vec<Json> { traced_with(&source, recording).0.into_iter().filter(|e| e["kind"] == "write").collect() };
-    let placed = json!({"kind": "write", "outcome": "landed", "modes": {"Title": "fill"}, "address": "s0", "place": {"file": file, "line": 4, "col": 3}});
+    let placed = json!({"kind": "write", "outcome": "landed", "writeIndex": 0, "modes": {"Title": "fill"}, "address": "s0", "place": {"file": file, "line": 4, "col": 3}});
     assert_eq!(writes(Recording::places()), vec![placed.clone()]);
     let mut valued = placed;
     valued["values"] = json!({"value": {"Title": "Dragon"}});
@@ -1983,6 +1988,56 @@ fn a_park_is_recorded_as_a_wait_and_not_as_a_false_condition() {
         let json = parked_trace(recording);
         assert_eq!(json, vec![json!({"kind": "gate", "outcome": false})]);
     }
+}
+
+/// A `write` entry names its record's position in the segment's `writes`,
+/// the same number a write's provenance cites; a write that stored no
+/// record (a failed one) names none, and takes no number from the next.
+#[test]
+fn a_write_entry_names_the_stored_write_it_produced() {
+    let source = movement("", "  write game-[:notes]-> { Title: \"first\" }\n  write game-[:notes]-> { Title: \"second\" }\n");
+    let (mut world, mut traced) = (World::default(), Traced::default());
+    assert_eq!(errors(&source), vec![]);
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).trace(&mut traced), &input(&source).recording(Recording::places()))));
+    let indices: Vec<Json> = traced.0.iter().map(|e| as_written(e.to_json())).filter(|e| e["kind"] == "write").map(|e| e["writeIndex"].clone()).collect();
+    assert_eq!(indices, vec![json!(0), json!(1)]);
+    let landed: Vec<&str> = world.notes.iter().map(|(id, _)| id.as_str()).collect();
+    let stored: Vec<&str> = ran.writes.iter().filter_map(|w| w.get("externalId").and_then(Data::as_text)).collect();
+    assert_eq!(stored, landed);
+    // With no recording option the entry is as it was.
+    let (json, _) = traced_with(&source, None);
+    assert!(json.iter().all(|e| e.get("writeIndex").is_none()), "{json:#?}");
+
+    let source = movement("", "  write game-[:notes]-> { Title: \"first\" }\n  write game-[:notes]-> { Title: \"second\" }\n  write game-[:notes]-> { Title: \"third\" }\n");
+    let mut world = World { refused: vec!["second".into()], ..World::default() };
+    let mut traced = Traced::default();
+    assert_eq!(errors(&source), vec![]);
+    let outcome = block_on(run(&mut Hosts::new().adapters(&mut world).trace(&mut traced), &input(&source).recording(Recording::places()))).unwrap();
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    let writes: Vec<Json> = traced.0.iter().map(|e| as_written(e.to_json())).filter(|e| e["kind"] == "write").collect();
+    let seen: Vec<(Json, Option<Json>)> = writes.iter().map(|e| (e["outcome"].clone(), e.get("writeIndex").cloned())).collect();
+    assert_eq!(seen, vec![(json!("landed"), Some(json!(0))), (json!("failed"), None)]);
+}
+
+/// A resumed segment's `writes` start again at 0, and so do the `write`
+/// entries of its trace: the index is into the segment's own list.
+#[test]
+fn a_write_entry_after_a_park_indexes_the_resumed_segments_own_writes() {
+    let source = movement("", "  write game-[:notes]-> { Title: \"before\" }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"after\" }\n");
+    assert_eq!(errors(&source), vec![]);
+    let asked = input(&source).recording(Recording::places());
+    let (mut world, mut parks, mut first) = (World::default(), Parks::default(), Traced::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut first), &asked)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let timer = parks.timers.remove(0);
+    let mut second = Traced::default();
+    let done = finished(block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut second), &asked, &timer.state, Wake::Timer)));
+    let indices = |traced: &Traced| -> Vec<Json> { traced.0.iter().map(|e| as_written(e.to_json())).filter(|e| e["kind"] == "write").map(|e| e["writeIndex"].clone()).collect() };
+    assert_eq!(indices(&first), vec![json!(0)]);
+    assert_eq!(indices(&second), vec![json!(0)]);
+    let after = world.notes.iter().find(|(_, title)| title == "after").map(|(id, _)| id.as_str());
+    let stored: Vec<&str> = done.writes.iter().filter_map(|w| w.get("externalId").and_then(Data::as_text)).collect();
+    assert_eq!((stored.len(), stored.first().copied()), (1, after));
 }
 
 #[test]

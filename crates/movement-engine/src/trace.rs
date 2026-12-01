@@ -68,8 +68,11 @@ pub enum TraceEntry {
     /// `values`) what it returned.
     Return { callee: String, frame: String, value: Option<RecordedValue> },
     /// A write: whether it landed, each field's mode as written (program
-    /// text), and (at `values`) what it wrote or why it failed.
-    Write { outcome: WriteOutcome, modes: Vec<(String, FieldWriteMode)>, values: Option<RecordedValue>, error: Option<RecordedValue> },
+    /// text), and (at `values`) what it wrote or why it failed. `index` is
+    /// its record's position in the segment's `writes` (none for a write
+    /// that stored no record, a failed one); it is the run's arrival number
+    /// until the hand-over renumbers it into the ledger's program order.
+    Write { outcome: WriteOutcome, index: Option<usize>, modes: Vec<(String, FieldWriteMode)>, values: Option<RecordedValue>, error: Option<RecordedValue> },
     /// Where a thrown failure first left a statement: its code, and (at
     /// `values`) its message.
     Failure { code: String, message: Option<RecordedValue> },
@@ -244,8 +247,11 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
-            TraceEntry::Write { outcome, modes, values, error } => {
+            TraceEntry::Write { outcome, index, modes, values, error } => {
                 let mut members = vec![kind("write"), ("outcome", Js::str(outcome.word()))];
+                if let Some(index) = index {
+                    members.push(("writeIndex", Js::Number(*index as f64)));
+                }
                 if !modes.is_empty() {
                     let mut by_field = js::JsObject::new();
                     for (field, mode) in modes {

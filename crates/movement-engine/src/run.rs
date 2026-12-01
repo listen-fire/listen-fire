@@ -802,22 +802,43 @@ impl Run<'_> {
         self.write_keys.borrow_mut().push(key);
     }
 
+    /// Each write's position in program order, by the number it was given
+    /// as it happened; none while the two are the same (no concurrent flow
+    /// made a write out of turn).
+    fn write_positions(&self) -> Option<(Vec<usize>, Vec<usize>)> {
+        let keys = self.write_keys.borrow();
+        let mut order: Vec<usize> = (0..keys.len()).collect();
+        order.sort_by(|a, b| crate::flow::compare_keys(&keys[*a], &keys[*b]));
+        if order.iter().enumerate().all(|(position, index)| position == *index) {
+            return None;
+        }
+        let mut renumbered = vec![0usize; keys.len()];
+        for (position, index) in order.iter().enumerate() {
+            renumbered[*index] = position;
+        }
+        Some((order, renumbered))
+    }
+
     /// `WriteLedger.ordered`: the writes in program order — the writes of
     /// concurrent flows by branch, at the place of their fork — every
     /// citation of a write by number renumbered to match.
     fn ordered_writes(&self) -> Vec<Js> {
         let writes = self.writes.borrow();
-        let keys = self.write_keys.borrow();
-        let mut order: Vec<usize> = (0..writes.len()).collect();
-        order.sort_by(|a, b| crate::flow::compare_keys(&keys[*a], &keys[*b]));
-        if order.iter().enumerate().all(|(position, index)| position == *index) {
-            return writes.iter().map(|w| w.object.clone()).collect();
-        }
-        let mut renumbered = vec![0usize; writes.len()];
-        for (position, index) in order.iter().enumerate() {
-            renumbered[*index] = position;
-        }
+        let Some((order, renumbered)) = self.write_positions() else { return writes.iter().map(|w| w.object.clone()).collect() };
         order.iter().map(|index| renumber_citations(&writes[*index].object, &renumbered)).collect()
+    }
+
+    /// The trace's `write` entries named their record by the number it was
+    /// given as it happened; handed over, every flow that made a write
+    /// has joined, so the ledger's order for the writes so far is final and
+    /// the entries say the position the result will list each at.
+    fn renumber_trace_writes(&self, entries: &mut [Traced]) {
+        let Some((_, renumbered)) = self.write_positions() else { return };
+        for traced in entries {
+            if let TraceEntry::Write { index: Some(index), .. } = &mut traced.entry {
+                *index = renumbered[*index];
+            }
+        }
     }
 
     /// `assembleResult`: the writes cross on the eval wire, as the records
@@ -2396,10 +2417,11 @@ impl Run<'_> {
         if closing && let Some(left_out) = self.recorder.closing() {
             self.trace.push(Traced { entry: left_out, address: None, place: None });
         }
-        let entries = self.trace.take();
+        let mut entries = self.trace.take();
         if entries.is_empty() {
             return Ok(());
         }
+        self.renumber_trace_writes(&mut entries);
         self.ask(host::trace::append(self.segment(), &entries, closing)).await.map(|_| ())
     }
 
