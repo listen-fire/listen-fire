@@ -24,15 +24,18 @@ pub enum TraceEntry {
     /// Something the run went past: its code, and its text (absent where
     /// the recording option strips it).
     Warning { code: String, message: Option<String> },
-    /// One `if` arm's condition, evaluated.
-    Gate { outcome: bool },
+    /// One `if` arm's condition, evaluated; (at `values`) each name it read,
+    /// with its value.
+    Gate { outcome: bool, reads: Option<Vec<(String, RecordedValue)>> },
     /// A null read of a field a raw-payload position does not carry, with
     /// the first 30 keys it does (absent where the recording option strips
     /// them).
     FieldMiss { binding: String, field: String, available: Option<Vec<String>> },
     /// A traversal block's head, as written, and how many landings it
-    /// yielded: the body runs once per landing.
-    Block { root: String, positions: usize },
+    /// yielded: the body runs once per landing. Recorded, a traversal's
+    /// also says how many of its iterations the trace records and (at
+    /// `values`) those iterations' landings.
+    Block { root: String, positions: usize, recorded: Option<usize>, landed: Option<Vec<RecordedValue>> },
     /// One extraction call, or the call a stage skipped (crate::extract):
     /// its members as extraction.ts writes them, in its order.
     Extraction(Members),
@@ -117,7 +120,13 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
-            TraceEntry::Gate { outcome } => env::object_of(vec![kind("gate"), ("outcome", Js::Bool(*outcome))]),
+            TraceEntry::Gate { outcome, reads } => {
+                let mut members = vec![kind("gate"), ("outcome", Js::Bool(*outcome))];
+                if let Some(reads) = reads {
+                    members.push(("reads", recorded_by_name(reads)));
+                }
+                env::object_of(members)
+            }
             TraceEntry::FieldMiss { binding, field, available } => {
                 let mut members = vec![kind("field_miss"), ("binding", Js::str(binding.clone())), ("field", Js::str(field.clone()))];
                 if let Some(available) = available {
@@ -138,8 +147,15 @@ impl TraceEntry {
                 ]);
                 env::object_of(members)
             }
-            TraceEntry::Block { root, positions } => {
-                env::object_of(vec![kind("block"), ("root", Js::str(root.clone())), ("positions", Js::Number(*positions as f64))])
+            TraceEntry::Block { root, positions, recorded, landed } => {
+                let mut members = vec![kind("block"), ("root", Js::str(root.clone())), ("positions", Js::Number(*positions as f64))];
+                if let Some(recorded) = recorded {
+                    members.push(("recorded", Js::Number(*recorded as f64)));
+                }
+                if let Some(landed) = landed {
+                    members.push(("landed", Js::array(landed.iter().map(RecordedValue::to_js).collect())));
+                }
+                env::object_of(members)
             }
             TraceEntry::Extraction(members) | TraceEntry::Plugin(members) | TraceEntry::Read(members) | TraceEntry::Chunks(members) => {
                 let name = match self {

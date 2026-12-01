@@ -1025,7 +1025,7 @@ impl Run<'_> {
         let state = suspended_state(self, &address, scope).await.map_err(Stop::Thrown)?;
         let request = host::park::commit_suspension(self.segment(), &address, self.encode(&state).map_err(Stop::Thrown)?);
         self.ask(request).await.map_err(Stop::Thrown)?;
-        self.trace(TraceEntry::Gate { outcome: false });
+        self.trace(TraceEntry::Gate { outcome: false, reads: None });
         Ok(Stop::Parked(address))
     }
 }

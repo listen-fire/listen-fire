@@ -218,6 +218,12 @@ impl Run<'_> {
         entry.set("durationMs", Js::Number(duration));
         result.trace_into(&mut entry);
         entry.set("returned", Js::str(if handed_back { "value" } else { "absent" }));
+        if let Some(recorder) = self.values_here() {
+            entry.set("args", recorded_args(recorder, config.entries()));
+            if let Some(result) = recorder.value(&binding) {
+                entry.set("result", result.to_js());
+            }
+        }
         self.trace(TraceEntry::Plugin(entry));
         if let Some(message) = misfit_note {
             self.trace(TraceEntry::Warning { code: "MOVENG_PLUGIN_WARNING".into(), message: Some(message) });
@@ -251,6 +257,7 @@ impl Run<'_> {
                 return Err(Failure::unsupported(&format!("'{written}' inside an expression"), "a plugin called inside an expression hands back a value or one record; bind the records it answers first"));
             }
         };
+        let params: Vec<String> = spec.as_called().positional_params(PluginCallSite::Plain).into_iter().map(str::to_string).collect();
         let mut values = Vec::with_capacity(args.len());
         for value in args {
             values.push(match crate::record::binding_of(&value) {
@@ -263,8 +270,8 @@ impl Run<'_> {
             true => (self.kept_answer(&registered, &values).await?, None),
             false => {
                 let mut config = JsObject::new();
-                for (name, value) in spec.as_called().positional_params(PluginCallSite::Plain).into_iter().zip(values) {
-                    config.set(name.to_string(), value);
+                for (name, value) in params.iter().zip(values.iter()) {
+                    config.set(name.clone(), value.clone());
                 }
                 let result = self.invoke(&registered, &config, &JsObject::new()).await?;
                 (expression_value(&result, &output, &registered)?, Some(result))
@@ -282,6 +289,13 @@ impl Run<'_> {
             result.trace_into(&mut entry);
         }
         entry.set("returned", Js::str(if matches!(value, Js::Null) { "absent" } else { "value" }));
+        if let Some(recorder) = self.values_here() {
+            let named: Vec<(String, Js)> = params.into_iter().zip(values).collect();
+            entry.set("args", recorded_args(recorder, &named));
+            if let Some(result) = recorder.plain(&value) {
+                entry.set("result", result.to_js());
+            }
+        }
         self.trace(TraceEntry::Plugin(entry));
         Ok(value)
     }
@@ -488,4 +502,10 @@ mod keyed_by_module {
         assert_eq!(spec_named(&plugins, "fetch-url").and_then(|s| s.package.as_deref()), Some("@lf/web"));
         assert!(spec_named(&plugins, "render").is_none());
     }
+}
+
+/// A plugin's arguments by parameter, recorded.
+fn recorded_args(recorder: &crate::recording::Recorder, args: &[(String, Js)]) -> Js {
+    let recorded: Vec<(String, crate::recording::RecordedValue)> = args.iter().filter_map(|(name, value)| Some((name.clone(), recorder.plain(value)?))).collect();
+    crate::trace::recorded_by_name(&recorded)
 }

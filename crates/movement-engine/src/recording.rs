@@ -198,6 +198,11 @@ impl Recorder {
         self.level().is_some_and(|level| level >= Level::Places)
     }
 
+    /// How many of a fan-out's first iterations are recorded.
+    pub fn max_iterations(&self) -> usize {
+        self.recording.as_ref().map_or(usize::MAX, |recording| recording.max_iterations)
+    }
+
     /// Whether entries carry recorded values: at `values`.
     pub fn adds_values(&self) -> bool {
         self.level() == Some(Level::Values)

@@ -1870,3 +1870,42 @@ fn a_huge_list_value_is_cut_to_twenty_items_and_its_texts_to_their_cap() {
     cuts.extend((0..20).map(|i| json!({"at": format!("/{i}"), "chars": 3000})));
     assert_eq!(value["cuts"], json!(cuts));
 }
+
+#[test]
+fn a_walk_of_ten_thousand_landings_records_twenty_iterations() {
+    let source = movement("", "  monster-[n:Lair]-> {\n    t = n.Title\n  }\n");
+    let asked = input(&source).recording(Recording::values());
+    let world = World { lair: (0..10_000).map(|i| format!("note-{i}")).collect(), ..World::default() };
+    let (json, _) = traced_run(&asked, world, Json::Null);
+    let block = json.iter().find(|e| e["kind"] == "block").unwrap();
+    assert_eq!((&block["positions"], &block["recorded"]), (&json!(10_000), &json!(20)));
+    assert_eq!(block["landed"].as_array().map(Vec::len), Some(20));
+    let assigned: Vec<&str> = json.iter().filter(|e| e["kind"] == "assign").map(|e| e["address"].as_str().unwrap()).collect();
+    assert_eq!(assigned, (0..20).map(|i| format!("s0.i{i}.s0")).collect::<Vec<_>>());
+    assert!(json.len() < 100, "{}", json.len());
+}
+
+/// The trace of `source` with its plugins answering `reply`, recorded as
+/// `recording` asks.
+fn traced_plugin(source: &str, recording: Recording, reply: PluginReply) -> Vec<Json> {
+    assert_eq!(errors(source), vec![]);
+    let (mut world, mut traced) = (World::default(), Traced::default());
+    let asked = input(source).recording(recording);
+    finished(block_on(run(&mut Hosts::new().adapters(&mut world).modules(&mut Answers(reply)).trace(&mut traced), &asked)));
+    traced.0.iter().map(|entry| as_written(entry.to_json())).collect()
+}
+
+#[test]
+fn a_gate_records_the_names_its_condition_read() {
+    let weighed = movement("import { weigh } from plugins\n", WEIGHED);
+    let number = || PluginReply { data: Some(Data::map([("value", Data::Number(0.8))])), ..PluginReply::default() };
+    let json = traced_plugin(&weighed, Recording::values(), number());
+    let gate = json.iter().find(|e| e["kind"] == "gate").unwrap();
+    assert_eq!((&gate["outcome"], &gate["reads"]), (&json!(true), &json!({"p": {"value": 0.8}})));
+    let plugin = json.iter().find(|e| e["kind"] == "plugin").unwrap();
+    assert_eq!((&plugin["args"], &plugin["result"]), (&json!({"q": {"value": "Dragon"}}), &json!({"value": 0.8})));
+    let json = traced_plugin(&weighed, Recording::places(), number());
+    let gate = json.iter().find(|e| e["kind"] == "gate").unwrap();
+    let plugin = json.iter().find(|e| e["kind"] == "plugin").unwrap();
+    assert_eq!((gate.get("reads"), plugin.get("args"), plugin.get("result")), (None, None, None));
+}

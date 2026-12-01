@@ -1570,7 +1570,8 @@ impl Run<'_> {
             Statement::If(statement) => {
                 for (index, arm) in statement.arms.iter().enumerate() {
                     let taken = self.condition(&arm.condition, scope).await?;
-                    self.trace_placed(TraceEntry::Gate { outcome: taken }, arm.condition.span.start);
+                    let reads = self.condition_reads(&arm.condition, scope);
+                    self.trace_placed(TraceEntry::Gate { outcome: taken, reads }, arm.condition.span.start);
                     if taken {
                         return self.arm(&arm.body, scope, &at.branch(index), &format!("{path}/arms/{index}/body")).await;
                     }
@@ -2219,7 +2220,7 @@ impl Run<'_> {
         let wake_at = js_date::to_iso_string(now + ms);
         let request = host::park::commit_timer_park(self.segment(), &address, self.encode(&state).map_err(Stop::Thrown)?, &wake_at);
         self.ask(request).await.map_err(Stop::Thrown)?;
-        self.trace(TraceEntry::Gate { outcome: false });
+        self.trace(TraceEntry::Gate { outcome: false, reads: None });
         Err(Stop::Parked(address))
     }
 
@@ -2266,14 +2267,46 @@ impl Run<'_> {
     /// `record` of an entry built only where it is traced: its values are
     /// read (and, at `values`, spent) for no entry that is dropped.
     pub(crate) fn record_with(&self, build: impl FnOnce(&Recorder) -> TraceEntry) {
-        if !self.recorder.adds_kinds() {
-            return;
-        }
-        if self.call_sites.borrow().last().is_some_and(|site| !self.recorder.places(&site.address)) {
+        if !self.placed_here() {
             return;
         }
         let entry = build(&self.recorder);
         self.trace.push(self.traced(entry, None));
+    }
+
+    /// Whether the running statement is placed on the trace: at `places`
+    /// and `values`, within the iterations a fan-out records.
+    pub(crate) fn placed_here(&self) -> bool {
+        match self.call_sites.borrow().last() {
+            Some(site) => self.recorder.places(&site.address),
+            None => self.recorder.adds_kinds(),
+        }
+    }
+
+    /// The recorder, where the running statement's entries carry values.
+    pub(crate) fn values_here(&self) -> Option<&Recorder> {
+        (self.recorder.adds_values() && self.placed_here()).then_some(&self.recorder)
+    }
+
+    /// What a condition read, where its gate records values: each name its
+    /// text reads that holds data, in the order first read, with its value.
+    pub(crate) fn condition_reads(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Option<Vec<(String, crate::recording::RecordedValue)>> {
+        let recorder = self.values_here()?;
+        let tree = movement_parser::expr::parse_expression(&slot.raw).ok()?;
+        let mut reads: Vec<(String, crate::recording::RecordedValue)> = Vec::new();
+        for name in movement_parser::tree::names_read(&tree) {
+            if reads.iter().any(|(read, _)| *read == name) {
+                continue;
+            }
+            let Some(bound) = scope.resolve(&name) else { continue };
+            if matches!(bound, Binding::Movement(_) | Binding::Closure(_) | Binding::Plugin(_) | Binding::Instance(_) | Binding::Opaque { .. } | Binding::Shape(_)) {
+                continue;
+            }
+            if let Some(value) = recorder.value(&bound) {
+                reads.push((name, value));
+            }
+        }
+        Some(reads)
     }
 
     /// `entry` as the running statement traces it: its address and place
