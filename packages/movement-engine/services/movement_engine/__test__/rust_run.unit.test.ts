@@ -688,6 +688,8 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     expect(opening.files).toHaveLength(1);
     expect(opening.files[0]?.file).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(trace).toContainEqual(expect.objectContaining({ kind: 'assign', name: 'a', value: { value: 'hi' }, address: 's0' }));
+    // The fired function is entered with what it was handed, at the run's own frame.
+    expect(trace[1]).toMatchObject({ kind: 'call', callee: 'm', frame: '', args: { msg: { value: expect.objectContaining({ text: 'hi' }) } } });
     expect(ran.appends.flat()).toEqual(trace);
 
     const placed = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }), recording: { level: 'places' } });

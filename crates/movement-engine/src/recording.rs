@@ -10,7 +10,7 @@
 //! line, and the kinds a debugger steps through join it; at `values` those
 //! carry what each step set or saw, capped, and today's members are kept.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use movement_parser::ast::Loc;
@@ -172,13 +172,15 @@ pub struct Recorder {
     /// The steps this segment recorded without their values, the budget
     /// spent.
     left_out: Cell<usize>,
+    /// The record the run's event is, once read (`knows_event`).
+    event: RefCell<Option<Binding>>,
 }
 
 impl Recorder {
     pub fn new(recording: Option<Recording>, checked: &Checked, carried_value_bytes: usize) -> Recorder {
         let mut files = vec![(DeclaringFile::Root, checked.root.hash.clone())];
         files.extend(checked.files.iter().map(|(path, (file, _))| (DeclaringFile::Library(path.clone()), file.hash.clone())));
-        Recorder { recording, files, spent: Cell::new(carried_value_bytes), left_out: Cell::new(0) }
+        Recorder { recording, files, spent: Cell::new(carried_value_bytes), left_out: Cell::new(0), event: RefCell::default() }
     }
 
     /// The level asked, `None` for a host that asked nothing.
@@ -291,24 +293,32 @@ impl Recorder {
     /// plain form (a function, a connection) is recorded as why not.
     pub fn value(&self, binding: &Binding) -> Option<RecordedValue> {
         let recording = self.values()?;
-        Some(match plain_of(binding) {
-            Ok(plain) => RecordedValue::of(&plain, recording),
-            Err(why) => RecordedValue::unrecorded(why),
-        })
+        Some(RecordedValue::of_plain(plain_of(binding, self.event.borrow().as_ref()), recording))
     }
 
     /// `value` recorded as it is: at `values` only.
     pub fn plain(&self, value: &Js) -> Option<RecordedValue> {
         let recording = self.values()?;
-        Some(match crate::record::plain_value_of(value) {
-            Ok(plain) => RecordedValue::of(&plain, recording),
-            Err(_) => RecordedValue::unrecorded("not plain data"),
-        })
+        Some(RecordedValue::of_plain(plain_data(value, self.event.borrow().as_ref()), recording))
+    }
+
+    /// The record the run's event is (its source position), which a binding
+    /// of the event is recorded as: known once the run has read its event.
+    pub fn knows_event(&self, record: Binding) {
+        *self.event.borrow_mut() = Some(record);
+    }
+
+    /// The arguments a function was entered with, at `values`, where the
+    /// budget admits them whole.
+    pub fn args(&self, args: &[(String, Binding)]) -> Option<Vec<(String, RecordedValue)>> {
+        self.adds_values()
+            .then(|| args.iter().filter_map(|(name, bound)| Some((name.clone(), self.value(bound)?))).collect::<Vec<_>>())
+            .filter(|args| self.admit(&args.iter().map(|(_, value)| value).collect::<Vec<_>>()))
     }
 }
 
 /// A binding read down to plain data, or why it has none.
-fn plain_of(binding: &Binding) -> Result<Js, &'static str> {
+fn plain_of(binding: &Binding, event: Option<&Binding>) -> Result<Js, &'static str> {
     let held = match binding {
         Binding::Value(value) => value.value.clone(),
         Binding::Movement(_) | Binding::Closure(_) => return Err("a function"),
@@ -325,7 +335,73 @@ fn plain_of(binding: &Binding) -> Result<Js, &'static str> {
         | Binding::ShapePosition(_)
         | Binding::Resource(_) => crate::record::held(binding.clone()),
     };
-    crate::record::plain_value_of(&held).map_err(|_| "not plain data")
+    plain_data(&held, event)
+}
+
+const NOT_PLAIN: &str = "not plain data";
+
+/// `value` read down to plain data: each record in it whole (its fields and
+/// its edges' landings), or, where a record has no whole plain form (it
+/// reaches itself, a field and an edge share a name, its system holds its
+/// fields), the fields the run holds for it, its edges left out. The event
+/// is recorded as the record it is (`event`).
+fn plain_data(value: &Js, event: Option<&Binding>) -> Result<Js, &'static str> {
+    if let Ok(plain) = crate::record::plain_value_of(value) {
+        return Ok(plain);
+    }
+    if crate::js::holds_itself(value) {
+        return Err(NOT_PLAIN);
+    }
+    fields_within(value, event, &mut Vec::new())
+}
+
+/// `plain_data` below the top: `path` holds the records whose fields are
+/// being read, so one a field holds again is refused rather than followed.
+fn fields_within(value: &Js, event: Option<&Binding>, path: &mut Vec<Binding>) -> Result<Js, &'static str> {
+    crate::deep::walking(|| match crate::record::binding_of(value) {
+        Some(record) => crate::record::plain_value_of(value).or_else(|_| own_fields(&record, event, path)),
+        None => match value {
+            Js::Array(list) => Ok(Js::array(list.items().iter().map(|item| fields_within(item, event, path)).collect::<Result<_, _>>()?)),
+            Js::Object(dict) => {
+                let mut plain = JsObject::new();
+                for (key, item) in dict.entries() {
+                    plain.set(key.clone(), fields_within(item, event, path)?);
+                }
+                Ok(Js::object(plain))
+            }
+            other => Ok(other.clone()),
+        },
+    })
+}
+
+/// A record's own fields as plain data: what the run holds for a system's
+/// record (the data its system answered with it), and every other record's
+/// dot plane.
+fn own_fields(record: &Binding, event: Option<&Binding>, path: &mut Vec<Binding>) -> Result<Js, &'static str> {
+    if path.iter().any(|seen| seen.is(record)) {
+        return Err(NOT_PLAIN);
+    }
+    path.push(record.clone());
+    let fields = match record {
+        Binding::Event => match event {
+            Some(record @ Binding::Landed(_)) => own_fields(record, None, path),
+            _ => Err(NOT_PLAIN),
+        },
+        Binding::Landed(landed) => match crate::traverse::position_data(&landed.position()) {
+            data @ Js::Object(_) => fields_within(&data, event, path),
+            _ => Err(NOT_PLAIN),
+        },
+        Binding::Positions(records) => {
+            records.iter().map(|record| fields_within(&crate::record::held(record.clone()), event, path)).collect::<Result<_, _>>().map(Js::array)
+        }
+        Binding::Value(value) => fields_within(&value.value, event, path),
+        other => match crate::record::fields_of(other) {
+            Ok(fields) => fields_within(&Js::object(fields), event, path),
+            Err(_) => Err(NOT_PLAIN),
+        },
+    };
+    path.pop();
+    fields
 }
 
 /// A value a step set or saw, capped: what was cut is stated beside it,
@@ -354,6 +430,14 @@ impl RecordedValue {
         let mut cuts = Vec::new();
         let value = capped(value, recording, &mut String::new(), &mut cuts);
         RecordedValue { value, cuts, unrecorded: None }
+    }
+
+    /// A value read down to plain data, capped, or why it has none.
+    fn of_plain(plain: Result<Js, &str>, recording: &Recording) -> RecordedValue {
+        match plain {
+            Ok(plain) => RecordedValue::of(&plain, recording),
+            Err(why) => RecordedValue::unrecorded(why),
+        }
     }
 
     pub fn unrecorded(why: &str) -> RecordedValue {
@@ -480,5 +564,35 @@ mod tests {
         for refused in [json!({}), json!({"level": "all"}), json!({"level": "none", "extra": 1})] {
             assert!(serde_json::from_value::<Recording>(refused.clone()).is_err(), "{refused}");
         }
+    }
+
+    fn node(fields: Json, edges: Vec<(&str, Vec<Binding>)>) -> Binding {
+        let Js::Object(fields) = env::js_of_json(&fields) else { panic!("fields are a map") };
+        let field_order = fields.entries().iter().map(|(key, _)| key.clone()).collect();
+        let edges = edges.into_iter().map(|(name, landings)| (name.to_string(), crate::bindings::Edge::landed(landings))).collect();
+        Binding::Node(Rc::new(std::cell::RefCell::new(crate::bindings::Node { fields: JsObject::clone_of(&fields), field_order, edges, ..Default::default() })))
+    }
+
+    fn plain(binding: &Binding) -> Result<Json, &'static str> {
+        plain_of(binding, None).map(|plain| env::json_of_js(&plain))
+    }
+
+    #[test]
+    fn a_record_whose_field_and_edge_share_a_name_is_recorded_as_its_fields() {
+        let clashing = node(json!({"Title": "Cave", "Lair": "deep"}), vec![("Lair", vec![node(json!({"Title": "inner"}), vec![])])]);
+        assert_eq!(plain(&clashing), Ok(json!({"Title": "Cave", "Lair": "deep"})));
+    }
+
+    #[test]
+    fn a_record_that_reaches_itself_is_recorded_as_its_fields() {
+        let looped = node(json!({"Title": "Cave"}), vec![]);
+        let Binding::Node(held) = &looped else { unreachable!() };
+        held.borrow_mut().edges.push(("Back".into(), crate::bindings::Edge::landed(vec![looped.clone()])));
+        assert_eq!(plain(&looped), Ok(json!({"Title": "Cave"})));
+        // A list holding it records each record so, and a plain record whole.
+        let whole = node(json!({"Title": "Lake"}), vec![("Fish", vec![node(json!({"Name": "pike"}), vec![])])]);
+        let list = Binding::Value(env::ValueBinding { value: Js::array(vec![crate::record::held(looped.clone()), crate::record::held(whole)]), trail: None, many: false });
+        assert_eq!(plain(&list), Ok(json!([{"Title": "Cave"}, {"Title": "Lake", "Fish": [{"Name": "pike"}]}])));
+        held.borrow_mut().edges.clear();
     }
 }

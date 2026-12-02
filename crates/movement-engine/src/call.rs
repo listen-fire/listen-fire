@@ -297,10 +297,7 @@ impl Run<'_> {
         self.record_with(|recorder| TraceEntry::Call {
             callee: callee.to_string(),
             frame: site.address.call(event.index).encode(),
-            args: recorder
-                .adds_values()
-                .then(|| args.iter().filter_map(|(name, bound)| Some((name.clone(), recorder.value(bound)?))).collect::<Vec<_>>())
-                .filter(|args| recorder.admit(&args.iter().map(|(_, value)| value).collect::<Vec<_>>())),
+            args: recorder.args(args),
         });
         let next = site.calls.borrow().next;
         self.within_boundary(Boundary::Call { site: site.clone(), index: event.index, next, callee: callee.to_string() }, future).await

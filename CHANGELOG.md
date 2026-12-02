@@ -20,6 +20,13 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+A patch of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`; every program checks and runs the same, and a host that sets no recording option, or `none`, reads exactly the trace it read before.
+
+- A recorded run names the function its listen fired, with what it was handed: the trace opens with a `call` whose frame is `""` (the run's own body), its argument at `values` ([run-trace.md](docs/contracts/run-trace.md)). Nothing entered a fired function on the trace, so a debugger's scope had no parameter.
+- A recorded block binds its names: each name its head binds (`n` in `monster-[n:Lair]-> { … }`) is an `assign` at each iteration's address (`s0.i1`), before that iteration's statements, with the record at `values`. Only assignments were recorded, so a block's alias had no value on the trace.
+- At `values`, a record with no whole plain form is recorded as its own fields, its edges left out, where it was `unrecorded` ("not plain data"). That is every record of a connected system (the event, a walk's landings, as a gate read them or a block landed on them), whose fields are the data its system answered with it. It is also a record that reaches itself, or whose field and edge share a name. The caps apply as before.
+- The trace stays version 1: no kind or member is added. A reader that counts `call` entries meets one more, with no `return`.
+
 ## [0.16.2] - 2026-12-01
 
 A patch of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`, as 0.16.0 and 0.16.1 did; every program that checked and ran under 0.16.1 checks and runs the same, and a host that sets no recording option reads exactly the trace it read before.

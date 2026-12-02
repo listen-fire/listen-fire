@@ -1839,6 +1839,7 @@ fn a_call_is_entered_with_its_arguments_and_left_with_its_result() {
     assert_eq!(
         steps,
         vec![
+            json!({"kind": "call", "callee": "m", "frame": "", "args": {"monster": {"value": {"Name": "Dragon", "Slayer": "Ada"}}}}),
             json!({"kind": "statement", "address": "s0", "place": at(7, 3)}),
             json!({"kind": "call", "callee": "greet", "frame": "s0.c0", "args": {"name": {"value": "Dragon"}}, "address": "s0", "place": at(7, 3)}),
             json!({"kind": "statement", "address": "s0.c0.s0", "place": at(3, 3)}),
@@ -1851,6 +1852,7 @@ fn a_call_is_entered_with_its_arguments_and_left_with_its_result() {
     assert_eq!(
         steps,
         vec![
+            json!({"kind": "call", "callee": "m", "frame": ""}),
             json!({"kind": "statement", "address": "s0", "place": at(7, 3)}),
             json!({"kind": "call", "callee": "greet", "frame": "s0.c0", "address": "s0", "place": at(7, 3)}),
             json!({"kind": "statement", "address": "s0.c0.s0", "place": at(3, 3)}),
@@ -1885,8 +1887,9 @@ fn a_walk_of_ten_thousand_landings_records_twenty_iterations() {
     let block = json.iter().find(|e| e["kind"] == "block").unwrap();
     assert_eq!((&block["positions"], &block["recorded"]), (&json!(10_000), &json!(20)));
     assert_eq!(block["landed"].as_array().map(Vec::len), Some(20));
-    let assigned: Vec<&str> = json.iter().filter(|e| e["kind"] == "assign").map(|e| e["address"].as_str().unwrap()).collect();
-    assert_eq!(assigned, (0..20).map(|i| format!("s0.i{i}.s0")).collect::<Vec<_>>());
+    let assigned = |name: &str| -> Vec<String> { json.iter().filter(|e| e["kind"] == "assign" && e["name"] == name).map(|e| e["address"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(assigned("n"), (0..20).map(|i| format!("s0.i{i}")).collect::<Vec<_>>());
+    assert_eq!(assigned("t"), (0..20).map(|i| format!("s0.i{i}.s0")).collect::<Vec<_>>());
     assert!(json.len() < 100, "{}", json.len());
 }
 
@@ -1948,10 +1951,14 @@ fn a_failure_is_placed_once_at_the_innermost_statement() {
     assert_eq!(failures(Recording::values()), vec![valued]);
 }
 
+/// What the fired function's entry spends of the value budget: its
+/// argument, the event's fields.
+const ENTERED_WITH: usize = r#"{"Name":"Dragon","Slayer":"Ada"}"#.len();
+
 #[test]
 fn a_run_past_its_value_budget_records_places_and_counts_the_steps_left_out() {
     let body: String = (0..8).map(|n| format!("  a{n} = monster.Name\n")).collect();
-    let (json, _) = traced_with(&movement("", &body), Recording { max_value_bytes: 40, ..Recording::values() });
+    let (json, _) = traced_with(&movement("", &body), Recording { max_value_bytes: ENTERED_WITH + 40, ..Recording::values() });
     let assigned: Vec<&Json> = json.iter().filter(|e| e["kind"] == "assign").collect();
     assert_eq!(assigned.len(), 8);
     for (n, entry) in assigned.iter().enumerate() {
@@ -2044,7 +2051,7 @@ fn a_write_entry_after_a_park_indexes_the_resumed_segments_own_writes() {
 fn the_value_budget_is_the_runs_and_survives_a_park() {
     let source = movement("", "  a = monster.Name\n  await sleep(1h)\n  b = monster.Name\n  c = monster.Name\n");
     assert_eq!(errors(&source), vec![]);
-    let asked = input(&source).recording(Recording { max_value_bytes: 16, ..Recording::values() });
+    let asked = input(&source).recording(Recording { max_value_bytes: ENTERED_WITH + 16, ..Recording::values() });
     let (mut world, mut parks, mut first) = (World::default(), Parks::default(), Traced::default());
     let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut first), &asked)).unwrap();
     assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
@@ -2119,9 +2126,67 @@ fn parallel_arms_keep_their_own_addresses_and_splice_in_arm_order() {
     let last_first = addressed.iter().rposition(|a| a.starts_with("s0.b0."));
     let first_second = addressed.iter().position(|a| a.starts_with("s0.b1."));
     assert!(matches!((last_first, first_second), (Some(last), Some(first)) if last < first), "{addressed:?}");
-    let frames: Vec<&str> = json.iter().filter(|e| e["kind"] == "call").map(|e| e["frame"].as_str().unwrap()).collect();
+    let frames: Vec<&str> = json.iter().filter(|e| e["kind"] == "call" && e["frame"] != "").map(|e| e["frame"].as_str().unwrap()).collect();
     assert_eq!(frames.len(), 2, "{json:#?}");
     assert!(frames[0].starts_with("s0.b0.") && frames[1].starts_with("s0.b1."), "{frames:?}");
     let assigned = |name: &str| json.iter().find(|e| e["kind"] == "assign" && e["name"] == name).and_then(|e| e["address"].as_str()).unwrap().to_string();
     assert!(assigned("a").starts_with("s0.b0.") && assigned("b").starts_with("s0.b1."), "{json:#?}");
+}
+
+/// The function a listen fires is entered on the trace as a call is, its
+/// frame the run's own body (`""`), with its argument at `values`: no call
+/// statement enters it, so nothing else names what it was handed.
+#[test]
+fn a_fired_function_is_entered_with_its_argument() {
+    let source = movement("", "  a = 1\n");
+    let entered = |recording: Option<Recording>| -> Vec<Json> { traced_with(&source, recording).0.into_iter().filter(|e| e["kind"] == "call").collect() };
+    assert_eq!(entered(Some(Recording::values())), vec![json!({"kind": "call", "callee": "m", "frame": "", "args": {"monster": {"value": {"Name": "Dragon", "Slayer": "Ada"}}}})]);
+    assert_eq!(entered(Some(Recording::places())), vec![json!({"kind": "call", "callee": "m", "frame": ""})]);
+    assert_eq!(entered(Some(Recording::none())), Vec::<Json>::new());
+    assert_eq!(entered(None), Vec::<Json>::new());
+    // Entered once, before its first statement.
+    let (json, _) = traced_with(&source, Recording::values());
+    let kinds: Vec<&str> = json.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, vec!["recording", "call", "statement", "assign"]);
+}
+
+/// A block's alias is bound on the trace at each iteration it records: an
+/// `assign` at the iteration's address, at the block's place, before the
+/// iteration's statements; its value at `values`.
+#[test]
+fn a_block_s_alias_is_bound_on_the_trace_at_each_iteration() {
+    let source = movement("", "  monster-[n:Lair]-> {\n    t = n.Title\n  }\n");
+    let file = crate::recording::file_hash(&source);
+    let world = || World { lair: vec!["note-1".into(), "note-2".into()], ..World::default() };
+    let (json, _) = traced_run(&input(&source).recording(Recording::values()), world(), Json::Null);
+    let steps: Vec<(String, String)> = json
+        .iter()
+        .filter(|e| matches!(e["kind"].as_str(), Some("assign" | "statement")))
+        .map(|e| (e["address"].as_str().unwrap().into(), e["name"].as_str().unwrap_or("-").into()))
+        .collect();
+    let step = |address: &str, name: &str| (address.to_string(), name.to_string());
+    assert_eq!(steps, vec![step("s0", "-"), step("s0.i0", "n"), step("s0.i0.s0", "-"), step("s0.i0.s0", "t"), step("s0.i1", "n"), step("s0.i1.s0", "-"), step("s0.i1.s0", "t")]);
+    let bound: Vec<&Json> = json.iter().filter(|e| e["kind"] == "assign" && e["name"] == "n").collect();
+    assert_eq!(bound[0], &json!({"kind": "assign", "name": "n", "value": {"value": {"Title": "Cave"}}, "address": "s0.i0", "place": {"file": file, "line": 4, "col": 3}}));
+    let (json, _) = traced_run(&input(&source).recording(Recording::places()), world(), Json::Null);
+    let bound: Vec<&Json> = json.iter().filter(|e| e["kind"] == "assign" && e["name"] == "n").collect();
+    let placed = |address: &str| json!({"kind": "assign", "name": "n", "address": address, "place": {"file": file, "line": 4, "col": 3}});
+    assert_eq!(bound, vec![&placed("s0.i0"), &placed("s0.i1")]);
+    let (json, _) = traced_run(&input(&source).recording(Recording::none()), world(), Json::Null);
+    assert!(json.iter().all(|e| e["kind"] != "assign"), "{json:#?}");
+}
+
+/// A record of a connected system has no plain form the run can build (its
+/// fields are read one at a time through its system), so it is recorded as
+/// the fields the run holds for it: the event, read by a gate, and the
+/// records a block landed on.
+#[test]
+fn a_system_record_is_recorded_as_the_fields_the_run_holds() {
+    let (json, _) = traced_with(&movement("", SLAIN), Recording::values());
+    let gate = json.iter().find(|e| e["kind"] == "gate").unwrap();
+    assert_eq!(gate["reads"], json!({"monster": {"value": {"Name": "Dragon", "Slayer": "Ada"}}}));
+    let source = movement("", "  monster-[n:Lair]-> {\n    t = n.Title\n  }\n");
+    let (json, _) = traced_run(&input(&source).recording(Recording::values()), World::default(), Json::Null);
+    let block = json.iter().find(|e| e["kind"] == "block").unwrap();
+    assert_eq!(block["landed"], json!([{"value": {"Title": "Cave"}}]));
 }

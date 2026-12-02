@@ -877,10 +877,13 @@ impl Run<'_> {
         let (movement, declaration, scope) = self.prepare().await?;
         let path = format!("{declaration}/body");
         let ran = match &self.input.resume {
-            None => match self.enter_trigger(&declaration, &movement.params[0], &scope).await {
-                Ok(()) => self.body(&movement.body, &scope, &Address::default(), &path, 0).await.map(|flow| matches!(flow, Flow::Returned)),
-                Err(stop) => Err(stop),
-            },
+            None => {
+                self.trace_fired(&movement, &scope);
+                match self.enter_trigger(&declaration, &movement.params[0], &scope).await {
+                    Ok(()) => self.body(&movement.body, &scope, &Address::default(), &path, 0).await.map(|flow| matches!(flow, Flow::Returned)),
+                    Err(stop) => Err(stop),
+                }
+            }
             Some(resume) => {
                 // The state as it was stored, keys in their stored order (on
                 // the eval wire, as the event is).
@@ -1370,6 +1373,7 @@ impl Run<'_> {
             read,
             address,
         }));
+        self.recorder.knows_event(self.event_record());
         Ok(())
     }
 
@@ -2325,6 +2329,28 @@ impl Run<'_> {
         }
         let entry = build(&self.recorder);
         self.trace.push(self.traced(entry, None));
+    }
+
+    /// `record_with` for an entry of a scope opened below the running
+    /// statement (a block's iteration, at `address`): addressed there, at
+    /// the statement's place, and dropped where that scope is past the
+    /// iterations a fan-out records.
+    pub(crate) fn record_within(&self, address: &Address, build: impl FnOnce(&Recorder) -> TraceEntry) {
+        if !self.recorder.places(address) {
+            return;
+        }
+        let entry = build(&self.recorder);
+        let entry = if self.recorder.strips() { entry.without_data() } else { entry };
+        let place = self.call_sites.borrow().last().and_then(|site| site.place.clone());
+        self.trace.push(Traced { entry, address: Some(address.encode()), place });
+    }
+
+    /// The function the listen fired, entered as a call is: no statement
+    /// calls it, so this is the one entry that names what it was handed. Its
+    /// frame is the run's own body.
+    fn trace_fired(&self, movement: &MovementDeclaration, scope: &Rc<Scope>) {
+        let args: Vec<(String, Binding)> = movement.params.iter().filter_map(|param| Some((param.name.clone(), scope.resolve_own(&param.name)?))).collect();
+        self.record_with(|recorder| TraceEntry::Call { callee: movement.name.clone(), frame: Address::default().encode(), args: recorder.args(&args) });
     }
 
     /// A `failure` entry where a thrown failure first leaves a statement

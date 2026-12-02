@@ -490,6 +490,9 @@ impl Run<'_> {
             // which an unbound block has nowhere to put.
             let iteration = scope.child();
             for (alias, landed) in aliases {
+                // Recorded, each name the head binds is set in the
+                // iteration's own scope, as an assignment is.
+                self.record_within(&at.iter(index), |recorder| TraceEntry::Assign { name: alias.clone(), value: recorder.admitted(recorder.value(&landed)) });
                 iteration.declare(alias, landed);
             }
             let flow = match self.body(&block.body, &iteration, &at.iter(index), &body, 0).await {

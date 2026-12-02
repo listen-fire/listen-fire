@@ -75,6 +75,8 @@ test('listen-fire run --record values shows what each step set and read', () => 
   const dir = project('step_recording');
   const runId = welcomed(dir, '--record', 'values');
   const { text } = shown(dir, runId);
+  // The function the listen fired, entered with the company that arrived.
+  assert.match(text, /^ {2}call welcome\(company: \{"id":"c-1","Name":"Vireo Robotics"\}\)$/m);
   assert.match(text, /^ {2}lib\/welcome:6 {2}set line = "Welcome Vireo Robotics"$/m);
   assert.match(text, /^ {2}lib\/welcome:6 {2}call greeting\(word: "Welcome", name: "Vireo Robotics"\)$/m);
   assert.match(text, /^ {2}lib\/welcome:7 {2}if: true \(line = "Welcome Vireo Robotics"\)$/m);
