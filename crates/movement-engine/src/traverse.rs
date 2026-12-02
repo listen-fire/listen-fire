@@ -185,6 +185,41 @@ pub(crate) fn position_data(position: &Js) -> Js {
     get(&get(position, "identity"), "data")
 }
 
+/// A landed record as a field read hands it to its system: under the type
+/// the program reads it as (the read wrapper's stamp), unless read raw.
+fn read_surface(landed: &Landed) -> Js {
+    let read = &landed.read;
+    landed.surface(|position| {
+        if read.raw {
+            return position.clone();
+        }
+        let natural = record_type(position).or_else(|| read.start_surface_type.clone());
+        restamp(position, natural.as_deref(), &read.adapter_type)
+    })
+}
+
+/// The fields a program can read of `landed`, by name, from the data its
+/// system answered with it: each field its type declares readable, at the id
+/// its module keys it by (`field_ids`). Nothing else its system sent is
+/// kept. None where the schema declares no fields of its type.
+pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
+    let schema = landed.read.graph.schema.as_ref()?;
+    let declared = schema.positions.get(&record_type(&read_surface(landed))?)?;
+    if declared.undescribed == Some(true) || declared.pending == Some(true) {
+        return None;
+    }
+    let data = position_data(&landed.position());
+    let mut fields = js::JsObject::new();
+    for name in declared.properties.keys() {
+        let id = declared.field_ids.as_ref().and_then(|ids| ids.get(name)).filter(|id| !matches!(get(&data, id), Js::Undefined));
+        let value = get(&data, id.unwrap_or(name));
+        if !matches!(value, Js::Undefined) {
+            fields.set(name.clone(), value);
+        }
+    }
+    Some(Js::object(fields))
+}
+
 pub(crate) fn stable_position(adapter_type: Js, record_type: Js, record_id: Js, data: Js) -> Js {
     env::object_of(vec![
         ("adapterType", adapter_type),
@@ -1366,13 +1401,7 @@ impl Run<'_> {
     /// `source_field` origin.
     pub(crate) async fn landed_field(&self, landed: &Landed, field: &str) -> Result<Evaluated, Failure> {
         let read = &landed.read;
-        let surface = landed.surface(|position| {
-            if read.raw {
-                return position.clone();
-            }
-            let natural = record_type(position).or_else(|| read.start_surface_type.clone());
-            restamp(position, natural.as_deref(), &read.adapter_type)
-        });
+        let surface = read_surface(landed);
         let position = &surface;
         // Through the read wrapper, a file is what the catalog declares one
         // (the host makes it); the adapter itself, read raw, answers data.

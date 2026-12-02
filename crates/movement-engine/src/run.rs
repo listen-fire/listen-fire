@@ -2331,24 +2331,28 @@ impl Run<'_> {
         self.trace.push(self.traced(entry, None));
     }
 
-    /// `record_with` for an entry of a scope opened below the running
-    /// statement (a block's iteration, at `address`): addressed there, at
-    /// the statement's place, and dropped where that scope is past the
-    /// iterations a fan-out records.
+    /// An entry of a scope opened below the running statement (a block's
+    /// iteration, at `address`), at `values` only: addressed there, at the
+    /// statement's place, and dropped where that scope is past the
+    /// iterations a fan-out records. Below `values` it adds nothing, so a
+    /// `places` host reads the trace it always read.
     pub(crate) fn record_within(&self, address: &Address, build: impl FnOnce(&Recorder) -> TraceEntry) {
-        if !self.recorder.places(address) {
+        if !self.recorder.adds_values() || !self.recorder.places(address) {
             return;
         }
         let entry = build(&self.recorder);
-        let entry = if self.recorder.strips() { entry.without_data() } else { entry };
         let place = self.call_sites.borrow().last().and_then(|site| site.place.clone());
         self.trace.push(Traced { entry, address: Some(address.encode()), place });
     }
 
     /// The function the listen fired, entered as a call is: no statement
     /// calls it, so this is the one entry that names what it was handed. Its
-    /// frame is the run's own body.
+    /// frame is the run's own body. At `values` only: below it the entry
+    /// would carry nothing a `places` host lacks.
     fn trace_fired(&self, movement: &MovementDeclaration, scope: &Rc<Scope>) {
+        if !self.recorder.adds_values() {
+            return;
+        }
         let args: Vec<(String, Binding)> = movement.params.iter().filter_map(|param| Some((param.name.clone(), scope.resolve_own(&param.name)?))).collect();
         self.record_with(|recorder| TraceEntry::Call { callee: movement.name.clone(), frame: Address::default().encode(), args: recorder.args(&args) });
     }

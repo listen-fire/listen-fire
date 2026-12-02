@@ -1852,7 +1852,6 @@ fn a_call_is_entered_with_its_arguments_and_left_with_its_result() {
     assert_eq!(
         steps,
         vec![
-            json!({"kind": "call", "callee": "m", "frame": ""}),
             json!({"kind": "statement", "address": "s0", "place": at(7, 3)}),
             json!({"kind": "call", "callee": "greet", "frame": "s0.c0", "address": "s0", "place": at(7, 3)}),
             json!({"kind": "statement", "address": "s0.c0.s0", "place": at(3, 3)}),
@@ -2141,7 +2140,7 @@ fn a_fired_function_is_entered_with_its_argument() {
     let source = movement("", "  a = 1\n");
     let entered = |recording: Option<Recording>| -> Vec<Json> { traced_with(&source, recording).0.into_iter().filter(|e| e["kind"] == "call").collect() };
     assert_eq!(entered(Some(Recording::values())), vec![json!({"kind": "call", "callee": "m", "frame": "", "args": {"monster": {"value": {"Name": "Dragon", "Slayer": "Ada"}}}})]);
-    assert_eq!(entered(Some(Recording::places())), vec![json!({"kind": "call", "callee": "m", "frame": ""})]);
+    assert_eq!(entered(Some(Recording::places())), Vec::<Json>::new());
     assert_eq!(entered(Some(Recording::none())), Vec::<Json>::new());
     assert_eq!(entered(None), Vec::<Json>::new());
     // Entered once, before its first statement.
@@ -2152,7 +2151,7 @@ fn a_fired_function_is_entered_with_its_argument() {
 
 /// A block's alias is bound on the trace at each iteration it records: an
 /// `assign` at the iteration's address, at the block's place, before the
-/// iteration's statements; its value at `values`.
+/// iteration's statements, with its value: at `values` only.
 #[test]
 fn a_block_s_alias_is_bound_on_the_trace_at_each_iteration() {
     let source = movement("", "  monster-[n:Lair]-> {\n    t = n.Title\n  }\n");
@@ -2168,12 +2167,10 @@ fn a_block_s_alias_is_bound_on_the_trace_at_each_iteration() {
     assert_eq!(steps, vec![step("s0", "-"), step("s0.i0", "n"), step("s0.i0.s0", "-"), step("s0.i0.s0", "t"), step("s0.i1", "n"), step("s0.i1.s0", "-"), step("s0.i1.s0", "t")]);
     let bound: Vec<&Json> = json.iter().filter(|e| e["kind"] == "assign" && e["name"] == "n").collect();
     assert_eq!(bound[0], &json!({"kind": "assign", "name": "n", "value": {"value": {"Title": "Cave"}}, "address": "s0.i0", "place": {"file": file, "line": 4, "col": 3}}));
-    let (json, _) = traced_run(&input(&source).recording(Recording::places()), world(), Json::Null);
-    let bound: Vec<&Json> = json.iter().filter(|e| e["kind"] == "assign" && e["name"] == "n").collect();
-    let placed = |address: &str| json!({"kind": "assign", "name": "n", "address": address, "place": {"file": file, "line": 4, "col": 3}});
-    assert_eq!(bound, vec![&placed("s0.i0"), &placed("s0.i1")]);
-    let (json, _) = traced_run(&input(&source).recording(Recording::none()), world(), Json::Null);
-    assert!(json.iter().all(|e| e["kind"] != "assign"), "{json:#?}");
+    for below in [Recording::places(), Recording::none()] {
+        let (json, _) = traced_run(&input(&source).recording(below), world(), Json::Null);
+        assert!(json.iter().all(|e| e["name"] != "n"), "{json:#?}");
+    }
 }
 
 /// A record of a connected system has no plain form the run can build (its
@@ -2189,4 +2186,45 @@ fn a_system_record_is_recorded_as_the_fields_the_run_holds() {
     let (json, _) = traced_run(&input(&source).recording(Recording::values()), World::default(), Json::Null);
     let block = json.iter().find(|e| e["kind"] == "block").unwrap();
     assert_eq!(block["landed"], json!([{"value": {"Title": "Cave"}}]));
+}
+
+/// The event is recorded as the fields its type declares: a key its system
+/// sent that the program cannot read (an `id`, a `token`) is never on the
+/// trace, as the fired function's argument or as a gate read it.
+#[test]
+fn a_system_record_s_undeclared_keys_are_never_recorded() {
+    let source = movement("", SLAIN);
+    let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("id", Data::text("m1")), ("token", Data::text("sk_live_x"))]))
+        .of_type("monster.slain")
+        .about("Monster", "m1");
+    let asked = RunInput::new(&source, event, NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap()).recording(Recording::values());
+    let (json, _) = traced_run(&asked, World::default(), Json::Null);
+    let fired = json.iter().find(|e| e["kind"] == "call" && e["frame"] == "").unwrap();
+    assert_eq!(fired["args"], json!({"monster": {"value": {"Name": "Dragon"}}}));
+    let gate = json.iter().find(|e| e["kind"] == "gate").unwrap();
+    assert_eq!(gate["reads"], json!({"monster": {"value": {"Name": "Dragon"}}}));
+}
+
+/// At `places`, a fired function and a block's names add nothing: they are
+/// recorded at `values` only, so a `places` host reads the trace it read
+/// before they were recorded.
+#[test]
+fn places_records_no_fired_call_and_no_block_names() {
+    let source = movement("", "  monster-[n:Lair]-> {\n    t = n.Title\n  }\n");
+    let file = crate::recording::file_hash(&source);
+    let world = World { lair: vec!["note-1".into(), "note-2".into()], ..World::default() };
+    let (json, _) = traced_run(&input(&source).recording(Recording::places()), world, Json::Null);
+    let at = |line, col| json!({"file": file, "line": line, "col": col});
+    assert_eq!(
+        json,
+        vec![
+            json!({"kind": "recording", "traceVersion": 1, "level": "places", "files": [{"file": file, "path": null}]}),
+            json!({"kind": "statement", "address": "s0", "place": at(4, 3)}),
+            json!({"kind": "block", "root": "monster-[n:Lair]->", "positions": 2, "recorded": 2, "address": "s0", "place": at(4, 3)}),
+            json!({"kind": "statement", "address": "s0.i0.s0", "place": at(5, 5)}),
+            json!({"kind": "assign", "name": "t", "address": "s0.i0.s0", "place": at(5, 5)}),
+            json!({"kind": "statement", "address": "s0.i1.s0", "place": at(5, 5)}),
+            json!({"kind": "assign", "name": "t", "address": "s0.i1.s0", "place": at(5, 5)}),
+        ]
+    );
 }

@@ -343,7 +343,7 @@ const NOT_PLAIN: &str = "not plain data";
 /// `value` read down to plain data: each record in it whole (its fields and
 /// its edges' landings), or, where a record has no whole plain form (it
 /// reaches itself, a field and an edge share a name, its system holds its
-/// fields), the fields the run holds for it, its edges left out. The event
+/// fields), its own fields (`own_fields`), its edges left out. The event
 /// is recorded as the record it is (`event`).
 fn plain_data(value: &Js, event: Option<&Binding>) -> Result<Js, &'static str> {
     if let Ok(plain) = crate::record::plain_value_of(value) {
@@ -374,9 +374,9 @@ fn fields_within(value: &Js, event: Option<&Binding>, path: &mut Vec<Binding>) -
     })
 }
 
-/// A record's own fields as plain data: what the run holds for a system's
-/// record (the data its system answered with it), and every other record's
-/// dot plane.
+/// A record's own fields as plain data: for a system's record, the fields
+/// its type declares, from the data its system answered with it (never a
+/// key the program cannot read); every other record's dot plane.
 fn own_fields(record: &Binding, event: Option<&Binding>, path: &mut Vec<Binding>) -> Result<Js, &'static str> {
     if path.iter().any(|seen| seen.is(record)) {
         return Err(NOT_PLAIN);
@@ -387,9 +387,9 @@ fn own_fields(record: &Binding, event: Option<&Binding>, path: &mut Vec<Binding>
             Some(record @ Binding::Landed(_)) => own_fields(record, None, path),
             _ => Err(NOT_PLAIN),
         },
-        Binding::Landed(landed) => match crate::traverse::position_data(&landed.position()) {
-            data @ Js::Object(_) => fields_within(&data, event, path),
-            _ => Err(NOT_PLAIN),
+        Binding::Landed(landed) => match crate::traverse::declared_fields(landed) {
+            Some(fields) => fields_within(&fields, event, path),
+            None => Err(NOT_PLAIN),
         },
         Binding::Positions(records) => {
             records.iter().map(|record| fields_within(&crate::record::held(record.clone()), event, path)).collect::<Result<_, _>>().map(Js::array)
@@ -594,5 +594,35 @@ mod tests {
         let list = Binding::Value(env::ValueBinding { value: Js::array(vec![crate::record::held(looped.clone()), crate::record::held(whole)]), trail: None, many: false });
         assert_eq!(plain(&list), Ok(json!([{"Title": "Cave"}, {"Title": "Lake", "Fish": [{"Name": "pike"}]}])));
         held.borrow_mut().edges.clear();
+    }
+
+    /// A record `crm` answered at `position`, read through a schema of
+    /// `positions`.
+    fn landed(positions: Json, position: Json) -> Binding {
+        let schema = serde_json::from_value(json!({"positions": positions, "collections": {}})).expect("a schema");
+        let graph = Rc::new(crate::bindings::InstanceBinding { name: "crm".into(), adapter_slug: "crm".into(), credential_name: None, construction_config: Vec::new(), schema: Some(schema) });
+        let instance = crate::host::Instance { id: "i".into(), methods: Rc::new(Vec::new()) };
+        let read = crate::traverse::Read { instance, adapter_type: "crm".into(), graph, start_surface_type: None, incoming: false, edge_properties: false, streams: false, raw: false };
+        Binding::Landed(Rc::new(crate::bindings::Landed::new(env::js_of_json(&position), None, Rc::new(read))))
+    }
+
+    fn position(record_type: &str, data: Json) -> Json {
+        json!({"adapterType": "crm", "recordType": record_type, "identity": {"kind": "stable", "recordId": "r1", "data": data}})
+    }
+
+    #[test]
+    fn a_system_record_is_recorded_as_the_fields_its_type_declares() {
+        let positions = json!({
+            "Charge": {"properties": {"Amount": "number", "Status": "text"}, "edges": {}, "fieldIds": {"Amount": "amt_1"}},
+            "Raw": {"properties": {}, "edges": {}, "undescribed": true}
+        });
+        // Each declared field by its name, read at its id; a key the type
+        // does not declare (an id, a token) is never recorded.
+        let charge = position("Charge", json!({"amt_1": 5, "Amount": 999, "Status": "paid", "id": "ch_1", "token": "sk_live_x"}));
+        assert_eq!(plain(&landed(positions.clone(), charge)), Ok(json!({"Amount": 5, "Status": "paid"})));
+        // With no declared fields in hand, nothing is guessed.
+        for unknown in [position("Raw", json!({"token": "sk_live_x"})), position("Other", json!({"Status": "paid"}))] {
+            assert_eq!(plain(&landed(positions.clone(), unknown)), Err("not plain data"));
+        }
     }
 }
