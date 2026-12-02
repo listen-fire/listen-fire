@@ -1,5 +1,11 @@
 # @listen-fire/engine
 
+## 0.16.3
+
+### Patch Changes
+
+- a997320: The engine's shim tests read the `values` trace's new `call` entry for a fired function and its block names. No change to the shim's own behaviour.
+
 ## 0.16.2
 
 ### Patch Changes

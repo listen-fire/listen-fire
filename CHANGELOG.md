@@ -20,6 +20,8 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.16.3] - 2026-12-02
+
 A patch of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`; every program checks and runs the same, and a host that sets no recording option, `none` or `places` reads exactly the trace it read before.
 
 - A recorded run names the function its listen fired, with what it was handed: at `values`, the trace opens with a `call` whose frame is `""` (the run's own body), carrying its argument ([run-trace.md](docs/contracts/run-trace.md)). Nothing entered a fired function on the trace, so a debugger's scope had no parameter.
