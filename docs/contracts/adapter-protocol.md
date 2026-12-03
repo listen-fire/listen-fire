@@ -133,7 +133,7 @@ The protocol's version is 2.N: a major, 2, and a minor, N, counted within it.
 - **What a host refuses, by name.** `listen-fire` and the engine speak 2.0 to 2.10. They refuse a manifest that states another major (newer or older), or a minor above 10. `listen-fire` reads a core module's manifest before any other method it asks of it: as `listen-fire drain` opens, for the modules it starts then, and at the first call otherwise. The text names the module, its package and version when the host finds them, what it speaks and what the host speaks, and what to upgrade. Installing probes your server the same way: Listen-Fire calls `manifest` with the secret and refuses it outside that range.
 - **The floor stays 2.0 within the major.** A host reads every minor from 2.0 up, so a module that predates a feature still loads. A method a host needs a module to have is checked by name where it is needed, never by the stated minor, and the refusal names the minor that introduced it: `listen-fire serve` refuses a movements module that does not answer `movements.watch` (adapter protocol 2.1), and arming a polled listen fails on a store module that does not answer `work.enqueueIfAbsent` (adapter protocol 2.2).
 - **An addition that names nothing in the manifest keeps the minor.** A new optional field or declaration is learned from the manifest, never from the version: a method is called only when it is listed in `methods`, and a declaration (`credentials`, `inbound`, `poll`, `periodic`) is acted on only when it is present. An older server sends neither and is unchanged; an older host ignores both.
-- An install made before its secret is supplied stores the version the manifest file claims. The probe runs when the secret is linked.
+- An install typed by hand before its secret is supplied stores the version its manifest file claims; the probe runs when the secret is linked. An install made by address has no such gap, since it is read with the secret.
 - **Where it is held.** `MANIFEST_PROTOCOL_VERSION`, `PROTOCOL_VERSION` and `PROTOCOL_MINOR` (`packages/engine-contracts/protocol.ts`) hold the major and the minor, and a test holds them equal to the lines at the top of this page. The table of minors is `PROTOCOL_MINORS` there, and its Rust twin (`crates/module-wire`) is test-held equal to it. [The contracts index](README.md) lists what each release supports.
 
 ### Minors of version 2
@@ -213,10 +213,11 @@ The manifest file registers your server with a team:
   the install is refused.
 - `methods` lists exactly what you implement. Listen-Fire never calls an
   optional method you did not list.
-- The file is what Listen-Fire uses. Installing calls your `manifest` method
-  only to check its `protocolVersion` and its shape; `methods`,
-  `supportedTriggers` and `runtimeCapabilities` come from the file. Keep the
-  two answers the same.
+- A host that installs by address (the hosted platform) calls your `manifest`
+  method with the secret and stores that answer as the install. `methods`,
+  `supportedTriggers`, `runtimeCapabilities` and the declarations come from
+  it, and change only when the install is refreshed. A manifest file is what
+  `lf` and older installs use; keep it equal to your server's answer.
 - `supportedTriggers` is `["webhook"]` if your system announces events, else `[]`.
 - `description` (optional): one or two sentences about your system. An
   author's editor shows it when they hover your adapter or a connection to it.
@@ -1900,6 +1901,12 @@ prints `listening unix:<path>` (or `listening <port>`), and requires
 `Authorization: Bearer <MODULE_TOKEN>` when that is set. The platform loads
 the same module in process; both declare the same manifest.
 
+To serve a module to a hosted platform, bind every interface with
+`--host 0.0.0.0` and set `MODULE_TOKEN`: it is the bearer secret the install is
+given. Put an https front on it (a proxy, or the host you run it on), since a
+hosted platform reaches only public https addresses. It refuses redirects and
+non-public addresses, and reaches loopback only in development.
+
 A module's own state (`ctx.kv`) is small JSON per install: `get`, `set`,
 `delete`, `list(prefix)`, and `compareAndSet(key, expected, value)`, which
 writes only when the key still holds `expected` (undefined: unset), compared
@@ -2006,11 +2013,13 @@ A core slot may let listen-fire hear of a change instead of asking on a timer. T
   of its values, in order). Slack posts a press on a message's control that
   way, as `payload=<json>`; the module parses the field.
 - **Watch**: a `<slot>.watch` request is held up to 30 s ([Watching for changes](#watching-for-changes-slotwatch)); listen-fire gives up on it after 40 s.
-- **Calls to your server**: Listen-Fire sets no timeout of its own; Node's
+- **Calls to your server**: `listen-fire` sets no timeout of its own; Node's
   `fetch` defaults apply (about 5 minutes for the response headers, and 5
   minutes between body chunks). A call is never retried in place, and the
   `retryable` flag is not yet acted on: a failed call fails the automation
-  run that made it (an install's `manifest` call fails the install).
+  run that made it (an install's `manifest` call fails the install). The
+  hosted platform does set timeouts: it gives up on a `manifest` read after
+  10 s and on a plugin call after 120 s (10 s for a filter's question).
 
 ## Errors
 
