@@ -2331,3 +2331,60 @@ fn a_write_from_a_collection_function_names_the_graph_it_fills() {
     );
     assert_eq!(bound(&json, "s"), vec![("s2.c0.i0".to_string(), json!({"value": "a"})), ("s2.c0.i1".to_string(), json!({"value": "b"}))]);
 }
+
+/// `sort` and `groupby` bind their function's parameter at each member too.
+#[test]
+fn sort_and_groupby_bind_their_function_s_parameter_at_each_member() {
+    let at = |address: &str, value: Json| (address.to_string(), json!({"value": value}));
+    let members = vec![at("s1.c0.i0", json!(3)), at("s1.c0.i1", json!(1)), at("s1.c0.i2", json!(2))];
+    for (op, answer) in [("sort", "x"), ("List.groupBy", "x > 1 ? \"big\" : \"small\"")] {
+        let source = over_members("3, 1, 2", op, "x", answer, "");
+        assert_eq!(bound(&traced_with(&source, Recording::values()).0, "x"), members, "{op}");
+        assert!(traced_with(&source, Recording::places()).0.iter().all(|e| e["name"] != "x"), "{op}");
+    }
+}
+
+/// A write that failed names no graph, though its path starts from one the
+/// run built: it went into none.
+#[test]
+fn a_failed_write_names_no_graph() {
+    let boom = format!("{ITEM}function boom(s: <text>) {{\n  if (s == \"a\") {{\n    fail(\"no ${{s}}\")\n  }}\n  return s\n}}\n");
+    let source = movement_with(&boom, "  bag = node { entries: <Item> order by arrival }\n  write bag-[:entries]-> { name: boom(\"a\") }\n");
+    let writes: Vec<Json> = traced_failing(&source, Recording::places()).into_iter().filter(|e| e["kind"] == "write").collect();
+    assert_eq!(writes.len(), 1, "{writes:#?}");
+    assert_eq!((&writes[0]["outcome"], writes[0].get("into")), (&json!("failed"), None));
+}
+
+/// A path that starts from an expression names no graph, though the record
+/// it reads holds one the run built and the write went into it.
+#[test]
+fn a_write_whose_path_starts_from_an_expression_names_no_graph() {
+    let source = movement_with(
+        ITEM,
+        "  bag = node { entries: <Item> order by arrival }\n  held = { k: bag }\n  write held.k-[:entries]-> { name: \"a\" }\n  write bag-[:entries]-> { name: \"b\" }\n",
+    );
+    assert_eq!(errors(&source), vec![]);
+    let (mut world, mut traced) = (World::default(), Traced::default());
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).trace(&mut traced), &input(&source).recording(Recording::places()))));
+    // Both went into the run's own graph.
+    assert!(ran.writes.iter().all(|w| matches!(w.get("local"), Some(Data::Map(_)))), "{:?}", ran.writes);
+    assert_eq!(ran.writes.len(), 2);
+    let writes: Vec<(Json, Option<Json>)> = traced.0.iter().map(|e| as_written(e.to_json())).filter(|e| e["kind"] == "write").map(|e| (e["outcome"].clone(), e.get("into").cloned())).collect();
+    let into = json!({"name": "bag", "path": ["entries"]});
+    assert_eq!(writes, vec![(json!("not_landed"), None), (json!("not_landed"), Some(into))]);
+}
+
+/// A write through a built node's edge that lands on a record a connected
+/// system holds reached that system: it names no graph.
+#[test]
+fn a_write_through_a_built_node_s_edge_onto_a_system_s_record_names_no_graph() {
+    let source = movement_with("", "  bag = node { lair: monster-[:Lair]-> }\n  write bag-[:lair]-> { unique by (Title), Title: \"Cave\" }\n");
+    assert_eq!(errors(&source), vec![]);
+    let (mut world, mut traced) = (World::default(), Traced::default());
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).trace(&mut traced), &input(&source).recording(Recording::places()))));
+    let stored: Vec<(Option<&str>, Option<&str>)> = ran.writes.iter().map(|w| (w.get("adapterType").and_then(Data::as_text), w.get("externalId").and_then(Data::as_text))).collect();
+    assert_eq!(stored, vec![(Some("world"), Some("note-lair"))]);
+    let writes: Vec<Json> = traced.0.iter().map(|e| as_written(e.to_json())).filter(|e| e["kind"] == "write").collect();
+    assert_eq!(writes.len(), 1, "{writes:#?}");
+    assert_eq!((&writes[0]["outcome"], writes[0].get("into")), (&json!("landed"), None));
+}
