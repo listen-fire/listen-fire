@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.16.4] - 2026-12-03
+
+A patch of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`; every program checks and runs the same, and a host that sets no recording option, `none` or `places` reads exactly the trace it read before. It drops no pins.
+
 - A recorded write into a graph the run built names that graph: from `places` on, the `write` entry carries `into`, the binding its path starts from and the edges it walks (`{ name: "bag", path: ["entries"] }` for `write bag-[:entries]-> { … }`; a landing written in place, `write h { … }`, is `h` with an empty path) ([run-trace.md](docs/contracts/run-trace.md)). Nothing said which graph such a write went into, so a debugger showed a graph the run filled as empty. It is absent for a write to a connected system, a failed write, and a path that starts from an expression. `listen-fire runs show` prints it (`write not_landed into bag/entries`).
 - A recorded collection function binds its parameters: at `values`, each parameter of the function `map`, `filter`, `reduce`, `List.groupBy`, `List.keyBy` or `sort` calls per member (`e` in `map(xs, (e) => { … })`) is an `assign` at each member's address (`s1.c0.i0`), before that member's statements, with its value. A walk's names were recorded and a collection function's parameters were not. The caps apply as to a walk's names.
 - A recorded collection built-in counts its members, as a walk counts its landings: from `places` on, `map`, `filter`, `reduce`, `List.groupBy`, `List.keyBy` and `sort` each trace a `block` with the built-in's name as `root`, how many members it ran as `positions`, and how many the trace follows as `recorded` (at most 20 by default), at the op's own address (`s1.c0`) ([run-trace.md](docs/contracts/run-trace.md)). A `map` over 48 members traced its first 20 and nothing said 28 more ran, so a graph rebuilt from the traced writes looked complete at 20. `listen-fire runs show` prints it as a walk's: `block map: 48 landings (20 recorded)`. It asks for no `trace.append` of its own, and is absent with no recording option and at `none`.
