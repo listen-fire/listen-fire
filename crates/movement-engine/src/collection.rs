@@ -257,6 +257,13 @@ pub(crate) fn spelling(op: CollectionOp) -> &'static str {
     }
 }
 
+/// The op as a program of this release writes it (`map`, `List.groupBy`):
+/// the name its recorded `block` carries.
+fn written(op: CollectionOp) -> &'static str {
+    let canonical = spelling(op);
+    movement_parser::surface::table::by_canonical(canonical).map_or(canonical, |row| row.current)
+}
+
 /// `readCall`'s collection and `MEMBERS` readings of a call whose callee
 /// the program does not bind; `None` for any other call.
 /// `binds` is the call scope's `binds`.
@@ -457,6 +464,14 @@ impl Run<'_> {
             initial: width(initial),
             entries,
         };
+        // Recorded, the op says how many members it ran and how many of them
+        // the trace follows, as a walk's block does: its members' entries
+        // past the cap are not traced, and nothing else would say so.
+        self.record_at(&run.address, |recorder| TraceEntry::Members {
+            root: written(expr.op),
+            positions: run.members.len(),
+            recorded: run.members.len().min(recorder.max_iterations()),
+        });
         let answers = vec![None; run.members.len()];
         let indices: Vec<usize> = (0..run.members.len()).collect();
         self.run_members(&run, &indices, answers).await

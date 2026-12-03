@@ -38,6 +38,11 @@ pub enum TraceEntry {
     /// also says how many of its iterations the trace records and (at
     /// `values`) those iterations' landings.
     Block { root: String, positions: usize, recorded: Option<usize>, landed: Option<Vec<RecordedValue>> },
+    /// A collection built-in's account of its members, recorded: a `block`
+    /// as a walk's is (`root` the built-in's name), how many members it ran
+    /// and how many of them the trace follows. Recording's own: from
+    /// `places` on, and it asks for no hand-over of its own.
+    Members { root: &'static str, positions: usize, recorded: usize },
     /// One extraction call, or the call a stage skipped (crate::extract):
     /// its members as extraction.ts writes them, in its order.
     Extraction(Members),
@@ -215,6 +220,12 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
+            TraceEntry::Members { root, positions, recorded } => env::object_of(vec![
+                kind("block"),
+                ("root", Js::str(*root)),
+                ("positions", Js::Number(*positions as f64)),
+                ("recorded", Js::Number(*recorded as f64)),
+            ]),
             TraceEntry::Extraction(members) | TraceEntry::Plugin(members) | TraceEntry::Read(members) | TraceEntry::Chunks(members) => {
                 let name = match self {
                     TraceEntry::Extraction(_) => "extraction",
@@ -309,6 +320,7 @@ impl TraceEntry {
             | TraceEntry::Chunks(_) => true,
             TraceEntry::Recording { .. }
             | TraceEntry::Statement
+            | TraceEntry::Members { .. }
             | TraceEntry::Assign { .. }
             | TraceEntry::Call { .. }
             | TraceEntry::Return { .. }
@@ -338,6 +350,7 @@ impl TraceEntry {
             // Recording's own kinds carry values only at `values`.
             entry @ (TraceEntry::Gate { .. }
             | TraceEntry::Block { .. }
+            | TraceEntry::Members { .. }
             | TraceEntry::Chunks(_)
             | TraceEntry::Recording { .. }
             | TraceEntry::Statement

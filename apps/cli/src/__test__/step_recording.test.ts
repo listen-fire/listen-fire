@@ -5,7 +5,8 @@
 // sleeps, and writes a follow-up; `by_hand` fires `lib/greeting`'s `croak` as
 // `frog`. A CLI run records nothing new unless `--record` says so, and keeps
 // its level for its resume. Over movements/graph_recording, `graphloop`
-// fills a graph it built from a function `map` calls, then maps over it.
+// fills a graph it built from a function `map` calls over 25 items, then
+// maps over it.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -125,35 +126,57 @@ test("a library two movements import is named by one hash, its text's", () => {
   }
 });
 
-test('listen-fire run --record values names the graph each write fills and binds each member of a map', () => {
+test('listen-fire run --record values names the graph each write fills, binds each member of a map and counts its members', () => {
   const dir = project('graph_recording');
   const run = lf(dir, 'run', 'graphloop', '--record', 'values');
   assert.equal(run.code, 0, run.out);
   const runId = /^run (\S+) /m.exec(run.out)?.[1] ?? '';
   const { text, json } = shown(dir, runId);
-  // Each member's parameter is placed at the `map` that binds it.
+  // Each `map` says how many members it ran and how many the trace follows;
+  // each member's parameter is placed at the `map` that binds it.
   inOrder(text, [
-    /^ {2}graphloop:13 {2}set s = "a"$/m,
-    /^ {2}graphloop:11 {2}write not_landed into bag\/entries \{"name":"a"\}$/m,
-    /^ {2}graphloop:13 {2}set s = "b"$/m,
-    /^ {2}graphloop:11 {2}write not_landed into bag\/entries \{"name":"b"\}$/m,
-    /^ {2}graphloop:13 {2}set s = "c"$/m,
-    /^ {2}graphloop:11 {2}write not_landed into bag\/entries \{"name":"c"\}$/m,
-    /^ {2}graphloop:14 {2}set e = \{"name":"a"\}$/m,
-    /^ {2}graphloop:14 {2}set e = \{"name":"b"\}$/m,
-    /^ {2}graphloop:14 {2}set e = \{"name":"c"\}$/m,
+    /^ {2}graphloop:14 {2}block map: 25 landings \(20 recorded\)$/m,
+    /^ {2}graphloop:14 {2}set s = "a"$/m,
+    /^ {2}graphloop:12 {2}write not_landed into bag\/entries \{"name":"a"\}$/m,
+    /^ {2}graphloop:14 {2}set s = "b"$/m,
+    /^ {2}graphloop:12 {2}write not_landed into bag\/entries \{"name":"b"\}$/m,
+    /^ {2}graphloop:14 {2}set s = "t"$/m,
+    /^ {2}graphloop:12 {2}write not_landed into bag\/entries \{"name":"t"\}$/m,
+    /^ {2}graphloop:15 {2}block map: 25 landings \(20 recorded\)$/m,
+    /^ {2}graphloop:15 {2}set e = \{"name":"a"\}$/m,
+    /^ {2}graphloop:15 {2}set e = \{"name":"t"\}$/m,
   ]);
+  // Passes past the twentieth trace nothing, though their writes are the
+  // run's: the block's count says they ran.
+  assert.match(text, /create entries in the run's own graph: \{"name":"u"\}/);
+  const traceAt = text.indexOf('\ntrace (');
+  assert.ok(traceAt >= 0, text);
+  assert.doesNotMatch(text.slice(traceAt), /"name":"u"/);
+  const blocks = json.run.trace.filter((entry) => entry.kind === 'block');
+  assert.deepEqual(
+    blocks.map(({ root, positions, recorded, address }) => ({ root, positions, recorded, address })),
+    [
+      { root: 'map', positions: 25, recorded: 20, address: 's3.c0' },
+      { root: 'map', positions: 25, recorded: 20, address: 's4.c0' },
+    ],
+  );
   const writes = json.run.trace.filter((entry) => entry.kind === 'write');
   assert.deepEqual(
     writes.map((entry) => entry.into),
-    ['a', 'b', 'c'].map(() => ({ name: 'bag', path: ['entries'] })),
+    Array.from({ length: 20 }, () => ({ name: 'bag', path: ['entries'] })),
   );
-  // At places the graph is still named; no parameter is bound.
+  // At places the graph is still named and the members still counted; no
+  // parameter is bound.
   const placed = lf(dir, 'run', 'graphloop', '--record', 'places');
   assert.equal(placed.code, 0, placed.out);
   const placedText = shown(dir, /^run (\S+) /m.exec(placed.out)?.[1] ?? '').text;
-  assert.match(placedText, /^ {2}graphloop:11 {2}write not_landed into bag\/entries$/m);
+  assert.match(placedText, /^ {2}graphloop:12 {2}write not_landed into bag\/entries$/m);
+  assert.match(placedText, /^ {2}graphloop:14 {2}block map: 25 landings \(20 recorded\)$/m);
   assert.doesNotMatch(placedText, /set [se]\b/);
+  // With no recording option a map traces no block.
+  const plain = lf(dir, 'run', 'graphloop');
+  assert.equal(plain.code, 0, plain.out);
+  assert.doesNotMatch(shown(dir, /^run (\S+) /m.exec(plain.out)?.[1] ?? '').text, /block map/);
 });
 
 test('listen-fire run --record refuses another level by name', () => {

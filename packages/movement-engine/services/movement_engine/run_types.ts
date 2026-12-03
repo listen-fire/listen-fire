@@ -584,7 +584,9 @@ type TraceEntryKind =
    *  condition read, with its value. */
   | { kind: 'gate'; outcome: boolean; reads?: Record<string, RecordedValue> }
   /** Recorded, a traversal's block says how many iterations the trace
-   *  follows, and at `values` those iterations' records. */
+   *  follows, and at `values` those iterations' records. A collection
+   *  built-in (`map`) is a block too, from `places` on: its name as `root`,
+   *  its members as `positions`, how many the trace follows as `recorded`. */
   | { kind: 'block'; root: string; positions: number; recorded?: number; landed?: RecordedValue[] }
   /** A recorded segment's first entry: its level and the files its places
    *  name, each with the import path it is linked at (null for the root). */

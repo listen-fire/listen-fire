@@ -749,6 +749,28 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     );
   });
 
+  it('hands a collection built-in\'s count of its members through to the host, from places on', async () => {
+    const MAPS = [
+      'function m(msg: <inbox-[:message]->>) {',
+      `  items = [${Array.from({ length: 25 }, (_, n) => n).join(', ')}]`,
+      '  out = map(items, (x) => {',
+      '    return x',
+      '  })',
+      '}',
+    ].join('\n');
+    for (const level of ['places', 'values'] as const) {
+      const ran = await runOn({ source: MAPS, event: webhook({ text: 'hi' }), recording: { level } });
+      expect(ran.error).toBeUndefined();
+      const blocks = (ran.result?.trace ?? []).filter((entry) => entry.kind === 'block');
+      expect(blocks).toEqual([{ kind: 'block', root: 'map', positions: 25, recorded: 20, address: 's1.c0', place: expect.objectContaining({ line: PRELUDE.split('\n').length + 2, col: 3 }) }]);
+    }
+    for (const recording of [undefined, { level: 'none' as const }]) {
+      const ran = await runOn({ source: MAPS, event: webhook({ text: 'hi' }), ...(recording ? { recording } : {}) });
+      expect(ran.error).toBeUndefined();
+      expect((ran.result?.trace ?? []).filter((entry) => entry.kind === 'block')).toEqual([]);
+    }
+  });
+
   it("a run with no recording option has today's trace", async () => {
     const ran = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }) });
     expect(ran.error).toBeUndefined();

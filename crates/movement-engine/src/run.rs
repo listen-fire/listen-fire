@@ -2337,7 +2337,15 @@ impl Run<'_> {
     /// iterations a fan-out records. Below `values` it adds nothing, so a
     /// `places` host reads the trace it always read.
     pub(crate) fn record_within(&self, address: &Address, build: impl FnOnce(&Recorder) -> TraceEntry) {
-        if !self.recorder.adds_values() || !self.recorder.places(address) {
+        if !self.recorder.adds_values() {
+            return;
+        }
+        self.record_at(address, build);
+    }
+
+    /// `record_within` from `places` on: an entry that carries no value.
+    pub(crate) fn record_at(&self, address: &Address, build: impl FnOnce(&Recorder) -> TraceEntry) {
+        if !self.recorder.places(address) {
             return;
         }
         let entry = build(&self.recorder);

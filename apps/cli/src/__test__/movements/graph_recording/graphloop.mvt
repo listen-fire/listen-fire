@@ -2,10 +2,11 @@ node Item {
   name: <text>
 }
 
-# Builds a graph in memory, fills it from a function `map` calls per item,
-# then reads it back through another.
+# Builds a graph in memory, fills it from a function `map` calls per item
+# (25 of them: past the 20 a recording follows), then reads it back through
+# another.
 function graphloop(go: <manual-[:Invocations]->>) {
-  items = ["a", "b", "c"]
+  items = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y"]
   bag = node { entries: <Item> order by arrival }
   land = (s: <text>) => {
     h = write bag-[:entries]-> { name: s }

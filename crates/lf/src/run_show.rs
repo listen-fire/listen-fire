@@ -530,6 +530,7 @@ mod tests {
              {"kind":"write","outcome":"failed","modes":{"Name":"fill"},"error":{"value":"Name taken"},"address":"s1.b0.s0","place":{"file":"sha256:aa","line":8,"col":5}},
              {"kind":"write","outcome":"not_landed","writeIndex":0,"into":{"name":"bag","path":["entries"]},"values":{"value":{"name":"a"}},"address":"s2","place":{"file":"sha256:aa","line":9,"col":3}},
              {"kind":"write","outcome":"not_landed","writeIndex":1,"into":{"name":"h","path":[]},"address":"s3","place":{"file":"sha256:aa","line":10,"col":3}},
+             {"kind":"block","root":"map","positions":48,"recorded":20,"address":"s4.c0","place":{"file":"sha256:aa","line":11,"col":3}},
              {"kind":"values_left_out","steps":2}]"#,
         )
         .unwrap();
@@ -540,7 +541,7 @@ mod tests {
         }
         let shown = text(&run, &typed());
         let expected = [
-            "trace (11):",
+            "trace (12):",
             "  recording: values",
             "  main:6  statement",
             "  main:6  call greeting(word: \"Welcome\")",
@@ -551,6 +552,7 @@ mod tests {
             "  main:8  write failed [Name: fill]: \"Name taken\"",
             "  main:9  write not_landed into bag/entries {\"name\":\"a\"}",
             "  main:10  write not_landed into h",
+            "  main:11  block map: 48 landings (20 recorded)",
             "  values left out of 2 steps (the run's value budget was spent)",
         ]
         .join("\n");

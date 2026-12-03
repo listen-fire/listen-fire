@@ -2388,3 +2388,39 @@ fn a_write_through_a_built_node_s_edge_onto_a_system_s_record_names_no_graph() {
     assert_eq!(writes.len(), 1, "{writes:#?}");
     assert_eq!((&writes[0]["outcome"], writes[0].get("into")), (&json!("landed"), None));
 }
+
+/// A collection built-in says how many members it ran and how many of them
+/// the trace follows, as a walk's block says of its landings: a `block`
+/// named for the built-in, at the op's own address (its members' parent),
+/// before its first member, from `places` on. It asks for no hand-over of
+/// its own.
+#[test]
+fn a_collection_built_in_counts_its_members_as_a_walk_counts_its_landings() {
+    let items: Vec<String> = (0..25).map(|n| n.to_string()).collect();
+    let source = over_members(&items.join(", "), "map", "x", "x", "");
+    let file = crate::recording::file_hash(&source);
+    let counted = json!({"kind": "block", "root": "map", "positions": 25, "recorded": 20, "address": "s1.c0", "place": {"file": file, "line": 5, "col": 3}});
+    for (recording, first) in [(Recording::places(), "s1.c0.i0.s0"), (Recording::values(), "s1.c0.i0")] {
+        let (json, appends) = traced_with(&source, recording);
+        let at = json.iter().position(|e| e["kind"] == "block").unwrap();
+        assert_eq!(json[at], counted);
+        assert_eq!(json.iter().filter(|e| e["kind"] == "block").count(), 1);
+        assert!(json[..at].iter().all(|e| !e["address"].as_str().is_some_and(|address| address.starts_with("s1.c0."))), "{json:#?}");
+        assert_eq!(json[at + 1]["address"], first);
+        assert_eq!(appends, 1);
+    }
+    for below in [Some(Recording::none()), None] {
+        assert!(traced_with(&source, below).0.iter().all(|e| e["kind"] != "block"));
+    }
+    for (op, params, answer, after) in [
+        ("filter", "x", "x > 1", ""),
+        ("reduce", "acc, x", "acc + x", ", 0"),
+        ("List.groupBy", "x", "x > 1 ? \"big\" : \"small\"", ""),
+        ("List.keyBy", "x", "\"k${x}\"", ""),
+        ("sort", "x", "x", ""),
+    ] {
+        let (json, _) = traced_with(&over_members("3, 1, 2", op, params, answer, after), Recording::places());
+        let blocks: Vec<(&Json, &Json, &Json)> = json.iter().filter(|e| e["kind"] == "block").map(|e| (&e["root"], &e["positions"], &e["recorded"])).collect();
+        assert_eq!(blocks, vec![(&json!(op), &json!(3), &json!(3))], "{op}");
+    }
+}
