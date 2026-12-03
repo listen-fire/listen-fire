@@ -1,0 +1,21 @@
+node Item {
+  name: <text>
+}
+
+# Builds a graph in memory, fills it from a function `map` calls per item,
+# then reads it back through another.
+function graphloop(go: <manual-[:Invocations]->>) {
+  items = ["a", "b", "c"]
+  bag = node { entries: <Item> order by arrival }
+  land = (s: <text>) => {
+    h = write bag-[:entries]-> { name: s }
+  }
+  map(items, land)
+  map(bag-[:entries]->, (e) => {
+    seen = e.name
+    return null
+  })
+  return count(bag-[:entries]->)
+}
+
+listen to manual-[:Invocations]-> fire graphloop

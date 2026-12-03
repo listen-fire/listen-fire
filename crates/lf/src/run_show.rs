@@ -354,6 +354,12 @@ fn trace_line(entry: &Js, cut: &mut bool) -> String {
         },
         "write" => {
             let mut line = format!("write {}", get("outcome"));
+            // The graph the run built that it went into: its binding, then
+            // each edge walked (`bag/entries`).
+            if let Some(into) = member("into") {
+                let edges: String = into.get("path").and_then(Js::as_array).unwrap_or_default().iter().map(|edge| format!("/{}", plain(edge))).collect();
+                line.push_str(&format!(" into {}{edges}", into.get("name").map(plain).unwrap_or_default()));
+            }
             if let Some(Js::Obj(modes)) = member("modes") {
                 line.push_str(&format!(" [{}]", modes.iter().map(|(field, mode)| format!("{field}: {}", plain(mode))).collect::<Vec<_>>().join(", ")));
             }
@@ -522,6 +528,8 @@ mod tests {
              {"kind":"assign","name":"line","value":{"value":"Welcome Vireo"},"address":"s0","place":{"file":"sha256:aa","line":6,"col":3}},
              {"kind":"gate","outcome":true,"reads":{"line":{"value":"Welcome Vireo"}},"address":"s1","place":{"file":"sha256:aa","line":7,"col":7}},
              {"kind":"write","outcome":"failed","modes":{"Name":"fill"},"error":{"value":"Name taken"},"address":"s1.b0.s0","place":{"file":"sha256:aa","line":8,"col":5}},
+             {"kind":"write","outcome":"not_landed","writeIndex":0,"into":{"name":"bag","path":["entries"]},"values":{"value":{"name":"a"}},"address":"s2","place":{"file":"sha256:aa","line":9,"col":3}},
+             {"kind":"write","outcome":"not_landed","writeIndex":1,"into":{"name":"h","path":[]},"address":"s3","place":{"file":"sha256:aa","line":10,"col":3}},
              {"kind":"values_left_out","steps":2}]"#,
         )
         .unwrap();
@@ -532,7 +540,7 @@ mod tests {
         }
         let shown = text(&run, &typed());
         let expected = [
-            "trace (9):",
+            "trace (11):",
             "  recording: values",
             "  main:6  statement",
             "  main:6  call greeting(word: \"Welcome\")",
@@ -541,6 +549,8 @@ mod tests {
             "  main:6  set line = \"Welcome Vireo\"",
             "  main:7  if: true (line = \"Welcome Vireo\")",
             "  main:8  write failed [Name: fill]: \"Name taken\"",
+            "  main:9  write not_landed into bag/entries {\"name\":\"a\"}",
+            "  main:10  write not_landed into h",
             "  values left out of 2 steps (the run's value budget was spent)",
         ]
         .join("\n");

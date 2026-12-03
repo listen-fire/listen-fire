@@ -32,7 +32,7 @@ use crate::js::{self, Js, JsObject};
 use crate::program::Stamp;
 use crate::flow::{LockMode, LockRequest};
 use crate::run::{Failure, Run, Stop};
-use crate::trace::{TraceEntry, WriteOutcome};
+use crate::trace::{TraceEntry, WriteOutcome, WrittenInto};
 use crate::unique::{self, Key};
 
 /// A write's firing record (expression.ts `WriteRecord`), held as the very
@@ -331,6 +331,24 @@ impl Line {
     }
 }
 
+/// The graph the run built that a write to `target` would go into, as the
+/// program names it: the plain name its path starts from, bound to a node
+/// the run built, and the edges it walks (none for a landing written in
+/// place). None for a path rooted in an expression (`m.k-[:x]->`): the
+/// trace names no graph it would have to guess at.
+fn built_graph_written(target: &WriteTarget, scope: &Rc<Scope>) -> Option<WrittenInto> {
+    let (name, path) = match target {
+        WriteTarget::Linked { path: head, .. } => {
+            let Some(PathRoot::Name { name }) = &head.root else { return None };
+            let EdgeShape::One { edge, .. } = edge_shape(head) else { return None };
+            (name, vec![edge])
+        }
+        WriteTarget::Position { root: PathRoot::Name { name }, .. } => (name, Vec::new()),
+        WriteTarget::Position { root: PathRoot::Expression { .. }, .. } | WriteTarget::Tuple { .. } => return None,
+    };
+    matches!(scope.resolve(name), Some(Binding::Node(_))).then(|| WrittenInto { name: name.clone(), path })
+}
+
 /// `memberPathBindingName`: the name a member path (`m.k`, ``m.`a b`.c``)
 /// written as a target's root is bound to for the write alone.
 pub(crate) fn member_path_binding_name(expr: &ast::ExprSlot) -> Option<String> {
@@ -390,6 +408,8 @@ impl Run<'_> {
     /// Traced as one `write` entry where the recording option asks.
     pub(crate) async fn write(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<Binding, Stop> {
         let before = self.writes.borrow().len();
+        // Read before the write runs: a write can bind the name it starts from.
+        let into = if self.recorder.adds_kinds() { built_graph_written(&write.target, scope) } else { None };
         let written = self.write_unrecorded(write, binding_name, scope, path).await;
         if matches!(written, Ok(_) | Err(Stop::Thrown(_))) {
             self.record_with(|recorder| {
@@ -402,6 +422,9 @@ impl Run<'_> {
                     (Ok(_), Some(record)) if matches!(record.get("committed"), Js::Bool(true)) => WriteOutcome::Landed,
                     (Ok(_), _) => WriteOutcome::NotLanded,
                 };
+                // Only a record the run's own graph took: a write through a
+                // built node's edge onto a reference reached a system.
+                let into = into.filter(|_| record.as_ref().is_some_and(|record| matches!(record.get("local"), Js::Object(_))));
                 let modes = write
                     .fields
                     .iter()
@@ -413,7 +436,7 @@ impl Run<'_> {
                     Err(Stop::Thrown(failure)) => recorder.admitted(recorder.plain(&Js::str(crate::run::failure_parts(failure).1))),
                     _ => None,
                 };
-                TraceEntry::Write { outcome, index, modes, values, error }
+                TraceEntry::Write { outcome, index, into, modes, values, error }
             });
         }
         written

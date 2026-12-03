@@ -2228,3 +2228,106 @@ fn places_records_no_fired_call_and_no_block_names() {
         ]
     );
 }
+
+/// `items`, then `op` over them with a function of `params` answering `body`.
+fn over_members(items: &str, op: &str, params: &str, answer: &str, after: &str) -> String {
+    movement("", &format!("  items = [{items}]\n  out = {op}(items, ({params}) => {{\n    return {answer}\n  }}{after})\n"))
+}
+
+/// The `assign` entries of `name`, as (address, value).
+fn bound(json: &[Json], name: &str) -> Vec<(String, Json)> {
+    json.iter().filter(|e| e["kind"] == "assign" && e["name"] == name).map(|e| (e["address"].as_str().unwrap().to_string(), e["value"].clone())).collect()
+}
+
+/// A collection built-in's function binds its parameters on the trace at
+/// each member it records, as a walk binds its names: an `assign` at the
+/// member's address, at the statement's place, before the member's
+/// statements, with its value: at `values` only.
+#[test]
+fn a_collection_function_s_parameters_are_bound_on_the_trace_at_each_member() {
+    let source = over_members("1, 2, 3", "map", "x", "x", "");
+    let file = crate::recording::file_hash(&source);
+    let (json, _) = traced_with(&source, Recording::values());
+    let at = |address: &str, value: Json| (address.to_string(), json!({"value": value}));
+    assert_eq!(bound(&json, "x"), vec![at("s1.c0.i0", json!(1)), at("s1.c0.i1", json!(2)), at("s1.c0.i2", json!(3))]);
+    let first = json.iter().position(|e| e["name"] == "x").unwrap();
+    assert_eq!(json[first], json!({"kind": "assign", "name": "x", "value": {"value": 1}, "address": "s1.c0.i0", "place": {"file": file, "line": 5, "col": 3}}));
+    assert_eq!(json[first + 1]["kind"], "statement");
+    assert_eq!(json[first + 1]["address"], "s1.c0.i0.s0");
+    // Every built-in that calls a function per member shares the binding.
+    let (json, _) = traced_with(&over_members("1, 2, 3", "filter", "x", "x > 1", ""), Recording::values());
+    assert_eq!(bound(&json, "x").len(), 3);
+    let (json, _) = traced_with(&over_members("1, 2, 3", "reduce", "acc, x", "acc + x", ", 0"), Recording::values());
+    assert_eq!(bound(&json, "acc"), vec![at("s1.c0.i0", json!(0)), at("s1.c0.i1", json!(1)), at("s1.c0.i2", json!(3))]);
+    assert_eq!(bound(&json, "x").len(), 3);
+    for below in [Some(Recording::places()), Some(Recording::none()), None] {
+        let (json, _) = traced_with(&source, below);
+        assert!(json.iter().all(|e| e["name"] != "x"), "{json:#?}");
+    }
+}
+
+#[test]
+fn a_map_of_twenty_five_members_records_twenty_parameters() {
+    let items: Vec<String> = (0..25).map(|n| n.to_string()).collect();
+    let (json, _) = traced_with(&over_members(&items.join(", "), "map", "x", "x", ""), Recording::values());
+    let addresses: Vec<String> = bound(&json, "x").into_iter().map(|(address, _)| address).collect();
+    assert_eq!(addresses, (0..20).map(|i| format!("s1.c0.i{i}")).collect::<Vec<_>>());
+}
+
+/// A parameter past the run's value budget keeps its place, and counts one
+/// step left out.
+#[test]
+fn a_parameter_past_the_value_budget_keeps_its_place_and_counts_one_step_left_out() {
+    let source = over_members(r#""abc", "abc", "abc""#, "map", "x", "x", "");
+    // The fired function's argument, `items`, and one member's parameter.
+    let budget = ENTERED_WITH + r#"["abc","abc","abc"]"#.len() + r#""abc""#.len();
+    let (json, _) = traced_with(&source, Recording { max_value_bytes: budget, ..Recording::values() });
+    let at = |address: &str, value: Json| (address.to_string(), value);
+    assert_eq!(bound(&json, "x"), vec![at("s1.c0.i0", json!({"value": "abc"})), at("s1.c0.i1", Json::Null), at("s1.c0.i2", Json::Null)]);
+    // Two parameters, and `out`.
+    assert_eq!(json.last(), Some(&json!({"kind": "values_left_out", "steps": 3})));
+}
+
+const ITEM: &str = "node Item {\n  name: <text>\n}\n";
+
+/// A write into a graph the run built names it: the binding its path starts
+/// from and the edges it walks (none for a landing written in place). It is
+/// a name, not data, so it is traced from `places` on, past the value
+/// budget too. A write to a connected system names none.
+#[test]
+fn a_write_into_a_graph_the_run_built_names_it() {
+    let source = movement_with(
+        ITEM,
+        "  bag = node { entries: <Item> order by arrival }\n  h = write bag-[:entries]-> { name: \"a\" }\n  write h { name: \"b\" }\n  write game-[:notes]-> { Title: \"x\" }\n",
+    );
+    let into = |recording: Recording| -> Vec<Json> { traced_with(&source, recording).0.into_iter().filter(|e| e["kind"] == "write").map(|e| e["into"].clone()).collect() };
+    let named = vec![json!({"name": "bag", "path": ["entries"]}), json!({"name": "h", "path": []}), Json::Null];
+    assert_eq!(into(Recording::places()), named);
+    assert_eq!(into(Recording::values()), named);
+    assert_eq!(into(Recording { max_value_bytes: 0, ..Recording::values() }), named);
+    let (json, _) = traced_with(&source, Recording::values());
+    let landed = json.iter().find(|e| e["kind"] == "write").unwrap();
+    assert_eq!((&landed["outcome"], &landed["values"]), (&json!("not_landed"), &json!({"value": {"name": "a"}})));
+    // Below `places` no write is traced at all.
+    for below in [Some(Recording::none()), None] {
+        assert!(traced_with(&source, below).0.iter().all(|e| e["kind"] != "write"));
+    }
+}
+
+/// The graph a function fills names the binding it captured, at each
+/// member's address.
+#[test]
+fn a_write_from_a_collection_function_names_the_graph_it_fills() {
+    let source = movement_with(
+        ITEM,
+        "  bag = node { entries: <Item> order by arrival }\n  land = (s: <text>) => {\n    h = write bag-[:entries]-> { name: s }\n  }\n  map([\"a\", \"b\"], land)\n",
+    );
+    let (json, _) = traced_with(&source, Recording::values());
+    let writes: Vec<(&Json, &Json, &Json)> = json.iter().filter(|e| e["kind"] == "write").map(|e| (&e["address"], &e["into"], &e["values"])).collect();
+    let into = json!({"name": "bag", "path": ["entries"]});
+    assert_eq!(
+        writes,
+        vec![(&json!("s2.c0.i0.s0"), &into, &json!({"value": {"name": "a"}})), (&json!("s2.c0.i1.s0"), &into, &json!({"value": {"name": "b"}}))]
+    );
+    assert_eq!(bound(&json, "s"), vec![("s2.c0.i0".to_string(), json!({"value": "a"})), ("s2.c0.i1".to_string(), json!({"value": "b"}))]);
+}

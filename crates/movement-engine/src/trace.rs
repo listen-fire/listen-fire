@@ -72,7 +72,8 @@ pub enum TraceEntry {
     /// its record's position in the segment's `writes` (none for a write
     /// that stored no record, a failed one); it is the run's arrival number
     /// until the hand-over renumbers it into the ledger's program order.
-    Write { outcome: WriteOutcome, index: Option<usize>, modes: Vec<(String, FieldWriteMode)>, values: Option<RecordedValue>, error: Option<RecordedValue> },
+    /// `into` names the graph a write into one the run built went into.
+    Write { outcome: WriteOutcome, index: Option<usize>, into: Option<WrittenInto>, modes: Vec<(String, FieldWriteMode)>, values: Option<RecordedValue>, error: Option<RecordedValue> },
     /// Where a thrown failure first left a statement: its code, and (at
     /// `values`) its message.
     Failure { code: String, message: Option<RecordedValue> },
@@ -83,6 +84,15 @@ pub enum TraceEntry {
     /// How many steps of the segment were recorded without their values,
     /// the run's value budget spent: the segment's last entry.
     ValuesLeftOut { steps: usize },
+}
+
+/// The graph the run built that a write went into: the binding its path
+/// starts from (`bag`), and the edges it walks from there, in order
+/// (`["entries"]`). A name, not data: traced from `places` on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenInto {
+    pub name: String,
+    pub path: Vec<String>,
 }
 
 /// How a write ended.
@@ -247,10 +257,14 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
-            TraceEntry::Write { outcome, index, modes, values, error } => {
+            TraceEntry::Write { outcome, index, into, modes, values, error } => {
                 let mut members = vec![kind("write"), ("outcome", Js::str(outcome.word()))];
                 if let Some(index) = index {
                     members.push(("writeIndex", Js::Number(*index as f64)));
+                }
+                if let Some(WrittenInto { name, path }) = into {
+                    let path = Js::array(path.iter().map(|edge| Js::str(edge.clone())).collect());
+                    members.push(("into", env::object_of(vec![("name", Js::str(name.clone())), ("path", path)])));
                 }
                 if !modes.is_empty() {
                     let mut by_field = js::JsObject::new();

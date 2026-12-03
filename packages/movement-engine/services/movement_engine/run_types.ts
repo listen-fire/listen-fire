@@ -600,6 +600,10 @@ type TraceEntryKind =
       /** Its record's position in the segment's `writes` (the number
        *  provenance cites); absent for a write that stored no record. */
       writeIndex?: number;
+      /** The graph the run built that the write went into: the binding its
+       *  path starts from and the edges it walks. Absent for a write to a
+       *  connected system, and for a path that starts from an expression. */
+      into?: { name: string; path: string[] };
       modes?: Record<string, 'fill' | 'append' | 'append-missing'>;
       values?: RecordedValue;
       error?: RecordedValue;

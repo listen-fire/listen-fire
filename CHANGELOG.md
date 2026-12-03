@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+- A recorded write into a graph the run built names that graph: from `places` on, the `write` entry carries `into`, the binding its path starts from and the edges it walks (`{ name: "bag", path: ["entries"] }` for `write bag-[:entries]-> { … }`; a landing written in place, `write h { … }`, is `h` with an empty path) ([run-trace.md](docs/contracts/run-trace.md)). Nothing said which graph such a write went into, so a debugger showed a graph the run filled as empty. It is absent for a write to a connected system, a failed write, and a path that starts from an expression. `listen-fire runs show` prints it (`write not_landed into bag/entries`).
+- A recorded collection function binds its parameters: at `values`, each parameter of the function `map`, `filter`, `reduce`, `groupby`, `keyby` or `sort` calls per member (`e` in `map(xs, (e) => { … })`) is an `assign` at each member's address (`s1.c0.i0`), before that member's statements, with its value. A walk's names were recorded and a collection function's parameters were not. The caps apply as to a walk's names.
+- The trace stays version 1: `into` is one optional member, and a host that sets no recording option, `none` or `places` reads the trace it read before, `into` apart.
+
 ## [0.16.3] - 2026-12-02
 
 A patch of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`; every program checks and runs the same, and a host that sets no recording option, `none` or `places` reads exactly the trace it read before.

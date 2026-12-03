@@ -720,6 +720,35 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     if (level === 'values') expect(writes[0]).toHaveProperty('values');
   });
 
+  it.each(['places', 'values'] as const)('hands the graph a write the run built went into through to the host at level %s', async (level) => {
+    const FILLS = [
+      'node Item {',
+      '  name: <text>',
+      '}',
+      'function m(msg: <inbox-[:message]->>) {',
+      '  bag = node { entries: <Item> order by arrival }',
+      '  map(["a", "b"], (s) => {',
+      '    h = write bag-[:entries]-> { name: s }',
+      '  })',
+      '}',
+    ].join('\n');
+    const ran = await runOn({ source: FILLS, event: webhook({ text: 'hi' }), recording: { level } });
+    expect(ran.error).toBeUndefined();
+    const trace = ran.result?.trace ?? [];
+    const writes = trace.filter((entry) => entry.kind === 'write');
+    expect(writes).toEqual([
+      expect.objectContaining({ outcome: 'not_landed', into: { name: 'bag', path: ['entries'] }, address: 's1.c0.i0.s0' }),
+      expect.objectContaining({ outcome: 'not_landed', into: { name: 'bag', path: ['entries'] }, address: 's1.c0.i1.s0' }),
+    ]);
+    // A collection function's parameter is bound at each member, at values only.
+    const params = trace.filter((entry) => entry.kind === 'assign' && entry.name === 's');
+    expect(params).toEqual(
+      level === 'values'
+        ? [expect.objectContaining({ value: { value: 'a' }, address: 's1.c0.i0' }), expect.objectContaining({ value: { value: 'b' }, address: 's1.c0.i1' })]
+        : [],
+    );
+  });
+
   it("a run with no recording option has today's trace", async () => {
     const ran = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }) });
     expect(ran.error).toBeUndefined();

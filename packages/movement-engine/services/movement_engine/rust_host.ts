@@ -885,6 +885,7 @@ const recordedKinds = z.discriminatedUnion('kind', [
     kind: z.literal('write'),
     outcome: z.enum(['landed', 'not_landed', 'failed']),
     writeIndex: z.number().int().nonnegative().optional(),
+    into: z.strictObject({ name: z.string(), path: z.array(z.string()) }).optional(),
     modes: z.record(z.string(), z.enum(['fill', 'append', 'append-missing'])).optional(),
     values: recordedValue.optional(),
     error: recordedValue.optional(),

@@ -595,16 +595,20 @@ impl Run<'_> {
         if let Some(name) = &run.function.self_name {
             at.declare(name.clone(), Binding::Closure(run.function.closure.clone().expect("a function with a name of its own is a closure")));
         }
+        let address = run.address.iter(index);
         for (position, param) in run.function.params.iter().enumerate() {
             // `values[name] ?? null`.
             let value = match values.get(position) {
                 Some(value) if !value.is_nullish() => value.clone(),
                 _ => Js::Null,
             };
-            at.declare(param.name.clone(), crate::record::bind_value(value, Some(Trail::default()), false));
+            let bound = crate::record::bind_value(value, Some(Trail::default()), false);
+            // Recorded, each parameter is set in the member's own scope, as
+            // a walk's name is in its iteration's.
+            self.record_within(&address, |recorder| TraceEntry::Assign { name: param.name.clone(), value: recorder.admitted(recorder.value(&bound)) });
+            at.declare(param.name.clone(), bound);
         }
         self.enter_parameters(run.entries.clone(), &run.function.params, &at).await?;
-        let address = run.address.iter(index);
         let body = async {
             let named = run.function.named.as_deref();
             let flow = self.within_named_call(named, self.body(&run.function.body, &at, &address, &run.function.path, 0)).await?;

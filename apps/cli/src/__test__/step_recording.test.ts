@@ -4,7 +4,8 @@
 // which binds a line worded by `lib/greeting`, writes it under a condition,
 // sleeps, and writes a follow-up; `by_hand` fires `lib/greeting`'s `croak` as
 // `frog`. A CLI run records nothing new unless `--record` says so, and keeps
-// its level for its resume.
+// its level for its resume. Over movements/graph_recording, `graphloop`
+// fills a graph it built from a function `map` calls, then maps over it.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -122,6 +123,37 @@ test("a library two movements import is named by one hash, its text's", () => {
     const files = opening.files as Array<{ file: string; path: string | null }>;
     assert.deepEqual(files.find((file) => file.path === 'lib/greeting'), { file: greeting, path: 'lib/greeting' });
   }
+});
+
+test('listen-fire run --record values names the graph each write fills and binds each member of a map', () => {
+  const dir = project('graph_recording');
+  const run = lf(dir, 'run', 'graphloop', '--record', 'values');
+  assert.equal(run.code, 0, run.out);
+  const runId = /^run (\S+) /m.exec(run.out)?.[1] ?? '';
+  const { text, json } = shown(dir, runId);
+  // Each member's parameter is placed at the `map` that binds it.
+  inOrder(text, [
+    /^ {2}graphloop:13 {2}set s = "a"$/m,
+    /^ {2}graphloop:11 {2}write not_landed into bag\/entries \{"name":"a"\}$/m,
+    /^ {2}graphloop:13 {2}set s = "b"$/m,
+    /^ {2}graphloop:11 {2}write not_landed into bag\/entries \{"name":"b"\}$/m,
+    /^ {2}graphloop:13 {2}set s = "c"$/m,
+    /^ {2}graphloop:11 {2}write not_landed into bag\/entries \{"name":"c"\}$/m,
+    /^ {2}graphloop:14 {2}set e = \{"name":"a"\}$/m,
+    /^ {2}graphloop:14 {2}set e = \{"name":"b"\}$/m,
+    /^ {2}graphloop:14 {2}set e = \{"name":"c"\}$/m,
+  ]);
+  const writes = json.run.trace.filter((entry) => entry.kind === 'write');
+  assert.deepEqual(
+    writes.map((entry) => entry.into),
+    ['a', 'b', 'c'].map(() => ({ name: 'bag', path: ['entries'] })),
+  );
+  // At places the graph is still named; no parameter is bound.
+  const placed = lf(dir, 'run', 'graphloop', '--record', 'places');
+  assert.equal(placed.code, 0, placed.out);
+  const placedText = shown(dir, /^run (\S+) /m.exec(placed.out)?.[1] ?? '').text;
+  assert.match(placedText, /^ {2}graphloop:11 {2}write not_landed into bag\/entries$/m);
+  assert.doesNotMatch(placedText, /set [se]\b/);
 });
 
 test('listen-fire run --record refuses another level by name', () => {
