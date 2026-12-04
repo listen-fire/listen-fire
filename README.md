@@ -1,11 +1,11 @@
 <!-- hero:start -->
 # Listen-Fire
 
-**The automation language for agents.**
+**A scripting language for proactive AI.**
 
-Your agent acts when you ask it to. Most of what you want done happens when you aren't asking: an email arrives, it's 8:30, a deal moves stage. Waking the agent for each of those costs a model call every time, and no two calls do quite the same thing.
+**Asking your agent to do the same job over and over is just delegation. Let it automate.** It writes a short script, and the script runs every morning, or whenever an email arrives or a deal moves stage. Reliable and efficient.
 
-With Listen-Fire you ask once. You tell your agent:
+You ask once. You tell your agent:
 
 > Every weekday at 8:30, post the GitHub notifications that need me to Slack as one message.
 
@@ -45,10 +45,22 @@ GitHub needs you:
 • acme/web: Move settings to the new layout (review_requested) https://github.com/acme/web/pull/318
 ```
 
-You can read off the program exactly what it can reach: your GitHub notifications and the issues and pull requests they're about, and one Slack channel. It never holds a key; the engine does. Nothing in a notification can add a step or reach anything else.
+You can read off the program exactly what it can reach: your GitHub notifications and the issues and pull requests they're about, and one Slack channel. Your keys are kept outside the program, so it has nothing to leak. Nothing in a notification can add a step or reach anything else.
 
 All of that output is real. [`examples/github-triage`](examples/github-triage) reproduces it from a clone, with stand-ins for GitHub and Slack and no accounts.
 <!-- hero:end -->
+
+## Why a new language
+
+A general purpose language can read files, open connections and look around the machine it runs on. That is what it was designed for. A script your agent wrote a minute ago has been reviewed by nobody, so running it takes a lot of trust or a sandbox. Listen-Fire is designed for that script.
+
+| A general purpose language | Listen-Fire |
+|---|---|
+| The script can reach anything on the machine. | The program can only reach the systems you connect, and you decide what it may do. |
+| Your keys sit inside the script, where they can leak. | Your keys are kept outside the program, so it has nothing to leak. |
+| Every system has a different API to learn. | Every system is read and written the same way. |
+| Retries, backoff and paging have to be written into every script. | Retries, backoff and paging are built in. The program only says what you want to happen. |
+| The script can't know what is in your CRM, so it has to check everything. | Listen-Fire knows your real fields and stages, so the program is short and mistakes are caught before it runs. |
 
 ## How it works
 
@@ -94,11 +106,11 @@ run efde8ee1-… hello:hello completed — 0 write(s), 0 trace entries
 
 **What it connects to:** Slack, email and Gmail, WhatsApp, Telegram, Attio, Affinity, Airtable, Google Sheets, Google Drive, Dropbox, Granola meeting notes, GitHub, Stripe, a schedule, and your own system through a module ([connect anything](#connect-anything)).
 
-**Where it runs:** as one binary on your machine; as the same binary split into a web-facing service and on-demand workers on cloud compute that can scale to zero; or inside your own Node or Rust product ([deploy options](#deploy-options)).
+**Where it runs:** as one binary on your machine; as the same binary split into a web-facing service and on-demand workers on cloud compute that can scale to zero; inside your own Node or Rust product; or as a web app for your whole team on your own servers ([deploy options](#deploy-options)).
 
 ## Reading a program
 
-A program **listens** to something and **fires** a named function in response. That is the whole shape of a program, and it is where the name comes from. In the program above, `listen to cron-[t:Ticks WHERE t.Schedule == …]-> fire triage` runs `triage` every weekday at 8:30.
+A program **listens** to something and **fires** a named function in response. In the program above, `listen to cron-[t:Ticks WHERE t.Schedule == …]-> fire triage` runs `triage` every weekday at 8:30.
 
 Each system appears to the program as a graph of records joined by edges:
 - `gh-[n:Notifications WHERE …]->` is "my GitHub notifications that match", walked one at a time as `n`.
@@ -121,7 +133,7 @@ The fund's programs do what the example above does, and then what the language i
 
 **Inside your product.** The engine runs in your own Node process as WebAssembly, with your product defined as one more system a program can read and write, each customer as a tenant, and every outside call answered by a host you build. [`docs/embedding.md`](docs/embedding.md) is the guide and [`examples/embed-saas`](examples/embed-saas) is a small HTTP app with an end-to-end test. The engine is a Rust crate too: [`examples/rust-embed`](examples/rust-embed) runs programs from a Rust host with its own tests.
 
-**The hosted platform.** The web app, the API, the review pages and the agent connector that run programs for teams are a separate repository, `lf-platform`, in the same GitHub organisation.
+**For a whole team, on your own servers.** [`lf-platform`](https://github.com/listen-fire/lf-platform) adds a web app, sign-in, review pages and a connector your team's agents use to write and run programs. It starts with one Docker command, and `--demo` runs it with sample data and no API keys. [Its self-hosting guide](https://github.com/listen-fire/lf-platform/blob/main/deploy/SELF_HOSTING.md) has the details.
 
 ## Talking to it from agents
 
@@ -134,11 +146,11 @@ An agent's loop with `listen-fire`:
 3. `listen-fire check`: every diagnostic names the rule it broke, with the file and line.
 4. `listen-fire run --event <recorded-event.json>`, or `--dry-run`, to see what the program would do; `listen-fire runs show <run-id>` to read the trace.
 
-The hosted platform exposes the same handbook, the search, and save, run and inspect to agents over MCP (the Model Context Protocol), so an agent in a chat can author and run a program without a terminal. For editors, `listen-fire lsp` is a language server over stdio; [`docs/editor-zed.md`](docs/editor-zed.md) wires it into Zed.
+The platform exposes the same handbook, the search, and save, run and inspect to agents over MCP (the Model Context Protocol), so an agent in a chat can author and run a program without a terminal. For editors, `listen-fire lsp` is a language server over stdio; [`docs/editor-zed.md`](docs/editor-zed.md) wires it into Zed.
 
 ## Connect anything
 
-The engine knows no system. Everything a program touches is a module: a separate program that presents one system as records joined by links, and that handles its sign-in, rate limits and paging. A project installs the modules it needs (`listen-fire connect @lf/attio`), and a program imports only what is installed. Two sources are built in and need nothing: `manual`, a run you start by hand, and `cron`, a schedule.
+Every system connects through a module: a small separate program that presents the system as records joined by links, and handles its sign-in, rate limits and paging. A project installs the modules it needs (`listen-fire connect @lf/attio`), and a program imports only what is installed. Two sources are built in and need nothing: `manual`, a run you start by hand, and `cron`, a schedule.
 
 The ready-made modules in this repository today, each a starting point rather than a fixture of the language:
 
@@ -161,9 +173,9 @@ The ready-made modules in this repository today, each a starting point rather th
 | `evertrace` | Evertrace |
 | `dealroom` | Dealroom |
 
-Any other system is a module away. A module is an HTTP server speaking a [versioned protocol](docs/contracts/adapter-protocol.md), in whatever language you like: [`examples/lf-acme`](examples/lf-acme) is a CRM adapter in one JavaScript file, and [`examples/rust-module`](examples/rust-module) serves an adapter and a plugin from Rust. A project reaches a module through a folder in `externals/` that says how: a command the host starts, a URL already serving, or a package.
+To connect any other system, write a module. A module is an HTTP server speaking a [versioned protocol](docs/contracts/adapter-protocol.md), in whatever language you like: [`examples/lf-acme`](examples/lf-acme) is a CRM adapter in one JavaScript file, and [`examples/rust-module`](examples/rust-module) serves an adapter and a plugin from Rust. A project reaches a module through a folder in `externals/` that says how: a command the host starts, a URL already serving, or a package.
 
-The same holds for everything else the engine needs. Where runs are stored, which models answer `ai(…)`, where files go, what settles whether two records are the same, how workers are woken: each is a [slot](docs/core-slots.md) a module fills, with a default that needs no setup and an alternative you can swap in or write. Plugins add functions a program can call: `@lf/pdf` renders one, and [`examples/lf-custom-plugin`](examples/lf-custom-plugin) adds your own.
+Everything else the engine needs plugs in the same way: where runs are stored, which models answer `ai(…)`, where files go, how two records are judged the same, and how workers are woken. Each is a [slot](docs/core-slots.md) with a default that needs no setup and an alternative you can swap in or write. Plugins add functions a program can call: `@lf/pdf` renders one, and [`examples/lf-custom-plugin`](examples/lf-custom-plugin) adds your own.
 
 ## Repository layout
 
