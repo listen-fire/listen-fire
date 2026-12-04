@@ -177,6 +177,18 @@ To connect any other system, write a module. A module is an HTTP server speaking
 
 Everything else the engine needs plugs in the same way: where runs are stored, which models answer `ai(…)`, where files go, how two records are judged the same, and how workers are woken. Each is a [slot](docs/core-slots.md) with a default that needs no setup and an alternative you can swap in or write. Plugins add functions a program can call: `@lf/pdf` renders one, and [`examples/lf-custom-plugin`](examples/lf-custom-plugin) adds your own.
 
+## Why a graph
+
+Every API is different: its IDs, its paging and filters, how one record points to another, and how it reports a change. Listen-Fire hides those differences by showing every system the same way, as records joined by named edges. That gives a program one way to write each thing it does, whatever the system:
+
+- **Read:** `gh-[n:Notifications WHERE n.Reason == "mention"]->` says which records you want, not how to fetch them.
+- **Follow:** ``n-[:`Pull Request`]->`` goes from a record to a related one, with no ID to handle.
+- **Write:** `write channel-[:Messages]-> { … }` adds a message to a channel.
+- **Listen:** `listen to crm-[:Companies]->-[c:Changes WHERE c.Kind == "created"]-> fire stamp` runs when a company is created.
+- **Wait:** `press = await msg-[:Interactions]->` pauses a run until someone responds to the message, minutes or days later.
+
+Because every edge has a name, the checker rejects one a system doesn't have, and you can read from a program exactly what it touches before it runs. Listen-Fire is not a graph database: it has no graph algorithms, and following an edge gives you records.
+
 ## Repository layout
 
 This repository is the language: the parser, checker and engine (Rust, compiled to WebAssembly), the `listen-fire` command, the modules that connect systems, and the embedding kit. It serves the language of its own release; upgrading an older program is the platform's.
