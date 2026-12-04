@@ -3,7 +3,7 @@
 
 **A scripting language for proactive AI.**
 
-**Asking your agent to do the same job over and over is just delegation. Let it automate.** It writes a short script, and the script runs every morning, or whenever an email arrives or a deal moves stage. Reliable and efficient.
+**Asking your agent to do the same job over and over is just delegation. Let it automate.** The agent writes a short script, which runs every morning, or whenever an email arrives or a deal moves stage. Reliable and efficient.
 
 You ask once. You tell your agent:
 

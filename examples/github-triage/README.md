@@ -4,7 +4,7 @@ You ask your agent:
 
 > Every weekday at 8:30, post the GitHub notifications that need me (review requests and mentions) to Slack as one message.
 
-It writes a program, and the program runs every morning with no model, at no cost. If the agent gets a field wrong, the checker says so before anything runs.
+The agent writes a program, which runs every morning with no model, at no cost. If the agent gets a field wrong, the checker says so before anything runs.
 
 All the output below is real. You can reproduce it from a clone with no accounts: a fake GitHub and a fake Slack stand in for the real ones.
 
