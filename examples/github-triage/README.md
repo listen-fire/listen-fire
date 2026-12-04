@@ -4,7 +4,7 @@ You ask your agent:
 
 > Every weekday at 8:30, post the GitHub notifications that need me (review requests and mentions) to Slack as one message.
 
-It writes a program. The checker catches its mistake before anything runs. Then the program runs every morning with no model, at no cost.
+It writes a program, and the program runs every morning with no model, at no cost. If the agent gets a field wrong, the checker says so before anything runs.
 
 All the output below is real. You can reproduce it from a clone with no accounts: a fake GitHub and a fake Slack stand in for the real ones.
 
@@ -33,30 +33,6 @@ listen to cron-[t:Ticks WHERE t.Schedule == "30 8 * * 1-5"]-> fire triage   # we
 - `Notifications` is your unread inbox on GitHub.
 - A notification has no link of its own. The link is on the pull request or issue it is about, so the program walks there.
 - When nothing needs you, it posts nothing.
-
-## The checker catches a wrong field
-
-The agent's first draft used GitHub's JSON name for the link, `html_url` (`mistakes/triage_wrong_field.mvt`):
-
-```
-    url = coalesce(n-[:`Pull Request`]->.html_url, n-[:Issue]->.html_url, "")
-```
-
-`listen-fire check` refuses it, and lists the fields a pull request and an issue really have:
-
-```
-$ listen-fire check
-…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Pull Request has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, Draft, Merged, Merged At, Requested Reviewers, Head Ref, Base Ref
-…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Issue has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, State Reason, Comment Count
-1 file(s), 2 error(s)
-```
-
-Nothing ran and nothing called GitHub. The agent reads the list and writes `` `HTML URL` ``:
-
-```
-$ listen-fire check
-1 file(s), 0 error(s)
-```
 
 ## Run it, offline
 
@@ -110,6 +86,30 @@ listen-fire serve
 - Or run `listen-fire drain --until-idle` from your own scheduler. A morning missed while nothing ran fires once on the next drain.
 - For 08:30 where you are, add a zone beside the schedule: `{ schedule: "30 8 * * 1-5", timezone: "Europe/London" }`.
 
+## If the agent gets a field wrong
+
+The agent sees GitHub's real fields before it writes: `listen-fire catalog` lists them. Suppose it used GitHub's JSON name for the link anyway, `html_url` (`mistakes/triage_wrong_field.mvt`):
+
+```
+    url = coalesce(n-[:`Pull Request`]->.html_url, n-[:Issue]->.html_url, "")
+```
+
+`listen-fire check` refuses it, and lists the fields a pull request and an issue really have:
+
+```
+$ listen-fire check
+…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Pull Request has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, Draft, Merged, Merged At, Requested Reviewers, Head Ref, Base Ref
+…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Issue has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, State Reason, Comment Count
+1 file(s), 2 error(s)
+```
+
+Nothing ran and nothing called GitHub. The agent reads the list and writes `` `HTML URL` ``:
+
+```
+$ listen-fire check
+1 file(s), 0 error(s)
+```
+
 ## Against real GitHub and Slack
 
 You need:
@@ -132,6 +132,6 @@ listen-fire serve                                         # then every weekday m
 ## What is here
 
 - `movements/triage.mvt`: the program.
-- `mistakes/triage_wrong_field.mvt`: the first draft the checker refuses. It sits outside `movements/`, so the project checks clean. To see the refusal, copy it over `movements/triage.mvt`, run `listen-fire check`, then copy the program back.
+- `mistakes/triage_wrong_field.mvt`: the program with a wrong field, which the checker refuses. It sits outside `movements/`, so the project checks clean. To see the refusal, copy it over `movements/triage.mvt`, run `listen-fire check`, then copy the program back.
 - `events/tick.json`: one 08:30 tick, for `listen-fire run --event`.
 - `demo/`: the fakes, seeded with a morning's inbox. `apps/cli/src/__test__/github_triage_example.test.ts` drives this folder end to end against the same fakes, so this page cannot drift from what `listen-fire` does.
