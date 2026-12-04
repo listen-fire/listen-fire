@@ -29,20 +29,20 @@ function triage(t: <cron-[:Ticks]->>) {
 listen to cron-[t:Ticks WHERE t.Schedule == "30 8 * * 1-5"]-> fire triage
 ```
 
-Its first draft used GitHub's JSON name for the link, and `listen-fire check` refused it before anything ran:
-
-```
-$ listen-fire check
-movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Pull Request has no field 'html_url' — it has: Number, Title, … HTML URL, …
-```
-
-The agent fixed it from that list. Now every weekday it posts this, with no model and no tokens:
+Now every weekday it posts this, with no model and no tokens:
 
 ```
 GitHub needs you:
 • acme/api: Retry webhook deliveries with backoff (review_requested) https://github.com/acme/api/pull/42
 • acme/api: Webhook retries double-charge on timeout (mention) https://github.com/acme/api/issues/57
 • acme/web: Move settings to the new layout (review_requested) https://github.com/acme/web/pull/318
+```
+
+The agent gets it right because it sees the real fields of your systems before it writes a line: `listen-fire catalog` lists them. If it does get one wrong, `listen-fire check` says what is wrong and what would work, before anything runs:
+
+```
+$ listen-fire check
+movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Pull Request has no field 'html_url' — it has: Number, Title, … HTML URL, …
 ```
 
 You can read off the program exactly what it can reach: your GitHub notifications and the issues and pull requests they're about, and one Slack channel. Your keys are kept outside the program, so it has nothing to leak. Nothing in a notification can add a step or reach anything else.
