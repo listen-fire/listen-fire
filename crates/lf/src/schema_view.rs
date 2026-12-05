@@ -42,7 +42,7 @@ impl SchemaView {
     }
 
     pub(crate) fn read_only(&self) -> bool {
-        !self.edges.iter().chain(self.records.iter().flat_map(|record| &record.described.edges)).any(|edge| edge.can.write)
+        !self.edges.iter().chain(self.records.iter().flat_map(|record| &record.described.edges)).any(|edge| edge.can.write || edge.can.update)
     }
 
     /// Where a walk or a listen starts: `-[:Ticks]-> Tick [fires]`.
@@ -233,6 +233,19 @@ mod tests {
         let mut out = Vec::new();
         SchemaView::of("c", &Js::parse(schema.as_bytes()).unwrap()).unwrap().lines(&mut out);
         out
+    }
+
+    #[test]
+    fn a_module_that_only_changes_records_in_place_is_not_read_only() {
+        let theme = r#"{"positions":{"Theme":{"properties":{"Name":"text","Banner":"text"},"edges":{}}},
+              "collections":{"Theme":{"target":"Theme","listenable":true}},
+              "writableRoots":{},
+              "updateShapes":{"Theme":{"fields":{"Banner":"text"},"resultShape":{"externalId":"text","Name":"text","Banner":"text"}}},
+              "supportsInPlaceUpdate":true}"#;
+        let view = |schema: &str| SchemaView::of("c", &Js::parse(schema.as_bytes()).unwrap()).unwrap();
+        assert!(!view(theme).read_only());
+        let without_update = theme.replace(r#""supportsInPlaceUpdate":true"#, r#""supportsInPlaceUpdate":false"#);
+        assert!(view(&without_update).read_only());
     }
 
     #[test]

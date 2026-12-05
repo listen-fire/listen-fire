@@ -470,6 +470,22 @@ fn fields_and_edges_carry_the_catalog_s_marks() {
     assert!(hover.contents.starts_with("```movement\nc-[:Messages]-> Message [w fires]\n```"), "{}", hover.contents);
 }
 
+/// A type its module only changes in place: the edge carries `u`, and the
+/// hover says so.
+#[test]
+fn an_edge_to_a_type_changed_in_place_says_so_on_hover() {
+    let catalog = r#"{"adapters":{"page":{"canFire":false,"constructionArgs":[],"schemas":{"":{
+  "positions":{"Theme":{"properties":{"Name":"text","Banner":"text"},"edges":{}}},
+  "collections":{"Theme":{"target":"Theme","listenable":true}},
+  "writableRoots":{},
+  "updateShapes":{"Theme":{"fields":{"Banner":"text"},"resultShape":{"externalId":"text","Name":"text","Banner":"text"}}},
+  "supportsInPlaceUpdate":true}}}},"credentials":{},"plugins":{}}"#;
+    let service = Service::new(CatalogSnapshot::load(catalog).unwrap());
+    let text = "p = connect #page\nx = p-[:Theme]->\n";
+    let hover = service.hover(text, after(text, "p-[:The", 0)).unwrap();
+    assert!(hover.contents.starts_with("```movement\np-[:Theme]-> Theme [r u fires]\n```\nTheme records in p. You can change them in place here."), "{}", hover.contents);
+}
+
 /// Affinity's list entries: one type, told apart by `listName`, a list's own
 /// fields on its member.
 const LISTS_CATALOG: &str = r#"{"adapters":{"wa":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{

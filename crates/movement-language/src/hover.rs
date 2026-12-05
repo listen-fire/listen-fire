@@ -511,7 +511,12 @@ fn edge_card(position: &Position, edge: &str, receiver_name: &str) -> Option<Str
     };
     let there = described(landing);
     let mut lines: Vec<String> = found.description.clone().or_else(|| there.description.clone()).into_iter().collect();
-    let writable = if found.can.write { " You can write new ones here." } else { "" };
+    let writable = match (found.can.write, found.can.update) {
+        (true, true) => " You can write new ones here, and change them in place.",
+        (true, false) => " You can write new ones here.",
+        (false, true) => " You can change them in place here.",
+        (false, false) => "",
+    };
     lines.push(match record_of(landing) {
         Some((record, connection)) => format!("{record} records in {connection}.{writable}"),
         None => format!("Lands on {}.{writable}", describe_position(landing)),
