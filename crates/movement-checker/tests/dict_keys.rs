@@ -23,7 +23,7 @@ fn a_key_that_may_answer_nothing_is_refused() {
     for op in ["List.groupBy", "List.keyBy"] {
         let found = check(&format!("  by = {op}([\"a\", \"b\"], (s) => s == \"a\" ? null : s)\n  return count(by)"));
         assert_eq!(codes(&found), [("MOV_DICT_KEY_MAY_BE_ABSENT", None)], "{op}: {found:?}");
-        assert!(found[0].message.contains("coalesce("), "{}", found[0].message);
+        assert!(found[0].message.contains("?? "), "{}", found[0].message);
     }
 }
 

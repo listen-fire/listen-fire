@@ -403,8 +403,8 @@ fn absent_number_message(ty: &Ty, source: Option<&str>, reader: &NumberReader) -
         NumberReader::Param { builtin, param } => format!("{builtin}'s '{param}' takes a number"),
     };
     let remedy = match source {
-        Some(s) => format!("Guard it ('if ({s} != null) {{ … }}'), or fall back to a value that is always there ('coalesce({s}, 0)')"),
-        None => "Guard it with a '!= null' test, or fall back to a value that is always there ('coalesce(…, 0)')".to_string(),
+        Some(s) => format!("Guard it ('if ({s} != null) {{ … }}'), or fall back to a value that is always there ('{s} ?? 0')"),
+        None => "Guard it with a '!= null' test, or fall back to a value that is always there ('… ?? 0')".to_string(),
     };
     format!("{subject} ({shown}), and {needs}. {remedy}.")
 }
@@ -419,7 +419,7 @@ fn absent_members_message(element: &Ty, source: Option<&str>, builtin: &str) -> 
     };
     let xs = source.unwrap_or("…");
     format!(
-        "{subject} ({}), and {builtin} reads an absent member as 0. Drop the absent members first ('{builtin}(MULTI({xs}))' or '{builtin}(filter({xs}, (x) => x != null))'), or fill them ('{builtin}(map({xs}, (x) => coalesce(x, 0)))').",
+        "{subject} ({}), and {builtin} reads an absent member as 0. Drop the absent members first ('{builtin}(MULTI({xs}))' or '{builtin}(filter({xs}, (x) => x != null))'), or fill them ('{builtin}(map({xs}, (x) => x ?? 0))').",
         spell_type(element)
     )
 }

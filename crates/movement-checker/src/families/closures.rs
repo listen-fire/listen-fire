@@ -632,7 +632,7 @@ impl Checker<'_> {
             if matches!(returned, Some(Ty::MaybeAbsent(_) | Ty::Absent)) {
                 self.push(crate::diagnostic::Diagnostic::error(
                     codes::DICT_KEY_MAY_BE_ABSENT,
-                    format!("'{spelling}' files each member under its key, and this key may answer nothing, which fails the run when it does. Give it a fallback: `coalesce(…, \"none\")`."),
+                    format!("'{spelling}' files each member under its key, and this key may answer nothing, which fails the run when it does. Give it a fallback: `… ?? \"none\"`."),
                     arm_span(&op.r#fn),
                 ));
             }

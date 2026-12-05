@@ -54,3 +54,10 @@ fn mixing_with_or_and_and_needs_parentheses() {
     let found = check("  return (i.Text ?? i.Other) || \"x\"");
     assert!(!codes(&found).contains(&"MOV_EXPR_PARSE"), "{found:?}");
 }
+
+#[test]
+fn a_remedy_is_written_with_the_operator() {
+    let found = check("  xs = [i]\n  return keyBy(xs, (x) => x.Text)");
+    let key = found.iter().find(|d| d.code == "MOV_DICT_KEY_MAY_BE_ABSENT").unwrap_or_else(|| panic!("{found:?}"));
+    assert!(key.message.contains("Give it a fallback: `… ?? \"none\"`") && !key.message.contains("coalesce"), "{}", key.message);
+}

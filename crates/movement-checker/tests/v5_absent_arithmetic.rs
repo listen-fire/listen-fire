@@ -31,11 +31,11 @@ fn absent(body: &str) -> Vec<(&'static str, String)> {
 }
 
 fn guarded(name: &str) -> String {
-    format!("Guard it ('if ({name} != null) {{ … }}'), or fall back to a value that is always there ('coalesce({name}, 0)').{SEE}")
+    format!("Guard it ('if ({name} != null) {{ … }}'), or fall back to a value that is always there ('{name} ?? 0').{SEE}")
 }
 
 fn unnamed() -> String {
-    format!("Guard it with a '!= null' test, or fall back to a value that is always there ('coalesce(…, 0)').{SEE}")
+    format!("Guard it with a '!= null' test, or fall back to a value that is always there ('… ?? 0').{SEE}")
 }
 
 fn none() -> Vec<(&'static str, String)> {
@@ -78,7 +78,7 @@ fn under_5_a_builtins_number_parameter_refuses_one() {
 fn under_5_a_fold_refuses_a_list_that_may_hold_an_absent_member() {
     assert_eq!(
         absent("  ys = map(xs, (x) => Number.parse(t))\n  s = List.sum(ys)"),
-        vec![("error", format!("'ys' may hold an absent member ({MAYBE}), and List.sum reads an absent member as 0. Drop the absent members first ('List.sum(List.compact(ys))' or 'List.sum(filter(ys, (x) => x != null))'), or fill them ('List.sum(map(ys, (x) => coalesce(x, 0)))').{SEE}"))]
+        vec![("error", format!("'ys' may hold an absent member ({MAYBE}), and List.sum reads an absent member as 0. Drop the absent members first ('List.sum(List.compact(ys))' or 'List.sum(filter(ys, (x) => x != null))'), or fill them ('List.sum(map(ys, (x) => x ?? 0))').{SEE}"))]
     );
     assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = List.max(ys)").len(), 1);
 }
