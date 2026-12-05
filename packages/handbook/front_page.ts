@@ -71,7 +71,7 @@ export const TS_EXCEPT: readonly FrontEntry[] = [
   {
     anchor: 'functions-not-methods',
     title: 'Functions, not methods',
-    text: 'No methods: a dot reads a field, or a namespace\'s function (`Text.upper(s)`). Core functions are unqualified (`map`, `count`, `first`, `coalesce`).',
+    text: 'No methods: a dot reads a field, or a namespace\'s function (`Text.upper(s)`). Core functions are unqualified (`map`, `count`, `first`, `only`).',
   },
   {
     anchor: 'calls',
@@ -87,7 +87,7 @@ export const TS_EXCEPT: readonly FrontEntry[] = [
   {
     anchor: 'maybe-absent',
     title: 'Absent, not undefined',
-    text: 'No `undefined` or `??`. What may be missing (`first`, `only`, `xs[i]`, `extractOne`, a named `match`) is `T | absent`. `x?.F` reads through it, absent when `x` is; `x.F` and arithmetic are refused until narrowed: `if (x == null) { fail("…") }`, `coalesce(x, fallback)`, `Field ?: x`.',
+    text: 'No `undefined`. What may be missing (`first`, `only`, `xs[i]`, `extractOne`, a named `match`) is `T | absent`. `x?.F` reads through it, absent when `x` is; `x.F` and arithmetic are refused until narrowed: `if (x == null) { fail("…") }`, `x ?? fallback`, `Field ?: x`.',
     example: {
       body: 'co = only(crm-[c:Companies WHERE c.Name == m.Subject]->)\nif (co == null) { fail("no company ${m.Subject}") }',
     },
@@ -116,13 +116,13 @@ export const CONCEPTS: readonly FrontEntry[] = [
     title: 'Connect each system once',
     text: 'Connect a system once, naming its adapter and the stored connection it signs in with (``gh = connect `@lf/github` using my_github``); neither is imported. What `only` returns may be missing: test it. A channel found by name takes its post inside its block.',
     example: {
-      file: 'gh = connect `@lf/github` using my_github\nmail = connect `@lf/gmail` using team_mail\nchat = connect `@lf/slack` using team_chat\n\nfunction `Assigned`(n: <gh-[:Notification]->>) {\n  issue = only(n-[:Issue]->)\n  if (issue == null) { fail("not an issue") }\n  write mail-[:Messages]-> { To: ["ops@example.com"], Subject: "Assigned", Body: issue.Title }\n  chat-[ch:Channels WHERE ch.Name == "general"]-> {\n    write ch-[:Messages]-> { Message: issue.Title }\n  }\n}\n\nlisten to gh-[n:Notifications WHERE n.Reason == "assign"]-> fire `Assigned`',
+      file: 'gh = connect `@lf/github` using my_github\nmail = connect `@lf/gmail` using team_mail\nchat = connect `@lf/slack` using team_chat\n\nlisten to gh-[n:Notifications WHERE n.Reason == "assign"]-> {\n  issue = only(n-[:Issue]->)\n  if (issue == null) { fail("not an issue") }\n  write mail-[:Messages]-> { To: ["ops@example.com"], Subject: "Assigned", Body: issue.Title }\n  chat-[ch:Channels WHERE ch.Name == "general"]-> {\n    write ch-[:Messages]-> { Message: issue.Title }\n  }\n}',
     },
   },
   {
     anchor: 'graph-and-paths',
     title: 'Systems are graphs; paths are values',
-    text: '`crm-[:Companies]->` is a path to its records; `-[c:Companies WHERE c.Name == n]->` filters the hop. A `listen` fires a function whose one parameter is the record it lands on, typed by its record type (`<gh-[:Notification]->>`), not by the walk.',
+    text: '`crm-[:Companies]->` is a path to its records; `-[c:Companies WHERE c.Name == n]->` filters the hop. A `listen` runs its block per record it lands on, bound to the last hop\'s alias (`n`). A `fire`d function takes it, typed by record type (`<gh-[:Notification]->>`), not by the walk.',
   },
   {
     anchor: 'identity',

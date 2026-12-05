@@ -24,11 +24,7 @@ if (exists(msg-[:Attachments]->)) { … }
 
 ### coalesce
 
-`coalesce(a, b, …)` → the first argument with a value, present whenever at least one argument is unconditionally present (a literal, or anything already known to be there). It stops at the first argument that has a value and never evaluates the rest, so a later argument that calls a model, reads a file or fails the run does nothing when an earlier one is present. A `coalesce` whose arguments might *all* be empty is itself `T | absent` and discharges nothing.
-
-```
-Name: coalesce(msg-[:Sender]->.Name, msg-[:Sender]->.Email, "unknown")
-```
+`coalesce(a, b, …)` → the first argument with a value: `a ?? b ?? …` written as a call. Write the operator (`a ?? b`, under *Operators and indexing*).
 
 ### count
 
@@ -116,9 +112,17 @@ Category: ai("one of: bug, feature, question — for: ${msg.Subject}", { tier: "
 line = domain != null ? "${domain}" : ""
 ```
 
+### a ?? b
+
+`a ?? b` → `a` when it has a value, else `b`, as in TypeScript (an empty text is a value). Present whenever one side is unconditionally present (a literal, or anything already known to be there); `a ?? b ?? c` takes the first with a value. It stops at the first side that has one, so a later side that calls a model, reads a file or fails the run does nothing when an earlier one is present. It is typed as either side: `n ?? "n/a"` is a number or a text. Beside `||` or `&&` it needs parentheses, as in TypeScript: `(a ?? b) || c`.
+
+```
+Name: msg-[:Sender]->.Name ?? msg-[:Sender]->.Email ?? "unknown"
+```
+
 ### unary minus
 
-`-x` → `number` — arithmetic negation. The operand must already be a number that is there: coerce first if it isn't (`-coalesce(Number.parse(x), 0)`), and narrow or `coalesce` one that may be absent. Parenthesise a sub-expression the same as any arithmetic: `-(a + b)`.
+`-x` → `number` — arithmetic negation. The operand must already be a number that is there: coerce first if it isn't (`-(Number.parse(x) ?? 0)`), and narrow one that may be absent or give it a fallback with `??`. Parenthesise a sub-expression the same as any arithmetic: `-(a + b)`.
 
 ```
 delta = -(after - before)
@@ -126,7 +130,7 @@ delta = -(after - before)
 
 ### remainder
 
-`a % b` → `number` — same precedence as `*` and `/`, left-associative. TypeScript semantics: the sign follows the dividend (`-7 % 20` is `-7`, not `13`). Both operands must already be numbers that are there (narrow or `coalesce` one that may be absent), the same rule every arithmetic operator has; division by zero answers `null`.
+`a % b` → `number` — same precedence as `*` and `/`, left-associative. TypeScript semantics: the sign follows the dividend (`-7 % 20` is `-7`, not `13`). Both operands must already be numbers that are there (narrow one that may be absent, or give it a fallback with `??`), the same rule every arithmetic operator has; division by zero answers `null`.
 
 ```
 leftover = amount % batch_size
@@ -302,7 +306,7 @@ batches = Number.ceil(count(rows) / 50)
 
 ### Number.parse
 
-`Number.parse(value)` → `number | absent` — coerces text to a number, and is absent when the text is no number. Guard it (`n != null`) or give it a fallback (`coalesce`, `?:`) where a value is required.
+`Number.parse(value)` → `number | absent` — coerces text to a number, and is absent when the text is no number. Guard it (`n != null`) or give it a fallback (`??`, `?:`) where a value is required.
 
 ```
 n = Number.parse(msg.Subject) ?: 0
@@ -522,7 +526,7 @@ byId = List.keyBy(co-[p:People]->, (p) => { return p.Email })
 `List.distinct(list)` → a list, always present — each member once, two members the same when `==` says so. The members are plain values (text, numbers, dates): a walk already reaches each record once. Each is kept where it first appears, so an ordered list stays in order; a walk's members, which come in no order, stay in none, and need a `sort` before `first`, `Text.join` or `reduce`.
 
 ```
-owners = sort(List.distinct(map(open, (t) => coalesce(t.Assignee, "Unassigned"))))
+owners = sort(List.distinct(map(open, (t) => t.Assignee ?? "Unassigned")))
 ```
 
 ## Dict
@@ -532,8 +536,8 @@ owners = sort(List.distinct(map(open, (t) => coalesce(t.Assignee, "Unassigned"))
 `Dict.keys(dict)` → a list of `text`, always present — each key once, in no order (a dict holds its keys as a set, as a walk answers its records). `sort` it before `first`, `Text.join` or `reduce`; each is refused on it unsorted.
 
 ```
-by    = List.groupBy(open, (t) => coalesce(t.Assignee, "Unassigned"))
-lines = map(sort(Dict.keys(by)), (k) => "${k}: ${count(coalesce(by[k], []))}")
+by    = List.groupBy(open, (t) => t.Assignee ?? "Unassigned")
+lines = map(sort(Dict.keys(by)), (k) => "${k}: ${count(by[k] ?? [])}")
 ```
 
 ### Dict.values

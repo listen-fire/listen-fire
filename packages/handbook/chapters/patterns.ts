@@ -15,7 +15,7 @@ Something arrives, a record is created or updated, the team is told.
 person = write crm-[:People]-> {
   unique by (Email)
   Email: msg.From
-  Name:  coalesce(ai("the sender's name, cleaned — no email address, no 'via', no company suffix: \${msg.From}"), msg.From)
+  Name:  ai("the sender's name, cleaned — no email address, no 'via', no company suffix: \${msg.From}") ?? msg.From
 }
 
 intake = only(chat-[ch:Channels WHERE ch.Name == "intake"]->)
@@ -23,7 +23,7 @@ if (intake == null) { fail("no #intake channel") }
 write intake-[:Messages]-> { Message: "New sender: \${msg.From} (\${person.externalId})" }
 \`\`\`
 
-Key the identity on something actually carried in the message, so a second arrival updates rather than duplicates. The \`ai()\` touch is a micro-judgement — tidying a display name; pulling an entity *out of* the prose would be an \`extract\` job — and it is wrapped in \`coalesce\` because \`Name\` is required and a judgement can come back with nothing.
+Key the identity on something actually carried in the message, so a second arrival updates rather than duplicates. The \`ai()\` touch is a micro-judgement — tidying a display name; pulling an entity *out of* the prose would be an \`extract\` job — and it falls back with \`??\` because \`Name\` is required and a judgement can come back with nothing.
 
 ### multi-target
 
@@ -70,7 +70,7 @@ write record-[:Files]-> { File: pdf.render(digest) }
 A schedule fires, a query gathers, a message goes out. The tick carries nothing you need — the query is the input.
 
 \`\`\`
-function \`Weekly Digest\`(t: <cron-[:Ticks]->>) {
+listen as "Weekly digest" to cron-[k:Ticks WHERE k.Schedule == "0 9 * * 1"]-> {
   lines = crm-[c:Companies WHERE c.\`Created At\` WITHIN 7d ORDER BY c.\`Created At\` DESC LIMIT 20]-> {
     return "- \${c.Name}"
   }
@@ -79,8 +79,6 @@ function \`Weekly Digest\`(t: <cron-[:Ticks]->>) {
   if (ops == null) { fail("no #ops channel") }
   write ops-[:Messages]-> { Message: "New this week:\\n\${Text.join(lines, "\\n")}" }
 }
-
-listen as "Weekly digest" to cron-[k:Ticks WHERE k.Schedule == "0 9 * * 1"]-> fire \`Weekly Digest\`
 \`\`\`
 
 ### sections-from-a-type
@@ -97,9 +95,9 @@ node Finding: "each company mentioned" {
 
 function \`Thesis Recap\`(go: <manual-[:Invocation]->>) {
   found    = extract([go.Text], Finding)
-  rows     = map(found, (f) => { return { thesis: coalesce(f.thesis, "Consumer"), line: f.headline } })
+  rows     = map(found, (f) => { return { thesis: f.thesis ?? "Consumer", line: f.headline } })
   by       = List.groupBy(rows, (r) => r.thesis)
-  sections = map(members(<Thesis>), (th) => "\${th}: \${count(coalesce(by[th], []))} found")
+  sections = map(members(<Thesis>), (th) => "\${th}: \${count(by[th] ?? [])} found")
 
   ops = only(chat-[ch:Channels WHERE ch.Name == "ops"]->)
   if (ops == null) { fail("no #ops channel") }
@@ -122,7 +120,7 @@ lines   = map(sort(Dict.keys(by)), (a) => "\${a}: \${count(by[a])}")
 
 - \`Dict.keys(by)\` is each author once, in no order, as a walk answers its records. The \`sort\` is what puts the lines in order for \`Text.join\`; \`first\`, \`Text.join\` and \`reduce\` are refused on it unsorted.
 - \`by[a]\` may be absent, as any lookup by a computed key is; \`count\` of nothing is \`0\`. \`Dict.entries(by)\` hands each key with its group instead: \`map(sort(Dict.entries(by), (e) => e.key), (e) => "\${e.key}: \${count(e.value)}")\`.
-- A key that may be missing takes a fallback, or the checker refuses it (the run would fail on it): \`List.groupBy(open, (t) => coalesce(t.Assignee, "Unassigned"))\`.
+- A key that may be missing takes a fallback, or the checker refuses it (the run would fail on it): \`List.groupBy(open, (t) => t.Assignee ?? "Unassigned")\`.
 - The distinct values alone are \`List.distinct(authors)\`, kept in the order they first appear.
 - When the keys are a type's values, *sections-from-a-type* walks them instead, so a key nothing matched still gets its line.
 
@@ -169,7 +167,7 @@ node Company: "each company this message is about" {
 }
 
 pages     = vcUrlRetrieval(msg.Body)
-content   = [msg.Body, ...map(pages, (p) => coalesce(p.text, ""))]
+content   = [msg.Body, ...map(pages, (p) => p.text ?? "")]
 companies = extract(content, Company, { tier: "careful" })
 
 map(companies, (c) => {
@@ -281,9 +279,9 @@ node Finding: "each company mentioned" {
 
 function \`Thesis Recap\`(go: <manual-[:Invocation]->>) {
   found    = extract([go.Text], Finding)
-  rows     = map(found, (f) => { return { thesis: coalesce(f.thesis, "Consumer"), line: f.headline } })
+  rows     = map(found, (f) => { return { thesis: f.thesis ?? "Consumer", line: f.headline } })
   by       = List.groupBy(rows, (r) => r.thesis)
-  sections = map(members(<Thesis>), (th) => "\${th}: \${count(coalesce(by[th], []))} found")
+  sections = map(members(<Thesis>), (th) => "\${th}: \${count(by[th] ?? [])} found")
 
   ops = only(chat-[ch:Channels WHERE ch.Name == "ops"]->)
   if (ops == null) { fail("no #ops channel") }
@@ -420,7 +418,7 @@ node Company: "each company this message is about" {
 
 function \`Extract And Connect\`(msg: <inbox-[:Emails]->>) {
   pages     = vcUrlRetrieval(msg.Body)
-  content   = [msg.Body, ...map(pages, (p) => coalesce(p.text, ""))]
+  content   = [msg.Body, ...map(pages, (p) => p.text ?? "")]
   companies = extract(content, Company, { tier: "careful" })
 
   map(companies, (c) => {

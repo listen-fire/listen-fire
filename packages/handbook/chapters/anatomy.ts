@@ -11,17 +11,15 @@ Write a file (extension \`.mvt\`) in four passes, top to bottom: imports, constr
 inbox = connect \`@lf/email\`
 crm   = connect \`@lf/attio\` using acme_main
 
-function \`Inbound Intake\`(msg: <inbox-[:Emails]->>) {
+listen as "Inbound Intake" to inbox-[e:Emails WHERE e.Key == "intake"]-> {
   write crm-[:Companies]-> {
     unique by (Name)
-    Name: msg.Subject
+    Name: e.Subject
   }
 }
-
-listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire \`Inbound Intake\`
 \`\`\`
 
-Imports name the plugins and the other files' declarations the file uses; \`connect\` turns a system, named by its adapter, into the concrete graph ("instance") you read and write; declarations hold the automations, record structures, and file-scope values; \`listen\` lines wire an automation to what fires it (see the listeners chapter). Comments start with \`#\`.
+Imports name the plugins and the other files' declarations the file uses; \`connect\` turns a system, named by its adapter, into the concrete graph ("instance") you read and write; declarations hold record structures, file-scope values, and the functions more than one place uses; a \`listen\` says what fires an automation, and holds it in the block on its path (see the listeners chapter). Comments start with \`#\`.
 
 ### imports
 
@@ -289,7 +287,7 @@ function \`Intake\`(msg: <inbox-[:Emails]->>) {
   doc = \`Email To Doc\`(msg)
   doc-[f:files]-> {
     write drive-[:Files]-> {
-      Name: coalesce(f.name, "untitled")
+      Name: f.name ?? "untitled"
       Note: doc.title
     }
   }
@@ -448,7 +446,7 @@ function \`Intake\`(msg: <inbox-[:Emails]->>) {
   doc-[f:files]-> {
     write crm-[:Companies]-> {
       unique by (Name)
-      Name:        coalesce(f.name, "untitled")
+      Name:        f.name ?? "untitled"
       Description: doc.title
     }
   }
@@ -537,7 +535,7 @@ function \`Store\`(d: <Doc>) {
 }
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
-  \`Store\`(graph<Doc> { Title: m.Subject, files: m-[a:Attachments]-> { Label: coalesce(a.Name, "untitled") } })
+  \`Store\`(graph<Doc> { Title: m.Subject, files: m-[a:Attachments]-> { Label: a.Name ?? "untitled" } })
 }
 `,
     },

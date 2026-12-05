@@ -26,14 +26,12 @@ Run a function when a record arrives, only for some arrivals
 search: listen trigger event fire arrival webhook on new when filter where notification subscribe react
 
 ```program
-function `Assigned`(n: <gh-[:Notification]->>) {
+listen as "Assigned" to gh-[n:Notifications WHERE n.Reason == "assign"]-> {
   return n.Title
 }
-
-listen to gh-[n:Notifications WHERE n.Reason == "assign"]-> fire `Assigned`
 ```
 
-The function's one parameter is typed by the record the walk lands on.
+The block runs once per arrival, with `n` the record the walk lands on; listens that share one function `fire` it instead (`listen to … fire f`).
 
 ### run-on-a-schedule
 
@@ -41,11 +39,9 @@ Run on a schedule
 search: cron schedule every monday daily weekly hourly timer tick recurring periodic time of day
 
 ```program
-function `Weekly`(t: <cron-[:Ticks]->>) {
+listen as "Weekly" to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> {
   return t.`Fired at`
 }
-
-listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> fire `Weekly`
 ```
 
 `cron` is always there and is never connected; the schedule is a five-field cron line.
@@ -56,11 +52,9 @@ Run by hand, with text or files handed in
 search: manual run ad hoc invoke invocation backfill paste text button on demand test input
 
 ```program
-function `Import`(i: <manual-[:Invocations]->>) {
+listen as "Import" to manual-[i:Invocations]-> {
   return Text.split(i.Text, "\n")
 }
-
-listen to manual-[:Invocations]-> fire `Import`
 ```
 
 `listen-fire run Import --text "…"` fires it.
@@ -71,11 +65,9 @@ Run on each new message in one chat channel
 search: slack channel message listen trigger chat messages new message room arrives
 
 ```program
-function `Support`(msg: <chat-[:Message]->>) {
+listen as "Support" to chat-[ch:Channels WHERE ch.Name == "general"]->-[msg:Messages]-> {
   write msg-[:Replies]-> { Message: "On it." }
 }
-
-listen to chat-[ch:Channels WHERE ch.Name == "general"]->-[msg:Messages]-> fire `Support`
 ```
 
 ### run-when-a-run-fails
@@ -86,11 +78,9 @@ search: failure failed error alert monitor watch run failed notify on error
 ```file
 sys = connect `@lf/system`
 
-function `Report`(e: <sys-[:Event]->>) {
+listen as "Report" to sys-[e:Events WHERE e.Kind == "Run Failed"]-> {
   return "${e.Automation} failed: ${e.Reason}"
 }
-
-listen to sys-[e:Events WHERE e.Kind == "Run Failed"]-> fire `Report`
 ```
 
 ### read-what-an-arrival-is-about
@@ -151,7 +141,7 @@ function `Track Vendor`(i: <manual-[:Invocations]->>) {
 }
 ```
 
-`?:` is about the record's field, not the value: a value that may be missing needs `coalesce` first.
+`?:` is about the record's field, not the value: a value that may be missing needs a fallback with `??` first.
 
 ### create-only-if-missing
 
@@ -483,7 +473,7 @@ search: missing absent null undefined optional fallback default coalesce empty o
 
 ```body
 file = only(m-[a:Attachments WHERE a.Name == "notes.txt"]->)
-size = coalesce(file?.Size, 0)
+size = file?.Size ?? 0
 ```
 
 What may be missing (`first`, `only`, `xs[i]`, an optional field) must be given a fallback or tested.
@@ -496,7 +486,7 @@ search: optional chaining question dot safe navigation field of maybe absent nul
 ```program
 function `Title`(n: <gh-[:Notification]->>) {
   title = only(n-[:Issue]->)?.Title
-  return coalesce(title, n.Title)
+  return title ?? n.Title
 }
 ```
 
@@ -640,10 +630,10 @@ search: dict dictionary map lookup key value object keyed by record index name t
 ```body
 labels = { bug: "Bug report", ask: "Question" }
 by     = List.keyBy(m-[:Attachments]->, (a) => a.Name)
-note   = coalesce(by["notes.txt"]?.Name, labels.ask)
+note   = by["notes.txt"]?.Name ?? labels.ask
 ```
 
-A lookup may find nothing, so it is read through `?.` or `coalesce`.
+A lookup may find nothing, so it is read through `?.` or given a fallback with `??`.
 
 ### extract-fields
 
@@ -744,12 +734,11 @@ search: stripe payment failed failure invoice listen decline card billing custom
 ```file fake
 pay = connect `@lf/stripe` using stripe_account
 
-function `Payment Failed`(c: <pay-[:InvoiceChange]->>) {
+listen as "Payment Failed" to pay-[:Invoices]->-[c:Changes WHERE c.Kind == "payment_failed"]-> {
   invoice = only(c-[:Invoice]->)
   if (invoice == null) { fail("a payment failure with no invoice") }
   return invoice.`Customer Email`
 }
-listen to pay-[:Invoices]->-[c:Changes WHERE c.Kind == "payment_failed"]-> fire `Payment Failed`
 ```
 
 The invoice is one hop along the change's `Invoice` edge; read its `Amount Due`, `Currency` and `Hosted Invoice URL` the same way.

@@ -55,7 +55,7 @@ The substance of a dealflow message is in the deck, and a deck arrives two ways.
 
 \`\`\`
 decks     = vcUrlRetrieval(msg.Body, { email: "deals@acme.test" })
-content   = [msg.Body, ...msg-[a:Attachments]->.File, ...map(decks, (d) => coalesce(d.text, ""))]
+content   = [msg.Body, ...msg-[a:Attachments]->.File, ...map(decks, (d) => d.text ?? "")]
 companies = extract(content, Company, { tier: "careful" })
 \`\`\`
 
@@ -90,7 +90,7 @@ node Introducer: "the person who sent or forwarded this message to us" {
 
 function \`Log Dealflow\`(msg: <inbox-[:Emails]->>) {
   decks     = vcUrlRetrieval(msg.Body, { email: "deals@acme.test" })
-  content   = [msg.Body, ...msg-[a:Attachments]->.File, ...map(decks, (d) => coalesce(d.text, ""))]
+  content   = [msg.Body, ...msg-[a:Attachments]->.File, ...map(decks, (d) => d.text ?? "")]
   companies = extract(content, Company, { tier: "careful" })
   introducer = extractOne(content, Introducer, { tier: "careful" })
 

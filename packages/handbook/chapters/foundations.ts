@@ -120,7 +120,7 @@ These hold everywhere, in every chapter, and are not restated per situation:
   \`-[…]->\` it reads like SQL (\`WHERE\`, \`AND\`, \`ORDER BY\`), and a field is
   read through the alias (\`c.Name\`).
 - Built-ins are always there: core words in lower case (\`map\`, \`filter\`,
-  \`count\`, \`first\`, \`coalesce\`, \`ai\`, \`fail\`) and namespaces in PascalCase
+  \`count\`, \`first\`, \`only\`, \`ai\`, \`fail\`) and namespaces in PascalCase
   (\`Text.trim\`, \`Number.round\`, \`Date.today\`, \`List.sum\`). Only adapters,
   plugins and credentials are imported.
 - Backticks wrap any name that isn't a bare identifier: a field with spaces

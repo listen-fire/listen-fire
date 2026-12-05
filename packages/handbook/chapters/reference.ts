@@ -27,7 +27,7 @@ node Lead: "each lead" { Name: <text> "their name" }   # described: \`extract(co
 node Contact extends Lead { Email: <text> }    # Lead's fields and nested nodes, then its own; redefining one is refused
 type Thesis = <"Consumer" | "Infra">           # a written set of values: an annotation, and an extract constraint
 
-listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire intake  # the one way an automation runs
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> { … }  # the one way an automation runs: a block, or \`fire\` a function
 \`Log Lead\`(graph<Lead> { Name: msg.Subject })  # call a function; arguments are positional
 doc = \`Email To Doc\`(msg)                      # a call's value: what the callee returned
 function \`Label\`(name: <text>, tags: <text[]>, cfg: <{ prefix: text, suffix?: text }>) { … }   # value parameters; convention: data, then a function, then a settings record last
@@ -49,7 +49,7 @@ Types **always** wear angle brackets; positions, scalar values, and handles **ne
 - No brackets: write targets (\`write crm-[:Companies]->\`), traversal hops and edge names, \`unique by\` components, call arguments, per-family answer types (a \`Check\` answers boolean, a \`Provide\` answers whatever its \`Answer Type\` names — no bracket-generic syntax).
 - Primitives: \`<text>\`, \`<number>\`, \`<boolean>\`, \`<date>\`, \`<datetime>\`, \`<file>\`, \`<json>\`. Borrowed path: \`<instance-[:record_type]->.field>\`. An extract or declared field may add \`| null\` (\`<text | null>\`): a missing one arrives null.
 - One of several record types: \`n: <crm-[:Memo]-> | crm-[:Remark]->>\` takes a Memo or a Remark. It reads, walks and writes only what every member has, and takes a value of any member, or of a union whose every member it holds. \`is\` narrows it: \`if (n is <crm-[:Memo]->>) { … n.Mood … } else { … n.Tone … }\`, and below an arm that always returns or fails, it is the rest.
-- A walk off a union lands the same way: where a Person's \`Notes\` land on a Memo and a Company's on a Remark, \`crm-[:Subjects]->-[n:Notes]->\` lands a Memo or a Remark, narrowed by \`is\` as above. So is a \`? :\` or \`coalesce\` of records of different types.
+- A walk off a union lands the same way: where a Person's \`Notes\` land on a Memo and a Company's on a Remark, \`crm-[:Subjects]->-[n:Notes]->\` lands a Memo or a Remark, narrowed by \`is\` as above. So is a \`? :\` or \`??\` of records of different types.
 - Declared refinement: \`type Thesis = <"Consumer" | "Infra">\` at file scope, then \`<Thesis>\` anywhere a type goes. It constrains an extraction to those values, tells the model which to pick from, and flags a literal that is not one of them; the values are ordinary text everywhere else.
 - \`<json>\` is a **structured value** — an object or list literal written verbatim into a field that takes one (a system's own rich-message document; its chapter names the field). Opaque: pass it through, never operate on it. Keys inside an object literal are comma-separated; a write body's fields are newline-separated.
 
@@ -64,11 +64,12 @@ Types **always** wear angle brackets; positions, scalar values, and handles **ne
 ### operators-and-functions
 
 - Compare: \`==\` \`!=\` \`<\` \`<=\` \`>\` \`>=\`. Binding is \`=\` (never a comparison). Logic outside walk brackets: \`&&\` \`||\` \`!\`, \`x != null\`, \`exists(walk)\` or \`exists(x)\`, \`rec is <type>\`. Inside walk brackets the logic is SQL: \`AND\` \`OR\` \`NOT\` \`CONTAINS\` \`IN\` \`IS\`; a function is spelled as outside them (\`Text.lower(c.Name)\`, \`exists(c-[:Team]->)\`), and a field is read through the alias.
+- Fall back: \`a ?? b\` is \`a\` when it has a value, else \`b\` (an empty text is a value), typed as either side (\`n ?? "n/a"\` is a number or a text). Beside \`&&\` or \`||\` it needs parentheses, as in TypeScript.
 - Containment outside brackets: \`Text.includes(x, "pdf")\` on text, \`List.includes(xs, v)\` on a list.
 - \`is\` also takes a declared node (\`rec is <Contact>\`): true when the record carries every field that structure declares — nested nodes don't gate it, extras allowed. Narrows the same way.
-- Aggregates / lists: \`Text.concat(a, b)\`, \`coalesce(a, b)\` (the first that has a value, as \`??\`: an empty text is a value, so \`coalesce(pr.Body, pr.Title)\` answers an empty body; typed as \`a ?? b\`, so \`coalesce(n, \"n/a\")\` is a number or a text, and is no number), \`only(…)\` (the one that matched — fails the run on more than one), \`count(…)\` (a walk or a list), \`List.sum(…)\`, \`List.avg(…)\` (always present), \`List.min(…)\`, \`List.max(…)\` (\`T | absent\`), \`List.from(…)\`, \`List.compact(a, b)\` (flat, nulls dropped), \`Text.join(list, ", ")\`, \`sort(list)\` / \`sort(list, { order: "desc" })\` / \`sort(list, (r) => r.score)\` / \`sort(list, (r) => r.score, { order: "desc" })\`, \`[a, b]\` (list literal). \`Text.join\` / \`first\` / \`List.last\` / \`xs[n]\` need a sequence: a \`sort\`, an \`ORDER BY\` on the hop, or a relationship the source keeps in order.
+- Aggregates / lists: \`Text.concat(a, b)\`, \`only(…)\` (the one that matched — fails the run on more than one), \`count(…)\` (a walk or a list), \`List.sum(…)\`, \`List.avg(…)\` (always present), \`List.min(…)\`, \`List.max(…)\` (\`T | absent\`), \`List.from(…)\`, \`List.compact(a, b)\` (flat, nulls dropped), \`Text.join(list, ", ")\`, \`sort(list)\` / \`sort(list, { order: "desc" })\` / \`sort(list, (r) => r.score)\` / \`sort(list, (r) => r.score, { order: "desc" })\`, \`[a, b]\` (list literal). \`Text.join\` / \`first\` / \`List.last\` / \`xs[n]\` need a sequence: a \`sort\`, an \`ORDER BY\` on the hop, or a relationship the source keeps in order.
 - Dicts: \`{ k: v }\` (dict literal, text keys only), \`d.k\` or \`d["k"]\` (lookup — present for a key the literal wrote, refused for one it did not, \`T | absent\` for a computed key or a dict of unknown shape). \`xs[n]\` — a number index, \`T | absent\`, same ordering need as \`first\`.
-- Calls nest inside any expression and run left to right, arguments before the callee; \`c ? a : b\`, \`&&\`, \`||\` and \`coalesce\` short-circuit; a call that may wait is only for a statement on its own line. A list literal is a tuple and can splice with \`...list\` (including a walk read for a field, \`...m-[a:Attachments]->.File\`). \`Json.stringify(value)\` writes a value out as text for a prompt.
+- Calls nest inside any expression and run left to right, arguments before the callee; \`c ? a : b\`, \`&&\`, \`||\` and \`??\` short-circuit; a call that may wait is only for a statement on its own line. A list literal is a tuple and can splice with \`...list\` (including a walk read for a field, \`...m-[a:Attachments]->.File\`). \`Json.stringify(value)\` writes a value out as text for a prompt.
 - Value iteration (each takes a function, \`(member) => { return … }\` or \`(member) => expression\`): \`map(list, f)\` and \`map(list, f, { onError: "warn", concurrency: 4, initialConcurrency: 1 })\` (alone may skip \`return\`; legal as a bare statement too; \`filter\` takes the same settings), \`filter(list, f)\`, \`reduce(list, f, start)\` (needs an ordered list; \`f\` is \`(carried, member)\`), \`List.groupBy(list, key)\` → dict of lists, \`List.keyBy(list, key)\` → dict of members (a repeated key fails the run); \`Dict.keys(d)\`, \`Dict.values(d)\`, \`Dict.entries(d)\` → a dict's keys, values or \`{ key, value }\` entries, in no order; \`List.distinct(list)\` → each value once, in first-seen order. The function may \`await\`: each member waits on its own, and the op finishes once every member has.
 - \`members(<T>)\` — a closed type's values, in declaration order. Refused on a known-values (open) field.
 - Value-level conditional: \`cond ? a : b\` (the \`if\` statement branches statements).
@@ -166,14 +167,13 @@ Field ?: d                                 # '?:' takes a maybe-absent value, no
 ### listeners
 
 \`\`\`
-listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire intake
-listen as "Nightly digest" to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> fire \`Weekly Digest\`
-listen to crm-[:Companies]->-[c:Changes WHERE c.Kind == "created"]-> fire \`On New\`
-listen to crm-[:Companies]->-[c:Changes WHERE c.Kind IN ["created", "updated"]]-> fire mirror
-listen to manual-[:Invocations]-> fire \`On Run\`      # manual / on-demand, always connected
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> { … }      # e is what landed
+listen as "Nightly digest" to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> { … }
+listen to crm-[:Companies]->-[c:Changes WHERE c.Kind == "created"]-> fire \`On New\`   # a function several listens fire
+listen to manual-[go:Invocations]-> { … }      # manual / on-demand, always connected
 \`\`\`
 
-A listen is a traversal from a connection, ending on an edge its system announces arrivals on; the fired function's parameter is typed by what lands (\`<cron-[:Ticks]->>\`). An edge every team shares (\`Ticks\`, \`Emails\`) needs a \`WHERE\` naming its values. The \`as\` alias goes right after \`listen\`, before \`to\`. A manual run *is* the submit-text/files channel: the fired function's parameter (\`go: <manual-[:Invocation]->>\`) holds it, so read \`go.Text\` and traverse \`go-[:Files]->.File\` (both optional). Pausing = commenting the \`listen\` line out. There is no \`run\` statement.
+A listen is a traversal from a connection, ending on an edge its system announces arrivals on. Its block runs once per arrival: the last hop's alias is what landed, typed by the path (an earlier hop's alias is not in it). The block takes the listen's \`as\` name, else its path, and nothing else calls it. Where several listens run one automation, \`fire\` a function instead; its parameter is typed by what lands (\`<cron-[:Ticks]->>\`). An edge every team shares (\`Ticks\`, \`Emails\`) needs a \`WHERE\` naming its values. The \`as\` alias goes right after \`listen\`, before \`to\`. A manual run *is* the submit-text/files channel: what landed (\`go\`) holds it, so read \`go.Text\` and traverse \`go-[:Files]->.File\` (both optional). Pausing = commenting the \`listen\` line out. There is no \`run\` statement.
 
 ### reviews
 

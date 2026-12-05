@@ -38,7 +38,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 `,
     },
     {
-      construct: 'coalesce and exists (including a walk WHERE form)',
+      construct: '?? and exists (including a walk WHERE form)',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/email\`
@@ -48,7 +48,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   if (exists(m-[a:Attachments WHERE a.Name CONTAINS "pdf"]->)) {
     write crm-[:Companies]-> {
       unique by (\`Name\`)
-      Name: coalesce(m.From, "unknown")
+      Name: m.From ?? "unknown"
     }
   }
 }
@@ -69,7 +69,7 @@ function m(evt: <crm-[:CompanyChange]->>) {
     oldest = List.last(sort(names))
     head   = sort(names)[0]
     write co {
-      Description: "\${n} people, \${Text.join(sort(names), ", ")}, \${coalesce(owner?.Name, "no CEO")}, \${coalesce(newest, "")}/\${coalesce(oldest, "")}/\${coalesce(head, "")}"
+      Description: "\${n} people, \${Text.join(sort(names), ", ")}, \${owner?.Name ?? "no CEO"}, \${newest ?? ""}/\${oldest ?? ""}/\${head ?? ""}"
     }
   }
 }
@@ -90,7 +90,7 @@ function m(evt: <crm-[:CompanyChange]->>) {
     highest = List.max(amounts)
     write co {
       \`Team Size\` ?: total
-      Description: "\${average}/\${coalesce(Text.from(lowest), "")}/\${coalesce(Text.from(highest), "")}"
+      Description: "\${average}/\${Text.from(lowest) ?? ""}/\${Text.from(highest) ?? ""}"
     }
   }
 }
@@ -166,11 +166,11 @@ crm  = connect \`@lf/attio\` using acme
 function \`Cut A Document\`(go: <manual-[:Invocation]->>) {
   go-[f:Files]-> {
     text   = File.read(f.File)
-    pieces = Text.chunks(coalesce(text, ""), { size: 40000, overlap: 2000 })
+    pieces = Text.chunks(text ?? "", { size: 40000, overlap: 2000 })
     company = write crm-[:Companies]-> {
       unique by (\`Name\`)
-      Name:          coalesce(first(pieces), "untitled")
-      \`Team Size\` ?: Number.parse(coalesce(first(pieces), ""))
+      Name:          first(pieces) ?? "untitled"
+      \`Team Size\` ?: Number.parse(first(pieces) ?? "")
     }
     write company-[:Files]-> {
       File: pdf.render(Text.join(pieces, "\\n"))
@@ -196,7 +196,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   today  = Date.today("Europe/Berlin")
   win    = DateTime.at(today, "07:00", "Europe/Berlin")
   ref    = Text.regexExtract(m.Subject, "(DEAL-\\\\d+)")
-  amount = coalesce(Currency.numberFromFigure(m.Body), 0)
+  amount = Currency.numberFromFigure(m.Body) ?? 0
   company = write crm-[:Companies]-> {
     unique by (\`Name\`)
     Name:        Text.slug(m.Subject)
@@ -205,7 +205,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   }
   write company-[:Notes]-> {
     Title:   "Window"
-    Content: "\${coalesce(Date.parse(m.Subject), Date.addDays(today, 7))} / \${Date.daysBetween(today, Date.addDays(today, 7))} / \${Date.format(today, "MMMM D, YYYY")} / \${DateTime.toIso(win)} / \${coalesce(ref, "")} / \${coalesce(Url.host(m.Body), "")} / \${coalesce(Number.format(amount, "compact"), "")} / \${coalesce(Currency.formatFigure(amount, "EUR"), "")}"
+    Content: "\${Date.parse(m.Subject) ?? Date.addDays(today, 7)} / \${Date.daysBetween(today, Date.addDays(today, 7))} / \${Date.format(today, "MMMM D, YYYY")} / \${DateTime.toIso(win)} / \${ref ?? ""} / \${Url.host(m.Body) ?? ""} / \${Number.format(amount, "compact") ?? ""} / \${Currency.formatFigure(amount, "EUR") ?? ""}"
   }
 }
 `,

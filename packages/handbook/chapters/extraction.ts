@@ -40,7 +40,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 - **Content** is a list, read in the order written: text, files (documents read as text, audio transcribed), and records rendered as text with \`Json.stringify(record)\`. A record put in raw is refused when you save. Spread a list of files in with \`...\`.
 - **The shape** is a node declaration: at the top of the file, inside the function or lambda that uses it, or written in place with its header — \`extract(content, node Person: "each person named" { name: <text> "their name" })\`. A shape worked out at run time is refused. Declare a record once and extract it anywhere; \`node X extends Company { … }\` adds fields for a later step (anatomy, *declared-structures*).
 - **The description carries the cardinality**: "each company" yields every one, "the company" one. A record with nothing in any field is dropped. Where a record may genuinely not be there, say so — "the company, if mentioned" — or one gets invented to fill the slot.
-- **Every field is something the model was asked for and may not have found.** A \`<text>\` field it did not find is \`""\`: test \`!= ""\` (a null test on it is refused). A \`<text | null>\` field arrives absent instead. A typed field (\`<number>\`, \`<date>\`, \`<boolean>\`, a set of values) is \`T | absent\`: write it with \`?:\`, fall back with \`coalesce\`, or guard it (expressions, *values-that-may-not-be-there*).
+- **Every field is something the model was asked for and may not have found.** A \`<text>\` field it did not find is \`""\`: test \`!= ""\` (a null test on it is refused). A \`<text | null>\` field arrives absent instead. A typed field (\`<number>\`, \`<date>\`, \`<boolean>\`, a set of values) is \`T | absent\`: write it with \`?:\`, fall back with \`??\`, or guard it (expressions, *values-that-may-not-be-there*).
 - **A field's type is its annotation**: a primitive, a set of values you write (\`type Thesis = …\`), or a system field's type borrowed by path (\`<crm-[:Onboarding]->.Stage>\`). A set tells the model which values to pick from, and a value outside it is flagged when you save. A borrowed option field binds that field's live options, re-read every run. An annotation that disagrees with the field you write it into is flagged.
 - **Nest a \`node\`** when a child only makes sense inside its parent. It arrives attached: walk it with \`c-[p:person]->\`.
 - **The result** is a list of records. Read it with \`map\`, walk nested nodes, and write and link into it as into any record the run built. Each field's evidence names the content item it came from.
@@ -53,7 +53,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 sender = extractOne(content, node Sender: "the company that sent this message" { name: <text> "its name" })
 \`\`\`
 
-- Describe the one thing (\`"the company"\`, not \`"each company…"\`). The result is \`Shape | absent\`; handle it like any maybe-absent value (\`coalesce(sender?.name, "unknown")\`, a guard).
+- Describe the one thing (\`"the company"\`, not \`"each company…"\`). The result is \`Shape | absent\`; handle it like any maybe-absent value (\`sender?.name ?? "unknown"\`, a guard).
 - A reply naming several is tried once more, then the call fails.
 
 A reply that does not fit the shape is tried once more, then the call fails. Inside \`map\`, \`onError: "warn"\` leaves that record out and carries on.
@@ -119,7 +119,7 @@ companies = extract(content, Company, { tier: "careful" })
 detailed = map(companies, (c) => {
   page    = fetchUrl(c.website)
   more    = research(c.name, { context: m.Subject, questions: "what the company does" })
-  details = extractOne([...content, Json.stringify(c), coalesce(page, ""), coalesce(more.dossier, "")], CompanyDetail, { tier: "careful" })
+  details = extractOne([...content, Json.stringify(c), page ?? "", more.dossier ?? ""], CompanyDetail, { tier: "careful" })
   return graph<Detailed> { ...c, ...details }
 }, { initialConcurrency: 1, concurrency: 4, onError: "warn" })
 
@@ -129,9 +129,9 @@ map(detailed, (d) => {
 })
 \`\`\`
 
-- A plugin is imported (\`import { fetchUrl } from plugins\`) and called as a function is: its required input by position, any other in one settings record last (\`research(c.name, { context: m.Subject })\`). It returns a value: \`fetchUrl\` the page's text, \`research\` a record read by name (\`more.summary\`, \`more.dossier\`). Anything it found nothing for is absent, so \`coalesce\` it before it goes into content. Each plugin's own chapter (\`plugin:…\`) says what it takes and returns.
+- A plugin is imported (\`import { fetchUrl } from plugins\`) and called as a function is: its required input by position, any other in one settings record last (\`research(c.name, { context: m.Subject })\`). It returns a value: \`fetchUrl\` the page's text, \`research\` a record read by name (\`more.summary\`, \`more.dossier\`). Anything it found nothing for is absent, so give it a fallback with \`??\` before it goes into content. Each plugin's own chapter (\`plugin:…\`) says what it takes and returns.
 - \`graph<Detailed> { ...c, ...details }\` copies the record and then its detail as a snapshot you can walk and write from; the declaration decides which fields, and a nested node is followed through the record's edge of the same name. A later field wins.
-- \`details\` may be absent, so a field only it supplies may be too. A required field fed from it is refused when you save: declare it \`<text | null>\`, or write it after the spread with a fallback (\`summary: coalesce(details?.summary, "")\`).
+- \`details\` may be absent, so a field only it supplies may be too. A required field fed from it is refused when you save: declare it \`<text | null>\`, or write it after the spread with a fallback (\`summary: details?.summary ?? ""\`).
 - \`{ ...c, ...details }\` builds a dict instead, read with a dot. Use it when nothing needs to walk the result.
 
 ### long-documents
@@ -146,7 +146,7 @@ node Found {
   }
 }
 
-pieces  = Text.chunks(coalesce(File.read(first(docs)), ""), { size: 40000, overlap: 2000 })
+pieces  = Text.chunks(File.read(first(docs)) ?? "", { size: 40000, overlap: 2000 })
 deduped = graph<Found> {}
 
 map(pieces, (p) => {
@@ -253,7 +253,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
     return { ...c, ...details }
   }, { initialConcurrency: 1, concurrency: 4, onError: "warn" })
   map(merged, (d) => {
-    write crm-[:Companies]-> { unique by (FUZZY Name) Name: d.name, Description: coalesce(d.summary, "") }
+    write crm-[:Companies]-> { unique by (FUZZY Name) Name: d.name, Description: d.summary ?? "" }
   })
 
   detailed = map(companies, (c) => {
@@ -261,7 +261,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
     return graph<Detailed> { ...c, ...details }
   })
   map(detailed, (d) => {
-    record = write crm-[:Companies]-> { unique by (FUZZY Name) Name: d.name, Description: coalesce(d.summary, "") }
+    record = write crm-[:Companies]-> { unique by (FUZZY Name) Name: d.name, Description: d.summary ?? "" }
     d-[p:person]-> {
       write record-[:Team]-> { unique by (FUZZY Name) Name: p.name }
     }
@@ -362,7 +362,7 @@ function \`Enrich\`(m: <inbox-[:Emails]->>) {
   detailed = map(companies, (c) => {
     page    = fetchUrl(c.website)
     more    = research(c.name, { context: m.Subject, questions: "what the company does" })
-    details = extractOne([...content, Json.stringify(c), coalesce(page, ""), coalesce(more.dossier, "")], CompanyDetail, { tier: "careful" })
+    details = extractOne([...content, Json.stringify(c), page ?? "", more.dossier ?? ""], CompanyDetail, { tier: "careful" })
     return graph<Detailed> { ...c, ...details }
   }, { initialConcurrency: 1, concurrency: 4, onError: "warn" })
 
@@ -393,7 +393,7 @@ node Found {
 
 function \`Intake Documents\`(go: <manual-[:Invocation]->>) {
   docs    = go-[:Files]->.File
-  pieces  = Text.chunks(coalesce(File.read(first(docs)), ""), { size: 40000, overlap: 2000 })
+  pieces  = Text.chunks(File.read(first(docs)) ?? "", { size: 40000, overlap: 2000 })
   deduped = graph<Found> {}
 
   map(pieces, (p) => {
@@ -427,7 +427,7 @@ function \`Enrich\`(m: <inbox-[:Emails]->>) {
   write crm-[:Companies]-> {
     unique by (FUZZY Name)
     Name:          m.Subject
-    Description ?: coalesce(more.summary, page, deck?.text)
+    Description ?: more.summary ?? page ?? deck?.text
     Domains ?:     more.website
   }
 }
@@ -456,7 +456,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 
   map(companies, (c) => {
     page   = fetchUrl(c.website)
-    detail = extractOne([...content, Json.stringify(c), coalesce(page, "")], Profile, { tier: "careful", effort: "medium" })
+    detail = extractOne([...content, Json.stringify(c), page ?? ""], Profile, { tier: "careful", effort: "medium" })
     write crm-[:Companies]-> {
       unique by (FUZZY Name)
       Name:          c.name
@@ -493,12 +493,12 @@ function \`Enrich\`(m: <inbox-[:Emails]->>) {
     return { ...c, ...details }
   }, { initialConcurrency: 1, concurrency: 4, onError: "warn" })
   map(detailed, (d) => {
-    write crm-[:Companies]-> { unique by (FUZZY Name) Name: d.name, Description: coalesce(d.summary, "") }
+    write crm-[:Companies]-> { unique by (FUZZY Name) Name: d.name, Description: d.summary ?? "" }
   })
 
   sender = extractOne(content, node Sender: "the company that sent this message" { name: <text> "its name" })
-  big    = coalesce(extractOne(content, CompanyDetail)?.employees, 0) > 50
-  write crm-[:Companies]-> { unique by (FUZZY Name) Name: coalesce(sender?.name, "unknown"), Description: big ? "large" : "small" }
+  big    = (extractOne(content, CompanyDetail)?.employees ?? 0) > 50
+  write crm-[:Companies]-> { unique by (FUZZY Name) Name: sender?.name ?? "unknown", Description: big ? "large" : "small" }
 }
 `,
     },

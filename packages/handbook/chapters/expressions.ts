@@ -162,7 +162,7 @@ doubled = map(counts, (x) => x * 2)
 - Calling it does what its body does: a model call or a write in the body counts towards the function that calls it. Binding it does nothing.
 - The name is read exactly as written (\`inc(2)\`, not \`Inc(2)\`). It can't be a core word or a namespace (\`all\`, \`count\`, \`Text\`): the checker refuses the binding and suggests another name. A name holding a plain value is still not callable.
 - A closure that may wait is called on its own line, as a function that waits is, and can be an argument of \`race(f, g)\` or \`all(f, g)\`.
-- **A closure is a value, but not data.** It lives in a variable (\`g = made\` then \`g()\`, a closure a function returns) or a parameter, or is passed as an argument to a parameter that takes one (\`map(xs, (x) => …)\`, \`all(f, g)\`). It is never kept in a list, under a key of a record or map, or in a field: a dot always reads a field. It is never an operand either: \`? :\`, \`coalesce\`, a comparison or interpolation does not take one. The call is typed by what the closure returns, so a record it returns is refused where data goes. Something that may not be a closure is not called.
+- **A closure is a value, but not data.** It lives in a variable (\`g = made\` then \`g()\`, a closure a function returns) or a parameter, or is passed as an argument to a parameter that takes one (\`map(xs, (x) => …)\`, \`all(f, g)\`). It is never kept in a list, under a key of a record or map, or in a field: a dot always reads a field. It is never an operand either: \`? :\`, \`??\`, a comparison or interpolation does not take one. The call is typed by what the closure returns, so a record it returns is refused where data goes. Something that may not be a closure is not called.
 - **A closure's type is written \`<(params) => <return>>\`**, as TypeScript's function type: \`handler: <(c: <Company>) => <text>>\` takes a closure and calls it, so a closure can be handed to a function: \`go(label)\`. A closure fits when it takes what the type hands it and returns what the type returns; one written in place, \`go((c) => c.name)\`, has its parameters typed by the type.
 - A closure is also what \`map\`, \`filter\` and the rest take: pass it inline or by name (\`map(xs, inc)\`).
 
@@ -173,7 +173,7 @@ Because a function's arguments are ordinary expressions, a call can sit inside a
 - A nested call means exactly what binding it to a name first and reading the name means, and it is checked and typed that way. A call that returns text written into a number field is refused. Its effects count towards the function around it.
 - A field reads off any call's result, as it reads off a name: \`lookup(id).email\`. A call whose result may be absent is read with \`?.\`, and the field is absent when the result is: \`extractOne(content, Company)?.name\`, \`first(people)?.Name\`.
 - **Order is left to right, as the text reads.** Every operand before a nested call is read before the call runs, and a call's arguments are all evaluated before its body runs, so \`Text.concat(mark("a"), mark("b"))\` writes \`a\` and then \`b\`.
-- **\`? :\`, \`&&\`, \`||\` and \`coalesce\` short-circuit**, as TypeScript's \`? :\`, \`&&\`, \`||\` and \`??\` do. An operand they do not need is never evaluated, so a call in an arm that is not taken never runs and its writes never happen. \`coalesce(x, only(list))\` does not fail when \`x\` is present, however many values \`list\` holds.
+- **\`? :\`, \`&&\`, \`||\` and \`??\` short-circuit**, as TypeScript's do. An operand they do not need is never evaluated, so a call in an arm that is not taken never runs and its writes never happen. \`x ?? only(list)\` does not fail when \`x\` is present, however many values \`list\` holds.
 - **Suspension is for statements only.** A call that may wait (a function that \`await\`s) is refused inside an expression, because a wait parks the run where it is written and a place inside an expression has nowhere to come back to. Call it on its own line and use the name.
 - **A walk's \`WHERE\`, \`ORDER BY\` and settings are read once per landing**, so a function call, \`map\`, \`filter\`, \`reduce\`, \`List.groupBy\`, \`List.keyBy\` or \`members\` inside one is refused, naming the binding to write instead. A built-in that only computes a value (\`Text.length(p.Name)\`) is fine there.
 
@@ -231,7 +231,7 @@ merged = { ...c, ...details }
 
 - \`...m\` copies a dict's keys into the literal, and \`...r\` copies a record's fields (its values, not its nested nodes), as TypeScript's object spread does. A later key wins over an earlier one, in the order written: \`row.stage\` is \`"Series A"\`.
 - A key written before a spread that always has it is refused when you save, since the spread overwrites it. Move it after the spread to override.
-- A spread of something that may not be there copies nothing when it isn't, so its keys may be absent: with \`details = extractOne(…)\`, \`merged.summary\` is \`text | absent\`. \`coalesce\` it before a field that needs a value.
+- A spread of something that may not be there copies nothing when it isn't, so its keys may be absent: with \`details = extractOne(…)\`, \`merged.summary\` is \`text | absent\`. Give it a fallback with \`??\` before a field that needs a value.
 - A graph literal orders its members the same way: \`graph<Note> { ...v, text: "mine" }\` keeps \`"mine"\`, and \`graph<Note> { text: "mine", ...v }\` is refused when \`v\` always has \`text\`.
 - The result is a dict. Read it with a dot or with \`d[key]\`; a misspelt key is caught when you save.
 - A record read live from a system has no field list in hand, so spreading one into a dict is refused: build the dict from the fields you want. To walk the result, write into it, or check it against a declaration, build a graph instead — \`graph<Detailed> { ...c, ...details }\` copies the record's fields as a snapshot, the declaration deciding which (see *the extraction call* in the extraction chapter).
@@ -240,10 +240,10 @@ merged = { ...c, ...details }
 ### values-that-may-not-be-there
 
 \`\`\`
-Name: coalesce(msg-[:Sender]->.Name, msg-[:Sender]->.Email)
+Name: msg-[:Sender]->.Name ?? msg-[:Sender]->.Email
 \`\`\`
 
-A traversal that yields nothing makes the value empty rather than failing, and \`coalesce\` takes the first of its arguments that has a value (an empty text is one). To test rather than fall back: \`exists(msg-[:Sender]->)\` tells whether a relationship has any records, and \`x != null\` or \`x == null\` tells whether a binding or a field read off one has a value — \`\`Suggested Action\` != null\`, \`channel.Topic == null\`.
+A traversal that yields nothing makes the value empty rather than failing, and \`??\` takes the first side that has a value (an empty text is one). To test rather than fall back: \`exists(msg-[:Sender]->)\` tells whether a relationship has any records, and \`x != null\` or \`x == null\` tells whether a binding or a field read off one has a value — \`\`Suggested Action\` != null\`, \`channel.Topic == null\`.
 
 A separate and stronger thing is a value typed as *possibly not there at all* — \`T | absent\`. That is a real part of the type, not a caution. These produce one:
 
@@ -268,11 +268,11 @@ Four things discharge it, and one of them always fits:
 
 - **Gate on it with a traversal.** A block headed by the landing runs only when the landing is there, and everything inside it knows so: \`q-[a:Response]-> { … }\`.
 - **Test it with \`==\`.** Comparing against \`null\` (\`x == null\` / \`x != null\`) is the dedicated presence test, and the one place \`==\` is deliberately loose: \`null\` and absent mean the same thing here, so it's legal against *any* possibly-missing value. Comparing against a present value works too and narrows the same way (\`if (a.Answer == "pursue") { … }\` is legal even though \`a.Answer\` may be absent). Either way, the arm that took the comparison knows the value is present — and for \`== null\` used as a guard clause (\`if (x == null) { fail("…") }\`), so does everything **after** the \`if\`, not just the arm. A test on a field read off a bound record proves the record and the field (\`if (channel?.Topic != null)\`), so that arm may write off \`channel\` and read \`channel.Topic\`. A test proves the whole path, as TypeScript's does: \`c.Previous.Score != null\` proves \`c.Previous.Score\`, and a field of \`c.Previous\` that has no test of its own stays refused. A call written to the right of a test is checked under it, since a run reaches the call only when the test held: \`exists(c.Previous) && shout(c.Previous.Stage)\`. The value-level form \`x != null ? … : …\` narrows only its first branch. See *narrowing-past-a-guard* in the branching chapter.
-- **Fall back with \`coalesce\`.** \`coalesce(a, b)\` answers the first of its arguments that has a value, so the moment one of them always does — a literal, or anything already known to be there — the result always does too: \`Name: coalesce(only(msg-[:Attachments]->.Name), "no attachment")\`. A \`coalesce\` whose arguments might *all* be empty is itself possibly-empty and is refused in the same places, so the one-argument form discharges nothing at all.
+- **Fall back with \`??\`.** \`a ?? b\` answers the first side that has a value, so the moment one side always does — a literal, or anything already known to be there — the result always does too: \`Name: only(msg-[:Attachments]->.Name) ?? "no attachment"\`. A chain whose sides might *all* be empty is itself possibly-empty and is refused in the same places. Beside \`||\` or \`&&\` it needs parentheses, as in TypeScript: \`(a ?? b) || c\`.
 
-For a list that may hold absent members, drop them (\`List.sum(List.compact(xs))\`) or fill them (\`List.sum(map(xs, (x) => coalesce(x, 0)))\`) before folding.
+For a list that may hold absent members, drop them (\`List.sum(List.compact(xs))\`) or fill them (\`List.sum(map(xs, (x) => x ?? 0))\`) before folding.
 
-Ordered comparisons and arithmetic get no licence from the \`?:\` fill — there is no write field to fill — so either give the value a fallback with \`coalesce\`, or prove presence first (a guard clause, a \`!= null\` test, a traversal gate) and order *inside* the branch — or, for a guard clause, the code after it — that proved it.
+Ordered comparisons and arithmetic get no licence from the \`?:\` fill — there is no write field to fill — so either give the value a fallback with \`??\`, or prove presence first (a guard clause, a \`!= null\` test, a traversal gate) and order *inside* the branch — or, for a guard clause, the code after it — that proved it.
 
 ### helper-families
 
@@ -317,10 +317,10 @@ Read a file the other way — \`File.read(file)\` hands back the text in it, and
 
 \`\`\`
 text   = File.read(f.File)
-pieces = Text.chunks(coalesce(text, ""), { size: 40000, overlap: 2000 })
+pieces = Text.chunks(text ?? "", { size: 40000, overlap: 2000 })
 \`\`\`
 
-- \`File.read\` answers \`text | absent\`, discharged like any other absence — \`coalesce\`, a \`?:\` write field, an \`== null\` guard. Why a file gave nothing back is on the run's own record.
+- \`File.read\` answers \`text | absent\`, discharged like any other absence — \`??\`, a \`?:\` write field, an \`== null\` guard. Why a file gave nothing back is on the run's own record.
 - An extraction reads a file in its content itself. Reach for \`File.read\` where you want the text in hand — to cut it, measure it, or pass it to a plugin.
 - \`Text.chunks(text, { size, overlap })\` hands back a list of text pieces, each at most \`size\` characters and repeating \`overlap\` characters of the one before it. \`unit:\` takes \`"chars"\` and nothing else.
 - Say \`entities\` instead of \`size\` to cut by what a piece is expected to yield — \`Text.chunks(text, { entities: 20 })\` fills each piece with about twenty records' worth of lines, and never splits a line. One of the two is required, and \`overlap\` works with either.
@@ -368,7 +368,7 @@ function \`Roster\`(go: <manual-[:Invocation]->>) {
   ranked = sort(titles, (r) => r.title, { order: "desc" })
   write crm-[:Companies]-> {
     unique by (\`Name\`)
-    Name: coalesce(first(sort(names)), "nobody")
+    Name: first(sort(names)) ?? "nobody"
     Description: "\${count(ranked)} people, \${Text.join(sort(names), ", ")}"
   }
 }
@@ -441,7 +441,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 `,
     },
     {
-      construct: 'coalesce and the built-in function helpers',
+      construct: '?? and the built-in function helpers',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/email\`
@@ -449,7 +449,7 @@ crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
   write crm-[:Companies]-> {
-    Name: coalesce(m.Subject, "unknown")
+    Name: m.Subject ?? "unknown"
     Description: Text.upper(Text.trim(m.Subject))
   }
 }
@@ -587,7 +587,7 @@ crm  = connect \`@lf/attio\` using acme
 function \`Cut A Document\`(go: <manual-[:Invocation]->>) {
   go-[f:Files]-> {
     text   = File.read(f.File)
-    pieces = Text.chunks(coalesce(text, ""), { size: 40000, overlap: 2000 })
+    pieces = Text.chunks(text ?? "", { size: 40000, overlap: 2000 })
     found  = extract(pieces, node Company: "each company named in this text" { name: <text> "the company's name" })
     map(found, (c) => {
       write crm-[:Companies]-> {
@@ -614,7 +614,7 @@ function \`Summarise\`(m: <inbox-[:Emails]->>) {
   bumped  = map(counts, inc)
   both    = inc(inc(3)) + count(doubled) + count(bumped)
   tag     = both > 4 ? shout("big") : "small"
-  name    = coalesce(m.Subject, shout(m.Body))
+  name    = m.Subject ?? shout(m.Body)
   write crm-[:Companies]-> {
     unique by (\`Name\`)
     Name:        name
@@ -670,7 +670,7 @@ function \`Merge\`(m: <inbox-[:Emails]->>) {
     write crm-[:Companies]-> {
       unique by (\`Name\`)
       Name:        d.name
-      Description: "\${row.stage}: \${coalesce(d.summary, "")}"
+      Description: "\${row.stage}: \${d.summary ?? ""}"
     }
   })
 }

@@ -93,7 +93,7 @@ if (r[0] == "approve") { … }
 - \`Value\` is one of the values the buttons were written with, so \`r[0] == "aprove"\` is refused when you save, with a did-you-mean.
 - A value built at run time leaves \`Value\` plain text, with a warning naming the path it was written at (\`Buttons[].Value\`).
 - Which systems carry buttons, and their limits, is in each system's chapter (\`system:slack\`).
-- To take every press, from anyone, each in its own run, write the message with a \`Topic\` beside its \`Buttons\` and listen on the presses: \`listen to chat-[:Channels]->-[m:Messages WHERE m.Topic == "lunch-poll"]->-[:Interactions]-> fire count_vote\`. The run keeps its tally in a table; \`system:slack\` shows the whole poll.
+- To take every press, from anyone, each in its own run, write the message with a \`Topic\` beside its \`Buttons\` and listen on the presses: \`listen to chat-[:Channels]->-[m:Messages WHERE m.Topic == "lunch-poll"]->-[v:Interactions]-> { … }\`. The run keeps its tally in a table; \`system:slack\` shows the whole poll.
 
 ### host-links
 
@@ -115,7 +115,7 @@ function \`Refund Check\`(go: <manual-[:Invocation]->>) {
     () => {
       answer = await form-[:Submissions]->
       if (answer.Approve) {
-        write ops-[:Messages]-> { Message: "Refund approved. \${coalesce(answer.Note, "")}" }
+        write ops-[:Messages]-> { Message: "Refund approved. \${answer.Note ?? ""}" }
       }
       return answer.Approve
     },
@@ -286,7 +286,7 @@ r = race(
   () => { await sleep(1d) },
 )
 
-answered = coalesce(r[0], r[1])
+answered = r[0] ?? r[1]
 if (answered != null) {
   write general-[:Messages]-> { Message: "approved in #\${answered.channel} at \${answered.at}" }
 }
@@ -498,7 +498,7 @@ listen to manual-[:Invocations]-> fire \`Chase The Author\`
 `,
     },
     {
-      construct: 'a race arm handing back WHICH place answered — a dict built in the arm that knows it, the first answered slot taken with coalesce',
+      construct: 'a race arm handing back WHICH place answered — a dict built in the arm that knows it, the first answered slot taken with ??',
       status: 'runs',
       probe: `
 team = connect \`@lf/slack\` using team_workspace
@@ -530,7 +530,7 @@ function \`Which Place Answered\`(go: <manual-[:Invocation]->>) {
     () => { await sleep(1d) },
   )
 
-  answered = coalesce(r[0], r[1])
+  answered = r[0] ?? r[1]
   if (answered != null) {
     general = only(team-[g:Channels WHERE g.Name == "general"]->)
     if (general == null) { fail("no #general channel") }
@@ -857,7 +857,7 @@ function \`Decide By Link\`(go: <manual-[:Invocation]->>) {
     () => {
       answer = await form-[:Submissions]->
       if (answer.Pursue) {
-        write dealflow-[:Messages]-> { Message: "Pursuing. \${coalesce(answer.Note, "")}" }
+        write dealflow-[:Messages]-> { Message: "Pursuing. \${answer.Note ?? ""}" }
       }
       return answer.Pursue
     },
