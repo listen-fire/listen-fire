@@ -1117,7 +1117,7 @@ pub fn type_options_map(typing: &mut Typing, arg: &Expression, contract: &Option
             typing.report(
                 codes::OPTION_INVALID,
                 format!(
-                    "{}: '{key}' is {}, and this may not answer at all — fill it in ('COALESCE(…, 2000)') so the run always has one.",
+                    "{}: '{key}' is {}, and this may not answer at all — fill it in ('… ?? 2000') so the run always has one.",
                     contract.signature, option.summary
                 ),
             );

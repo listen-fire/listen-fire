@@ -1894,7 +1894,7 @@ fn handle_in_field_message(field_name: &str, subject: &str, target: &Ty, value: 
     let repair_text = if takes_data && !direct {
         Some("READ(f)")
     } else if takes_data || matches!(strip_absent(target), Ty::Text) {
-        Some("COALESCE(READ(f), \"\")")
+        Some("READ(f) ?? \"\"")
     } else {
         None
     };

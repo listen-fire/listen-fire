@@ -1210,7 +1210,7 @@ impl Checker<'_> {
             self.report(
                 codes::ABSENT_REQUIRED,
                 format!(
-                    "{shape} needs `{name}` ({}), and {supplier} may be absent ({}) — fall back to a value that is always there ('{name}: COALESCE(…, \"…\")'), or declare the field '<{} | null>' if it may be left empty",
+                    "{shape} needs `{name}` ({}), and {supplier} may be absent ({}) — fall back to a value that is always there ('{name}: … ?? \"…\"'), or declare the field '<{} | null>' if it may be left empty",
                     spell_type(&want),
                     spell_type(have),
                     spell_type(strip_absent(&want))

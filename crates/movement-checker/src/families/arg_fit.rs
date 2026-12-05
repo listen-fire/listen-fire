@@ -509,7 +509,7 @@ impl Checker<'_> {
         if is_maybe_absent(Some(arg_ty)) && !is_maybe_absent(Some(param_ty)) {
             self.report(
                 codes::CALL_ARG_TYPE,
-                format!("{expected}, but {argument} may be absent — fill it first ('COALESCE(x, …)') or declare the parameter as a record key that may be left out ('{{ key?: … }}')"),
+                format!("{expected}, but {argument} may be absent — fill it first ('x ?? …') or declare the parameter as a record key that may be left out ('{{ key?: … }}')"),
                 span,
             );
             return;

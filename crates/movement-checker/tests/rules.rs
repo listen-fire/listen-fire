@@ -33,9 +33,9 @@ fn a_file_combined_into_text_is_refused_from_version_5() {
     assert_eq!(
         check(source),
         [
-            "MOV_FILE_IN_TEXT 2:7-2:17 this is a file, and a file is not text, so it can't be combined into text — its text is File.read(f) ('${coalesce(File.read(f), \"\")}'), or write the file into a field that holds files",
-            "MOV_FILE_IN_TEXT 3:7-3:17 this may be a file, and a file is not text, so it can't be combined into text — its text is File.read(f) ('${coalesce(File.read(f), \"\")}'), or write the file into a field that holds files",
-            "MOV_FILE_IN_TEXT 5:7-5:19 this may be a file, and a file is not text, so it can't be combined into text — its text is File.read(f) ('${coalesce(File.read(f), \"\")}'), or write the file into a field that holds files",
+            "MOV_FILE_IN_TEXT 2:7-2:17 this is a file, and a file is not text, so it can't be combined into text — its text is File.read(f) ('${File.read(f) ?? \"\"}'), or write the file into a field that holds files",
+            "MOV_FILE_IN_TEXT 3:7-3:17 this may be a file, and a file is not text, so it can't be combined into text — its text is File.read(f) ('${File.read(f) ?? \"\"}'), or write the file into a field that holds files",
+            "MOV_FILE_IN_TEXT 5:7-5:19 this may be a file, and a file is not text, so it can't be combined into text — its text is File.read(f) ('${File.read(f) ?? \"\"}'), or write the file into a field that holds files",
         ]
     );
 }

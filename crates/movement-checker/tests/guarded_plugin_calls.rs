@@ -143,7 +143,7 @@ fn the_refusal_s_suggestions_check_clean_inside_every_kind_of_call() {
         let found = errors(&chained);
         if kind == "a function the program declares" {
             assert_eq!(found.len(), 1, "{kind}: {chained}: {found:?}");
-            assert!(found[0].starts_with("MOV_CALL_ARG_TYPE") && found[0].contains("coalesce("), "{kind}: {chained}: {found:?}");
+            assert!(found[0].starts_with("MOV_CALL_ARG_TYPE") && found[0].contains("x ?? …"), "{kind}: {chained}: {found:?}");
         } else {
             assert_eq!(found, Vec::<String>::new(), "{kind}: {chained}");
         }

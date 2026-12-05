@@ -212,7 +212,7 @@ fn refuse_file_in_text(typing: &mut Typing, part: &Expression, ty: Option<&Ty>) 
     typing.report(
         codes::FILE_IN_TEXT,
         format!(
-            "this {} a file, and a file is not text, so it can't be combined into text — its text is READ(f) ('${{COALESCE(READ(f), \"\")}}'), or write the file into a field that holds files",
+            "this {} a file, and a file is not text, so it can't be combined into text — its text is READ(f) ('${{READ(f) ?? \"\"}}'), or write the file into a field that holds files",
             if definite { "is" } else { "may be" }
         ),
     );
@@ -650,7 +650,7 @@ fn report_absent_in_comparison(typing: &mut Typing, ty: &Ty) {
     typing.report(
         codes::ABSENT_REQUIRED,
         format!(
-            "this side of the ordered comparison may be absent ({}) — it comes from a branch that might not have run, or an answer that might not be there. Ordering needs a value on both sides: fall back to something that always answers ('COALESCE(…, 0)'), gate on it first ('r-[x:…]-> {{ … }}'), or test it with '==' and order inside that branch. (Equality itself is fine on a maybe-absent value — absent is simply never equal.)",
+            "this side of the ordered comparison may be absent ({}) — it comes from a branch that might not have run, or an answer that might not be there. Ordering needs a value on both sides: fall back to something that always answers ('(… ?? 0)'), gate on it first ('r-[x:…]-> {{ … }}'), or test it with '==' and order inside that branch. (Equality itself is fine on a maybe-absent value — absent is simply never equal.)",
             spell_type(ty)
         ),
     );
@@ -1017,7 +1017,7 @@ pub fn list_spread(typing: &mut Typing, spread: &Ty) {
         typing.report(
             codes::ABSENT_REQUIRED,
             format!(
-                "'...' splices a list's members into this list, and what it spreads may be absent ({}, or nothing) — guard it, or spread a list that is always there ('...COALESCE(xs, [])').",
+                "'...' splices a list's members into this list, and what it spreads may be absent ({}, or nothing) — guard it, or spread a list that is always there ('...(xs ?? [])').",
                 spell_type(strip_absent(spread))
             ),
         );

@@ -344,7 +344,7 @@ impl Checker<'_> {
             if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
                 self.report(
                     codes::RETURN_TYPE,
-                    format!("{expected}, but this value may be absent — fill it first ('COALESCE(x, …)'), or declare the return type as one that may be absent"),
+                    format!("{expected}, but this value may be absent — fill it first ('x ?? …'), or declare the return type as one that may be absent"),
                     span,
                 );
                 return;
