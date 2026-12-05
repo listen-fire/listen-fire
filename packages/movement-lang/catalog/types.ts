@@ -1120,6 +1120,15 @@ export interface InstanceSchema {
    */
   createShapes?: Record<string, WritableRootSchema>;
   /**
+   * Write shapes for types nothing may create, on an instance that updates
+   * in place (`supportsInPlaceUpdate`): the fields `write t { … }` takes on a
+   * record of one. Disjoint from `writableRoots` and `createShapes`, since a
+   * type's place in either says it may be created; the checker reads
+   * `writableRoots[t] ?? createShapes?.[t] ?? updateShapes?.[t]` for an
+   * update's shape, and never this registry for a create's.
+   */
+  updateShapes?: Record<string, WritableRootSchema>;
+  /**
    * Whether the instance's adapter can update an already-identified record
    * in place (`updateRecord` in its manifest `methods[]`). Gates the
    * position write `write a { … }`: you may only update a record the

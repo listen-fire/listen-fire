@@ -17,7 +17,7 @@ use movement_parser::catalog::written_type::WrittenType;
 use crate::types::field::{Ty, written_type};
 use crate::types::position::{
     EdgeLanding, HandlePosition, Instance, InstanceRef, Position, UnionPosition, describe_position, display_name_of, edge_landing_describing, lookup_property_type,
-    position_schema_of_ref, record_field_types, with_write_typed, write_shape_of, write_typed_past,
+    position_schema_of_ref, record_field_types, update_shape_of, with_write_typed, write_shape_of, write_typed_past,
 };
 
 /// Said once, at the top of any text in this notation.
@@ -428,14 +428,16 @@ fn shown_type(instance: &Instance, target: &str) -> String {
     }
 }
 
-/// The write shape a record type's marks come from. A member of a type told
+/// The write shape a record type's marks come from: what a write of a
+/// record of it takes, an update in place included. A member of a type told
 /// apart by a field (`discriminated`) is written through that type's shape.
 fn write_shape_of_member<'s>(schema: &'s InstanceSchema, type_name: &str) -> Option<&'s WritableRootSchema> {
-    write_shape_of(schema, type_name).or_else(|| {
+    update_shape_of(schema, type_name).or_else(|| {
         schema
             .writable_roots
             .values()
             .chain(schema.create_shapes.iter().flat_map(|shapes| shapes.values()))
+            .chain(schema.update_shapes.iter().flat_map(|shapes| shapes.values()))
             .filter_map(|shape| shape.discriminated.as_ref())
             .flat_map(|discriminated| discriminated.variants.values())
             .find(|variant| variant.position.as_deref() == Some(type_name))

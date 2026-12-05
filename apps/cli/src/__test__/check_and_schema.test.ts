@@ -63,6 +63,30 @@ for (const c of CHECKED) {
   });
 }
 
+test('listen-fire check: an update of a type its module changes in place but never creates is held to its fields', () => {
+  const dir = project();
+  const server = join(dir, 'externals/acme_crm/server.mjs');
+  const source = readFileSync(server, 'utf8');
+  const theme = `{ typeId: 'Theme', displayName: 'Theme', fields: [{ fieldId: 'Accent', displayName: 'Accent', kind: 'enum', enumValues: ['lime', 'red', 'blue', 'teal', 'amber', 'violet'], writable: true, required: false }], references: [] }`;
+  const withTheme = source
+    .replace(`    // Reached only along a company's edges;`, `    { typeId: 'Theme', displayName: 'Theme', scope: 'self-configured', writable: false, readable: true },\n    // Reached only along a company's edges;`)
+    .replace('describe: ({ typeId }) => ({ ', `describe: ({ typeId }) => ({ Theme: ${theme}, `);
+  assert.equal((withTheme.match(/Theme/g) ?? []).length, 5, 'the edit must add the type to the external');
+  writeFileSync(server, withTheme);
+  const checked = (body: string) => {
+    writeFileSync(join(dir, 'movements/companies.mvt'), `crm = connect #acme_crm using acme\n\nfunction paint() {\n  ${body}\n}\n`);
+    return spawnSync(lfBinary(), ['check'], { cwd: dir, encoding: 'utf8' });
+  };
+  const clean = checked('crm-[t:Theme]-> { write t { Accent: "teal" } }');
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  const pink = checked('crm-[t:Theme]-> { write t { Accent: "pink" } }');
+  assert.equal(pink.status, 1, pink.stdout + pink.stderr);
+  assert.match(pink.stdout + pink.stderr, /MOV_ENUM_UNKNOWN_VALUE[^\n]*pink/);
+  const created = checked('write crm-[:Theme]-> { Accent: "teal" }');
+  assert.equal(created.status, 1, created.stdout + created.stderr);
+  assert.match(created.stdout + created.stderr, /MOV_WRITE_READ_ONLY_EDGE/);
+});
+
 test('listen-fire check: a module that declares a retired reference key', () => {
   const dir = project();
   const server = join(dir, 'externals/acme_crm/server.mjs');
@@ -238,6 +262,7 @@ const INTROSPECTIONS: Record<string, unknown> = {
       entry('co2', 'Company', { writable: false }),
       entry('ud', 'Ghost', { writable: false }),
       entry('w', 'Weird', { collectionName: '@weird' }),
+      entry('th', 'Theme', { writable: false, listenable: true }),
     ],
     descriptors: [
       [
@@ -290,6 +315,7 @@ const INTROSPECTIONS: Record<string, unknown> = {
       ['dla', { typeId: 'dla', displayName: 'Deal A', fields: [field('extra', 'string', { displayName: 'Extra', writable: true, required: true })], references: [] }],
       ['co2', { typeId: 'co2', displayName: 'Company', fields: [], references: [] }],
       ['w', { typeId: 'w', displayName: 'Weird', fields: [field('x', 'boolean', { displayName: 'X', writable: true })], references: [] }],
+      ['th', { typeId: 'th', displayName: 'Theme', fields: [field('accent', 'enum', { displayName: 'Accent', enumValues: ['lime', 'red'], writable: true })], references: [] }],
     ],
   },
   'a walked instance: a root descriptor, reached types, a scoped describe': {
@@ -373,7 +399,7 @@ const INTROSPECTIONS: Record<string, unknown> = {
  *  an output that exercises nothing cannot pass for one. */
 const EXERCISES: Record<string, { members: string[]; notes: number }> = {
   'a wide adapter: kinds, clashes, unions, write unions, discriminated writes': {
-    members: ['listenable', 'cursor', 'identity', 'version', 'unions', 'unionDisplayNames', 'createShapes', 'discriminated', 'writeOnlyProperties', 'ambiguousProperties', 'pinnedProperties', 'propertyCapabilities', 'nativeUniqueness', 'fuzzyResolution', 'writeUnion', 'requiredEdges', 'fieldDocs', 'resources', 'polymorphic'],
+    members: ['listenable', 'cursor', 'identity', 'version', 'unions', 'unionDisplayNames', 'createShapes', 'updateShapes', 'discriminated', 'writeOnlyProperties', 'ambiguousProperties', 'pinnedProperties', 'propertyCapabilities', 'nativeUniqueness', 'fuzzyResolution', 'writeUnion', 'requiredEdges', 'fieldDocs', 'resources', 'polymorphic'],
     notes: 6,
   },
   'a walked instance: a root descriptor, reached types, a scoped describe': { members: ['capability', 'edgesCarryProperties', 'undescribed'], notes: 1 },

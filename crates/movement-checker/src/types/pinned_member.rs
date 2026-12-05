@@ -38,7 +38,8 @@ fn discriminated_shape<'a>(schema: &'a InstanceSchema, position: &str) -> Option
     schema
         .writable_roots
         .get(position)
-        .or_else(|| schema.create_shapes.as_ref().and_then(|c| c.get(position)))?
+        .or_else(|| schema.create_shapes.as_ref().and_then(|c| c.get(position)))
+        .or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(position)))?
         .discriminated
         .as_ref()
 }

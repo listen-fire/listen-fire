@@ -305,9 +305,10 @@ fn primitive(name: &str) -> Option<FieldType> {
 }
 
 /// `resolveBorrowedField`: the root's writable field, else the position's
-/// property of that name (writable wins: select options live there).
+/// property of that name (writable wins: select options live there), an
+/// update's write shape counting as the root's.
 pub fn borrowable_field(schema: &InstanceSchema, root: &str, field: &str) -> Option<FieldType> {
-    let writable = schema.writable_roots.get(root).and_then(|r| r.fields.get(field));
+    let writable = schema.writable_roots.get(root).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(root))).and_then(|r| r.fields.get(field));
     let readable = schema.positions.get(root).and_then(|p| p.properties.get(field));
     writable.or(readable).cloned()
 }

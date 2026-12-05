@@ -139,6 +139,7 @@ interface InstanceSchema {
   unionDisplayNames?: Record<string, string>;
   writableRoots: Record<string, WritableRootSchema>;
   createShapes?: Record<string, WritableRootSchema>;
+  updateShapes?: Record<string, WritableRootSchema>;   // the fields an update in place takes, for a type nothing may create; disjoint from the two above, whose membership says a create is allowed
   supportsInPlaceUpdate?: boolean;
   edgesCarryProperties?: boolean;
   refinements?: Record<string, string>;
@@ -251,6 +252,7 @@ interface FieldCapability {
 
 ## Changes
 
+- **Version 3, after 0.16:** an `InstanceSchema` gains `updateShapes?`, the fields an update in place (`write t { … }`) takes on a type nothing may create, on an instance that updates in place. Membership of `writableRoots` or `createShapes` says a type may be created, so such a type had no shape anywhere, and the checker let any field, value or enum option through an update. The three registries are disjoint. It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, with 0.16:** an `AdapterSpec` gains `listensLimitedBefore?`, the release before which a host may have let only registered senders set a listen on the module off (its manifest's; Slack declares `0.16.0`). The checker reads it on an upgrade from an older key to tell each listen whose filter calls no pure function taking a claim (`MOV_LISTEN_NOW_OPEN`). It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, with 0.16:** a `SchemaFieldType` gains `branded` (`{ kind: 'branded', of, brands }`, spelled `text & Brand<"claim:email/address">`): a module's field or a plugin's argument or answer narrowed by brands, each a name compared whole. The checker refuses a value without the brand where one is asked for (`MOV_BRAND_REQUIRED`). It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, with the shared description of the graph:** a `CollectionSchema` gains `description?`, as an `EdgeSchema` already has. A type known only by what is written to it has no position, so its module's description had nowhere to go. Both builders now carry it here, for such a type only; a type with a position keeps its description there. It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it, so a host's cached catalog stays keyed by the release that built it.

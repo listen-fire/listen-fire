@@ -498,6 +498,10 @@ export function instanceSchemaFromDescriptors(input: {
   // writable root of their own (message-write-unification §5.1) — see the
   // `createShapes` fill after the entry loop.
   const createShapes: Record<string, WritableRootSchema> = {};
+  // Write shapes for types nothing may create but whose records an adapter
+  // that updates in place can change (`write t { … }`); filled after
+  // `createShapes`, below.
+  const updateShapes: Record<string, WritableRootSchema> = {};
   const writableTargets = new Set<string>();
   const shapeByName: Record<string, WritableRootSchema> = {};
   /** The typeId each natural name has already been claimed by — a name is a
@@ -831,11 +835,12 @@ export function instanceSchemaFromDescriptors(input: {
       };
     }
     // A purely read-only type (no writable field) needs no write shape at
-    // all — neither a writableRoot nor a createShapes entry. Types with a
-    // writable field get a shape unconditionally: `entry.writable` only
-    // gates whether it registers as a top-level `write instance.<root>`
-    // target; an edge-writable type (message-write-unification §5.1) gets
-    // the SAME shape filed under `createShapes` instead, below.
+    // all. A type with a writable field gets a shape here, and WHERE it is
+    // filed says what a program may do with it: `entry.writable` files it as a
+    // top-level `write instance.<root>` target; an edge-writable type
+    // (message-write-unification §5.1) is filed under `createShapes`; one
+    // nothing may create, on an adapter that updates in place, under
+    // `updateShapes` (both below). Otherwise it is filed nowhere.
     if (Object.keys(writableFields).length > 0) {
       // The target's own identity rules, declaratively — what the adapter
       // already enforces behaviourally at resolveEntity time (it merges
@@ -952,6 +957,17 @@ export function instanceSchemaFromDescriptors(input: {
     if (shape) createShapes[target] = shape;
   }
 
+  // The rest of the shapes: types with writable fields that nothing may
+  // create. Their fields are still what an update in place takes, so the
+  // checker needs them, but a type's place in the two registries above means
+  // "may be created", so they go in a third. The three stay disjoint.
+  if (input.supportsInPlaceUpdate) {
+    for (const [name, shape] of Object.entries(shapeByName)) {
+      if (writableRoots[name] !== undefined || createShapes[name] !== undefined) continue;
+      updateShapes[name] = shape;
+    }
+  }
+
   // DISCRIMINATED WRITE SHAPES: a descriptor may declare that its write body is
   // a discriminated union keyed on a required field's literal (the write-side
   // dual of read narrowing). Compose each variant from the per-variant type's
@@ -1013,9 +1029,9 @@ export function instanceSchemaFromDescriptors(input: {
       discriminant: declaration.discriminant,
       variants,
     };
-    // `writableRoots[name]` / `createShapes[name]` alias the same object as
-    // `base`, so mutating `base` attaches the block to whichever registry holds
-    // it. Set it AFTER building the variants (a variant is never itself
+    // `writableRoots[name]` / `createShapes[name]` / `updateShapes[name]`
+    // alias the same object as `base`, so mutating `base` attaches the block
+    // to whichever registry holds it. Set it AFTER building the variants (a variant is never itself
     // discriminated — nested discriminants aren't needed).
     base.discriminated = discriminated;
   }
@@ -1045,6 +1061,7 @@ export function instanceSchemaFromDescriptors(input: {
       ...(Object.keys(unions).length > 0 ? { unions, unionDisplayNames } : {}),
       writableRoots,
       ...(Object.keys(createShapes).length > 0 ? { createShapes } : {}),
+      ...(Object.keys(updateShapes).length > 0 ? { updateShapes } : {}),
       ...(input.supportsInPlaceUpdate ? { supportsInPlaceUpdate: true } : {}),
       ...(input.edgesCarryProperties ? { edgesCarryProperties: true } : {}),
     },

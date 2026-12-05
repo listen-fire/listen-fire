@@ -958,7 +958,7 @@ impl Checker<'_> {
             _ => None,
         };
         let address = record_type.as_deref().map(|t| type_address(&instance.name, t));
-        let root = record_type.and_then(|t| instance.schema.writable_roots.get(&t).cloned());
+        let root = record_type.and_then(|t| crate::types::position::update_shape_of(&instance.schema, &t).cloned());
         Landing { root, description: Some(describe_position(&position)), address, handle: Some(position), ..Landing::default() }
     }
 

@@ -354,7 +354,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
     }
     let mut unions = Obj::new();
     let mut union_display_names = Obj::new();
-    // Shapes by name; `writableRoots` and `createShapes` name them and are
+    // Shapes by name; `writableRoots`, `createShapes` and `updateShapes` name them and are
     // materialised at the end, since the TypeScript's registries alias the
     // shape objects a discriminated write later extends.
     let mut shape_by_name: IndexMap<String, Obj> = IndexMap::new();
@@ -627,6 +627,10 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
         .filter(|t| !writable_roots.contains(t) && shape_by_name.contains_key(*t))
         .cloned()
         .collect();
+    let update_shapes: Vec<String> = match input.supports_in_place_update {
+        true => shape_by_name.keys().filter(|t| !writable_roots.contains(t) && !create_shapes.contains(t)).cloned().collect(),
+        false => Vec::new(),
+    };
 
     let described_type_names: HashSet<String> =
         all_entries.iter().filter(|e| input.descriptors.contains_key(&key(e.get("typeId")))).map(|e| key(e.get("displayName"))).collect();
@@ -684,6 +688,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
     schema.insert("writableRoots".into(), Js::from(materialise(&writable_roots)));
     if !create_shapes.is_empty() {
         schema.insert("createShapes".into(), Js::from(materialise(&create_shapes)));
+    }
+    if !update_shapes.is_empty() {
+        schema.insert("updateShapes".into(), Js::from(materialise(&update_shapes)));
     }
     if input.supports_in_place_update {
         schema.insert("supportsInPlaceUpdate".into(), Js::Bool(true));
@@ -1646,6 +1653,52 @@ mod tests {
         assert_eq!(collection("Deals").and_then(|c| c.get("description")), None);
         assert_eq!(schema.get("positions").and_then(|p| p.get("Deals")).and_then(|d| d.get("description")).and_then(Js::as_str), Some("What a Deals is."));
         assert_eq!(schema.get("writableRoots").and_then(|w| w.get("Ask")).and_then(|f| f.get("fieldDocs")).and_then(|d| d.get("Title")).and_then(Js::as_str), Some("Its title."));
+    }
+
+    #[test]
+    fn a_type_updated_in_place_but_never_created_files_its_shape_apart() {
+        let entries = [
+            js(r#"{"typeId":"Theme","displayName":"Theme","writable":false,"readable":true,"listenable":true}"#),
+            js(r#"{"typeId":"Page","displayName":"Page","writable":true,"readable":true}"#),
+            js(r#"{"typeId":"Block","displayName":"Block","writable":false,"readable":false}"#),
+        ];
+        let accent = r#"{"fieldId":"Accent","displayName":"Accent","kind":"enum","enumValues":["lime","red"],"writable":true,"required":false}"#;
+        let descriptors: IndexMap<String, Js> = [
+            ("Theme", format!(r#"{{"typeId":"Theme","displayName":"Theme","fields":[{accent}],"references":[]}}"#)),
+            ("Page", format!(r#"{{"typeId":"Page","displayName":"Page","fields":[{accent}],"references":[{{"fieldId":"blocks","name":"Blocks","targetTypeId":"Block","cardinality":"many","direction":"outgoing","writable":true}}]}}"#)),
+            ("Block", format!(r#"{{"typeId":"Block","displayName":"Block","fields":[{accent}],"references":[]}}"#)),
+        ]
+        .map(|(id, descriptor)| (id.to_string(), js(&descriptor)))
+        .into_iter()
+        .collect();
+        let registry = |schema: &Js, name: &str| -> Vec<String> {
+            match schema.get(name) {
+                Some(Js::Obj(shapes)) => shapes.keys().cloned().collect(),
+                _ => Vec::new(),
+            }
+        };
+        let schema = describe_external_schema("page", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        assert_eq!(registry(&schema, "writableRoots"), ["Page"]);
+        assert_eq!(registry(&schema, "createShapes"), ["Block"]);
+        assert_eq!(registry(&schema, "updateShapes"), ["Theme"]);
+        assert_eq!(
+            schema.get("updateShapes").and_then(|u| u.get("Theme")).and_then(|t| t.get("fields")).and_then(|f| f.get("Accent")).map(Js::to_json).as_deref(),
+            Some(r#"{"kind":"enum","options":["lime","red"]}"#)
+        );
+
+        let without_updates = instance_schema_from_descriptors(&ProjectionInput {
+            adapter_type: "page",
+            entries: &entries,
+            reached: &[],
+            descriptors: &descriptors,
+            meta_descriptor: None,
+            supports_in_place_update: false,
+            edges_carry_properties: false,
+            all_entries: None,
+            lazily_walked: false,
+        })
+        .schema;
+        assert_eq!(without_updates.get("updateShapes"), None);
     }
 
     #[test]

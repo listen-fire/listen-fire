@@ -711,6 +711,11 @@ pub struct InstanceSchema {
     pub writable_roots: JsMap<WritableRootSchema>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_shapes: Option<JsMap<WritableRootSchema>>,
+    /// The fields of a type its records take when updated in place, where
+    /// nothing may create one: in neither of the two registries above, whose
+    /// membership says a create is allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_shapes: Option<JsMap<WritableRootSchema>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_in_place_update: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

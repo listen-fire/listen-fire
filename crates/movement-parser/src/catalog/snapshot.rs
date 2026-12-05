@@ -47,7 +47,7 @@ impl CatalogSnapshot {
                     .positions
                     .iter()
                     .flat_map(|(p, s)| s.properties.iter().map(move |(f, t)| (p, f, t)))
-                    .chain(schema.writable_roots.iter().flat_map(|(r, w)| {
+                    .chain(schema.writable_roots.iter().chain(schema.update_shapes.iter().flat_map(|u| u.iter())).flat_map(|(r, w)| {
                         w.fields.iter().chain(w.result_shape.iter()).map(move |(f, t)| (r, f, t))
                     }));
                 for (at, field, type_) in fields {

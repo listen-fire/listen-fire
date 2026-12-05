@@ -343,6 +343,7 @@ function refuseRetiredEdgeMembers(snapshot: CatalogSnapshot): void {
         ...Object.values(schema.positions ?? {}),
         ...Object.values(schema.writableRoots ?? {}),
         ...Object.values(schema.createShapes ?? {}),
+        ...Object.values(schema.updateShapes ?? {}),
       ];
       for (const shape of shapes) {
         for (const [edge, declared] of Object.entries(shape.edges ?? {})) {

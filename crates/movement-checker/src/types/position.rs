@@ -410,6 +410,13 @@ pub fn write_shape_of<'s>(schema: &'s InstanceSchema, written_type: &str) -> Opt
     schema.writable_roots.get(written_type).or_else(|| schema.create_shapes.as_ref().and_then(|shapes| shapes.get(written_type)))
 }
 
+/// The fields a record of the type takes when written in place: its create
+/// shape, else the shape of a type that may only be updated. Never a
+/// question of whether the type may be created; `write_shape_of` answers that.
+pub fn update_shape_of<'s>(schema: &'s InstanceSchema, record_type: &str) -> Option<&'s WritableRootSchema> {
+    write_shape_of(schema, record_type).or_else(|| schema.update_shapes.as_ref().and_then(|shapes| shapes.get(record_type)))
+}
+
 /// See `HandlePosition::identity`.
 #[derive(Debug, Clone, Default)]
 pub struct HandleIdentity(Rc<()>);

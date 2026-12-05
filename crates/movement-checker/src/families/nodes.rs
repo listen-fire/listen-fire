@@ -427,7 +427,7 @@ impl Checker<'_> {
         }
         let Some(schema) = self.graph_schema(id) else { return Ok(None) };
         let readable = schema.positions.get(root).map(|p| &p.properties);
-        let writable = schema.writable_roots.get(root).map(|r| &r.fields);
+        let writable = schema.writable_roots.get(root).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(root))).map(|r| &r.fields);
         if readable.is_none() && writable.is_none() {
             let mut available: Vec<&String> = schema.writable_roots.keys().collect();
             for key in schema.positions.keys() {

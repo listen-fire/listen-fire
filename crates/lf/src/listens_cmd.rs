@@ -162,7 +162,8 @@ fn attributable(set: &FileSet, listen: &Listen) -> bool {
             return true;
         }
         let Some(Js::Obj(schemas)) = schemas else { return false };
-        let written = |schema: &Js| ["writableRoots", "createShapes"].iter().any(|key| schema.get(key).and_then(|types| types.get(&last.to)).is_some());
+        // An update in place is a write that touches the record too.
+        let written = |schema: &Js| ["writableRoots", "createShapes", "updateShapes"].iter().any(|key| schema.get(key).and_then(|types| types.get(&last.to)).is_some());
         schemas.values().any(written)
     };
     listen.plan.member_plans().iter().all(|plan| attributed(plan))

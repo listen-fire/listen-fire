@@ -257,6 +257,17 @@ fn a_schema_field_typed_as_only_the_checker_types_is_refused() {
 }
 
 #[test]
+fn an_update_shape_is_read_and_its_field_types_are_held_to_the_schema_s() {
+    let shape = |field: Value| json!({ "positions": { "Theme": { "properties": {}, "edges": {} } }, "collections": {}, "writableRoots": {}, "updateShapes": { "Theme": { "fields": { "Accent": field }, "resultShape": {} } } });
+    let loaded = sheets_result(json!({ "": shape(json!("text")) })).unwrap();
+    let schema = &loaded.adapters["a"].schemas[""];
+    assert!(schema.update_shapes.as_ref().is_some_and(|u| u.contains_key("Theme")));
+    assert!(schema.writable_roots.is_empty() && schema.create_shapes.is_none());
+    assert_eq!(resolve_borrowed_field(schema, "Theme", "Accent"), Some(&ty(json!("text"))));
+    assert!(sheets_result(json!({ "": shape(json!({ "kind": "record" })) })).unwrap_err().contains("Theme.Accent"));
+}
+
+#[test]
 fn a_schema_without_writable_roots_reads_as_having_none() {
     let schema = json!({ "positions": { "Row": { "properties": {}, "edges": {} } }, "collections": {} });
     let loaded = sheets_result(json!({ "": schema })).unwrap();

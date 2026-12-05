@@ -159,9 +159,9 @@ pub fn borrowed_type_segments(name: Option<&str>) -> Option<Vec<String>> {
 }
 
 /// `resolveBorrowedField(schema, root, field)`: a field of one root or
-/// position, the writable root's winning by name.
+/// position, the write shape's winning by name (a root's, or an update's).
 pub fn resolve_borrowed_field<'a>(schema: &'a InstanceSchema, root: &str, field: &str) -> Option<&'a SchemaFieldType> {
-    let writable = schema.writable_roots.get(root).map(|w| &w.fields);
+    let writable = schema.writable_roots.get(root).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(root))).map(|w| &w.fields);
     let readable = schema.positions.get(root).map(|p| &p.properties);
     writable.and_then(|w| w.get(field)).or_else(|| readable.and_then(|r| r.get(field)))
 }
