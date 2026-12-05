@@ -1,76 +1,76 @@
 # Embedding the engine
 
-Your product can let its customers write movements and run them inside it. The engine runs in your own Node process, as WebAssembly: no server of ours, no network of its own. You give it what it needs: your product as a module, a place for each customer's secrets, the models it may call, and the limits it must keep.
+Your customers want your product to act for them when something happens in it: when a company is added, post it to their Slack; when a deal moves stage, follow up an hour later. With the engine embedded, each customer, or the customer's AI agent, writes that job as a short program, and you run it inside your own Node process. The engine is compiled to WebAssembly. It needs no server of ours, and it makes no network calls of its own.
 
-A working example is in [`examples/embed-saas`](../examples/embed-saas): a small HTTP app where a customer saves a movement, the app checks it, and a company created in the app runs it. Its tests run it end to end, with customers whose schemas differ and a ready-made module loaded for each.
+You supply four things:
 
-## The packages
+- your product as a module: the code a program reads and writes your data through;
+- a place to keep each customer's keys;
+- the AI models a program may call;
+- the limits each run must keep.
 
-| package | what it is |
-|---|---|
-| `@listen-fire/engine` | The engine and its host contract. Reached only through its public entries, `@listen-fire/engine/public/<entry>`. |
-| `@listen-fire/engine-contracts` | The data the engine is handed: a run's input, the tenant id, the event, the parked state, the module protocol. |
-| `@listen-fire/module-kit` | How a module is defined (`defineModule`) and loaded, in your process or served as a process. |
-| `@listen-fire/embed` | The embedded host, `createEmbeddedHost`: connections, checking, routing and parked runs in one call, over the engine's public entries and the module kit. |
-| `@listen-fire/authoring-mcp` | The authoring tools an agent writes, checks, saves and runs movements with, over MCP for one of your tenants (section 7). Optional. |
-| `@listen-fire/movement-lang` | The language: parser, checker, catalog types. The engine depends on it. |
-| `@listen-fire/model-providers` | Chat vendors beyond Anthropic (OpenAI, Gemini, Claude on Vertex): the models slot. Optional. |
-| `@listen-fire/embedding-providers`, `@listen-fire/image-providers`, `@listen-fire/transcription-providers` | Embeddings, image generation and transcription over OpenAI and Gemini, each its own package on `model-providers`' host type. Optional. |
-| `@listen-fire/files-s3` | The files slot over S3 or any S3-compatible service. Optional. |
-| `@listen-fire/ocr-google` | Scanned-PDF text through Google Document AI, for `file-text`'s `ocrPdf`. Optional. |
-| `@listen-fire/file-text` | A file's text: PDF, decks, spreadsheets, audio. The file-reading slot's default module; leave it out and an `extract` over a file is refused by the file's name. Optional. |
-| `@lf/<name>` | Ready-made modules: `@lf/attio`, `@lf/slack`, `@lf/google-sheets`, `@lf/web`, and the rest. |
+[`examples/embed-saas`](../examples/embed-saas) is a small product built this way. A customer saves a program over HTTP, creates a company, and the program runs. Its tests give two customers different fields and their own Slack workspaces, and run everything end to end.
 
-The core packages (`engine`, `engine-contracts`, `movement-lang`) share one version; every other package (`embed`, `module-kit`, the modules) has its own, and takes any core from 0.12 up to 1.0. The TypeScript engine is not part of the kit: the kit runs the language of its own release, which is also the pin a movement is saved with (`ENGINE_VERSION`). Node 22 or later. With TypeScript, use `moduleResolution` `node16`, `nodenext` or `bundler` (plain `node` works too, through the packages' `typesVersions`).
+## Install
 
 ```sh
 npm install @listen-fire/embed @listen-fire/engine @listen-fire/engine-contracts @listen-fire/module-kit
 ```
 
-The public entries of `@listen-fire/engine` you will use:
+The packages run on Node 22, from 22.23.4. With TypeScript, set `moduleResolution` to `node16`, `nodenext` or `bundler`. Plain `node` works too, through the packages' `typesVersions`.
 
-| entry | for |
+| package | what it is |
 |---|---|
-| `public/embed` | `inProcessHost`, `introspectAdapter`, `pricedModels`, `MovementEngineError` |
-| `public/catalog` | `buildCatalogSnapshot`: what a customer's movements are checked and run against |
-| `public/movement-engine` | `runMovement`, `resumeMovement`, `checkPinnedInRust`, `checkAnswerInRust`, `functionWalksOf`, `parsePinned` |
-| `public/inbound` | `listenPlansOf`, `plannedListensOf`, `listenFires`, `listenPipeline`, `arrivalReceiptKey`, `triggerAwaitsOf`, `landingNode`, `landingMisfits`, `arrivalTriggerOf`: from what arrived to a run |
-| `public/secrets` | the secrets family, and an in-memory vault to start from |
-| `public/adapter` | what an adapter is |
-| `public/models` | the model registry and map, the run's spend and cost cap |
-| `public/run-host` | the store and rules for runs that park (`await`, `sleep`) |
-| `public/log` | the engine's log lines: `routeEngineLogsTo` hands them to your own logger (the default prints to stderr, never stdout) |
-| `public/testing` | for your tests: the store contract suite your own store must pass |
+| `@listen-fire/embed` | `createEmbeddedHost`: connects modules, checks and saves programs, and runs them (section 2). |
+| `@listen-fire/engine` | The engine. You import it through its public entries, `@listen-fire/engine/public/<entry>` (section 3). |
+| `@listen-fire/engine-contracts` | The types the engine is handed: a run's input, the customer's id, an arrival, a waiting run's state, the module protocol. |
+| `@listen-fire/module-kit` | `defineModule`, to write a module, and the code that loads one, in your process or as a process of its own. |
+| `@listen-fire/movement-lang` | The language's parser and checker. The engine depends on it. |
+| `@listen-fire/authoring-mcp` | The tools an AI agent uses to write, check, save and run a customer's programs, over MCP (section 7). Optional. |
+| `@listen-fire/model-providers` | OpenAI, Gemini and Claude on Vertex, for a program's `ai(…)` and `extract(…)` calls. For Claude itself, see section 4. Optional. |
+| `@listen-fire/file-text` | Reads the text of a PDF, a deck, a spreadsheet or an audio file. Without it, a program that extracts from a file fails, naming the file. Optional. |
+| `@listen-fire/ocr-google` | Reads scanned PDFs through Google Document AI, for `file-text`'s `ocrPdf`. Optional. |
+| `@listen-fire/files-s3` | Keeps files in S3, or in any service compatible with it. Optional. |
+| `@listen-fire/slack`, `@listen-fire/attio`, `@listen-fire/google-sheets`, … | Ready-made modules. A program connects each by its `@lf/` name, such as `@lf/slack` (section 2). |
 
-## The shape of it
-
-- **One customer is one tenant.** Every run names its tenant, and everything the run reaches is answered for that tenant only.
-- **A customer connects modules.** Your product is one module; a ready-made one (`@lf/slack`, …) is another. Each connection is loaded for that customer over that customer's credential.
-- **A customer's movement is checked when it is saved.** The checker reads the customer's catalog: the modules it connected, as that customer sees them.
-- **A movement says what it listens for.** When something happens in your product, the movements that listen for it run.
-- **A run that waits parks.** `await sleep(1h)` stores the run; a tick past its wake steps it on. `await note-[:Comments]->` stores it until a comment arrives (`dispatch`).
-
-`createEmbeddedHost` (`@listen-fire/embed`) does all of this. You write your module (its `describe`, its reads and writes), hand the host what arrives on its listenable edges, and call its tick from a scheduler.
+The engine, `engine-contracts` and `movement-lang` share one version number. Every other package has its own, and its peer dependencies say which engine versions it works with.
 
 ## 1. Your product as a module
 
-A movement reaches your product through a module: an adapter over your own data. Define it once with the module kit.
+A program reads and writes your product through a module. You write the module once, with `defineModule`:
 
 ```ts
 import { defineModule } from '@listen-fire/module-kit';
 
 export const crm = defineModule({
   kind: 'adapter',
-  name: '@acme/crm',                     // answers to adapter type `crm`
-  manifest: { adapterType: 'crm', displayName: 'CRM', supportedTriggers: ['webhook'], methods: [...], declaredCredentials: ['crm'], introspectedSchema: true },
+  name: '@acme/crm',
+  manifest: {
+    adapterType: 'crm',                  // a program connects it as `#crm`
+    displayName: 'CRM',
+    supportedTriggers: ['webhook'],
+    methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'createRecord', 'updateRecord'],
+    declaredCredentials: ['crm'],
+    introspectedSchema: true,
+  },
   credentials: [{ name: 'crm', kind: 'static', fields: [{ name: 'api_key' }] }],
-  create: (ctx) => crmAdapter(ctx),      // the adapter methods, over ctx.config.tenant
+  create: (ctx) => crmAdapter(ctx),      // your methods, for the customer in ctx.config.tenant
 });
 ```
 
-An entry point a listen may end on declares `listenable: true` and how its arrivals come (`delivery: 'connection'`: your product reports them, section 2). `describe` answers for the tenant the module was loaded for (`ctx.config.tenant`), so each customer's schema can differ: one customer's `Stage` a select of `Lead | Customer`, another's `Prospect | Partner`. A value outside the customer's options is refused when its movement is saved (`MOV_ENUM_UNKNOWN_VALUE`). See `examples/embed-saas/src/crm.ts`.
+`create` builds the module for one customer, and `ctx.config.tenant` says which one. So `describe` can answer with that customer's own fields. In the example, one customer's `Stage` is a choice of `Lead` or `Customer`, and another's is a choice of `Prospect` or `Partner`. When the first customer saves a program that writes `Stage: "Partner"`, the save is refused with `MOV_ENUM_UNKNOWN_VALUE`.
+
+To let programs listen for new records of a type, mark it `listenable`, and say your product will report them with `delivery: 'connection'`:
+
+```ts
+listEntryPoints: async () => [{ typeId: 'Company', displayName: 'Company', readable: true, writable: true, listenable: true, delivery: 'connection' }],
+```
+
+You then report each new record to the host (section 2). [`examples/embed-saas/src/crm.ts`](../examples/embed-saas/src/crm.ts) is a whole module.
 
 ## 2. The embedded host
+
+`createEmbeddedHost` runs your customers' programs. You give it your modules. It checks each program when it is saved, runs the programs that listen for what you report, and keeps the runs that wait.
 
 ```ts
 import { createEmbeddedHost } from '@listen-fire/embed';
@@ -83,97 +83,282 @@ const host = createEmbeddedHost({
   limits: { maxSteps: 100_000, costCapMicrodollars: 50_000 },
 });
 
+// A customer connects your CRM, and their own Slack.
 await host.connect('acme', { name: 'workspace', module: crm, credential: { api_key } });
 await host.connect('acme', { name: 'slack_workspace', module: slackModule, credential: { accessToken } });
 
-await host.save('acme', { name: 'welcome', source });    // { saved: true, listens: 1 } or { saved: false, problems }
-await host.dispatch('acme', { adapterType: 'crm', arrivals }); // { runs: one outcome per run it started or woke, notJudged }
-await host.tick();                                          // one outcome per parked run it stepped on
+// The customer saves a program.
+await host.save('acme', { name: 'announce', source });   // { saved: true, listens: 1 }
+
+// A company is created in your product. You report it.
+await host.dispatch('acme', {
+  adapterType: 'crm',
+  arrivals: [{ edge: 'Company', identity: company.id, landing: { recordId: company.id, recordType: 'Company', fields: company } }],
+});
+
+// From a scheduler: continue the runs that are waiting.
+await host.tick();
 ```
 
-- **`modules`.** You install the modules you embed, so you choose the name a movement connects each by. Registered bare, a module is connected as `#` and its adapter type (`app = connect #crm using workspace`). Registered with a package (`{ module: slackModule, package: '@lf/slack' }`), it is connected by that package's name (``team = connect `@lf/slack` using slack_workspace``), as `listen-fire` connects it, so a movement written for `listen-fire` runs here unchanged. Whichever you choose, the handbook and guidance your customers' agents read should show those names.
-- **`connect(tenant, { name, module, credential })`.** `name` is what the customer's movement names after `using` (`app = connect #crm using workspace`). The credential is kept in the host's secrets, under an id only that tenant's runs may name; the module is loaded once per connection, its context built for you.
-- **`save(tenant, { name, source })`.** Checks the movement against the tenant's catalog and keeps it, pinned to this release (`ENGINE_VERSION`), with the check's plan of each listen (`listen to workspace-[c:Companies WHERE c.Stage == "Lead"]-> fire welcome`). It refuses, by name, a listen this host would not fire as written: one in the retired settings form (`listen to workspace { events: [...] }`); one whose earlier hop has a WHERE the module's arrivals do not carry the record for, which only listen-fire lists members to judge.
-- **`dispatch(tenant, { adapterType, connection?, id?, arrivals })`.** One delivery: what one of the tenant's modules says arrived (adapter protocol 2.6: `{ edge, identity, version?, landing: { recordId?, recordType?, fields }, key?, parents?, notFor?, takenApplied? }`, or `{ edge, key, gone: true }`). Hand each delivery to this one call, once; it is everything listen-fire does with one:
-  - **The listens it fires.** Each arrival runs every listen of the tenant's saved movements on that module whose last edge it landed on, of the record type that edge lands on (a landing and each parent state their `recordType`; one that states none runs no listen), and whose WHERE the engine's judge says it meets, with the landing as the fired function's parameter, as listen-fire runs it. With `connection`, only the listens on that connection are judged; without, it is the module's own install's and every connection's are. An arrival whose `notFor` names a listen's pipeline (`listenPipeline`, the same name listen-fire gives it) skips that listen.
-  - **One write.** The delivery is kept in one store write (`keepDelivery`): its arrivals logged for the runs awaiting them, a work row for each run it starts, and a wait opened for each such run on each edge the fired function awaits off its parameter, and off each record the trigger's arrival carries (its `parents`), from the log's mark before the delivery's arrivals. So a later item of the same delivery (a note, then a comment on it; a ticket's question, then another comment on that ticket) answers the run's `await new`, and the arrival that started a run never answers it. Then the call starts each run from its row, from that mark, and the runs the arrivals woke step on.
-  - **A run that does not start in the call is not lost.** Its row stays queued, its waits with it, and `tick` starts it once a run lease has passed since the delivery (the call has that long to start it itself). A failed write throws from `dispatch`, naming each run that did not start; a delivery with an `id` then has its id forgotten, so the provider's retry is kept again, and its receipts still run each arrival once. A run whose receipt was taken before its process died is started by its row, never stranded.
-  - **Once per arrival.** A listen runs an arrival once: its receipt (`arrivalReceiptKey`: the edge, the record, the identity and the version) is taken in the write that starts the run, so a provider's redelivery runs nothing, said through `log`. A delivery under an `id` already kept (the provider's delivery id) runs nothing at all.
-  - **What a listen could not judge is answered.** `dispatch` answers `{ runs, notJudged }`. Each entry of `notJudged` is an arrival a listen's judge could not decide (a field its module could not read, a record the arrival does not carry, a record that does not state its record type): `{ program, movement, pipeline, arrival, edge, identity, recordId?, reason, deliveryId }`, the fact listen-fire keeps as `Arrival Not Judged`. It ran nothing for that listen; alert on it, or deliver the arrival again once its cause is mended.
-  - **What it refuses.** A delivery it cannot route throws, naming why, and keeps nothing: from a module the host was not given, for a `connection` the tenant does not hold (or, naming none, from a module the tenant has no connection of), with an arrival that does not parse, or with one that names no `key` on an edge that is no root of the module's schema (a wait on the record it landed on would never hear it).
-  - **What runs nothing, said once per delivery** (the `log` option): an arrival the judge cannot decide (above); one that fits no node the listens on its edge state (`listen to stripe-[:Requests]-><Payment> fire paid` runs only on an arrival whose fields fit `Payment`), as listen-fire says it; a listen this host does not fire as written, when your store holds one all the same (an authoring tool's save, or a store written by hand); and a program it cannot read (saved before 0.13 without its listens' plans, or pinned to a release this one refuses), with the remedy: save it again. The tenant's other programs run regardless.
-  - **What it does not do, unlike listen-fire.** There is no loop breaker: a listen whose run writes what it listens to fires again on what it wrote. A listen whose earlier hop only listen-fire lists members for is refused, not re-resolved.
-- **`run(tenant, { program, text? })`.** Runs one movement now: an Invocation lands on the run host's manual unit (`listen to manual-[:Invocations]-> fire f`), `text` its `Text`.
-- **`tick(now?)`.** Starts every run a delivery queued that its `dispatch` did not, and steps on every parked run whose timer is due, and every run an arrival woke. It first forgets the logged arrivals no live wait reads and no running step could still read, and the identities whose module's re-send window has passed, so the log does not grow without end. Call it from a scheduler. The mark a run's first segment reads its waits from is held in the process running it, not in the store: with several processes on one store, sweep from one process only, the one that dispatches, or a sweep elsewhere may forget an arrival that run was about to wait on.
-- **The catalog** is built per tenant from its connections, by asking each module its entry points and describing each one, and kept until the tenant's connections change. When a tenant's schema changes another way (a field added in your product), call `schemaChanged(tenant)`.
-- **An outcome** is `{ runId, tenant, program, movement, outcome }`: `outcome` is `{ ok: true, writes, spentMicrodollars, parked }` or `{ ok: false, error }`.
+The customer's program, `source`:
 
-Options beyond `modules`:
+```
+app = connect #crm using workspace
+team = connect `@lf/slack` using slack_workspace
+
+listen to app-[c:Company]-> fire announce {
+  general = only(team-[ch:Channels WHERE ch.Name == "general"]->)
+  if (general == null) { fail("no #general channel") }
+  write general-[:Messages]-> { Message: "New company: ${c.Name}" }
+}
+```
+
+When you report the new company, `announce` runs and posts its name in the customer's #general channel.
+
+### Naming the modules
+
+You choose the name a program connects each module by.
+
+- A module you list on its own is connected as `#` and its adapter type: `app = connect #crm using workspace`.
+- A module you list with a package name, `{ module: slackModule, package: '@lf/slack' }`, is connected by that name: ``team = connect `@lf/slack` using slack_workspace``. `listen-fire` connects it the same way, so a program written for `listen-fire` runs here unchanged.
+
+Use the same names in the handbook and guidance your customers' agents read.
+
+### Connecting
+
+`host.connect(tenant, { name, module, credential })` connects one module for one customer. `name` is what the customer's program writes after `using`. The host keeps the credential in its secrets, under an id only that customer's runs can use, and loads the module once for each connection. Connecting again under the same name replaces the connection. `host.disconnect(tenant, name)` removes it.
+
+### Saving
+
+`host.save(tenant, { name, source })` checks the program against the customer's connections and fields. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.
+
+Otherwise nothing is kept, and the answer says why:
+
+```ts
+{ saved: false, problems: ["MOVENG_CHECK: the movement program failed checking:\n  MOV_TRAVERSE_UNKNOWN_EDGE (line 4): 'app' has no collection 'Invoice' — it has: Company"] }
+```
+
+`save` also refuses a listen that filters an earlier step of its path on a record your module's reports don't carry, such as the board in `listen to f-[b:Boards WHERE b.Name == "Ops"]->-[n:Notes]-> fire a`. Only `listen-fire` looks up those records itself.
+
+### Reporting what happened
+
+When something happens in your product that a program could listen for, report it with `host.dispatch(tenant, delivery)`. A delivery is what one of the customer's modules says arrived:
+
+```ts
+{ adapterType, connection?, id?, arrivals }
+```
+
+- `adapterType` names the module.
+- `connection` names the customer's connection it came for. Without it, the delivery reaches the listens on every connection of that module.
+- `id` is the provider's own id for the delivery, if it has one. A second delivery with the same id runs nothing.
+- Each arrival is `{ edge, identity, version?, landing: { recordId?, recordType?, fields }, key?, parents?, about?, notFor?, takenApplied?, occurredAt? }`, or `{ edge, key, gone: true }` for a record that went away ([reporting arrivals](contracts/adapter-protocol.md#reporting-arrivals)). An arrival whose `notFor` names a listen (by `listenPipeline`, the name `listen-fire` gives it too) skips that listen.
+
+Hand each delivery to `dispatch` once:
+
+- **It keeps the delivery in one write to your store** before any run starts: the arrivals, a row for each run it will start, and the waits those runs need. So when a run fired by a note waits for a new comment on it, a comment later in the same delivery reaches it, and the note that started the run never does.
+- **It runs every listen the arrival matches**: a listen in one of the customer's saved programs, on that module, ending on the edge the arrival landed on, for the record type the landing states, whose `WHERE` the arrival meets. The new record is the fired function's parameter. A landing that states no `recordType` runs no listen.
+- **It continues the runs waiting for what arrived.**
+- **It runs each arrival once per listen.** The run takes a receipt for the arrival (`arrivalReceiptKey`: the edge, the record, the identity and the version) in the write that starts it, so a provider's redelivery runs nothing.
+- **It answers `{ runs, notJudged }`.** `runs` holds an outcome for each run it started or continued.
+
+If a run doesn't start within the call, its row stays queued, and `tick` starts it once a minute has passed since the delivery. If the store write fails, `dispatch` throws, naming each run that did not start, and forgets the delivery's `id`, so the provider's retry is kept again.
+
+An outcome is `{ runId, tenant, program, movement, outcome }`, where `movement` is the function the listen fired, and `outcome` is `{ ok: true, writes, spentMicrodollars, parked }` or `{ ok: false, error }`. `parked: true` means the run is waiting.
+
+`notJudged` lists each arrival a listen couldn't decide on: its `WHERE` reads a field your module couldn't read, or a record the arrival doesn't carry, or the arrival states no record type. That listen ran nothing for it. Each entry is `{ program, movement, pipeline, arrival, edge, adapterType, identity, recordId?, landing, reason, deliveryId }`, the fact `listen-fire` reports as `Arrival Not Judged`. Alert on it, or report the arrival again once the cause is fixed.
+
+A delivery the host can't route throws, says why, and keeps nothing. That happens for a delivery:
+
+- from a module you didn't give the host;
+- for a `connection` the customer doesn't have, or with no `connection`, from a module the customer hasn't connected;
+- with an arrival that doesn't parse;
+- with an arrival that has no `key`, on an edge that doesn't start at the module's root.
+
+The host writes a line to `log`, once per delivery, for each thing that ran nothing:
+
+- an arrival a listen couldn't decide on;
+- an arrival that doesn't fit the record type its listen states (`listen to stripe-[:Requests]-><Payment> fire paid` runs only on an arrival whose fields fit `Payment`);
+- a listen this host doesn't run as written that your store holds anyway, from an authoring tool's save or a store written by hand;
+- a program it can't read: one saved before 0.13 without the plans of its listens, or pinned to a release this one refuses. The line says to save it again.
+
+The customer's other programs run as usual.
+
+The host doesn't stop loops. If a program writes the kind of record it listens for, and your product reports that record, the program runs again on it.
+
+### Running a program by hand
+
+`host.run(tenant, { program, text? })` starts a saved program now, as `listen-fire run` does. It runs the program's listens on `manual-[:Invocations]->`, and the program reads `text` as `run.Text`. It answers `[]` when the program isn't saved or has no such listen.
+
+### Continuing waiting runs
+
+A run that waits is kept in your store. A run that sleeps (`await sleep(1h)`) continues on the first `tick` after the hour. A run that waits for a reply (`await new msg-[:Replies]->`) continues when you report the reply.
+
+Call `host.tick(now?)` from a scheduler. It:
+
+- starts each run a delivery queued that its `dispatch` didn't start;
+- continues each run whose timer is due by `now`, and each run an arrival woke;
+- first forgets the logged arrivals that no waiting run reads and no running step could still read, and the identities whose module's re-send window has passed, so the log doesn't grow without end.
+
+If several processes share one store, call `tick` only in the process that calls `dispatch`. A `tick` in another process could forget an arrival that a run in this one was about to wait for.
+
+### The catalog
+
+A customer's programs are checked and run against their catalog: the record types and fields of the modules they connected. The host builds it by asking each connected module for its record types and describing each one, and keeps it until the customer's connections change. When a customer's fields change some other way, such as a field added in your product, call `host.schemaChanged(tenant)`. `host.catalog(tenant)` returns it.
+
+### Options
 
 | option | default | what it is |
 |---|---|---|
-| `store` | in memory | Connections, saved movements, run records, and the run host's store (`RunHostStore`, for parked runs). Over your database, each is a table; the run host's store must pass the contract suite in `public/testing`. |
-| `secrets` | in memory | Your vault: a `SecretsBackend` (`public/secrets`) with a `put` to store a new credential. |
-| `engine` | none | The engine's other slots: models (`llm`), files, write locks, a trace (section 4). |
-| `limits` | the engine's | Each run's limits and cost cap (section 5). |
-| `now` | the wall clock | The clock runs read and timers are due by. |
-| `moduleHost` | quiet log, no files, state in memory | What a loaded module's context holds besides its tenant and credential. |
-| `log` | the console's warnings | Where the host says what it did not run: an arrival a listen's judge could not decide. |
+| `modules` | required | Every module a customer may connect. |
+| `store` | in memory (`memoryEmbeddedHostStore`) | Where connections, saved programs, runs and waiting runs are kept. Over your database, each part is a table. The part for waiting runs (`runHost`) must pass the contract suite in `public/testing` (section 4). |
+| `secrets` | in memory | Your vault: a `SecretsBackend` (`public/secrets`) with a `put` to store a new credential (section 4). |
+| `engine` | none | AI models (`llm`), files, write locks (`locks`) and a trace (section 4). |
+| `limits` | the engine's defaults | Each run's limits and cost cap (section 5). |
+| `now` | the wall clock | The clock runs read, and that timers fall due by. |
+| `moduleHost` | a log of warnings and errors, no files, state in memory | What a loaded module gets besides its customer and credential. |
+| `log` | the console's warnings | Where the host says what ran nothing. |
 
-The example, `examples/embed-saas/src/embedding.ts`, is this and nothing else: a customer connects its CRM and, optionally, Slack, and its HTTP routes call `save`, `dispatch` and `tick`.
+The engine's own log lines go to stderr, never stdout. `routeEngineLogsTo` (`public/log`) sends them to your logger instead.
 
-## 3. The parts underneath
+`examples/embed-saas/src/embedding.ts` is this and nothing more: a customer connects its CRM and, if it wants, Slack, and the HTTP routes call `save`, `dispatch` and `tick`.
 
-The embedded host is built from the engine's public parts, for a host that needs another shape:
+## 3. Building your own host
 
-- **Load a module:** `adapterInProcess(module, context)` (module kit), with `secretsCredential` for its credential and `memoryKv` for its state.
-- **Build a catalog:** `introspectAdapter(adapter, manifest)` per connection, then `buildCatalogSnapshot` (`public/catalog`), each schema keyed by its connection's name.
-- **Check and save:** `checkAnswerInRust({ source, catalog, languageVersion: ENGINE_VERSION })` answers with its diagnostics when the check is clean or has only warnings, and throws `MovementEngineError` (`MOVENG_CHECK`, `MOVENG_PARSE`, `MOVENG_LANGUAGE_VERSION`) when it does not: a check with an error throws `MOVENG_CHECK`, its error diagnostics (each with its span) in `details` (a source that does not parse carries where in its details, `{ loc }`); `listenPlansOf(answer)` reads the plan of each listen, and `functionWalksOf(answer)` each walk a function makes from a connection, each hop as a plan's (its edge, the record types it leaves and lands on, its alias and its WHERE). The engine hands a hop's WHERE to the module only when `isPurePredicate` (`@listen-fire/movement-lang`) holds for it; a lookup the module cannot answer can be refused at save.
-- **Route an arrival:** `plannedListensOf({ file, program, plans })` names each listen (`listenPipeline`) and reads its connection's credential; `listenFires(listen, arrival, { adapterType, credentialName, scoped? }, nowMs, answers?)` (`public/inbound`) is the routing rule for every hop the arrival lets the judge see: null when the arrival is not the listen's to judge, else the judge's verdict (`{ fires: true }`, `{ skips, reason? }` with a reason when the arrival is of another record type, `{ undecided, unreachable? }`), or, for a listen whose filter calls a host function, `{ asks: [{ plugin, args }] }`: ask each plugin and call it again with `answers` (each question with its `value`, or `unreachable` and why); `explainArrival` names the term of the filter that skipped an arrival; `arrivalTriggerOf` turns the arrival into the run's event: its landing, carried parents, and `about`, stamped with its `occurredAt`. In a Rust embedding (`listen-fire-engine`), `RunInput::new` takes an `Arrival` (`Arrival::new(adapter, edge, Landing::new(recordType, fields))`, then `.about(..)`, `.occurred_at(..)`).
-- **A hop the judge cannot see is yours.** A plan marks a hop `resolved` when its module says listing the hop's members again is cheap. The judge judges such a hop against the record the arrival carries for it, where the plan's `carries` names its edge. Otherwise the arrival does not carry that record, and only the host can judge the hop: list its members, keep those that match its WHERE, and hand over only an arrival under one of them (its `key`), passing `scoped: true`. Without `scoped`, the verdict for such a listen is `{ undecided }`, never a fire under every member: in `listen to world-[t:Things WHERE t.Tag == "cursed"]->-[:HitsDealt]-> fire struck`, a hit by the cursed sword and a hit by its uncursed twin look alike to the judge. listen-fire does this listing itself; the embedded host refuses such a listen at save. In a Rust embedding, `Listen::judge` reads the same flag (`PlanArrival::scoped`).
-- **Run:** `runMovement({ source, languageVersion, movementName, event, teamId, catalog, credentialIds, limits, costCapMicrodollars, host })`, over `inProcessHost` (`public/embed`).
-- **Park and resume:** `runParkHost` for each segment's parks, waits and wakes (its `sink`, `waits` and `wake` are the engine's `park` group); `drainDueTimers` under the run's lease (`withRunLease`) and `armTimerWake` for its next timer; `logArrivals` for what a module says arrived (the log and its `wake_await` rows in one write), `sweepArrivals` on your schedule to forget what no live wait reads and no running step could still read (without it the log only grows), `wakeWait` for each of those rows, and `drainOwedRaces` for each `settle_race` row (`public/run-host`). A row whose drain lost the run's lease (`wakeWait`'s `busy`, a drain's `leaseLost`) goes back due rather than done: the leaf it claimed is parked again for the run's next holder, and only that row's retry steps it on. Step only a run that is still parked, read again under its lease (one that ended steps nothing, and its timer row is not armed again; one not yet marked parked retries). A step that ends its run answers the run's settle (`StepOutcome`'s `settle`), and the drain writes it in that step's end, so a crash never leaves a run parked with nothing left to wake it. A row released because its run was held elsewhere, or never stepped, is released `busy` (`WorkQueue.release`'s `why`), which a store that counts attempts does not count. Each park is its own write as the engine makes it: unlike listen-fire's run host, this one does not hold a segment's parks to its end. Each step ends in one write (`parks.commitSegment`) that finishes the leaf it resumed and owes the races its arm won, so a drain that dies before settling a race leaves it to the run's next.
+If `createEmbeddedHost` doesn't fit your product, build your host from the parts it is built from. They come from the public entries of `@listen-fire/engine`:
+
+| entry | what you use from it |
+|---|---|
+| `public/embed` | `inProcessHost`, `introspectAdapter`, `pricedModels`, `MovementEngineError` |
+| `public/catalog` | `buildCatalogSnapshot`: the catalog a customer's programs are checked and run against |
+| `public/movement-engine` | `runMovement`, `resumeMovement`, `checkPinnedInRust`, `checkAnswerInRust`, `functionWalksOf`, `parsePinned` |
+| `public/inbound` | `listenPlansOf`, `plannedListensOf`, `listenFires`, `listenPipeline`, `arrivalReceiptKey`, `triggerAwaitsOf`, `landingNode`, `landingMisfits`, `arrivalTriggerOf`: from what arrived to a run |
+| `public/secrets` | the secrets interfaces, and an in-memory vault to start from |
+| `public/adapter` | the module interface, `Adapter` |
+| `public/models` | the model list, a run's spend and its cost cap |
+| `public/run-host` | the store and rules for runs that wait (`await`, `sleep`) |
+| `public/log` | `routeEngineLogsTo` |
+| `public/testing` | the contract suite your own store must pass |
+
+**Load a module** with `adapterInProcess(module, context)` from the module kit. Use `secretsCredential` for its credential and `memoryKv` for its state. For an OAuth 2 credential, pass `secretsCredential` an `oauth2: { declaration, client }`, where `client` is your own app at the provider.
+
+**Build a catalog** with `introspectAdapter(adapter, manifest)` for each connection, then `buildCatalogSnapshot`, with each schema under its connection's name.
+
+**Check a program** with `checkAnswerInRust({ source, catalog, languageVersion: ENGINE_VERSION })`.
+
+- When the program has no errors, it returns the check's answer, with any warnings among its diagnostics.
+- Otherwise it throws `MovementEngineError`. For a check with an error, the code is `MOVENG_CHECK`, with each error diagnostic and its span in `details`. For a source that doesn't parse, the code is `MOVENG_PARSE`, with where in `details` (`{ loc }`). For a version this release doesn't run, it is `MOVENG_LANGUAGE_VERSION`.
+- `listenPlansOf(answer)` reads the plan of each listen, to keep with the program.
+- `functionWalksOf(answer)` reads each path a function follows from a connection, step by step: its edge, the record types it leaves and lands on, its alias and its `WHERE`.
+- The engine hands a step's `WHERE` to your module only when `isPurePredicate` (`@listen-fire/movement-lang`) holds for it. So you can refuse, at save, a lookup your module can't answer.
+
+**Decide whether an arrival runs a listen.** `plannedListensOf({ file, program, plans })` names each listen (`listenPipeline`) and reads which credential its connection uses. Then `listenFires(listen, arrival, { adapterType, credentialName, scoped? }, nowMs, answers?)` answers:
+
+- `null`: the arrival is not this listen's to judge.
+- `{ fires: true }`: run the listen.
+- `{ skips, reason? }`: don't. `reason` says why when the arrival is of another record type.
+- `{ undecided, unreachable? }`: it can't tell.
+- `{ asks: [{ plugin, args }] }`: the listen's `WHERE` calls a function of your host. Ask each plugin, then call `listenFires` again with `answers`: each question with its `value`, or with `unreachable` and why.
+
+`explainArrival` names the part of a `WHERE` that skipped an arrival. `arrivalTriggerOf` turns an arrival into the run's event: its landing, the records it carries, and `about`, stamped with its `occurredAt`.
+
+**Filter earlier steps yourself.** In `listen to f-[b:Boards WHERE b.Name == "Ops"]->-[n:Notes]-> fire a`, the `WHERE` is on the board, but what arrives is a note.
+
+- When the note's arrival carries its board (the plan's `carries` names the edge), the judge reads the board from it.
+- Otherwise only you can judge the board. List the boards, keep those named Ops, and hand over only the notes under one of them (by the arrival's `key`), passing `scoped: true`.
+- Without `scoped`, such a listen's verdict is `{ undecided }`. It never runs under every board.
+- The plan marks such a step `resolved` when its module says listing the boards again is cheap. `listen-fire` lists them itself, and the embedded host refuses such a listen at save.
+
+**Run a program** with `runMovement({ source, languageVersion, movementName, event, teamId, catalog, credentialIds, limits, costCapMicrodollars, host })`, over `inProcessHost`.
+
+- When a delivery starts the run, pass the arrival log's mark from before the delivery as `triggerMark`, so the run's waits read what arrived after it.
+- `recording` sets what the run's trace keeps of each step ([run-trace.md](contracts/run-trace.md)). `{ level: 'places' }` adds each step's file and line. `{ level: 'values' }` also adds what each step set or saw, capped. Below `values`, the trace holds no data from the event or your systems. Without `recording`, the trace is as it was before this option existed.
+
+**Keep and continue waiting runs** with `public/run-host`:
+
+- `runParkHost` gives each segment its parks, waits and wakes (the engine's `park` group: `sink`, `waits` and `wake`). A segment is the part of a run between two waits.
+- `drainDueTimers` continues the runs whose timer is due, under the run's lease (`withRunLease`). `armTimerWake` sets the run's next timer.
+- `logArrivals` keeps what a module says arrived: the log and its `wake_await` rows, in one write. `wakeWait` steps each of those rows on, and `drainOwedRaces` each `settle_race` row.
+- `sweepArrivals`, on your schedule, forgets the arrivals no waiting run reads and no running step could still read. Without it the log only grows.
+
+A drain keeps these rules:
+
+- A row whose drain lost the run's lease (`wakeWait` answers `busy`, a drain answers `leaseLost`) goes back as due, not done. The step it claimed waits again for the run's next holder, and only that row's retry continues it.
+- Continue only a run that is still parked, read again under its lease. A run that ended continues nothing, and its timer is not set again. A run not yet marked parked is retried.
+- A step that ends its run answers the run's settle (`StepOutcome`'s `settle`), and the drain writes it in that step's last write. So a crash never leaves a run parked with nothing to wake it.
+- A row released because its run was held elsewhere, or never stepped, is released as `busy` (`WorkQueue.release`'s `why`). A store that counts attempts doesn't count it.
+- Each park is its own write, as the engine makes it. Unlike `listen-fire`'s run host, this one doesn't hold a segment's parks to its end.
+- Each step ends in one write (`parks.commitSegment`) that finishes the step it resumed and records the races its branch won. So a drain that dies before settling a race leaves it to the run's next drain.
 
 ## 4. The host's slots
 
-`lf.yaml`'s `core:` section has ten slots ([core slots](core-slots.md)): models, judge, store, files, limiter, browser, wake, ocr, secrets and movements. An embedded engine has the first four; you fill each with your own part (`engine` on the embedded host, or `inProcessHost` directly). The rest belong to listen-fire's run host.
+A run needs four more things from its host besides your modules: AI models, a judge, storage and files. Each is a slot you fill with your own code, through the embedded host's `engine` and `store` options, or passed to `inProcessHost` directly. A `listen-fire` project has ten such [core slots](core-slots.md), set in `lf.yaml`. The other six are `listen-fire`'s own.
 
-| slot | what a run asks of it | how you fill it |
+| what | a run uses it for | how you provide it |
 |---|---|---|
-| models | `ai(…)` and `extract(…)` calls | `llm: pricedModels({ client, extractCall })`. A client answers `{ parsedJson }` and may report what it cost. The Anthropic clients are `makeAnthropicLlmClient` and `makeAnthropicExtractCallClient`, over `anthropicClient`, all from `@listen-fire/anthropic` (the models slot's module for Claude, which also holds the price table). |
-| judge | whether a written record is one already there, when the rules alone cannot tell | `llm.arbitrateEntities`. Absent: such a write fails, naming it. |
-| store | parks: `await`, `sleep` | The embedded host's `store`. `memoryRunHostStore` holds parked runs for one process; a store that must outlive a restart implements `RunHostStore` over your database and must pass the contract suite in `public/testing`, and the waits cases every store runs (`storeWaitsCases`, there too, with the run rows listen-fire's stores keep beside it, `RunRowStore`). The embedded host's `runHost` serves more: a delivery's one write (`keepDelivery`, `DeliveryRowStore`), its run rows done once they ran (`completeKey`) and its provider id forgotten when they did not (`forgetDeliveryId`); and a run an arrival starts with its receipt and its run row, what it started with (`startArrivalRun`, `ArrivalRunStore`: false, and no run, for a receipt its team took before). The store keeps library texts too (`sources`: a text kept once under its hash, read back by it). In a Rust embedding (`listen-fire-engine`), `Store` requires `save_source` and `load_source` the same way: an implementation that omits them does not compile. A run that awaits an adapter's listenable edge also needs the store's waits (`wait_mark`, `open_wait`, `wait_arrivals`, `note_arrival`, `commit_wait_park`, `wake_wait`: an arrival log and a wait per run and record, as listen-fire's run host keeps them, docs/contracts/host-families.md `park.waits`); a store that keeps parks without them fails such a run where the awaited record enters it (the mark is taken before the record's write or read), not at the await. Hand a run started by a delivery its mark (`RunInput.trigger_mark`) so its trigger's waits read what arrived since. |
-| files | reading a file's text, rendering a file | `files.resolveFileText` (`@listen-fire/file-text` reads PDFs, decks and sheets), `files.render`. |
+| AI models | `ai(…)` and `extract(…)` | `llm: pricedModels({ client, extractCall })`. A client answers `{ parsedJson }`, and may say what the call cost. For Claude, use `makeAnthropicLlmClient` and `makeAnthropicExtractCallClient` over `anthropicClient`, all from `@listen-fire/anthropic`, which also holds Claude's prices. |
+| A judge | deciding whether a record a program writes is one already there, when the rules alone can't tell | `llm.arbitrateEntities`. Without it, such a write fails and says so. |
+| Storage | runs that wait (`await`, `sleep`) | The embedded host's `store` (below). |
+| Files | reading a file's text, and making a file | `files.resolveFileText` (`@listen-fire/file-text` reads PDFs, decks and spreadsheets) and `files.render`. |
 
-Two more pieces are yours and have safe defaults:
+### Storage
 
-- **Secrets.** One entry per connection, never shared between tenants. `createMemoryVault` (`public/secrets`) is the in-memory one; a real vault implements `SecretsBackend` (resolve, write back at a version, a lock), and the contract cases in `public/secrets-testing` hold it. The embedded host refreshes an OAuth 2 credential by its module's declaration, with the credential's own `client_id` and `client_secret`: before a call when it is about to expire, and when the provider refuses its token, one refresh at a time. Loading a module yourself, `secretsCredential` (module kit) takes `oauth2: { declaration, client }` for your own app at the provider.
-- **Write locks.** Two runs writing the same record take turns. The default is in memory, which holds within one process; across processes, supply `locks` over your database.
+`memoryRunHostStore` keeps waiting runs within one process. For runs that must outlive a restart, implement `RunHostStore` (`public/run-host`) over your database. It must pass the contract suite in `public/testing`, and the cases for waits there too (`storeWaitsCases`), with the run rows `listen-fire`'s stores keep beside it (`RunRowStore`).
+
+The embedded host's `store.runHost` also needs:
+
+- a delivery's one write (`keepDelivery`, `DeliveryRowStore`);
+- marking a delivery's run rows done once they ran (`completeKey`), and forgetting its provider id when they did not (`forgetDeliveryId`);
+- starting a run from an arrival in one write with its receipt and its run row (`startArrivalRun`, `ArrivalRunStore`). It answers false, and starts no run, for a receipt the customer's runs took before.
+
+The store also keeps library texts, each once under its hash, and reads them back by it (`sources`).
+
+A run that waits for a new record on a module's listenable edge needs the store's waits: an arrival log, and a wait for each run and record, as `listen-fire`'s run host keeps them ([`park.waits`](contracts/host-families.md)). A store without them fails such a run where the awaited record enters it, not at the `await`.
+
+### Keys
+
+Each connection's credential is one entry in your secrets, never shared between customers. `createMemoryVault` (`public/secrets`) keeps them in memory. A real vault implements `SecretsBackend`: it reads a credential, writes a change back at a version, and holds a lock. The contract cases in `public/secrets-testing` test it.
+
+The embedded host refreshes an OAuth 2 credential as its module declares, with the credential's own `client_id` and `client_secret`. It refreshes before a call when the token is about to expire, and when the provider refuses the token, one refresh at a time.
+
+### Write locks
+
+Two runs writing the same record take turns. The default lock is in memory, which holds within one process. Across processes, pass `locks` over your database.
 
 ## 5. Limits and the cost cap
 
-A customer's movement is code you did not write. Set every limit, and a cost cap on every run: the embedded host's `limits` takes all of them, flat, and puts them on each run's input.
-
-- **`limits`** on the run's input: steps (statements and expressions, the CPU bound), one text's size, one collection's size, and the result's size. Past one, the run fails with `MOVENG_LIMIT_STEPS`, `MOVENG_LIMIT_TEXT_SIZE`, `MOVENG_LIMIT_COLLECTION_SIZE` or `MOVENG_LIMIT_RESULT_SIZE`. Nothing in the movement can catch it. Absent, each is the engine's default, which is generous.
-- **`costCapMicrodollars`** on the run's input: the most the run may spend on model calls and priced plugins. Past it, the engine refuses the next priced call itself. One call already under way may overshoot by its own cost.
-- **`recording`** on the run's input: what the run's trace records of each step ([run-trace.md](contracts/run-trace.md)). Absent, the trace is today's. `places` adds each step's file and line, and `values` what each step set or saw, capped. Below `values` the trace holds no data from the event or your connected systems. In a Rust embedding it is `RunInput.recording` (`RunInput::recording(Recording::places())`), absent by default.
-- **`maxSegmentSeconds`** on the run's input: how long one segment may take, waits on your host included (default 900, or `MOVEMENT_MAX_SEGMENT_SECONDS`). The engine reads no clock, so the host keeps this one. Past it, the calls already at your host finish, nothing more is asked, and the run fails with `MOVENG_LIMIT_WALL_CLOCK`.
-- **Calls your modules make are not priced.** A module that pays for a service counts against the cap only if it reports its cost.
-
-The full table is [docs/contracts/run-limits.md](contracts/run-limits.md).
-
-## 6. One tenant cannot reach another
-
-- Every run names its tenant, and the host answers every call for the tenant of the segment it was made in.
-- A tenant's catalog holds that tenant's connections only, and each credential is kept under an id of its own.
-- Before it builds an instance for the credential a run names, the host asks whether that credential is the run's tenant's; one that is not is refused (`CredentialNotTenants`). The embedded host answers from the tenant's connections. On `inProcessHost` directly, you answer (`credentials.belongsTo`), and a host told nothing refuses every run that names one.
-- A movement reaches the network only through modules. The engine has no network code, and no family takes a URL from a movement.
-
-## 7. Serving the authoring tools
-
-An agent (Claude, or any MCP client) can author your customers' movements for them: read the handbook, see the customer's systems and fields, save a movement (checked first), fix it, and run it. `@listen-fire/authoring-mcp` serves those tools over MCP. You mount one handler; it asks you which customer each request is for.
+A customer's program is code you didn't write. Set every limit, and a cost cap on every run. The embedded host's `limits` takes them all, and puts them on each run:
 
 ```ts
+limits: {
+  maxSteps: 100_000,
+  maxTextBytes: 1024 * 1024,
+  maxCollectionItems: 10_000,
+  maxResultBytes: 4 * 1024 * 1024,
+  costCapMicrodollars: 50_000,
+  maxSegmentSeconds: 900,
+},
+```
+
+- `maxSteps` counts the statements and expressions a run evaluates, which bounds its CPU. `maxTextBytes` is one text's size, `maxCollectionItems` one list's or map's size, and `maxResultBytes` the size of the result. Past one, the run fails with `MOVENG_LIMIT_STEPS`, `MOVENG_LIMIT_TEXT_SIZE`, `MOVENG_LIMIT_COLLECTION_SIZE` or `MOVENG_LIMIT_RESULT_SIZE`, and nothing in the program can catch it. A limit you leave out is the engine's default, which is generous.
+- `costCapMicrodollars` is the most a run may spend on model calls and priced plugins. Once it is reached, the engine makes no further priced call: the run stops there, parked, and `tick` doesn't continue it. One call already under way can go over by its own cost. There is no cap unless you set one.
+- `maxSegmentSeconds` is how long one segment of a run, the part between two waits, may take, including the time your modules take (default 900, or `MOVEMENT_MAX_SEGMENT_SECONDS`). The host keeps this clock, since the engine reads none. Past it, the calls already under way finish, nothing more is asked, and the run fails with `MOVENG_LIMIT_WALL_CLOCK`.
+- Your modules' own calls aren't priced. A module that pays for a service counts against the cap only if it reports the cost.
+
+[run-limits.md](contracts/run-limits.md) has the full table.
+
+## 6. Keeping customers apart
+
+- Every run belongs to one customer, and the host answers each of its calls for that customer only.
+- A customer's catalog has only that customer's connections, and each credential is kept under an id of its own.
+- Before the host builds a module for the credential a run names, it checks that the credential is that customer's. If it isn't, the run is refused (`CredentialNotTenants`). The embedded host checks against the customer's connections. On `inProcessHost` directly, you answer (`credentials.belongsTo`), and a host told nothing refuses every run that names a credential.
+- A program reaches the network only through your modules. The engine has no network code, and nothing in the host interface takes a URL from a program.
+
+## 7. Letting an agent write programs
+
+An AI agent, such as Claude or any MCP client, can write your customers' programs for them. It reads the handbook, sees the customer's systems and fields, saves a program (checked first), fixes it and runs it. `@listen-fire/authoring-mcp` serves those tools over MCP. You mount one handler, and it asks you which customer each request is for.
+
+```ts
+import http from 'node:http';
 import { createAuthoringHandler } from '@listen-fire/authoring-mcp';
 
 const authoring = createAuthoringHandler({
@@ -184,7 +369,10 @@ const authoring = createAuthoringHandler({
     return {
       ok: true,
       tenant: {
-        catalog: async ({ fresh }) => ({ snapshot: await host.catalog(tenant), connections: await connectionsOf(tenant) }),
+        catalog: async ({ fresh }) => {
+          if (fresh) host.schemaChanged(tenant);
+          return { snapshot: await host.catalog(tenant), connections: await connectionsOf(tenant) };
+        },
         programs: programStoreFor(tenant),
         runs: runsFor(tenant), // optional: without it, the four run tools are not offered
       },
@@ -192,24 +380,38 @@ const authoring = createAuthoringHandler({
   },
 });
 
-http.createServer((req, res) => void authoring(req, res));
+http.createServer((req, res) => void authoring(req, res)).listen(3700);
 ```
 
-- **The handler.** Streamable HTTP, no sessions: each request is answered on its own. Mount it at any path, for POST, GET and DELETE.
-- **The tenant.** `tenant(request)` runs first, every time. It returns that customer's functions, or a refusal with a status; a refused request sees no tools. The package is handed one customer's functions per request, so it has no way to ask about another.
-- **The catalog.** What `host.catalog(tenant)` returns, and the customer's connections with the system each serves. `fresh: true` asks for the schema as it is now (describeConnection asks, so a field the customer just added shows).
-- **The programs.** List, get by id or by name, save and delete. A save carries the revision the agent read (`revisionOf`, the sha256 of the text): refuse it, in the same atomic step as the write, when the stored text's revision differs, and return the stored program. A save also carries the plan of each listen the text declares (`listens`), so you can route arrivals without checking it again.
-- **The runs (optional).** Start a run of one program on text or files (with a request id, so a retry returns the first run), read its status, list a program's runs, and read its trace. On the embedded host, `run(tenant, { program, text })` fires a program's `listen to manual-[:Invocations]->`.
-- **Also optional:** a checker of your own (the default is this release's), a deeper describe from live adapter calls (the default answers from the catalog snapshot), handbook chapters for your own systems, tools of your own, and one paragraph of instructions.
+- **The handler** answers Streamable HTTP without sessions: each request is answered on its own. Mount it at any path, for POST, GET and DELETE.
+- **`tenant(request)`** runs first, on every request. Return that customer's functions, or a refusal with a status. A refused request sees no tools. The package only ever gets one customer's functions, so it has no way to reach another customer's.
+- **`catalog({ fresh })`** returns what `host.catalog(tenant)` returns, and the customer's connections, each `{ name, system }`, where `system` is its adapter type. `fresh: true` asks for the fields as they are now, so a field the customer just added shows.
+- **`programs`** lists, gets (by id or by name), saves and deletes. Each save carries the revision the agent read (`revisionOf`, the sha256 of the text). Refuse the save, in the same atomic step as the write, when the stored text's revision differs, and return the stored program. A save also carries the plan of each listen in the text (`listens`), so you can route arrivals without checking it again.
+- **`runs`** starts a run of a program on text or files, with a request id so a retry returns the first run. It reads a run's status, lists a program's runs, and reads a run's trace. On the embedded host, `host.run(tenant, { program, text })` starts one.
+- **Also optional:** your own checker (the default is this release's), a deeper describe from live module calls (the default answers from the catalog), handbook chapters for your own systems, tools of your own, and one paragraph of instructions for the agent.
 
-The package does the rest: the handbook and its search, the digest of the customer's systems, the check (a save is refused while it has errors, unless the agent passes the user's consent), and diagnostics that name the handbook section showing the fix. The tool names and descriptions are the hosted product's, so an agent or skill written against one works against the other.
+The package does the rest: the handbook and its search, a summary of the customer's systems, the check, and diagnostics that name the handbook section showing the fix. A save is refused while the program has errors, unless the agent passes the user's consent. The tool names and descriptions are the same as on the hosted listen-fire platform, so an agent or skill written for one works with the other.
 
-The example mounts it at `/customers/:tenant/mcp`, the customer's API key as a bearer token (`src/authoring.ts`, `test/authoring.test.ts`: getStarted, a save refused with `MOV_ENUM_UNKNOWN_VALUE`, the fix through `editAutomation`, a run and `checkRun`).
+The example mounts the handler at `/customers/:tenant/mcp`, with the customer's API key as a bearer token ([`src/authoring.ts`](../examples/embed-saas/src/authoring.ts)). Its test drives the whole loop over MCP: `getStarted`, a save, a fix with `editAutomation`, a run, and `checkRun` ([`test/authoring.test.ts`](../examples/embed-saas/test/authoring.test.ts)).
 
-## What the example leaves out
+## In a Rust program
 
-- Parks that outlive the process. The example uses the embedded host's in-memory store; a restart forgets its connections, movements and parked runs.
-- A real vault and a database for write locks.
-- Arrivals off a provider's webhook: the example's CRM reports each company it creates (`companyArrived`); no module of its reports arrivals from outside.
-- Real auth on the MCP endpoint: the customer's API key stands in for it.
-- The live Anthropic path is wired (`ANTHROPIC_API_KEY`) but the test uses the fake model.
+The engine is also a Rust crate, `listen-fire-engine` ([its README](../crates/movement-engine/README.md), and [`examples/rust-embed`](../examples/rust-embed)). The rules above hold there too:
+
+- An arrival is `Arrival::new(adapter, edge, Landing::new(recordType, fields))`, then `.about(..)` and `.occurred_at(..)`. `RunInput::new` takes it as the run's event.
+- `Listen::judge` reads the same `scoped` flag (`PlanArrival::scoped`).
+- `Store` requires `save_source` and `load_source`. An implementation without them doesn't compile.
+- A run that waits for a new record on a module's listenable edge needs the store's waits: `wait_mark`, `open_wait`, `wait_arrivals`, `note_arrival`, `commit_wait_park` and `wake_wait`.
+- When a delivery starts a run, pass the arrival log's mark as `RunInput.trigger_mark`.
+- Set what the trace records with `RunInput::recording(Recording::places())`. It is absent by default.
+
+## Before you go to production
+
+The example keeps everything in one process, in memory. A restart forgets its connections, programs and waiting runs. Before production, you replace:
+
+- the in-memory store, with one over your database;
+- the in-memory vault, with a real one, and the in-memory write locks, with locks over your database;
+- the example's own reports of each company it creates (`companyArrived`), with reports of what your product and your providers' webhooks say happened;
+- the customer's API key on the MCP endpoint, with your real auth.
+
+The example calls Claude when `ANTHROPIC_API_KEY` is set. Its tests use a fake model.
