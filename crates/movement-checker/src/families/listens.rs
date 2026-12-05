@@ -103,6 +103,16 @@ pub struct ListenState {
     /// Each listen's block, lowered to a function, by its listen's span (a
     /// block's name may clash, so the name does not find it).
     handlers: Vec<std::rc::Rc<MovementDeclaration>>,
+    /// While a listen's block is checked: the binders of its path. A name
+    /// read from an earlier one is told why it is not there.
+    pub(crate) block_binders: Option<BlockBinders>,
+}
+
+pub(crate) struct BlockBinders {
+    /// Every hop's binder but the last.
+    pub earlier: Vec<String>,
+    /// The last hop's: the block's parameter.
+    pub landed: String,
 }
 
 struct Dispatchable {
@@ -268,13 +278,24 @@ impl Checker<'_> {
         {
             // A stated landing (`<Payment>`) is the parameter's written type.
             let landed = landed.filter(|_| statement.landing.is_none());
+            self.listens.block_binders = handler.params.first().map(|param| BlockBinders {
+                earlier: statement.path.iter().flat_map(|path| crate::slots::extract_hop_aliases(&path.hops_raw)).filter(|alias| *alias != param.name).collect(),
+                landed: param.name.clone(),
+            });
             self.check_movement_landed(&handler, scope, landed.as_ref());
+            self.listens.block_binders = None;
         }
     }
 
     /// A listen's block is named by its alias, else by its path: one function
     /// of another name, in any letter case, is a clash.
     pub fn check_listen_handler_name(&mut self, name: &str, span: Span, scope: ScopeId) {
+        if let Some(builtin) = crate::families::names::builtin_a_name_shares(name) {
+            let message = format!(
+                "'{name}' is the built-in {builtin} — a listen's block is a function named by its alias, which cannot share a built-in's name in any letter case; give the listen an alias of its own (`listen as \"…\" to …`)"
+            );
+            return self.report(codes::FUNCTION_NAME_COLLISION, message, span);
+        }
         let Some(other) = self.scopes.resolve_function(scope, name) else { return };
         let other = self.scopes.symbol(other).clone();
         if other.name != name {

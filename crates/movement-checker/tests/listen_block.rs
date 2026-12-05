@@ -101,6 +101,28 @@ fn an_earlier_hop_s_binder_is_not_in_the_block() {
     let found = check("listen to chat-[:Channels]->-[m:Messages]->-[i:Interactions]-> {\n  return m.Text\n}\n");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("MOV_NAME_UNRESOLVED 7:"), "{found:?}");
+    assert!(found[0].contains("a listen's block sees only the record that landed, named 'i' by the last hop's binder"), "{found:?}");
+    // A name no hop binds gets no such hint.
+    let found = check("listen to chat-[:Channels]->-[m:Messages]->-[i:Interactions]-> {\n  return z.Text\n}\n");
+    assert!(found[0].starts_with("MOV_NAME_UNRESOLVED") && !found[0].contains("the last hop's binder"), "{found:?}");
+    // Nor does a function written beside the listen.
+    let found = check("listen to chat-[:Channels]->-[m:Messages]->-[i:Interactions]-> {\n  return i.Value\n}\nfunction f() { return m }\n");
+    assert!(found.iter().all(|d| !d.contains("the last hop's binder")), "{found:?}");
+}
+
+#[test]
+fn an_alias_that_is_a_built_in_s_name_is_refused() {
+    // The block would be a function of that name: it would shadow the
+    // built-in, or turn a call of the built-in into a call of the block.
+    for alias in ["kg_exists", "KG_VALUE", "Extract_Value"] {
+        let found = check(&format!("listen as \"{alias}\" to chat-[:Channels]->-[i:Messages]-> {{\n  return i.Id\n}}\n"));
+        let refused: Vec<&String> = found.iter().filter(|d| d.starts_with("MOV_FUNCTION_NAME_COLLISION")).collect();
+        assert_eq!(refused.len(), 1, "{alias}: {found:?}");
+        assert!(refused[0].contains("is the built-in"), "{refused:?}");
+    }
+    // A core word is refused already, as any name is.
+    assert!(codes("listen as \"count\" to chat-[:Channels]->-[i:Messages]-> {\n  return i.Id\n}\n").contains(&"MOV_V5_HIDES_BUILTIN".to_string()));
+    assert_eq!(codes("listen as \"tally\" to chat-[:Channels]->-[i:Messages]-> {\n  return i.Id\n}\n"), NONE);
 }
 
 #[test]

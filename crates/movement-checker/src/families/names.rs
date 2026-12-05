@@ -36,6 +36,17 @@ const FLAT_BUILTINS: &[&str] = &[
     "FILTER", "REDUCE", "GROUPBY", "KEYBY", "MEMBERS", "EXTRACT", "EXTRACTONE",
 ];
 
+/// The flat built-in `name` shares a name with in some letter case, unless
+/// the spelling table respells that built-in (or hides the name), which
+/// `declare_authored` reports. Letter case counts: a built-in the table
+/// respells is no longer named `upper` in any case.
+pub fn builtin_a_name_shares(name: &str) -> Option<&'static str> {
+    let folded = name.to_uppercase();
+    let builtin = FLAT_BUILTINS.iter().find(|b| **b == folded)?;
+    let respelled = movement_parser::surface::table::by_canonical(builtin).is_some() || movement_parser::surface::table::hidden_by(name).is_some();
+    (!respelled).then_some(*builtin)
+}
+
 /// Whether `name` calls a built-in: a flat one in any letter case, or a
 /// namespaced one (`TEXT.SLUG`).
 pub fn is_builtin_name(name: &str) -> bool {
@@ -178,6 +189,12 @@ impl Checker<'_> {
                     );
                     diagnostic.fix = Some(json!({ "edits": [insert_line_at_top(&line)] }));
                     self.push(diagnostic);
+                } else if let Some(landed) = self.listens.block_binders.as_ref().filter(|b| b.earlier.iter().any(|e| e == name)).map(|b| b.landed.clone()) {
+                    self.report(
+                        codes::NAME_UNRESOLVED,
+                        format!("{} — '{name}' is an earlier hop's binder on this listen's path, and a listen's block sees only the record that landed, named '{landed}' by the last hop's binder", unknown_name(name)),
+                        span,
+                    );
                 } else {
                     self.report(codes::NAME_UNRESOLVED, unknown_name(name), span);
                 }
@@ -232,14 +249,7 @@ impl Checker<'_> {
 
     /// `checkFunctionName`: a function's name against the built-ins.
     pub fn check_function_name(&mut self, name: &str, span: Span, scope: ScopeId) {
-        let folded = name.to_uppercase();
-        // Letter case counts: a built-in the spelling table respells is no
-        // longer named `upper` in any case, and a name that hides a core word
-        // or a namespace is `declare_authored`'s to report.
-        let respelled = |builtin: &str| movement_parser::surface::table::by_canonical(builtin).is_some() || movement_parser::surface::table::hidden_by(name).is_some();
-        if let Some(builtin) = FLAT_BUILTINS.iter().find(|b| **b == folded)
-            && !respelled(builtin)
-        {
+        if let Some(builtin) = builtin_a_name_shares(name) {
             self.report(
                 codes::FUNCTION_NAME_COLLISION,
                 format!(
