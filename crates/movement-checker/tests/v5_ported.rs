@@ -265,9 +265,28 @@ fn a_maybe_absent_value_in_a_plain_field_falls_back_or_stays_unset() {
     assert_eq!(found.code, "MOV_ABSENT_REQUIRED");
     assert_eq!(
         found.message,
-        "'Title' on board.Lane needs a value, but 'n' may be absent (text | null) — write 'Title: coalesce(n, \"unknown\")' to fall back to a value that is always there, or 'Title ?: n' to leave it unset when absent"
+        "'Title' on board.Lane needs a value, but 'n' may be absent (text | null) — write 'Title: n ?? \"unknown\"' to fall back to a value that is always there, or 'Title ?: n' to leave it unset when absent"
     );
-    assert_eq!(found.fix.unwrap()["edits"][0]["text"], "coalesce(n, \"unknown\")");
+    assert_eq!(found.fix.unwrap()["edits"][0]["text"], "n ?? \"unknown\"");
+}
+
+/// `??` binds looser than everything but a ternary, and is never mixed with
+/// `||` or `&&` unparenthesised: such a value is grouped before it falls back.
+#[test]
+fn a_fallback_groups_a_ternary_or_a_logical_value() {
+    let value = maybe_absent(Ty::Text);
+    for (raw, fixed) in [
+        ("ok ? n : m", "(ok ? n : m) ?? \"unknown\""),
+        ("n || m", "(n || m) ?? \"unknown\""),
+        ("n && m", "(n && m) ?? \"unknown\""),
+        ("n ?? m", "n ?? m ?? \"unknown\""),
+        ("r[0].Name", "r[0].Name ?? \"unknown\""),
+    ] {
+        let entry = field(raw);
+        let found = write_field_absence(absence(&entry, &value, Some(&Ty::Text), false)).unwrap();
+        assert!(found.message.contains(&format!("write 'Title: {fixed}'")), "{raw}: {}", found.message);
+        assert_eq!(found.fix.unwrap()["edits"][0]["text"], fixed, "{raw}");
+    }
 }
 
 #[test]

@@ -1675,7 +1675,7 @@ pub fn write_field_absence(input: WriteFieldAbsence) -> Option<crate::diagnostic
             span,
         ));
     };
-    let coalesced = spell_code(&format!("COALESCE({raw}, {fallback})"));
+    let coalesced = spell_code(&format!("{} ?? {fallback}", coalesce_operand(raw)));
     let mut diagnostic = crate::diagnostic::Diagnostic::error(
         codes::ABSENT_REQUIRED,
         format!(
@@ -1686,6 +1686,16 @@ pub fn write_field_absence(input: WriteFieldAbsence) -> Option<crate::diagnostic
     );
     diagnostic.fix = Some(serde_json::json!({ "edits": [{ "span": span, "text": coalesced }] }));
     Some(diagnostic)
+}
+
+/// `raw` as the left side of `??`: parenthesised where it binds looser (a
+/// ternary) or may not be mixed with `??` unparenthesised (`||`, `&&`).
+fn coalesce_operand(raw: &str) -> String {
+    use movement_parser::tree::{BinaryOp, MExpr};
+    match movement_parser::expr::parse_expression_raw(raw) {
+        Ok(MExpr::If { .. } | MExpr::Binary { op: BinaryOp::Or | BinaryOp::And, .. }) => format!("({raw})"),
+        _ => raw.to_string(),
+    }
 }
 
 /// `fallbackLiteral`: a value of this type that is always there.

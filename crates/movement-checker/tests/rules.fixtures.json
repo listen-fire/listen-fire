@@ -1472,8 +1472,8 @@
    "snapshot": "old_edge",
    "source": "import { email, attio, kg } from adapters\nimport { dealflow_inbox, acme_main, native_knowledge } from credentials\n\ninbox = connect email using dealflow_inbox\ncrm   = connect attio using acme_main\ngraph = connect kg using native_knowledge\nfunction main(msg: <inbox-[:message]->>) {\n  r = all(() => \"one\", () => 2, { onError: \"warn\" })\n  write crm-[:notes]-> { title: r[0] }\n  write crm-[:notes]-> { title: r[1] }\n}\nlisten to inbox fire main\n",
    "expected": [
-    "MOV_ABSENT_REQUIRED 9:33-9:37 'title' on note needs a value, but 'r[0]' may be absent (text | null) — write 'title: coalesce(r[0], \"unknown\")' to fall back to a value that is always there, or 'title ?: r[0]' to leave it unset when absent (see handbook: front#maybe-absent)",
-    "MOV_ABSENT_REQUIRED 10:33-10:37 'title' on note needs a value, but 'r[1]' may be absent (number | null) — write 'title: coalesce(r[1], 0)' to fall back to a value that is always there, or 'title ?: r[1]' to leave it unset when absent (see handbook: front#maybe-absent)"
+    "MOV_ABSENT_REQUIRED 9:33-9:37 'title' on note needs a value, but 'r[0]' may be absent (text | null) — write 'title: r[0] ?? \"unknown\"' to fall back to a value that is always there, or 'title ?: r[0]' to leave it unset when absent (see handbook: front#maybe-absent)",
+    "MOV_ABSENT_REQUIRED 10:33-10:37 'title' on note needs a value, but 'r[1]' may be absent (number | null) — write 'title: r[1] ?? 0' to fall back to a value that is always there, or 'title ?: r[1]' to leave it unset when absent (see handbook: front#maybe-absent)"
    ]
   },
   {
