@@ -103,7 +103,7 @@ describe('the authoring tools over MCP', () => {
     const client = await connect('acme-key');
 
     const started = await call(client, 'getStarted');
-    expect(started.value).toContain('- -[:Company]-> Company [r w fires]: Name! text, Stage "Lead" | "Customer"');
+    expect(started.value).toContain('- -[:Company]-> Company [r w u fires]: Name! text, Stage "Lead" | "Customer"');
     expect(started.value).toContain('it is TypeScript, except');
 
     // The save is the check: nothing is saved while it has errors.

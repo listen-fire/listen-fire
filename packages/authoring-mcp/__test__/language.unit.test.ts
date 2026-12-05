@@ -3,7 +3,7 @@
 // rule, the digest of connected systems, and the handbook as the tools serve
 // it.
 
-import { HANDBOOK_POINTER_BY_CODE, type PositionSchema } from 'movement-lang';
+import { HANDBOOK_POINTER_BY_CODE, type PositionSchema, type SchemaFieldType } from 'movement-lang';
 
 import { authoringDiagnostics, checkProgram, listensOf, unsavedRefusal, validationOf } from '../check';
 import { describeFromSnapshot, renderConnectionsDigest } from '../digest';
@@ -89,8 +89,8 @@ describe('the digest of connected systems', () => {
     const digest = renderConnectionsDigest(CATALOG);
     expect(digest).toContain('### crm — `connect #crm using workspace`');
     expect(digest).not.toContain('listen {');
-    expect(digest.split('\n')[0]).toBe('plain edges read; [r w fires] read, write, listen; ! required, * identifying, ~ read only');
-    expect(digest).toContain('- -[:Company]-> Company [r w fires]: Name! text, Stage "Lead" | "Customer"');
+    expect(digest.split('\n')[0]).toBe('plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only');
+    expect(digest).toContain('- -[:Company]-> Company [r w u fires]: Name! text, Stage "Lead" | "Customer"');
     expect(digest).toContain('### manual — `listen to manual-[:…]->` (in scope with no import or connect)');
     expect(digest).toContain('- -[:Invocations]-> Invocation [fires]: `Fired at` date, Text text');
     expect(digest).toContain('Not connected yet: mail.');
@@ -123,10 +123,71 @@ describe('the digest of connected systems', () => {
     expect(digest).toContain('- -[:Ticks]-> Tick [fires]: Schedule text');
   });
 
+  // `page` updates in place: its Theme may be changed but never created, its
+  // Page both. `chat` does not, and a Message is answered along its Replies.
+  const inPlace = (chatFields: Record<string, SchemaFieldType> = { Text: 'text' }, chatRoots: string[] = ['Messages']): TenantCatalog => ({
+    ...CATALOG,
+    snapshot: {
+      ...CATALOG.snapshot,
+      adapters: {
+        ...CATALOG.snapshot.adapters,
+        page: {
+          constructionArgs: [],
+          schemaShape: 'introspected',
+          schemas: {
+            '': {
+              positions: {
+                Theme: { properties: { Accent: 'text' }, edges: {} },
+                Page: { properties: { Title: 'text' }, edges: Object.fromEntries(['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((name) => [name, { target: 'Theme' }])) },
+              },
+              collections: { Theme: { target: 'Theme', listenable: true }, Pages: { target: 'Page' } },
+              writableRoots: { Page: { fields: { Title: 'text' }, resultShape: {} } },
+              updateShapes: { Theme: { fields: { Accent: 'text' }, resultShape: {} } },
+              supportsInPlaceUpdate: true,
+            },
+          },
+        },
+        chat: {
+          constructionArgs: [],
+          schemaShape: 'introspected',
+          schemas: {
+            '': {
+              positions: { Message: { properties: { ...chatFields }, edges: { Replies: { target: 'Message', writable: true, listenable: true }, 'Seen By': { target: 'Message' } } } },
+              collections: Object.fromEntries(chatRoots.map((name) => [name, { target: 'Message', listenable: true }])),
+              writableRoots: { Message: { fields: { Text: 'text' }, resultShape: {} } },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  it('marks an edge whose landing can be changed in place, and names the edges leaving each landing', () => {
+    const digest = renderConnectionsDigest(inPlace());
+    expect(digest).toContain('- -[:Theme]-> Theme [r u fires]: Accent text');
+    expect(digest).toContain('- -[:Pages]-> Page [r w u]: Title text → A, B, C, D, E, …+2');
+    expect(digest).toContain('- -[:Messages]-> Message [r w fires]: Text text → Replies, `Seen By`');
+    expect(digest.split('\n').slice(0, 2)).toEqual([
+      'plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only',
+      '→ the edges leaving where an edge lands: describeConnection({ system: "page", position: "-[:Pages]->" }) shows them',
+    ]);
+    const root = describeFromSnapshot(inPlace(), { system: 'chat' });
+    expect(root.ok && root.text).toContain('- -[:Messages]-> Message [r w fires]: Text text → Replies, `Seen By`');
+    const at = describeFromSnapshot(inPlace(), { system: 'chat', position: '-[:Messages]->' });
+    expect(at.ok && at.text).toContain('- -[:Replies]-> Message [r w fires]: Text text → Replies, `Seen By`');
+  });
+
+  it('keeps the edges leaving a landing when its fields are cut for room', () => {
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`A rather long field name ${i}`, 'text' as const]));
+    const digest = renderConnectionsDigest(inPlace(many, ['Messages', 'Threads', 'Mentions', 'Drafts']));
+    expect(digest).toContain('- -[:Drafts]-> Message [r w fires]: 41 fields → Replies, `Seen By`');
+    expect(digest).toContain('describeConnection({ system: "chat" }) shows each type\'s');
+  });
+
   it('describes a system at its root, and at a position its root handed out', () => {
     const root = describeFromSnapshot(CATALOG, { system: 'crm' });
     expect(root).toMatchObject({ ok: true, text: expect.stringContaining("The product's own CRM.") });
-    expect(root.ok && root.text).toContain('- -[:Company]-> Company [r w fires]: Name! text, Stage "Lead" | "Customer"');
+    expect(root.ok && root.text).toContain('- -[:Company]-> Company [r w u fires]: Name! text, Stage "Lead" | "Customer"');
     expect(root.ok && root.text).toContain('position: "-[:Company]->"');
     const at = describeFromSnapshot(CATALOG, { system: 'crm', position: '-[:Company]->' });
     expect(at).toEqual({ ok: true, text: '### crm at -[:Company]->\nCompany: Name! text, Stage "Lead" | "Customer"\nedges: none' });

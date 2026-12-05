@@ -8,6 +8,10 @@
 //   - describeConnection's compact answer: one place in one system, with the
 //     edges leaving it and what each lands on, one level deep.
 //
+// Each edge's line ends with the names of the edges leaving where it lands
+// (`→ Replies`): the description stops one level deep, and an edge no line
+// names is one an agent never learns to ask about.
+//
 // Every field, edge and mark arrives spelled; here is only how much to ask
 // for and where each line goes. The snapshot holds what an introspection
 // already read, so this needs no adapter call. A host that walks schemas live
@@ -42,6 +46,8 @@ const AT_LANDINGS: Showing = { fields: 10, enumOptions: ENUM_OPTIONS_SHOWN };
 const AT_PLACE: Showing = { fields: 40, enumOptions: ENUM_OPTIONS_SHOWN };
 
 const moreHint = (system: string) => `describeConnection("${system}") for more`;
+/** Names of the edges leaving a landing, on its edge's line; the rest counted. */
+const ONWARD_EDGES_SHOWN = 5;
 
 // ── Lines from the description ──────────────────────────────────────────────
 
@@ -55,16 +61,38 @@ function fieldList(fields: DescribedFields, place: Pick<DescribedPlace, 'known'>
 }
 
 /** An edge, then what a program has of it: a write's fields where it is
- *  only written along, else the fields where it lands. */
+ *  only written along, else the fields where it lands; then the edges
+ *  leaving where it lands. */
 function edgeLine(edge: DescribedEdge): string {
   const fields = fieldsOf(edge);
-  return fields === undefined ? `- ${edge.hop}` : `- ${edge.hop}: ${fieldList(fields.list, fields.place)}`;
+  return `${fields === undefined ? `- ${edge.hop}` : `- ${edge.hop}: ${fieldList(fields.list, fields.place)}`}${onwardEdges(edge)}`;
 }
 
-/** An edge with how many fields it has, for a block short of room. */
+/** An edge with how many fields it has, for a block short of room. It keeps
+ *  the edges leaving where it lands: a missed edge costs more than a missed
+ *  field, which describeConnection shows. */
 function shortEdgeLine(edge: DescribedEdge): string {
   const fields = fieldsOf(edge);
-  return fields === undefined ? `- ${edge.hop}` : `- ${edge.hop}: ${fields.list.shown.length + fields.list.cut} fields`;
+  return `${fields === undefined ? `- ${edge.hop}` : `- ${edge.hop}: ${fields.list.shown.length + fields.list.cut} fields`}${onwardEdges(edge)}`;
+}
+
+/** ` → Replies, Reactions`: the edges leaving where `edge` lands, by name. */
+function onwardEdges(edge: DescribedEdge): string {
+  const onward = edge.lands?.edges ?? [];
+  if (onward.length === 0) return '';
+  const names = onward.slice(0, ONWARD_EDGES_SHOWN).map((e) => e.spelledName);
+  if (onward.length > ONWARD_EDGES_SHOWN) names.push(`…+${onward.length - ONWARD_EDGES_SHOWN}`);
+  return ` → ${names.join(', ')}`;
+}
+
+/** The legend's line for `→`, with a position to copy: the first edge whose
+ *  landing has edges of its own. None where no landing has any. */
+function onwardLegend(views: SystemView[]): string | undefined {
+  for (const view of views) {
+    const edge = view.root?.edges.find((e) => (e.lands?.edges.length ?? 0) > 0);
+    if (edge !== undefined) return `→ the edges leaving where an edge lands: describeConnection({ system: ${JSON.stringify(view.system)}, position: ${JSON.stringify(edge.step)} }) shows them`;
+  }
+  return undefined;
 }
 
 function fieldsOf(edge: DescribedEdge): { list: DescribedFields; place: Pick<DescribedPlace, 'known'> } | undefined {
@@ -202,7 +230,6 @@ function fitLines(lines: string[], system: string): string {
  */
 export function renderConnectionsDigest(catalog: TenantCatalog): string {
   const roots = rootsOf(catalog.snapshot);
-  const legend = roots.legend;
   const connected: SystemView[] = [];
   const builtIn: SystemView[] = [];
   const notConnected: string[] = [];
@@ -214,6 +241,8 @@ export function renderConnectionsDigest(catalog: TenantCatalog): string {
   }
   const footer = notConnected.length > 0 ? `Not connected yet: ${notConnected.join(', ')}.` : '';
   const systems = [...connected, ...builtIn];
+  const onward = onwardLegend(systems);
+  const legend = onward !== undefined ? `${roots.legend}\n${onward}` : roots.legend;
   const budget = CONNECTIONS_DIGEST_CHAR_CAP - legend.length - footer.length - 4;
   const blocks: string[] = [];
   let used = 0;
