@@ -287,40 +287,10 @@ impl Checker<'_> {
         }
     }
 
-    /// A listen's block is named by its alias, else by its path: one function
-    /// of another name, in any letter case, is a clash.
-    pub fn check_listen_handler_name(&mut self, name: &str, span: Span, scope: ScopeId) {
-        if let Some(builtin) = crate::families::names::builtin_a_name_shares(name) {
-            let message = format!(
-                "'{name}' is the built-in {builtin} — a listen's block is a function named by its alias, which cannot share a built-in's name in any letter case; give the listen an alias of its own (`listen as \"…\" to …`)"
-            );
-            return self.report(codes::FUNCTION_NAME_COLLISION, message, span);
-        }
-        let Some(other) = self.scopes.resolve_function(scope, name) else { return };
-        let other = self.scopes.symbol(other).clone();
-        if other.name != name {
-            self.report_listen_handler_clash(name, true, self.scopes.resolve_function(scope, name).expect("found above"), span);
-        }
-    }
-
-    /// `name`, declared at `span` (a listen's block when `handler`), is also
-    /// `existing`; one of the two is a listen's block.
-    pub fn report_listen_handler_clash(&mut self, name: &str, handler: bool, existing: SymbolId, span: Span) {
-        let other = self.scopes.symbol(existing).clone();
-        let rename = "give the listen an alias of its own (`listen as \"…\" to …`)";
-        let message = if handler && other.listen_handler {
-            format!("Two listens' blocks are both named '{name}' — a block is named by its listen's alias, else by its path; {rename}")
-        } else {
-            let (block, named, what) = if handler { (name, other.name.as_str(), other.kind.describe()) } else { (other.name.as_str(), name, SymbolKind::Movement.describe()) };
-            format!("'{block}' names a listen's block, and '{named}' is {what} — a name is one name in any letter case; {rename}, or rename the other")
-        };
-        self.report(codes::LISTEN_HANDLER_CLASH, message, span);
-    }
-
     /// A call of a listen's block, or another listen firing it.
     pub fn report_listen_handler_called(&mut self, name: &str, span: Span) {
         let message = format!(
-            "'{name}' is the block of a listen, and only that listen fires it — to call it or fire it from elsewhere, declare it as a function (`function {}(…) {{ … }}`) and fire it with `listen to … fire {}`",
+            "'{name}' is declared by a listen's block, and only that listen fires it — to reuse it, declare it with `function {}(…) {{ … }}` and fire it by name (`listen to … fire {}`)",
             spell_name(name),
             spell_name(name)
         );

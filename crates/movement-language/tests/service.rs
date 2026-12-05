@@ -496,8 +496,8 @@ fn a_hop_s_where_narrows_what_is_offered_after_it() {
     assert_eq!(offered("  x = o-[:`List Entries`]->."), ["listName"]);
 }
 
-/// A listen's block, written on its path: the last hop's binder is what lands.
-const LISTEN_BLOCK: &str = "listen to manual-[run:Invocations]-> {\n  greeting = Text.upper(run.`Text`)\n  return greeting\n}\n";
+/// A listen's block, declared after `fire Name`: the last hop's binder is what lands.
+const LISTEN_BLOCK: &str = "listen to manual-[run:Invocations]-> fire Shout {\n  greeting = Text.upper(run.`Text`)\n  return greeting\n}\n";
 
 #[test]
 fn a_listen_s_block_offers_and_describes_its_binder() {
@@ -509,6 +509,8 @@ fn a_listen_s_block_offers_and_describes_its_binder() {
     let (text, pos) = typed(LISTEN_BLOCK, "  greeting = Text.upper(run.`Text`)\n", "  y = ru");
     let items = service.complete(&text, pos);
     assert!(labels(&items).contains(&"run") && labels(&items).contains(&"greeting"), "{:?}", labels(&items));
+    // Nothing but its listen fires the block's function, so nothing offers it.
+    assert!(!labels(&items).contains(&"Shout"), "{:?}", labels(&items));
     let hover = service.hover(LISTEN_BLOCK, after(LISTEN_BLOCK, "Text.upper(ru", 0)).unwrap();
     assert!(hover.contents.contains("run:") && hover.contents.contains("Invocation"), "{}", hover.contents);
     let hover = service.hover(LISTEN_BLOCK, after(LISTEN_BLOCK, "run.`Te", 0)).unwrap();

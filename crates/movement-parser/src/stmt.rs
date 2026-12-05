@@ -4457,7 +4457,6 @@ impl Parser {
         }
         self.expect_word("to", "after 'listen'")?;
         self.skip_inline_ws();
-        let path_start = self.pos;
         if let Some(path) = self.try_parse_listen_path()? {
             let path_end = self.pos;
             let instance = match &path.root {
@@ -4468,17 +4467,23 @@ impl Parser {
             let landing = if self.is('<') { Some(type_ref_from_marker(self.read_type_marker("for the type of what lands", PLAIN)?)) } else { None };
             let annotation = landing.as_ref().map(|t| format!("<{}>", t.graph)).unwrap_or_default();
             self.skip_inline_ws();
+            let written = format!("{instance}{}{annotation}", path.hops_raw);
             if self.is('{') {
-                let name = alias.clone().unwrap_or_else(|| self.text(path_start, path_end).split_whitespace().collect::<Vec<_>>().join(" "));
-                let param = self.landing_param(&instance, &path, path_end, landing.as_ref());
-                let body = self.parse_block_body("the listen's block")?;
-                let span = self.span_from(start);
-                self.handlers.push(MovementDeclaration { name: name.clone(), params: vec![param], return_type: None, body, exported: None, listen_handler: true, span });
-                return Ok(ListenDeclaration { instance, alias, construct: None, config: Vec::new(), path: Some(path), landing, movement: name, inline: true, span });
+                return self.fail(format!(
+                    "Expected 'fire' and a function name before the block: write 'listen to {written} fire Name {{ … }}', where Name is the function the block declares"
+                ));
             }
-            self.expect_word("fire", &format!("after 'listen to {}{}{annotation}' (or a block: '{{ … }}')", instance, path.hops_raw))?;
+            self.expect_word("fire", &format!("after 'listen to {written}'"))?;
             self.skip_inline_ws();
             let movement = self.read_name("a movement name after 'fire'")?;
+            self.skip_inline_ws();
+            if self.is('{') {
+                let param = self.landing_param(&instance, &path, path_end, landing.as_ref());
+                let body = self.parse_block_body(&format!("the function '{movement}'"))?;
+                let span = self.span_from(start);
+                self.handlers.push(MovementDeclaration { name: movement.clone(), params: vec![param], return_type: None, body, exported: None, listen_handler: true, span });
+                return Ok(ListenDeclaration { instance, alias, construct: None, config: Vec::new(), path: Some(path), landing, movement, inline: true, span });
+            }
             self.expect_statement_end()?;
             return Ok(ListenDeclaration { instance, alias, construct: None, config: Vec::new(), path: Some(path), landing, movement, inline: false, span: self.span_from(start) });
         }
@@ -4572,6 +4577,14 @@ impl Parser {
         )?;
         self.skip_inline_ws();
         let movement = self.read_name("a movement name after 'fire'")?;
+        self.skip_inline_ws();
+        // Nothing lands on a listen with no path, so a block here would have
+        // no binder to read.
+        if self.is('{') {
+            return self.fail(format!(
+                "'listen to {instance} … fire {movement}' has no path, so a block after it has nothing landing to read — fire a declared function here, or listen on a path: 'listen to {instance}-[r:Edge]-> fire {movement} {{ … }}'"
+            ));
+        }
         self.expect_statement_end()?;
         Ok(ListenDeclaration { instance, alias, construct, config, path: None, landing: None, movement, inline: false, span: self.span_from(start) })
     }
@@ -5220,9 +5233,26 @@ mod tests {
     }
 
     #[test]
-    fn a_listen_path_needs_its_fire_or_its_block() {
-        assert_eq!(error("listen to chat-[:Channels]-> f")["message"], json!("Expected 'fire' after 'listen to chat-[:Channels]->' (or a block: '{ … }'), found 'f'"));
-        assert_eq!(error("listen to hooks-[:Requests]-><Payment> f")["message"], json!("Expected 'fire' after 'listen to hooks-[:Requests]-><Payment>' (or a block: '{ … }'), found 'f'"));
+    fn a_listen_path_needs_its_fire() {
+        assert_eq!(error("listen to chat-[:Channels]-> f")["message"], json!("Expected 'fire' after 'listen to chat-[:Channels]->', found 'f'"));
+        assert_eq!(error("listen to hooks-[:Requests]-><Payment> f")["message"], json!("Expected 'fire' after 'listen to hooks-[:Requests]-><Payment>', found 'f'"));
+    }
+
+    #[test]
+    fn a_listen_s_block_follows_the_name_it_declares() {
+        assert_eq!(
+            error("listen to chat-[m:Channels]-> {\n  return m\n}")["message"],
+            json!("Expected 'fire' and a function name before the block: write 'listen to chat-[m:Channels]-> fire Name { … }', where Name is the function the block declares")
+        );
+        assert_eq!(
+            error("listen to hooks-[p:Requests]-><Payment> { return p }")["message"],
+            json!("Expected 'fire' and a function name before the block: write 'listen to hooks-[p:Requests]-><Payment> fire Name { … }', where Name is the function the block declares")
+        );
+        // The settings form has no path: nothing lands for a block to read.
+        assert_eq!(
+            error("listen to crm { every: 5m } fire f { return 1 }")["message"],
+            json!("'listen to crm … fire f' has no path, so a block after it has nothing landing to read — fire a declared function here, or listen on a path: 'listen to crm-[r:Edge]-> fire f { … }'")
+        );
     }
 
     #[test]

@@ -239,8 +239,7 @@ impl Checker<'_> {
                 statement.span,
             );
         }
-        // A block named by its alias clashes by that name instead.
-        if let Some(alias) = statement.alias.as_ref().filter(|_| !statement.inline)
+        if let Some(alias) = &statement.alias
             && !self.listens.aliases.insert(format!("{}::{alias}", statement.movement))
         {
             self.report(

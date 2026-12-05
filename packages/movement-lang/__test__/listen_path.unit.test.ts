@@ -28,10 +28,11 @@ describe('a listen on a traversal', () => {
     expect(listenOf('listen as "Lunch" to chat-[:Channels]-> fire f\n')).toMatchObject({ alias: 'Lunch', path: { hopsRaw: '-[:Channels]->' } });
   });
 
-  it('a block on its path is a function of one parameter, named by the alias and marked as the listen\'s', () => {
-    const [listen, handler] = parseProgram('listen as "Vote" to chat-[:Channels]->-[i:Interactions]-> {\n  return i.Value\n}\n').statements;
-    expect(listen).toMatchObject({ kind: 'listen', movement: 'Vote', inline: true });
-    expect(handler).toMatchObject({ kind: 'movement', name: 'Vote', listenHandler: true, params: [{ name: 'i', type: { graph: 'chat' } }] });
+  it('a block after `fire Name` is the function Name, of one parameter, marked as the listen\'s', () => {
+    const [listen, handler] = parseProgram('listen as "Votes in" to chat-[:Channels]->-[i:Interactions]-> fire Tally {\n  return i.Value\n}\n').statements;
+    expect(listen).toMatchObject({ kind: 'listen', alias: 'Votes in', movement: 'Tally', inline: true });
+    expect(handler).toMatchObject({ kind: 'movement', name: 'Tally', listenHandler: true, params: [{ name: 'i', type: { graph: 'chat' } }] });
+    expect(() => parseProgram('listen to chat-[:Channels]->-[i:Interactions]-> {\n  return i.Value\n}\n')).toThrow(/fire Name \{ … \}/);
     expect(listenOf('listen to chat-[:Channels]-> fire f\n')).not.toHaveProperty('inline');
   });
 

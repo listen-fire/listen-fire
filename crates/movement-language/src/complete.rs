@@ -289,7 +289,8 @@ fn items_for(service: &Service, source: &str, pos: Pos, context: Context) -> Vec
             if let Some(analyzed) = service.analyze(source, Some(pos.line)) {
                 let analysis = &analyzed.analysis;
                 for v in analysis.visible(at) {
-                    if v.symbol.name.contains('.') {
+                    // A listen's block is fired by its listen alone: nothing may call it.
+                    if v.symbol.name.contains('.') || v.symbol.listen_handler {
                         continue;
                     }
                     let kind = match v.symbol.kind {

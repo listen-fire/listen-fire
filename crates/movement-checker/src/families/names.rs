@@ -36,17 +36,6 @@ const FLAT_BUILTINS: &[&str] = &[
     "FILTER", "REDUCE", "GROUPBY", "KEYBY", "MEMBERS", "EXTRACT", "EXTRACTONE",
 ];
 
-/// The flat built-in `name` shares a name with in some letter case, unless
-/// the spelling table respells that built-in (or hides the name), which
-/// `declare_authored` reports. Letter case counts: a built-in the table
-/// respells is no longer named `upper` in any case.
-pub fn builtin_a_name_shares(name: &str) -> Option<&'static str> {
-    let folded = name.to_uppercase();
-    let builtin = FLAT_BUILTINS.iter().find(|b| **b == folded)?;
-    let respelled = movement_parser::surface::table::by_canonical(builtin).is_some() || movement_parser::surface::table::hidden_by(name).is_some();
-    (!respelled).then_some(*builtin)
-}
-
 /// Whether `name` calls a built-in: a flat one in any letter case, or a
 /// namespaced one (`TEXT.SLUG`).
 pub fn is_builtin_name(name: &str) -> bool {
@@ -249,7 +238,14 @@ impl Checker<'_> {
 
     /// `checkFunctionName`: a function's name against the built-ins.
     pub fn check_function_name(&mut self, name: &str, span: Span, scope: ScopeId) {
-        if let Some(builtin) = builtin_a_name_shares(name) {
+        let folded = name.to_uppercase();
+        // Letter case counts: a built-in the spelling table respells is no
+        // longer named `upper` in any case, and a name that hides a core word
+        // or a namespace is `declare_authored`'s to report.
+        let respelled = |builtin: &str| movement_parser::surface::table::by_canonical(builtin).is_some() || movement_parser::surface::table::hidden_by(name).is_some();
+        if let Some(builtin) = FLAT_BUILTINS.iter().find(|b| **b == folded)
+            && !respelled(builtin)
+        {
             self.report(
                 codes::FUNCTION_NAME_COLLISION,
                 format!(
@@ -260,9 +256,6 @@ impl Checker<'_> {
             return;
         }
         if let Some(other) = self.scopes.resolve_function(scope, name) {
-            if self.scopes.symbol(other).listen_handler {
-                return self.report_listen_handler_clash(name, false, other, span);
-            }
             let other = self.scopes.symbol(other).name.clone();
             if other != name {
                 self.report(
@@ -474,9 +467,6 @@ impl Checker<'_> {
 
     /// `DUPLICATE_DECL` for a declaration hoisted into a list that already binds the name.
     pub fn report_duplicate_declaration(&mut self, name: &str, existing: SymbolId, span: Span) {
-        if self.scopes.symbol(existing).listen_handler {
-            return self.report_listen_handler_clash(name, false, existing, span);
-        }
         let what = self.scopes.symbol(existing).kind.describe();
         self.report(codes::DUPLICATE_DECL, format!("'{name}' is already declared as {what}"), span);
     }

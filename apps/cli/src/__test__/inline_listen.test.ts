@@ -1,8 +1,9 @@
-// A listen's handler written as a block on its path, and `??`, through the
-// real binary: `listen as "greet" to manual-[r:Invocations]-> { … }` checks
-// clean, runs on `listen-fire run greet`, and the run shows what the block
-// returned: the invocation's text read through its binder, and each Table's
-// `Nick ?? Name` (Table A has a nick, Table B has none, so B falls back).
+// A listen that declares its handler as a block, and `??`, through the real
+// binary: `listen as "Greeting" to manual-[r:Invocations]-> fire greet { … }`
+// checks clean, runs on `listen-fire run greet`, and the run shows what the
+// block returned: the invocation's text read through its binder, and each
+// Table's `Nick ?? Name` (Table A has a nick, Table B has none, so B falls
+// back).
 
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -50,7 +51,7 @@ const MOVEMENT = `import { store } from adapters
 
 s = connect store
 
-listen as "greet" to manual-[r:Invocations]-> {
+listen as "Greeting" to manual-[r:Invocations]-> fire greet {
   called = s-[t:Tables]-> {
     return t.Nick ?? t.Name ?? "nobody"
   }
@@ -80,7 +81,7 @@ function returned(dir: string, ran: { code: number; out: string }): unknown {
   return run.returned.value;
 }
 
-test('a listen fires the block on its path, and ?? takes the first value there: checked clean, run, and shown', () => {
+test('a listen fires the block it declares, and ?? takes the first value there: checked clean, run, and shown', () => {
   const dir = storeProject(MOVEMENT);
   const checked = lf(dir, 'check');
   assert.equal(checked.code, 0, checked.out);
@@ -89,11 +90,16 @@ test('a listen fires the block on its path, and ?? takes the first value there: 
   assert.deepEqual(returned(dir, lf(dir, 'run', 'greet', '--text', 'hello')), { text: 'hello', called: ['Al', 'Beta'] });
 });
 
-test('a block with no alias is named by its path, and a wrong field on its binder is refused by the check', () => {
-  const unnamed = storeProject(MOVEMENT.replace('listen as "greet" to', 'listen to'));
-  const checked = lf(unnamed, 'check');
+test('a block with no label runs by its name, a bare block is refused, and so is a wrong field on its binder', () => {
+  const unlabelled = storeProject(MOVEMENT.replace('listen as "Greeting" to', 'listen to'));
+  const checked = lf(unlabelled, 'check');
   assert.equal(checked.code, 0, checked.out);
-  assert.deepEqual(returned(unnamed, lf(unnamed, 'run', 'manual-[r:Invocations]->', '--text', 'hi')), { text: 'hi', called: ['Al', 'Beta'] });
+  assert.deepEqual(returned(unlabelled, lf(unlabelled, 'run', 'greet', '--text', 'hi')), { text: 'hi', called: ['Al', 'Beta'] });
+
+  const bare = storeProject(MOVEMENT.replace(' fire greet {', ' {'));
+  const unparsed = lf(bare, 'check');
+  assert.notEqual(unparsed.code, 0, unparsed.out);
+  assert.match(unparsed.out, /fire Name \{ … \}/);
 
   const wrong = storeProject(MOVEMENT.replace('r.Text ??', 'r.Txt ??'));
   const refused = lf(wrong, 'check');

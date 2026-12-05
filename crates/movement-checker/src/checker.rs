@@ -388,18 +388,14 @@ impl<'c> Checker<'c> {
                 _ => continue,
             };
             let handler = matches!(statement, Statement::Movement(m) if m.listen_handler);
-            if handler {
-                self.check_listen_handler_name(name, span, scope);
-            } else if kind == SymbolKind::Movement {
+            if kind == SymbolKind::Movement {
                 self.check_function_name(name, span, scope);
             }
             let mut symbol = Symbol::new(name, kind, span);
             symbol.listen_handler = handler;
             let existing = self.declare_authored(scope, symbol, span);
-            match existing {
-                Some(existing) if handler => self.report_listen_handler_clash(name, true, existing, span),
-                Some(existing) => self.report_duplicate_declaration(name, existing, span),
-                None => {}
+            if let Some(existing) = existing {
+                self.report_duplicate_declaration(name, existing, span);
             }
             match statement {
                 Statement::Movement(movement) => {

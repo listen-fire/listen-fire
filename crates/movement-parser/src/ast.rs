@@ -940,9 +940,9 @@ pub struct MovementDeclaration {
     pub body: Vec<Statement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exported: Option<bool>,
-    /// The block a listen fires, written on its path (`listen to x-[s:E]->
-    /// { … }`), lowered to this function: its one parameter is what lands,
-    /// and nothing but that listen fires it. Its span is the listen's.
+    /// The block a listen declares and fires (`listen to x-[s:E]-> fire
+    /// Name { … }`), lowered to this function: its one parameter is what
+    /// lands, and nothing but that listen fires it. Its span is the listen's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub listen_handler: bool,
     pub span: Span,
@@ -966,7 +966,7 @@ pub struct ListenDeclaration {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landing: Option<TypeRef>,
     pub movement: String,
-    /// The handler is written as a block on the path, not named by `fire`:
+    /// The listen declares its handler, a block after `fire Name`:
     /// `movement` names the function the parser lowered the block to, the
     /// statement after this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
