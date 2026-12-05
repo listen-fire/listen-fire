@@ -1,91 +1,130 @@
 # Getting started with `listen-fire`
 
-`listen-fire` runs movements from a project folder on your machine. Install it with `cargo install listen-fire`, build it with `cargo build --release -p listen-fire` (the binary is `target/release/listen-fire`), or install a release.
+You want a job done whenever something happens in the systems you use: a company is added to your CRM, an email arrives, a payment fails. With `listen-fire`, you write that job as a short program in a project folder, and it runs on your machine each time.
+
+Install `listen-fire` with the [installer](../README.md#fastest-path-to-a-first-run) or `cargo install listen-fire`. From a clone, `cargo build --release -p listen-fire` builds it as `target/release/listen-fire`.
 
 ## 1. Make a project
 
 ```
 listen-fire init my-project && cd my-project
+listen-fire check
+listen-fire run hello
 ```
 
-This writes `lf.yaml`, a starter movement in `movements/`, `externals/` and `.lf/` (run state and secrets, git-ignored). It never overwrites a file that exists. `lf.yaml` pins the engine version the project runs on, and its `core:` section chooses the modules run state, models, the judge and files come from ([core slots](core-slots.md)). The defaults need no setup.
-
-A working project to read or copy is [`examples/lf-acme`](../examples/lf-acme): one movement, one external, a sample secrets file (copy it to `.lf/secrets.yaml`).
-
-The starter runs straight away: `listen-fire check`, then `listen-fire run hello`.
-
-## 2. Write a movement
-
-`manual` and `cron` are the host's own sources, so a movement listens to them with no import:
-
 ```
-function hello(run: <manual-[:Invocations]->>) {
-  return "Hello, ${run.`Run by (name)`}!"
-}
-listen to manual-[:Invocations]-> fire hello                                    # listen-fire run hello
-
-function digest(t: <cron-[:Ticks]->>) {
-  return t.`Fired at`
-}
-listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1"]-> fire digest           # listen-fire serve or listen-fire drain fires it
+$ listen-fire run hello
+run 32bc… hello:hello completed — 0 write(s), 0 trace entries
+  returned "Hello, Ada!"
 ```
 
-A system's events need its external. Put a `.mvt` file in `movements/`:
+`listen-fire init` makes:
+
+- `lf.yaml`, the project's settings;
+- `movements/hello.mvt`, a starter program that runs when you ask it to;
+- `externals/`, where the systems you connect are installed;
+- `.lf/`, where your runs and keys are kept, out of git.
+
+It never overwrites a file that is already there.
+
+The `core:` section of `lf.yaml` chooses where runs are stored, which AI models answer, how two records are judged the same, and where files go ([changing them](core-slots.md)). The defaults need no setup.
+
+[`examples/lf-acme`](../examples/lf-acme) is a finished project to read or copy. It has one program, a small CRM to run it against, and sample keys: copy `secrets.example.yaml` to `.lf/secrets.yaml`.
+
+## 2. Write a program
+
+A program is a `.mvt` file in `movements/`. It listens for something to happen, then runs a function. This one runs each time someone creates a company in the small CRM of `examples/lf-acme`, and writes a welcome back to it:
 
 ```
 crm = connect #acme_crm using acme
 
-function welcome(company: <crm-[:Company]->>) {
-  write crm-[:Company]-> { Name: "Welcome ${company.Name}" }
+listen to crm-[c:Company]-> fire welcome {
+  write crm-[:Company]-> { Name: "Welcome ${c.Name}" }
+}
+```
+
+The first line connects the CRM with the credential called `acme` (sections 3 and 4 set both up). The block after `fire welcome` runs with the new company as `c`. To fire one function from several listens, declare it with `function` and have each listen fire it by name: `listen to crm-[:Company]-> fire welcome`.
+
+Two sources are built in, so a program uses them without `connect`: `manual`, a run you start by hand, and `cron`, a schedule.
+
+```
+listen to manual-[run:Invocations]-> fire hello {
+  return "Hello, ${run.`Run by (name)`}!"
 }
 
-listen to crm-[:Company]-> fire welcome
+listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1"]-> fire digest {
+  return t.`Fired at`
+}
 ```
 
-A module with no webhooks (Granola, Evertrace, Dealroom, GitHub's notifications) is polled instead: its listenable edge declares `delivery: polled` and `pollEverySeconds`, and a listen on it reads like any other (`listen to granola-[n:Meetings WHERE n.Folders CONTAINS "deals"]-> fire summarise`).
+`listen-fire run hello` runs the first. The second runs every Monday at 09:00 UTC while `listen-fire serve` or `listen-fire drain` is running (section 6).
 
-- Listens on one connection and edge with the same `WHERE` share one poll. `pollEvery` in `lf.yaml` overrides a connection's interval; a listen has none of its own.
-- `listen-fire serve` polls each such edge on its interval, and runs the listens on each new arrival. The first poll only arms: what was there before fires nothing.
-- `listen-fire drain` polls every edge that is due. A poll missed while nothing ran is one poll on the next drain.
-- Each poll keeps its own cursor, so it asks only for what is new since the last one.
-- An arrival a listen has run before runs nothing.
+Some systems send no webhooks: Granola, Evertrace, Dealroom and GitHub's notifications. listen-fire polls them, asking for new records on a timer, and you listen to them the same way: `listen to granola-[n:Meetings WHERE n.Folders CONTAINS "deals"]-> fire summarise`.
 
-`listen-fire check` prints every diagnostic; fix them before running.
+Run `listen-fire check` after every edit. It lists each mistake with its file and line. Fix them before you run.
 
-## 3. Connect a module
+## 3. Connect a system
 
-A system is reached through an external: a folder in `externals/` holding an `lf-external.yaml` that says how the host starts or reaches it.
+Each system you connect is a module: a small separate program that listen-fire starts for you. A module is installed as a folder in `externals/`, holding an `lf-external.yaml` that says how to start it or where to reach it. `listen-fire connect` writes that folder.
 
 ```
-listen-fire modules                  # every module this listen-fire can install (the bundled @lf/* ones), one line each, and which this project has
-listen-fire modules show <module>    # what one reads, writes and listens to, read from the module itself; no credential needed
-listen-fire connect <module>         # installs it and asks for its server secret, webhook secret and OAuth app
+listen-fire modules                  # the modules you can install, and the ones this project has
+listen-fire modules show <module>    # what a program can read, write and listen to through one module
+listen-fire connect <module>         # install it, and answer its setup questions
 ```
 
-Read `modules show` before writing a program against a module. It lists the record types a program can read with their fields and edges, whether the module writes anything (`@lf/stripe` is read-only), the events a `listen` can name, and the credential it needs. A module whose schema comes from your own account (Airtable's tables, a spreadsheet's tabs) says so instead: its records show only once a credential is added (`listen-fire catalog`).
+Read `modules show` before you write a program against a module. It lists:
 
-`listen-fire catalog` prints the same notation for each connection the project holds (every credential bound to an installed module), whether a movement connects it yet or not, its live types included (an MCP server's tools, a CRM's fields), with the `connect` line that makes it. `--json` prints the catalog snapshot `listen-fire check` reads. A bare `listen-fire connect` prints the same list as `listen-fire modules`.
+- the record types you can read, with their fields and edges;
+- whether you can write to it (you can only read from `@lf/stripe`);
+- what a program can listen to;
+- the credential it needs, and the command that sets it up.
 
-The notation is a program's own. An edge is written as a program hops it, then where it lands: ``-[:`Linked Users`]-> Linked User``. An edge that only reads has no mark; any other lists all it can do, such as `[w]`, `[r u fires]` or `[r w u fires]`: `r` read along it, `w` create a record along it, `u` change a record it lands on in place (`write t { … }`), `fires` a listen can start on it. What a write along it takes follows a colon. A field is written `Name! text`, its type as a program writes one (`text[]`, `text | null`, `"open" | "paid"`), with `!` when a write must give it, `*` when it identifies the record, and `~` when a write cannot give it.
+Some modules take their record types from your own account, such as Airtable's tables or a spreadsheet's tabs. For those, `modules show` says so, and `listen-fire catalog` shows the types once you have added a credential.
 
-`listen-fire catalog` also takes one address, spelled as a program spells it:
+### Reading the listing
+
+Each edge in the listing is written as you would follow it in a program, then the record type it leads to:
+
+```
+-[:Messages]-> Message [r w u fires]: Message, File, Blocks, Buttons, Topic
+```
+
+The marks in brackets say what you can do along the edge. An edge with no marks can only be read.
+
+- `r`: read along it.
+- `w`: create a record along it.
+- `u`: change a record it leads to, in place (`write t { … }`).
+- `fires`: a listen can start on it.
+
+After the colon come the fields a write takes. A field is written `Name! text`, with its type as a program writes one (`text[]`, `text | null`, `"open" | "paid"`). `!` means a write must give it, `*` that it identifies the record, and `~` that a write cannot set it.
+
+### Your project's catalog
+
+`listen-fire catalog` prints the same listing for each connection in your project, one for each credential you have added. It includes the types that come from your account (an MCP server's tools, your CRM's fields), and the `connect` line to paste into a program. `--json` prints the snapshot that `listen-fire check` checks your programs against.
+
+To look at one place, give `catalog` an address, written as a program writes it:
 
 ```
 listen-fire catalog '@lf/slack:team_workspace'                              # one connection
-listen-fire catalog '@lf/slack:team_workspace-[:Channels]->-[:Messages]->'  # one place: its fields, and each edge leaving it with the fields where it lands
-listen-fire catalog '#acme_crm:acme-[:Company]->'                           # a module of the project's own
-listen-fire catalog '@lf/airtable:acme { base: "Ops" }-[:Tasks]->'          # a connection in a position, as `connect` writes it
+listen-fire catalog '@lf/slack:team_workspace-[:Channels]->-[:Messages]->'  # one place: its fields, and each edge leaving it
+listen-fire catalog '#acme_crm:acme-[:Company]->'                           # a module of your own
+listen-fire catalog '@lf/airtable:acme { base: "Ops" }-[:Tasks]->'          # a connection that starts at one base
 ```
 
-A connection with no credential has no `:name`. An address is read by the parser and the checker as a program is, so a walk follows any edge, a hop can have a `WHERE`, and a misspelt edge is refused with the edges there are. A refused address prints what refused it and exits 1. A `WHERE` compares with literals: the address has no other names. Use single quotes, because in double quotes a shell runs a backticked edge name as a command.
+A step in an address can have a `WHERE` that compares with literal values. If you misspell an edge, `catalog` lists the edges that are there and exits 1. Use single quotes: in double quotes, your shell runs a backticked edge name as a command.
 
-`listen-fire connect <module> --yes` asks nothing, so it works without a terminal. Each answer comes from a flag (`--setting <name>=<value>`, `--client-id`, `--client-secret`, `--redirect-port`, `--server-secret`, `--webhook-secret`) or from its default (a webhook secret is generated). When an answer has neither, the command names the flag it needs and writes nothing; `modules show` lists them under `set up`.
+### Setting up without questions
 
-`ai(…)` and `extract(…)` call models: `listen-fire connect @lf/anthropic` stores your API key.
+`listen-fire connect <module> --yes` asks nothing, so it works in scripts and CI. Give each answer as a flag: `--setting <name>=<value>`, `--client-id`, `--client-secret`, `--redirect-port`, `--server-secret` or `--webhook-secret`. If you leave out the webhook secret, one is generated. If any other answer is missing, the command names the flag it needs and writes nothing. `modules show` prints the whole command under `set up`.
 
-`listen-fire connect <module> --base-url <url>` points the module at a fake or a proxy instead of its provider; `--oauth-authorize-url` and `--oauth-token-url` do the same for its sign-in. [`examples/lf-attio`](../examples/lf-attio) walks Attio through end to end, against real Attio or the repo's fake.
+`ai(…)` and `extract(…)` call AI models. `listen-fire connect @lf/anthropic` stores your Anthropic API key.
 
-A plugin package is an external of `kind: plugin`. `@lf/pdf` draws text as a PDF file and needs no credential:
+To point a module at a fake or a proxy instead of the real provider, add `--base-url <url>`, and `--oauth-authorize-url` and `--oauth-token-url` for its sign in. [`examples/lf-attio`](../examples/lf-attio) walks through Attio end to end, against real Attio or a fake one.
+
+### Plugins
+
+A plugin adds functions a program can call. `@lf/pdf` turns text into a PDF file and needs no credential. `listen-fire connect @lf/pdf` installs it:
 
 ```
 # externals/pdf/lf-external.yaml
@@ -94,34 +133,29 @@ kind: plugin
 module: "@lf/pdf"
 ```
 
+A program then imports it:
+
 ```
 import { `@lf/pdf` as pdf } from plugins
 
-function report(c: <crm-[:Company]->>) {
+crm = connect #acme_crm using acme
+
+listen to crm-[c:Company]-> fire report {
   write crm-[:Company]-> { Name: c.Name, Report: pdf.render("Report for ${c.Name}") }
 }
 ```
 
-`pdf.render(text, { pageSize: "a4" | "letter", margin })` is a file (A4, 30 points of margin by default). Its writer is thin: Helvetica, no font to ship. A character outside Latin-1 (CJK, emoji) prints as `?` and the run is warned, naming `@lf/pdf`; a PDF module that embeds a font can serve the same plugin in its place.
+`pdf.render(text, { pageSize: "a4" | "letter", margin })` returns a file, A4 with 30 points of margin unless you say otherwise. It draws text in Helvetica, so a character outside Latin-1 (Chinese, an emoji) prints as `?`, and the run gets a warning naming `@lf/pdf`.
 
-### How listen-fire runs a module
+### How modules run
 
-A movement imports only modules installed in `externals/`; installing is always `listen-fire connect` (or a folder you add), never an import.
+A module runs on your machine with your permissions: it can read and write what you can. Install only modules you trust.
 
-**A local module runs with your permissions.** listen-fire has no sandbox yet: a module's process can read and write what you can. Install only modules you trust.
-
-- It starts a module's process only when a run or a check needs it. A check needs one when the movement imports a live graph such as Attio's.
-- It keeps the process up while it is used, and stops it after `moduleIdleTimeout` seconds unused (in `lf.yaml`; default 300). The next call starts it again.
-- When a project opens, listen-fire starts every module its movements import at once, so the open takes as long as the slowest module's start, not their sum.
-- `listen-fire drain` keeps those modules up for as long as it runs: no idle stop, so no run waits on a module's start. It also starts, with them, every slot module `lf.yaml`'s `core:` names that runs as a process of its own (models, ocr, limiter, wake, files, …), and keeps those up too. A built-in slot stays inside listen-fire.
-- `listen-fire serve --doors-only` starts, as it opens, only the slot modules a door calls: the limiter and the wake (and the store, secrets and movements modules, which every command opens). Never the models or ocr modules.
-- Under `listen-fire serve` or `listen-fire drain`, a module no movement imports any more after an edit is stopped once the runs that began before the edit are done with it. A first-party module shares its process with others, so it is left out of that process's next start instead.
-- First-party `@lf/*` modules, and any whose `lf-external.yaml` says `trusted: true`, share one Node process. Every other module gets a process of its own.
-- A module that crashes starts again on its next call. A run whose call it broke fails or retries as any failed call does.
-- One call may take `callTimeout` seconds (default 600).
-- A module process exits when listen-fire does. A process left behind by a killed listen-fire is stopped the next time listen-fire opens the same store.
-- A module's `env:` values may use `{lf}`, which listen-fire replaces with the module's own folder, `.lf/externals/<name>/` (a place for its state and logs; not the project's `.lf`, which holds listen-fire's state and secrets).
-- `runtime: node 22` in `lf-external.yaml` says what the module runs on; a served module (`module:`) runs on node 22 unless it says otherwise. `listen-fire check` refuses, by name, a runtime this machine lacks or has too old.
+- listen-fire starts a module when a run or a check needs it, and stops it after `moduleIdleTimeout` seconds unused (in `lf.yaml`, default 300).
+- One call to a module may take `callTimeout` seconds (default 600).
+- The `@lf/*` modules share one Node process, and so does any module whose `lf-external.yaml` says `trusted: true`. Every other module gets a process of its own.
+- `runtime: node 22` in `lf-external.yaml` says what the module runs on. `listen-fire check` tells you if this machine lacks it or has an older version.
+- In a module's `env:` values, `{lf}` is replaced with the module's own folder, `.lf/externals/<name>/`, for its state and logs.
 
 ## 4. Add a credential
 
@@ -129,62 +163,112 @@ A movement imports only modules installed in `externals/`; installing is always 
 listen-fire credential add --module <module> my_credential
 ```
 
-This signs you in at the provider (OAuth) or asks for the module's fields, and stores the result in `.lf/secrets.yaml`. A movement names it after `using`: `crm = connect #acme_crm using my_credential`. `listen-fire credential list|update|delete` manage the rest. In containers and CI, set `LF_SECRET__<NAME>__<FIELD>` instead of keeping a file. Like ssh with a private key, listen-fire refuses a secrets file that other users can read; fix it with `chmod 600 <path>` (listen-fire itself always writes it that way).
+This signs you in at the provider, or asks for the module's fields, and saves the result in `.lf/secrets.yaml`. A program uses the credential by name after `using`: `crm = connect #acme_crm using my_credential`. `listen-fire credential list`, `update` and `delete` manage the rest.
+
+In containers and CI, set `LF_SECRET__<NAME>__<FIELD>` environment variables instead of keeping a file.
+
+If other users can read your secrets file, listen-fire refuses it and tells you to run `chmod 600 <path>`.
 
 ## 5. Run
 
 ```
-listen-fire run hello                                   # run a movement a `listen to manual-[:Invocations]->` fires
-listen-fire run hello --text "Acme Robotics"            # …with its Invocation's Text (`run.Text`)
-listen-fire run --event events/company_created.json     # route one event to the listens it matches
-listen-fire run --event events/company_created.json --dry-run
-listen-fire run --poll summarise                        # poll now the polled source of each listen that fires it
-listen-fire runs                                        # the runs, most recent first
-listen-fire resume [<run-id>]                           # step a parked run, or every due one
-listen-fire runs rerun <run-id> [--force]               # run a failed run again, as its next attempt
+listen-fire run hello                                   # start `hello` by hand
+listen-fire run hello --text "Acme Robotics"            # …with text, which the program reads as `run.Text`
+listen-fire run hello --dry-run                         # show what it would write, and write nothing
+listen-fire run --event events/company_created.json     # send a recorded event to every listen it matches
+listen-fire run --poll summarise                        # poll now, for each listen that fires `summarise`
+listen-fire runs                                        # your runs, most recent first
+listen-fire runs show <run-id>                          # one run: its event, writes, output and attempts
+listen-fire resume [<run-id>]                           # continue a waiting run now, or every run that is due
+listen-fire runs rerun <run-id> [--force]               # run a failed run again
 ```
 
-A run that failed can be run again with `listen-fire runs rerun <run-id>`. The rerun is the same run's next attempt: it runs on the event (or manual text) the run ran on, against the movement as the project holds it now, so fix the movement first and the fix takes effect. It runs from the start. `listen-fire runs show <run-id>` lists every attempt with its status, times, writes and error, and the run's status is its latest attempt's.
+The event file is in `examples/lf-acme`.
 
-- Only a run whose latest attempt failed is rerun. A run that succeeded is refused (`run <id> succeeded on attempt 2; nothing to rerun`), so running the command twice never repeats what worked.
-- An attempt may have made writes before it failed: sent an email, created a record. A rerun from the start makes them again, so listen-fire refuses it and lists those writes. `--force` reruns it anyway.
-- Two reruns at once: one runs, the other is refused while the first holds the run.
-- `listen-fire listens replay` is a different thing: it puts a kept delivery through one listen again (see [Deliveries](#deliveries)).
+What a program returns is its run's output, as with a cron job. `listen-fire run` and `listen-fire resume` print it when the run completes, as in section 1, and `listen-fire runs show` shows it for any run. A run started by a webhook, a schedule or a poll sends its value nowhere: it stays in the run's history. The history keeps up to 64 KiB of it, and keeps a returned file as a link to the file.
 
-What a movement returns is its run's output, as a cron job's output is. Every run records it in its history, however the run started, and `listen-fire runs show <run-id>` shows it. `listen-fire run` and `listen-fire resume` also print it when they complete the run:
+When a run fails, fix the program and run `listen-fire runs rerun <run-id>`. The rerun is the run's next attempt: it starts from the beginning, on the same event or text, with the program as it is now.
 
-```
-$ listen-fire run hello
-run 32bc… hello:hello completed — 0 write(s), 0 trace entries
-  returned "Hello, Ada!"
-```
-
-A run started by an event (a webhook, `cron`, a poll) sends the value nowhere: it only sits in the run's history. It never reaches an external system, and no door answers with it. The history keeps up to 64 KiB of the value's JSON, and says when it cut one short. A returned file is kept as a reference to the file, never its bytes.
+- A run that succeeded is refused: `run <id> succeeded on attempt 2; nothing to rerun`.
+- If the failed attempt already wrote something, such as an email or a new record, a rerun would write it again. listen-fire lists those writes and stops. `--force` reruns it anyway.
 
 ## 6. Serve
 
 ```
-listen-fire serve [--port N] [--doors-only]
+listen-fire serve [--port N]
 ```
 
-`listen-fire serve` receives webhooks, polls `cron` listens' ticks as each comes due (one clock per schedule and zone, however many listens share it), polls polled sources on their interval, and drains due work, so listens fire on their own. It starts only on a project that checks: with any check error it prints each one, as `listen-fire check` does, and stops (so do `listen-fire drain`, `listen-fire run --webhook` and `listen-fire resume` with no run id). A listen on a polled edge (`listen to f-[n:Notes WHERE …]-> fire a`) is polled once per connection, edge, filter the module takes and scope, however many listens share it; its first poll only sets the mark it fires from. It is polled every interval its edge declares, unless `lf.yaml` names one for the connection: `pollEvery: { <credential>: 5m }`, a connection that uses no credential named by its module. `listen-fire drain` does the same work once and exits (`--until-idle`): a tick or poll missed while nothing ran happens once on the next drain, and two workers never poll one listen at once. A listen that filters an earlier hop (`listen to f-[b:Boards WHERE b.Name == "Ops"]->-[n:Notes]-> fire a`) is watched on the boards that match: listen-fire lists them when it first serves the listen, and again as the module declares (every `membersChange: { relistEverySeconds }`, overridden per connection by `lf.yaml`'s `resolveEvery: { <credential>: <duration> }`, or on each change the module reports). A board renamed out of the filter keeps firing until the next listing. A filter matching more than `listenScopeLimit` records (default 500) suspends the listen, by name. `listen-fire listens` shows each listen on a traversal: what it watches, when it last listed it, and whether it is ok. A run's writes can fire more runs: a two-way sync hears its own write come back, and two automations can feed each other. An arrival on a record a run wrote at most `loopWindow` (in `lf.yaml`, default `20s`) before it happened continues that run's chain (`listen-fire runs show` lists a run's `chain`). The listen whose arrival would make a chain longer than `loopDepth` (default 10) runs is paused, `LISTEN_LOOP`, naming the chain's runs; its arrivals are then said, counted and not run (`listen-fire listens` shows the count), until `listen-fire listens resume <file>:<movement>`, which clears it. A write that would change nothing is never sent where its module reads a record back, so a sync's echo writes nothing and the chain ends: Affinity, Airtable, Attio, Dealroom, Evertrace, Gmail and Google Sheets do; Slack, Stripe, GitHub, Granola, Telegram, WhatsApp, email and webhook do not, and `listen-fire listens` names a listen on such a connection. `listen-fire drain --kinds poll_edge` is a pool: it claims only work of those kinds (`resume_timer`, `wake_await`, `fire_event`, `poll_edge`, `resolve_listen`, `refresh_subscription`, `settle_race`, `judge_waiting`; a cron listen's ticks are `poll_edge` rows), so polls and run steps can be drained by separate fleets. Editing a movement under a running `listen-fire serve` takes effect within about a second; a set with any check error is printed once and the running one kept. Set `publicUrl` in `lf.yaml` when the outside world reaches it at another address. A listen on an edge whose module registers its own webhooks (Attio, Affinity, Airtable) gets one when `listen-fire serve` starts, made as the credential the connection names (``connect `@lf/attio` using my_credential``) and shared, as a poll is, by every listen on the same connection, edge, filter the module takes and scope, at `<publicUrl>/api/public/webhook-sync/<provider>/<credential>/edge-<16 hex>`; a restart keeps it. A delivery there is judged only against those listens. Airtable's is one per base, however many of its tables the listens watch. Airtable lets a quiet webhook lapse 7 days on: listen-fire refreshes each a day before it would, under `listen-fire serve` or a drain, and registers anew one that lapsed while nothing ran. An edit under a running `listen-fire serve` moves it with the listens: other events change it, and it is removed once no listen needs it. A registration that fails is printed once per message and tried again on the serve tick, waiting from 30 seconds doubling to an hour. A sender that posts to a URL you give it (`@lf/webhook`: Stripe, a form service, your own app) has none registered. Instead `listen-fire serve` prints each such connection's URL when it starts, `<publicUrl>/hooks/<external>/<credential>`. A delivery there is checked against the connection's signing, then against the node its listen states (`listen to stripe-[:Requests]-><Payment>`). One that does not fit is answered 400, naming the fields, and runs nothing. `listen-fire cancel <run-id>` acts on a parked or running run.
+`listen-fire serve` runs your programs on their own. It receives webhooks, runs schedules, polls systems that have no webhooks, and runs any work that is due.
 
-`LF_LOG=debug` adds the lines that explain why something ran nothing when nothing went wrong, such as an arrival a listen's `WHERE` refuses. Unset, they stay unsaid.
+- It starts only once `listen-fire check` passes. Otherwise it prints each error and stops. `listen-fire drain`, `listen-fire run --webhook` and `listen-fire resume` with no run id do the same.
+- An edit to a program takes effect within about a second. If the edit has an error, listen-fire prints it once and keeps running the programs it had.
+- Set `publicUrl` in `lf.yaml` when the outside world reaches your machine at another address.
+- `listen-fire cancel <run-id>` stops a run that is running or waiting.
+- With `LF_LOG=debug`, listen-fire also says why something ran nothing when nothing went wrong, such as a record your listen's `WHERE` didn't match.
 
-`listen-fire serve --doors-only` (or `LF_DOORS_ONLY=1`) is for compute billed by the request, which is frozen once a response is sent. It runs no drain, `/hooks/…` queues its events (answering 202 with the rows queued) instead of running them inside the request. `listen-fire drain` workers run the work, started on a schedule or by the [wake slot](core-slots.md#the-wake)'s module.
+### Systems with no webhooks
+
+- Each one is polled as often as its module says (Granola, every 5 minutes). To change that for one connection, set `pollEvery: { <credential>: 5m }` in `lf.yaml`.
+- Listens on the same connection, edge and `WHERE` share one poll.
+- The first poll only marks where to start, so the records already there start no runs.
+- Each poll asks only for what is new since the last one. A record that already started a run doesn't start another.
+
+### Listens that filter an earlier step
+
+```
+listen to f-[b:Boards WHERE b.Name == "Ops"]->-[n:Notes]-> fire a
+```
+
+This runs on new notes in the boards named Ops. listen-fire lists the matching boards when it starts serving the listen. It lists them again as often as the module asks, or every `resolveEvery: { <credential>: <duration> }` in `lf.yaml`.
+
+- If the filter matches more than `listenScopeLimit` records (in `lf.yaml`, default 500), the listen is suspended, and listen-fire names it.
+- `listen-fire listens` shows each such listen: what it watches, when it last listed it, and whether it is ok.
+
+### Webhooks
+
+For Attio, Affinity and Airtable, `listen-fire serve` registers a webhook at the provider as it starts, using the credential the connection names. Its address is under `<publicUrl>/api/public/webhook-sync/`. It is kept across restarts, and changed or removed as you edit your programs. If registering fails, listen-fire prints the error and tries again later.
+
+Other senders post to a URL you give them: Stripe, a form service or your own app, through `@lf/webhook`. `listen-fire serve` prints each connection's URL as it starts: `<publicUrl>/hooks/<folder>/<credential>`, where `<folder>` is the module's folder in `externals/`. Each delivery's signature is checked, and so is its body, against the record type your listen states (`listen to stripe-[:Requests]-><Payment>`). A delivery that doesn't fit gets a 400 naming the fields, and runs nothing.
+
+### Runs that start more runs
+
+A run's writes can start more runs. A program that syncs two systems hears its own write come back, and two programs can feed each other.
+
+- A change to a record within `loopWindow` of a run writing it (in `lf.yaml`, default `20s`) continues that run's chain. `listen-fire runs show` lists a run's `chain`.
+- When a chain would grow past `loopDepth` runs (default 10), the listen that would add to it is paused with `LISTEN_LOOP`, naming the runs in the chain. Its new records are counted but not run (`listen-fire listens` shows the count) until you run `listen-fire listens resume <file>:<function>`.
+- A write that would change nothing is not sent, so a sync's echo writes nothing and the chain ends. This works for Affinity, Airtable, Attio, Dealroom, Evertrace, Gmail and Google Sheets. For a listen on any other module, `listen-fire listens` says the echo runs again.
+
+### Cloud compute that scales to zero
+
+`listen-fire serve --doors-only` (or `LF_DOORS_ONLY=1`) answers webhooks by queuing them, so it suits compute billed by the request. It answers 202 and runs nothing itself. `listen-fire drain` workers run the queued work. Start them on a schedule, or with the [wake module](core-slots.md#the-wake).
+
+- `listen-fire drain --until-idle` does the work that is due, then exits. A tick or poll missed while nothing was running happens once, on the next drain. Two workers never poll the same listen at once.
+- `listen-fire drain --kinds poll_edge` claims only the kinds of work you name, so polls and run steps can have separate workers. The kinds are `resume_timer`, `wake_await`, `fire_event`, `poll_edge`, `resolve_listen`, `refresh_subscription`, `settle_race` and `judge_waiting`. A schedule's ticks are `poll_edge` work.
 
 ### Deliveries
 
-Every delivery a door takes is kept as a receipt: the events it produced, and the request it was received as (its body, as received but for the fields its module declares may hold a credential, and only the headers its module declares it reads; never a signature). `listen-fire deliveries` lists them, most recent first (`--subscription <id>`, `--since <instant | 6h | 2d>`, `--json`), `listen-fire deliveries show <id>` prints one with its events and the runs they started, and `listen-fire runs show` names the delivery a run came from. The request may hold personal data, so `deliveries show` prints it only with `--request`.
+listen-fire keeps a receipt of each delivery, from a webhook or a poll: the events it brought, and the request it came in. The request is kept without its signature, its credential fields or the headers its module doesn't read.
 
-- **Redelivery.** A provider that sends its own delivery id lets the door keep a repeat out: it answers 200 with `duplicate: true` and runs nothing. A signed external declares the header in its `lf-external.yaml` (`webhook: { deliveryIdHeader: x-github-delivery }`) or its manifest (`inbound.deliveryId: { header }`); a module that checks its own inbound returns `deliveryId` from `checkInbound`; Without an id every delivery is its own, as before; an event's `idempotencyKey` still dedupes at drain.
-- **Inline deliveries.** `/hooks/…` under a normal `listen-fire serve`, and `listen-fire run --webhook`, run their events in the request. The receipt is written first and says `inline`, so a crash before the runs leaves a receipt with no runs, which can be replayed through its listen.
-- **Replay.** A listen that could not judge an arrival (its filter reads a field the module could not read, as when Slack's `conversations.info` fails) runs nothing for it, and `@lf/system` reports `Arrival Not Judged`, naming the listen and the delivery. Once the provider answers again, `listen-fire listens replay <file>:<movement> --delivery <id>` (or `--event <the event's Event Id>`) reads the kept request again with its module, making its lookups afresh but not checking its signature again (the request is listen-fire's own copy; a module that checks its own requests is told it is a replay), and puts the arrivals the delivery brought through that listen alone (a module that reads from a cursor, as Airtable does, reports later changes too, and those are left alone). A polled delivery kept the arrivals the poll read, and those are judged again, the module asked nothing. The delivery's other listens are left as they are. A listen that ran the arrival before runs nothing (`--force` runs it again), and one that still cannot judge it is reported again as the next attempt (the command exits 1).
-- **Retention.** The drain forgets a delivery older than `deliveries: { retainDays: 14 }` in `lf.yaml` (a whole number of days, at least 1), unless one of its runs is still running or parked or one of its events is still queued; it forgets the request of a delivery that old in any case. The runs it started stay. A delivery older than that cannot be replayed through a listen.
-- **`--ephemeral`** keeps its receipts in the session's temporary state, so they go with the session; `listen-fire deliveries` in the same project will not list them.
+- `listen-fire deliveries` lists them, most recent first (`--subscription <id>`, `--since <instant | 6h | 2d>`, `--json`).
+- `listen-fire deliveries show <id>` prints one, with its events and the runs they started. Add `--request` to print the request, which may hold personal data.
+- `listen-fire runs show` names the delivery a run came from.
+
+If a provider sends a delivery id, a repeat delivery gets a 200 with `duplicate: true` and runs nothing. For a module you added yourself, name the header in its `lf-external.yaml`: `webhook: { deliveryIdHeader: x-github-delivery }`.
+
+Sometimes a listen can't judge a new record, because its filter reads a field the module couldn't fetch (for example, when Slack's `conversations.info` fails). That listen runs nothing, and `@lf/system` reports `Arrival Not Judged`, naming the listen and the delivery. Once the provider answers again, put the delivery through that listen:
+
+```
+listen-fire listens replay <file>:<function> --delivery <id>
+```
+
+`--event <the event's Event Id>` works in place of `--delivery`. The kept request is read again, without checking its signature a second time, and only that listen runs. A listen that already ran the record runs nothing unless you add `--force`. If it still can't judge the record, it is reported again and the command exits 1.
+
+The drain forgets a delivery older than `deliveries: { retainDays: 14 }` in `lf.yaml`, unless one of its runs is still running or waiting, or one of its events is still queued. It forgets the request at that age in any case. The runs stay, but a forgotten delivery can't be replayed.
+
+With `--ephemeral`, a command's runs and receipts are gone when it exits.
 
 ## 7. Upgrade a project
 
-> `engine:` in `lf.yaml` is the language version the project is pinned to: a release's version, such as `0.13.0`. This listen-fire reads every pin of its own compatibility key (under 0.x, the minor: `0.13`). A newer pin is refused with "upgrade listen-fire"; an older key is refused with "run `listen-fire upgrade`".
+`engine:` in `lf.yaml` is the language version your programs are written for, such as `0.16.0`. listen-fire runs any project pinned to its own minor version: listen-fire 0.16.5 runs `0.16.x`. It refuses a newer pin, telling you to upgrade listen-fire, and an older one, telling you to run `listen-fire upgrade`.
 
-`listen-fire upgrade --check` prints what would change; `listen-fire upgrade` rewrites the movement files into the current language version and sets `engine:` in `lf.yaml` to it.
+`listen-fire upgrade --check` prints what would change. `listen-fire upgrade` rewrites your programs in the current language and moves `engine:` to it.
