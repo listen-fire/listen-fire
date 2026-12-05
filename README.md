@@ -80,7 +80,9 @@ flowchart LR
 
 ## Fastest path to a first run
 
-Install the `listen-fire` command (macOS or Linux; it verifies the download and keeps the binary and its modules together):
+[Run a listen-fire program in your browser](https://listen-fire.dev/playground). Nothing to install, no account.
+
+To run one on your machine, install the `listen-fire` command (macOS or Linux; it verifies the download and keeps the binary and its modules together):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/listen-fire/listen-fire/main/scripts/install.sh | sh
