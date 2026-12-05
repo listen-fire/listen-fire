@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire"
-version = "0.16.4"
+version = "0.16.5"
 dependencies = [
  "base64",
  "bytes",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-checker"
-version = "0.16.4"
+version = "0.16.5"
 dependencies = [
  "indexmap",
  "jiff",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-engine"
-version = "0.16.4"
+version = "0.16.5"
 dependencies = [
  "icu_normalizer",
  "jiff",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-language"
-version = "0.16.4"
+version = "0.16.5"
 dependencies = [
  "listen-fire-checker",
  "listen-fire-parser",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-parser"
-version = "0.16.4"
+version = "0.16.5"
 dependencies = [
  "indexmap",
  "serde",

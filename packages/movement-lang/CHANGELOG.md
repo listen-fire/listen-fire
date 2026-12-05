@@ -1,5 +1,13 @@
 # @listen-fire/movement-lang
 
+## 0.16.5
+
+### Patch Changes
+
+- dda40fb: The describing query (`describeCatalog`, `describeAddress`) marks an edge `u` when a record it lands on can be changed in place: its module updates in place (`supportsInPlaceUpdate`) and the type has fields a write gives, in `writableRoots`, `createShapes` or `updateShapes`. A type its module changes but never creates read as read only (`-[:Theme]-> Theme [r fires]`); it is `-[:Theme]-> Theme [r u fires]`. Marks run `r w u fires`. Each edge gains `update` (that flag) and `spelledName` (its name as a program writes it, `` `Seen By` ``); `write` still means a write along it creates. The legend reads `plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only`. The committed wasm artifact carries the change.
+- 89df8b3: A listen can declare the function it fires as a block (`listen to events-[s:Scrolls]-> fire Name { … }`): the parser lowers it to a function `Name` of one parameter, the last hop's binder, typed by what lands (or by the landing type `<T>` the listen states). A block with no `fire Name` is a parse error that shows the form. The AST marks the listen `inline` and the function `listenHandler`. `a ?? b` is `coalesce(a, b)`: the expression tree keeps it as the binary operator `??`, and mixing it with `||` or `&&` unparenthesised is a parse error. One checker code is new: `MOV_LISTEN_HANDLER_CALLED`. The committed wasm artifact carries the change.
+- 0a2ec2b: An instance schema gains `updateShapes`: the fields an update in place (`write t { … }`) takes on a type its module updates but never creates. The checker held such an update to nothing, so a wrong enum option, an unknown field or a value its field's type refuses checked clean and failed at run time; it now holds it to the type's fields (`MOV_ENUM_UNKNOWN_VALUE`, `MOV_WRITE_UNKNOWN_FIELD`, `MOV_WRITE_FIELD_TYPE`). An update of a type created only along an edge (its shape in `createShapes`) is held to its fields too; it was unchecked the same way. Creating the update-only type is still refused (`MOV_WRITE_READ_ONLY_EDGE`): `writableRoots` and `createShapes` still say what may be created, and the three registries are disjoint. The catalog snapshot stays version 3. The committed wasm artifact carries the checker change at release. A number or boolean literal written into an enum field is checked by its text form, as a string literal is (`Accent: 5` is `MOV_ENUM_UNKNOWN_VALUE`; `Rating: 3` into an enum of `"1"`, `"2"`, `"3"` checks clean); a number-typed variable is still not refused.
+
 ## 0.16.4
 
 ### Patch Changes
