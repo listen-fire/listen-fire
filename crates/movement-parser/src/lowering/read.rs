@@ -184,6 +184,7 @@ pub fn expr(v: &Value) -> Read<MExpr> {
 fn binary_op(op: &str) -> Read<BinaryOp> {
     Ok(match op {
         "or" => BinaryOp::Or,
+        "??" => BinaryOp::Coalesce,
         "and" => BinaryOp::And,
         "==" => BinaryOp::Eq,
         "!=" => BinaryOp::Ne,

@@ -5,7 +5,9 @@
 //!
 //! Precedence and associativity, loosest first:
 //!
-//!   where    = or ('WHERE' or)?                — a filter, inside a call's parens
+//!   where    = coalesce ('WHERE' coalesce)?    — a filter, inside a call's parens
+//!   coalesce = or ('??' or)*                   — an unparenthesised OR or AND
+//!                                                operand is refused, as in TypeScript
 //!   or       = and ('OR' and)*
 //!   and      = not ('AND' not)*
 //!   not      = ('NOT' | '!') not | compare     — `!` is unary's
@@ -291,12 +293,12 @@ impl<'a> ExpressionParser<'a> {
 
     fn parse_where(&mut self) -> PResult<MExpr> {
         let start = self.peek()?.start;
-        let source = self.parse_or()?;
+        let source = self.parse_coalesce()?;
         let source = self.try_conditional(start, source)?;
         let tok = self.peek()?;
         if tok.is_word("WHERE") && self.can_continue(&tok) {
             self.advance()?;
-            let predicate = self.parse_or()?;
+            let predicate = self.parse_coalesce()?;
             return Ok(MExpr::Where { source: Box::new(source), predicate: Box::new(predicate), at: self.span(start) });
         }
         Ok(source)
@@ -312,13 +314,13 @@ impl<'a> ExpressionParser<'a> {
         self.advance()?;
         let then = self.nested(|p| {
             let s = p.peek()?.start;
-            let e = p.parse_or()?;
+            let e = p.parse_coalesce()?;
             p.try_conditional(s, e)
         })?;
         self.expect_punct(":", "in the conditional `c ? a : b`")?;
         let otherwise = self.nested(|p| {
             let s = p.peek()?.start;
-            let e = p.parse_or()?;
+            let e = p.parse_coalesce()?;
             p.try_conditional(s, e)
         })?;
         Ok(MExpr::If { condition: Box::new(condition), then: Box::new(then), else_: Some(Box::new(otherwise)), at: self.span(start) })
@@ -343,6 +345,42 @@ impl<'a> ExpressionParser<'a> {
             let right = next(self)?;
             left = MExpr::Binary { op, left: Box::new(left), right: Box::new(right), at: self.span(start) };
         }
+    }
+
+    /// `a ?? b ?? c`, left to right. TypeScript refuses `a || b ?? c` and
+    /// `a ?? b && c` unparenthesised, since which runs first is a guess;
+    /// so does this, naming the operator as it is written.
+    fn parse_coalesce(&mut self) -> PResult<MExpr> {
+        let start = self.peek()?.start;
+        let mut left = self.parse_or()?;
+        loop {
+            let tok = self.peek()?;
+            if !tok.is_op("??") || !self.can_continue(&tok) {
+                return Ok(left);
+            }
+            self.refuse_mixed_coalesce(&left)?;
+            self.advance()?;
+            let right = self.parse_or()?;
+            self.refuse_mixed_coalesce(&right)?;
+            left = MExpr::Binary { op: BinaryOp::Coalesce, left: Box::new(left), right: Box::new(right), at: self.span(start) };
+        }
+    }
+
+    /// An operand of `??` that is an OR or an AND as written, unparenthesised.
+    fn refuse_mixed_coalesce(&self, operand: &MExpr) -> PResult<()> {
+        let MExpr::Binary { op: BinaryOp::Or | BinaryOp::And, left, at, .. } = operand else { return Ok(()) };
+        let after_left = self.src().text(left.at().end, at.end);
+        let after_left = after_left.trim_start();
+        let written = match after_left.get(..2) {
+            Some(symbol @ ("||" | "&&")) => symbol,
+            _ => after_left.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or_default(),
+        };
+        fail(
+            format!(
+                "'??' and '{written}' cannot be mixed without parentheses — which runs first would be a guess. Group one side: `(a ?? b) {written} c` or `a ?? (b {written} c)`"
+            ),
+            at.start,
+        )
     }
 
     fn parse_or(&mut self) -> PResult<MExpr> {
@@ -735,9 +773,9 @@ impl<'a> ExpressionParser<'a> {
             return fail(message, start);
         }
         self.with_newlines(false, |p| {
-            let condition = Box::new(p.parse_or()?);
+            let condition = Box::new(p.parse_coalesce()?);
             p.expect_keyword("THEN", "after the IF condition")?;
-            let then = Box::new(p.parse_or()?);
+            let then = Box::new(p.parse_coalesce()?);
             if p.peek()?.is_keyword("ELSE") {
                 p.advance()?;
                 if p.peek()?.is_keyword("IF") {
@@ -750,7 +788,7 @@ impl<'a> ExpressionParser<'a> {
                     }
                     return Ok(MExpr::If { condition, then, else_: Some(Box::new(else_if)), at: p.span(start) });
                 }
-                let otherwise = p.parse_or()?;
+                let otherwise = p.parse_coalesce()?;
                 p.expect_keyword("END", "to close the IF")?;
                 return Ok(MExpr::If { condition, then, else_: Some(Box::new(otherwise)), at: p.span(start) });
             }
@@ -883,7 +921,7 @@ impl<'a> ExpressionParser<'a> {
                 );
             }
             self.previous = Previous::Start;
-            where_ = Some(self.with_newlines(false, Self::parse_or)?);
+            where_ = Some(self.with_newlines(false, Self::parse_coalesce)?);
         } else if self.ch_is(0, '{') {
             self.previous = Previous::Start;
             config = Some(self.with_newlines(false, Self::parse_map)?);
@@ -894,7 +932,7 @@ impl<'a> ExpressionParser<'a> {
         if let Some(len) = order_by_clause(self.rest()) {
             self.consumed_to(self.pos + len);
             self.previous = Previous::Start;
-            let key = self.with_newlines(false, Self::parse_or)?;
+            let key = self.with_newlines(false, Self::parse_coalesce)?;
             let dir = self.peek()?;
             let mut direction = None;
             if dir.is_word("ASC") || dir.is_word("DESC") {
@@ -1582,6 +1620,32 @@ mod tests {
         assert_eq!(t["op"], "or");
         assert_eq!(t["right"]["op"], "and");
         assert_eq!(t["right"]["right"]["kind"], "unary");
+    }
+
+    #[test]
+    fn nullish_coalescing_chains_left_to_right_below_or_and_above_a_choice() {
+        let t = tree("a ?? b ?? c");
+        assert_eq!((t["op"].as_str(), t["left"]["op"].as_str(), t["right"]["name"]["text"].as_str()), (Some("??"), Some("??"), Some("c")));
+        assert_eq!(t["at"], at(0, 11));
+        assert_eq!(tree("a == b ?? c")["left"]["op"], "==");
+        assert_eq!(tree("a ?? -1")["right"], json!({ "kind": "literal", "value": -1, "at": at(5, 7) }));
+        let choice = tree("a ?? b ? c : d");
+        assert_eq!((choice["kind"].as_str(), choice["condition"]["op"].as_str()), (Some("if"), Some("??")));
+        assert_eq!(tree("(a || b) ?? c")["left"]["kind"], "paren");
+        assert_eq!(tree("a ?? (b && c)")["right"]["kind"], "paren");
+        assert_eq!(tree("a?.b ?? c")["left"]["optional"], true);
+    }
+
+    #[test]
+    fn nullish_coalescing_is_not_mixed_with_or_and_and_unparenthesised() {
+        let message = |op: &str| {
+            format!("'??' and '{op}' cannot be mixed without parentheses — which runs first would be a guess. Group one side: `(a ?? b) {op} c` or `a ?? (b {op} c)`")
+        };
+        assert_eq!(error("a || b ?? c"), (message("||"), 0));
+        assert_eq!(error("a ?? b && c"), (message("&&"), 5));
+        assert_eq!(error("x ?? a||b"), (message("||"), 5));
+        assert_eq!(error("a AND b ?? c"), (message("AND"), 0));
+        assert_eq!(error("a ?? b or c").0, message("or"));
     }
 
     #[test]

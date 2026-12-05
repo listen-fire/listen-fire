@@ -101,7 +101,7 @@ fn through_alias(e: &mut MExpr, alias: &str) {
 /// would have read that `!` over the whole of it.
 fn bang_on_left(e: &MExpr) -> Option<At> {
     let left = match e {
-        MExpr::Binary { op: BinaryOp::And | BinaryOp::Or, .. } => return None,
+        MExpr::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce, .. } => return None,
         MExpr::Binary { left, .. } => left,
         MExpr::Is { subject, .. } => subject,
         MExpr::Within { operand, .. } | MExpr::Exists { operand, .. } => operand,
@@ -113,7 +113,7 @@ fn bang_on_left(e: &MExpr) -> Option<At> {
             MExpr::Unary { op: UnaryOp::Not, at, .. } => {
                 return (at.start == e.at().start && at.end > at.start).then_some(*at);
             }
-            MExpr::Binary { op: BinaryOp::And | BinaryOp::Or, .. } => return None,
+            MExpr::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce, .. } => return None,
             MExpr::Binary { left, .. } => left,
             MExpr::Is { subject, .. } => subject,
             MExpr::Within { operand, .. } | MExpr::Exists { operand, .. } => operand,

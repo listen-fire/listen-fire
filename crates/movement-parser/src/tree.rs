@@ -72,6 +72,9 @@ pub enum StringPart {
 pub enum BinaryOp {
     #[serde(rename = "or")]
     Or,
+    /// `a ?? b`: `coalesce(a, b)`, kept as written so the text reads back.
+    #[serde(rename = "??")]
+    Coalesce,
     #[serde(rename = "and")]
     And,
     #[serde(rename = "==")]

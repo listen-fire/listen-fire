@@ -338,6 +338,8 @@ enum Connective {
     Logical(LogicalOp),
     Compare(FilterOperator),
     Arithmetic(ArithmeticOp),
+    /// `a ?? b`: the call `coalesce(a, b)`.
+    Coalesce,
 }
 
 fn connective(op: BinaryOp) -> Connective {
@@ -358,6 +360,7 @@ fn connective(op: BinaryOp) -> Connective {
         BinaryOp::Mul => C::Arithmetic(ArithmeticOp::Mul),
         BinaryOp::Div => C::Arithmetic(ArithmeticOp::Div),
         BinaryOp::Rem => C::Arithmetic(ArithmeticOp::Rem),
+        BinaryOp::Coalesce => C::Coalesce,
     }
 }
 
@@ -374,6 +377,14 @@ fn combine(op: BinaryOp, left: Expression, right: Expression) -> Expression {
         },
         Connective::Compare(op) => Expression::Compare { op, left: Box::new(left), right: Box::new(right) },
         Connective::Arithmetic(op) => Expression::Arithmetic { op, left: Box::new(left), right: Box::new(right) },
+        // `a ?? b ?? c` is `coalesce(a, b, c)`: one call, its operands in order.
+        Connective::Coalesce => match left {
+            Expression::Function { fn_, mut args } if fn_ == "coalesce" => {
+                args.push(right);
+                Expression::Function { fn_, args }
+            }
+            left => Expression::Function { fn_: "coalesce".into(), args: vec![left, right] },
+        },
     }
 }
 
@@ -840,6 +851,9 @@ impl Lowering {
             MExpr::Literal { .. } | MExpr::String { .. } | MExpr::Special { .. } => self.lower(expr, TOP)?,
             MExpr::Paren { expr, .. } => self.resource_predicate(expr)?,
             MExpr::Binary { op, left, right, .. } => {
+                if *op == BinaryOp::Coalesce {
+                    return refuse("a _resources WHERE compares resource fields — '??' is not supported here");
+                }
                 if is_arithmetic(*op) {
                     return refuse("a _resources WHERE compares resource fields — 'arithmetic' is not supported here");
                 }

@@ -396,6 +396,15 @@ fn any_other_call_is_a_function_by_its_lowercased_name() {
 }
 
 #[test]
+fn nullish_coalescing_is_the_call_coalesce() {
+    assert_eq!(value("a ?? \"x\""), value("coalesce(a, \"x\")"));
+    assert_eq!(value("a ?? b ?? 0"), value("coalesce(a, b, 0)"));
+    assert_eq!(value("a?.Name ?? \"none\""), value("coalesce(a?.Name, \"none\")"));
+    assert_eq!(condition("a ?? false"), condition("coalesce(a, false)"));
+    assert_eq!(refused("x-[:_resources WHERE title ?? name == \"a\"]->"), "a _resources WHERE compares resource fields — '??' is not supported here");
+}
+
+#[test]
 fn exists_is_the_quantifier_or_a_presence_test() {
     assert_eq!(
         value("EXISTS(x-[:a]-> WHERE b)"),

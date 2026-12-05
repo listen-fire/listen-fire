@@ -290,6 +290,9 @@ impl<'a> Scanner<'a> {
         if c == unit('.') {
             return Ok(token(start + 1, Tok::Op(".")));
         }
+        if self.window_starts_with(start, "??") {
+            return Ok(token(start + 2, Tok::Op("??")));
+        }
         // `x?.F`, as TypeScript reads it: not before a digit (`a ?.5 : b` is
         // a choice) and not before a spread (`?...x`).
         if self.window_starts_with(start, "?.")
@@ -445,6 +448,7 @@ mod tests {
         assert_eq!(kinds("...m")[0], Tok::Punct("..."));
         assert_eq!(kinds("a.b")[1], Tok::Op("."));
         assert_eq!(kinds("a?.b")[1], Tok::Op("?."));
+        assert_eq!(kinds("a ?? b")[1], Tok::Op("??"));
         // A choice of a fraction, and a set-if-empty spread, are not optional reads.
         assert_eq!(kinds("a ?.5 : b")[1], Tok::Punct("?"));
         assert_eq!(kinds("?...m")[0], Tok::Punct("?"));

@@ -11,7 +11,7 @@
 //! ```
 //!
 //! in the order the text states the calls, and only where they are reached:
-//! `AND`, `OR`, `IF` and `COALESCE` do not reach an operand they do not need.
+//! `AND`, `OR`, `IF`, `COALESCE` and `??` do not reach an operand they do not need.
 //! Every operand before the last one holding a call is bound first, so the
 //! operands still evaluate left to right. The bindings sit in a scope of
 //! their own over the expression's.
@@ -169,6 +169,8 @@ pub(crate) fn short_circuit_of<'t>(e: &'t MExpr, is_coalesce: &dyn Fn(&str) -> b
     match e {
         MExpr::Binary { op: BinaryOp::And, left, right, .. } => Some(ShortCircuit::And(left, right)),
         MExpr::Binary { op: BinaryOp::Or, left, right, .. } => Some(ShortCircuit::Or(left, right)),
+        // `a ?? b` is `coalesce(a, b)`: `b` is reached only when `a` is absent.
+        MExpr::Binary { op: BinaryOp::Coalesce, left, right, .. } => Some(ShortCircuit::Coalesce(vec![left, right])),
         MExpr::If { condition, then, else_, .. } => Some(ShortCircuit::If(condition, then, else_.as_deref())),
         MExpr::Call { callee, args, .. } if matches!(callee.as_ref(), MExpr::Name { name, .. } if is_coalesce(&name.text)) => {
             Some(ShortCircuit::Coalesce(args.iter().map(|a| &a.value).collect()))

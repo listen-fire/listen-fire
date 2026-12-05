@@ -24,6 +24,8 @@ export interface Name {
 
 export type BinaryOp =
   | 'or'
+  /** `a ?? b`: the call `coalesce(a, b)`, kept as written. */
+  | '??'
   | 'and'
   | '=='
   | '!='

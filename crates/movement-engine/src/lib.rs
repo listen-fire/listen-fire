@@ -336,6 +336,17 @@ mod tests {
     fn coalesce_short_circuits() {
         let text = "COALESCE(x, DATE.ADD_DAYS(\"2026-01-01\", 1000000000))";
         assert_eq!(eval_with(text, json!({ "bindings": { "x": { "value": 1 } } }))["value"], json!(1.0));
+        let text = "x ?? DATE.ADD_DAYS(\"2026-01-01\", 1000000000)";
+        assert_eq!(eval_with(text, json!({ "bindings": { "x": { "value": 1 } } }))["value"], json!(1.0));
+    }
+
+    #[test]
+    fn nullish_coalescing_is_coalesce() {
+        let bindings = json!({ "bindings": { "x": { "value": null }, "y": { "value": "b" }, "z": { "value": "c" } } });
+        assert_eq!(eval_with("x ?? y ?? z", bindings.clone())["value"], "b");
+        assert_eq!(eval_with("x ?? x ?? z", bindings.clone())["value"], "c");
+        assert_eq!(eval_with("x ?? x", bindings.clone())["value"], json!(null));
+        assert_eq!(eval_with("x ?? y", bindings.clone())["provenance"], eval_with("COALESCE(x, y)", bindings)["provenance"]);
     }
 
     #[test]
