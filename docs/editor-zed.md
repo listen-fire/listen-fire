@@ -1,10 +1,11 @@
 # Movement files in Zed
 
-[`editors/zed`](../editors/zed) is a Zed extension for `.mvt` files: highlighting from the tree-sitter grammar in [`editors/tree-sitter-movement`](../editors/tree-sitter-movement), and diagnostics, completion, hover, go-to-definition and fixes from `listen-fire lsp`.
+You can write `.mvt` programs in Zed with highlighting, and with errors, completion, hover, go to definition and fixes as you type. The Zed extension is in [`editors/zed`](../editors/zed). Its highlighting comes from the grammar in [`editors/tree-sitter-movement`](../editors/tree-sitter-movement), and everything else comes from `listen-fire lsp`, the language server built into `listen-fire`.
 
-1. Install it: in Zed, run `zed: install dev extension` and pick `editors/zed` in your clone. Zed needs Rust installed through rustup (it adds the `wasm32-wasip2` target itself).
-2. Open your project folder (the one with `lf.yaml`) and trust it when Zed asks. Zed starts no language server in an untrusted folder.
-3. Point Zed at `listen-fire` if it is not on your PATH, in Zed's `settings.json`:
+1. Install Rust through rustup, which Zed needs to build the extension. Zed adds the `wasm32-wasip2` target itself.
+2. In Zed, run `zed: install dev extension` and pick `editors/zed` in your clone of this repository.
+3. Open your project folder, the one with `lf.yaml`, and trust it when Zed asks. Zed starts no language server in a folder you haven't trusted.
+4. If `listen-fire` is not on your PATH, tell Zed where it is in Zed's `settings.json`:
 
 ```json
 "lsp": {
@@ -18,6 +19,16 @@
 }
 ```
 
-- The server runs with your login shell's PATH. Projects with custom plugins need node 22: with an older `node` first on that PATH, the plugins do not start, and every plugin call shows as an unknown import. Set `env.PATH` as above, or make node 22 your shell's default (`nvm alias default 22`).
-- With a `path`, Zed runs that binary itself with exactly `arguments`, so `["lsp"]` is required there; without one, the extension finds `listen-fire` on PATH and adds `lsp`. `env` entries replace the shell's own.
-- Zed fetches the grammar at the commit `rev` names in [`extension.toml`](../editors/zed/extension.toml). After changing the grammar, run `editors/tree-sitter-movement/check.sh` (every `.mvt` in the repository must parse without an error node), commit, then move `rev` to that commit. Until that commit is pushed, set the grammar's `repository` to `file:///path/to/your/clone` to rebuild locally.
+- With a `path`, Zed runs that binary with exactly the `arguments` you give, so `["lsp"]` must be there. Without a `path`, the extension finds `listen-fire` on your PATH and adds `lsp` itself.
+- The language server runs with your login shell's PATH, and each `env` entry replaces the shell's own.
+- A project with custom plugins needs Node 22. If an older `node` comes first on that PATH, the plugins don't start, and every call to one shows as an unknown import. Set `env.PATH` as above, or make Node 22 your shell's default (`nvm alias default 22`).
+
+## Changing the grammar
+
+Zed fetches the grammar at the commit that `rev` names in [`extension.toml`](../editors/zed/extension.toml).
+
+1. Run `editors/tree-sitter-movement/check.sh`. It needs the tree-sitter CLI, and fails unless every `.mvt` file in the repository parses with no error node.
+2. Commit the grammar.
+3. Move `rev` to that commit.
+
+Until that commit is pushed, set the grammar's `repository` to `file:///path/to/your/clone` to rebuild it locally.
