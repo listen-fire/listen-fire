@@ -110,6 +110,11 @@ pub const LISTEN_PARAM_MISMATCH: &str = "MOV_LISTEN_PARAM_MISMATCH";
 pub const LISTEN_SHAPE_MISMATCH: &str = "MOV_LISTEN_SHAPE_MISMATCH";
 pub const LISTEN_DUPLICATE: &str = "MOV_LISTEN_DUPLICATE";
 pub const LISTEN_ALIAS_DUPLICATE: &str = "MOV_LISTEN_ALIAS_DUPLICATE";
+/// A listen's block named as something else is (another listen's block, a
+/// function, a binding): the alias, else the path, names it.
+pub const LISTEN_HANDLER_CLASH: &str = "MOV_LISTEN_HANDLER_CLASH";
+/// A call of a listen's block, or a `fire` naming it: only its listen fires it.
+pub const LISTEN_HANDLER_CALLED: &str = "MOV_LISTEN_HANDLER_CALLED";
 /// Raised by nothing since 0.13 (the settings form it checked is retired
 /// whole, MOV_LISTEN_SETTINGS_RETIRED); the name is never reused.
 pub const LISTEN_BAD_CONFIG: &str = "MOV_LISTEN_BAD_CONFIG";

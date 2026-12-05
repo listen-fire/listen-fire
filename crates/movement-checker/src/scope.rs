@@ -65,11 +65,14 @@ pub struct Symbol {
     /// One of the run host's units (`cron`, `manual`): in scope with no
     /// import, and a file's own binding of the name replaces it.
     pub unit: bool,
+    /// A listen's block, lowered to a function (`MovementDeclaration::
+    /// listen_handler`): only that listen fires it.
+    pub listen_handler: bool,
 }
 
 impl Symbol {
     pub fn new(name: impl Into<String>, kind: SymbolKind, span: Span) -> Self {
-        Symbol { name: name.into(), kind, span, imported_name: None, adapter: None, is_closure: false, types: Default::default(), instance: None, undescribed_event: None, unit: false }
+        Symbol { name: name.into(), kind, span, imported_name: None, adapter: None, is_closure: false, types: Default::default(), instance: None, undescribed_event: None, unit: false, listen_handler: false }
     }
 
     /// `isFunctionSymbol`: a name a call can run.

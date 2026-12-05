@@ -100,6 +100,9 @@ pub struct ListenState {
     /// Where each of the file's `listen to <traversal>` the check refuses is
     /// written: no host watches it.
     unwatched: Vec<Span>,
+    /// Each listen's block, lowered to a function, by its listen's span (a
+    /// block's name may clash, so the name does not find it).
+    handlers: Vec<std::rc::Rc<MovementDeclaration>>,
 }
 
 struct Dispatchable {
@@ -161,6 +164,15 @@ impl ListenState {
     /// Where the file's refused listens on a traversal are written, in source order.
     pub fn take_unwatched(&mut self) -> Vec<Span> {
         std::mem::take(&mut self.unwatched)
+    }
+
+    /// A listen's block, lowered to a function, for its listen to check.
+    pub fn note_handler(&mut self, handler: &MovementDeclaration) {
+        self.handlers.push(std::rc::Rc::new(handler.clone()));
+    }
+
+    fn handler_of(&self, listen: &ListenDeclaration) -> Option<std::rc::Rc<MovementDeclaration>> {
+        self.handlers.iter().find(|handler| handler.span == listen.span).cloned()
     }
 
     /// A movement's parameters and the scope it was declared in.
@@ -236,20 +248,62 @@ impl Checker<'_> {
             self.note_fired(id);
         }
         self.listens.count += 1;
-        if self.scopes.scope(scope).parent.is_some() {
+        let landed = if self.scopes.scope(scope).parent.is_some() {
             self.report(
                 codes::LISTEN_FILE_LEVEL,
                 "'listen' is a file-level statement — it declares the file's listeners, so move it out of this block",
                 statement.span,
             );
-            return;
+            None
+        } else if let Some(path) = &statement.path {
+            self.check_listen_traversal(statement, path, scope)
+        } else {
+            // The settings form is retired: its refusal, carrying the upgrade's
+            // rewrite to a traversal, is all the check says of it.
+            self.report_settings_retired(statement, scope);
+            None
+        };
+        if statement.inline
+            && let Some(handler) = self.listens.handler_of(statement)
+        {
+            // A stated landing (`<Payment>`) is the parameter's written type.
+            let landed = landed.filter(|_| statement.landing.is_none());
+            self.check_movement_landed(&handler, scope, landed.as_ref());
         }
-        if let Some(path) = &statement.path {
-            return self.check_listen_traversal(statement, path, scope);
+    }
+
+    /// A listen's block is named by its alias, else by its path: one function
+    /// of another name, in any letter case, is a clash.
+    pub fn check_listen_handler_name(&mut self, name: &str, span: Span, scope: ScopeId) {
+        let Some(other) = self.scopes.resolve_function(scope, name) else { return };
+        let other = self.scopes.symbol(other).clone();
+        if other.name != name {
+            self.report_listen_handler_clash(name, true, self.scopes.resolve_function(scope, name).expect("found above"), span);
         }
-        // The settings form is retired: its refusal, carrying the upgrade's
-        // rewrite to a traversal, is all the check says of it.
-        self.report_settings_retired(statement, scope);
+    }
+
+    /// `name`, declared at `span` (a listen's block when `handler`), is also
+    /// `existing`; one of the two is a listen's block.
+    pub fn report_listen_handler_clash(&mut self, name: &str, handler: bool, existing: SymbolId, span: Span) {
+        let other = self.scopes.symbol(existing).clone();
+        let rename = "give the listen an alias of its own (`listen as \"…\" to …`)";
+        let message = if handler && other.listen_handler {
+            format!("Two listens' blocks are both named '{name}' — a block is named by its listen's alias, else by its path; {rename}")
+        } else {
+            let (block, named, what) = if handler { (name, other.name.as_str(), other.kind.describe()) } else { (other.name.as_str(), name, SymbolKind::Movement.describe()) };
+            format!("'{block}' names a listen's block, and '{named}' is {what} — a name is one name in any letter case; {rename}, or rename the other")
+        };
+        self.report(codes::LISTEN_HANDLER_CLASH, message, span);
+    }
+
+    /// A call of a listen's block, or another listen firing it.
+    pub fn report_listen_handler_called(&mut self, name: &str, span: Span) {
+        let message = format!(
+            "'{name}' is the block of a listen, and only that listen fires it — to call it or fire it from elsewhere, declare it as a function (`function {}(…) {{ … }}`) and fire it with `listen to … fire {}`",
+            spell_name(name),
+            spell_name(name)
+        );
+        self.report(codes::LISTEN_HANDLER_CALLED, message, span);
     }
 
     /// A listen that states the node its untyped landing is

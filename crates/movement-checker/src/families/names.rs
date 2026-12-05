@@ -250,6 +250,9 @@ impl Checker<'_> {
             return;
         }
         if let Some(other) = self.scopes.resolve_function(scope, name) {
+            if self.scopes.symbol(other).listen_handler {
+                return self.report_listen_handler_clash(name, false, other, span);
+            }
             let other = self.scopes.symbol(other).name.clone();
             if other != name {
                 self.report(
@@ -461,6 +464,9 @@ impl Checker<'_> {
 
     /// `DUPLICATE_DECL` for a declaration hoisted into a list that already binds the name.
     pub fn report_duplicate_declaration(&mut self, name: &str, existing: SymbolId, span: Span) {
+        if self.scopes.symbol(existing).listen_handler {
+            return self.report_listen_handler_clash(name, false, existing, span);
+        }
         let what = self.scopes.symbol(existing).kind.describe();
         self.report(codes::DUPLICATE_DECL, format!("'{name}' is already declared as {what}"), span);
     }

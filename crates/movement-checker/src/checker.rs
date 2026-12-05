@@ -387,17 +387,29 @@ impl<'c> Checker<'c> {
                 Statement::Shape(s) => (&s.name, SymbolKind::Shape, s.span),
                 _ => continue,
             };
-            if kind == SymbolKind::Movement {
+            let handler = matches!(statement, Statement::Movement(m) if m.listen_handler);
+            if handler {
+                self.check_listen_handler_name(name, span, scope);
+            } else if kind == SymbolKind::Movement {
                 self.check_function_name(name, span, scope);
             }
-            let existing = self.declare_authored(scope, Symbol::new(name, kind, span), span);
-            if let Some(existing) = existing {
-                self.report_duplicate_declaration(name, existing, span);
+            let mut symbol = Symbol::new(name, kind, span);
+            symbol.listen_handler = handler;
+            let existing = self.declare_authored(scope, symbol, span);
+            match existing {
+                Some(existing) if handler => self.report_listen_handler_clash(name, true, existing, span),
+                Some(existing) => self.report_duplicate_declaration(name, existing, span),
+                None => {}
             }
             match statement {
                 Statement::Movement(movement) => {
-                    self.note_movement(scope, movement);
-                    self.note_movement_params(movement, scope);
+                    if handler {
+                        self.listens.note_handler(movement);
+                    }
+                    if existing.is_none() {
+                        self.note_movement(scope, movement);
+                        self.note_movement_params(movement, scope);
+                    }
                 }
                 Statement::Shape(shape) => {
                     self.declare_shape(scope, shape, existing.is_none());
@@ -471,6 +483,8 @@ impl<'c> Checker<'c> {
                 }
                 self.settle_shape(shape, scope);
             }
+            // Its listen checks it, typed by what lands there.
+            Statement::Movement(movement) if movement.listen_handler => {}
             Statement::Movement(movement) => self.check_movement(movement, scope),
             Statement::Listen(listen) => self.check_listen(listen, scope),
             Statement::Write(write) => {
@@ -925,6 +939,14 @@ impl<'c> Checker<'c> {
     }
 
     fn check_movement(&mut self, movement: &MovementDeclaration, scope: ScopeId) {
+        self.check_movement_landed(movement, scope, None);
+    }
+
+    /// `check_movement`, for a listen's block given what lands on its path
+    /// (`landed`, where the listen states no type for it): its parameter is
+    /// typed by that, as a callback's is by where it is passed, and its
+    /// written type is the path, whose problems the listen reports.
+    pub(crate) fn check_movement_landed(&mut self, movement: &MovementDeclaration, scope: ScopeId, landed: Option<&crate::types::position::Position>) {
         if !self.scopes.has_own(scope, &movement.name) {
             self.check_function_name(&movement.name, movement.span, scope);
             self.declare_authored(scope, Symbol::new(&movement.name, SymbolKind::Movement, movement.span), movement.span);
@@ -938,6 +960,18 @@ impl<'c> Checker<'c> {
                 self.report_param_needs_type(&param.name, param.span, &format!("'{}'", movement.name));
                 continue;
             };
+            if movement.listen_handler {
+                self.declare_param(body, &param.name, param.span, false);
+                match landed {
+                    Some(landed) => self.set_types(body, &param.name, crate::types::scope_env::SymbolTypes { pos: Some(landed.clone()), ..Default::default() }),
+                    None => {
+                        let of = self.movement_param_of(&movement.name, scope);
+                        self.type_param(body, &param.name, type_, scope, &of);
+                    }
+                }
+                self.note_parameter_entry(&param.name, param.span, body);
+                continue;
+            }
             if let ParamTypeRef::Value(value) = type_ {
                 self.report_value_type(value, scope);
             }

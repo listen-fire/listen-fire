@@ -496,6 +496,25 @@ fn a_hop_s_where_narrows_what_is_offered_after_it() {
     assert_eq!(offered("  x = o-[:`List Entries`]->."), ["listName"]);
 }
 
+/// A listen's block, written on its path: the last hop's binder is what lands.
+const LISTEN_BLOCK: &str = "listen to manual-[run:Invocations]-> {\n  greeting = Text.upper(run.`Text`)\n  return greeting\n}\n";
+
+#[test]
+fn a_listen_s_block_offers_and_describes_its_binder() {
+    let service = service();
+    let found = service.diagnostics(LISTEN_BLOCK);
+    assert!(found.iter().all(|d| d.severity != DiagSeverity::Error), "{found:?}");
+    let (text, pos) = typed(LISTEN_BLOCK, "  greeting = Text.upper(run.`Text`)\n", "  y = run.");
+    assert_eq!(labels(&service.complete(&text, pos)), ["Text", "Run by (name)"]);
+    let (text, pos) = typed(LISTEN_BLOCK, "  greeting = Text.upper(run.`Text`)\n", "  y = ru");
+    let items = service.complete(&text, pos);
+    assert!(labels(&items).contains(&"run") && labels(&items).contains(&"greeting"), "{:?}", labels(&items));
+    let hover = service.hover(LISTEN_BLOCK, after(LISTEN_BLOCK, "Text.upper(ru", 0)).unwrap();
+    assert!(hover.contents.contains("run:") && hover.contents.contains("Invocation"), "{}", hover.contents);
+    let hover = service.hover(LISTEN_BLOCK, after(LISTEN_BLOCK, "run.`Te", 0)).unwrap();
+    assert!(hover.contents.contains("Text: text"), "{}", hover.contents);
+}
+
 #[test]
 fn a_hop_whose_where_is_half_written_lands_where_it_would_without_it() {
     let (text, pos) = typed(PROGRAM, "  return count(ms)\n", "  ns = c-[n:Messages WHERE n.Score >]->.");

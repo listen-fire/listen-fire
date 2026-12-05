@@ -1455,6 +1455,10 @@ export interface MovementDeclaration {
   /** Declared with the `export` prefix — offered to other files. A file
    *  with at least one export is a LIBRARY. */
   exported?: boolean;
+  /** The block a listen fires, written on its path (`listen to x-[s:E]-> { … }`),
+   *  lowered to this function: its one parameter is what lands, and nothing
+   *  but that listen fires it. Its span is the listen's. */
+  listenHandler?: boolean;
   span: Span;
 }
 
@@ -1501,6 +1505,10 @@ export interface ListenDeclaration {
    *  traversal's untyped landing is, as the listen states it. */
   landing?: TypeRef;
   movement: string;
+  /** The handler is written as a block on the path, not named by `fire`:
+   *  `movement` names the function the block was lowered to, the statement
+   *  after this one. */
+  inline?: boolean;
   span: Span;
 }
 

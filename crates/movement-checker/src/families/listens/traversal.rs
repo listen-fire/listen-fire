@@ -163,7 +163,8 @@ impl Checker<'_> {
     /// arrivals on, each WHERE read only off the listen's own hops and
     /// literals; then the function it fires, and the plan the host watches it
     /// by.
-    pub(super) fn check_listen_traversal(&mut self, statement: &ListenDeclaration, path: &PathHead, scope: ScopeId) {
+    /// What lands, as the walk found it, for a listen's block to be typed by.
+    pub(super) fn check_listen_traversal(&mut self, statement: &ListenDeclaration, path: &PathHead, scope: ScopeId) -> Option<Position> {
         let before = self.diagnostics.len();
         self.check_path_head_judged(path, crate::families::calls::JudgedHops::All, scope);
         let instance = match self.listen_root(statement, path, scope) {
@@ -238,7 +239,8 @@ impl Checker<'_> {
                 statement.span,
             );
         }
-        if let Some(alias) = &statement.alias
+        // A block named by its alias clashes by that name instead.
+        if let Some(alias) = statement.alias.as_ref().filter(|_| !statement.inline)
             && !self.listens.aliases.insert(format!("{}::{alias}", statement.movement))
         {
             self.report(
@@ -281,6 +283,7 @@ impl Checker<'_> {
             Some(plan) => self.listens.plans.push((statement.span, plan)),
             None => self.listens.unwatched.push(statement.span),
         }
+        walk.and_then(|walk| walk.landed.as_ref().map(present).cloned())
     }
 
     /// The connection a listen's traversal starts from, as a position.
@@ -618,6 +621,9 @@ impl Checker<'_> {
             let message = format!("'{}' is {}, not a movement — 'fire' names a function this file declares or imports", statement.movement, kind.describe());
             self.report(codes::CALL_NOT_MOVEMENT, message, statement.span);
             return;
+        }
+        if self.scopes.symbol(id).listen_handler && !statement.inline {
+            return self.report_listen_handler_called(&statement.movement, statement.span);
         }
         let Some(info) = self.listens.movement_info(id) else { return };
         let (written, decl_scope): (Vec<_>, _) = (info.params.clone(), info.decl_scope);

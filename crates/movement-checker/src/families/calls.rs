@@ -1714,6 +1714,10 @@ impl Checker<'_> {
     fn check_callee(&mut self, call: &CallStatement, id: crate::scope::SymbolId, scope: ScopeId) -> (Option<Vec<ClosureParam>>, ReturnShape) {
         let callee = self.scopes.symbol(id).clone();
         let count = call.args.len();
+        if callee.listen_handler {
+            self.report_listen_handler_called(&call.callee, call.span);
+            return (None, crate::families::returns::unknown_return());
+        }
         if callee.kind == SymbolKind::Movement {
             if let Some(holder) = self.holder_of(id) {
                 self.note_hang_call(holder, call.span, crate::families::flow::spell_call(call));

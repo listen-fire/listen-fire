@@ -322,6 +322,9 @@ pub struct Parser {
     /// standard namespace's names a package's member, in the call and in
     /// every closure it holds.
     imports_unseen: bool,
+    /// A listen's block, lowered to the function it fires, for the
+    /// statement list to place right after the listen.
+    handlers: Vec<MovementDeclaration>,
 }
 
 impl Parser {
@@ -333,7 +336,7 @@ impl Parser {
                 line_starts.push(i + 1);
             }
         }
-        Self { src, pos: 0, line_starts, origin, eager, depth: 0, adapters: Vec::new(), plugin_locals: Vec::new(), imports_unseen: false }
+        Self { src, pos: 0, line_starts, origin, eager, depth: 0, adapters: Vec::new(), plugin_locals: Vec::new(), imports_unseen: false, handlers: Vec::new() }
     }
 
     /// `xs[i]` is the call `AT(xs, i)` the older language writes, so
@@ -411,6 +414,7 @@ impl Parser {
                 continue;
             }
             statements.push(self.parse_statement()?);
+            statements.extend(self.handlers.drain(..).map(Statement::Movement));
         }
     }
 
@@ -1330,6 +1334,7 @@ impl Parser {
                 continue;
             }
             body.push(self.parse_statement()?);
+            body.extend(self.handlers.drain(..).map(Statement::Movement));
         }
     }
 
@@ -4131,7 +4136,7 @@ impl Parser {
         let params = self.parse_param_list()?;
         let return_type = self.parse_return_annotation()?;
         let body = self.parse_block_body(&format!("the {keyword} '{name}'"))?;
-        Ok(MovementDeclaration { name, params, return_type, body, exported: None, span: self.span_from(start) })
+        Ok(MovementDeclaration { name, params, return_type, body, exported: None, listen_handler: false, span: self.span_from(start) })
     }
 
     /// A typed parameter list with the `(` consumed; through the `)`.
@@ -4452,7 +4457,9 @@ impl Parser {
         }
         self.expect_word("to", "after 'listen'")?;
         self.skip_inline_ws();
+        let path_start = self.pos;
         if let Some(path) = self.try_parse_listen_path()? {
+            let path_end = self.pos;
             let instance = match &path.root {
                 Some(PathRoot::Name { name }) => name.clone(),
                 _ => String::new(),
@@ -4461,11 +4468,19 @@ impl Parser {
             let landing = if self.is('<') { Some(type_ref_from_marker(self.read_type_marker("for the type of what lands", PLAIN)?)) } else { None };
             let annotation = landing.as_ref().map(|t| format!("<{}>", t.graph)).unwrap_or_default();
             self.skip_inline_ws();
-            self.expect_word("fire", &format!("after 'listen to {}{}{annotation}'", instance, path.hops_raw))?;
+            if self.is('{') {
+                let name = alias.clone().unwrap_or_else(|| self.text(path_start, path_end).split_whitespace().collect::<Vec<_>>().join(" "));
+                let param = self.landing_param(&instance, &path, path_end, landing.as_ref());
+                let body = self.parse_block_body("the listen's block")?;
+                let span = self.span_from(start);
+                self.handlers.push(MovementDeclaration { name: name.clone(), params: vec![param], return_type: None, body, exported: None, listen_handler: true, span });
+                return Ok(ListenDeclaration { instance, alias, construct: None, config: Vec::new(), path: Some(path), landing, movement: name, inline: true, span });
+            }
+            self.expect_word("fire", &format!("after 'listen to {}{}{annotation}' (or a block: '{{ … }}')", instance, path.hops_raw))?;
             self.skip_inline_ws();
             let movement = self.read_name("a movement name after 'fire'")?;
             self.expect_statement_end()?;
-            return Ok(ListenDeclaration { instance, alias, construct: None, config: Vec::new(), path: Some(path), landing, movement, span: self.span_from(start) });
+            return Ok(ListenDeclaration { instance, alias, construct: None, config: Vec::new(), path: Some(path), landing, movement, inline: false, span: self.span_from(start) });
         }
         let instance_start = self.pos;
         let instance = self.read_name("an instance name after 'listen to'")?;
@@ -4558,7 +4573,28 @@ impl Parser {
         self.skip_inline_ws();
         let movement = self.read_name("a movement name after 'fire'")?;
         self.expect_statement_end()?;
-        Ok(ListenDeclaration { instance, alias, construct, config, path: None, landing: None, movement, span: self.span_from(start) })
+        Ok(ListenDeclaration { instance, alias, construct, config, path: None, landing: None, movement, inline: false, span: self.span_from(start) })
+    }
+
+    /// The one parameter of a listen's block: what lands, named by the last
+    /// hop's binder (`-[s:Scrolls]->`) and typed by the path, or by the type
+    /// the listen states for its landing (`<Payment>`). A last hop with no
+    /// binder names nothing, so nothing in the block can read what landed.
+    fn landing_param(&self, instance: &str, path: &PathHead, path_end: usize, landing: Option<&TypeRef>) -> MovementParam {
+        let hops_start = path_end - Utf16::new(&path.hops_raw).len();
+        let binder = crate::expr::parse_expression_raw(&format!("x{}", path.hops_raw)).ok().and_then(|tree| match &tree {
+            crate::tree::MExpr::Path { hops, .. } => hops.last().and_then(|hop| hop.alias.clone()),
+            _ => None,
+        });
+        let (name, span) = match binder {
+            Some(binder) => (binder.text, self.span_between(hops_start + binder.at.start - 1, hops_start + binder.at.end - 1)),
+            None => (String::new(), path.span),
+        };
+        let type_ = match landing {
+            Some(stated) => stated.clone(),
+            None => TypeRef { graph: instance.to_string(), position: None, hops_raw: Some(path.hops_raw.clone()), span: path.span },
+        };
+        MovementParam { name, type_: Some(ParamTypeRef::Name(type_)), span }
     }
 
     /// `listen to <traversal>`: a head with hops off a name (or off nothing,
@@ -5184,9 +5220,9 @@ mod tests {
     }
 
     #[test]
-    fn a_listen_path_needs_its_fire() {
-        assert_eq!(error("listen to chat-[:Channels]-> f")["message"], json!("Expected 'fire' after 'listen to chat-[:Channels]->', found 'f'"));
-        assert_eq!(error("listen to hooks-[:Requests]-><Payment> f")["message"], json!("Expected 'fire' after 'listen to hooks-[:Requests]-><Payment>', found 'f'"));
+    fn a_listen_path_needs_its_fire_or_its_block() {
+        assert_eq!(error("listen to chat-[:Channels]-> f")["message"], json!("Expected 'fire' after 'listen to chat-[:Channels]->' (or a block: '{ … }'), found 'f'"));
+        assert_eq!(error("listen to hooks-[:Requests]-><Payment> f")["message"], json!("Expected 'fire' after 'listen to hooks-[:Requests]-><Payment>' (or a block: '{ … }'), found 'f'"));
     }
 
     #[test]
