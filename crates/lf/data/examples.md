@@ -26,12 +26,12 @@ Run a function when a record arrives, only for some arrivals
 search: listen trigger event fire arrival webhook on new when filter where notification subscribe react
 
 ```program
-listen as "Assigned" to gh-[n:Notifications WHERE n.Reason == "assign"]-> {
+listen to gh-[n:Notifications WHERE n.Reason == "assign"]-> fire Assigned {
   return n.Title
 }
 ```
 
-The block runs once per arrival, with `n` the record the walk lands on; listens that share one function `fire` it instead (`listen to … fire f`).
+`fire Assigned { … }` declares the function the listen runs once per arrival, with `n` the record the walk lands on; to run one function from several listens, declare it with `function` and `fire` it by name.
 
 ### run-on-a-schedule
 
@@ -39,7 +39,7 @@ Run on a schedule
 search: cron schedule every monday daily weekly hourly timer tick recurring periodic time of day
 
 ```program
-listen as "Weekly" to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> {
+listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> fire Weekly {
   return t.`Fired at`
 }
 ```
@@ -52,7 +52,7 @@ Run by hand, with text or files handed in
 search: manual run ad hoc invoke invocation backfill paste text button on demand test input
 
 ```program
-listen as "Import" to manual-[i:Invocations]-> {
+listen to manual-[i:Invocations]-> fire Import {
   return Text.split(i.Text, "\n")
 }
 ```
@@ -65,7 +65,7 @@ Run on each new message in one chat channel
 search: slack channel message listen trigger chat messages new message room arrives
 
 ```program
-listen as "Support" to chat-[ch:Channels WHERE ch.Name == "general"]->-[msg:Messages]-> {
+listen to chat-[ch:Channels WHERE ch.Name == "general"]->-[msg:Messages]-> fire Support {
   write msg-[:Replies]-> { Message: "On it." }
 }
 ```
@@ -78,7 +78,7 @@ search: failure failed error alert monitor watch run failed notify on error
 ```file
 sys = connect `@lf/system`
 
-listen as "Report" to sys-[e:Events WHERE e.Kind == "Run Failed"]-> {
+listen to sys-[e:Events WHERE e.Kind == "Run Failed"]-> fire Report {
   return "${e.Automation} failed: ${e.Reason}"
 }
 ```
@@ -734,7 +734,7 @@ search: stripe payment failed failure invoice listen decline card billing custom
 ```file fake
 pay = connect `@lf/stripe` using stripe_account
 
-listen as "Payment Failed" to pay-[:Invoices]->-[c:Changes WHERE c.Kind == "payment_failed"]-> {
+listen to pay-[:Invoices]->-[c:Changes WHERE c.Kind == "payment_failed"]-> fire `Payment Failed` {
   invoice = only(c-[:Invoice]->)
   if (invoice == null) { fail("a payment failure with no invoice") }
   return invoice.`Customer Email`

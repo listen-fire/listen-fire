@@ -116,13 +116,13 @@ export const CONCEPTS: readonly FrontEntry[] = [
     title: 'Connect each system once',
     text: 'Connect a system once, naming its adapter and the stored connection it signs in with (``gh = connect `@lf/github` using my_github``); neither is imported. What `only` returns may be missing: test it. A channel found by name takes its post inside its block.',
     example: {
-      file: 'gh = connect `@lf/github` using my_github\nmail = connect `@lf/gmail` using team_mail\nchat = connect `@lf/slack` using team_chat\n\nlisten to gh-[n:Notifications WHERE n.Reason == "assign"]-> {\n  issue = only(n-[:Issue]->)\n  if (issue == null) { fail("not an issue") }\n  write mail-[:Messages]-> { To: ["ops@example.com"], Subject: "Assigned", Body: issue.Title }\n  chat-[ch:Channels WHERE ch.Name == "general"]-> {\n    write ch-[:Messages]-> { Message: issue.Title }\n  }\n}',
+      file: 'gh = connect `@lf/github` using my_github\nmail = connect `@lf/gmail` using team_mail\nchat = connect `@lf/slack` using team_chat\n\nlisten to gh-[n:Notifications WHERE n.Reason == "assign"]-> fire Assigned {\n  issue = only(n-[:Issue]->)\n  if (issue == null) { fail("not an issue") }\n  write mail-[:Messages]-> { To: ["ops@example.com"], Subject: "Assigned", Body: issue.Title }\n  chat-[ch:Channels WHERE ch.Name == "general"]-> {\n    write ch-[:Messages]-> { Message: issue.Title }\n  }\n}',
     },
   },
   {
     anchor: 'graph-and-paths',
     title: 'Systems are graphs; paths are values',
-    text: '`crm-[:Companies]->` is a path to its records; `-[c:Companies WHERE c.Name == n]->` filters the hop. A `listen` runs its block per record it lands on, bound to the last hop\'s alias (`n`). A `fire`d function takes it, typed by record type (`<gh-[:Notification]->>`), not by the walk.',
+    text: '`crm-[:Companies]->` is a path to its records; `-[c:Companies WHERE c.Name == n]->` filters the hop. A `listen` runs `fire Name {…}` per record it lands on, as the last hop\'s alias (`n`). A `function` fired by name types its parameter by record type (`<gh-[:Notification]->>`).',
   },
   {
     anchor: 'identity',

@@ -27,7 +27,7 @@ node Lead: "each lead" { Name: <text> "their name" }   # described: \`extract(co
 node Contact extends Lead { Email: <text> }    # Lead's fields and nested nodes, then its own; redefining one is refused
 type Thesis = <"Consumer" | "Infra">           # a written set of values: an annotation, and an extract constraint
 
-listen to inbox-[e:Emails WHERE e.Key == "intake"]-> { … }  # the one way an automation runs: a block, or \`fire\` a function
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Intake { … }  # the one way an automation runs: declare its function here, or \`fire\` one by name
 \`Log Lead\`(graph<Lead> { Name: msg.Subject })  # call a function; arguments are positional
 doc = \`Email To Doc\`(msg)                      # a call's value: what the callee returned
 function \`Label\`(name: <text>, tags: <text[]>, cfg: <{ prefix: text, suffix?: text }>) { … }   # value parameters; convention: data, then a function, then a settings record last
@@ -167,13 +167,13 @@ Field ?: d                                 # '?:' takes a maybe-absent value, no
 ### listeners
 
 \`\`\`
-listen to inbox-[e:Emails WHERE e.Key == "intake"]-> { … }      # e is what landed
-listen as "Nightly digest" to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> { … }
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Intake { … }      # e is what landed
+listen as "Nightly digest" to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1" AND t.Zone == "Europe/London"]-> fire \`Weekly Digest\` { … }
 listen to crm-[:Companies]->-[c:Changes WHERE c.Kind == "created"]-> fire \`On New\`   # a function several listens fire
-listen to manual-[go:Invocations]-> { … }      # manual / on-demand, always connected
+listen to manual-[go:Invocations]-> fire \`On Run\` { … }      # manual / on-demand, always connected
 \`\`\`
 
-A listen is a traversal from a connection, ending on an edge its system announces arrivals on. Its block runs once per arrival: the last hop's alias is what landed, typed by the path (an earlier hop's alias is not in it). The block takes the listen's \`as\` name, else its path, and nothing else calls it. Where several listens run one automation, \`fire\` a function instead; its parameter is typed by what lands (\`<cron-[:Ticks]->>\`). An edge every team shares (\`Ticks\`, \`Emails\`) needs a \`WHERE\` naming its values. The \`as\` alias goes right after \`listen\`, before \`to\`. A manual run *is* the submit-text/files channel: what landed (\`go\`) holds it, so read \`go.Text\` and traverse \`go-[:Files]->.File\` (both optional). Pausing = commenting the \`listen\` line out. There is no \`run\` statement.
+A listen is a traversal from a connection, ending on an edge its system announces arrivals on. \`fire Name { … }\` declares the function it runs once per arrival: the last hop's alias is what landed, typed by the path (an earlier hop's alias is not in it), and nothing else calls it. To run one function from several listens, declare it with \`function\` and \`fire\` it by name; its parameter is typed by what lands (\`<cron-[:Ticks]->>\`). An edge every team shares (\`Ticks\`, \`Emails\`) needs a \`WHERE\` naming its values. The \`as\` alias goes right after \`listen\`, before \`to\`. A manual run *is* the submit-text/files channel: what landed (\`go\`) holds it, so read \`go.Text\` and traverse \`go-[:Files]->.File\` (both optional). Pausing = commenting the \`listen\` line out. There is no \`run\` statement.
 
 ### reviews
 

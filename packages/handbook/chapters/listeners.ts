@@ -13,7 +13,7 @@ Use \`listen\` to say when an automation runs. Everything that starts a run — 
 inbox = connect \`@lf/email\`
 crm   = connect \`@lf/attio\` using acme
 
-listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> {
+listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> fire Intake {
   write crm-[:Companies]-> {
     unique by (FUZZY Name)
     Name: e.Subject
@@ -22,9 +22,9 @@ listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> {
 \`\`\`
 
 - A listen is a traversal from a connection (\`inbox\`), never the adapter, ending on an edge its system announces arrivals on (\`-[e:Emails]->\`). Each system's chapter names those edges.
-- The block after the path runs once per arrival. The last hop's alias (\`e\`) is what landed, typed by the path. An earlier hop's alias is not in the block.
-- \`as "…"\` names the listener in run history and lists, and names its block. Without it, the block is named by its path. Two listeners need distinct names, and nothing else calls a block.
-- Where several listens run one automation, declare it once and \`fire\` it from each:
+- \`fire Name { … }\` declares the function the listen runs, once per arrival. The last hop's alias (\`e\`) is what landed, typed by the path. An earlier hop's alias is not in the block.
+- \`as "…"\` labels the listen in run history and lists.
+- To run one function from several listens, declare it with \`function\` and \`fire\` it by name:
 
 \`\`\`
 function \`Intake\`(m: <inbox-[:Emails]->>) { … }
@@ -73,7 +73,7 @@ Filter a sync's listen to the fields it copies (\`c.Field == "Name"\`), so its o
 A listen that cannot tell whether an arrival fires it — its filter reads a field the system could not give — runs nothing for it, while the arrival's other listens run as usual. The host reports it on the system's \`Events\` as \`Arrival Not Judged\`, with the listen and the delivery:
 
 \`\`\`
-listen to sys-[e:Events WHERE e.Kind == "Arrival Not Judged"]-> { … }
+listen to sys-[e:Events WHERE e.Kind == "Arrival Not Judged"]-> fire \`Report Unjudged\` { … }
 \`\`\`
 
 Once the system answers again, \`listen-fire listens replay <file>:<movement> --delivery <id>\` puts that delivery through that listen alone. A listen that ran the arrival before runs nothing; \`--force\` runs it again.
@@ -82,7 +82,7 @@ Once the system answers again, \`listen-fire listens replay <file>:<movement> --
 
 - \`await new x-[:E]->\` counts from when \`x\` entered the run. The record that started the run, and each record its arrival carried, entered at delivery; a record the run steps to entered at that step. The arrival that started the run never answers it.
 - Race every wait on a person or a system with a \`sleep\`: a record deleted while a run waits on it leaves the wait waiting.
-- \`listen to sys-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> { … }\` hears each wait whose record was deleted.
+- \`listen to sys-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire \`Report Lost Wait\` { … }\` hears each wait whose record was deleted.
 
 ### who-acted
 
@@ -98,7 +98,7 @@ What a claim means to the team is a **host function**'s answer. A host offers fu
 import { \`@lf-platform/team\` as team } from plugins
 slack = connect \`@lf/slack\` using team_workspace
 
-listen to slack-[ch:Channels WHERE ch.Name == "dealflow"]->-[m:Messages WHERE m.\`User Email\` != null AND team.isMember(m.\`User Email\`)]-> {
+listen to slack-[ch:Channels WHERE ch.Name == "dealflow"]->-[m:Messages WHERE m.\`User Email\` != null AND team.isMember(m.\`User Email\`)]-> fire Acknowledge {
   write m-[:Reactions]-> { Emoji: "eyes" }
 }
 \`\`\`
@@ -118,13 +118,13 @@ A claim can be missing (a bot, a member with no address), so test it for null be
 \`\`connect \`@lf/email\` \`\` is inbound mail. Which carrier delivers it is a setting of the deployment, not a choice an automation makes.`,
   engineClaims: [
     {
-      construct: 'a block on the listen path, run once per arrival, its alias typed by what lands',
+      construct: 'fire Name { … } on a listen: the function it declares runs once per arrival, the last hop\'s alias typed by what lands',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/email\`
 crm   = connect \`@lf/attio\` using acme
 
-listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> {
+listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> fire Intake {
   write crm-[:Companies]-> {
     unique by (FUZZY Name)
     Name: e.Subject
@@ -139,7 +139,7 @@ listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> {
 import { \`@lf-platform/team\` as team } from plugins
 slack = connect \`@lf/slack\` using team_workspace
 
-listen to slack-[ch:Channels WHERE ch.Name == "dealflow"]->-[m:Messages WHERE NOT m.\`Sent By This App\` AND m.\`User Email\` != null AND team.isMember(m.\`User Email\`)]-> {
+listen to slack-[ch:Channels WHERE ch.Name == "dealflow"]->-[m:Messages WHERE NOT m.\`Sent By This App\` AND m.\`User Email\` != null AND team.isMember(m.\`User Email\`)]-> fire Acknowledge {
   write m-[:Reactions]-> { Emoji: "eyes" }
 }
 `,

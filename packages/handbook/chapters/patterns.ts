@@ -70,7 +70,7 @@ write record-[:Files]-> { File: pdf.render(digest) }
 A schedule fires, a query gathers, a message goes out. The tick carries nothing you need — the query is the input.
 
 \`\`\`
-listen as "Weekly digest" to cron-[k:Ticks WHERE k.Schedule == "0 9 * * 1"]-> {
+listen as "Weekly digest" to cron-[k:Ticks WHERE k.Schedule == "0 9 * * 1"]-> fire \`Weekly Digest\` {
   lines = crm-[c:Companies WHERE c.\`Created At\` WITHIN 7d ORDER BY c.\`Created At\` DESC LIMIT 20]-> {
     return "- \${c.Name}"
   }

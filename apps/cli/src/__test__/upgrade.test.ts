@@ -691,7 +691,7 @@ function shownPrograms(): Example[] {
   const probes = Array.isArray(claims) ? claims.map((claim: unknown) => String(Reflect.get(claim as object, 'probe'))) : [];
   return [
     ...[...LISTENS_SECTION.matchAll(PROGRAM_FENCE)].map((m, i) => ({ where: `guide program ${i + 1}`, source: m[1] })),
-    ...[...content.matchAll(PROGRAM_FENCE)].filter((m) => !m[1].includes('…')).map((m, i) => ({ where: `listeners chapter program ${i + 1}`, source: m[1] })),
+    ...[...content.matchAll(PROGRAM_FENCE)].filter((m) => !m[1].includes('…')).map((m, i) => ({ where: `listeners chapter program ${i + 1}`, source: m[1].replace(/\bacme\b/g, 'crm_attio') })),
     ...probes.map((probe, i) => ({ where: `listeners chapter probe ${i + 1}`, source: probe.replace(/\bacme\b/g, 'crm_attio') })),
   ];
 }

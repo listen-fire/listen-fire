@@ -336,13 +336,13 @@
   },
   {
     "chapter": "listeners",
-    "construct": "a block on the listen path, run once per arrival, its alias typed by what lands",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nlisten as \"Deal intake\" to inbox-[e:Emails WHERE e.Key == \"deals\"]-> {\n  write crm-[:Companies]-> {\n    unique by (FUZZY Name)\n    Name: e.Subject\n  }\n}\n"
+    "construct": "fire Name { … } on a listen: the function it declares runs once per arrival, the last hop's alias typed by what lands",
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nlisten as \"Deal intake\" to inbox-[e:Emails WHERE e.Key == \"deals\"]-> fire Intake {\n  write crm-[:Companies]-> {\n    unique by (FUZZY Name)\n    Name: e.Subject\n  }\n}\n"
   },
   {
     "chapter": "listeners",
     "construct": "a host function in a listen's filter (a claim passed to team.isMember), the app's own posts left out",
-    "source": "\nimport { `@lf-platform/team` as team } from plugins\nslack = connect `@lf/slack` using team_workspace\n\nlisten to slack-[ch:Channels WHERE ch.Name == \"dealflow\"]->-[m:Messages WHERE NOT m.`Sent By This App` AND m.`User Email` != null AND team.isMember(m.`User Email`)]-> {\n  write m-[:Reactions]-> { Emoji: \"eyes\" }\n}\n"
+    "source": "\nimport { `@lf-platform/team` as team } from plugins\nslack = connect `@lf/slack` using team_workspace\n\nlisten to slack-[ch:Channels WHERE ch.Name == \"dealflow\"]->-[m:Messages WHERE NOT m.`Sent By This App` AND m.`User Email` != null AND team.isMember(m.`User Email`)]-> fire Acknowledge {\n  write m-[:Reactions]-> { Emoji: \"eyes\" }\n}\n"
   },
   {
     "chapter": "listeners",

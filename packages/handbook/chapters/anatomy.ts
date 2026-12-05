@@ -11,7 +11,7 @@ Write a file (extension \`.mvt\`) in four passes, top to bottom: imports, constr
 inbox = connect \`@lf/email\`
 crm   = connect \`@lf/attio\` using acme_main
 
-listen as "Inbound Intake" to inbox-[e:Emails WHERE e.Key == "intake"]-> {
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire \`Inbound Intake\` {
   write crm-[:Companies]-> {
     unique by (Name)
     Name: e.Subject
@@ -19,7 +19,7 @@ listen as "Inbound Intake" to inbox-[e:Emails WHERE e.Key == "intake"]-> {
 }
 \`\`\`
 
-Imports name the plugins and the other files' declarations the file uses; \`connect\` turns a system, named by its adapter, into the concrete graph ("instance") you read and write; declarations hold record structures, file-scope values, and the functions more than one place uses; a \`listen\` says what fires an automation, and holds it in the block on its path (see the listeners chapter). Comments start with \`#\`.
+Imports name the plugins and the other files' declarations the file uses; \`connect\` turns a system, named by its adapter, into the concrete graph ("instance") you read and write; declarations hold record structures, file-scope values, and the functions more than one place uses; a \`listen\` says what fires an automation, and declares it in the block after \`fire Name\` (see the listeners chapter). Comments start with \`#\`.
 
 ### imports
 

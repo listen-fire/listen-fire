@@ -93,7 +93,7 @@ if (r[0] == "approve") { … }
 - \`Value\` is one of the values the buttons were written with, so \`r[0] == "aprove"\` is refused when you save, with a did-you-mean.
 - A value built at run time leaves \`Value\` plain text, with a warning naming the path it was written at (\`Buttons[].Value\`).
 - Which systems carry buttons, and their limits, is in each system's chapter (\`system:slack\`).
-- To take every press, from anyone, each in its own run, write the message with a \`Topic\` beside its \`Buttons\` and listen on the presses: \`listen to chat-[:Channels]->-[m:Messages WHERE m.Topic == "lunch-poll"]->-[v:Interactions]-> { … }\`. The run keeps its tally in a table; \`system:slack\` shows the whole poll.
+- To take every press, from anyone, each in its own run, write the message with a \`Topic\` beside its \`Buttons\` and listen on the presses: \`listen to chat-[:Channels]->-[m:Messages WHERE m.Topic == "lunch-poll"]->-[v:Interactions]-> fire \`Count Vote\` { … }\`. The run keeps its tally in a table; \`system:slack\` shows the whole poll.
 
 ### host-links
 

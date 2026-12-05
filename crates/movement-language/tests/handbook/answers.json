@@ -2054,7 +2054,7 @@
 {"at":{"character":49,"line":12},"codeActions":[],"complete":{"items":70,"word":{"end":{"character":49,"line":12},"start":{"character":49,"line":12}}}},
 {"at":{"character":72,"line":12},"codeActions":[],"complete":{"items":53,"word":{"end":{"character":72,"line":12},"start":{"character":72,"line":12}}}}
 ]},
-{"construct": "a block on the listen path, run once per arrival, its alias typed by what lands",
+{"construct": "fire Name { … } on a listen: the function it declares runs once per arrival, the last hop's alias typed by what lands",
 "probes": [
 {"at":{"character":0,"line":1},"definition":{"file":null,"range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}},"hover":{"contents":"```movement\ninbox = connect email\n```\nA connection to email.\n\nHolds: Attachment, Email\n\nListen to: Emails\n\n[Docs](<docs>/anatomy#constructions)","range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}}},
 {"at":{"character":0,"line":2},"definition":{"file":null,"range":{"end":{"character":3,"line":2},"start":{"character":0,"line":2}}},"hover":{"contents":"```movement\ncrm = connect attio\n```\nYour attio account, signed in with the credential acme.\n\nHolds: Comment, Companies, `Companies List`, CompanyChange, DealChange, Deals, File, FundChange and 9 more\n\nListen to: Changes\n\n[Docs](<docs>/anatomy#constructions)","range":{"end":{"character":3,"line":2},"start":{"character":0,"line":2}}}},
