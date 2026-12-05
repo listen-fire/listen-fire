@@ -22,10 +22,6 @@ if (`Suggested Action` == null) { fail("nothing to act on") }
 if (exists(msg-[:Attachments]->)) { … }
 ```
 
-### coalesce
-
-`coalesce(a, b, …)` → the first argument with a value: `a ?? b ?? …` written as a call. Write the operator (`a ?? b`, under *Operators and indexing*).
-
 ### count
 
 `count(list | walk)` → `number`, always present, reads any order. The member count; `0` for null.

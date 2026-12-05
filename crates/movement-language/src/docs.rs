@@ -101,6 +101,8 @@ pub fn builtin_page(name: &str) -> (&'static str, String) {
     match name {
         "fail" => ("branching", "guard-with-error".into()),
         "callback" => ("asks", "waiting-on-a-person".into()),
+        // Written `a ?? b`, which is what the reference documents.
+        "coalesce" => ("builtins", builtin_anchor("a ?? b")),
         _ => ("builtins", builtin_anchor(name)),
     }
 }
