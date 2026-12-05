@@ -1239,7 +1239,7 @@ impl Checker<'_> {
 
     /// `reportFieldValueType`: a value the field's type does not take.
     /// `checkEnumLiteralWrite`: a string literal written into an enum field is
-    /// one of its options (into an owned field, one its owner would take), and so is each literal element of a list written
+    /// one of its options (a number or boolean literal by its text form; into an owned field, one its owner would take), and so is each literal element of a list written
     /// into a list of enum. A value that is not a literal is unknown at author
     /// time, which is a reason for silence only while some value could still
     /// be right — so an empty domain is refused whatever is written.
@@ -1257,7 +1257,7 @@ impl Checker<'_> {
                 return;
             }
             Some(target @ Ty::Enum { .. }) => crate::families::values::check_enum_domain(target, subject)
-                .or_else(|| static_string_literal_of(value).and_then(|literal| crate::families::values::check_enum_literal(&literal, target)))
+                .or_else(|| static_literal_text_of(value).and_then(|literal| crate::families::values::check_enum_literal(&literal, target)))
                 .into_iter()
                 .collect(),
             Some(Ty::List { of, .. }) if matches!(strip_absent(of), Ty::Enum { .. }) => {
@@ -1754,6 +1754,17 @@ fn edges_off_handle(handle: &HandlePosition) -> Option<JsMap<EdgeSchema>> {
 fn static_string_literal_of(slot: &movement_parser::ast::ExprSlot) -> Option<String> {
     match expression_of_slot(slot).ok()? {
         Expression::Static { value: StaticValue::String(value) } => Some(value),
+        _ => None,
+    }
+}
+
+/// A literal's text form: what a text-like field (an enum among them) takes it
+/// as. A string is itself; a number or boolean is the text it prints as.
+fn static_literal_text_of(slot: &movement_parser::ast::ExprSlot) -> Option<String> {
+    match expression_of_slot(slot).ok()? {
+        Expression::Static { value: StaticValue::String(value) } => Some(value),
+        Expression::Static { value: StaticValue::Number(n) } => Some(movement_parser::util::js::number_to_string(n.0)),
+        Expression::Static { value: StaticValue::Bool(b) } => Some(b.to_string()),
         _ => None,
     }
 }

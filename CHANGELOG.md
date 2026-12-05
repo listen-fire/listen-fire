@@ -20,6 +20,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 - An update in place of a type its module changes but never creates (`write t { … }` on a `Theme` the module lists and listens to, but cannot make) is held to the type's fields: a wrong enum option (`MOV_ENUM_UNKNOWN_VALUE`), a field the type lacks (`MOV_WRITE_UNKNOWN_FIELD`) and a value its field's type refuses (`MOV_WRITE_FIELD_TYPE`) are refused at check, where they checked clean and failed at run time. So is an update of a type created only along an edge (its shape in `createShapes`), which was unchecked the same way. The type's fields reach the catalog in a new `updateShapes` ([catalog-snapshot.md](docs/contracts/catalog-snapshot.md)); creating the type is still refused (`MOV_WRITE_READ_ONLY_EDGE`). The catalog snapshot stays version 3. A program this refuses could not have run that write.
+- A number or boolean literal written into an enum field is held to the enum's options by its text form, as a string literal is: `Accent: 5` is `MOV_ENUM_UNKNOWN_VALUE`, and `Rating: 3` into an enum of `"1"`, `"2"`, `"3"` checks clean. A non-literal number (a variable) is still not refused.
 
 ## [0.16.4] - 2026-12-03
 

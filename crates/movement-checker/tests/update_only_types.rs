@@ -33,6 +33,32 @@ fn an_update_names_only_the_types_options() {
 }
 
 #[test]
+fn an_update_refuses_a_number_literal_the_enum_does_not_list() {
+    let found = update("Accent: 5");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].starts_with("MOV_ENUM_UNKNOWN_VALUE"), "{found:#?}");
+}
+
+#[test]
+fn a_number_literal_matching_a_numeric_looking_option_checks_clean() {
+    let source = r#"{"adapters":{"page":{"canFire":false,"constructionArgs":[],"schemas":{"":{
+  "positions":{"Theme":{"properties":{"Rating":{"kind":"enum","options":["1","2","3"]}},"edges":{}}},
+  "collections":{"Theme":{"target":"Theme","listenable":true}},
+  "writableRoots":{"Theme":{"fields":{"Rating":{"kind":"enum","options":["1","2","3"]}},"resultShape":{"externalId":"text","Rating":{"kind":"enum","options":["1","2","3"]}}}},
+  "supportsInPlaceUpdate":true}}}},"credentials":{},"plugins":{}}"#;
+    let run = |body: &str| -> Vec<String> {
+        let src = format!("import {{ page }} from adapters\np = connect page\nfunction m() {{\n{body}\n}}\n");
+        let catalog = CatalogSnapshot::load(source).unwrap();
+        let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+        check_source(&src, &catalog, options).unwrap().into_iter().map(|d| format!("{} {}", d.code, d.message)).collect()
+    };
+    assert_eq!(run("  write p-[:Theme]-> { Rating: 3 }"), Vec::<String>::new());
+    let found = run("  write p-[:Theme]-> { Rating: 5 }");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].starts_with("MOV_ENUM_UNKNOWN_VALUE"), "{found:#?}");
+}
+
+#[test]
 fn an_update_names_only_the_types_writable_fields() {
     let found = update("Colour: \"x\"");
     assert_eq!(found.len(), 1, "{found:#?}");
