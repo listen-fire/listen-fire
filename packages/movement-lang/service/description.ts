@@ -52,6 +52,8 @@ export interface DescribedFields {
 
 export interface DescribedEdge {
   name: string;
+  /** Its name as a program writes it: `` `Linked Users` ``. */
+  spelledName: string;
   /** The hop alone, as a walk writes it: ``-[:`Linked Users`]->``. */
   step: string;
   /** The hop, where it lands and what it can do: ``-[:Replies]-> Message [w]``. */
@@ -59,7 +61,11 @@ export interface DescribedEdge {
   /** The type it lands on; null where its members land apart. */
   target: string | null;
   read: boolean;
+  /** A write along it creates a record. */
   write: boolean;
+  /** A record it lands on can be changed in place (`write r { … }`): its
+   *  module updates in place, and its type has fields a write gives. */
+  update?: boolean;
   fires: boolean;
   description?: string;
   /** What a write along it takes, where one can be written. */
@@ -193,11 +199,13 @@ function edgeOf(value: unknown): DescribedEdge {
   if (!isRecord(value) || (value.target !== null && typeof value.target !== 'string')) throw malformed('edge', value);
   return {
     name: stringOf(value.name, 'edge name'),
+    spelledName: stringOf(value.spelledName, 'spelled edge name'),
     step: stringOf(value.step, 'step'),
     hop: stringOf(value.hop, 'hop'),
     target: value.target,
     read: booleanOf(value.read, 'read'),
     write: booleanOf(value.write, 'write'),
+    ...(value.update !== undefined ? { update: booleanOf(value.update, 'update') } : {}),
     fires: booleanOf(value.fires, 'fires'),
     ...optionalString(value.description, 'edge description'),
     ...(value.writes !== undefined ? { writes: fieldsOf(value.writes) } : {}),

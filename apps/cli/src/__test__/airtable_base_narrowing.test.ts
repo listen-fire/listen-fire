@@ -134,7 +134,7 @@ test('the catalog text, before a program connects at a base, says how to and wha
     writeFileSync(join(dir, 'movements/pipeline.mvt'), program({ base: 'Pipeline Tracker', table: 'Companies', field: 'Name' }).replace('pipeline = connect airtable using my_airtable', 'pipeline = connect airtable using my_airtable { base: "Pipeline Tracker" }'));
     const after = lfSync(dir, 'catalog');
     assert.equal(after.code, 0, after.out);
-    assert.match(after.out, /^ {2}-\[:Companies\]-> Companies \[r w\]: Name, Stage, Tags, Notes$/m);
+    assert.match(after.out, /^ {2}-\[:Companies\]-> Companies \[r w u\]: Name, Stage, Tags, Notes$/m);
   } finally {
     await fake.stop();
   }
@@ -199,13 +199,13 @@ test('an address narrows by a WHERE and connects in a position as a program does
     assert.doesNotMatch(whole, /^ {2}Companies/m);
 
     const narrowed = shown('@lf/airtable:my_airtable-[b:Bases WHERE b.Name == "Pipeline Tracker"]->');
-    assert.match(narrowed, /^ {2}-\[:Companies\]-> Companies \[r w( fires)?\]: Name, Stage, Tags, Notes$/m);
+    assert.match(narrowed, /^ {2}-\[:Companies\]-> Companies \[r w u( fires)?\]: Name, Stage, Tags, Notes$/m);
     assert.match(narrowed, /^ {2}-\[:Contacts\]-> Contacts /m);
     assert.match(shown('@lf/airtable:my_airtable-[b:Bases WHERE b.Name == "Pipeline Tracker"]->-[:Companies]->'), /^fields:\n(.*\n)*? {2}Name\b/m);
 
     const at = shown('@lf/airtable:my_airtable { base: "Pipeline Tracker" }');
     assert.match(at, /^connection my_airtable::.*Pipeline Tracker.*: `@lf\/airtable`, in the position its program's connect names$/m);
-    assert.match(at, /^ {2}-\[:Companies\]-> Companies \[r w( fires)?\]: Name, Stage, Tags, Notes$/m);
+    assert.match(at, /^ {2}-\[:Companies\]-> Companies \[r w u( fires)?\]: Name, Stage, Tags, Notes$/m);
     assert.match(shown('@lf/airtable:my_airtable { base: "Pipeline Tracker" }-[:Companies]->'), /^fields:\n(.*\n)*? {2}Name\b/m);
 
     // A name the WHERE does not hold, as a program's check says it.

@@ -66,7 +66,7 @@ Read `modules show` before writing a program against a module. It lists the reco
 
 `listen-fire catalog` prints the same notation for each connection the project holds (every credential bound to an installed module), whether a movement connects it yet or not, its live types included (an MCP server's tools, a CRM's fields), with the `connect` line that makes it. `--json` prints the catalog snapshot `listen-fire check` reads. A bare `listen-fire connect` prints the same list as `listen-fire modules`.
 
-The notation is a program's own. An edge is written as a program hops it, then where it lands: ``-[:`Linked Users`]-> Linked User``. An edge that only reads has no mark; any other lists all it can do, such as `[w]`, `[fires]` or `[r w fires]`, with what a write along it takes after a colon. A field is written `Name! text`, its type as a program writes one (`text[]`, `text | null`, `"open" | "paid"`), with `!` when a write must give it, `*` when it identifies the record, and `~` when a write cannot give it.
+The notation is a program's own. An edge is written as a program hops it, then where it lands: ``-[:`Linked Users`]-> Linked User``. An edge that only reads has no mark; any other lists all it can do, such as `[w]`, `[r u fires]` or `[r w u fires]`: `r` read along it, `w` create a record along it, `u` change a record it lands on in place (`write t { … }`), `fires` a listen can start on it. What a write along it takes follows a colon. A field is written `Name! text`, its type as a program writes one (`text[]`, `text | null`, `"open" | "paid"`), with `!` when a write must give it, `*` when it identifies the record, and `~` when a write cannot give it.
 
 `listen-fire catalog` also takes one address, spelled as a program spells it:
 

@@ -15,7 +15,7 @@ const SNAPSHOT: CatalogSnapshot = JSON.parse(fs.readFileSync(path.join(FIXTURES,
 describe('the describing query', () => {
   it('describes every connection at its root, each edge with where it lands', () => {
     const described = describeCatalog(SNAPSHOT, { landings: { fields: 1 } });
-    expect(described.legend).toBe('plain edges read; [r w fires] read, write, listen; ! required, * identifying, ~ read only');
+    expect(described.legend).toBe('plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only');
     expect(described.connections.map((c) => `${c.adapter}:${c.key}`)).toEqual(['cron:', 'manual:', 'slack:']);
     const manual = described.connections[1].place.edges[0];
     expect(manual).toMatchObject({ step: '-[:Invocations]->', hop: '-[:Invocations]-> Invocation [fires]', read: false, write: false, fires: true });

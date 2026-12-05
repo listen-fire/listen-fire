@@ -355,9 +355,9 @@ fn a_where_that_pins_a_member_lands_on_that_member() {
 fn at_a_connections_root_are_its_edges_and_what_each_can_do() {
     let description = describe(&Walks::connected().described("c"));
     assert_eq!(description.fields.shown, []);
-    assert_eq!(edge(&description, "Channels").can, EdgeCan { read: true, write: true, fires: false });
-    assert_eq!(edge(&description, "Archive").can, EdgeCan { read: false, write: false, fires: false });
-    assert_eq!(edge(&description, "approve").can, EdgeCan { read: false, write: true, fires: false });
+    assert_eq!(edge(&description, "Channels").can, EdgeCan { read: true, write: true, update: false, fires: false });
+    assert_eq!(edge(&description, "Archive").can, EdgeCan { read: false, write: false, update: false, fires: false });
+    assert_eq!(edge(&description, "approve").can, EdgeCan { read: false, write: true, update: false, fires: false });
     assert_eq!(edge(&description, "approve").description.as_deref(), Some("Ask a person to approve."));
     assert_eq!(edge(&description, "approve").target.as_deref(), Some("Approval"));
     let write_fields = edge(&description, "approve").write_fields.as_ref().expect("it writes");
@@ -381,14 +381,14 @@ fn at_a_record_are_its_fields_with_their_marks_and_its_edges() {
     assert_eq!(secret.description.as_deref(), Some("Never read back."));
 
     let posts = edge(&description, "Posts");
-    assert_eq!(posts.can, EdgeCan { read: false, write: true, fires: false });
+    assert_eq!(posts.can, EdgeCan { read: false, write: true, update: false, fires: false });
     assert_eq!(posts.description.as_deref(), Some("Post into it."));
     let posting = posts.write_fields.as_ref().expect("it writes");
     assert_eq!(posting.shown[0].name, "Text");
     assert_eq!(posting.shown[0].marks, [Mark::Required]);
-    assert_eq!(edge(&description, "Messages").can, EdgeCan { read: true, write: false, fires: true });
-    assert_eq!(edge(&description, "Pings").can, EdgeCan { read: false, write: false, fires: true });
-    assert_eq!(edge(&description, "Owner").can, EdgeCan { read: true, write: false, fires: false });
+    assert_eq!(edge(&description, "Messages").can, EdgeCan { read: true, write: false, update: false, fires: true });
+    assert_eq!(edge(&description, "Pings").can, EdgeCan { read: false, write: false, update: false, fires: true });
+    assert_eq!(edge(&description, "Owner").can, EdgeCan { read: true, write: false, update: false, fires: false });
     // Each edge says where it lands, to describe in turn.
     let owner = describe_landing(edge(&description, "Owner").landing.as_ref().expect("it lands"), Showing::default());
     assert_eq!(field(&owner, "Tags").type_, "text[]");
@@ -404,9 +404,53 @@ fn a_type_known_only_by_what_is_written_to_it_has_its_write_fields_and_its_root_
     assert_eq!(field(&description, "Amount").marks, [Mark::Required]);
     assert_eq!(field(&description, "Customer").description.as_deref(), Some("Who it is for: the template's first placeholder."));
     assert!(!field(&description, "Customer").write_only);
-    assert_eq!(edge(&description, "Presses").can, EdgeCan { read: false, write: false, fires: true });
+    assert_eq!(edge(&description, "Presses").can, EdgeCan { read: false, write: false, update: false, fires: true });
     assert!(edge(&description, "Presses").landing.is_some());
     assert_eq!(describe(&Walks::connected().described("c-[:notify]->")).edges.len(), 0);
+}
+
+/// A module that updates in place: `Theme` may be changed but never created,
+/// `Page` may be both, `Stamp`'s update takes no field, and `Note` is reached
+/// along a record's edge.
+fn in_place_schema(supports_in_place_update: bool) -> InstanceSchema {
+    serde_json::from_value(json!({
+        "positions": {
+            "Theme": { "properties": { "Accent": "text" }, "edges": {} },
+            "Page": { "properties": { "Title": "text" }, "edges": { "Notes": { "target": "Note", "writable": true } } },
+            "Stamp": { "properties": { "At": "date" }, "edges": {} },
+            "Note": { "properties": { "Text": "text" }, "edges": {} }
+        },
+        "collections": {
+            "Theme": { "target": "Theme", "listenable": true },
+            "Pages": { "target": "Page" },
+            "Stamps": { "target": "Stamp" }
+        },
+        "writableRoots": { "Page": { "fields": { "Title": "text" }, "resultShape": {} } },
+        "createShapes": { "Note": { "fields": { "Text": "text" }, "resultShape": {} } },
+        "updateShapes": {
+            "Theme": { "fields": { "Accent": "text" }, "resultShape": {} },
+            "Stamp": { "fields": {}, "resultShape": {} }
+        },
+        "supportsInPlaceUpdate": supports_in_place_update
+    }))
+    .unwrap()
+}
+
+#[test]
+fn an_edge_says_what_it_lands_on_can_be_changed_in_place_when_its_module_updates_and_the_type_has_fields_to_write() {
+    let root = connection_root("site", Rc::new(in_place_schema(true)));
+    let description = describe_landing(&root, Showing::default());
+    let theme = edge(&description, "Theme");
+    assert_eq!(theme.can, EdgeCan { read: true, write: false, update: true, fires: true });
+    assert_eq!(theme.hop(), "-[:Theme]-> Theme [r u fires]");
+    assert_eq!(edge(&description, "Pages").hop(), "-[:Pages]-> Page [r w u]");
+    assert_eq!(edge(&description, "Stamps").hop(), "-[:Stamps]-> Stamp", "an update that takes no field is no change");
+    let page = describe_landing(edge(&description, "Pages").landing.as_ref().expect("it lands"), Showing::default());
+    assert_eq!(edge(&page, "Notes").hop(), "-[:Notes]-> Note [r w u]");
+
+    let unchanging = describe_landing(&connection_root("site", Rc::new(in_place_schema(false))), Showing::default());
+    assert_eq!(edge(&unchanging, "Pages").hop(), "-[:Pages]-> Page [r w]");
+    assert_eq!(edge(&unchanging, "Theme").hop(), "-[:Theme]-> Theme [r fires]");
 }
 
 #[test]
@@ -492,7 +536,7 @@ fn at_each_other_kind_of_landing_is_what_it_offers() {
 
     let found = at("found");
     assert_eq!(field(&found, "title").type_, "text");
-    assert_eq!(edge(&found, "item").can, EdgeCan { read: true, write: false, fires: false });
+    assert_eq!(edge(&found, "item").can, EdgeCan { read: true, write: false, update: false, fires: false });
     assert_eq!(field(&describe_landing(edge(&found, "item").landing.as_ref().expect("it lands"), Showing::default()), "label").type_, "text");
 
     // One of several records: what every one of them has.

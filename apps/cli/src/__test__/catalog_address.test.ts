@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { lf, project } from './example';
 import { lf as lfAsync, ok } from './interactive';
 
-const LEGEND = 'plain edges read; [r w fires] read, write, listen; ! required, * identifying, ~ read only';
+const LEGEND = 'plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only';
 
 function places(): string {
   const dir = project();
@@ -71,7 +71,7 @@ test('one place is its description, its fields, and each edge leaving it with th
       '  Name text: What it is called.',
       '  `Secret Name` text',
       'edges:',
-      '  -[:Posts]-> Post [w]: Text!, `Reply Markup`',
+      '  -[:Posts]-> Post [w u]: Text!, `Reply Markup`',
       '    Post into it.',
       '    A post in a channel.',
       '    Text! text: What it says.',
@@ -82,7 +82,7 @@ test('one place is its description, its fields, and each edge leaving it with th
       '  -[:Pings]-> Press [fires]',
       '    One button pressed.',
       '    Label text: The button.',
-      '  -[:Archives]-> Archived',
+      '  -[:Archives]-> Archived [r u]',
       '    Kept text',
     ].join('\n'),
   );

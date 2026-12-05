@@ -21,9 +21,12 @@
 //! `fields` is `{shown: [field], cut}`; a field is `{name, written,
 //! markedName, type, required, identifying, readOnly, writeOnly, pinned,
 //! description?}`, `written` the whole of it as the catalog writes it; an
-//! edge is `{name, step, hop, target, read, write, fires, description?,
-//! writes?, lands?}`, `step` the hop alone (`-[:Messages]->`), `hop` with
-//! where it lands and what it can do, `writes` what a write along it takes.
+//! edge is `{name, spelledName, step, hop, target, read, write, update,
+//! fires, description?, writes?, lands?}`, `spelledName` its name as a
+//! program writes it, `step` the hop alone (`-[:Messages]->`), `hop` with
+//! where it lands and what it can do, `write` that a write along it creates,
+//! `update` that what it lands on can be changed in place, `writes` what a
+//! write along it takes.
 
 use std::rc::Rc;
 
@@ -185,11 +188,13 @@ fn field_json(field: &DescribedField) -> Value {
 fn edge_json(edge: &DescribedEdge, levels: Levels, deep: bool) -> Value {
     let mut value = json!({
         "name": edge.name,
+        "spelledName": edge.spelled_name(),
         "step": edge.step(),
         "hop": edge.hop(),
         "target": edge.target,
         "read": edge.can.read,
         "write": edge.can.write,
+        "update": edge.can.update,
         "fires": edge.can.fires,
     });
     if let Some(description) = &edge.description {
@@ -231,6 +236,7 @@ mod tests {
         let edge = &connection["place"]["edges"][0];
         assert_eq!(edge["hop"], "-[:Company]-> Company [r w fires]");
         assert_eq!(edge["step"], "-[:Company]->");
+        assert_eq!((edge["spelledName"].as_str(), edge["update"].as_bool()), (Some("Company"), Some(false)), "its module does not update in place");
         let lands = &edge["lands"];
         assert_eq!(lands["name"], "Company");
         let written: Vec<&str> = lands["fields"]["shown"].as_array().unwrap().iter().map(|f| f["written"].as_str().unwrap()).collect();

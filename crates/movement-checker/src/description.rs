@@ -21,7 +21,7 @@ use crate::types::position::{
 };
 
 /// Said once, at the top of any text in this notation.
-pub const LEGEND: &str = "plain edges read; [r w fires] read, write, listen; ! required, * identifying, ~ read only";
+pub const LEGEND: &str = "plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only";
 
 /// How much of a landing a caller wants. The default is all of it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -115,7 +115,11 @@ pub struct DescribedEdge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeCan {
     pub read: bool,
+    /// A write along it creates a record.
     pub write: bool,
+    /// A record it lands on can be changed in place (`write r { … }`): its
+    /// module updates in place, and its type has fields a write gives.
+    pub update: bool,
     pub fires: bool,
 }
 
@@ -154,8 +158,8 @@ impl Asked<'_> {
                     .collections
                     .iter()
                     .map(|(name, collection)| {
-                        let can = EdgeCan { read: collection.readable != Some(false), write: instance.schema.writable_roots.contains_key(&collection.target), fires: collection.listenable == Some(true) };
-                        self.edge(at, name, EdgeFacts { can, target: &collection.target, description: collection.description.as_deref(), instance: Some(instance) })
+                        let along = Along { read: collection.readable != Some(false), write: instance.schema.writable_roots.contains_key(&collection.target), fires: collection.listenable == Some(true) };
+                        self.edge(at, name, EdgeFacts { along, target: &collection.target, description: collection.description.as_deref(), instance: Some(instance) })
                     })
                     .collect(),
                 ..Description::default()
@@ -169,7 +173,7 @@ impl Asked<'_> {
             Position::Extract { node, .. } => Description {
                 known: if node.declared { Known::Undescribed } else { Known::Whole },
                 fields: self.read_fields(),
-                edges: node.children.keys().map(|name| self.edge(at, name, EdgeFacts { can: EdgeCan { read: true, write: false, fires: false }, target: name, description: None, instance: None })).collect(),
+                edges: node.children.keys().map(|name| self.edge(at, name, EdgeFacts { along: Along { read: true, write: false, fires: false }, target: name, description: None, instance: None })).collect(),
                 ..Description::default()
             },
             Position::Local(local) => Description {
@@ -178,7 +182,7 @@ impl Asked<'_> {
                     .edges
                     .iter()
                     .flat_map(|edges| edges.iter())
-                    .map(|(name, edge)| self.edge(at, name, EdgeFacts { can: edge_can(&edge.schema), target: &edge.schema.target, description: edge.schema.description.as_deref(), instance: None }))
+                    .map(|(name, edge)| self.edge(at, name, EdgeFacts { along: along_of(&edge.schema), target: &edge.schema.target, description: edge.schema.description.as_deref(), instance: None }))
                     .collect(),
                 ..Description::default()
             },
@@ -209,7 +213,7 @@ impl Asked<'_> {
             edges: schema
                 .into_iter()
                 .flat_map(|s| s.edges.iter())
-                .map(|(name, edge)| self.edge(at, name, EdgeFacts { can: edge_can(edge), target: &edge.target, description: edge.description.as_deref(), instance: Some(instance) }))
+                .map(|(name, edge)| self.edge(at, name, EdgeFacts { along: along_of(edge), target: &edge.target, description: edge.description.as_deref(), instance: Some(instance) }))
                 .collect(),
             ..Description::default()
         }
@@ -241,7 +245,7 @@ impl Asked<'_> {
             .edges
             .iter()
             .flat_map(|edges| edges.iter())
-            .map(|(name, edge)| self.edge(at, name, EdgeFacts { can: edge_can(edge), target: &edge.target, description: edge.description.as_deref(), instance: Some(&handle.instance) }))
+            .map(|(name, edge)| self.edge(at, name, EdgeFacts { along: along_of(edge), target: &edge.target, description: edge.description.as_deref(), instance: Some(&handle.instance) }))
             .collect()
     }
 
@@ -267,8 +271,8 @@ impl Asked<'_> {
             .filter(|(name, _)| rest.iter().all(|schema| schema.edges.contains_key(*name)))
             .map(|(name, edge)| {
                 let each: Vec<&EdgeSchema> = schemas.iter().filter_map(|schema| schema.edges.get(name)).collect();
-                let can = EdgeCan { read: each.iter().all(|e| e.readable != Some(false)), write: each.iter().all(|e| e.writable == Some(true)), fires: each.iter().all(|e| e.listenable == Some(true)) };
-                let described = self.edge(at, name, EdgeFacts { can, target: &edge.target, description: edge.description.as_deref(), instance: Some(&union.instance) });
+                let along = Along { read: each.iter().all(|e| e.readable != Some(false)), write: each.iter().all(|e| e.writable == Some(true)), fires: each.iter().all(|e| e.listenable == Some(true)) };
+                let described = self.edge(at, name, EdgeFacts { along, target: &edge.target, description: edge.description.as_deref(), instance: Some(&union.instance) });
                 DescribedEdge { target: described.target.filter(|_| each.iter().all(|e| e.target == edge.target)), ..described }
             })
             .collect();
@@ -287,7 +291,8 @@ impl Asked<'_> {
     }
 
     fn edge(&self, from: &Position, name: &str, facts: EdgeFacts<'_>) -> DescribedEdge {
-        let EdgeFacts { can, target, description, instance } = facts;
+        let EdgeFacts { along, target, description, instance } = facts;
+        let can = EdgeCan { read: along.read, write: along.write, update: instance.is_some_and(|instance| changes_in_place(&instance.schema, target)), fires: along.fires };
         let shape = instance.filter(|_| can.write).and_then(|instance| write_shape_of(&instance.schema, target));
         DescribedEdge {
             name: name.to_string(),
@@ -362,12 +367,12 @@ impl DescribedField {
 }
 
 impl EdgeCan {
-    /// All an edge can do, unless all it does is read: ` [r fires]`.
+    /// All an edge can do, unless all it does is read: ` [r u fires]`.
     pub fn mark(self) -> String {
-        if self == (EdgeCan { read: true, write: false, fires: false }) {
+        if self == (EdgeCan { read: true, write: false, update: false, fires: false }) {
             return String::new();
         }
-        let can: Vec<&str> = [(self.read, "r"), (self.write, "w"), (self.fires, "fires")].into_iter().filter(|(holds, _)| *holds).map(|(_, letter)| letter).collect();
+        let can: Vec<&str> = [(self.read, "r"), (self.write, "w"), (self.update, "u"), (self.fires, "fires")].into_iter().filter(|(holds, _)| *holds).map(|(_, letter)| letter).collect();
         format!(" [{}]", can.join(" "))
     }
 }
@@ -378,9 +383,14 @@ impl DescribedEdge {
         self.target.as_deref().unwrap_or("(several)")
     }
 
+    /// Its name as a program writes it: `` `Linked Users` ``.
+    pub fn spelled_name(&self) -> String {
+        WrittenType::name(&self.name).spell()
+    }
+
     /// The edge as a program hops it: ``-[:`Linked Users`]->``.
     pub fn step(&self) -> String {
-        format!("-[:{}]->", WrittenType::name(&self.name).spell())
+        format!("-[:{}]->", self.spelled_name())
     }
 
     /// The hop, then where it lands and what it can do:
@@ -400,13 +410,29 @@ pub fn landing_name(landing: &Position) -> String {
     }
 }
 
-fn edge_can(edge: &EdgeSchema) -> EdgeCan {
-    EdgeCan { read: edge.readable != Some(false), write: edge.writable == Some(true), fires: edge.listenable == Some(true) }
+/// What an edge's own schema says it does; whether what it lands on changes
+/// in place is its module's and its landing's, so `edge` adds it.
+#[derive(Clone, Copy)]
+struct Along {
+    read: bool,
+    write: bool,
+    fires: bool,
+}
+
+fn along_of(edge: &EdgeSchema) -> Along {
+    Along { read: edge.readable != Some(false), write: edge.writable == Some(true), fires: edge.listenable == Some(true) }
+}
+
+/// A record of `record_type` can be changed in place: its module updates in
+/// place, and the type has a shape with fields a write gives, whether or
+/// not anything may create one.
+fn changes_in_place(schema: &InstanceSchema, record_type: &str) -> bool {
+    schema.supports_in_place_update == Some(true) && update_shape_of(schema, record_type).is_some_and(|shape| !shape.fields.is_empty())
 }
 
 /// What an edge's own schema says, for any of the kinds of edge there are.
 struct EdgeFacts<'a> {
-    can: EdgeCan,
+    along: Along,
     target: &'a str,
     description: Option<&'a str>,
     /// The schema its write shape is in; none off a node a run builds.

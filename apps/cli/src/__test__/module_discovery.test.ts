@@ -109,8 +109,8 @@ test('listen-fire modules show says what a module writes, and that a module with
   const slack = lfSync(dir, 'modules', 'show', '@lf/slack');
   assert.equal(slack.code, 0, slack.out);
   assert.match(slack.out, /^access: reads and writes$/m);
-  assert.match(slack.out, /^ {4}-\[:Messages\]-> Message \[r w fires\]: Message, File, Blocks, Buttons, Topic$/m);
-  assert.match(slack.out, /^ {4}-\[:Reactions\]-> Reaction \[w fires\]: Emoji!$/m);
+  assert.match(slack.out, /^ {4}-\[:Messages\]-> Message \[r w u fires\]: Message, File, Blocks, Buttons, Topic$/m);
+  assert.match(slack.out, /^ {4}-\[:Reactions\]-> Reaction \[w u fires\]: Emoji!$/m);
   assert.match(slack.out, /^ {4}edges: -\[:Members\]-> User$/m);
 
   const airtable = lfSync(dir, 'modules', 'show', '@lf/airtable');

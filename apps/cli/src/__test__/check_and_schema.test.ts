@@ -73,6 +73,10 @@ test('listen-fire check: an update of a type its module changes in place but nev
     .replace('describe: ({ typeId }) => ({ ', `describe: ({ typeId }) => ({ Theme: ${theme}, `);
   assert.equal((withTheme.match(/Theme/g) ?? []).length, 5, 'the edit must add the type to the external');
   writeFileSync(server, withTheme);
+  // The catalog says it may be changed in place, though never created.
+  const catalog = spawnSync(lfBinary(), ['catalog'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(catalog.status, 0, catalog.stderr);
+  assert.match(catalog.stdout, /^ {2}-\[:Theme\]-> Theme \[r u\]$/m);
   const checked = (body: string) => {
     writeFileSync(join(dir, 'movements/companies.mvt'), `crm = connect #acme_crm using acme\n\nfunction paint() {\n  ${body}\n}\n`);
     return spawnSync(lfBinary(), ['check'], { cwd: dir, encoding: 'utf8' });
