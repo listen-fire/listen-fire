@@ -8,6 +8,7 @@
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
+    "test": "jest --config jest.config.cjs",
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore ."
   },
@@ -27,6 +28,7 @@
   },
   "devDependencies": {
     "@listen-fire/engine-contracts": "workspace:^",
+    "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
     "typescript": "5.5.4"
