@@ -240,6 +240,29 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
+  it('hands a redirect back to the module rather than follow it past the allowed hosts', async () => {
+    const unlisted = createServer((_request, response) => response.end('internal secret'));
+    await new Promise<void>((listening) => unlisted.listen(0, 'localhost', listening));
+    const secret = `http://localhost:${(unlisted.address() as AddressInfo).port}/secret`;
+    let secretAsked = 0;
+    unlisted.on('request', () => secretAsked++);
+    const redirecting = createServer((_request, response) => {
+      response.writeHead(302, { location: secret });
+      response.end('moved');
+    });
+    await new Promise<void>((listening) => redirecting.listen(0, '127.0.0.1', listening));
+    const base = `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`;
+    try {
+      // Its own reaches, so an instance that has served no other user's host.
+      const hello = await loadComponent(HELLO, { reaches: ['redirects.example'] });
+      expect(await hello.call(context({ baseUrlOverride: base }), envelope({ url: `${base}/go` }))).toBe('moved');
+      expect(secretAsked).toBe(0);
+    } finally {
+      redirecting.close();
+      unlisted.close();
+    }
+  });
+
   it("refuses a request that names no call, by name, before it leaves", async () => {
     const server = await holding(1);
     try {

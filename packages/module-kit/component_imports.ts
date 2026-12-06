@@ -146,6 +146,9 @@ function client(shim: HttpShim, declared: readonly string[], calls: InstanceCall
         answer = await call.fetch(url.href, {
           method: methodOf(invoke(request, 'getMethod')),
           headers: headers.filter(([name]) => name.toLowerCase() !== CALL_HEADER),
+          // A redirect goes back to the module, as listen-fire's host hands it
+          // back: followed here, its target would skip the allowed hosts.
+          redirect: 'manual',
           ...(body instanceof Uint8Array && body.length > 0 ? { body } : {}),
         });
       } catch (error) {
