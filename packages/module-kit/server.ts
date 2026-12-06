@@ -245,23 +245,28 @@ export interface CheckedRequest {
 export async function readProtocolRequest(
   req: IncomingMessage,
 ): Promise<{ ok: true; request: CheckedRequest } | { ok: false; answer: ProtocolAnswer }> {
-  let parsed;
+  let raw: unknown;
   try {
-    const raw = await readBody(req);
-    parsed = RpcRequest.parse(JSON.parse(raw));
+    raw = JSON.parse(await readBody(req));
   } catch (err) {
-    // Genuinely malformed transport (non-JSON / envelope shape violation)
-    // → HTTP 400. The client raises a (retryable) transport error; a
-    // well-formed client never hits this.
-    return {
-      ok: false,
-      answer: {
-        status: 400,
-        body: errorEnvelope('bad_request', `Malformed request: ${err instanceof Error ? err.message : String(err)}`, false),
-      },
-    };
+    return { ok: false, answer: malformedRequest(err) };
   }
+  return checkEnvelope(raw);
+}
 
+/** Genuinely malformed transport (non-JSON / envelope shape violation) →
+ *  HTTP 400. The client raises a (retryable) transport error; a well-formed
+ *  client never hits this. */
+export function malformedRequest(err: unknown): ProtocolAnswer {
+  return { status: 400, body: errorEnvelope('bad_request', `Malformed request: ${err instanceof Error ? err.message : String(err)}`, false) };
+}
+
+/** The checks of `readProtocolRequest` on an envelope already read off its
+ *  transport: the same for a request over HTTP and one handed to a component. */
+export function checkEnvelope(raw: unknown): { ok: true; request: CheckedRequest } | { ok: false; answer: ProtocolAnswer } {
+  const envelope = RpcRequest.safeParse(raw);
+  if (!envelope.success) return { ok: false, answer: malformedRequest(envelope.error) };
+  const parsed = envelope.data;
   const { method, params } = parsed;
 
   // The envelope survives a version change; what rides inside it does not
