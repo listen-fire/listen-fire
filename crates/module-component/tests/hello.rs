@@ -387,9 +387,15 @@ fn timings() {
 fn airtable_timings() {
     let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/airtable/dist/airtable.wasm");
     on_listen_fires_runtime(async {
+        let cache = std::env::temp_dir().join(format!("lf-airtable-cache-{}", std::process::id()));
+        let loading = || Loading { cache_dir: Some(cache.clone()), ..Loading::new(airtable_only()) };
         let started = Instant::now();
-        let module = ComponentModule::load(&wasm, Loading::new(airtable_only())).unwrap();
+        ComponentModule::load(&wasm, loading()).unwrap();
         let compiled = started.elapsed();
+        let started = Instant::now();
+        let module = ComponentModule::load(&wasm, loading()).unwrap();
+        let cached = started.elapsed();
+        std::fs::remove_dir_all(&cache).ok();
         let manifest = br#"{"protocolVersion":"2","method":"manifest","cacheScopeId":"<none>","params":{}}"#;
         let first = Instant::now();
         let answer = module.call("t", manifest).await.unwrap();
@@ -402,7 +408,7 @@ fn airtable_timings() {
         }
         let per_call = calls.elapsed() / CALLS;
         println!(
-            "airtable: size {} bytes; compile {compiled:?}; first manifest call (instantiates) {first:?}; manifest call {per_call:?}",
+            "airtable: size {} bytes; compile {compiled:?}; load from the cache {cached:?}; first manifest call (instantiates) {first:?}; manifest call {per_call:?}",
             std::fs::metadata(&wasm).unwrap().len()
         );
     });

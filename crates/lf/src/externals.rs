@@ -269,6 +269,14 @@ fn validate(manifest: &ExternalManifest) -> Result<(), String> {
     if manifest.webhook.as_ref().is_some_and(|w| w.signature != "hmac-sha256") {
         return Err("webhook.signature: expected \"hmac-sha256\"".into());
     }
+    if manifest.component.is_some() {
+        if !manifest.env.is_empty() {
+            return Err("env: a component runs inside listen-fire, with no environment of its own: remove `env`, or install the module as `module:`".into());
+        }
+        if manifest.auth.is_some() {
+            return Err("auth: a component is called inside listen-fire, with no secret to check: remove `auth`, or install the module as `module:`".into());
+        }
+    }
     Ok(())
 }
 
@@ -642,6 +650,9 @@ async fn start_external(external: &External, reach: Reach, credentials: &Credent
     }
     let credential_declarations = with_install_endpoints(declarations_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?, install);
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
+    if let Some(refusal) = per_request_limits_refusal(external, &limits) {
+        return Err(refusal);
+    }
     if let Some(refusal) = retired_setting_refusal(&manifest.listen, install) {
         return Err(refusal);
     }
@@ -665,6 +676,18 @@ async fn start_external(external: &External, reach: Reach, credentials: &Credent
         poll_interval_seconds: manifest.poll_interval_seconds,
         inbound_url: None,
     })
+}
+
+/// Why a component cannot run as its manifest asks: limits counted per
+/// provider request (`hostLimits`) are asked of listen-fire's limits door, a
+/// local address a component may not reach. Counting it per call instead
+/// would quietly change its limits, so it is refused.
+fn per_request_limits_refusal(external: &External, limits: &crate::limiter::ModuleLimits) -> Option<String> {
+    let component = external.manifest.component.as_deref().filter(|_| limits.per_request)?;
+    Some(format!(
+        "external \"{}\": {component} limits each request to its provider (`hostLimits`), which a WebAssembly module cannot ask listen-fire for yet: install it as `module: \"{component}\"`",
+        external.manifest.name
+    ))
 }
 
 /// The package an external serves, for a refusal to name: its built-in
@@ -1014,12 +1037,13 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
-    let reaches = module_component::Reaches { declared: declared.reaches, user };
-    let module = ComponentModule::load(&declared.path, reaches)
-        .map_err(|error| format!("external \"{name}\": {error}"))?
-        .with_base_url_override(config.base_url_override.map(str::to_string))
-        .with_call_deadline(config.call_deadline);
-    let module = Rc::new(module);
+    let loading = module_component::Loading {
+        reaches: module_component::Reaches { declared: declared.reaches, user },
+        base_url_override: config.base_url_override.map(str::to_string),
+        call_deadline: config.call_deadline,
+        cache_dir: cache_dir().map(|dir| dir.join("components")),
+    };
+    let module = Rc::new(ComponentModule::load(&declared.path, loading).map_err(|error| format!("external \"{name}\": {error}"))?);
     LOADED.with_borrow_mut(|loaded| loaded.insert(key, module.clone()));
     Ok(Reach::Component(module))
 }
@@ -1034,6 +1058,25 @@ pub fn ships_component(module: &str) -> bool {
             let manifest = std::fs::read(Path::new(&folder).join("package.json")).ok().and_then(|bytes| Js::parse(&bytes).ok());
             manifest.is_some_and(|manifest| manifest.get("lf").and_then(|lf| lf.get("component")).and_then(Js::as_str).is_some())
         })
+}
+
+/// listen-fire's cache folder: `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`,
+/// else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire`
+/// elsewhere. What is kept there is rebuilt when missing.
+#[cfg(feature = "wasm")]
+fn cache_dir() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(dir) = var("LF_CACHE_DIR") {
+        return Some(dir);
+    }
+    if let Some(dir) = var("XDG_CACHE_HOME") {
+        return Some(dir.join("listen-fire"));
+    }
+    let home = var("HOME")?;
+    Some(match cfg!(target_os = "macos") {
+        true => home.join("Library/Caches/listen-fire"),
+        false => home.join(".cache/listen-fire"),
+    })
 }
 
 /// What a built-in module's package declares of its component
@@ -1274,6 +1317,25 @@ mod tests {
         let config = ComponentConfig { base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1) };
         let refusal = component_reach(&external, "@lf/airtable", config).err().unwrap();
         assert_eq!(refusal, "external \"airtable\": this build of listen-fire has no WebAssembly support");
+    }
+
+    #[test]
+    fn a_component_with_an_environment_or_a_secret_is_refused_by_name() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        assert!(refusal("name: airtable\ncomponent: \"@lf/airtable\"\nenv:\n  A: b\n").starts_with("env: a component runs inside listen-fire"));
+        assert!(refusal("name: airtable\ncomponent: \"@lf/airtable\"\nauth:\n  kind: bearer\n  field: secret\n").starts_with("auth: a component is called inside listen-fire"));
+    }
+
+    #[test]
+    fn a_component_whose_limits_count_each_request_is_refused_by_name() {
+        let limits = crate::limiter::module_limits_of(&Js::parse(br#"{"hostLimits":true}"#).unwrap()).unwrap();
+        assert!(limits.per_request);
+        let as_component = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: acme\ncomponent: \"@lf/acme\"\n").unwrap() };
+        assert_eq!(
+            per_request_limits_refusal(&as_component, &limits).unwrap(),
+            "external \"acme\": @lf/acme limits each request to its provider (`hostLimits`), which a WebAssembly module cannot ask listen-fire for yet: install it as `module: \"@lf/acme\"`"
+        );
+        assert_eq!(per_request_limits_refusal(&installed("acme", "adapter", Some("@lf/acme")), &limits), None);
     }
 
     #[test]

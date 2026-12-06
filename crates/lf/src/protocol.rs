@@ -247,27 +247,56 @@ fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration)
     ))
 }
 
+/// A module run in this process, as its errors and its log lines name it.
+#[cfg(feature = "wasm")]
+pub struct Module<'a> {
+    /// Its external's name (`airtable`).
+    pub name: &'a str,
+    /// The package it runs (`@lf/airtable`), as serve-module's log lines name it.
+    pub package: &'a str,
+}
+
 /// The same call to a module run in this process as a WebAssembly
 /// component: the same envelope in, the same answer read. A trap, or a call
-/// past `callTimeout`, fails as an unreachable process does, and the module
-/// starts afresh on the next call. `module` names it on the lines it logs.
+/// past `callTimeout`, fails as an unreachable process does; after a trap the
+/// module starts afresh on the next call.
 #[cfg(feature = "wasm")]
-pub async fn call_component_carrying(component: &module_component::ComponentModule, module: &str, call: Call<'_>, carried: Carried) -> Answered {
-    use module_component::ComponentError;
+pub async fn call_component_carrying(component: &module_component::ComponentModule, module: Module<'_>, call: Call<'_>, carried: Carried) -> Answered {
     let mut beside = Beside::default();
     let body = request_body(&call, carried).to_string();
     let answer = match component.call(call.team_id, body.as_bytes()).await {
         Ok(bytes) => read_answer(&call, &bytes, &mut beside),
-        Err(ComponentError::TimedOut(limit)) => Err(not_answered_within(call.base_url, call.method, limit)),
-        Err(error @ (ComponentError::Load(_) | ComponentError::Crashed(_))) => {
-            Err(RpcError::Unreachable(format!("Remote adapter at {} could not be reached for method \"{}\": {error}", call.base_url, call.method)))
-        }
+        Err(error) => Err(component_fault(&module, call.method, error)),
     };
-    // As serve-module writes a module's log: one JSON line each, on stderr.
     for line in component.take_logs() {
-        eprintln!("{}", json!({ "level": line.level, "module": module, "message": line.message }));
+        log_line(&module, &line.level, &line.message);
     }
     Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
+}
+
+/// As serve-module writes a module's log: one JSON line each, on stderr.
+#[cfg(feature = "wasm")]
+fn log_line(module: &Module<'_>, level: &str, message: &str) {
+    eprintln!("{}", json!({ "level": level, "module": module.package, "message": message }));
+}
+
+/// A component's failure as the fault a module process that crashed, failed
+/// to start or did not answer gives: unreachable, so the run retries. A
+/// trap's backtrace goes to the log, not into the run's error.
+#[cfg(feature = "wasm")]
+fn component_fault(module: &Module<'_>, method: &str, error: module_component::ComponentError) -> RpcError {
+    use module_component::ComponentError;
+    let name = module.name;
+    RpcError::Unreachable(match error {
+        ComponentError::TimedOut(limit) => {
+            format!("module \"{name}\" did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)", limit.as_secs())
+        }
+        ComponentError::Crashed(trap) => {
+            log_line(module, "error", &format!("crashed during \"{method}\": {trap}"));
+            format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call")
+        }
+        ComponentError::Load(why) => format!("module \"{name}\" could not be loaded: {why}"),
+    })
 }
 
 #[derive(Default)]
@@ -362,6 +391,30 @@ mod tests {
         module_wire::json::object_key_order(&mut wire);
         movement_parser::util::js::object_key_order(&mut parser);
         assert_eq!(wire.keys().collect::<Vec<_>>(), parser.keys().collect::<Vec<_>>());
+    }
+
+    /// A component's crash and timeout are the fault a crashed module
+    /// process gives: unreachable, so the run retries them alike.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_crash_and_timeout_are_a_crashed_processs_fault() {
+        use crate::credential_calls::SendError;
+        use crate::externals::Unanswered;
+        use module_component::ComponentError;
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let process_crashed = RpcError::Unreachable("Remote adapter at http://127.0.0.1:1 could not be reached for method \"describe\": connection refused".into());
+        let unanswered = |fault: RpcError| Unanswered::of(SendError::Rpc(fault));
+        assert!(matches!(unanswered(process_crashed), Unanswered::Unreachable(_)));
+        let crashed = component_fault(&airtable, "describe", ComponentError::Crashed("wasm trap: unreachable\nwasm backtrace:\n    0: 0x1234 - <unknown>!abort".into()));
+        assert_eq!(
+            unanswered(crashed),
+            Unanswered::Unreachable("module \"airtable\" crashed during \"describe\" (its log has the trace); it starts afresh on the next call".into())
+        );
+        let timed_out = component_fault(&airtable, "describe", ComponentError::TimedOut(std::time::Duration::from_secs(30)));
+        assert_eq!(
+            unanswered(timed_out),
+            Unanswered::Unreachable("module \"airtable\" did not answer \"describe\" within 30s (lf.yaml's `callTimeout` allows longer)".into())
+        );
     }
 
     const LF: &str = env!("CARGO_PKG_VERSION");
