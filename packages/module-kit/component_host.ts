@@ -692,7 +692,11 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     resolveFileRef: async (file) => {
       const { url, contentType } = await ask('resolveFileRef', { ref: file.ref });
       const response = await component.fetch(ctx, url);
-      if (!response.ok || response.body === null) throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
+      if (!response.ok || response.body === null) {
+        // A redirect, or a refusal: its body is never read, so nothing holds the connection.
+        await response.body?.cancel();
+        throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
+      }
       const type = contentType ?? response.headers.get('content-type') ?? undefined;
       return { stream: Readable.from(chunksOf(response.body)), ...(type !== undefined ? { contentType: type } : {}) };
     },

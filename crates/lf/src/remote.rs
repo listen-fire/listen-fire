@@ -877,6 +877,9 @@ fn rebuild_with_files(value: &Hv, wired: &mut impl Iterator<Item = Js>) -> Js {
 /// fetched it: a URL is no way around the hosts it may reach.
 #[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
 async fn fetch_owned_file(reach: &Reach, adapter_type: &str, url: &str) -> Result<(Vec<u8>, Option<String>), String> {
+    if url.is_empty() {
+        return Err(format!("the file module \"{adapter_type}\" answered resolveFileRef with no url"));
+    }
     #[cfg(feature = "wasm")]
     if let Reach::Component(module) = reach {
         component_may_fetch(module, adapter_type, url)?;
@@ -1003,6 +1006,17 @@ mod tests {
             assert_eq!(accepted.get(), 1);
             // A served module's file is fetched as before.
             assert_eq!(fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", &url).await.unwrap().0, b"hi");
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_file_answered_with_no_url_is_refused_by_name() {
+        on_one_thread(async {
+            let refused = fetch_owned_file(&hello(&["127.0.0.1"]), "hello", "").await.unwrap_err();
+            assert_eq!(refused, "the file module \"hello\" answered resolveFileRef with no url");
+            let served = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", "").await.unwrap_err();
+            assert_eq!(served, "the file module \"hello\" answered resolveFileRef with no url");
         });
     }
 

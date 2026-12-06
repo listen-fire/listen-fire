@@ -433,6 +433,18 @@ describe('what a component hands its host', () => {
     }
   });
 
+  it("refuses a file its user's host answers with a redirect, by name, and lets go of the answer's body", async () => {
+    const module = await loadComponentModule(reacher, { reaches: ['files.example'] });
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
+    const redirecting = async () => new Response(body, { status: 302, headers: { location: 'https://elsewhere.example/r.pdf' } });
+    const adapter = connected(module, {}, [], { baseUrlOverride: 'https://own.example', fetch: redirecting });
+    await expect(adapter.resolveFileRef?.(file('https://own.example/r.pdf'))).rejects.toThrow(
+      'module "reacher": its file at https://own.example/r.pdf could not be read (HTTP 302)',
+    );
+    expect(cancelled).toBe(true);
+  });
+
   it('sends every file in the wire spelling, in a write and in a position, as the engine hands it in process', async () => {
     const module = await loadComponentModule(reacher, { reaches: ['files.example'] });
     const adapter = connected(module, {}, []);
