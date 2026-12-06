@@ -283,6 +283,19 @@ describe('the hello fixture through the loader', () => {
     expect(await hello.call(context(), envelope({ count: true }))).toBe('1');
   });
 
+  it('refuses a component that imports what this host does not lend, by name, before it starts', async () => {
+    const fixture = join(__dirname, 'fixtures/stranger');
+    const out = join(mkdtempSync(join(tmpdir(), 'lf-embed-component-stranger-')), 'stranger.wasm');
+    // Built with module-kit's own componentize-qjs, against the fixture's world.
+    const building = `const { createRequire } = require('node:module');
+const fs = require('node:fs');
+const { componentize } = createRequire(${JSON.stringify(join(REPO, 'packages/module-kit/package.json'))})('componentize-qjs');
+componentize({ witPath: ${JSON.stringify(join(fixture, 'stranger.wit'))}, world: 'stranger', jsSource: fs.readFileSync(${JSON.stringify(join(fixture, 'stranger.js'))}, 'utf8') })
+  .then(({ component }) => fs.writeFileSync(${JSON.stringify(out)}, component));`;
+    execFileSync(process.execPath, ['-e', building]);
+    await expect(loadComponent(out)).rejects.toThrow(/stranger\.wasm imports lf:stranger\/extra, which this host does not lend/);
+  });
+
   it('refuses a missing file by name', async () => {
     await expect(loadComponentModule(join(REPO, 'modules/airtable/dist/nothing.wasm'))).rejects.toThrow(/nothing\.wasm.*no such file/);
   });

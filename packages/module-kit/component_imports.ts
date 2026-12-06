@@ -69,7 +69,7 @@ export function hostsOfBaseUrl(url: string | undefined): string[] {
  * scheme and port. The rule of `listen-fire`'s host (module-component's
  * `Reaches`), so both refuse the same requests.
  */
-export function mayReach(url: URL, hosts: { declared: readonly string[]; user: readonly string[] }): boolean {
+export function mayReach(url: Pick<URL, 'protocol' | 'hostname' | 'port'>, hosts: { declared: readonly string[]; user: readonly string[] }): boolean {
   const named = (list: readonly string[]) => list.some((allowed) => allowed.toLowerCase() === url.hostname);
   const httpsDefault = url.protocol === 'https:' && url.port === '';
   return named(hosts.user) || (httpsDefault && named(hosts.declared));
@@ -124,9 +124,13 @@ function client(shim: HttpShim, declared: readonly string[], calls: InstanceCall
         throw error;
       };
       const scheme = shim.schemeToString(invoke(request, 'getScheme')) ?? 'http';
+      const authority = text(invoke(request, 'getAuthority'), 'authority');
       let url: URL;
+      let hostname: string;
       try {
-        url = new URL(`${text(scheme, 'scheme')}://${text(invoke(request, 'getAuthority'), 'authority')}${text(invoke(request, 'getPathWithQuery'), 'path')}`);
+        url = new URL(`${text(scheme, 'scheme')}://${authority}${text(invoke(request, 'getPathWithQuery'), 'path')}`);
+        // The host as the authority alone names it, whatever the scheme.
+        hostname = new URL(`http://${authority}`).hostname;
       } catch {
         return refuse(shim.httpError('HTTP-request-URI-invalid'));
       }
@@ -139,7 +143,7 @@ function client(shim: HttpShim, declared: readonly string[], calls: InstanceCall
       }
       // WASI's refusal by policy: the module's fetch names the host and marks
       // it so `retryingFetch` does not ask again.
-      if (!mayReach(url, { declared, user: [...calls.userHosts] })) return refuse(shim.httpError('HTTP-request-denied'));
+      if (!mayReach({ protocol: url.protocol, port: url.port, hostname }, { declared, user: [...calls.userHosts] })) return refuse(shim.httpError('HTTP-request-denied'));
       const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
       let answer: Response;
       try {
@@ -163,7 +167,7 @@ function client(shim: HttpShim, declared: readonly string[], calls: InstanceCall
 
 /** A pollable: ready at once, or once the monotonic clock reaches `at`. */
 class Pollable {
-  constructor(private readonly at?: bigint) {}
+  constructor(readonly at?: bigint) {}
   ready(): boolean {
     return this.at === undefined || process.hrtime.bigint() >= this.at;
   }
@@ -290,10 +294,13 @@ export function componentImports(input: { shim: HttpShim; reaches: readonly stri
     'wasi:io/poll': {
       Pollable,
       poll: async (pollables: Pollable[]): Promise<Uint32Array> => {
+        if (pollables.length === 0) throw new Error('wasi:io/poll was asked to wait on no pollables');
         for (;;) {
           const ready = pollables.flatMap((pollable, index) => (pollable.ready() ? [index] : []));
           if (ready.length > 0) return new Uint32Array(ready);
-          await new Promise((next) => setTimeout(next, 1));
+          // None is ready, so each waits on the clock: one sleep, to the soonest.
+          const soonest = pollables.reduce<bigint>((first, { at }) => (at !== undefined && at < first ? at : first), pollables[0].at ?? 0n);
+          await waitUntil(soonest);
         }
       },
     },

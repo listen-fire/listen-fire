@@ -28,8 +28,6 @@ import {
   triggerTypeSchema,
   unsupportedAssociation,
   type AdapterManifest,
-  type EventSubscriptionRefresh,
-  type EventSubscriptionRegistration,
   type ExternalRecordRef,
   type MethodName,
   type ParentAssociation,
@@ -483,6 +481,29 @@ async function* chunksOf(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8
   }
 }
 
+type Wire<M extends MethodName> = z.output<(typeof METHODS)[M]['result']>;
+type Returned<K extends keyof AdapterModuleMethods> = AdapterModuleMethods[K] extends ((...args: never[]) => infer R) | undefined ? Awaited<R> : never;
+type AwaitedKeys = Awaited<ReturnType<NonNullable<AdapterModuleMethods['arrivals']>['awaitKeys']>>;
+
+/**
+ * What each method answers once the protocol's schema has checked it: the
+ * member's own result where the member hands it on as it is, and the wire's
+ * shape where the member turns it into the in-process one.
+ */
+type Answer<M extends MethodName> = M extends 'getFieldValue' | 'resolveFileRef'
+  ? Wire<M>
+  : M extends 'updateRecord'
+    ? UpdateResult | (ExternalRecordRef & { association?: ParentAssociation })
+    : M extends 'ensureEventSubscription' | 'refreshEventSubscription'
+      ? Returned<M> | null
+      : M extends 'iterateRelated' | 'iterateRelatedPage'
+        ? Returned<'iterateRelatedPage'>
+        : M extends 'awaitKeys'
+          ? AwaitedKeys
+          : M extends keyof AdapterModuleMethods
+            ? Returned<M>
+            : Wire<M>;
+
 /** The adapter `create(ctx)` answers: each method one envelope to `handle`. */
 function componentAdapter(input: { component: LoadedComponent; manifest: WireManifestResultShape; ctx: ModuleContext }): AdapterModuleMethods {
   const { component, manifest, ctx } = input;
@@ -490,8 +511,13 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
   // This adapter instance is the run scope the module caches by.
   const cacheScopeId = randomUUID();
   const advertised = new Set(manifest.methods);
+  // When the provider's asked-for quiet ends: every call of this connection
+  // waits it out, as the host's limiter holds a served module's callers.
+  let quietUntil = 0;
 
   const send = async (method: MethodName, params: unknown) => {
+    const quiet = quietUntil - Date.now();
+    if (quiet > 0) await new Promise((done) => setTimeout(done, quiet));
     const credential = ctx.credential.name === '' ? undefined : { name: ctx.credential.name, fields: await ctx.credential.fields() };
     const settings = ctx.config.constructionArgs;
     const envelope = {
@@ -510,6 +536,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       await ctx.credential.update(body.credentialUpdate.fields);
     }
     for (const line of body.cost ?? []) ctx.spend.charge(line);
+    if (body.retryAfter !== undefined) quietUntil = Math.max(quietUntil, Date.now() + body.retryAfter * 1000);
     return body;
   };
 
@@ -518,24 +545,24 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
    * method, or what the module threw. Sole sanctioned boundary `as`, the
    * served-module client's (`RemoteAdapter.call`): the wire schemas mirror the
    * in-process types structurally and more loosely, so a checked answer
-   * re-enters the type the method declares.
+   * re-enters the type its method declares (`Answer`).
    */
-  const ask = async <T>(method: MethodName, params: unknown): Promise<T> => {
+  const ask = async <M extends MethodName>(method: M, params: unknown): Promise<Answer<M>> => {
     let body = await send(method, params);
     // The provider refused the token: refreshed once, as the host refreshes a
     // served module's, when this host can.
-    if (!body.ok && body.error.code === CREDENTIAL_REFUSED_CODE && ctx.credential.refresh !== undefined) {
+    if (!body.ok && (body.error.code === 'unauthorized' || body.error.code === CREDENTIAL_REFUSED_CODE) && ctx.credential.refresh !== undefined) {
       await ctx.credential.refresh();
       body = await send(method, params);
     }
     if (!body.ok) throw thrownFor(body.error);
     const result = METHODS[method].result.safeParse(body.result ?? null);
     if (!result.success) throw new ModuleAnswerInvalid(module, method, issueOf(result.error));
-    return result.data as T;
+    return result.data as Answer<M>;
   };
 
   const pageMethod = advertised.has('iterateRelatedPage') ? 'iterateRelatedPage' : 'iterateRelated';
-  const page = (related: object, cursor?: unknown) => ask<Awaited<ReturnType<NonNullable<AdapterModuleMethods['iterateRelatedPage']>>>>(pageMethod, { ...related, ...(cursor !== undefined ? { cursor } : {}) });
+  const page = (related: object, cursor?: unknown) => ask(pageMethod, { ...related, ...(cursor !== undefined ? { cursor } : {}) });
 
   const adapter: AdapterModuleMethods = {
     adapterType: manifest.adapterType,
@@ -551,7 +578,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     describe: (typeId) => ask('describe', { typeId }),
     edgesFrom: (position, cursor) => ask('edgesFrom', { position, ...(cursor !== undefined ? { cursor } : {}) }),
     resolveEntity: (query) => ask('resolveEntity', query),
-    getFieldValue: async (field) => inProcessFiles(await ask<unknown>('getFieldValue', field)),
+    getFieldValue: async (field) => inProcessFiles(await ask('getFieldValue', field)),
     getRelated: (related) => ask('getRelated', related),
     ...(advertised.has('iterateRelated') || advertised.has('iterateRelatedPage')
       ? {
@@ -567,7 +594,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       : {}),
     createRecord: (write) => ask('createRecord', write),
     updateRecord: async (update) => {
-      const updated = await ask<UpdateResult | (ExternalRecordRef & { association?: ParentAssociation })>('updateRecord', update);
+      const updated = await ask('updateRecord', update);
       if ('notFound' in updated) return updated;
       // Silence about the parent it was handed is no link: a write that named
       // one fails rather than report an attach the module never claimed.
@@ -584,14 +611,14 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     invokeFieldFunction: (invocation) => ask('invokeFieldFunction', invocation),
     linkRecords: (link) => ask('linkRecords', link),
     unlinkRecords: (unlink) => ask('unlinkRecords', unlink),
-    ensureEventSubscription: async (subscription) => (await ask<EventSubscriptionRegistration | null>('ensureEventSubscription', subscription)) ?? undefined,
+    ensureEventSubscription: async (subscription) => (await ask('ensureEventSubscription', subscription)) ?? undefined,
     removeEventSubscription: async (subscription) => {
       await ask('removeEventSubscription', subscription);
     },
-    refreshEventSubscription: async (subscription) => (await ask<EventSubscriptionRefresh | null>('refreshEventSubscription', subscription)) ?? undefined,
+    refreshEventSubscription: async (subscription) => (await ask('refreshEventSubscription', subscription)) ?? undefined,
     // The wire answers a URL (bytes never ride an envelope); in process a file is its stream.
     resolveFileRef: async (file) => {
-      const { url, contentType } = await ask<{ url: string; contentType?: string }>('resolveFileRef', file);
+      const { url, contentType } = await ask('resolveFileRef', file);
       const response = await ctx.fetch(url);
       if (!response.ok || response.body === null) throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
       const type = contentType ?? response.headers.get('content-type') ?? undefined;

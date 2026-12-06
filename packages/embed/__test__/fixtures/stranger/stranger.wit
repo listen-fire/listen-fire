@@ -1,0 +1,12 @@
+// A component importing what no listen-fire host lends: the Node host's
+// loader refuses it by name, before it is instantiated.
+package lf:stranger;
+
+interface extra {
+  ping: func() -> string;
+}
+
+world stranger {
+  import extra;
+  export run: func() -> string;
+}
