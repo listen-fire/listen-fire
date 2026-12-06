@@ -67,7 +67,7 @@ jobs:
           ref: ${{ inputs.tag || inputs.ref || github.ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
       - name: The tag names the crate's version
         # `listen-fire --version` prints crates/lf's Cargo version, so a release whose
         # tag disagrees with it would ship a binary that misreports itself.
