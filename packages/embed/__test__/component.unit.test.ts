@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import { fileValue } from 'engine-contracts';
 import { loadComponent, loadComponentModule } from 'module-kit/component_host';
 import type { AdapterModuleDefinition, ModuleContext, ModuleLog } from 'module-kit';
 import { memoryKv, noCredential, refusingFiles, moduleContext } from 'module-kit';
@@ -430,6 +431,39 @@ describe('what a component hands its host', () => {
     } finally {
       own.close();
     }
+  });
+
+  it('sends every file in the wire spelling, in a write and in a position, as the engine hands it in process', async () => {
+    const module = await loadComponentModule(reacher, { reaches: ['files.example'] });
+    const adapter = connected(module, {}, []);
+    // An attachment another instance owns, named with its credential and construction args, which stay on this side.
+    const descriptor = {
+      __brand: 'FileRef' as const,
+      name: 'a.pdf',
+      source: { adapterType: 'gmail', credentialId: 'acme_mail', constructionArgs: { inbox: 'ops' }, handle: 'h1' },
+    };
+    const onWire = { __brand: 'FileRef', name: 'a.pdf', source: { ownerAdapterType: 'gmail', handle: 'h1' } };
+    const stored = { __brand: 'FileRef' as const, name: 'b.pdf', source: { store: 'document' as const, objectUri: 'movement-files/acme/b.pdf' } };
+    const write = adapter.createRecord({
+      recordType: 'Things',
+      fields: { attachment: fileValue(descriptor), copies: [fileValue(stored)] },
+      mutationContext: { source: { type: 'api' }, occurredAt: '2026-12-06T00:00:00.000Z' },
+    });
+    const refused = await write.then(
+      () => '',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    const handed = JSON.parse(refused.slice(refused.indexOf('{')));
+    expect(handed.fields).toEqual({
+      attachment: onWire,
+      copies: [{ __brand: 'FileRef', name: 'b.pdf', source: { ownerAdapterType: 'document-store', handle: 'movement-files/acme/b.pdf' } }],
+    });
+    // A resource position's file, named as its owning instance's (the engine's `ownedFilesAdapter`).
+    const read = await adapter.getFieldValue({
+      position: { adapterType: 'reacher', recordType: 'Resource', identity: { kind: 'unstable', data: { kind: 'attachment', fileRef: descriptor } } },
+      fieldId: 'title',
+    });
+    expect(JSON.parse(String(read)).identity.data.fileRef).toEqual(onWire);
   });
 
   // Each a field this host reads as its user's configuration: the base URL, and the app a credential refreshes as.

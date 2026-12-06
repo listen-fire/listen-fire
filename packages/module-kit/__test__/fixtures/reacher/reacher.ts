@@ -3,7 +3,8 @@
 // a URL it fetches itself on `listEntryPoints`, then answers as its own new
 // `baseUrl` (or as the field its `moveField` names, among those it declares:
 // each a field a host reads as its user's configuration); a file is answered
-// at the URL its ref carries, for its host to fetch.
+// at the URL its ref carries, for its host to fetch. A write it refuses and a
+// field it reads answer with what it was handed, as it arrived.
 
 import '../../../component/install';
 
@@ -13,8 +14,9 @@ import { log } from 'lf:module/host@0.1.0';
 import { componentAdapter } from '../../../component_entry';
 import { defineModule } from '../../../define';
 
-function readOnly(): never {
-  throw new Error('reacher writes nothing');
+/** Refused, naming the write it was handed as it arrived. */
+function readOnly(write: unknown): never {
+  throw new Error(`reacher writes nothing: ${JSON.stringify(write)}`);
 }
 
 export const reacherModule = defineModule({
@@ -54,7 +56,8 @@ export const reacherModule = defineModule({
     },
     describe: async () => null,
     resolveEntity: async () => ({ candidates: [] }),
-    getFieldValue: async () => null,
+    // The position it was handed, as it arrived.
+    getFieldValue: async ({ position }) => JSON.stringify(position),
     getRelated: async () => [],
     // Never called: a component answers a file by the URL its ref carries.
     resolveFileRef: async () => {

@@ -24,6 +24,9 @@ import {
   METHODS,
   PROTOCOL_VERSION,
   RpcResponse,
+  fileDescriptorOf,
+  isFileValue,
+  isPlainObject,
   protocolStanding,
   triggerTypeSchema,
   unsupportedAssociation,
@@ -488,6 +491,24 @@ export function loadComponentModule(path: string, options: ComponentLoading = {}
   });
 }
 
+/**
+ * A call's params as a module's wire carries them: every file this side
+ * names by its owning instance (with its credential and construction args)
+ * or by its store key, wherever it lies, named by its owner type and handle
+ * instead. The served-module client respells a file at each slot one rides (a
+ * write's fields, a position's resources); every envelope this host sends
+ * passes through here, so no method carries this side's spelling across.
+ * This only respells: whether a value is a file stays the envelope's to say.
+ */
+function wireFiles(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(wireFiles);
+  const ref = isFileValue(value) ? { ...value } : fileDescriptorOf(value);
+  const source = ref?.source;
+  if (ref !== undefined && source !== undefined && !('ownerAdapterType' in source)) return wireFileRef(ref);
+  if (ref !== undefined || !isPlainObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, member]) => [key, wireFiles(member)]));
+}
+
 /** Optional members a host tests for (`if (adapter.edgesFrom)`): absent unless the manifest lists them. */
 const OPTIONAL_MEMBERS = [
   'edgesFrom',
@@ -574,7 +595,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       protocolVersion: PROTOCOL_VERSION,
       method,
       cacheScopeId,
-      params,
+      params: wireFiles(params),
       ...(credential !== undefined ? { credential } : {}),
       ...(Object.keys(settings).length > 0 ? { settings } : {}),
       ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
@@ -669,7 +690,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     refreshEventSubscription: async (subscription) => (await ask('refreshEventSubscription', subscription)) ?? undefined,
     // The wire answers a URL (bytes never ride an envelope); in process a file is its stream.
     resolveFileRef: async (file) => {
-      const { url, contentType } = await ask('resolveFileRef', { ref: wireFileRef(file.ref) });
+      const { url, contentType } = await ask('resolveFileRef', { ref: file.ref });
       const response = await component.fetch(ctx, url);
       if (!response.ok || response.body === null) throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
       const type = contentType ?? response.headers.get('content-type') ?? undefined;
