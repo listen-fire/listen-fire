@@ -298,11 +298,14 @@ fn is_credential_channel(base_url: &str) -> bool {
     Address::parse(base_url).is_ok_and(|address| matches!(address, Address::Tcp { tls: true, .. }) || address.is_local())
 }
 
+/// Where a credential no manifest declares is refreshed (`fields_refresher`).
+pub const TOKEN_URL_FIELD: &str = "token_url";
+
 /// listen-fire's own convention for a credential no manifest declares: `refresh_token`
 /// and `token_url` among its fields, the client in the form body.
 fn fields_refresher<'a>(credential: &Credential) -> Option<Box<Refresher<'a>>> {
     let fields = current_fields(credential);
-    let token_url = fields.get("token_url")?.clone();
+    let token_url = fields.get(TOKEN_URL_FIELD)?.clone();
     fields.get("refresh_token")?;
     Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
         let token_url = token_url.clone();
@@ -372,16 +375,31 @@ fn update_of(adapter_type: &str, update: &Js) -> Result<(String, Fields), String
 }
 
 /// The fields of a module's update the host stores: the declaration's own
-/// (`accepted_fields`), and never, from a component, its base URL. That
-/// field's host is one the component may reach, so only its user sets it.
+/// (`accepted_fields`), and never, from a component, one the host reads as
+/// its user's configuration (`externals::CONFIGURATION_FIELDS`): a base URL
+/// would widen what the component may reach, and the others would redirect
+/// what the host does for it.
 fn stored_fields(target: &Target<'_>, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
     let adapter_type = &target.external.manifest.name;
     #[cfg(feature = "wasm")]
-    if let (Reached::Component(_), Some(_)) = (target.reached, fields.get(crate::externals::CREDENTIAL_BASE_URL_FIELD)) {
-        let field = crate::externals::CREDENTIAL_BASE_URL_FIELD;
-        return Err(format!("module \"{adapter_type}\" answered an update to its credential's {field}: a WebAssembly module may not move its own base URL, which only its user sets"));
+    if let Reached::Component(_) = target.reached {
+        configuration_refusal(adapter_type, &fields)?;
     }
     accepted_fields(adapter_type, declaration, fields)
+}
+
+/// A component's update refused, by name, when it carries a field the host
+/// reads as its user's configuration.
+#[cfg(feature = "wasm")]
+fn configuration_refusal(adapter_type: &str, fields: &Fields) -> Result<(), String> {
+    let carried: Vec<&str> = fields.keys().map(String::as_str).filter(|field| crate::externals::is_configuration(field)).collect();
+    match carried.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "module \"{adapter_type}\" answered an update to its credential's {}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets",
+            carried.join(", ")
+        )),
+    }
 }
 
 /// Store a `credentialUpdate` over the credential the call was sent. If the
@@ -406,6 +424,21 @@ async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &s
 #[cfg(test)]
 mod tests {
     use super::is_credential_channel;
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_update_to_any_field_its_host_reads_as_configuration_is_refused() {
+        use crate::secrets_family::Fields;
+        for (field, _) in crate::externals::CONFIGURATION_FIELDS {
+            let update = Fields::from([("access_token".to_string(), "a".to_string()), (field.to_string(), "http://127.0.0.1:1/moved".to_string())]);
+            assert_eq!(
+                super::configuration_refusal("acme", &update).unwrap_err(),
+                format!("module \"acme\" answered an update to its credential's {field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets")
+            );
+        }
+        let refreshed = Fields::from([("access_token".to_string(), "a".to_string()), ("refresh_token".to_string(), "r".to_string())]);
+        assert_eq!(super::configuration_refusal("acme", &refreshed), Ok(()));
+    }
 
     #[test]
     fn a_credential_goes_only_over_https_or_to_loopback() {

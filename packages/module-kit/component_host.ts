@@ -37,6 +37,7 @@ import {
   type WireManifestResultShape,
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
+import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { z } from 'zod';
 
 import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
@@ -65,8 +66,16 @@ export interface ComponentRequest {
 }
 
 /** The credential field that points a module at another API root: its host
- *  is one a component may reach, so only the component's user sets it. */
+ *  is one a component may reach. */
 const CREDENTIAL_BASE_URL_FIELD = 'baseUrl';
+
+/** Every credential field this host reads as its user's configuration: the
+ *  base URL (a host the component may reach) and the app a credential
+ *  refreshes as when the embedder names none (`secretsCredential`). Only the
+ *  user sets them, so a component's update to any is refused. listen-fire's
+ *  host reads more (its install's overrides, its entries' owners); the
+ *  embedder's own configuration is `ctx.config`, which no update reaches. */
+const CONFIGURATION_FIELDS: readonly string[] = [CREDENTIAL_BASE_URL_FIELD, CLIENT_ID_FIELD, CLIENT_SECRET_FIELD];
 
 /** A component's one instance, called as a module whose context is `ctx`. */
 export interface LoadedComponent {
@@ -559,11 +568,13 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
   // waits it out, as the host's limiter holds a served module's callers.
   let quietUntil = 0;
 
-  /** A module's update to its credential, refused when it moves the base URL. */
+  /** A module's update to its credential, refused when it carries a field
+   *  this host reads as its user's configuration. */
   const ownFields = <F extends Record<string, string>>(fields: F): F => {
-    if (Object.hasOwn(fields, CREDENTIAL_BASE_URL_FIELD)) {
+    const carried = CONFIGURATION_FIELDS.filter((field) => Object.hasOwn(fields, field));
+    if (carried.length > 0) {
       throw new Error(
-        `module "${module}" answered an update to its credential's ${CREDENTIAL_BASE_URL_FIELD}: a WebAssembly module may not move its own base URL, which only its user sets`,
+        `module "${module}" answered an update to its credential's ${carried.join(', ')}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets`,
       );
     }
     return fields;

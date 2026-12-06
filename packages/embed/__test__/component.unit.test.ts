@@ -432,13 +432,14 @@ describe('what a component hands its host', () => {
     }
   });
 
-  it('refuses an update to its own base URL, by name: nothing is stored, and the next call still cannot reach that host', async () => {
+  // Each a field this host reads as its user's configuration: the base URL, and the app a credential refreshes as.
+  it.each(['baseUrl', 'client_id'])('refuses an update to its credential\'s %s, by name: nothing is stored, and the next call still cannot reach that host', async (field) => {
     const unlisted = await holding(1);
     try {
       const module = await loadComponentModule(reacher, { reaches: ['moves.example'] });
       const stored: Array<Record<string, string>> = [];
-      const adapter = connected(module, { moveTo: `${unlisted.url}/moved` }, stored);
-      const refusal = /module "reacher" answered an update to its credential's baseUrl: a WebAssembly module may not move its own base URL, which only its user sets/;
+      const adapter = connected(module, { moveField: field, moveTo: `${unlisted.url}/moved` }, stored);
+      const refusal = `module "reacher" answered an update to its credential's ${field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets`;
       await expect(adapter.listEntryPoints()).rejects.toThrow(refusal);
       expect(stored).toEqual([]);
       await expect(adapter.listEntryPoints()).rejects.toThrow(refusal);

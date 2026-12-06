@@ -173,8 +173,8 @@ pub struct ClientApp {
 
 /// A credential's own `client_id` / `client_secret`, if it has them (`clientFromFields`).
 pub fn client_from_fields(fields: &Fields) -> Option<ClientApp> {
-    let client_id = fields.get("client_id")?.clone();
-    Some(ClientApp { client_id, client_secret: fields.get("client_secret").cloned() })
+    let client_id = fields.get(crate::connect::CLIENT_ID_FIELD)?.clone();
+    Some(ClientApp { client_id, client_secret: fields.get(crate::connect::CLIENT_SECRET_FIELD).cloned() })
 }
 
 #[cfg(feature = "oauth")]

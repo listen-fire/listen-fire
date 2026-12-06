@@ -41,6 +41,46 @@ pub const BASE_URL_OVERRIDE_FIELD: &str = "base_url_override";
 pub const AUTHORIZE_URL_OVERRIDE_FIELD: &str = "oauth_authorize_url";
 pub const TOKEN_URL_OVERRIDE_FIELD: &str = "oauth_token_url";
 
+/// The credential field that points a module at another API root.
+pub const CREDENTIAL_BASE_URL_FIELD: &str = "baseUrl";
+
+/// What the host reads one of an entry's fields as, when that field is its
+/// user's configuration rather than a secret a module may refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadAs {
+    /// A URL whose host a component may reach, on any scheme and port.
+    ReachableBaseUrl,
+    /// What the host itself acts on: where it signs in and refreshes a token,
+    /// as which app, and which module the entry belongs to.
+    HostSetting,
+}
+
+/// Every field of a secrets entry the host reads as its user's
+/// configuration. A component may not answer an update to any of them
+/// (credential_calls): each would widen what it may reach, or redirect what
+/// the host does on its behalf. The allowed-hosts union reads its base URLs
+/// from this list, so the two cannot drift apart.
+#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 11] = [
+    (CREDENTIAL_BASE_URL_FIELD, ReadAs::ReachableBaseUrl),
+    (BASE_URL_OVERRIDE_FIELD, ReadAs::ReachableBaseUrl),
+    (AUTHORIZE_URL_OVERRIDE_FIELD, ReadAs::HostSetting),
+    (TOKEN_URL_OVERRIDE_FIELD, ReadAs::HostSetting),
+    (crate::credential_calls::TOKEN_URL_FIELD, ReadAs::HostSetting),
+    (crate::connect::CLIENT_ID_FIELD, ReadAs::HostSetting),
+    (crate::connect::CLIENT_SECRET_FIELD, ReadAs::HostSetting),
+    (crate::connect::REDIRECT_PORT_FIELD, ReadAs::HostSetting),
+    (crate::secrets::EXTERNAL_KEY, ReadAs::HostSetting),
+    (crate::secrets::MODULE_KEY, ReadAs::HostSetting),
+    (crate::secrets::CREDENTIAL_KEY, ReadAs::HostSetting),
+];
+
+/// Whether the host reads `field` as its user's configuration.
+#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+pub fn is_configuration(field: &str) -> bool {
+    CONFIGURATION_FIELDS.iter().any(|(name, _)| *name == field)
+}
+
 fn install_field<'c>(install: Option<&'c Credential>, field: &str) -> Option<&'c str> {
     install.and_then(|i| i.fields.get(field)).map(String::as_str).filter(|v| !v.is_empty())
 }
@@ -999,16 +1039,11 @@ struct ComponentConfig<'c> {
     /// The install's `--base-url`, lent to the module as a served one's
     /// MODULE_BASE_URL_OVERRIDE is.
     base_url_override: Option<&'c str>,
-    /// Every credential's own base URL (a `baseUrl` field) is reachable too.
+    /// Every base URL among its entries' fields (`CONFIGURATION_FIELDS`) is
+    /// reachable too.
     credentials: &'c Credentials,
     call_deadline: std::time::Duration,
 }
-
-/// The credential field that points a module at another API root: its host
-/// is one a component may reach, so only the component's user sets it
-/// (credential_calls refuses a component's update to it).
-#[cfg(feature = "wasm")]
-pub(crate) const CREDENTIAL_BASE_URL_FIELD: &str = "baseUrl";
 
 #[cfg(not(feature = "wasm"))]
 fn component_reach(external: &External, _component: &str, _config: ComponentConfig<'_>) -> Result<Reach, String> {
@@ -1026,12 +1061,11 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
     }
     let name = &external.manifest.name;
     let declared = DeclaredComponent::of(name, component)?;
-    let credential_base_urls = config
-        .credentials
-        .iter()
-        .filter(|credential| credential.external == *name)
-        .filter_map(|credential| crate::secret_stores::current_fields(credential).remove(CREDENTIAL_BASE_URL_FIELD));
-    let own_base_urls = config.base_url_override.map(str::to_string).into_iter().chain(credential_base_urls);
+    let base_url_fields: Vec<&str> = CONFIGURATION_FIELDS.iter().filter(|(_, read_as)| *read_as == ReadAs::ReachableBaseUrl).map(|(field, _)| *field).collect();
+    let own_base_urls = config.credentials.iter().filter(|credential| credential.external == *name).flat_map(|credential| {
+        let mut fields = crate::secret_stores::current_fields(credential);
+        base_url_fields.iter().filter_map(move |field| fields.remove(*field)).collect::<Vec<_>>()
+    });
     let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
     user.sort();
     user.dedup();

@@ -82,10 +82,16 @@ export function authenticateClient(input: {
   if (client.clientSecret !== undefined) form.set('client_secret', client.clientSecret);
 }
 
+/** The credential's own fields for the host's app at the provider, read
+ *  when the host is given none (`clientFromFields`). */
+export const CLIENT_ID_FIELD = 'client_id';
+export const CLIENT_SECRET_FIELD = 'client_secret';
+
 export function clientFromFields(fields: SecretFields): OAuth2ClientApp | undefined {
-  const clientId = fields.client_id;
+  const clientId = fields[CLIENT_ID_FIELD];
   if (clientId === undefined) return undefined;
-  return { clientId, ...(fields.client_secret !== undefined ? { clientSecret: fields.client_secret } : {}) };
+  const clientSecret = fields[CLIENT_SECRET_FIELD];
+  return { clientId, ...(clientSecret !== undefined ? { clientSecret } : {}) };
 }
 
 /** The host's refresher for a declared credential: the generic grant for an

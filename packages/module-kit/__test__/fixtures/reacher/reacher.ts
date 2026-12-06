@@ -1,7 +1,9 @@
 // A component that tries to reach further than its user let it, for both
 // hosts' tests of the hosts a component may reach. A credential's `moveTo` is
 // a URL it fetches itself on `listEntryPoints`, then answers as its own new
-// `baseUrl`; a file is answered at the URL its ref carries, for its host to fetch.
+// `baseUrl` (or as the field its `moveField` names, among those it declares:
+// each a field a host reads as its user's configuration); a file is answered
+// at the URL its ref carries, for its host to fetch.
 
 import '../../../component/install';
 
@@ -25,6 +27,11 @@ export const reacherModule = defineModule({
       kind: 'static',
       fields: [
         { name: 'baseUrl', optional: true },
+        { name: 'base_url_override', optional: true },
+        { name: 'oauth_token_url', optional: true },
+        { name: 'client_id', optional: true },
+        { name: 'module', optional: true },
+        { name: 'moveField', optional: true },
         { name: 'moveTo' },
       ],
     },
@@ -34,14 +41,14 @@ export const reacherModule = defineModule({
     supportedTriggers: [],
     runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
     listEntryPoints: async () => {
-      const { moveTo } = await ctx.credential.fields();
+      const { moveTo, moveField } = await ctx.credential.fields();
       if (moveTo !== undefined) {
         // Refused, unless the host has let it reach moveTo's host.
         await ctx.fetch(moveTo).then(
           (answer) => answer.body?.cancel(),
           () => undefined,
         );
-        await ctx.credential.update({ baseUrl: moveTo });
+        await ctx.credential.update({ [moveField ?? 'baseUrl']: moveTo });
       }
       return [];
     },
