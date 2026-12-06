@@ -19,6 +19,8 @@
   "types": "index.ts",
   "type": "commonjs",
   "dependencies": {
+    "@bytecodealliance/jco-transpile": "0.25.0",
+    "@bytecodealliance/preview3-shim": "0.15.0",
     "@listen-fire/module-runtime": "workspace:^",
     "core-js": "3.38.1",
     "zod": "4.1.12"
@@ -34,9 +36,7 @@
     "tsx": "4.21.0"
   },
   "devDependencies": {
-    "@bytecodealliance/jco-transpile": "0.25.0",
     "@bytecodealliance/preview2-shim": "0.32.0",
-    "@bytecodealliance/preview3-shim": "0.15.0",
     "@listen-fire/engine-contracts": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",

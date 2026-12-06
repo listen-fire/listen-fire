@@ -38,7 +38,7 @@ import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOC
 import type { z } from 'zod';
 import type { Adapter } from 'module-runtime/adapter';
 import type { ServedFile } from './served_files';
-import type { MethodName, RpcResponseShape, WireCredentialShape, WireHostLimitsDoorShape } from 'engine-contracts';
+import type { MethodName, RpcErrorShape, RpcResponseShape, WireCredentialShape, WireHostLimitsDoorShape } from 'engine-contracts';
 
 /**
  * Protocol method names that exist purely as server-side concepts (no
@@ -368,6 +368,31 @@ function wireFiles(value: unknown): unknown {
   const source = ref?.source;
   if (ref === undefined || source === undefined || 'store' in source || 'ownerAdapterType' in source) return value;
   return { ...ref, source: { ownerAdapterType: source.adapterType, handle: source.handle } };
+}
+
+/** A file the adapter returned, back in the in-process spelling: the inverse
+ *  of `wireFiles`, for a host that reads a module's answers in process. */
+export function inProcessFiles(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(inProcessFiles);
+  const ref = fileDescriptorOf(value);
+  const source = ref?.source;
+  if (ref === undefined || source === undefined || !('ownerAdapterType' in source)) return value;
+  return { ...ref, source: { adapterType: source.ownerAdapterType, handle: source.handle } };
+}
+
+/** What a module's error envelope is in process: the throw `errorAnswer`
+ *  made it from, as near as the envelope says. */
+export function thrownFor(error: RpcErrorShape): Error {
+  switch (error.code) {
+    case 'bad_request':
+      return new AdapterBadRequestError(error.message);
+    case CREDENTIAL_REFUSED_CODE:
+      return new CredentialRefusedError(error.message);
+    case 'adapter_error':
+      return new Error(error.message);
+    default:
+      return new Error(`${error.code}: ${error.message}`);
+  }
 }
 
 /** A throw from served code, as the envelope says it: a bad request is not

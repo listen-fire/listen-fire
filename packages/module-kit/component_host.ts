@@ -1,0 +1,579 @@
+// A module built as a WebAssembly component, loaded in this process as an
+// ordinary adapter: the same file `listen-fire` runs. jco turns the component
+// into JavaScript in memory (once per file, for the process's life), and one
+// instance of it serves every tenant and call, calls overlapping on it as its
+// `handle` waits (JSPI). Each adapter method a host calls becomes one adapter
+// protocol envelope handed to `handle`, carrying the connection's credential and
+// settings; the answer comes back as the method's result, or as the error the
+// module threw. A trap answers its call as a crashed module, and the next call
+// starts a fresh instance. What the component reaches outside itself is in
+// `component_imports.ts`.
+//
+// Loading needs Node's WebAssembly JSPI (`WebAssembly.Suspending`), unflagged
+// from Node 24.20. Nothing is installed or written while loading: jco
+// transpiles without its optimiser, the only step of it that writes files.
+
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { basename, resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+
+import {
+  CREDENTIAL_REFUSED_CODE,
+  METHODS,
+  PROTOCOL_VERSION,
+  RpcResponse,
+  protocolStanding,
+  triggerTypeSchema,
+  unsupportedAssociation,
+  type AdapterManifest,
+  type EventSubscriptionRefresh,
+  type EventSubscriptionRegistration,
+  type ExternalRecordRef,
+  type MethodName,
+  type ParentAssociation,
+  type UpdateResult,
+  type WireManifestResultShape,
+} from 'engine-contracts';
+import { LANGUAGE_VERSION } from 'movement-lang';
+import { z } from 'zod';
+
+import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
+import { inProcessFiles, thrownFor } from './adapter_protocol';
+import { componentImports, duringCall, hostsOfBaseUrl, SUSPENDING_IMPORTS, type HttpShim } from './component_imports';
+import { memoryKv } from './embed';
+import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
+
+export interface ComponentLoading {
+  /** The hosts the module's package declares (`lf.reaches`): reached over
+   *  HTTPS on the default port only. A call's own base URL (its
+   *  `ctx.config.baseUrlOverride`, its credential's `baseUrl`) is reached too. */
+  reaches?: readonly string[];
+}
+
+/** One call of the component's `handle`. */
+export interface ComponentRequest {
+  envelope: string;
+  /** What the call is, as a crash names it. Default `handle`. */
+  method?: string;
+  /** The `baseUrl` field of the credential the envelope carries. */
+  credentialBaseUrl?: string;
+}
+
+/** A component's one instance, called as a module whose context is `ctx`. */
+export interface LoadedComponent {
+  /** The file's name without `.wasm`: how errors and logs name the module. */
+  readonly name: string;
+  /** `handle(ctx.config.tenant, envelope)`, lent `ctx`'s fetch, log and base URL. */
+  call(ctx: ModuleContext, request: ComponentRequest): Promise<string>;
+}
+
+// ── Loading ─────────────────────────────────────────────────────────────────
+
+function isObject(value: unknown): value is object {
+  return (typeof value === 'object' || typeof value === 'function') && value !== null;
+}
+
+// A trap comes from Node's own realm, which a test runner's `instanceof Error` does not recognise.
+function traceOf(trap: unknown): string {
+  const stack: unknown = isObject(trap) ? Reflect.get(trap, 'stack') : undefined;
+  return typeof stack === 'string' ? stack : String(trap);
+}
+
+function member(value: unknown, name: string, what: string): unknown {
+  const found: unknown = isObject(value) ? Reflect.get(value, name) : undefined;
+  if (found === undefined) throw new Error(`${what} has no ${name}`);
+  return found;
+}
+
+function callable(value: unknown, name: string, what: string): (...args: unknown[]) => unknown {
+  const fn = member(value, name, what);
+  if (typeof fn !== 'function') throw new Error(`${what}'s ${name} is not a function`);
+  return (...args) => Reflect.apply(fn, value, args);
+}
+
+function constructible(value: unknown, name: string, what: string): (...args: unknown[]) => unknown {
+  const type = member(value, name, what);
+  if (typeof type !== 'function') throw new Error(`${what}'s ${name} is not a class`);
+  return (...args) => Reflect.construct(type, args);
+}
+
+/** A Node with JSPI, or a refusal naming the Node it needs. */
+function requireJspi(): void {
+  if (typeof Reflect.get(WebAssembly, 'Suspending') !== 'function' || typeof Reflect.get(WebAssembly, 'promising') !== 'function') {
+    throw new Error(
+      `a WebAssembly module needs WebAssembly JSPI, which this Node (${process.versions.node}) does not have: run it on Node 24.20 or later`,
+    );
+  }
+}
+
+/** Node's own `require` and `import()`: a test runner's module system (jest's)
+ *  lends neither, and both are what the ES modules below load through. */
+function nodeLoader(): { resolve(specifier: string): string; importEsm(specifier: string): Promise<unknown>; compileWasm(bytes: Uint8Array): unknown } {
+  const what = "this Node's module loader";
+  const nodeModule = callable(process, 'getBuiltinModule', 'process')('node:module');
+  const nodeRequire = callable(nodeModule, 'createRequire', what)(__filename);
+  if (typeof nodeRequire !== 'function') throw new Error(`${what} made no require`);
+  const native: unknown = Reflect.apply(nodeRequire, undefined, ['./native_import.cjs']);
+  const importEsm = callable(native, 'importEsm', 'native_import.cjs');
+  const compileWasm = callable(native, 'compileWasm', 'native_import.cjs');
+  const resolveFrom = callable(nodeRequire, 'resolve', what);
+  return {
+    resolve: (specifier) => {
+      const found = resolveFrom(specifier);
+      if (typeof found !== 'string') throw new Error(`${specifier} did not resolve`);
+      return found;
+    },
+    importEsm: async (specifier) => importEsm(specifier),
+    compileWasm: (bytes) => compileWasm(bytes),
+  };
+}
+
+interface Tools {
+  transpile(bytes: Uint8Array): Promise<{ files: ReadonlyMap<string, Uint8Array>; imports: readonly string[] }>;
+  importEsm(specifier: string): Promise<unknown>;
+  /** A core module, compiling: a promise of Node's own realm, which jco's
+   *  JavaScript tells from a module by its class. */
+  compileWasm(bytes: Uint8Array): unknown;
+  shim: HttpShim;
+}
+
+let tools: Promise<Tools> | undefined;
+
+/** jco's transpiler and preview3-shim's HTTP resource types, loaded once. */
+function loadTools(): Promise<Tools> {
+  tools ??= (async (): Promise<Tools> => {
+    const loader = nodeLoader();
+    const load = (specifier: string) => loader.importEsm(pathToFileURL(loader.resolve(specifier)).href);
+    const [jco, fields, request, response, error, stream] = await Promise.all([
+      load('@bytecodealliance/jco-transpile'),
+      load('@bytecodealliance/preview3-shim/http/fields'),
+      load('@bytecodealliance/preview3-shim/http/request'),
+      load('@bytecodealliance/preview3-shim/http/response'),
+      load('@bytecodealliance/preview3-shim/http/error'),
+      load('@bytecodealliance/preview3-shim/stream'),
+    ]);
+    const transpileBytes = callable(jco, 'transpileBytes', 'jco');
+    const HttpError = member(error, 'HttpError', 'preview3-shim');
+    const newHttpError = constructible(error, 'HttpError', 'preview3-shim');
+    const newStreamReader = constructible(stream, 'StreamReader', 'preview3-shim');
+    const Response = member(response, 'Response', 'preview3-shim');
+    const Request = member(request, 'Request', 'preview3-shim');
+    const shim: HttpShim = {
+      types: {
+        Fields: member(fields, 'Fields', 'preview3-shim'),
+        Request,
+        RequestOptions: member(request, 'RequestOptions', 'preview3-shim'),
+        Response,
+      },
+      httpError: (tag, message) => newHttpError(tag, message),
+      httpErrorFrom: (failure) => callable(HttpError, 'from', 'HttpError')(failure),
+      response: ({ status, headers, body }) => {
+        const entries = callable(fields, '_fieldsFromEntriesChecked', 'preview3-shim')(headers);
+        const contents = body === null ? null : newStreamReader(body);
+        const made = callable(Response, 'new', 'Response')(entries, contents, Promise.resolve({ tag: 'ok', val: null }));
+        const answer: unknown = Array.isArray(made) ? made[0] : undefined;
+        callable(answer, 'setStatusCode', 'a response')(status);
+        return answer;
+      },
+      schemeToString: callable(request, '_schemeToString', 'preview3-shim'),
+      consumeBody: (sent) => {
+        const consumed = callable(Request, 'consumeBody', 'Request')(sent, undefined);
+        return Array.isArray(consumed) ? (consumed[0] ?? null) : null;
+      },
+    };
+    return {
+      shim,
+      importEsm: loader.importEsm,
+      compileWasm: loader.compileWasm,
+      transpile: async (bytes) => {
+        const result = await transpileBytes(bytes, {
+          name: 'component',
+          instantiation: 'async',
+          asyncMode: 'jspi',
+          asyncImports: SUSPENDING_IMPORTS,
+          emitTypescriptDeclarations: false,
+        });
+        const files = new Map<string, Uint8Array>();
+        for (const [name, content] of Object.entries(member(result, 'files', "jco's transpilation") ?? {})) {
+          if (content instanceof Uint8Array) files.set(name, content);
+        }
+        const imports = member(result, 'imports', "jco's transpilation");
+        if (!Array.isArray(imports) || !imports.every((name) => typeof name === 'string')) throw new Error("jco's transpilation lists no imports");
+        return { files, imports };
+      },
+    };
+  })();
+  // A failed load is not kept: the next one tries again.
+  tools.catch(() => (tools = undefined));
+  return tools;
+}
+
+interface Transpiled {
+  imports: readonly string[];
+  instantiate(imports: Record<string, Record<string, unknown>>): Promise<unknown>;
+}
+
+const transpiled = new Map<string, Promise<Transpiled>>();
+
+/** `make()` once per key; a failure is not kept, so the next asks again. */
+function once<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
+  const known = cache.get(key);
+  if (known !== undefined) return known;
+  const made = make();
+  cache.set(key, made);
+  made.catch(() => cache.delete(key));
+  return made;
+}
+
+/** The component at `file` as jco's JavaScript, its core modules compiled once. */
+function transpile(file: string): Promise<Transpiled> {
+  return once(transpiled, file, async () => {
+    const bytes = await readFile(file).catch((error: unknown) => {
+      throw new Error(`the WebAssembly module ${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    const { transpile: run, importEsm, compileWasm } = await loadTools();
+    const { files, imports } = await run(bytes);
+    const code = files.get('component.js');
+    if (code === undefined) throw new Error(`jco wrote no JavaScript for ${file}`);
+    const generated = await importEsm(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+    const instantiate = callable(generated, 'instantiate', `jco's JavaScript for ${file}`);
+    const cores = new Map<string, unknown>();
+    const coreModule = (name: unknown): unknown => {
+      const core = typeof name === 'string' ? files.get(name) : undefined;
+      if (typeof name !== 'string' || core === undefined) throw new Error(`jco asked for a core module ${String(name)} it did not write`);
+      if (!cores.has(name)) cores.set(name, compileWasm(core));
+      return cores.get(name);
+    };
+    return { imports, instantiate: async (provided) => instantiate(coreModule, provided) };
+  });
+}
+
+const components = new Map<string, Promise<LoadedComponent>>();
+
+/**
+ * The component at `path`, its one instance made: refused by name when the
+ * file is missing, when this Node has no JSPI, or when it imports what this
+ * host does not lend. Loaded once per path and allowed hosts.
+ */
+export function loadComponent(path: string, options: ComponentLoading = {}): Promise<LoadedComponent> {
+  try {
+    requireJspi();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  const file = resolve(path);
+  const reaches = [...(options.reaches ?? [])];
+  return once(components, JSON.stringify([file, reaches]), () => instantiated(file, reaches));
+}
+
+type Handle = (tenant: string, envelope: string) => Promise<unknown>;
+
+async function instantiated(file: string, reaches: readonly string[]): Promise<LoadedComponent> {
+  const component = await transpile(file);
+  const imports = componentImports({ shim: (await loadTools()).shim, reaches });
+  const missing = component.imports.filter((name) => !Object.hasOwn(imports, name));
+  if (missing.length > 0) {
+    throw new Error(`the WebAssembly module ${file} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
+  }
+  const name = basename(file, '.wasm');
+  const fresh = async (): Promise<Handle> => {
+    const instance = await component.instantiate(imports).catch((error: unknown) => {
+      throw new Error(`the WebAssembly module ${file} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    const handle = callable(member(instance, 'adapter', `the WebAssembly module ${file}`), 'handle', `the WebAssembly module ${file}'s adapter`);
+    return async (tenant, envelope) => handle(tenant, envelope);
+  };
+  let current: Promise<Handle> | undefined;
+  const live = (): Promise<Handle> => {
+    const made = (current ??= fresh());
+    made.catch(() => {
+      if (current === made) current = undefined;
+    });
+    return made;
+  };
+  // Made as the component loads, so what it cannot be given is refused there.
+  await live();
+  return {
+    name,
+    async call(ctx, request) {
+      const instance = live();
+      const handle = await instance;
+      const method = request.method ?? 'handle';
+      const lent = {
+        fetch: ctx.fetch,
+        log: ctx.log,
+        ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}),
+        userHosts: [...hostsOfBaseUrl(ctx.config.baseUrlOverride), ...hostsOfBaseUrl(request.credentialBaseUrl)],
+      };
+      let answer: unknown;
+      try {
+        answer = await duringCall(lent, () => handle(ctx.config.tenant, request.envelope));
+      } catch (trap) {
+        // `handle` answers every module error as an envelope, so only a crash
+        // rejects, and the instance it crashed goes with it.
+        if (current === instance) current = undefined;
+        ctx.log.error(`module "${name}" crashed during "${method}": ${traceOf(trap)}`);
+        throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);
+      }
+      if (typeof answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
+      return answer;
+    },
+  };
+}
+
+// ── As an adapter module ────────────────────────────────────────────────────
+
+const modules = new Map<string, Promise<AdapterModuleDefinition>>();
+
+/** A context for the manifest read as the module loads: no tenant, nothing lent. */
+function loadingContext(): ModuleContext {
+  return moduleContext({
+    tenant: '',
+    credential: noCredential('the manifest is read with no credential'),
+    log: { debug: () => {}, info: () => {}, warn: (message) => console.warn(message), error: (message) => console.error(message) },
+    files: refusingFiles('the manifest is read with no files'),
+    kv: memoryKv(),
+    validateResults: false,
+  });
+}
+
+/** The component's own manifest, checked as a served module's is. */
+async function readManifest(component: LoadedComponent): Promise<WireManifestResultShape> {
+  const envelope = JSON.stringify({ protocolVersion: PROTOCOL_VERSION, method: 'manifest', cacheScopeId: '<manifest>', params: {} });
+  const body = answerOf(component.name, 'manifest', await component.call(loadingContext(), { envelope, method: 'manifest' }));
+  if (!body.ok) throw new Error(`module "${component.name}" refused its manifest: ${body.error.code} — ${body.error.message}`);
+  const standing = protocolStanding(body.result, { host: { name: '@listen-fire/module-kit', version: LANGUAGE_VERSION } });
+  if (!standing.ok) throw new Error(`module "${component.name}" refused: ${standing.message}`);
+  const manifest = METHODS.manifest.result.safeParse(body.result);
+  if (!manifest.success) throw new ModuleAnswerInvalid(component.name, 'manifest', issueOf(manifest.error));
+  if (manifest.data.plugins !== undefined) throw new Error(`module "${component.name}" is a plugin module: load it as plugins, not as an adapter`);
+  return manifest.data;
+}
+
+function issueOf(error: z.ZodError): string {
+  const issue = error.issues[0];
+  return issue ? `${issue.path.join('.') || '(result)'}: ${issue.message}` : 'invalid';
+}
+
+/** An answer off `handle`, as the protocol's response envelope. */
+function answerOf(module: string, method: string, answer: string) {
+  let json: unknown;
+  try {
+    json = JSON.parse(answer);
+  } catch {
+    throw new Error(`module "${module}" answered "${method}" with something that is not JSON`);
+  }
+  const body = RpcResponse.safeParse(json);
+  if (!body.success) throw new ModuleAnswerInvalid(module, method, `the response envelope: ${issueOf(body.error)}`);
+  return body.data;
+}
+
+/** The manifest as the host's catalog reads it. */
+function adapterManifestOf(module: string, wire: WireManifestResultShape): AdapterManifest {
+  const triggers = z.array(triggerTypeSchema).safeParse(wire.supportedTriggers);
+  if (!triggers.success) throw new ModuleAnswerInvalid(module, 'manifest', `supportedTriggers: ${issueOf(triggers.error)}`);
+  return {
+    adapterType: wire.adapterType,
+    // The wire carries no display name: a component is shown by its type, as
+    // a served module is.
+    displayName: wire.adapterType,
+    supportedTriggers: triggers.data,
+    methods: wire.methods,
+    ...(wire.credentials !== undefined && wire.credentials.length > 0 ? { declaredCredentials: wire.credentials.map((declared) => declared.name) } : {}),
+    ...(wire.description !== undefined ? { description: wire.description } : {}),
+    ...(wire.listenSettingsBecome !== undefined ? { listenSettingsBecome: wire.listenSettingsBecome } : {}),
+    ...(wire.listensLimitedBefore !== undefined ? { listensLimitedBefore: wire.listensLimitedBefore } : {}),
+    ...(wire.retiredSettings !== undefined ? { retiredSettings: wire.retiredSettings } : {}),
+    ...(wire.positionArgs !== undefined ? { positionArgs: wire.positionArgs } : {}),
+    ...(wire.introspectedSchema !== undefined ? { introspectedSchema: wire.introspectedSchema } : {}),
+    ...(wire.resendWindowSeconds !== undefined ? { resendWindowSeconds: wire.resendWindowSeconds } : {}),
+  };
+}
+
+/**
+ * The module built as the WebAssembly component at `path`, as an adapter
+ * module definition any host loads in process (`createEmbeddedHost`'s
+ * `modules`). Its manifest is read once, as it loads.
+ */
+export function loadComponentModule(path: string, options: ComponentLoading = {}): Promise<AdapterModuleDefinition> {
+  try {
+    requireJspi();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return once(modules, JSON.stringify([resolve(path), [...(options.reaches ?? [])]]), async () => {
+    const component = await loadComponent(path, options);
+    const manifest = await readManifest(component);
+    return {
+      kind: 'adapter',
+      name: component.name,
+      manifest: adapterManifestOf(component.name, manifest),
+      credentials: manifest.credentials ?? [],
+      ...(manifest.limits !== undefined ? { limits: manifest.limits } : {}),
+      ...(manifest.hostLimits === true ? { hostLimits: true } : {}),
+      ...(manifest.settings !== undefined ? { settings: manifest.settings } : {}),
+      ...(manifest.inbound !== undefined ? { inbound: manifest.inbound } : {}),
+      ...(manifest.poll !== undefined ? { poll: manifest.poll } : {}),
+      ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
+      ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
+      create: (ctx) => componentAdapter({ component, manifest, ctx }),
+    };
+  });
+}
+
+/** Optional members a host tests for (`if (adapter.edgesFrom)`): absent unless the manifest lists them. */
+const OPTIONAL_MEMBERS = [
+  'edgesFrom',
+  'preprocessInbound',
+  'listEventTypes',
+  'readRecord',
+  'describeOpaqueId',
+  'translateFilter',
+  'getDedupRules',
+  'resolveFileRef',
+  'invokeFieldFunction',
+  'linkRecords',
+  'unlinkRecords',
+  'ensureEventSubscription',
+  'removeEventSubscription',
+  'refreshEventSubscription',
+  'checkInbound',
+  'poll',
+  'runPeriodic',
+  'refreshCredential',
+] as const satisfies readonly MethodName[];
+
+async function* chunksOf(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    yield value;
+  }
+}
+
+/** The adapter `create(ctx)` answers: each method one envelope to `handle`. */
+function componentAdapter(input: { component: LoadedComponent; manifest: WireManifestResultShape; ctx: ModuleContext }): AdapterModuleMethods {
+  const { component, manifest, ctx } = input;
+  const module = component.name;
+  // This adapter instance is the run scope the module caches by.
+  const cacheScopeId = randomUUID();
+  const advertised = new Set(manifest.methods);
+
+  const send = async (method: MethodName, params: unknown) => {
+    const credential = ctx.credential.name === '' ? undefined : { name: ctx.credential.name, fields: await ctx.credential.fields() };
+    const settings = ctx.config.constructionArgs;
+    const envelope = JSON.stringify({
+      protocolVersion: PROTOCOL_VERSION,
+      method,
+      cacheScopeId,
+      params,
+      ...(credential !== undefined ? { credential } : {}),
+      ...(Object.keys(settings).length > 0 ? { settings } : {}),
+      ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
+    });
+    const body = answerOf(module, method, await component.call(ctx, { envelope, method, ...(credential?.fields.baseUrl !== undefined ? { credentialBaseUrl: credential.fields.baseUrl } : {}) }));
+    // Stored on a failure too: a rotated refresh token must not be lost.
+    if (body.credentialUpdate !== undefined) {
+      if (body.credentialUpdate.name !== ctx.credential.name) throw new Error(`module "${module}" answered an update for credential "${body.credentialUpdate.name}", which it was not sent`);
+      await ctx.credential.update(body.credentialUpdate.fields);
+    }
+    for (const line of body.cost ?? []) ctx.spend.charge(line);
+    return body;
+  };
+
+  /**
+   * One method's answer: its result checked by the protocol's schema for the
+   * method, or what the module threw. Sole sanctioned boundary `as`, the
+   * served-module client's (`RemoteAdapter.call`): the wire schemas mirror the
+   * in-process types structurally and more loosely, so a checked answer
+   * re-enters the type the method declares.
+   */
+  const ask = async <T>(method: MethodName, params: unknown): Promise<T> => {
+    let body = await send(method, params);
+    // The provider refused the token: refreshed once, as the host refreshes a
+    // served module's, when this host can.
+    if (!body.ok && body.error.code === CREDENTIAL_REFUSED_CODE && ctx.credential.refresh !== undefined) {
+      await ctx.credential.refresh();
+      body = await send(method, params);
+    }
+    if (!body.ok) throw thrownFor(body.error);
+    const result = METHODS[method].result.safeParse(body.result ?? null);
+    if (!result.success) throw new ModuleAnswerInvalid(module, method, issueOf(result.error));
+    return result.data as T;
+  };
+
+  const pageMethod = advertised.has('iterateRelatedPage') ? 'iterateRelatedPage' : 'iterateRelated';
+  const page = (related: object, cursor?: unknown) => ask<Awaited<ReturnType<NonNullable<AdapterModuleMethods['iterateRelatedPage']>>>>(pageMethod, { ...related, ...(cursor !== undefined ? { cursor } : {}) });
+
+  const adapter: AdapterModuleMethods = {
+    adapterType: manifest.adapterType,
+    supportedTriggers: adapterManifestOf(module, manifest).supportedTriggers,
+    ...(manifest.webhookEventTypeId !== undefined ? { webhookEventTypeId: manifest.webhookEventTypeId } : {}),
+    // Whether its graph has containers cannot be seen from here: assumed, as
+    // for a served module, since a wrong refusal costs a hop and a wrong
+    // describe costs a call per entry.
+    walksContainers: true,
+    runtimeCapabilities: () => manifest.runtimeCapabilities,
+    ...(advertised.has('awaitKeys') ? { arrivals: { awaitKeys: (keys) => ask('awaitKeys', keys) } } : {}),
+    listEntryPoints: () => ask('listEntryPoints', {}),
+    describe: (typeId) => ask('describe', { typeId }),
+    edgesFrom: (position, cursor) => ask('edgesFrom', { position, ...(cursor !== undefined ? { cursor } : {}) }),
+    resolveEntity: (query) => ask('resolveEntity', query),
+    getFieldValue: async (field) => inProcessFiles(await ask<unknown>('getFieldValue', field)),
+    getRelated: (related) => ask('getRelated', related),
+    ...(advertised.has('iterateRelated') || advertised.has('iterateRelatedPage')
+      ? {
+          iterateRelatedPage: (related, cursor) => page(related, cursor),
+          iterateRelated: async function* (related) {
+            for (let cursor: unknown = undefined, first = true; first || cursor !== undefined; first = false) {
+              const { items, nextCursor } = await page(related, cursor);
+              yield* items;
+              cursor = nextCursor ?? undefined;
+            }
+          },
+        }
+      : {}),
+    createRecord: (write) => ask('createRecord', write),
+    updateRecord: async (update) => {
+      const updated = await ask<UpdateResult | (ExternalRecordRef & { association?: ParentAssociation })>('updateRecord', update);
+      if ('notFound' in updated) return updated;
+      // Silence about the parent it was handed is no link: a write that named
+      // one fails rather than report an attach the module never claimed.
+      return { ...updated, association: updated.association ?? unsupportedAssociation(update) };
+    },
+    deleteRecord: (deletion) => ask('deleteRecord', deletion),
+    preprocessInbound: (inbound) => ask('preprocessInbound', inbound),
+    checkInbound: (inbound) => ask('checkInbound', inbound),
+    listEventTypes: () => ask('listEventTypes', {}),
+    readRecord: (read) => ask('readRecord', read),
+    describeOpaqueId: (opaque) => ask('describeOpaqueId', opaque),
+    translateFilter: (filter) => ask('translateFilter', filter),
+    getDedupRules: (rules) => ask('getDedupRules', rules),
+    invokeFieldFunction: (invocation) => ask('invokeFieldFunction', invocation),
+    linkRecords: (link) => ask('linkRecords', link),
+    unlinkRecords: (unlink) => ask('unlinkRecords', unlink),
+    ensureEventSubscription: async (subscription) => (await ask<EventSubscriptionRegistration | null>('ensureEventSubscription', subscription)) ?? undefined,
+    removeEventSubscription: async (subscription) => {
+      await ask('removeEventSubscription', subscription);
+    },
+    refreshEventSubscription: async (subscription) => (await ask<EventSubscriptionRefresh | null>('refreshEventSubscription', subscription)) ?? undefined,
+    // The wire answers a URL (bytes never ride an envelope); in process a file is its stream.
+    resolveFileRef: async (file) => {
+      const { url, contentType } = await ask<{ url: string; contentType?: string }>('resolveFileRef', file);
+      const response = await ctx.fetch(url);
+      if (!response.ok || response.body === null) throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
+      const type = contentType ?? response.headers.get('content-type') ?? undefined;
+      return { stream: Readable.from(chunksOf(response.body)), ...(type !== undefined ? { contentType: type } : {}) };
+    },
+    poll: (edge) => ask('poll', edge),
+    runPeriodic: async (task) => {
+      await ask('runPeriodic', task);
+    },
+    refreshCredential: () => ask('refreshCredential', {}),
+  };
+  for (const name of OPTIONAL_MEMBERS) if (!advertised.has(name)) Reflect.deleteProperty(adapter, name);
+  return adapter;
+}

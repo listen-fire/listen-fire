@@ -1,0 +1,227 @@
+// The embedded host over Airtable built as a WebAssembly component: the same
+// file `listen-fire` runs, loaded in this process as an ordinary adapter. A
+// tenant connected with its base URL at fake-channels reads a table's records
+// and creates one through it. The hello fixture proves what Airtable cannot
+// show cheaply: a host the package does not list is refused by name, two calls
+// overlap on one instance, a crash answers its call and the next call starts
+// afresh, and a Node without JSPI is refused by name.
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+
+import { loadComponent, loadComponentModule } from 'module-kit/component_host';
+import type { AdapterModuleDefinition, ModuleContext, ModuleLog } from 'module-kit';
+import { memoryKv, noCredential, refusingFiles, moduleContext } from 'module-kit';
+
+import { createEmbeddedHost } from '..';
+
+const REPO = resolve(__dirname, '../../..');
+const AIRTABLE = join(REPO, 'modules/airtable/dist/airtable.wasm');
+const HELLO = join(REPO, 'crates/module-component/tests/fixture/hello/hello.wasm');
+
+jest.setTimeout(60_000);
+
+interface Fake {
+  url: string;
+  json(path: string, body?: unknown): Promise<unknown>;
+  stop(): Promise<void>;
+}
+
+async function fakeChannels(): Promise<Fake> {
+  const cwd = mkdtempSync(join(tmpdir(), 'lf-embed-component-fake-'));
+  const child: ChildProcess = spawn(process.execPath, [join(REPO, 'packages/fake-channels/bin/fake-channels.cjs')], {
+    cwd,
+    env: { ...process.env, FAKE_CHANNELS_PORT: '0' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = new Promise<void>((done) => child.once('exit', () => done()));
+  const url = await new Promise<string>((found, failed) => {
+    if (child.stdout === null) return failed(new Error('fake-channels has no stdout'));
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
+      if (port !== undefined) found(`http://127.0.0.1:${port}`);
+    });
+    void exited.then(() => failed(new Error('fake-channels exited before listening')));
+  });
+  const json = async (path: string, body?: unknown): Promise<unknown> => {
+    const answer = await fetch(`${url}${path}`, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect(answer.status).toBe(200);
+    return answer.json();
+  };
+  return { url, json, stop: async () => (child.kill('SIGTERM'), exited) };
+}
+
+const SILENT: ModuleLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+
+describe('a WebAssembly component in the embedded host', () => {
+  let fake: Fake;
+  let airtable: AdapterModuleDefinition;
+
+  beforeAll(async () => {
+    fake = await fakeChannels();
+    airtable = await loadComponentModule(AIRTABLE, { reaches: ['api.airtable.com'] });
+  });
+  afterAll(async () => {
+    await fake.stop();
+  });
+
+  it("reads a table's records and creates one, for a tenant whose base URL is the fake's", async () => {
+    await fake.json('/admin/airtable/seed', {
+      entities: [{ entity_type: 'record:appTEST001:tblCOMPANIES', id: 'recINITECH', data: { id: 'recINITECH', createdTime: '2026-12-01T00:00:00.000Z', fields: { Name: 'Initech', Stage: 'Open' } } }],
+    });
+    const requested: string[] = [];
+    const host = createEmbeddedHost({
+      modules: [{ module: airtable, package: '@lf/airtable' }],
+      // The embedder's fetch: every request the component sends passes through
+      // it. An embedded connection is positioned by its host, not its program.
+      moduleHost: () => ({
+        log: SILENT,
+        constructionArgs: { base: 'Pipeline Tracker' },
+        fetch: (input, init) => {
+          requested.push(String(input));
+          return fetch(input, init);
+        },
+      }),
+    });
+    await host.connect('acme', { name: 'crm_key', module: airtable, credential: { access_token: 'fake', baseUrl: `${fake.url}/airtable` } });
+    const source = `import { \`@lf/airtable\` as airtable } from adapters
+import { crm_key } from credentials
+
+crm = connect airtable using crm_key
+
+function file(run: <manual-[:Invocations]->>) {
+  seeded = only(crm-[c:Companies WHERE c.Name == "Initech"]->)
+  if (exists(seeded)) {
+    write crm-[:Companies]-> { unique by (Name)
+      Name: "\${seeded.Name} \${run.Text}" }
+  }
+}
+
+listen to manual-[:Invocations]-> fire file
+`;
+    const saved = await host.save('acme', { name: 'file', source });
+    expect(saved.saved ? [] : saved.problems).toEqual([]);
+
+    const [ran, ...more] = await host.run('acme', { program: 'file', text: 'by hand' });
+    expect(more).toEqual([]);
+    expect(ran?.outcome).toMatchObject({ ok: true, parked: false });
+    const stored = JSON.stringify(await fake.json('/airtable/v0/appTEST001/tblCOMPANIES'));
+    expect(stored).toMatch(/Initech by hand/);
+    expect(requested.length).toBeGreaterThan(0);
+    expect(requested.every((url) => url.startsWith(`${fake.url}/airtable/`))).toBe(true);
+  });
+});
+
+/** A server answering each request with its path, once `together` requests are in. */
+async function holding(together: number): Promise<{ url: string; requests: () => number; close: () => void }> {
+  const waiting: Array<() => void> = [];
+  let requests = 0;
+  const server = createServer((request, response) => {
+    requests++;
+    waiting.push(() => response.end(`hi ${request.url ?? ''}`));
+    if (waiting.length >= together) waiting.splice(0).forEach((send) => send());
+  });
+  await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests: () => requests,
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+/** The hello fixture answers its own envelope (not the adapter protocol's), so
+ *  it is called through the loaded component itself rather than an adapter. */
+describe('the hello fixture through the loader', () => {
+  const envelope = (fields: Record<string, unknown>) => ({ envelope: JSON.stringify(fields) });
+  const context = (overrides: Partial<Parameters<typeof moduleContext>[0]> = {}): ModuleContext =>
+    moduleContext({
+      tenant: 'acme',
+      credential: noCredential('hello declares none'),
+      log: SILENT,
+      files: refusingFiles('none'),
+      kv: memoryKv(),
+      validateResults: false,
+      ...overrides,
+    });
+
+  it('refuses a host the package does not list, by name, once', async () => {
+    const server = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, { reaches: ['api.airtable.com'] });
+      const answer = JSON.parse(await hello.call(context(), envelope({ url: `${server.url}/hello`, retrying: true })));
+      expect(answer).toMatchObject({ code: 'LF_POLICY_REFUSAL', attempts: 1 });
+      expect(answer.error).toMatch(/may not reach 127\.0\.0\.1/);
+      expect(server.requests()).toBe(0);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("reaches the host of the call's own base URL, on any scheme and port, through its ctx.fetch", async () => {
+    const server = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, { reaches: [] });
+      const seen: string[] = [];
+      const ctx = context({ baseUrlOverride: server.url, fetch: (input, init) => (seen.push(String(input)), fetch(input, init)) });
+      expect(await hello.call(ctx, envelope({ config: true }))).toBe(server.url);
+      expect(await hello.call(ctx, envelope({ url: `${server.url}/hello` }))).toBe('hi /hello');
+      expect(seen).toEqual([`${server.url}/hello`]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('takes two calls at once on one instance, each through its own ctx.fetch', async () => {
+    const server = await holding(2);
+    try {
+      const hello = await loadComponent(HELLO, { reaches: [] });
+      const through = (tenant: string, seen: string[]) =>
+        context({ tenant, baseUrlOverride: server.url, fetch: (input, init) => (seen.push(String(input)), fetch(input, init)) });
+      const a: string[] = [];
+      const b: string[] = [];
+      // The server answers neither until both are in: calls that cannot overlap time out.
+      const answers = await Promise.race([
+        Promise.all([
+          hello.call(through('acme', a), envelope({ url: `${server.url}/a` })),
+          hello.call(through('globex', b), envelope({ url: `${server.url}/b` })),
+        ]),
+        new Promise<never>((_, late) => setTimeout(() => late(new Error('the second call never started while the first waited')), 20_000).unref()),
+      ]);
+      expect(answers).toEqual(['hi /a', 'hi /b']);
+      expect([a, b]).toEqual([[`${server.url}/a`], [`${server.url}/b`]]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('answers a crash as a crashed module, and the next call starts afresh', async () => {
+    const hello = await loadComponent(HELLO, { reaches: [] });
+    expect(await hello.call(context(), envelope({ count: true }))).toBe('1');
+    expect(await hello.call(context(), envelope({ count: true }))).toBe('2');
+    await expect(hello.call(context(), envelope({ trap: true }))).rejects.toThrow(/crashed during "handle".*starts afresh on the next call/);
+    expect(await hello.call(context(), envelope({ count: true }))).toBe('1');
+  });
+
+  it('refuses a missing file by name', async () => {
+    await expect(loadComponentModule(join(REPO, 'modules/airtable/dist/nothing.wasm'))).rejects.toThrow(/nothing\.wasm.*no such file/);
+  });
+
+  it('refuses a Node without JSPI by name', async () => {
+    const suspending = Reflect.get(WebAssembly, 'Suspending');
+    Reflect.deleteProperty(WebAssembly, 'Suspending');
+    try {
+      await expect(loadComponentModule(HELLO)).rejects.toThrow(/Node 24\.20 or later/);
+    } finally {
+      Reflect.set(WebAssembly, 'Suspending', suspending);
+    }
+  });
+});

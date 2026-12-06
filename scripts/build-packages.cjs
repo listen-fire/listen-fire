@@ -52,7 +52,7 @@ const PACKAGES = [
   { dir: 'packages/ocr-google' },
   // The component imports' declarations, which the component files' own
   // declarations reference.
-  { dir: 'packages/module-kit', assets: [/^component\/wasi\.d\.ts$/] },
+  { dir: 'packages/module-kit', assets: [/^component\/wasi\.d\.ts$/, /^native_import\.cjs$/] },
   // The embedded host: the engine's public entries and the module kit.
   { dir: 'packages/embed' },
   // The authoring tools over MCP: the handbook and the engine's public entries.
