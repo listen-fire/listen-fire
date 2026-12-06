@@ -52,7 +52,7 @@ export function componentAdapter(
     files: refusingFiles(notAvailable('files')),
     kv: refusingKv(notAvailable('kv')),
     identities: refusingIdentities(notAvailable('identities')),
-    pluginAnswers: { invalidatePluginAnswers: async () => refuse('pluginAnswers') },
+    pluginAnswers: { invalidatePluginAnswers: async () => refuse('host.invalidatePluginAnswers') },
     models: refusingModels(notAvailable('models')),
     ocr: { emptyBecause: notAvailable('ocr'), read: async () => refuse('ocr') },
     records: refusingRecords(notAvailable('records')),

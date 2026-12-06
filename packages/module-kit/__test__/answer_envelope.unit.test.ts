@@ -88,10 +88,13 @@ test('a component entry refuses kv by name', async () => {
   expect(answer).toEqual({ ok: false, error: { code: 'adapter_error', message: '`kv` is not available to a WebAssembly module yet', retryable: true } });
 });
 
-test.each(['identities', 'pluginAnswers'])('a component entry refuses %s by name', async (call) => {
+test.each([
+  ['identities', 'identities'],
+  ['pluginAnswers', 'host.invalidatePluginAnswers'],
+])('a component entry refuses %s by the name its author writes', async (typeId, written) => {
   const component = componentAdapter(definition, { log: () => undefined });
-  const answer = JSON.parse(await component.handle('t', JSON.stringify(envelope('describe', { typeId: call }))));
-  expect(answer).toMatchObject({ ok: false, error: { message: `\`${call}\` is not available to a WebAssembly module yet` } });
+  const answer = JSON.parse(await component.handle('t', JSON.stringify(envelope('describe', { typeId }))));
+  expect(answer).toMatchObject({ ok: false, error: { message: `\`${written}\` is not available to a WebAssembly module yet` } });
 });
 
 test('a component entry answers a malformed envelope as an error, not a throw', async () => {
