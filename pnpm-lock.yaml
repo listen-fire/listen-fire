@@ -1665,6 +1665,9 @@ importers:
       componentize-qjs:
         specifier: 0.6.1
         version: 0.6.1
+      core-js:
+        specifier: 3.38.1
+        version: 3.38.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../engine-contracts
@@ -8341,8 +8344,7 @@ snapshots:
 
   cookie@0.7.2: {}
 
-  core-js@3.38.1:
-    optional: true
+  core-js@3.38.1: {}
 
   core-util-is@1.0.3: {}
 

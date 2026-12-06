@@ -1,9 +1,9 @@
-// The WASI 0.3 imports `globals.ts` calls, as componentize-qjs hands them to a
-// component: an `option` is the value or `undefined`, a function returning a
-// top-level `result` returns the ok value or throws an error whose `payload`
-// is the error variant, and an async import returns a promise that may carry
-// `cancel()`. Only what `globals.ts` uses is declared; `../wit/deps/` has the
-// whole interfaces.
+// The imports `globals.ts` calls, the host's `log` and WASI 0.3, as
+// componentize-qjs hands them to a component: an `option` is the value or
+// `undefined`, a function returning a top-level `result` returns the ok value
+// or throws an error whose `payload` is the error variant, and an async import
+// returns a promise that may carry `cancel()`. Only what `globals.ts` uses is
+// declared; `../wit/deps/` has the whole interfaces.
 
 declare module 'wasi:http/types@0.3.0' {
   /** A component-model `future`'s reading end (componentize-qjs's `wit.Future`). */
@@ -65,4 +65,8 @@ declare module 'wasi:http/client@0.3.0' {
 declare module 'wasi:clocks/monotonic-clock@0.3.0' {
   /** Nanoseconds. */
   export function waitFor(howLong: bigint): Promise<void> & { cancel?(): void };
+}
+
+declare module 'lf:module/host@0.1.0' {
+  export function log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
 }
