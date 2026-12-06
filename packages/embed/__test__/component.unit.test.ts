@@ -399,7 +399,8 @@ describe('what a component hands its host', () => {
         ...overrides,
       }),
     );
-  const file = (url: string) => ({ ref: { __brand: 'FileRef' as const, name: 'report.pdf', url, source: { ownerAdapterType: 'reacher', handle: 'h1' } } });
+  // As the engine hands it: the owning instance, with its credential, which stays on this side.
+  const file = (url: string) => ({ ref: { __brand: 'FileRef' as const, name: 'report.pdf', url, source: { adapterType: 'reacher', credentialId: 'acme_reacher', handle: 'h1' } } });
 
   it('refuses a file at a host the component may not reach, by name, and never asks it', async () => {
     const unlisted = await holding(1);
