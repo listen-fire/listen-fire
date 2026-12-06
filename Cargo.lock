@@ -1170,6 +1170,7 @@ dependencies = [
  "listen-fire-checker",
  "listen-fire-engine",
  "listen-fire-language",
+ "listen-fire-module-component",
  "listen-fire-module-kit",
  "listen-fire-module-wire",
  "listen-fire-parser",

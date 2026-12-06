@@ -12,6 +12,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "wasm")]
+use std::rc::Rc;
+
+#[cfg(feature = "wasm")]
+use module_component::ComponentModule;
 
 use movement_parser::ast::{ImportSource, Statement};
 use serde::Deserialize;
@@ -74,6 +79,9 @@ pub struct ExternalManifest {
     /// A module (a path relative to the folder, or a package) served by
     /// `serve-module`.
     pub module: Option<String>,
+    /// A built-in module (`@lf/airtable`) run in process as the WebAssembly
+    /// component its package declares (`lf.component`).
+    pub component: Option<String>,
     pub auth: Option<Auth>,
     /// How its webhooks are signed when its manifest declares no `inbound`.
     pub webhook: Option<WebhookBlock>,
@@ -102,7 +110,12 @@ pub const MODULE_RUNTIME: &str = "node 22";
 impl ExternalManifest {
     /// First-party, or marked trusted in its install.
     pub fn is_trusted(&self) -> bool {
-        self.trusted || self.module.as_deref().is_some_and(|m| m.starts_with("@lf/"))
+        self.trusted || self.module_name().is_some_and(|m| m.starts_with("@lf/"))
+    }
+
+    /// The module it runs, served (`module`) or as a component (`component`).
+    pub fn module_name(&self) -> Option<&str> {
+        self.module.as_deref().or(self.component.as_deref())
     }
 
     /// The runtime listen-fire checks before starting it: its declared one, else a
@@ -156,7 +169,7 @@ impl External {
     /// `command:`, a `url:`, a local file `module: ./words.ts`), named by
     /// its name.
     pub fn package(&self) -> Option<&str> {
-        self.manifest.module.as_deref().filter(|module| !module.starts_with('.') && !module.starts_with('/'))
+        self.manifest.module_name().filter(|module| !module.starts_with('.') && !module.starts_with('/'))
     }
 
     /// How a program's `connect` names it: its package's name
@@ -214,9 +227,9 @@ fn scan_folders(externals_dir: &Path) -> Result<Vec<External>, String> {
         let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let manifest: ExternalManifest = serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         validate(&manifest).map_err(|issue| format!("{}: {issue}", file.display()))?;
-        let reaches = [manifest.command.is_some(), manifest.url.is_some(), manifest.module.is_some()].iter().filter(|r| **r).count();
+        let reaches = [manifest.command.is_some(), manifest.url.is_some(), manifest.module.is_some(), manifest.component.is_some()].iter().filter(|r| **r).count();
         if reaches != 1 {
-            return Err(format!("{}: an external needs exactly one of `command`, `url` or `module`", file.display()));
+            return Err(format!("{}: an external needs exactly one of `command`, `url`, `module` or `component`", file.display()));
         }
         found.push(External { dir, manifest });
     }
@@ -303,14 +316,39 @@ pub enum Reach {
     /// A module that is only a manifest, or one already running: listen-fire talks to its URL.
     Url(String),
     Process(ModuleProcess),
+    /// A module run in this process, as a WebAssembly component.
+    #[cfg(feature = "wasm")]
+    Component(Rc<ComponentModule>),
 }
 
 impl Reach {
-    /// Its address for one call, its process started when it is not up.
-    pub async fn lease(&self) -> Result<Lease, String> {
+    /// Where one call goes: its address, its process started when it is not
+    /// up, or its component.
+    pub async fn lease(&self) -> Result<Reached, String> {
         match self {
-            Reach::Url(url) => Ok(Lease::remote(url)),
-            Reach::Process(process) => process.lease().await,
+            Reach::Url(url) => Ok(Reached::Served(Lease::remote(url))),
+            Reach::Process(process) => process.lease().await.map(Reached::Served),
+            #[cfg(feature = "wasm")]
+            Reach::Component(module) => Ok(Reached::Component(module.clone())),
+        }
+    }
+}
+
+/// Where one call goes, held for the call.
+pub enum Reached {
+    /// Over adapter protocol 2's HTTP, to this address.
+    Served(Lease),
+    #[cfg(feature = "wasm")]
+    Component(Rc<ComponentModule>),
+}
+
+impl Reached {
+    /// The address a served module answers at; None for one in this process.
+    pub fn address(&self) -> Option<&str> {
+        match self {
+            Reached::Served(lease) => Some(&lease.address),
+            #[cfg(feature = "wasm")]
+            Reached::Component(_) => None,
         }
     }
 }
@@ -458,10 +496,10 @@ pub struct ModuleCall<'c> {
 /// `call` to a running module, saying whether a failure is the module's
 /// own answer or no answer at all.
 pub async fn rpc_reaching(running: &RunningExternal, call: ModuleCall<'_>) -> Result<Js, Unanswered> {
-    let lease = running.reach.lease().await.map_err(Unanswered::Unreachable)?;
+    let reached = running.reach.lease().await.map_err(Unanswered::Unreachable)?;
     let target = Target {
         external: &running.external,
-        base_url: &lease.address,
+        reached: &reached,
         declarations: &running.credential_declarations,
         methods: &running.methods,
         settings: &running.settings,
@@ -521,7 +559,7 @@ pub fn needed_externals(externals: Vec<External>, files: &[std::rc::Rc<Parsed>],
         }
         imported.extend(crate::secrets::Named::of(program).adapters().map(|adapter| (false, adapter)));
     }
-    let names = |e: &External, name: &str| e.manifest.name == name || e.manifest.module.as_deref() == Some(name);
+    let names = |e: &External, name: &str| e.manifest.name == name || e.manifest.module_name() == Some(name);
     let unnamed_plugin = imported.iter().any(|(plugin, name)| *plugin && !externals.iter().any(|e| names(e, name)));
     externals
         .into_iter()
@@ -562,8 +600,7 @@ pub async fn start_externals(project: &Project, externals: &[External], credenti
         if let (Some(runtime), None) = (external.manifest.runtime(), &external.manifest.url) {
             crate::module_hosts::check_runtime(&external.manifest.name, runtime)?;
         }
-        let install = install_of(credentials, &external.manifest.name);
-        reaches.push(reach(project, external, install_field(install, BASE_URL_OVERRIDE_FIELD))?);
+        reaches.push(reach(project, external, credentials)?);
     }
     let started = movement_engine::executor::join_all(externals.iter().zip(reaches).map(|(external, reach)| start_external(external, reach, credentials, tenant)).collect()).await;
     let base = project.public_url.as_deref().or(crate::serve::host_url());
@@ -594,10 +631,10 @@ fn inbound_url(base: &str, running: &RunningExternal, credentials: &Credentials)
 async fn start_external(external: &External, reach: Reach, credentials: &Credentials, tenant: &str) -> Result<RunningExternal, String> {
     let name = &external.manifest.name;
     let install = install_of(credentials, name);
-    let lease = reach.lease().await?;
-    let target = Target { external, base_url: &lease.address, declarations: &[], methods: &[], settings: &[], limits: &crate::limiter::ModuleLimits::default(), inbound_url: None };
+    let reached = reach.lease().await?;
+    let target = Target { external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits: &crate::limiter::ModuleLimits::default(), inbound_url: None };
     let raw = call(&target, credentials, tenant, "manifest", json!({})).await?;
-    drop(lease);
+    drop(reached);
     crate::protocol::protocol_standing(&raw, &Speaker { name, slot: None, package: package_of(external) })?;
     let manifest = WireManifest::read(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if manifest.adapter_type != *name {
@@ -633,7 +670,7 @@ async fn start_external(external: &External, reach: Reach, credentials: &Credent
 /// The package an external serves, for a refusal to name: its built-in
 /// module's folder in the release's bundle, else its own folder.
 fn package_of(external: &External) -> Option<Package> {
-    let bundled = external.manifest.module.as_deref().and_then(bundled_module).map(PathBuf::from);
+    let bundled = external.manifest.module_name().and_then(bundled_module).map(PathBuf::from);
     Package::in_dir(bundled.as_deref().unwrap_or(&external.dir))
 }
 
@@ -882,13 +919,18 @@ fn module_env(env: &BTreeMap<String, String>, module_dir: &Path) -> BTreeMap<Str
     env.iter().map(|(k, v)| (k.clone(), v.replace("{lf}", &dir))).collect()
 }
 
-/// How `external` is reached: its URL, or the process listen-fire starts for it — a
-/// place in the shared host for a trusted module whose install sets only
-/// per-module settings, else a process of its own.
-fn reach(project: &Project, external: &External, base_url_override: Option<&str>) -> Result<Reach, String> {
+/// How `external` is reached: its URL, its component, or the process
+/// listen-fire starts for it — a place in the shared host for a trusted
+/// module whose install sets only per-module settings, else a process of its
+/// own.
+fn reach(project: &Project, external: &External, credentials: &Credentials) -> Result<Reach, String> {
     let name = &external.manifest.name;
     if let Some(url) = &external.manifest.url {
         return Ok(Reach::Url(url.clone()));
+    }
+    let base_url_override = install_field(install_of(credentials, name), BASE_URL_OVERRIDE_FIELD);
+    if let Some(component) = &external.manifest.component {
+        return component_reach(external, component, ComponentConfig { base_url_override, credentials, call_deadline: project.call_timeout });
     }
     let state_dir = project.lf_dir.join("externals").join(name);
     std::fs::create_dir_all(&state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
@@ -926,6 +968,117 @@ fn reach(project: &Project, external: &External, base_url_override: Option<&str>
     }
     let served = [serve, vec![module]].concat();
     Ok(Reach::Process(ModuleProcess::isolated(name, launch(&served, &external.dir, [host_env, own_env.into_iter().collect()].concat())?)))
+}
+
+/// What a component is run with, from the module's install and credentials.
+#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+struct ComponentConfig<'c> {
+    /// The install's `--base-url`, lent to the module as a served one's
+    /// MODULE_BASE_URL_OVERRIDE is.
+    base_url_override: Option<&'c str>,
+    /// Every credential's own base URL (a `baseUrl` field) is reachable too.
+    credentials: &'c Credentials,
+    call_deadline: std::time::Duration,
+}
+
+/// The credential field that points a module at another API root.
+#[cfg(feature = "wasm")]
+const CREDENTIAL_BASE_URL_FIELD: &str = "baseUrl";
+
+#[cfg(not(feature = "wasm"))]
+fn component_reach(external: &External, _component: &str, _config: ComponentConfig<'_>) -> Result<Reach, String> {
+    Err(format!("external \"{}\": this build of listen-fire has no WebAssembly support", external.manifest.name))
+}
+
+/// The module's component, loaded once for the whole program: every
+/// project that runs it, with the same hosts and base URL, shares one
+/// instance, so its caches outlive a call as a served module's do.
+#[cfg(feature = "wasm")]
+fn component_reach(external: &External, component: &str, config: ComponentConfig<'_>) -> Result<Reach, String> {
+    use std::collections::HashMap;
+    thread_local! {
+        static LOADED: std::cell::RefCell<HashMap<String, Rc<ComponentModule>>> = std::cell::RefCell::default();
+    }
+    let name = &external.manifest.name;
+    let declared = DeclaredComponent::of(name, component)?;
+    let credential_base_urls = config
+        .credentials
+        .iter()
+        .filter(|credential| credential.external == *name)
+        .filter_map(|credential| crate::secret_stores::current_fields(credential).remove(CREDENTIAL_BASE_URL_FIELD));
+    let own_base_urls = config.base_url_override.map(str::to_string).into_iter().chain(credential_base_urls);
+    let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
+    user.sort();
+    user.dedup();
+    let key = format!("{}\0{}\0{}\0{:?}", declared.path.display(), config.base_url_override.unwrap_or_default(), user.join(","), config.call_deadline);
+    if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
+        return Ok(Reach::Component(loaded));
+    }
+    let reaches = module_component::Reaches { declared: declared.reaches, user };
+    let module = ComponentModule::load(&declared.path, reaches)
+        .map_err(|error| format!("external \"{name}\": {error}"))?
+        .with_base_url_override(config.base_url_override.map(str::to_string))
+        .with_call_deadline(config.call_deadline);
+    let module = Rc::new(module);
+    LOADED.with_borrow_mut(|loaded| loaded.insert(key, module.clone()));
+    Ok(Reach::Component(module))
+}
+
+/// Whether `module` (`@lf/airtable`) is a built-in module whose package
+/// declares a WebAssembly component this build can run: `listen-fire
+/// connect` installs it as that component, built or not yet (running it
+/// refuses an unbuilt one, naming the build).
+pub fn ships_component(module: &str) -> bool {
+    cfg!(feature = "wasm")
+        && bundled_module(module).is_some_and(|folder| {
+            let manifest = std::fs::read(Path::new(&folder).join("package.json")).ok().and_then(|bytes| Js::parse(&bytes).ok());
+            manifest.is_some_and(|manifest| manifest.get("lf").and_then(|lf| lf.get("component")).and_then(Js::as_str).is_some())
+        })
+}
+
+/// What a built-in module's package declares of its component
+/// (`"lf": { "component", "reaches" }`).
+#[cfg(feature = "wasm")]
+struct DeclaredComponent {
+    path: PathBuf,
+    reaches: Vec<String>,
+}
+
+#[cfg(feature = "wasm")]
+impl DeclaredComponent {
+    /// `component` (`@lf/airtable`) in the release's modules: the file its
+    /// package names, which must be built. Running never builds it.
+    fn of(external: &str, component: &str) -> Result<DeclaredComponent, String> {
+        let Some(folder) = bundled_module(component) else {
+            return Err(format!(
+                "external \"{external}\": {}",
+                match component.starts_with("@lf/") {
+                    true => format!("{component} is not among this release's modules ({})", bundled_modules_root().map_or("none found".to_string(), |root| root.display().to_string())),
+                    false => format!("`component:` names a built-in module (`@lf/<name>`), not \"{component}\""),
+                }
+            ));
+        };
+        Self::in_folder(external, component, Path::new(&folder))
+    }
+
+    /// The component the package in `folder` declares.
+    fn in_folder(external: &str, component: &str, folder: &Path) -> Result<DeclaredComponent, String> {
+        let refuse = |why: String| format!("external \"{external}\": {why}");
+        let manifest_path = folder.join("package.json");
+        let manifest = std::fs::read(&manifest_path).map_err(|e| refuse(format!("{}: {e}", manifest_path.display())))?;
+        let manifest = Js::parse(&manifest).map_err(|e| refuse(format!("{}: {e}", manifest_path.display())))?;
+        let declared = manifest.get("lf");
+        let Some(file) = declared.and_then(|lf| lf.get("component")).and_then(Js::as_str) else {
+            return Err(refuse(format!("{component} declares no component (`lf.component` in {})", manifest_path.display())));
+        };
+        let reaches = declared.and_then(|lf| lf.get("reaches")).and_then(Js::as_array).map(|hosts| hosts.iter().filter_map(Js::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let path = folder.join(file);
+        if !path.is_file() {
+            let package = manifest.get("name").and_then(Js::as_str).unwrap_or(component);
+            return Err(refuse(format!("its component {} is not built: build it with `pnpm --filter {package} build:component`", path.display())));
+        }
+        Ok(DeclaredComponent { path, reaches })
+    }
 }
 
 /// Where the release's built-in modules live: `LF_MODULES_DIR`, else
@@ -1100,6 +1253,37 @@ mod tests {
             loop_depth: crate::project::DEFAULT_LOOP_DEPTH,
             resend_window: Default::default(),
         }
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_missing_component_file_names_the_build_command() {
+        let folder = std::env::temp_dir().join(format!("lf-unbuilt-component-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("package.json"), r#"{"name":"@listen-fire/airtable","lf":{"component":"dist/airtable.wasm","reaches":["api.airtable.com"]}}"#).unwrap();
+        let refusal = DeclaredComponent::in_folder("airtable", "@lf/airtable", &folder).err().unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+        assert!(refusal.starts_with("external \"airtable\": its component "), "{refusal}");
+        assert!(refusal.ends_with("dist/airtable.wasm is not built: build it with `pnpm --filter @listen-fire/airtable build:component`"), "{refusal}");
+    }
+
+    #[cfg(not(feature = "wasm"))]
+    #[test]
+    fn a_build_without_wasm_refuses_a_component_by_name() {
+        let external = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: airtable\ncomponent: \"@lf/airtable\"\n").unwrap() };
+        let config = ComponentConfig { base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1) };
+        let refusal = component_reach(&external, "@lf/airtable", config).err().unwrap();
+        assert_eq!(refusal, "external \"airtable\": this build of listen-fire has no WebAssembly support");
+    }
+
+    #[test]
+    fn an_external_runs_exactly_one_way() {
+        let dir = std::env::temp_dir().join(format!("lf-two-ways-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("airtable")).unwrap();
+        std::fs::write(dir.join("airtable").join(EXTERNAL_MANIFEST), "name: airtable\nmodule: \"@lf/airtable\"\ncomponent: \"@lf/airtable\"\n").unwrap();
+        let refusal = scan_folders(&dir).err().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(refusal.ends_with("an external needs exactly one of `command`, `url`, `module` or `component`"), "{refusal}");
     }
 
     fn installed(name: &str, kind: &str, module: Option<&str>) -> External {

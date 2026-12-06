@@ -97,6 +97,8 @@ fn hold_all(running: &[Rc<RunningExternal>], keep: Keep) -> Vec<Hold> {
         .filter_map(|r| match &r.reach {
             Reach::Process(process) => Some(process.hold(keep)),
             Reach::Url(_) => None,
+            #[cfg(feature = "wasm")]
+            Reach::Component(_) => None,
         })
         .collect()
 }
@@ -3093,6 +3095,8 @@ mod tests {
             .filter_map(|r| match &r.reach {
                 Reach::Process(process) => Some((r.external.manifest.name.clone(), process.clone())),
                 Reach::Url(_) => None,
+                #[cfg(feature = "wasm")]
+                Reach::Component(_) => None,
             })
             .collect()
     }

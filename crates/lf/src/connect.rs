@@ -46,7 +46,7 @@ pub fn process_env() -> Vec<(String, String)> {
 /// An installed external named by its name, its folder, or the module it serves.
 pub fn find_external(project: &Project, reference: &str) -> Result<Option<External>, String> {
     let folder = project.externals_dir.join(reference);
-    Ok(scan_externals(project)?.into_iter().find(|e| e.manifest.name == reference || e.manifest.module.as_deref() == Some(reference) || e.dir == folder))
+    Ok(scan_externals(project)?.into_iter().find(|e| e.manifest.name == reference || e.manifest.module_name() == Some(reference) || e.dir == folder))
 }
 
 /// What one external's manifest answer says that these commands read.
@@ -79,10 +79,11 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
     let mut modules = Vec::new();
     for external in &installed {
         let name = &external.manifest.name;
-        let how = match (&external.manifest.module, &external.manifest.url) {
-            (Some(module), _) => format!("module {module}"),
-            (None, Some(url)) => format!("at {url}"),
-            (None, None) => "command".to_string(),
+        let how = match (&external.manifest.module, &external.manifest.component, &external.manifest.url) {
+            (Some(module), _, _) => format!("module {module}"),
+            (None, Some(component), _) => format!("component {component}"),
+            (None, None, Some(url)) => format!("at {url}"),
+            (None, None, None) => "command".to_string(),
         };
         let install = install_of(&credentials, name);
         let install_text = match install {
@@ -91,7 +92,7 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
         };
         let users: Vec<&str> = credentials.iter().filter(|c| c.external == *name && c.binding != Binding::Install).map(|c| c.name.as_str()).collect();
         let users_text = if users.is_empty() { "none".to_string() } else { users.join(", ") };
-        let description = external.manifest.module.as_deref().and_then(described);
+        let description = external.manifest.module_name().and_then(described);
         let mut facts = obj! {
             "name" => Js::str(name),
             "kind" => Js::str("external"),
@@ -128,7 +129,7 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
             },
         });
     }
-    let installed_modules: BTreeSet<&str> = installed.iter().filter_map(|e| e.manifest.module.as_deref()).collect();
+    let installed_modules: BTreeSet<&str> = installed.iter().filter_map(|e| e.manifest.module_name()).collect();
     for name in module_packages(&project.root) {
         if !installed_modules.contains(name.as_str()) {
             let description = described(&name);
@@ -755,6 +756,7 @@ async fn install_external(project: &Project, reference: &str, interview: &mut In
     // A path is kept absolute: the manifest is read from the external's folder.
     let module = if reference.starts_with('.') { project.root.join(reference).display().to_string() } else { reference.to_string() };
     let body = match &url {
+        None if crate::externals::ships_component(&module) => format!("name: {}\ncomponent: {}\n", yaml_scalar(&name), yaml_scalar(&module)),
         None => format!("name: {}\nmodule: {}\n", yaml_scalar(&name), yaml_scalar(&module)),
         Some(url) => format!("name: {}\nurl: {}\nauth:\n  kind: bearer\n  field: {SERVER_SECRET_FIELD}\n", yaml_scalar(&name), yaml_scalar(url)),
     };

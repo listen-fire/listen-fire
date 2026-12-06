@@ -707,10 +707,10 @@ impl SessionReader<'_> {
         let secrets = self.session.secrets();
         let credentials = secrets.credentials();
         let carried = install.filter(|install| matches!(install.binding, Binding::Credential(_)));
-        let lease = running.reach.lease().await.map_err(Unanswered::Unreachable)?;
+        let reached = running.reach.lease().await.map_err(Unanswered::Unreachable)?;
         let target = Target {
             external: &running.external,
-            base_url: &lease.address,
+            reached: &reached,
             declarations: &running.credential_declarations,
             methods: &running.methods,
             settings: &running.settings,
@@ -780,10 +780,10 @@ impl Reader for SessionReader<'_> {
         let secrets = self.session.secrets();
         let credentials = secrets.credentials();
         let carried = carried_credential(credentials, external, install);
-        let lease = running.reach.lease().await.map_err(Unanswered::Unreachable)?;
+        let reached = running.reach.lease().await.map_err(Unanswered::Unreachable)?;
         let target = Target {
             external: &running.external,
-            base_url: &lease.address,
+            reached: &reached,
             declarations: &running.credential_declarations,
             methods: &running.methods,
             settings: &running.settings,

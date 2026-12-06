@@ -4,6 +4,7 @@
 // unknown field and an unknown choice in a write and in a WHERE comparison,
 // and accepts a known one; `listen-fire run` writes a known one into the named base.
 
+import './no_module_process';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';

@@ -152,7 +152,7 @@ pub async fn open_checking_in(project: &Project, scope: Scope) -> Result<Opened,
 pub async fn open_checking_of(project: &Project, program: &MovementFile) -> Result<Opened, String> {
     let parsed = Parsed::of(program);
     let externals = scan_externals(project)?;
-    let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module.as_deref() == Some(module)));
+    let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module_name() == Some(module)));
     let all_installed = parsed.program.as_ref().is_ok_and(|program| crate::secrets::Named::of(program).adapters().all(|module| installed(&module)));
     open_reading(project, if all_installed { Scope::Used } else { Scope::Held }, Some(program)).await
 }
@@ -347,7 +347,7 @@ fn connection_filter<'a>(running: &'a RunningExternal, key: &'a str) -> impl Fn(
     let construction_args = position_construction_args(running);
     move |construction: &Construction| {
         let args: Args = JsMap(construction.args.iter().cloned().collect());
-        (manifest.name == construction.adapter || manifest.module.as_deref() == Some(construction.adapter.as_str()))
+        (manifest.name == construction.adapter || manifest.module_name() == Some(construction.adapter.as_str()))
             && instance_schema_key(construction.credential.as_deref(), Some(&position_key(&construction_args, Some(&args)))) == key
     }
 }
@@ -405,7 +405,7 @@ fn positions_of<'a>(running: &RunningExternal, imported: &'a Imported) -> Vec<(&
     }
     let manifest = &running.external.manifest;
     let mut positions = Vec::new();
-    for construction in imported.constructions.iter().filter(|c| manifest.name == c.adapter || manifest.module.as_deref() == Some(c.adapter.as_str())) {
+    for construction in imported.constructions.iter().filter(|c| manifest.name == c.adapter || manifest.module_name() == Some(c.adapter.as_str())) {
         let args: Args = JsMap(construction.args.iter().cloned().collect());
         let key = position_key(&construction_args, Some(&args));
         let Some(settings) = running.position_settings(&construction.args).filter(|_| !key.is_empty()) else { continue };

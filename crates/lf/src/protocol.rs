@@ -234,12 +234,39 @@ pub async fn post_rpc_carrying(call: Call<'_>, carried: Carried) -> Answered {
     let (method, base_url, limit) = (call.method.to_string(), call.base_url.to_string(), crate::module_hosts::call_timeout());
     // A call that outlasts the limit fails as an unreachable one does: the
     // run's own retry and failure path takes it from there.
-    let answer = tokio::time::timeout(limit, post(call, carried, &mut beside)).await.unwrap_or_else(|_| {
-        Err(RpcError::Unreachable(format!(
-            "Remote adapter at {base_url} did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)",
-            limit.as_secs()
-        )))
-    });
+    let answer = tokio::time::timeout(limit, post(call, carried, &mut beside))
+        .await
+        .unwrap_or_else(|_| Err(not_answered_within(&base_url, &method, limit)));
+    Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
+}
+
+fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration) -> RpcError {
+    RpcError::Unreachable(format!(
+        "Remote adapter at {base_url} did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)",
+        limit.as_secs()
+    ))
+}
+
+/// The same call to a module run in this process as a WebAssembly
+/// component: the same envelope in, the same answer read. A trap, or a call
+/// past `callTimeout`, fails as an unreachable process does, and the module
+/// starts afresh on the next call. `module` names it on the lines it logs.
+#[cfg(feature = "wasm")]
+pub async fn call_component_carrying(component: &module_component::ComponentModule, module: &str, call: Call<'_>, carried: Carried) -> Answered {
+    use module_component::ComponentError;
+    let mut beside = Beside::default();
+    let body = request_body(&call, carried).to_string();
+    let answer = match component.call(call.team_id, body.as_bytes()).await {
+        Ok(bytes) => read_answer(&call, &bytes, &mut beside),
+        Err(ComponentError::TimedOut(limit)) => Err(not_answered_within(call.base_url, call.method, limit)),
+        Err(error @ (ComponentError::Load(_) | ComponentError::Crashed(_))) => {
+            Err(RpcError::Unreachable(format!("Remote adapter at {} could not be reached for method \"{}\": {error}", call.base_url, call.method)))
+        }
+    };
+    // As serve-module writes a module's log: one JSON line each, on stderr.
+    for line in component.take_logs() {
+        eprintln!("{}", json!({ "level": line.level, "module": module, "message": line.message }));
+    }
     Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
 }
 
@@ -263,10 +290,8 @@ pub async fn envelope_headers(team_id: &str, bearer: Option<&str>, auth: Option<
     Ok(headers)
 }
 
-async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<Js, RpcError> {
-    let unreachable = |e: &dyn std::fmt::Display| {
-        RpcError::Unreachable(format!("Remote adapter at {} could not be reached for method \"{}\": {e}", call.base_url, call.method))
-    };
+/// The request envelope a call sends.
+fn request_body(call: &Call<'_>, carried: Carried) -> serde_json::Value {
     let mut body = json!({
         "protocolVersion": PROTOCOL_VERSION,
         "method": call.method,
@@ -278,13 +303,26 @@ async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<J
             body[key] = value;
         }
     }
+    body
+}
+
+async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<Js, RpcError> {
+    let unreachable = |e: &dyn std::fmt::Display| {
+        RpcError::Unreachable(format!("Remote adapter at {} could not be reached for method \"{}\": {e}", call.base_url, call.method))
+    };
+    let body = request_body(&call, carried);
     let headers = envelope_headers(call.team_id, call.bearer, call.auth.as_ref()).await.map_err(|e| unreachable(&e))?;
     let answer = crate::module_transport::post(call.base_url, &headers, body.to_string().into_bytes()).await.map_err(|e| unreachable(&e))?;
     if !(200..300).contains(&answer.status) {
         return Err(RpcError::Transport { status: answer.status, method: call.method.to_string() });
     }
-    let bytes = answer.body;
-    let envelope = Js::parse(&bytes).map_err(|e| {
+    read_answer(&call, &answer.body, beside)
+}
+
+/// The module's answer envelope: its result or its error, with what it
+/// says beside them (a credential update, a throttle, a cost) kept.
+fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js, RpcError> {
+    let envelope = Js::parse(bytes).map_err(|e| {
         RpcError::Shape(format!("Remote adapter \"{}\" answered \"{}\" with a body that is not JSON: {e}", call.base_url, call.method))
     })?;
     beside.update = envelope.get("credentialUpdate").cloned();

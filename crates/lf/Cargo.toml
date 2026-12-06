@@ -38,7 +38,7 @@ required-features = ["cli"]
 # client, no sign-in flow, no inbound doors), the host to embed or to run
 # `listen-fire check` and a manual run with. Each omitted piece refuses by name when a
 # project asks for it.
-default = ["cli", "anthropic", "oauth", "postgres", "serve", "pdf"]
+default = ["cli", "anthropic", "oauth", "postgres", "serve", "pdf", "wasm"]
 cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify"]
 # HTTPS out, pure-Rust TLS: the pieces below that speak to a provider, a token
 # endpoint or a database over TLS need it; nothing else does.
@@ -53,6 +53,10 @@ postgres = ["cli", "tls", "dep:tokio-postgres"]
 serve = ["cli", "hyper/server"]
 # A PDF's own text layer (src/pdf_text.rs), read before the ocr slot is asked.
 pdf = ["cli", "dep:lopdf", "dep:libc"]
+# A module built as a WebAssembly component (`component:`), run in process on
+# wasmtime (crates/module-component). It raises the build's Rust floor to
+# that crate's.
+wasm = ["cli", "tls", "dep:module-component"]
 
 # `cargo binstall listen-fire` fetches the release tarball (lf-release.yml's
 # Archive step) instead of compiling; the tarball nests everything in one directory.
@@ -75,6 +79,8 @@ movement-engine = { package = "listen-fire-engine", version = "0.16.5", path = "
 # Adapter protocol 2's envelope, JSON in JavaScript's key order and the
 # result checks: shared with the module kit (crates/module-kit).
 module-wire = { package = "listen-fire-module-wire", version = "0.13.0", path = "../module-wire", optional = true }
+# A module built as a WebAssembly component, run in process.
+module-component = { package = "listen-fire-module-component", version = "0.1.0", path = "../module-component", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 # As the parser's. `preserve_order` must stay off: features unify across the
 # workspace, and a `Value`'s JSON is sorted only while it is off.

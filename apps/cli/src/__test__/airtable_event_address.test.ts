@@ -3,6 +3,7 @@
 // kind of change there is not, where it is written — against the fake Airtable
 // (packages/fake-channels: bases "Pipeline Tracker" and "Ops").
 
+import './no_module_process';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';

@@ -60,7 +60,7 @@ fn listed(list: &str, dir: &Path) -> Vec<String> {
             let installed = scan_externals(&project).unwrap_or_default();
             let mut names: Vec<String> = installed.iter().map(|e| e.manifest.name.clone()).collect();
             for package in module_packages(&project.root) {
-                if !installed.iter().any(|e| e.manifest.module.as_deref() == Some(package.as_str())) {
+                if !installed.iter().any(|e| e.manifest.module_name() == Some(package.as_str())) {
                     names.push(package);
                 }
             }

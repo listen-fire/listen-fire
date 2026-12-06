@@ -3,6 +3,7 @@
 // stub of Airtable's API that answers every request 401. (It used to retry the
 // refusal as if it were transient, for over two minutes, saying nothing.)
 
+import './no_module_process';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -39,7 +40,7 @@ test('a refused Airtable credential fails check at once, by name', async () => {
     const dir = join(mkdtempSync(join(tmpdir(), 'lf-airtable-refused-')), 'airtable-refused');
     assert.equal(lfSync(join(dir, '..'), 'init', 'airtable-refused').code, 0);
     mkdirSync(join(dir, 'externals/airtable'), { recursive: true });
-    writeFileSync(join(dir, 'externals/airtable/lf-external.yaml'), 'name: airtable\nmodule: "@lf/airtable"\n');
+    writeFileSync(join(dir, 'externals/airtable/lf-external.yaml'), 'name: airtable\ncomponent: "@lf/airtable"\n');
     mkdirSync(join(dir, '.lf'), { recursive: true });
     writeFileSync(
       join(dir, '.lf/secrets.yaml'),

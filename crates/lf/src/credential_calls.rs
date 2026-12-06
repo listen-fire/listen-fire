@@ -18,7 +18,7 @@
 
 use serde_json::json;
 
-use crate::externals::External;
+use crate::externals::{External, Reached};
 use crate::json::Js;
 use crate::oauth2::{ClientApp, ClientAuth, Declaration, accepted_fields, client_from_fields, declared_fields, refresh_grant};
 use crate::limiter::{Caller, Held, ModuleLimits};
@@ -33,7 +33,7 @@ use crate::secrets_family::{Fields, LocalFuture, Record, Refresher, SecretError,
 /// for the manifest call itself).
 pub struct Target<'a> {
     pub external: &'a External,
-    pub base_url: &'a str,
+    pub reached: &'a Reached,
     pub declarations: &'a [Declaration],
     pub methods: &'a [String],
     /// The settings the manifest declares, by name.
@@ -150,10 +150,12 @@ pub async fn send(
         .await;
     };
     let adapter_type = &target.external.manifest.name;
-    if !is_credential_channel(target.base_url) {
+    // A component runs in this process: its credential never crosses a wire.
+    if let Some(address) = target.reached.address()
+        && !is_credential_channel(address)
+    {
         return Err(SendError::Before(format!(
-            "Remote adapter \"{adapter_type}\" at {}: a credential is sent only over HTTPS or to a loopback address",
-            target.base_url
+            "Remote adapter \"{adapter_type}\" at {address}: a credential is sent only over HTTPS or to a loopback address"
         )));
     }
     let refresher = declared_refresher(target, credentials, credential, declaration, &sending, &bearer_for);
@@ -207,12 +209,14 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
     let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None };
-    let door = match target.limits.per_request {
-        true => match crate::limits_door::offer(name, target.base_url, request.clone(), limiter.clone()) {
+    // A component reaches no door (only the hosts it may), so its call is
+    // counted itself, as a remote module's is.
+    let door = match (target.limits.per_request, target.reached.address()) {
+        (true, Some(address)) => match crate::limits_door::offer(name, address, request.clone(), limiter.clone()) {
             Ok(door) => door,
             Err(message) => return refused(message),
         },
-        false => None,
+        _ => None,
     };
     let (counted, host_limits) = match door {
         Some((ticket, carried)) => (Counted::Door(ticket), Some(carried)),
@@ -240,15 +244,19 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         host_limits,
         inbound: target.inbound_url.map(|url| json!({ "url": url })),
     };
-    let auth = match crate::outgoing_auth::OutgoingAuth::of_fields(&install.map(current_fields).unwrap_or_default(), target.base_url) {
+    // The platform in front of a served module checks its outgoing auth; a
+    // component has nothing in front of it.
+    let outgoing = |address: &str| crate::outgoing_auth::OutgoingAuth::of_fields(&install.map(current_fields).unwrap_or_default(), address);
+    let auth = match target.reached.address().map_or(Ok(None), outgoing) {
         Ok(auth) => auth,
         Err(message) => {
             drop(counted);
             return Answered { answer: Err(RpcError::Unreachable(format!("external \"{name}\": {message}"))), update: None, retry_after_ms: None };
         }
     };
+    let in_process = format!("the WebAssembly module \"{name}\"");
     let call = Call {
-        base_url: target.base_url,
+        base_url: target.reached.address().unwrap_or(&in_process),
         bearer,
         team_id: sending.tenant,
         method: sending.method,
@@ -256,7 +264,11 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         params: sending.params.clone(),
         auth,
     };
-    let answered = post_rpc_carrying(call, carried).await;
+    let answered = match target.reached {
+        Reached::Served(_) => post_rpc_carrying(call, carried).await,
+        #[cfg(feature = "wasm")]
+        Reached::Component(module) => crate::protocol::call_component_carrying(module, target.external.manifest.module_name().unwrap_or(name), call, carried).await,
+    };
     drop(counted);
     if let Some(after) = answered.retry_after_ms
         && let Err(message) = limiter.throttle(&request.key, crate::limiter::now_ms().saturating_add(i64::try_from(after).unwrap_or(i64::MAX)))

@@ -10,6 +10,7 @@
 // webhook reports it, its earlier changes never replayed. A 0.12 listen in
 // the settings form is rewritten onto the table's Changes by upgrade.
 
+import './no_module_process';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
