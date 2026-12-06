@@ -232,6 +232,15 @@ impl ComponentModule {
         }
     }
 
+    /// Whether the module could itself reach `uri` through `wasi:http`: an
+    /// http or https URL to a host it may reach. A URL the module hands its
+    /// host to fetch (a file's) is fetched only when this holds, so the host
+    /// never reaches further for it than it could.
+    pub fn may_reach(&self, uri: &http::Uri) -> bool {
+        let web = uri.scheme() == Some(&http::uri::Scheme::HTTP) || uri.scheme() == Some(&http::uri::Scheme::HTTPS);
+        web && self.loaded.reaches.allow(uri)
+    }
+
     /// The lines logged so far, by every instance, oldest first; taking them
     /// empties the log.
     pub fn take_logs(&self) -> Vec<LogLine> {

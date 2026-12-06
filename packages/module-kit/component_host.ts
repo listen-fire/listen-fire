@@ -40,7 +40,7 @@ import { z } from 'zod';
 import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
-import { componentImports, hostsOfBaseUrl, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
+import { componentImports, fetchAsModule, hostsOfBaseUrl, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
 
@@ -68,6 +68,10 @@ export interface LoadedComponent {
   readonly name: string;
   /** `handle(ctx.config.tenant, envelope)`, lent `ctx`'s fetch and base URL. */
   call(ctx: ModuleContext, request: ComponentRequest): Promise<string>;
+  /** A URL the component handed its host (a file's), fetched through
+   *  `ctx.fetch` as the component itself could have fetched it, or refused by
+   *  name. A redirect is answered as it is. */
+  fetch(ctx: ModuleContext, url: string): Promise<Response>;
 }
 
 // ── Loading ─────────────────────────────────────────────────────────────────
@@ -347,6 +351,26 @@ async function instantiated(file: string, reaches: readonly string[]): Promise<L
       if (typeof answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
       return answer;
     },
+    async fetch(ctx, url) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error(`module "${name}" handed its host a URL that does not parse`);
+      }
+      const fetched = await fetchAsModule({ url: parsed, fetch: ctx.fetch, hosts: { declared: reaches, user: [...calls.userHosts] } });
+      switch (fetched.kind) {
+        case 'answered':
+          return fetched.response;
+        // The words the component's own fetch says for the same refusal.
+        case 'denied':
+          throw new Error(`module "${name}" handed its host a URL this module may not reach (${fetched.what}): the host refused the request`);
+        case 'followed':
+          throw new Error(`module "${name}": ${fetched.message}`);
+        default:
+          return fetched satisfies never;
+      }
+    },
   };
 }
 
@@ -619,7 +643,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     // The wire answers a URL (bytes never ride an envelope); in process a file is its stream.
     resolveFileRef: async (file) => {
       const { url, contentType } = await ask('resolveFileRef', file);
-      const response = await ctx.fetch(url);
+      const response = await component.fetch(ctx, url);
       if (!response.ok || response.body === null) throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
       const type = contentType ?? response.headers.get('content-type') ?? undefined;
       return { stream: Readable.from(chunksOf(response.body)), ...(type !== undefined ? { contentType: type } : {}) };

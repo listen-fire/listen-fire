@@ -171,6 +171,22 @@ fn an_unlisted_host_is_refused_by_name() {
 }
 
 #[test]
+fn a_url_handed_to_the_host_may_reach_only_what_the_module_may() {
+    let wasm = hello_wasm();
+    let reaches = Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec!["127.0.0.1".to_owned()] };
+    let module = ComponentModule::load(&wasm, Loading::new(reaches)).unwrap();
+    let may = |url: &str| module.may_reach(&url.parse().unwrap());
+    assert!(may("https://api.airtable.com/v0/file"));
+    assert!(may("http://127.0.0.1:5123/file"));
+    assert!(!may("http://api.airtable.com/v0/file"));
+    assert!(!may("http://localhost:5123/file"));
+    // wasi:http carries http and https only: a socket or another scheme is
+    // nothing the module could fetch, whatever host it names.
+    assert!(!may("http+unix://127.0.0.1/file"));
+    assert!(!may("ftp://127.0.0.1/file"));
+}
+
+#[test]
 fn a_declared_host_is_refused_over_plain_http() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {

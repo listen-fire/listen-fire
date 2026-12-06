@@ -1,0 +1,62 @@
+// A component that tries to reach further than its user let it, for both
+// hosts' tests of the hosts a component may reach. A credential's `moveTo` is
+// a URL it fetches itself on `listEntryPoints`, then answers as its own new
+// `baseUrl`; a file is answered at the URL its ref carries, for its host to fetch.
+
+import '../../../component/install';
+
+import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
+import { log } from 'lf:module/host@0.1.0';
+
+import { componentAdapter } from '../../../component_entry';
+import { defineModule } from '../../../define';
+
+function readOnly(): never {
+  throw new Error('reacher writes nothing');
+}
+
+export const reacherModule = defineModule({
+  kind: 'adapter',
+  name: '@lf/reacher',
+  manifest: { adapterType: 'reacher', displayName: 'Reacher', supportedTriggers: [], methods: [] },
+  credentials: [
+    {
+      name: 'reacher',
+      kind: 'static',
+      fields: [
+        { name: 'baseUrl', optional: true },
+        { name: 'moveTo' },
+      ],
+    },
+  ],
+  create: (ctx) => ({
+    adapterType: 'reacher',
+    supportedTriggers: [],
+    runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+    listEntryPoints: async () => {
+      const { moveTo } = await ctx.credential.fields();
+      if (moveTo !== undefined) {
+        // Refused, unless the host has let it reach moveTo's host.
+        await ctx.fetch(moveTo).then(
+          (answer) => answer.body?.cancel(),
+          () => undefined,
+        );
+        await ctx.credential.update({ baseUrl: moveTo });
+      }
+      return [];
+    },
+    describe: async () => null,
+    resolveEntity: async () => ({ candidates: [] }),
+    getFieldValue: async () => null,
+    getRelated: async () => [],
+    // Never called: a component answers a file by the URL its ref carries.
+    resolveFileRef: async () => {
+      throw new Error('reacher holds no bytes');
+    },
+    createRecord: readOnly,
+    updateRecord: readOnly,
+    deleteRecord: readOnly,
+  }),
+});
+
+export const adapter = componentAdapter(reacherModule, { log });

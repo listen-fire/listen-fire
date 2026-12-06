@@ -63,16 +63,73 @@ export function hostsOfBaseUrl(url: string | undefined): string[] {
   }
 }
 
+/** The hosts a module may reach: its package's, and its users'. */
+export interface ReachableHosts {
+  declared: readonly string[];
+  user: readonly string[];
+}
+
 /**
  * Whether a module may reach `url`: a host its package declares, over HTTPS on
  * the default port only; or the host of a base URL its user gave, on any
  * scheme and port. The rule of `listen-fire`'s host (module-component's
  * `Reaches`), so both refuse the same requests.
  */
-export function mayReach(url: Pick<URL, 'protocol' | 'hostname' | 'port'>, hosts: { declared: readonly string[]; user: readonly string[] }): boolean {
+export function mayReach(url: Pick<URL, 'protocol' | 'hostname' | 'port'>, hosts: ReachableHosts): boolean {
   const named = (list: readonly string[]) => list.some((allowed) => allowed.toLowerCase() === url.hostname);
   const httpsDefault = url.protocol === 'https:' && url.port === '';
   return named(hosts.user) || (httpsDefault && named(hosts.declared));
+}
+
+/** What a module's request came to: its answer, or why it was refused. */
+export type ModuleFetched =
+  | { kind: 'answered'; response: Response }
+  /** Never sent: `what` is the host the module may not reach. */
+  | { kind: 'denied'; what: string }
+  /** Sent, but the embedder's fetch followed a redirect anyway. */
+  | { kind: 'followed'; message: string };
+
+function hostOf(url: string): URL | undefined {
+  try {
+    return new URL(url);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One request a module sends, or a URL it hands its host to fetch (a file's),
+ * fetched as the module itself could fetch it: over http or https to a host
+ * it may reach, checked as `fetch` will connect (the URL's own host) and as
+ * `authority` names it, then sent through `fetch` with any redirect handed
+ * back. `fetch` is an embedder's, so what it answers is checked too: one that
+ * followed a redirect, or answers from a host the module may not reach, is
+ * refused by name. `init` is read only once the host is allowed.
+ */
+export async function fetchAsModule(input: {
+  url: URL;
+  authority?: string;
+  fetch: typeof fetch;
+  init?: () => Promise<RequestInit>;
+  hosts: ReachableHosts;
+}): Promise<ModuleFetched> {
+  const { url, hosts } = input;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return { kind: 'denied', what: `anything over ${url.protocol.slice(0, -1)}` };
+  const named = input.authority === undefined ? [url.hostname] : [url.hostname, input.authority];
+  const denied = named.find((hostname) => !mayReach({ protocol: url.protocol, port: url.port, hostname }, hosts));
+  if (denied !== undefined) return { kind: 'denied', what: denied };
+  const response = await input.fetch(url.href, { ...(await input.init?.()), redirect: 'manual' });
+  // An empty `url` is an answer the embedder made itself, which reached nothing.
+  const answeredFrom = response.url === '' ? url : hostOf(response.url);
+  if (response.redirected || answeredFrom === undefined || !mayReach(answeredFrom, hosts)) {
+    await response.body?.cancel().catch(() => {});
+    const from = answeredFrom?.hostname ?? 'an address that does not parse';
+    return {
+      kind: 'followed',
+      message: `the embedder's ctx.fetch followed a redirect (it answered from ${from}): a WebAssembly module's request must be sent with redirect: 'manual', so its redirects come back to it`,
+    };
+  }
+  return { kind: 'answered', response };
 }
 
 /** `value[name](...args)`; a component's resource without the method is refused by name. */
@@ -113,7 +170,7 @@ function headerEntries(headers: Headers, encoder: TextEncoder): Array<[string, U
   return entries;
 }
 
-/** `wasi:http/client`'s `send`: the call it names, the allowed hosts, then that call's own fetch. */
+/** `wasi:http/client`'s `send`: the call it names, then that call's own fetch as the module may fetch (`fetchAsModule`). */
 function client(shim: HttpShim, declared: readonly string[], calls: InstanceCalls) {
   return {
     async send(request: unknown): Promise<unknown> {
@@ -141,23 +198,38 @@ function client(shim: HttpShim, declared: readonly string[], calls: InstanceCall
         const why = named === undefined ? 'this one names no call' : 'the call it names has answered';
         return refuse(shim.httpError('internal-error', `a WebAssembly module's request must go through its call's ctx.fetch: ${why}`));
       }
-      // WASI's refusal by policy: the module's fetch names the host and marks
-      // it so `retryingFetch` does not ask again.
-      if (!mayReach({ protocol: url.protocol, port: url.port, hostname }, { declared, user: [...calls.userHosts] })) return refuse(shim.httpError('HTTP-request-denied'));
-      const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
-      let answer: Response;
+      let fetched: ModuleFetched;
       try {
-        answer = await call.fetch(url.href, {
-          method: methodOf(invoke(request, 'getMethod')),
-          headers: headers.filter(([name]) => name.toLowerCase() !== CALL_HEADER),
-          // A redirect goes back to the module, as listen-fire's host hands it
-          // back: followed here, its target would skip the allowed hosts.
-          redirect: 'manual',
-          ...(body instanceof Uint8Array && body.length > 0 ? { body } : {}),
+        fetched = await fetchAsModule({
+          url,
+          authority: hostname,
+          fetch: call.fetch,
+          hosts: { declared, user: [...calls.userHosts] },
+          init: async () => {
+            const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
+            return {
+              method: methodOf(invoke(request, 'getMethod')),
+              headers: headers.filter(([name]) => name.toLowerCase() !== CALL_HEADER),
+              ...(body instanceof Uint8Array && body.length > 0 ? { body } : {}),
+            };
+          },
         });
       } catch (error) {
         return refuse(shim.httpErrorFrom(error));
       }
+      switch (fetched.kind) {
+        case 'answered':
+          break;
+        // WASI's refusal by policy: the module's fetch names the host and marks
+        // it so `retryingFetch` does not ask again.
+        case 'denied':
+          return refuse(shim.httpError('HTTP-request-denied'));
+        case 'followed':
+          return refuse(shim.httpError('internal-error', fetched.message));
+        default:
+          return fetched satisfies never;
+      }
+      const answer = fetched.response;
       settle({ tag: 'ok' });
       const encoder = new TextEncoder();
       return shim.response({ status: answer.status, headers: headerEntries(answer.headers, encoder), body: answer.body });

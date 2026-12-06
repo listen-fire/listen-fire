@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::documents::Documents;
 use crate::credential_calls::{Sending, Target, send};
-use crate::externals::RunningExternal;
+use crate::externals::{Reach, RunningExternal};
 use crate::file_ref::{Owner, descriptor_of, owned_file_source, owner_of, wire_position, wire_resource_record, wire_resource_shaped, wire_source};
 use crate::json::{Js, Obj};
 use crate::obj;
@@ -685,7 +685,7 @@ impl<'s> SegmentAdapters<'s> {
                 }
                 let resolved = self.rpc(owner, "resolveFileRef", Js::Obj(obj! { "ref" => Js::Obj(reference) })).await?;
                 let url = resolved.get("url").and_then(Js::as_str).unwrap_or_default().to_string();
-                let (bytes, fetched_type) = http_get(&url).await.map_err(CallFailure::adapter)?;
+                let (bytes, fetched_type) = fetch_owned_file(&self.running(owner).reach, &adapter_type, &url).await.map_err(CallFailure::adapter)?;
                 let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
                 Ok((bytes, content_type))
             }
@@ -872,6 +872,43 @@ fn rebuild_with_files(value: &Hv, wired: &mut impl Iterator<Item = Js>) -> Js {
     }
 }
 
+/// The bytes of a file its owner answered at `url`, and their content type.
+/// A component's URL is fetched only as the component itself could have
+/// fetched it: a URL is no way around the hosts it may reach.
+#[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
+async fn fetch_owned_file(reach: &Reach, adapter_type: &str, url: &str) -> Result<(Vec<u8>, Option<String>), String> {
+    #[cfg(feature = "wasm")]
+    if let Reach::Component(module) = reach {
+        component_may_fetch(module, adapter_type, url)?;
+    }
+    http_get(url).await
+}
+
+/// Refused, as `wasi:http` refuses the component itself, unless `url` is an
+/// http or https URL to a host the component may reach (never a module's
+/// socket), whose host and port are the ones `http_get` connects to.
+#[cfg(feature = "wasm")]
+fn component_may_fetch(module: &module_component::ComponentModule, adapter_type: &str, url: &str) -> Result<(), String> {
+    use crate::module_transport::Address;
+    let refused = |what: &str| format!("the file module \"{adapter_type}\" answered: this module may not reach {what}: the host refused the request");
+    let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
+    if scheme != "http" && scheme != "https" {
+        return Err(refused(&format!("anything over {scheme}")));
+    }
+    let Ok(uri) = url.parse::<hyper::Uri>() else { return Err(refused("a URL that does not parse")) };
+    let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
+    let connected = match Address::parse(url) {
+        Ok(Address::Tcp { tls, host: connected, port, .. }) => {
+            tls == (scheme == "https") && connected.eq_ignore_ascii_case(host) && uri.port_u16().unwrap_or(if tls { 443 } else { 80 }) == port
+        }
+        _ => false,
+    };
+    match connected && module.may_reach(&uri) {
+        true => Ok(()),
+        false => Err(refused(host)),
+    }
+}
+
 /// A plain `GET` (over HTTP, HTTPS, or a module's socket: `http+unix://…`):
 /// the body and its content type.
 async fn http_get(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
@@ -904,6 +941,90 @@ mod tests {
         assert_eq!(with_association(result.clone(), &input).get("association").and_then(Js::as_str), Some("unsupported"));
         let none = Js::parse(br#"{"parentLinks":[]}"#).unwrap();
         assert_eq!(with_association(result, &none).get("association").and_then(Js::as_str), Some("none"));
+    }
+
+    /// The hello fixture as a component reaching api.airtable.com and `user`
+    /// (crates/module-component/tests/fixture/hello, built with module-kit's tools).
+    #[cfg(feature = "wasm")]
+    fn hello(user: &[&str]) -> Reach {
+        static BUILT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let wasm = BUILT.get_or_init(|| {
+            let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/hello/build.mjs");
+            let output = std::process::Command::new("node").arg(&script).output().expect("running node (needs Node and `pnpm install`)");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+        });
+        let reaches = module_component::Reaches { declared: vec!["api.airtable.com".into()], user: user.iter().map(|host| host.to_string()).collect() };
+        Reach::Component(std::rc::Rc::new(module_component::ComponentModule::load(wasm, module_component::Loading::new(reaches)).unwrap()))
+    }
+
+    /// Answers every connection `hi`, once it has read the request; how many it took.
+    #[cfg(feature = "wasm")]
+    fn answering<S>(mut accept: impl FnMut() -> std::pin::Pin<Box<dyn Future<Output = S>>> + 'static) -> std::rc::Rc<Cell<usize>>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let accepted = std::rc::Rc::new(Cell::new(0));
+        let counted = accepted.clone();
+        tokio::task::spawn_local(async move {
+            loop {
+                let mut stream = accept().await;
+                counted.set(counted.get() + 1);
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi").await;
+            }
+        });
+        accepted
+    }
+
+    #[cfg(feature = "wasm")]
+    fn on_one_thread<F: Future>(future: F) -> F::Output {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, future)
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_file_is_fetched_only_as_the_component_could_fetch_it() {
+        on_one_thread(async {
+            let listener = std::rc::Rc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+            let port = listener.local_addr().unwrap().port();
+            let accepted = answering(move || {
+                let listener = listener.clone();
+                Box::pin(async move { listener.accept().await.unwrap().0 })
+            });
+            let url = format!("http://127.0.0.1:{port}/file");
+            let refused = fetch_owned_file(&hello(&[]), "hello", &url).await.unwrap_err();
+            assert_eq!(refused, "the file module \"hello\" answered: this module may not reach 127.0.0.1: the host refused the request");
+            assert_eq!(accepted.get(), 0);
+            // The user's own host is the component's to reach, so its file is fetched.
+            assert_eq!(fetch_owned_file(&hello(&["127.0.0.1"]), "hello", &url).await.unwrap().0, b"hi");
+            assert_eq!(accepted.get(), 1);
+            // A served module's file is fetched as before.
+            assert_eq!(fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", &url).await.unwrap().0, b"hi");
+        });
+    }
+
+    #[cfg(all(feature = "wasm", unix))]
+    #[test]
+    fn a_components_file_at_a_module_socket_is_refused() {
+        on_one_thread(async {
+            let dir = std::env::temp_dir().join(format!("lf-component-file-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("module.sock");
+            let _ = std::fs::remove_file(&socket);
+            let listener = std::rc::Rc::new(tokio::net::UnixListener::bind(&socket).unwrap());
+            let accepted = answering(move || {
+                let listener = listener.clone();
+                Box::pin(async move { listener.accept().await.unwrap().0 })
+            });
+            let url = format!("http+unix://{}/file", crate::http_out::encode_uri_component(&socket.display().to_string()));
+            let refused = fetch_owned_file(&hello(&["127.0.0.1", "localhost"]), "hello", &url).await.unwrap_err();
+            assert_eq!(refused, "the file module \"hello\" answered: this module may not reach anything over http+unix: the host refused the request");
+            assert_eq!(accepted.get(), 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 
     #[test]

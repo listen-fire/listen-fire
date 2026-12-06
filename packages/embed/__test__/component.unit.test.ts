@@ -24,6 +24,7 @@ import { createEmbeddedHost } from '..';
 const REPO = resolve(__dirname, '../../..');
 const AIRTABLE = join(REPO, 'modules/airtable/dist/airtable.wasm');
 const HELLO = join(REPO, 'crates/module-component/tests/fixture/hello/hello.wasm');
+const REACHER_BUILD = join(REPO, 'packages/module-kit/__test__/fixtures/reacher/build.mjs');
 
 jest.setTimeout(60_000);
 
@@ -263,6 +264,44 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
+  it("refuses, by name, an answer the embedder's fetch reached by following a redirect", async () => {
+    const unlisted = createServer((_request, response) => response.end('internal secret'));
+    await new Promise<void>((listening) => unlisted.listen(0, 'localhost', listening));
+    const secret = `http://localhost:${(unlisted.address() as AddressInfo).port}/secret`;
+    const redirecting = createServer((_request, response) => {
+      response.writeHead(302, { location: secret });
+      response.end('moved');
+    });
+    await new Promise<void>((listening) => redirecting.listen(0, '127.0.0.1', listening));
+    const base = `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`;
+    try {
+      const hello = await loadComponent(HELLO, { reaches: ['followed.example'] });
+      // An embedder's fetch that ignores the redirect it was asked to hand back.
+      const following: typeof fetch = (input, init) => fetch(input, { ...init, redirect: 'follow' });
+      const answer = JSON.parse(await hello.call(context({ baseUrlOverride: base, fetch: following }), envelope({ url: `${base}/go` })));
+      expect(answer.error).toMatch(/the embedder's ctx\.fetch followed a redirect \(it answered from localhost\): a WebAssembly module's request must be sent with redirect: 'manual'/);
+      expect(answer.error).not.toMatch(/internal secret/);
+    } finally {
+      redirecting.close();
+      unlisted.close();
+    }
+  });
+
+  it("refuses, by name, an answer the embedder's fetch says came from a host the module may not reach", async () => {
+    const server = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, { reaches: ['elsewhere.example'] });
+      const elsewhere: typeof fetch = async (input, init) => {
+        const answer = await fetch(input, init);
+        return Object.defineProperty(answer, 'url', { value: 'https://intranet.example/hello' });
+      };
+      const answer = JSON.parse(await hello.call(context({ baseUrlOverride: server.url, fetch: elsewhere }), envelope({ url: `${server.url}/hello` })));
+      expect(answer.error).toMatch(/it answered from intranet\.example/);
+    } finally {
+      server.close();
+    }
+  });
+
   it("refuses a request that names no call, by name, before it leaves", async () => {
     const server = await holding(1);
     try {
@@ -327,6 +366,68 @@ Module._resolveFilename = function (request, ...rest) {
       await expect(loadComponentModule(HELLO)).rejects.toThrow(/Node 24\.20 or later/);
     } finally {
       Reflect.set(WebAssembly, 'Suspending', suspending);
+    }
+  });
+});
+
+/** The reacher fixture, as an adapter: what it hands its host (a file's URL,
+ *  an update to its credential) can take it no further than it may reach. */
+describe('what a component hands its host', () => {
+  let reacher: string;
+  beforeAll(() => {
+    reacher = execFileSync(process.execPath, [REACHER_BUILD], { encoding: 'utf8' }).trim();
+  });
+
+  /** A connection of the fixture, its credential's fields `fields`. The host
+   *  stores an update over them, as a host does, and lists it in `stored`. */
+  const connected = (definition: AdapterModuleDefinition, fields: Record<string, string>, stored: Array<Record<string, string>>, overrides: Partial<Parameters<typeof moduleContext>[0]> = {}) =>
+    definition.create(
+      moduleContext({
+        tenant: 'acme',
+        credential: {
+          name: 'reacher',
+          fields: async () => ({ ...fields }),
+          update: async (update) => {
+            stored.push(update);
+            Object.assign(fields, update);
+          },
+        },
+        log: SILENT,
+        files: refusingFiles('none'),
+        kv: memoryKv(),
+        validateResults: false,
+        ...overrides,
+      }),
+    );
+  const file = (url: string) => ({ ref: { __brand: 'FileRef' as const, name: 'report.pdf', url, source: { ownerAdapterType: 'reacher', handle: 'h1' } } });
+
+  it('refuses a file at a host the component may not reach, by name, and never asks it', async () => {
+    const unlisted = await holding(1);
+    try {
+      const module = await loadComponentModule(reacher, { reaches: ['files.example'] });
+      const adapter = connected(module, {}, []);
+      await expect(adapter.resolveFileRef?.(file(`${unlisted.url}/report.pdf`))).rejects.toThrow(
+        /module "reacher" handed its host a URL this module may not reach \(127\.0\.0\.1\): the host refused the request/,
+      );
+      expect(unlisted.requests()).toBe(0);
+    } finally {
+      unlisted.close();
+    }
+  });
+
+  it("fetches a file at its user's own host through ctx.fetch, as the component itself could", async () => {
+    const own = await holding(1);
+    try {
+      const module = await loadComponentModule(reacher, { reaches: ['own-files.example'] });
+      const seen: string[] = [];
+      const adapter = connected(module, {}, [], { baseUrlOverride: own.url, fetch: (input, init) => (seen.push(String(input)), fetch(input, init)) });
+      const resolved = await adapter.resolveFileRef?.(file(`${own.url}/report.pdf`));
+      expect(seen).toEqual([`${own.url}/report.pdf`]);
+      const chunks: Buffer[] = [];
+      for await (const chunk of resolved?.stream ?? []) chunks.push(Buffer.from(chunk));
+      expect(Buffer.concat(chunks).toString()).toBe('hi /report.pdf');
+    } finally {
+      own.close();
     }
   });
 });
