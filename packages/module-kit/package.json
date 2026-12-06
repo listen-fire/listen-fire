@@ -33,11 +33,16 @@
     "tsx": "4.21.0"
   },
   "devDependencies": {
+    "@bytecodealliance/jco-transpile": "0.25.0",
+    "@bytecodealliance/preview2-shim": "0.32.0",
+    "@bytecodealliance/preview3-shim": "0.15.0",
     "@listen-fire/engine-contracts": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
     "module-runtime": "workspace:@listen-fire/module-runtime@*",
     "movement-lang": "workspace:@listen-fire/movement-lang@*",
     "tsx": "4.21.0",
