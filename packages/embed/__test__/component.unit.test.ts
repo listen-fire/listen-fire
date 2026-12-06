@@ -3,7 +3,8 @@
 // tenant connected with its base URL at fake-channels reads a table's records
 // and creates one through it. The hello fixture proves what Airtable cannot
 // show cheaply: a host the package does not list is refused by name, two calls
-// overlap on one instance, a crash answers its call and the next call starts
+// overlap on one instance, each request goes out as its own call's even once
+// the calls have waited, a crash answers its call and the next call starts
 // afresh, and a Node without JSPI is refused by name.
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -117,8 +118,9 @@ listen to manual-[:Invocations]-> fire file
   });
 });
 
-/** A server answering each request with its path, once `together` requests are in. */
-async function holding(together: number): Promise<{ url: string; requests: () => number; close: () => void }> {
+/** A server answering each request with its path, once `together` requests
+ *  are in, or once released. */
+async function holding(together: number): Promise<{ url: string; requests: () => number; release: () => void; close: () => void }> {
   const waiting: Array<() => void> = [];
   let requests = 0;
   const server = createServer((request, response) => {
@@ -131,6 +133,7 @@ async function holding(together: number): Promise<{ url: string; requests: () =>
   return {
     url: `http://127.0.0.1:${port}`,
     requests: () => requests,
+    release: () => waiting.splice(0).forEach((send) => send()),
     close: () => {
       server.closeAllConnections();
       server.close();
@@ -141,7 +144,7 @@ async function holding(together: number): Promise<{ url: string; requests: () =>
 /** The hello fixture answers its own envelope (not the adapter protocol's), so
  *  it is called through the loaded component itself rather than an adapter. */
 describe('the hello fixture through the loader', () => {
-  const envelope = (fields: Record<string, unknown>) => ({ envelope: JSON.stringify(fields) });
+  const envelope = (fields: Record<string, unknown>) => ({ envelope: fields });
   const context = (overrides: Partial<Parameters<typeof moduleContext>[0]> = {}): ModuleContext =>
     moduleContext({
       tenant: 'acme',
@@ -198,6 +201,52 @@ describe('the hello fixture through the loader', () => {
       ]);
       expect(answers).toEqual(['hi /a', 'hi /b']);
       expect([a, b]).toEqual([[`${server.url}/a`], [`${server.url}/b`]]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("sends a call's retry, after it has waited, through its own ctx.fetch while another call waits", async () => {
+    // A holds its request open on one host; B's first answer is a 503, so B
+    // waits and asks again. B's retry is resumed by the instance's shared loop.
+    const a = await holding(2);
+    let bTries = 0;
+    const b = createServer((_request, response) => {
+      bTries++;
+      if (bTries === 1) {
+        response.statusCode = 503;
+        response.setHeader('retry-after', '0');
+        response.end('busy');
+      } else response.end('b ok');
+    });
+    await new Promise<void>((listening) => b.listen(0, '127.0.0.1', listening));
+    const bUrl = `http://127.0.0.1:${(b.address() as AddressInfo).port}`;
+    const aUrl = a.url.replace('127.0.0.1', 'localhost');
+    try {
+      const hello = await loadComponent(HELLO, { reaches: [] });
+      const seen = { a: [] as string[], b: [] as string[] };
+      const through = (tenant: 'a' | 'b', base: string) =>
+        context({ tenant, baseUrlOverride: base, fetch: (input, init) => (seen[tenant].push(String(input)), fetch(input, init)) });
+      const first = hello.call(through('a', aUrl), envelope({ url: `${aUrl}/a` }));
+      while (a.requests() === 0) await new Promise((next) => setTimeout(next, 10));
+      expect(await hello.call(through('b', bUrl), envelope({ url: `${bUrl}/b`, retrying: true }))).toBe('b ok');
+      a.release();
+      expect(await first).toBe('hi /a');
+      expect(seen).toEqual({ a: [`${aUrl}/a`], b: [`${bUrl}/b`, `${bUrl}/b`] });
+    } finally {
+      a.close();
+      b.closeAllConnections();
+      b.close();
+    }
+  });
+
+  it("refuses a request that names no call, by name, before it leaves", async () => {
+    const server = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, { reaches: [] });
+      const answer = JSON.parse(await hello.call(context({ baseUrlOverride: server.url }), envelope({ url: `${server.url}/hello`, untagged: true })));
+      expect(answer.error).toMatch(/must go through its call's ctx\.fetch: this one names no call/);
+      expect(server.requests()).toBe(0);
     } finally {
       server.close();
     }

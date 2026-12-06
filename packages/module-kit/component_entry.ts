@@ -9,14 +9,16 @@ import { answerEnvelope, type EnvelopeHost } from './answer_envelope';
 import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
 import { errorAnswer, malformedRequest } from './adapter_protocol';
+import { fetchAs, takeHostPart } from './component/call';
 
 export type ComponentLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface ComponentAdapterOptions {
   /** The host's `log` import. */
   log(level: ComponentLogLevel, message: string): void;
-  /** The host's `base-url-override` import, read on each call: a component's
-   *  top level runs as it is built, before any host lends it anything. */
+  /** The host's `base-url-override` import, read on each call a host lends
+   *  nothing through its envelope (`component/call.ts`): a component's top
+   *  level runs as it is built, before any host lends it anything. */
   baseUrlOverride?: () => string | undefined;
   /** What a call's `ctx.fetch` is: the component's global `fetch` when it is
    *  read, by default. */
@@ -70,8 +72,10 @@ export function componentAdapter(
         return JSON.stringify(malformedRequest(error).body);
       }
       try {
-        const baseUrlOverride = options.baseUrlOverride?.();
-        const lent = baseUrlOverride === undefined ? host : { ...host, baseUrlOverride };
+        const part = takeHostPart(parsed);
+        const baseUrlOverride = part !== undefined ? part.baseUrlOverride : options.baseUrlOverride?.();
+        const called = part === undefined ? host : { ...host, fetch: fetchAs(part.call, host.fetch) };
+        const lent = baseUrlOverride === undefined ? called : { ...called, baseUrlOverride };
         const answer = await answerEnvelope(definition, { tenant, envelope: parsed }, lent);
         return JSON.stringify(answer.body);
       } catch (error) {

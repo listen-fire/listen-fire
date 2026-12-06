@@ -41,20 +41,23 @@ import { z } from 'zod';
 
 import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
-import { componentImports, duringCall, hostsOfBaseUrl, SUSPENDING_IMPORTS, type HttpShim } from './component_imports';
+import { HOST_PART, type HostPart } from './component/call';
+import { componentImports, hostsOfBaseUrl, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
 
 export interface ComponentLoading {
   /** The hosts the module's package declares (`lf.reaches`): reached over
-   *  HTTPS on the default port only. A call's own base URL (its
-   *  `ctx.config.baseUrlOverride`, its credential's `baseUrl`) is reached too. */
+   *  HTTPS on the default port only. The host of every base URL a call has
+   *  brought (its `ctx.config.baseUrlOverride`, its credential's `baseUrl`)
+   *  is reached too, on any scheme and port, by every call after it. */
   reaches?: readonly string[];
 }
 
 /** One call of the component's `handle`. */
 export interface ComponentRequest {
-  envelope: string;
+  /** Sent as JSON, with the call's host part added (`component/call.ts`). */
+  envelope: Readonly<Record<string, unknown>>;
   /** What the call is, as a crash names it. Default `handle`. */
   method?: string;
   /** The `baseUrl` field of the credential the envelope carries. */
@@ -65,7 +68,7 @@ export interface ComponentRequest {
 export interface LoadedComponent {
   /** The file's name without `.wasm`: how errors and logs name the module. */
   readonly name: string;
-  /** `handle(ctx.config.tenant, envelope)`, lent `ctx`'s fetch, log and base URL. */
+  /** `handle(ctx.config.tenant, envelope)`, lent `ctx`'s fetch and base URL. */
   call(ctx: ModuleContext, request: ComponentRequest): Promise<string>;
 }
 
@@ -167,7 +170,7 @@ function loadTools(): Promise<Tools> {
         RequestOptions: member(request, 'RequestOptions', 'preview3-shim'),
         Response,
       },
-      httpError: (tag, message) => newHttpError(tag, message),
+      httpError: (tag, message) => newHttpError(tag, message, message),
       httpErrorFrom: (failure) => callable(HttpError, 'from', 'HttpError')(failure),
       response: ({ status, headers, body }) => {
         const entries = callable(fields, '_fieldsFromEntriesChecked', 'preview3-shim')(headers);
@@ -272,7 +275,8 @@ type Handle = (tenant: string, envelope: string) => Promise<unknown>;
 
 async function instantiated(file: string, reaches: readonly string[]): Promise<LoadedComponent> {
   const component = await transpile(file);
-  const imports = componentImports({ shim: (await loadTools()).shim, reaches });
+  const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
+  const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls });
   const missing = component.imports.filter((name) => !Object.hasOwn(imports, name));
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${file} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
@@ -301,21 +305,25 @@ async function instantiated(file: string, reaches: readonly string[]): Promise<L
       const instance = live();
       const handle = await instance;
       const method = request.method ?? 'handle';
-      const lent = {
-        fetch: ctx.fetch,
-        log: ctx.log,
-        ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}),
-        userHosts: [...hostsOfBaseUrl(ctx.config.baseUrlOverride), ...hostsOfBaseUrl(request.credentialBaseUrl)],
-      };
+      for (const host of [...hostsOfBaseUrl(ctx.config.baseUrlOverride), ...hostsOfBaseUrl(request.credentialBaseUrl)]) calls.userHosts.add(host);
+      const id = randomUUID();
+      const part: HostPart = { call: id, ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}) };
+      const envelope = JSON.stringify({ ...request.envelope, [HOST_PART]: part });
+      calls.running.set(id, { fetch: ctx.fetch });
       let answer: unknown;
       try {
-        answer = await duringCall(lent, () => handle(ctx.config.tenant, request.envelope));
+        // No deadline: a module that never yields holds Node's main thread, as
+        // an in-process TypeScript adapter's loop would (listen-fire's host
+        // interrupts it).
+        answer = await handle(ctx.config.tenant, envelope);
       } catch (trap) {
         // `handle` answers every module error as an envelope, so only a crash
         // rejects, and the instance it crashed goes with it.
         if (current === instance) current = undefined;
         ctx.log.error(`module "${name}" crashed during "${method}": ${traceOf(trap)}`);
         throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);
+      } finally {
+        calls.running.delete(id);
       }
       if (typeof answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
       return answer;
@@ -341,7 +349,7 @@ function loadingContext(): ModuleContext {
 
 /** The component's own manifest, checked as a served module's is. */
 async function readManifest(component: LoadedComponent): Promise<WireManifestResultShape> {
-  const envelope = JSON.stringify({ protocolVersion: PROTOCOL_VERSION, method: 'manifest', cacheScopeId: '<manifest>', params: {} });
+  const envelope = { protocolVersion: PROTOCOL_VERSION, method: 'manifest', cacheScopeId: '<manifest>', params: {} };
   const body = answerOf(component.name, 'manifest', await component.call(loadingContext(), { envelope, method: 'manifest' }));
   if (!body.ok) throw new Error(`module "${component.name}" refused its manifest: ${body.error.code} — ${body.error.message}`);
   const standing = protocolStanding(body.result, { host: { name: '@listen-fire/module-kit', version: LANGUAGE_VERSION } });
@@ -465,7 +473,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
   const send = async (method: MethodName, params: unknown) => {
     const credential = ctx.credential.name === '' ? undefined : { name: ctx.credential.name, fields: await ctx.credential.fields() };
     const settings = ctx.config.constructionArgs;
-    const envelope = JSON.stringify({
+    const envelope = {
       protocolVersion: PROTOCOL_VERSION,
       method,
       cacheScopeId,
@@ -473,7 +481,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       ...(credential !== undefined ? { credential } : {}),
       ...(Object.keys(settings).length > 0 ? { settings } : {}),
       ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
-    });
+    };
     const body = answerOf(module, method, await component.call(ctx, { envelope, method, ...(credential?.fields.baseUrl !== undefined ? { credentialBaseUrl: credential.fields.baseUrl } : {}) }));
     // Stored on a failure too: a rotated refresh token must not be lost.
     if (body.credentialUpdate !== undefined) {

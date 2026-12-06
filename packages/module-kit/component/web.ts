@@ -225,9 +225,9 @@ export interface HttpImports {
   wit: ComponentIntrinsics;
 }
 
-type HeadersInput = Record<string, string> | Array<[string, string]> | { forEach(each: (value: string, name: string) => void): void };
+export type HeadersInput = Record<string, string> | Array<[string, string]> | { forEach(each: (value: string, name: string) => void): void };
 
-function headerEntries(input: HeadersInput | undefined): Array<[string, string]> {
+export function headerEntries(input: HeadersInput | undefined): Array<[string, string]> {
   if (input === undefined) return [];
   if (Array.isArray(input)) return input;
   if (typeof input.forEach === 'function') {

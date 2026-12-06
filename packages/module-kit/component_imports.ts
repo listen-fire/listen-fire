@@ -9,35 +9,40 @@
 // client each send everything through one, so of the shims only preview3-shim's
 // HTTP resource types are used (they keep no thread).
 //
-// One instance serves every tenant and call, so what a call lends (its fetch,
-// its log, its base URL) is found from the call that is running when the
-// component asks: an `AsyncLocalStorage` entered around each `handle`. A
-// continuation the module shares between two calls (one promise both await)
-// runs as whichever call woke it, which is the same module in both.
+// One instance serves every tenant and call, and once a call has waited, the
+// component's runtime resumes every call from one shared loop, so nothing in
+// Node's async context says whose request is being sent. A request names its
+// call instead (`component/call.ts`), and goes out through that call's fetch;
+// one that names no running call is refused. What cannot name a call is the
+// instance's: its log lines, and the hosts it may reach (the package's, and
+// every user base URL it has served), as listen-fire's host keeps them.
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 
+import { CALL_HEADER } from './component/call';
 import type { ModuleLog } from './define';
 
-/** What one call of `handle` lends the component. */
+/** What one call of `handle` lends the component, found by the id its requests name. */
 export interface ComponentCall {
   fetch: typeof fetch;
-  log: ModuleLog;
-  /** `host.base-url-override`: the API root the module's user points it at. */
-  baseUrlOverride?: string;
-  /** The hosts of the base URLs this call's user gave (its override, its
-   *  credential's `baseUrl`), reachable on any scheme and port. */
-  userHosts: readonly string[];
+}
+
+/** One instance's running calls, by id, and the user hosts it has served:
+ *  the hosts of every base URL a call's user gave (an override, a
+ *  credential's `baseUrl`), reachable on any scheme and port. */
+export interface InstanceCalls {
+  running: Map<string, ComponentCall>;
+  userHosts: Set<string>;
 }
 
 /** preview3-shim's parts the imports are made of: its HTTP resource types,
  *  handed to the component as they are, and what `send` builds with. */
 export interface HttpShim {
   types: { Fields: unknown; Request: unknown; RequestOptions: unknown; Response: unknown };
-  /** `new HttpError(tag, message)`: a WASI `error-code` the component reads.
-   *  An error of Node's own realm, which is not this one's under a test
-   *  runner's module system, so it is only ever thrown, never inspected. */
+  /** `new HttpError(tag, message, val)`: a WASI `error-code` the component
+   *  reads, `message` its payload. An error of Node's own realm, which is not
+   *  this one's under a test runner's module system, so it is only ever
+   *  thrown, never inspected. */
   httpError(tag: string, message?: string): unknown;
   /** The WASI `error-code` a failed fetch is. */
   httpErrorFrom(error: unknown): unknown;
@@ -46,13 +51,6 @@ export interface HttpShim {
   schemeToString(scheme: unknown): unknown;
   /** The request's body, consumed, and a way to settle its transmission. */
   consumeBody(request: unknown): unknown;
-}
-
-const calls = new AsyncLocalStorage<ComponentCall>();
-
-/** Run `handle` as `call`: what the component asks for meanwhile is `call`'s. */
-export function duringCall<T>(call: ComponentCall, handle: () => Promise<T>): Promise<T> {
-  return calls.run(call, handle);
 }
 
 /** The host of a base URL as WHATWG parses it; none when it does not parse. */
@@ -115,8 +113,8 @@ function headerEntries(headers: Headers, encoder: TextEncoder): Array<[string, U
   return entries;
 }
 
-/** `wasi:http/client`'s `send`: the allowed hosts, then the call's own fetch. */
-function client(shim: HttpShim, declared: readonly string[]) {
+/** `wasi:http/client`'s `send`: the call it names, the allowed hosts, then that call's own fetch. */
+function client(shim: HttpShim, declared: readonly string[], calls: InstanceCalls) {
   return {
     async send(request: unknown): Promise<unknown> {
       const consumed = shim.consumeBody(request);
@@ -125,7 +123,6 @@ function client(shim: HttpShim, declared: readonly string[]) {
         settle({ tag: 'err', val: typeof error === 'object' && error !== null ? Reflect.get(error, 'payload') : undefined });
         throw error;
       };
-      const call = calls.getStore();
       const scheme = shim.schemeToString(invoke(request, 'getScheme')) ?? 'http';
       let url: URL;
       try {
@@ -133,16 +130,22 @@ function client(shim: HttpShim, declared: readonly string[]) {
       } catch {
         return refuse(shim.httpError('HTTP-request-URI-invalid'));
       }
+      const headers = headersOf(invoke(invoke(request, 'getHeaders'), 'copyAll'));
+      const named = headers.find(([name]) => name.toLowerCase() === CALL_HEADER)?.[1];
+      const call = named === undefined ? undefined : calls.running.get(named);
+      if (call === undefined) {
+        const why = named === undefined ? 'this one names no call' : 'the call it names has answered';
+        return refuse(shim.httpError('internal-error', `a WebAssembly module's request must go through its call's ctx.fetch: ${why}`));
+      }
       // WASI's refusal by policy: the module's fetch names the host and marks
-      // it so `retryingFetch` does not ask again. Outside any call nothing is
-      // lent, so nothing is reached.
-      if (call === undefined || !mayReach(url, { declared, user: call.userHosts })) return refuse(shim.httpError('HTTP-request-denied'));
+      // it so `retryingFetch` does not ask again.
+      if (!mayReach(url, { declared, user: [...calls.userHosts] })) return refuse(shim.httpError('HTTP-request-denied'));
       const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
       let answer: Response;
       try {
         answer = await call.fetch(url.href, {
           method: methodOf(invoke(request, 'getMethod')),
-          headers: headersOf(invoke(invoke(request, 'getHeaders'), 'copyAll')),
+          headers: headers.filter(([name]) => name.toLowerCase() !== CALL_HEADER),
           ...(body instanceof Uint8Array && body.length > 0 ? { body } : {}),
         });
       } catch (error) {
@@ -214,8 +217,9 @@ function refuse(what: string): () => never {
   };
 }
 
-/** A log line outside any call (the manifest read as the component loads). */
-const OUTSIDE_CALLS: ModuleLog = {
+/** The instance's log: a line cannot name its call, so none goes to a call's
+ *  own log, as listen-fire's host keeps them per instance too. */
+const INSTANCE_LOG: ModuleLog = {
   debug: () => {},
   info: () => {},
   warn: (message) => console.warn(message),
@@ -223,7 +227,7 @@ const OUTSIDE_CALLS: ModuleLog = {
 };
 
 function logAt(level: string, message: string): void {
-  const log = calls.getStore()?.log ?? OUTSIDE_CALLS;
+  const log = INSTANCE_LOG;
   switch (level) {
     case 'debug':
     case 'info':
@@ -237,11 +241,16 @@ function logAt(level: string, message: string): void {
 }
 
 /** Every import a component built from module-kit's world has, by interface. */
-export function componentImports(input: { shim: HttpShim; reaches: readonly string[] }): Record<string, Record<string, unknown>> {
-  const { shim, reaches } = input;
+export function componentImports(input: { shim: HttpShim; reaches: readonly string[]; calls: InstanceCalls }): Record<string, Record<string, unknown>> {
+  const { shim, reaches, calls } = input;
   const monotonicNow = () => process.hrtime.bigint();
   return {
-    'lf:module/host': { log: logAt, baseUrlOverride: () => calls.getStore()?.baseUrlOverride },
+    'lf:module/host': {
+      log: logAt,
+      // Which call asks cannot be told here: this host lends each call's base
+      // URL in its envelope (`component/call.ts`), which module-kit reads first.
+      baseUrlOverride: refuse("read the host's base URL by import: this host lends it in the call's envelope; rebuild the module against this module-kit"),
+    },
     'wasi:cli/environment': { getEnvironment: () => [], getArguments: () => [], initialCwd: () => undefined },
     'wasi:cli/exit': { exit: refuse('exit the process'), exitWithCode: refuse('exit the process') },
     'wasi:cli/stdin': { getStdin: () => new InputStream() },
@@ -272,7 +281,7 @@ export function componentImports(input: { shim: HttpShim; reaches: readonly stri
     },
     'wasi:filesystem/preopens': { getDirectories: () => [] },
     'wasi:filesystem/types': { Descriptor: NoneLent, filesystemErrorCode: () => undefined },
-    'wasi:http/client': client(shim, reaches),
+    'wasi:http/client': client(shim, reaches, calls),
     'wasi:http/types': shim.types,
     'wasi:io/error': { Error: IoError },
     'wasi:io/poll': {
