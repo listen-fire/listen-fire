@@ -20,7 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
-- Airtable runs as a WebAssembly component. `listen-fire` loads it in process, with no Node on the box and no process to start, and an embedder's Node 24.20 or later loads the same file ([the contract](docs/contracts/adapter-protocol.md#a-module-as-a-webassembly-component)). `lf-external.yaml` names it with `component:`, which `listen-fire connect` now writes for Airtable: an older listen-fire refuses such a project, and a project already written with `module:` runs as before. The build gains the Rust crate `listen-fire-module-component` and needs Rust 1.97; the light build has no WebAssembly and refuses a component by name. The repository's own Node moves to 24; published packages keep their Node floor and accept Node 24.
+- Airtable runs as a WebAssembly component: `listen-fire` loads it in process, with no Node on the box and no process to start ([the contract](docs/contracts/adapter-protocol.md#a-module-as-a-webassembly-component)).
+- An embedder's Node 24.20 or later loads the same file; it needs module-kit's two optional peers, and older Node is refused by name.
+- `lf-external.yaml` names it with `component:`, which `listen-fire connect` now writes for Airtable. An older listen-fire refuses such a project; a project written with `module:` runs as before.
+- Building `listen-fire` from source needs Rust 1.97; the light build has no WebAssembly and refuses a component by name.
 
 ## [0.16.5] - 2026-12-05
 
