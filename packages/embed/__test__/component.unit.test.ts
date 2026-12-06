@@ -7,9 +7,9 @@
 // the calls have waited, a crash answers its call and the next call starts
 // afresh, and a Node without JSPI is refused by name.
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -285,6 +285,26 @@ describe('the hello fixture through the loader', () => {
 
   it('refuses a missing file by name', async () => {
     await expect(loadComponentModule(join(REPO, 'modules/airtable/dist/nothing.wasm'))).rejects.toThrow(/nothing\.wasm.*no such file/);
+  });
+
+  it('refuses, by name and with the install command, a host without the transpiler', () => {
+    // A Node process whose resolver cannot find jco's transpiler, as a host
+    // that never installed module-kit's optional peers.
+    const at = mkdtempSync(join(tmpdir(), 'lf-embed-component-peers-'));
+    const hiding = join(at, 'hide_transpiler.cjs');
+    writeFileSync(
+      hiding,
+      `const Module = require('node:module');
+const resolve = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  if (request.startsWith('@bytecodealliance/jco-transpile')) throw Object.assign(new Error('Cannot find module ' + request), { code: 'MODULE_NOT_FOUND' });
+  return resolve.call(this, request, ...rest);
+};
+`,
+    );
+    const loading = `require(${JSON.stringify(join(REPO, 'packages/module-kit/component_host.ts'))}).loadComponentModule(${JSON.stringify(HELLO)}).then(() => console.log('loaded'), (error) => console.log(error.message))`;
+    const said = execFileSync(process.execPath, ['--require', 'tsx/cjs', '--require', hiding, '-e', loading], { cwd: join(REPO, 'packages/module-kit'), encoding: 'utf8' });
+    expect(said).toMatch(/needs @bytecodealliance\/jco-transpile, which is not installed: .*npm install @bytecodealliance\/jco-transpile@0\.25\.0 @bytecodealliance\/preview3-shim@0\.15\.0/);
   });
 
   it('refuses a Node without JSPI by name', async () => {

@@ -144,11 +144,32 @@ interface Tools {
 
 let tools: Promise<Tools> | undefined;
 
+/** module-kit's optional peers, as its package.json pins them: only a host
+ *  that loads WebAssembly modules installs them (the transpiler is large). */
+const TOOL_PACKAGES = ['@bytecodealliance/jco-transpile@0.25.0', '@bytecodealliance/preview3-shim@0.15.0'];
+
+function isMissingModule(error: unknown): boolean {
+  const code: unknown = isObject(error) ? Reflect.get(error, 'code') : undefined;
+  return code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND';
+}
+
 /** jco's transpiler and preview3-shim's HTTP resource types, loaded once. */
 function loadTools(): Promise<Tools> {
   tools ??= (async (): Promise<Tools> => {
     const loader = nodeLoader();
-    const load = (specifier: string) => loader.importEsm(pathToFileURL(loader.resolve(specifier)).href);
+    const load = (specifier: string) => {
+      let found: string;
+      try {
+        found = loader.resolve(specifier);
+      } catch (error) {
+        if (!isMissingModule(error)) throw error;
+        throw new Error(
+          `loading a WebAssembly module needs ${specifier.split('/').slice(0, 2).join('/')}, which is not installed: ` +
+            `install module-kit's optional peers beside it (npm install ${TOOL_PACKAGES.join(' ')})`,
+        );
+      }
+      return loader.importEsm(pathToFileURL(found).href);
+    };
     const [jco, fields, request, response, error, stream] = await Promise.all([
       load('@bytecodealliance/jco-transpile'),
       load('@bytecodealliance/preview3-shim/http/fields'),
