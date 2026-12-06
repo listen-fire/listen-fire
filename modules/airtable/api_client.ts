@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { CredentialRefusedError, RetriesExhaustedError, retryingFetch, type RetryFetchOptions } from 'module-kit';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
+import { RetriesExhaustedError, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { logger } from 'movement-engine/public/log';
-import { Queue } from 'movement-engine/public/adapter-support';
+import { Queue } from 'movement-engine/public/queue';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;

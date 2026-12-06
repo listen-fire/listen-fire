@@ -44,7 +44,7 @@ import {
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { hydrateTargets, targetStubs } from 'module-kit/adapter/hop';
 import { isHttp404 } from 'module-kit/adapter/not_found';
-import { stubTargetOf } from 'movement-engine/public/adapter';
+import { stubTargetOf } from 'engine-contracts';
 import { memoizedResolver, naturalName, type ScopedResolver } from 'module-kit/adapter/name_resolution';
 import {
   AIRTABLE_ADAPTER_TYPE,

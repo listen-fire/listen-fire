@@ -17,7 +17,7 @@ import { limitedFetch } from './host_limits';
 import { moduleContext, noCredential } from './in_process';
 import { loadedModule, moduleManifest, type LoadedModule } from './manifest';
 import type { ServedFile } from './served_files';
-import { answerAdapterRequest, checkEnvelope, errorAnswer, errorEnvelope, type CheckedRequest, type ProtocolAnswer } from './server';
+import { answerAdapterRequest, checkEnvelope, errorAnswer, errorEnvelope, type CheckedRequest, type ProtocolAnswer } from './adapter_protocol';
 
 /** What the transport lends the module for one call. */
 export interface EnvelopeHost {

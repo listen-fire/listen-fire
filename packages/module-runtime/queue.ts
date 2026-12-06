@@ -1,4 +1,5 @@
-import EventEmitter from "node:events";
+// A bounded concurrency queue. It imports nothing of Node: modules built as
+// WebAssembly components use it too, and a component has no Node.
 
 type Worker<Response, T extends () => Promise<Response>> = {
   job: T;
@@ -9,44 +10,37 @@ type Worker<Response, T extends () => Promise<Response>> = {
 class Queue<
   Response,
   Job extends () => Promise<Response> = () => Promise<Response>,
-> extends EventEmitter {
+> {
   concurrency: number;
   currentWorkers: Map<Worker<Response, Job>, true> = new Map();
   queuedWorkers: Worker<Response, Job>[] = [];
+  #waitingForEmpty: Array<() => void> = [];
 
   constructor({ concurrency }: { concurrency: number }) {
-    super();
     this.concurrency = concurrency;
-    // https://nodejs.org/api/events.html#error-events
-    // node throws by default if no error listener is registered
-    // we don't want this behavior as the event emission is secondary
-    // to the primary error handling mechanism of promises
-    this.on('error', () => {});
   }
 
   clear() {
     this.currentWorkers.clear();
     this.queuedWorkers = [];
-    this.emit('empty');
+    this.#emptied();
   }
 
   async enqueue(job: Job) {
     return new Promise<Response>((resolve, reject) => {
       this.queuedWorkers.push({ job, resolve, reject });
-      this.emit('enqueue', job);
       this.tryRun();
     });
   }
 
   complete(worker: Worker<Response, Job>) {
     this.currentWorkers.delete(worker);
-    this.emit('complete', worker.job);
     this.tryRun();
   }
 
   tryRun() {
     if (!this.queuedWorkers.length && !this.currentWorkers.size) {
-      this.emit('empty');
+      this.#emptied();
     }
 
     if (this.currentWorkers.size < this.concurrency) {
@@ -59,7 +53,6 @@ class Queue<
             worker.resolve?.(response);
           })
           .catch((error) => {
-            this.emit('error', { error, job: worker.job });
             worker.reject?.(error);
           })
           .finally(() => this.complete(worker));
@@ -72,11 +65,15 @@ class Queue<
       if (!this.queuedWorkers.length && !this.currentWorkers.size) {
         resolve();
       } else {
-        this.once('empty', () => {
-          resolve();
-        });
+        this.#waitingForEmpty.push(resolve);
       }
     });
+  }
+
+  #emptied() {
+    const waiting = this.#waitingForEmpty;
+    this.#waitingForEmpty = [];
+    for (const resolve of waiting) resolve();
   }
 }
 

@@ -20,7 +20,7 @@ import { pluginProgramName, pluginSpecOf } from 'engine-contracts';
 import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext, ModuleDefinition, PluginModuleDefinition, PluginModuleMethods } from './define';
 
 import { moduleSlug } from './define';
-import { adapterProtocolMethods } from './server';
+import { adapterProtocolMethods } from './adapter_protocol';
 
 /** The module methods (beyond an adapter's) an instance implements. */
 function moduleMethods(instance: object, names: readonly MethodName[]): MethodName[] {

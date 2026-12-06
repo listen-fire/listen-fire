@@ -8,7 +8,7 @@ import type { AdapterModuleDefinition, ModuleLog } from './define';
 import { answerEnvelope, type EnvelopeHost } from './answer_envelope';
 import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
-import { errorAnswer, malformedRequest } from './server';
+import { errorAnswer, malformedRequest } from './adapter_protocol';
 
 export type ComponentLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
