@@ -168,7 +168,7 @@ pub async fn send(
             let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &record.fields) });
             let Answered { answer, update, .. } = post(target, credentials, sending, bearer.as_deref(), Presented { sent: Some(sent), ..Presented::entry(credential) }).await;
             if let Some(update) = update {
-                store_update(family, &credential.name, adapter_type, declaration, &update, &record.version).await?;
+                store_update(target, family, &credential.name, declaration, &update, &record.version).await?;
             }
             answer.map_err(SendError::Rpc)
         }
@@ -341,7 +341,7 @@ fn declared_refresher<'a>(
                     crate::protocol::shape_error("refreshCredential", &target.external.manifest.name, &result, "fields: expected a record of strings")
                 })?;
                 changed.extend(fields);
-                accepted_fields(&target.external.manifest.name, declaration, changed)
+                stored_fields(target, declaration, changed)
             })
         }));
     }
@@ -371,17 +371,31 @@ fn update_of(adapter_type: &str, update: &Js) -> Result<(String, Fields), String
     }
 }
 
+/// The fields of a module's update the host stores: the declaration's own
+/// (`accepted_fields`), and never, from a component, its base URL. That
+/// field's host is one the component may reach, so only its user sets it.
+fn stored_fields(target: &Target<'_>, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
+    let adapter_type = &target.external.manifest.name;
+    #[cfg(feature = "wasm")]
+    if let (Reached::Component(_), Some(_)) = (target.reached, fields.get(crate::externals::CREDENTIAL_BASE_URL_FIELD)) {
+        let field = crate::externals::CREDENTIAL_BASE_URL_FIELD;
+        return Err(format!("module \"{adapter_type}\" answered an update to its credential's {field}: a WebAssembly module may not move its own base URL, which only its user sets"));
+    }
+    accepted_fields(adapter_type, declaration, fields)
+}
+
 /// Store a `credentialUpdate` over the credential the call was sent. If the
 /// stored one moved on meanwhile, the update still lands over it: losing a
 /// rotated refresh token is worse than replacing a newer access token.
-async fn store_update(family: &SecretsFamily, reference: &str, adapter_type: &str, declaration: &Declaration, update: &Js, sent_version: &str) -> Result<(), SendError> {
+async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &str, declaration: &Declaration, update: &Js, sent_version: &str) -> Result<(), SendError> {
+    let adapter_type = &target.external.manifest.name;
     let (name, fields) = update_of(adapter_type, update).map_err(SendError::Before)?;
     if name != declaration.name {
         return Err(SendError::Before(format!(
             "Remote adapter \"{adapter_type}\" answered an update for credential \"{name}\", which it was not sent"
         )));
     }
-    let fields = accepted_fields(adapter_type, declaration, fields).map_err(SendError::Before)?;
+    let fields = stored_fields(target, declaration, fields).map_err(SendError::Before)?;
     match family.write_back(reference, &fields, sent_version).await {
         Ok(_) => Ok(()),
         Err(SecretError::Conflict(_)) => family.update(reference, &fields).await.map(drop).map_err(SendError::Secret),

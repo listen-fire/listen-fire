@@ -430,4 +430,20 @@ describe('what a component hands its host', () => {
       own.close();
     }
   });
+
+  it('refuses an update to its own base URL, by name: nothing is stored, and the next call still cannot reach that host', async () => {
+    const unlisted = await holding(1);
+    try {
+      const module = await loadComponentModule(reacher, { reaches: ['moves.example'] });
+      const stored: Array<Record<string, string>> = [];
+      const adapter = connected(module, { moveTo: `${unlisted.url}/moved` }, stored);
+      const refusal = /module "reacher" answered an update to its credential's baseUrl: a WebAssembly module may not move its own base URL, which only its user sets/;
+      await expect(adapter.listEntryPoints()).rejects.toThrow(refusal);
+      expect(stored).toEqual([]);
+      await expect(adapter.listEntryPoints()).rejects.toThrow(refusal);
+      expect(unlisted.requests()).toBe(0);
+    } finally {
+      unlisted.close();
+    }
+  });
 });

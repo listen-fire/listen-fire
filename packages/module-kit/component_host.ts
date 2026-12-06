@@ -58,9 +58,13 @@ export interface ComponentRequest {
   envelope: Readonly<Record<string, unknown>>;
   /** What the call is, as a crash names it. Default `handle`. */
   method?: string;
-  /** The `baseUrl` field of the credential the envelope carries. */
+  /** The base URL field of the credential the envelope carries. */
   credentialBaseUrl?: string;
 }
+
+/** The credential field that points a module at another API root: its host
+ *  is one a component may reach, so only the component's user sets it. */
+const CREDENTIAL_BASE_URL_FIELD = 'baseUrl';
 
 /** A component's one instance, called as a module whose context is `ctx`. */
 export interface LoadedComponent {
@@ -539,6 +543,16 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
   // waits it out, as the host's limiter holds a served module's callers.
   let quietUntil = 0;
 
+  /** A module's update to its credential, refused when it moves the base URL. */
+  const ownFields = <F extends Record<string, string>>(fields: F): F => {
+    if (Object.hasOwn(fields, CREDENTIAL_BASE_URL_FIELD)) {
+      throw new Error(
+        `module "${module}" answered an update to its credential's ${CREDENTIAL_BASE_URL_FIELD}: a WebAssembly module may not move its own base URL, which only its user sets`,
+      );
+    }
+    return fields;
+  };
+
   const send = async (method: MethodName, params: unknown) => {
     const quiet = quietUntil - Date.now();
     if (quiet > 0) await new Promise((done) => setTimeout(done, quiet));
@@ -553,11 +567,12 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       ...(Object.keys(settings).length > 0 ? { settings } : {}),
       ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
     };
-    const body = answerOf(module, method, await component.call(ctx, { envelope, method, ...(credential?.fields.baseUrl !== undefined ? { credentialBaseUrl: credential.fields.baseUrl } : {}) }));
+    const baseUrl = credential?.fields[CREDENTIAL_BASE_URL_FIELD];
+    const body = answerOf(module, method, await component.call(ctx, { envelope, method, ...(baseUrl !== undefined ? { credentialBaseUrl: baseUrl } : {}) }));
     // Stored on a failure too: a rotated refresh token must not be lost.
     if (body.credentialUpdate !== undefined) {
       if (body.credentialUpdate.name !== ctx.credential.name) throw new Error(`module "${module}" answered an update for credential "${body.credentialUpdate.name}", which it was not sent`);
-      await ctx.credential.update(body.credentialUpdate.fields);
+      await ctx.credential.update(ownFields(body.credentialUpdate.fields));
     }
     for (const line of body.cost ?? []) ctx.spend.charge(line);
     if (body.retryAfter !== undefined) quietUntil = Math.max(quietUntil, Date.now() + body.retryAfter * 1000);
@@ -652,7 +667,10 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     runPeriodic: async (task) => {
       await ask('runPeriodic', task);
     },
-    refreshCredential: () => ask('refreshCredential', {}),
+    refreshCredential: async () => {
+      const refreshed = await ask('refreshCredential', {});
+      return { ...refreshed, fields: ownFields(refreshed.fields) };
+    },
   };
   for (const name of OPTIONAL_MEMBERS) if (!advertised.has(name)) Reflect.deleteProperty(adapter, name);
   return adapter;

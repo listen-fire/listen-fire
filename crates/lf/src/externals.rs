@@ -1004,9 +1004,11 @@ struct ComponentConfig<'c> {
     call_deadline: std::time::Duration,
 }
 
-/// The credential field that points a module at another API root.
+/// The credential field that points a module at another API root: its host
+/// is one a component may reach, so only the component's user sets it
+/// (credential_calls refuses a component's update to it).
 #[cfg(feature = "wasm")]
-const CREDENTIAL_BASE_URL_FIELD: &str = "baseUrl";
+pub(crate) const CREDENTIAL_BASE_URL_FIELD: &str = "baseUrl";
 
 #[cfg(not(feature = "wasm"))]
 fn component_reach(external: &External, _component: &str, _config: ComponentConfig<'_>) -> Result<Reach, String> {
