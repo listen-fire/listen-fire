@@ -29,6 +29,8 @@ const definition = defineModule({
     describe: async (typeId: string) => {
       if (typeId === 'boom') throw new Error('the provider fell over');
       if (typeId === 'kv') await ctx.kv.get('anything');
+      if (typeId === 'identities') await ctx.identities.list();
+      if (typeId === 'pluginAnswers') await ctx.host.invalidatePluginAnswers({ plugin: 'p' });
       return null;
     },
     resolveEntity: async () => ({ candidates: [] }),
@@ -84,6 +86,12 @@ test('a component entry refuses kv by name', async () => {
   const component = componentAdapter(definition, { log: () => undefined });
   const answer = JSON.parse(await component.handle('t', JSON.stringify(envelope('describe', { typeId: 'kv' }))));
   expect(answer).toEqual({ ok: false, error: { code: 'adapter_error', message: '`kv` is not available to a WebAssembly module yet', retryable: true } });
+});
+
+test.each(['identities', 'pluginAnswers'])('a component entry refuses %s by name', async (call) => {
+  const component = componentAdapter(definition, { log: () => undefined });
+  const answer = JSON.parse(await component.handle('t', JSON.stringify(envelope('describe', { typeId: call }))));
+  expect(answer).toMatchObject({ ok: false, error: { message: `\`${call}\` is not available to a WebAssembly module yet` } });
 });
 
 test('a component entry answers a malformed envelope as an error, not a throw', async () => {

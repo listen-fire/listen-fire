@@ -11,7 +11,7 @@
 import { METHODS, type MethodName, type RpcResponseShape, type WireCostLineShape } from 'engine-contracts';
 import type { BrowserSlot } from 'module-runtime/browser';
 
-import type { CredentialFields, ModuleCredential, ModuleDefinition, ModuleFiles, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
+import type { CredentialFields, ModuleCredential, ModuleDefinition, ModuleFiles, ModuleIdentities, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
 import { limitedFetch } from './host_limits';
 import { moduleContext, noCredential } from './in_process';
@@ -26,6 +26,7 @@ export interface EnvelopeHost {
   log: ModuleLog;
   files: ModuleFiles;
   kv: ModuleKv;
+  identities?: ModuleIdentities;
   /** Given each call's spend, so a host door's cost is charged to the call. */
   models?: ModuleModels | ((spend: ModuleSpend) => ModuleModels);
   browser?: BrowserSlot;
@@ -142,6 +143,7 @@ export async function answerCheckedRequest(
         log: host.log,
         files: host.files,
         kv: host.kv,
+        ...(host.identities !== undefined ? { identities: host.identities } : {}),
         ...(models !== undefined ? { models } : {}),
         ...(host.browser !== undefined ? { browser: host.browser } : {}),
         ...(ocr !== undefined ? { ocr } : {}),

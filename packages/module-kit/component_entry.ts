@@ -7,7 +7,7 @@
 import type { AdapterModuleDefinition, ModuleLog } from './define';
 import { answerEnvelope, type EnvelopeHost } from './answer_envelope';
 import { refusingRecords } from './host_records';
-import { refusingFiles, refusingKv, refusingModels } from './in_process';
+import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
 import { errorAnswer, malformedRequest } from './server';
 
 export type ComponentLogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -51,6 +51,8 @@ export function componentAdapter(
     log: loggingTo(options.log),
     files: refusingFiles(notAvailable('files')),
     kv: refusingKv(notAvailable('kv')),
+    identities: refusingIdentities(notAvailable('identities')),
+    pluginAnswers: { invalidatePluginAnswers: async () => refuse('pluginAnswers') },
     models: refusingModels(notAvailable('models')),
     ocr: { emptyBecause: notAvailable('ocr'), read: async () => refuse('ocr') },
     records: refusingRecords(notAvailable('records')),
