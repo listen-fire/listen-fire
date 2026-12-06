@@ -17,13 +17,15 @@ case "${1:-}" in
   *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
 esac
 
-# Dependency order (RELEASING.md): module-wire before listen-fire, which uses it.
+# Dependency order (RELEASING.md): module-wire and module-component before
+# listen-fire, which uses them.
 crates=(
   listen-fire-parser
   listen-fire-checker
   listen-fire-language
   listen-fire-engine
   listen-fire-module-wire
+  listen-fire-module-component
   listen-fire
   listen-fire-module-kit
 )

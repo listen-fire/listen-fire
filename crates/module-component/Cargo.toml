@@ -1,17 +1,20 @@
 [package]
 # A listen-fire module built as a WebAssembly component (the `lf:module` world,
-# packages/module-kit/wit), run in process on wasmtime. Not part of the core:
-# it carries its own version, and its own rust-version because wasmtime 51
-# needs 1.97.
+# packages/module-kit/wit), run in process on wasmtime: `listen-fire`'s
+# `wasm` feature. Not part of the core: it carries its own version and
+# publishes on its own, and its own rust-version because wasmtime 51 needs 1.97.
 name = "listen-fire-module-component"
 version = "0.1.0"
 edition.workspace = true
-publish = false
+publish = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version = "1.97"
-description = "Runs a listen-fire module built as a WebAssembly component (WASI 0.3) in process"
+description = "Runs a listen-fire module built as a WebAssembly component (WASI 0.3) in process, reaching only the hosts it may"
+keywords = ["listen-fire", "wasm", "component-model", "wasi", "wasmtime"]
+categories = ["wasm", "network-programming"]
+include = ["src/**/*", "Cargo.toml"]
 
 [lib]
 name = "module_component"
