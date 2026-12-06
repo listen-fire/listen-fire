@@ -27,10 +27,9 @@ import {
   protocolStanding,
   triggerTypeSchema,
   unsupportedAssociation,
+  wireFileRef,
   type AdapterManifest,
-  type EarlierFileSource,
   type ExternalRecordRef,
-  type FileSource,
   type MethodName,
   type ParentAssociation,
   type UpdateResult,
@@ -489,20 +488,6 @@ export function loadComponentModule(path: string, options: ComponentLoading = {}
   });
 }
 
-/** The owner the engine's document store is named by on the wire
- *  (movement-engine's `DOCUMENT_STORE_OWNER`). */
-const DOCUMENT_STORE_OWNER = 'document-store';
-
-/** A file's source as the wire spells it: the owner TYPE and its handle,
- *  never this side's credential or construction args. The served-module
- *  client's `wireSource`, which this side of the module boundary cannot import. */
-function wireSource(source: FileSource | EarlierFileSource): EarlierFileSource | undefined {
-  if ('store' in source) return typeof source.objectUri === 'string' ? { ownerAdapterType: DOCUMENT_STORE_OWNER, handle: source.objectUri } : undefined;
-  if (typeof source.handle !== 'string') return undefined;
-  if ('ownerAdapterType' in source) return typeof source.ownerAdapterType === 'string' ? { ownerAdapterType: source.ownerAdapterType, handle: source.handle } : undefined;
-  return typeof source.adapterType === 'string' ? { ownerAdapterType: source.adapterType, handle: source.handle } : undefined;
-}
-
 /** Optional members a host tests for (`if (adapter.edgesFrom)`): absent unless the manifest lists them. */
 const OPTIONAL_MEMBERS = [
   'edgesFrom',
@@ -684,9 +669,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     refreshEventSubscription: async (subscription) => (await ask('refreshEventSubscription', subscription)) ?? undefined,
     // The wire answers a URL (bytes never ride an envelope); in process a file is its stream.
     resolveFileRef: async (file) => {
-      const { source, ...ref } = file.ref;
-      const onWire = source !== undefined ? wireSource(source) : undefined;
-      const { url, contentType } = await ask('resolveFileRef', { ref: { ...ref, ...(onWire !== undefined ? { source: onWire } : {}) } });
+      const { url, contentType } = await ask('resolveFileRef', { ref: wireFileRef(file.ref) });
       const response = await component.fetch(ctx, url);
       if (!response.ok || response.body === null) throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
       const type = contentType ?? response.headers.get('content-type') ?? undefined;

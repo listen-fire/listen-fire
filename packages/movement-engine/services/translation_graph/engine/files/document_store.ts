@@ -35,11 +35,6 @@ export function teamDocumentKeyPrefix(teamId: string): string {
   return `movement-files/${teamId}`;
 }
 
-/** How a document-store file is spelled where a source names an OWNER TYPE —
- *  the remote adapter's wire, and runs parked before descriptors named their
- *  store directly. Not an adapter. */
-export const DOCUMENT_STORE_OWNER = 'document-store';
-
 interface DocumentStoreFileRefInput {
   /** The store handle (`services.document.upload`'s returned `objectUri`). */
   objectUri: string;

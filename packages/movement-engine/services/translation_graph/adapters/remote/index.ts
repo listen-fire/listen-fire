@@ -89,8 +89,9 @@ import { authHeader, postRpc, parseWireResult, RemoteProtocolError } from '../..
 import { limited, limiterSlot, limitRequest, type Limiter } from '../../../limiter/limiter';
 import { SecretVersionConflict, withSecret, type Refresher, type SecretsFamily } from 'module-runtime/secrets/family';
 import { declaredFields, declaredRefresher, OAUTH2_TOKEN_FIELDS, type OAuth2ClientApp } from 'module-runtime/secrets/oauth2';
-import { DOCUMENT_STORE_OWNER, type DocumentStore } from '../../engine/files/document_store';
-import { fileOwner, hasFileSource, redeemFileRef } from '../../engine/files/redeem';
+import { wireFileRef, wireFileSource } from 'engine-contracts';
+import type { DocumentStore } from '../../engine/files/document_store';
+import { hasFileSource, redeemFileRef } from '../../engine/files/redeem';
 import { countAdapterCall } from '../../segment_scope';
 import { FileOwnership } from '../owned_files';
 import {
@@ -596,7 +597,7 @@ export class RemoteAdapter implements Adapter {
     if (ref.name !== undefined) wire.name = ref.name;
     if (ref.contentType !== undefined) wire.contentType = ref.contentType;
     if (ref.size !== undefined) wire.size = ref.size;
-    const source = ref.source !== undefined ? wireSource(ref.source) : undefined;
+    const source = ref.source !== undefined ? wireFileSource(ref.source) : undefined;
     if (source !== undefined) wire.source = source;
     if (typeof ref.url === 'string') {
       // Already exposed (e.g. re-sent off the wire) — keep its URL.
@@ -706,11 +707,7 @@ export class RemoteAdapter implements Adapter {
    * location — Listen-Fire never holds the owner's credentials.
    */
   async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
-    const { source, ...ref } = input.ref;
-    const onWire = source !== undefined ? wireSource(source) : undefined;
-    const { url, contentType } = await this.call('resolveFileRef', {
-      ref: { ...ref, ...(onWire !== undefined ? { source: onWire } : {}) },
-    });
+    const { url, contentType } = await this.call('resolveFileRef', { ref: wireFileRef(input.ref) });
     const res = await fetch(url);
     if (!res.ok || !res.body) {
       throw new Error(
@@ -723,16 +720,6 @@ export class RemoteAdapter implements Adapter {
     };
   }
 
-}
-
-/** A descriptor's source as the wire spells it: the owner TYPE and its
- *  handle. The credential stays on this side. */
-function wireSource(source: FileSource | EarlierFileSource): EarlierFileSource | undefined {
-  const owner = fileOwner(source);
-  if (owner === undefined) return undefined;
-  return owner.kind === 'document'
-    ? { ownerAdapterType: DOCUMENT_STORE_OWNER, handle: owner.objectUri }
-    : { ownerAdapterType: owner.adapterType, handle: owner.handle };
 }
 
 /**
@@ -777,19 +764,11 @@ function wireResourceRecord(value: Record<string, unknown>): Record<string, unkn
   const slot = value.fileRef;
   const ref = isFileValue(slot) ? { ...slot } : fileDescriptorOf(slot);
   if (ref === undefined) return value;
-  const file = wireFile(ref);
+  const file = wireFileRef(ref);
   const data = isPlainObject(value.data) && Object.hasOwn(value.data, 'file') ? { ...value.data, file } : value.data;
   return { ...value, fileRef: file, ...(value.data !== undefined ? { data } : {}) };
 }
 
-
-/** A descriptor in the wire's spelling: its metadata, its url, its owner type
- *  and handle — no credential. */
-function wireFile(ref: FileRef): FileRef {
-  const { source, ...rest } = { ...ref };
-  const onWire = source !== undefined ? wireSource(source) : undefined;
-  return { ...rest, ...(onWire !== undefined ? { source: onWire } : {}) };
-}
 
 /**
  * Construct a `RemoteAdapter` and prune the optional methods the manifest

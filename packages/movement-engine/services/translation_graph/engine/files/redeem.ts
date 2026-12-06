@@ -17,7 +17,8 @@
 
 import type { Adapter, EarlierFileSource, FileRef, FileSource, ResolveFileRefResult } from '../../adapter';
 
-import { DOCUMENT_STORE_OWNER, type DocumentStore } from './document_store';
+import { DOCUMENT_STORE_OWNER } from 'engine-contracts';
+import type { DocumentStore } from './document_store';
 import { FileOutsideTeamError } from './file_outside_team';
 import { fileOwnersScope } from './file_owners';
 
