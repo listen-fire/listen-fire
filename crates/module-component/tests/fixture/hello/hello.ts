@@ -4,7 +4,8 @@
 // one, through module-kit's `retryingFetch` when `retrying`), waits 50 ms and
 // answers the response's body; one with `echo` answers at once, to time a bare
 // call. One with `config` answers the base URL the host lends it; one with
-// `loop` never answers, and one with `trap` crashes the instance.
+// `loop` never answers, and one with `trap` crashes the instance. One with
+// `count` answers how many `count` calls this instance has taken.
 //
 // A failure is answered as `{"error", "code", "attempts"}`, as an adapter's
 // error result is: an exception escaping `handle` traps the component, and the
@@ -16,10 +17,13 @@ import { retryingFetch } from '../../../../../packages/module-kit/retry_fetch';
 
 installComponentGlobals();
 
+let counts = 0;
+
 export const adapter = {
   async handle(tenant: string, envelope: string): Promise<string> {
-    const asked: { url?: string; body?: string; retrying?: boolean; echo?: string; config?: boolean; loop?: boolean; trap?: boolean } =
+    const asked: { url?: string; body?: string; retrying?: boolean; echo?: string; config?: boolean; loop?: boolean; trap?: boolean; count?: boolean } =
       JSON.parse(envelope);
+    if (asked.count) return String(++counts);
     if (asked.config) return baseUrlOverride() ?? '(none)';
     if (asked.trap) throw new Error('hello was told to crash');
     // eslint-disable-next-line no-empty

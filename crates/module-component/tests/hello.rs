@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use module_component::{ComponentError, ComponentModule, Reaches};
+use module_component::{ComponentError, ComponentModule, Loading, Reaches};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -130,7 +130,7 @@ fn hello_fetches_through_the_host() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, _) = serve(hi, 1).await;
-        let module = ComponentModule::load(&wasm, the_users_host()).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap();
         assert_eq!(call(&module, "tenant-a", &fetch(address)).await.unwrap(), "hi");
         let logs = module.take_logs();
         assert_eq!(logs.len(), 1, "{logs:?}");
@@ -143,7 +143,7 @@ fn hello_posts_a_body_through_the_host() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, _) = serve(|asked, _| (200, format!("{} {} {} ✓", asked.method, asked.content_type, asked.body)), 1).await;
-        let module = ComponentModule::load(&wasm, the_users_host()).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap();
         let body = r#"{"name":"Zoë 🌍"}"#;
         let envelope = format!(r#"{{"url":"http://{address}/hello","body":{}}}"#, json_string(body));
         assert_eq!(call(&module, "tenant-a", &envelope).await.unwrap(), format!("POST application/json {body} ✓"));
@@ -160,7 +160,7 @@ fn an_unlisted_host_is_refused_by_name() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(hi, 1).await;
-        let module = ComponentModule::load(&wasm, airtable_only()).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(airtable_only())).unwrap();
         let envelope = format!(r#"{{"url":"http://{address}/hello","retrying":true}}"#);
         assert_eq!(
             call(&module, "tenant-a", &envelope).await.unwrap(),
@@ -175,7 +175,7 @@ fn a_declared_host_is_refused_over_plain_http() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(hi, 1).await;
-        let module = ComponentModule::load(&wasm, Reaches { declared: vec!["127.0.0.1".to_owned()], user: vec![] }).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(Reaches { declared: vec!["127.0.0.1".to_owned()], user: vec![] })).unwrap();
         let answer = call(&module, "tenant-a", &fetch(address)).await.unwrap();
         assert!(answer.contains("LF_POLICY_REFUSAL"), "{answer}");
         assert_eq!(accepted.get(), 0);
@@ -187,7 +187,7 @@ fn user_info_does_not_pass_for_an_allowed_host() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(hi, 1).await;
-        let module = ComponentModule::load(&wasm, airtable_only()).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(airtable_only())).unwrap();
         let envelope = format!(r#"{{"url":"http://api.airtable.com:1@{address}/hello"}}"#);
         let answer = call(&module, "tenant-a", &envelope).await.unwrap();
         // wasmtime refuses an authority with user info when the request is
@@ -204,7 +204,7 @@ fn two_calls_at_once_both_answer() {
         // Neither request is answered until both have arrived: two callers
         // that queued behind each other would never finish.
         let (address, _) = serve(hi, 2).await;
-        let module = Rc::new(ComponentModule::load(&wasm, the_users_host()).unwrap());
+        let module = Rc::new(ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap());
         let caller = |tenant: &'static str| {
             let module = module.clone();
             tokio::task::spawn_local(async move { call(&module, tenant, &fetch(address)).await })
@@ -222,7 +222,7 @@ fn a_429_waits_and_retries_without_stalling_another_call() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(|_, nth| if nth == 1 { (429, "slow down".to_owned()) } else { (200, "hi".to_owned()) }, 1).await;
-        let module = Rc::new(ComponentModule::load(&wasm, the_users_host()).unwrap());
+        let module = Rc::new(ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap());
         let started = Instant::now();
         let limited = tokio::task::spawn_local({
             let module = module.clone();
@@ -247,7 +247,7 @@ fn a_429_waits_and_retries_without_stalling_another_call() {
 fn a_trap_is_a_retryable_fault_and_the_next_call_reloads() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
-        let module = ComponentModule::load(&wasm, the_users_host()).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap();
         assert_eq!(call(&module, "t", r#"{"echo":"before"}"#).await.unwrap(), "before");
         let crashed = call(&module, "t", r#"{"trap":true}"#).await.unwrap_err();
         assert!(matches!(crashed, ComponentError::Crashed(_)), "{crashed:?}");
@@ -260,7 +260,8 @@ fn a_trap_is_a_retryable_fault_and_the_next_call_reloads() {
 fn a_looping_call_times_out_without_holding_the_thread() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
-        let module = Rc::new(ComponentModule::load(&wasm, the_users_host()).unwrap().with_call_deadline(Duration::from_millis(500)));
+        let loading = Loading { call_deadline: Duration::from_millis(500), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
         // Instantiating holds the thread as it compiles; the loop is what is timed.
         assert_eq!(call(&module, "t", r#"{"echo":"before"}"#).await.unwrap(), "before");
         let looping = tokio::task::spawn_local({
@@ -277,19 +278,73 @@ fn a_looping_call_times_out_without_holding_the_thread() {
 }
 
 #[test]
+fn a_call_that_times_out_waiting_costs_no_other_call_and_keeps_the_instance() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        // Never answered: two requests must arrive before the server answers either.
+        let (address, accepted) = serve(hi, 2).await;
+        let loading = Loading { call_deadline: Duration::from_millis(500), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1");
+        let waiting = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { call(&module, "tenant-a", &fetch(address)).await }
+        });
+        while accepted.get() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let meanwhile = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { call(&module, "tenant-b", r#"{"echo":"meanwhile"}"#).await }
+        });
+        assert_eq!(waiting.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_millis(500)));
+        assert_eq!(meanwhile.await.unwrap().unwrap(), "meanwhile");
+        // The same instance: its count carried on.
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "2");
+    });
+}
+
+#[test]
+fn a_compiled_component_is_read_back_from_the_cache() {
+    let wasm = hello_wasm();
+    let cache = std::env::temp_dir().join(format!("lf-component-cache-{}", std::process::id()));
+    let loading = || Loading { cache_dir: Some(cache.clone()), ..Loading::new(the_users_host()) };
+    let compiled = Instant::now();
+    ComponentModule::load(&wasm, loading()).unwrap();
+    let compiled = compiled.elapsed();
+    let read_back = Instant::now();
+    let module = ComponentModule::load(&wasm, loading()).unwrap();
+    let read_back = read_back.elapsed();
+    let kept = std::fs::read_dir(&cache).map(|entries| entries.count()).unwrap_or(0);
+    on_listen_fires_runtime(async { assert_eq!(call(&module, "t", r#"{"echo":"cached"}"#).await.unwrap(), "cached") });
+    std::fs::remove_dir_all(&cache).ok();
+    assert!(kept > 0, "nothing was kept in {}", cache.display());
+    assert!(read_back * 2 < compiled, "read back in {read_back:?}, compiled in {compiled:?}");
+}
+
+#[test]
+fn an_unusable_cache_compiles_instead() {
+    let wasm = hello_wasm();
+    let loading = Loading { cache_dir: Some(PathBuf::from("not/absolute")), ..Loading::new(the_users_host()) };
+    let module = ComponentModule::load(&wasm, loading).unwrap();
+    on_listen_fires_runtime(async { assert_eq!(call(&module, "t", r#"{"echo":"compiled"}"#).await.unwrap(), "compiled") });
+}
+
+#[test]
 fn the_users_base_url_is_lent_to_the_module() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
-        let plain = ComponentModule::load(&wasm, the_users_host()).unwrap();
+        let plain = ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap();
         assert_eq!(call(&plain, "t", r#"{"config":true}"#).await.unwrap(), "(none)");
-        let pointed = ComponentModule::load(&wasm, the_users_host()).unwrap().with_base_url_override(Some("http://127.0.0.1:9/airtable".to_owned()));
+        let loading = Loading { base_url_override: Some("http://127.0.0.1:9/airtable".to_owned()), ..Loading::new(the_users_host()) };
+        let pointed = ComponentModule::load(&wasm, loading).unwrap();
         assert_eq!(call(&pointed, "t", r#"{"config":true}"#).await.unwrap(), "http://127.0.0.1:9/airtable");
     });
 }
 
 #[test]
 fn a_missing_component_is_a_load_error() {
-    let error = ComponentModule::load(std::path::Path::new("/nowhere/missing.wasm"), the_users_host()).err().unwrap();
+    let error = ComponentModule::load(std::path::Path::new("/nowhere/missing.wasm"), Loading::new(the_users_host())).err().unwrap();
     assert!(matches!(&error, ComponentError::Load(message) if message.contains("/nowhere/missing.wasm")), "{error:?}");
 }
 
@@ -301,7 +356,7 @@ fn timings() {
     on_listen_fires_runtime(async {
         let (address, _) = serve(hi, 1).await;
         let started = Instant::now();
-        let module = ComponentModule::load(&wasm, the_users_host()).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap();
         let compiled = started.elapsed();
         let first = Instant::now();
         call(&module, "t", r#"{"echo":"x"}"#).await.unwrap();
@@ -333,7 +388,7 @@ fn airtable_timings() {
     let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/airtable/dist/airtable.wasm");
     on_listen_fires_runtime(async {
         let started = Instant::now();
-        let module = ComponentModule::load(&wasm, airtable_only()).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(airtable_only())).unwrap();
         let compiled = started.elapsed();
         let manifest = br#"{"protocolVersion":"2","method":"manifest","cacheScopeId":"<none>","params":{}}"#;
         let first = Instant::now();

@@ -19,7 +19,7 @@ name = "module_component"
 [dependencies]
 futures = { version = "0.3", default-features = false, features = ["alloc", "async-await"] }
 http = "1"
-wasmtime = { version = "51.0.1", default-features = false, features = ["async", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime = { version = "51.0.1", default-features = false, features = ["async", "cache", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2", "p3"] }
 wasmtime-wasi-http = { version = "51.0.1", default-features = false, features = ["p3", "default-send-request"] }
 # The instance's own task, its queue and each call's deadline, on the

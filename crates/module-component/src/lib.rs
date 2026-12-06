@@ -8,28 +8,35 @@
 //! A module keeps one instance for every caller, as a served module keeps one
 //! process: its caches outlive a call. That instance lives in a task of its
 //! own on the caller's `LocalSet`, fed by a channel, so calls from separate
-//! callers overlap on it. A call that traps, or outlasts its deadline, fails
-//! every call then in flight, and the next call starts a fresh instance: what
-//! a crashed module process gives, and what restarting it gives.
+//! callers overlap on it.
+//!
+//! A call past its deadline is answered `TimedOut` and let go, as a served
+//! module's caller lets its request go: the instance and the other calls on
+//! it carry on (the abandoned call runs to its end, unheard). Only a guest
+//! that keeps the thread for a whole deadline, never waiting on anything,
+//! is stopped; that, or a trap, fails every call in flight, and the next call
+//! starts a fresh instance, as a crashed module process restarts.
 //!
 //! Everything here runs on the current-thread runtime listen-fire runs on: no
-//! call blocks the thread or needs another. A guest that loops is interrupted
-//! by the engine's epoch, ticked by one thread for the whole program.
+//! call blocks the thread or needs another. A running guest yields to the
+//! runtime on every tick of the engine's epoch, ticked by one thread.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::component::{Component, Linker, ResourceTable, TypedFunc};
-use wasmtime::{Config, Engine, Store, UpdateDeadline};
+use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
@@ -41,19 +48,15 @@ const HOST: &str = "lf:module/host@0.1.0";
 /// How often a running guest gives the thread back.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 
-/// What a call answers when nothing says otherwise: a served module's
-/// default `callTimeout`.
-const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(300);
-
-/// What went wrong loading or calling a component, with wasmtime's whole
-/// account of it (a trap carries the guest's backtrace).
+/// What went wrong loading or calling a component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComponentError {
     /// The component could not be read, compiled, linked or instantiated.
     Load(String),
-    /// The instance failed mid-call (a trap): a crashed module.
+    /// The instance failed mid-call: a trap, with wasmtime's whole account
+    /// of it (the guest's backtrace). A crashed module.
     Crashed(String),
-    /// The call outlasted its deadline; the instance was dropped.
+    /// The call did not answer within its deadline.
     TimedOut(Duration),
 }
 
@@ -103,6 +106,29 @@ impl Reaches {
     }
 }
 
+/// How a component is loaded and run.
+#[derive(Debug, Clone)]
+pub struct Loading {
+    pub reaches: Reaches,
+    /// The API root the module calls in place of its provider's (a served
+    /// module's `MODULE_BASE_URL_OVERRIDE`): `ctx.config.baseUrlOverride`.
+    pub base_url_override: Option<String>,
+    /// How long one call may take: a served module's `callTimeout`.
+    pub call_deadline: Duration,
+    /// Where compiled code is kept between programs, keyed by the
+    /// component's bytes and the engine's settings. None compiles on every
+    /// load; a cache that cannot be used does too.
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl Loading {
+    /// Reaching `reaches`, with a served module's default `callTimeout` and
+    /// no cache.
+    pub fn new(reaches: Reaches) -> Self {
+        Self { reaches, base_url_override: None, call_deadline: Duration::from_secs(300), cache_dir: None }
+    }
+}
+
 /// What a module's instances are made from: the compiled component, the
 /// hosts it may reach and what the module reads of its user's configuration.
 struct Loaded {
@@ -128,37 +154,43 @@ struct Job {
     answer: oneshot::Sender<Result<String, ComponentError>>,
 }
 
-/// The engine every module shares, its epoch ticked by one thread.
-fn engine() -> Result<Engine, ComponentError> {
-    static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
-    ENGINE
-        .get_or_init(|| {
-            let mut config = Config::new();
-            config.wasm_component_model_async(true);
-            config.epoch_interruption(true);
-            let engine = Engine::new(&config).map_err(|e| format!("configuring wasmtime: {e:?}"))?;
-            let ticked = engine.weak();
-            std::thread::Builder::new()
-                .name("lf-wasm-epoch".into())
-                .spawn(move || {
-                    while let Some(engine) = ticked.upgrade() {
-                        engine.increment_epoch();
-                        drop(engine);
-                        std::thread::sleep(EPOCH_TICK);
-                    }
-                })
-                .map_err(|e| format!("starting the epoch thread: {e}"))?;
-            Ok(engine)
+/// The engine for components compiled into `cache_dir` (or none), its epoch
+/// ticked by one thread; one per directory for the whole program.
+fn engine(cache_dir: Option<&Path>) -> Result<Engine, ComponentError> {
+    static ENGINES: Mutex<Option<HashMap<Option<PathBuf>, Engine>>> = Mutex::new(None);
+    let mut engines = ENGINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let engines = engines.get_or_insert_with(HashMap::new);
+    if let Some(engine) = engines.get(&cache_dir.map(Path::to_path_buf)) {
+        return Ok(engine.clone());
+    }
+    let mut config = Config::new();
+    config.wasm_component_model_async(true);
+    config.epoch_interruption(true);
+    // A cache it cannot open costs only the compile it would have saved.
+    config.cache(cache_dir.and_then(|dir| Cache::new(CacheConfig::new().with_directory(dir).clone()).ok()));
+    let engine = Engine::new(&config).map_err(|e| ComponentError::load("configuring wasmtime", e))?;
+    let ticked = engine.weak();
+    std::thread::Builder::new()
+        .name("lf-wasm-epoch".into())
+        .spawn(move || {
+            while let Some(engine) = ticked.upgrade() {
+                engine.increment_epoch();
+                drop(engine);
+                std::thread::sleep(EPOCH_TICK);
+            }
         })
-        .clone()
-        .map_err(ComponentError::Load)
+        .map_err(|e| ComponentError::Load(format!("starting the epoch thread: {e}")))?;
+    engines.insert(cache_dir.map(Path::to_path_buf), engine.clone());
+    Ok(engine)
 }
 
 impl ComponentModule {
-    /// Compiles the component at `path`; its outbound requests may reach
-    /// `reaches` and no other host.
-    pub fn load(path: &Path, reaches: Reaches) -> Result<Self, ComponentError> {
-        let engine = engine()?;
+    /// Compiles the component at `path` (or reads it compiled from the
+    /// cache); its outbound requests may reach `loading.reaches` and no
+    /// other host.
+    pub fn load(path: &Path, loading: Loading) -> Result<Self, ComponentError> {
+        let Loading { reaches, base_url_override, call_deadline, cache_dir } = loading;
+        let engine = engine(cache_dir.as_deref())?;
         let component =
             Component::from_file(&engine, path).map_err(|e| ComponentError::load(&format!("compiling {}", path.display()), e))?;
         let mut linker = Linker::new(&engine);
@@ -181,33 +213,8 @@ impl ComponentModule {
                 })
             })
             .map_err(|e| ComponentError::load("linking lf:module/host", e))?;
-        let loaded = Loaded {
-            engine,
-            linker,
-            component,
-            reaches: Arc::new(reaches),
-            base_url_override: None,
-            deadline: DEFAULT_CALL_DEADLINE,
-            logs: Arc::default(),
-        };
+        let loaded = Loaded { engine, linker, component, reaches: Arc::new(reaches), base_url_override, deadline: call_deadline, logs: Arc::default() };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
-    }
-
-    /// The API root the module calls in place of its provider's (a served
-    /// module's `MODULE_BASE_URL_OVERRIDE`): `ctx.config.baseUrlOverride`.
-    pub fn with_base_url_override(self, url: Option<String>) -> Self {
-        self.reconfigured(|loaded| loaded.base_url_override = url)
-    }
-
-    /// How long one call may take before the instance is dropped.
-    pub fn with_call_deadline(self, deadline: Duration) -> Self {
-        self.reconfigured(|loaded| loaded.deadline = deadline)
-    }
-
-    fn reconfigured(mut self, change: impl FnOnce(&mut Loaded)) -> Self {
-        // Before its first call nothing else holds what it is made from.
-        change(Rc::get_mut(&mut self.loaded).expect("a module is configured before its first call"));
-        self
     }
 
     /// Calls `handle` once with one adapter-protocol envelope, on the
@@ -247,9 +254,45 @@ impl ComponentModule {
 
 /// How a call ended, for the instance.
 enum Ended {
-    Answered,
+    /// Answered, or let go past its deadline: the instance carries on.
+    Done,
     /// The instance is no use any more: every call on it fails.
     Fatal,
+}
+
+/// When the instance's own loop last had a turn. The loop is polled whenever
+/// no guest code is running; while one guest call keeps the thread, it is
+/// not, so this stands still.
+#[derive(Clone)]
+struct Turns(Arc<Mutex<Instant>>);
+
+impl Turns {
+    fn now() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    fn mark(&self) {
+        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+    }
+
+    fn since(&self) -> Duration {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).elapsed()
+    }
+}
+
+/// `inner`, marking each turn the instance's loop is given.
+struct Marking<F> {
+    turns: Turns,
+    inner: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Marking<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        self.turns.mark();
+        self.inner.as_mut().poll(cx)
+    }
 }
 
 /// One instance, serving the queue until a call is fatal to it or every
@@ -271,58 +314,58 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     // still answers each of them with why.
     let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();
     let deadline = loaded.deadline;
-    let overdue = store.data().overdue.clone();
-    let failed = |trap: &wasmtime::Error| match overdue.load(Ordering::Relaxed) {
+    let (turns, stopped) = (store.data().turns.clone(), store.data().stopped.clone());
+    let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
         true => ComponentError::TimedOut(deadline),
-        false => ComponentError::Crashed(format!("the module crashed: {trap:?}")),
+        false => ComponentError::Crashed(format!("{trap:?}")),
     };
     let run = {
         let owed = owed.clone();
         let failed = &failed;
         store.run_concurrent(async move |accessor| {
-            let mut next_id = 0u64;
-            let mut in_flight = FuturesUnordered::new();
-            let mut call = |job: Job| {
-                let id = next_id;
-                next_id += 1;
-                owed.borrow_mut().insert(id, job.answer);
-                let owed = owed.clone();
-                async move {
-                    accessor.with(|mut store| store.get().started.insert(id, Instant::now()));
-                    // A call waiting on its provider is timed here; one that
-                    // keeps the guest busy, by the epoch (`instantiate`).
-                    let called = tokio::time::timeout(deadline, handle.call_concurrent(accessor, (job.tenant, job.envelope))).await;
-                    accessor.with(|mut store| store.get().started.remove(&id));
-                    let (answer, ended) = match called {
-                        Ok(Ok((answer,))) => (Ok(answer), Ended::Answered),
-                        Ok(Err(trap)) => (Err(failed(&trap)), Ended::Fatal),
-                        Err(_) => (Err(ComponentError::TimedOut(deadline)), Ended::Fatal),
-                    };
-                    if let Some(owed) = owed.borrow_mut().remove(&id) {
-                        let _ = owed.send(answer);
+            let serving = async {
+                let mut next_id = 0u64;
+                let mut in_flight = FuturesUnordered::new();
+                let mut call = |job: Job| {
+                    let id = next_id;
+                    next_id += 1;
+                    owed.borrow_mut().insert(id, job.answer);
+                    let owed = owed.clone();
+                    async move {
+                        // Past its deadline the call is let go: wasmtime runs
+                        // a dropped call to its end and drops its answer.
+                        let called = tokio::time::timeout(deadline, handle.call_concurrent(accessor, (job.tenant, job.envelope))).await;
+                        let (answer, ended) = match called {
+                            Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
+                            Ok(Err(trap)) => (Err(failed(&trap)), Ended::Fatal),
+                            Err(_) => (Err(ComponentError::TimedOut(deadline)), Ended::Done),
+                        };
+                        if let Some(owed) = owed.borrow_mut().remove(&id) {
+                            let _ = owed.send(answer);
+                        }
+                        ended
                     }
-                    ended
+                };
+                in_flight.push(call(first));
+                loop {
+                    tokio::select! {
+                        job = queue.recv() => match job {
+                            Some(job) => in_flight.push(call(job)),
+                            None => {
+                                while let Some(Ended::Done) = in_flight.next().await {}
+                                return;
+                            }
+                        },
+                        Some(ended) = in_flight.next(), if !in_flight.is_empty() => {
+                            if matches!(ended, Ended::Fatal) {
+                                queue.close();
+                                return;
+                            }
+                        }
+                    }
                 }
             };
-            in_flight.push(call(first));
-            loop {
-                tokio::select! {
-                    job = queue.recv() => match job {
-                        Some(job) => in_flight.push(call(job)),
-                        None if in_flight.is_empty() => return,
-                        None => {
-                            while let Some(Ended::Answered) = in_flight.next().await {}
-                            return;
-                        }
-                    },
-                    Some(ended) = in_flight.next(), if !in_flight.is_empty() => {
-                        if matches!(ended, Ended::Fatal) {
-                            queue.close();
-                            return;
-                        }
-                    }
-                }
-            }
+            Marking { turns, inner: Box::pin(serving) }.await
         })
     };
     let why = match run.await {
@@ -343,20 +386,21 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, TypedFunc<(String
         hooks: Hooks(loaded.reaches.clone()),
         logs: loaded.logs.clone(),
         base_url_override: loaded.base_url_override.clone(),
-        started: HashMap::new(),
-        overdue: Arc::default(),
+        turns: Turns::now(),
+        stopped: Arc::default(),
     };
     let mut store = Store::new(&loaded.engine, guest);
     // Every tick a running guest yields to the runtime, so a module that
-    // loops cannot hold the thread; once a call is past its deadline the
-    // guest traps instead. A guest that never stops running gives the
-    // instance's own loop no turn, so its timer could not do this.
+    // computes for long cannot hold the thread. A guest that has run a whole
+    // deadline without once waiting (the instance's loop had no turn) is
+    // spinning: it traps, and the instance goes with it. A call merely
+    // waiting is timed by its own timer instead, and costs no one else.
     let deadline = loaded.deadline;
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(move |store| {
         let guest = store.data();
-        if guest.started.values().any(|started| started.elapsed() > deadline) {
-            guest.overdue.store(true, Ordering::Relaxed);
+        if guest.turns.since() > deadline {
+            guest.stopped.store(true, Ordering::Relaxed);
             return Ok(UpdateDeadline::Interrupt);
         }
         Ok(UpdateDeadline::Yield(1))
@@ -385,10 +429,9 @@ struct Guest {
     hooks: Hooks,
     logs: Arc<Mutex<Vec<LogLine>>>,
     base_url_override: Option<String>,
-    /// When each call in flight started, by its id.
-    started: HashMap<u64, Instant>,
-    /// Set once a call outlasted the deadline and the guest was stopped.
-    overdue: Arc<AtomicBool>,
+    turns: Turns,
+    /// Set once a spinning guest was stopped.
+    stopped: Arc<AtomicBool>,
 }
 
 impl WasiView for Guest {
