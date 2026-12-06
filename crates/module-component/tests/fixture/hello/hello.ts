@@ -1,25 +1,33 @@
 // The toolchain's proof: module code that uses the global `fetch` and
 // `setTimeout`, as an adapter does, built into a component and called by both
 // hosts. An envelope with a `url` fetches it (a POST of `body` when it has
-// one), waits 50 ms and answers the response's body; one with `echo` answers
-// at once, to time a bare call.
+// one, through module-kit's `retryingFetch` when `retrying`), waits 50 ms and
+// answers the response's body; one with `echo` answers at once, to time a bare
+// call.
 //
-// A failure is answered as `{"error": message}`, as an adapter's error result
-// is: an exception escaping `handle` traps the component, and the trap does
-// not carry the exception's message to the host.
+// A failure is answered as `{"error", "code", "attempts"}`, as an adapter's
+// error result is: an exception escaping `handle` traps the component, and the
+// trap does not carry the exception's message to the host.
 
 import { log } from 'lf:module/host@0.1.0';
 import { installComponentGlobals } from '../../../../../packages/module-kit/component/globals';
+import { retryingFetch } from '../../../../../packages/module-kit/retry_fetch';
 
 installComponentGlobals();
 
 export const adapter = {
   async handle(tenant: string, envelope: string): Promise<string> {
-    const asked: { url?: string; body?: string; echo?: string } = JSON.parse(envelope);
+    const asked: { url?: string; body?: string; retrying?: boolean; echo?: string } = JSON.parse(envelope);
     if (asked.url === undefined) return asked.echo ?? '';
     log('info', `${tenant} fetches ${asked.url}`);
+    let attempts = 0;
+    const counted: typeof fetch = (input, init) => {
+      attempts++;
+      return fetch(input, init);
+    };
+    const send = asked.retrying ? retryingFetch(counted) : counted;
     try {
-      const response = await fetch(
+      const response = await send(
         asked.url,
         asked.body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: asked.body },
       );
@@ -27,7 +35,8 @@ export const adapter = {
       await new Promise((done) => setTimeout(done, 50));
       return body;
     } catch (error) {
-      return JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
+      const code: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'code') : undefined;
+      return JSON.stringify({ error: error instanceof Error ? error.message : String(error), code, attempts });
     }
   },
 };

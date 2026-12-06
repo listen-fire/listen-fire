@@ -10,6 +10,7 @@ import { Fields, Request as WasiRequest, Response as WasiResponse } from 'wasi:h
 import type { ByteStreamReader, FutureReader, Method, Outcome, TrailersOutcome } from 'wasi:http/types@0.3.0';
 import { send } from 'wasi:http/client@0.3.0';
 import { waitFor } from 'wasi:clocks/monotonic-clock@0.3.0';
+import { POLICY_REFUSAL_CODE } from '../retry_fetch';
 
 /** componentize-qjs's global `wit`: makers of component-model streams and futures. */
 interface ComponentIntrinsics {
@@ -150,7 +151,12 @@ class ComponentResponse {
   }
 }
 
-/** A request the host refused or could not complete; `code` is the WASI `error-code` case. */
+/**
+ * A request the host refused or could not complete. `code` is the WASI
+ * `error-code` case, or `POLICY_REFUSAL_CODE` when the host denied the request
+ * by policy (`HTTP-request-denied`: a host the module may not reach), which
+ * `retryingFetch` never retries.
+ */
 class FetchFailure extends Error {
   constructor(
     message: string,
@@ -165,11 +171,18 @@ function field(value: unknown, name: string): unknown {
   return typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined;
 }
 
-/** The WASI `error-code` a host import threw, as an error carrying the host's message. */
-function failureOf(error: unknown): FetchFailure {
+/** The host name in a URL's authority, for a message: no user info, no port. */
+function hostNamed(authority: string): string {
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  return host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
+}
+
+/** The WASI `error-code` a host import threw for a request to `authority`, as an error. */
+function failureOf(error: unknown, authority: string): FetchFailure {
   const payload = field(error, 'payload');
   const tag = field(payload, 'tag');
   if (typeof tag !== 'string') return new FetchFailure(error instanceof Error ? error.message : String(error), 'internal-error');
+  if (tag === 'HTTP-request-denied') return new FetchFailure(`this module may not reach ${hostNamed(authority)}: the host refused the request`, POLICY_REFUSAL_CODE);
   const detail = field(payload, 'val');
   return new FetchFailure(typeof detail === 'string' && detail !== '' ? detail : `the request failed: ${tag}`, tag);
 }
@@ -244,7 +257,7 @@ async function componentFetch(input: string | { href: string } | { url: string }
   try {
     response = await send(request);
   } catch (error) {
-    throw failureOf(error);
+    throw failureOf(error, authority);
   }
 
   const status = response.getStatusCode();
@@ -257,7 +270,7 @@ async function componentFetch(input: string | { href: string } | { url: string }
   try {
     for await (const chunk of stream) chunks.push(chunk);
   } catch (error) {
-    const failure = failureOf(error);
+    const failure = failureOf(error, authority);
     processed({ tag: 'err', val: { tag: 'internal-error', val: failure.message } });
     throw failure;
   }

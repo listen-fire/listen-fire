@@ -174,8 +174,8 @@ impl WasiHttpView for Guest {
 }
 
 /// The hosts a module may reach. A request to any other fails before it is
-/// sent, with an `internal-error` naming the host, which the module's `fetch`
-/// rejects with.
+/// sent, as `HTTP-request-denied`: WASI's case for a refusal by policy, which
+/// the module's `fetch` marks so `retryingFetch` does not retry it.
 struct Reaches(Arc<[String]>);
 
 type Io = Box<dyn Future<Output = wasmtime_wasi_http::Result<()>> + Send>;
@@ -190,8 +190,7 @@ impl WasiHttpHooks for Reaches {
     ) -> Sent {
         let host = request.uri().host().unwrap_or_default();
         if !self.0.iter().any(|allowed| allowed.eq_ignore_ascii_case(host)) {
-            let refusal = format!("this module may not reach {host}: it is not one of the hosts the module declares");
-            return Box::new(async move { Err(wasmtime_wasi_http::Error::InternalError(Some(refusal))) });
+            return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
         wasmtime_wasi_http::default_hooks().send_request(request, options, processed)
     }

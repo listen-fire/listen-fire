@@ -26,8 +26,9 @@ declare module 'wasi:http/types@0.3.0' {
     | { tag: 'patch' }
     | { tag: 'other'; val: string };
   export type Scheme = { tag: 'HTTP' } | { tag: 'HTTPS' } | { tag: 'other'; val: string };
-  /** `error-code`: every case is a tag; `internal-error` carries the host's message. */
-  export type ErrorCode = { tag: 'internal-error'; val?: string } | { tag: string; val?: unknown };
+  /** `error-code`: every case is a tag; `internal-error` carries the host's message;
+   *  `HTTP-request-denied` is a refusal by policy. */
+  export type ErrorCode = { tag: 'internal-error'; val?: string } | { tag: 'HTTP-request-denied' } | { tag: string; val?: unknown };
   export type Outcome = { tag: 'ok'; val?: undefined } | { tag: 'err'; val: ErrorCode };
   export type TrailersOutcome = { tag: 'ok'; val?: Fields } | { tag: 'err'; val: ErrorCode };
 

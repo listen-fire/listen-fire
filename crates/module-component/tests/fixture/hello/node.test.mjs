@@ -29,23 +29,29 @@ const [{ transpileBytes }, cli, clocks, filesystem, io, random, clocks3, http3] 
   load('@bytecodealliance/preview3-shim/http'),
 ]);
 
-/** `host` or `host:port` or `[v6]:port` → the host. */
+/**
+ * The host a request's authority sends to, parsed as preview3-shim parses it
+ * (it sends to `${scheme}://${authority}${path}`), so user info cannot pose as
+ * the host; undefined when it does not parse.
+ */
 function hostOf(authority) {
-  return authority.startsWith('[') ? authority.slice(0, authority.indexOf(']') + 1) : authority.split(':')[0];
+  try {
+    return new URL(`http://${authority}`).hostname;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * preview3-shim's `wasi:http/client`, refusing every host but `reaches` with
- * an `internal-error` naming it, which the module's `fetch` rejects with.
+ * preview3-shim's `wasi:http/client`, refusing every host but `reaches` as
+ * `HTTP-request-denied`, WASI's refusal by policy, which the module's `fetch`
+ * marks so `retryingFetch` does not retry it.
  */
 function reachingOnly(reaches) {
   return {
     send(request) {
       const host = hostOf(request.getAuthority() ?? '');
-      if (!reaches.includes(host.toLowerCase())) {
-        const refusal = `this module may not reach ${host}: it is not one of the hosts the module declares`;
-        return Promise.reject(new http3.HttpError('internal-error', refusal, refusal));
-      }
+      if (host === undefined || !reaches.includes(host)) return Promise.reject(new http3.HttpError('HTTP-request-denied'));
       return http3.client.send(request);
     },
   };
@@ -113,7 +119,9 @@ async function loadComponent(bytes) {
 /** A server answering each request `answer(request, body)`, once `together` requests are in. */
 async function serve(answer, together) {
   const waiting = [];
+  let requests = 0;
   const server = http.createServer((request, response) => {
+    requests++;
     const chunks = [];
     request.on('data', (chunk) => chunks.push(chunk));
     request.on('end', () => {
@@ -124,6 +132,8 @@ async function serve(answer, together) {
   await new Promise((listening) => server.listen(0, '127.0.0.1', listening));
   return {
     url: `http://127.0.0.1:${server.address().port}/hello`,
+    port: server.address().port,
+    requests: () => requests,
     close: () => {
       server.closeAllConnections();
       server.close();
@@ -154,12 +164,26 @@ test('hello posts a body through the host', async (t) => {
   assert.equal(await adapter.handle('tenant-a', JSON.stringify({ url: server.url, body })), `POST application/json ${body} ✓`);
 });
 
-test('hello is refused an unlisted host', async (t) => {
+test('hello is refused an unlisted host, once, even through retryingFetch', async (t) => {
   const server = await serve(() => 'hi', 1);
   t.after(server.close);
   const adapter = await component.instantiate({ reaches: ['api.airtable.com'], logs: [] });
-  const answer = JSON.parse(await adapter.handle('tenant-a', JSON.stringify({ url: server.url })));
+  const answer = JSON.parse(await adapter.handle('tenant-a', JSON.stringify({ url: server.url, retrying: true })));
   assert.match(answer.error, /may not reach 127\.0\.0\.1/);
+  assert.equal(answer.code, 'LF_POLICY_REFUSAL');
+  assert.equal(answer.attempts, 1);
+  assert.equal(server.requests(), 0);
+});
+
+test('user info does not pass for an allowed host', async (t) => {
+  const server = await serve(() => 'hi', 1);
+  t.after(server.close);
+  const adapter = await component.instantiate({ reaches: ['api.airtable.com'], logs: [] });
+  const url = `http://api.airtable.com:1@127.0.0.1:${server.port}/hello`;
+  const answer = JSON.parse(await adapter.handle('tenant-a', JSON.stringify({ url })));
+  assert.match(answer.error, /may not reach 127\.0\.0\.1/);
+  assert.equal(answer.code, 'LF_POLICY_REFUSAL');
+  assert.equal(server.requests(), 0);
 });
 
 test('one instance takes two calls at once', async (t) => {
