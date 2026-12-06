@@ -22,7 +22,7 @@
   },
   "type": "commonjs",
   "dependencies": {
-    "better-sqlite3": "^11.7.0",
+    "better-sqlite3": "^12.4.1",
     "express": "^4.21.0",
     "tsx": "4.21.0",
     "zod": "4.1.12",
