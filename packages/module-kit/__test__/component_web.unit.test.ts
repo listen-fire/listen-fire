@@ -391,6 +391,8 @@ describe('fetch', () => {
     const { fetch } = host({});
     await expect(fetch('/relative')).rejects.toThrow('needs an absolute http or https URL');
     await expect(fetch('ftp://example.com/')).rejects.toThrow(TypeError);
+    const failure = await fetch('ftp://someone:secret@example.com/').catch((error: unknown) => error);
+    expect(String(Reflect.get(Object(failure), 'message'))).toBe('fetch in a component needs an absolute http or https URL, not "ftp://example.com/"');
   });
 
   test('a host the module may not reach is a policy refusal, named without user info or port', async () => {
@@ -417,11 +419,20 @@ describe('fetch', () => {
     await expect(notWasi.fetch('https://a.example/')).rejects.toMatchObject({ code: 'internal-error', message: 'the request to a.example failed: the host fell over' });
   });
 
-  test('an authority WASI refuses while the request is built is a fetch failure with a code', async () => {
+  test('user info WASI refuses while the request is built is a fetch failure with a code, and the message never shows it', async () => {
     const { fetch } = host({ refuseAuthority: undefined });
-    const failure = await fetch('http://api.airtable.com:1@127.0.0.1/hello').catch((error: unknown) => error);
+    const failure = await fetch('http://api.airtable.com:secret@127.0.0.1:8080/hello').catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(FetchFailure);
-    expect(failure).toMatchObject({ code: 'invalid-authority', message: `fetch in a component could not set the request's authority "api.airtable.com:1@127.0.0.1"` });
+    expect(failure).toMatchObject({ code: 'invalid-authority', message: 'fetch in a component cannot send the user info in a URL to 127.0.0.1' });
+    expect(String(Reflect.get(Object(failure), 'message'))).not.toMatch(/airtable|secret/);
+  });
+
+  test('an authority WASI refuses for another reason names the host', async () => {
+    const { fetch } = host({ refuseAuthority: undefined });
+    await expect(fetch('http://bad_host:8080/')).rejects.toMatchObject({
+      code: 'invalid-authority',
+      message: "fetch in a component could not set the request's host, bad_host",
+    });
   });
 
   test('headers WASI refuses are a fetch failure carrying the case', async () => {

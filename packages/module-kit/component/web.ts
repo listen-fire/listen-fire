@@ -350,18 +350,26 @@ export function failureOf(error: unknown, authority: string): FetchFailure {
   return new FetchFailure(`the request to ${host} failed: ${tag}${detail === '' ? '' : ` (${detail})`}`, tag);
 }
 
-/** One step of building the request, its WASI refusal as a `FetchFailure`:
- *  the case's tag when it has one, else `code`. */
-function building<T>(what: string, code: string, make: () => T): T {
+/** A URL as a message may show it: without user info, which may hold a
+ *  password. */
+function withoutUserInfo(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
+}
+
+/** One step of building the request, its WASI refusal as a `FetchFailure`
+ *  saying `refused`: the case's tag as its code when it has one, else `code`. */
+function building<T>(refused: string, code: string, make: () => T): T {
   try {
     return make();
   } catch (error) {
     const payload = field(error, 'payload');
     const tag = field(payload, 'tag');
     const detail = typeof tag === 'string' ? tag : detailOf(payload);
-    throw new FetchFailure(`fetch in a component could not set the request's ${what}${detail === '' ? '' : ` (${detail})`}`, typeof tag === 'string' ? tag : code);
+    throw new FetchFailure(`${refused}${detail === '' ? '' : ` (${detail})`}`, typeof tag === 'string' ? tag : code);
   }
 }
+
+const couldNotSet = (part: string) => `fetch in a component could not set the request's ${part}`;
 
 function methodOf(name: string): Method {
   const lower = name.toLowerCase();
@@ -407,7 +415,7 @@ export function componentFetch(imports: HttpImports) {
   return async function fetch(input: string | { href: string } | { url: string }, init: ComponentRequestInit = {}): Promise<ComponentResponse> {
     const url = urlOf(input);
     const parts = /^(https?):\/\/([^/?#]+)([^#]*)/i.exec(url);
-    if (parts === null) throw new TypeError(`fetch in a component needs an absolute http or https URL, not "${url}"`);
+    if (parts === null) throw new TypeError(`fetch in a component needs an absolute http or https URL, not "${withoutUserInfo(url)}"`);
     const [, scheme, authority, pathWithQuery] = parts;
 
     const body = bodyBytes(init.body);
@@ -415,7 +423,7 @@ export function componentFetch(imports: HttpImports) {
     const named = (header: string) => entries.some(([name]) => name.toLowerCase() === header);
     if (typeof init.body === 'string' && !named('content-type')) entries.push(['content-type', 'text/plain;charset=UTF-8']);
     if (body !== undefined && !named('content-length')) entries.push(['content-length', String(body.length)]);
-    const headers = building('headers', 'invalid-header', () =>
+    const headers = building(couldNotSet('headers'), 'invalid-header', () =>
       imports.Fields.fromList(entries.map(([name, value]) => [name.toLowerCase(), utf8.encoder.encode(value)])),
     );
 
@@ -434,10 +442,16 @@ export function componentFetch(imports: HttpImports) {
     const [request, transmitted] = imports.Request.new(headers, contents, trailers.readable, undefined);
     // A failed transmission also fails `send`, which is where it is reported.
     transmitted.drop();
-    building('method', 'invalid-method', () => request.setMethod(methodOf(init.method ?? 'GET')));
-    building('scheme', 'invalid-scheme', () => request.setScheme(scheme.toLowerCase() === 'https' ? { tag: 'HTTPS' } : { tag: 'HTTP' }));
-    building(`authority "${authority}"`, 'invalid-authority', () => request.setAuthority(authority));
-    building('path', 'invalid-path', () => request.setPathWithQuery(pathWithQuery === '' ? '/' : pathWithQuery));
+    building(couldNotSet('method'), 'invalid-method', () => request.setMethod(methodOf(init.method ?? 'GET')));
+    building(couldNotSet('scheme'), 'invalid-scheme', () => request.setScheme(scheme.toLowerCase() === 'https' ? { tag: 'HTTPS' } : { tag: 'HTTP' }));
+    building(
+      authority.includes('@')
+        ? `fetch in a component cannot send the user info in a URL to ${hostNamed(authority)}`
+        : couldNotSet(`host, ${hostNamed(authority)}`),
+      'invalid-authority',
+      () => request.setAuthority(authority),
+    );
+    building(couldNotSet('path'), 'invalid-path', () => request.setPathWithQuery(pathWithQuery === '' ? '/' : pathWithQuery));
 
     let response: Response;
     try {
