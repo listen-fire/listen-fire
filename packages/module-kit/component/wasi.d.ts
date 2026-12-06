@@ -69,4 +69,5 @@ declare module 'wasi:clocks/monotonic-clock@0.3.0' {
 
 declare module 'lf:module/host@0.1.0' {
   export function log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
+  export function baseUrlOverride(): string | undefined;
 }

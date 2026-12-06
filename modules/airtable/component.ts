@@ -5,7 +5,7 @@
 
 import 'module-kit/component/install';
 
-import { log } from 'lf:module/host@0.1.0';
+import { baseUrlOverride, log } from 'lf:module/host@0.1.0';
 import { componentAdapter } from 'module-kit/component_entry';
 import { formatEngineLogLine, routeEngineLogsTo } from 'movement-engine/public/log';
 
@@ -13,4 +13,4 @@ import { airtableModule } from './index';
 
 routeEngineLogsTo((line) => log(line.level, formatEngineLogLine(line)));
 
-export const adapter = componentAdapter(airtableModule, { log });
+export const adapter = componentAdapter(airtableModule, { log, baseUrlOverride });

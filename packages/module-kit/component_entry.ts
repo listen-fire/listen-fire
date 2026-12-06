@@ -15,6 +15,9 @@ export type ComponentLogLevel = 'debug' | 'info' | 'warn' | 'error';
 export interface ComponentAdapterOptions {
   /** The host's `log` import. */
   log(level: ComponentLogLevel, message: string): void;
+  /** The host's `base-url-override` import, read on each call: a component's
+   *  top level runs as it is built, before any host lends it anything. */
+  baseUrlOverride?: () => string | undefined;
   /** What a call's `ctx.fetch` is: the component's global `fetch` when it is
    *  read, by default. */
   fetch?: typeof fetch;
@@ -67,7 +70,9 @@ export function componentAdapter(
         return JSON.stringify(malformedRequest(error).body);
       }
       try {
-        const answer = await answerEnvelope(definition, { tenant, envelope: parsed }, host);
+        const baseUrlOverride = options.baseUrlOverride?.();
+        const lent = baseUrlOverride === undefined ? host : { ...host, baseUrlOverride };
+        const answer = await answerEnvelope(definition, { tenant, envelope: parsed }, lent);
         return JSON.stringify(answer.body);
       } catch (error) {
         return JSON.stringify(errorAnswer('handle', error));

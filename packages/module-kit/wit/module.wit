@@ -13,6 +13,9 @@ interface adapter {
 
 interface host {
   log: func(level: string, message: string);
+  /// The API root the module's user points it at in place of its provider's
+  /// (a fake, a proxy): a served module's MODULE_BASE_URL_OVERRIDE.
+  base-url-override: func() -> option<string>;
 }
 
 world adapter-component {

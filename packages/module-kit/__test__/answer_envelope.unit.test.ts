@@ -112,3 +112,14 @@ test('a component entry logs through the host import', async () => {
   await component.handle('t', JSON.stringify(envelope('listEntryPoints')));
   expect(lines).toEqual(['warn: careful {"a":1}']);
 });
+
+test('a component entry reads the base URL its host lends on each call', async () => {
+  const seen: Array<string | undefined> = [];
+  const reading = defineModule({ ...definition, create: (ctx) => ({ ...definition.create(ctx), listEntryPoints: async () => (seen.push(ctx.config.baseUrlOverride), []) }) });
+  let lent: string | undefined;
+  const component = componentAdapter(reading, { log: () => undefined, baseUrlOverride: () => lent });
+  await component.handle('t', JSON.stringify(envelope('listEntryPoints')));
+  lent = 'http://127.0.0.1:5123/airtable';
+  await component.handle('t', JSON.stringify(envelope('listEntryPoints')));
+  expect(seen).toEqual([undefined, 'http://127.0.0.1:5123/airtable']);
+});

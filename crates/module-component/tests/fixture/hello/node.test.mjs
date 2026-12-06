@@ -62,7 +62,7 @@ function importsFor({ reaches, logs }) {
     throw new Error('the module tried to exit the process');
   };
   return {
-    'lf:module/host': { log: (level, message) => logs.push({ level, message }) },
+    'lf:module/host': { log: (level, message) => logs.push({ level, message }), baseUrlOverride: () => undefined },
     'wasi:cli/environment': { getEnvironment: () => [], getArguments: () => [], initialCwd: () => undefined },
     'wasi:cli/exit': { exit: refuseExit, exitWithCode: refuseExit },
     'wasi:cli/stdin': cli.stdin,
