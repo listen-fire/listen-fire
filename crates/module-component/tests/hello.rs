@@ -335,7 +335,7 @@ fn airtable_timings() {
         let started = Instant::now();
         let module = ComponentModule::load(&wasm, airtable_only()).unwrap();
         let compiled = started.elapsed();
-        let manifest = br#"{"protocolVersion":2,"method":"manifest","cacheScopeId":"<none>","params":{}}"#;
+        let manifest = br#"{"protocolVersion":"2","method":"manifest","cacheScopeId":"<none>","params":{}}"#;
         let first = Instant::now();
         let answer = module.call("t", manifest).await.unwrap();
         let first = first.elapsed();
