@@ -50,7 +50,9 @@ const PACKAGES = [
   { dir: 'packages/model-providers' },
   { dir: 'packages/files-s3' },
   { dir: 'packages/ocr-google' },
-  { dir: 'packages/module-kit' },
+  // The component imports' declarations, which the component files' own
+  // declarations reference.
+  { dir: 'packages/module-kit', assets: [/^component\/wasi\.d\.ts$/] },
   // The embedded host: the engine's public entries and the module kit.
   { dir: 'packages/embed' },
   // The authoring tools over MCP: the handbook and the engine's public entries.
@@ -166,7 +168,9 @@ function build({ dir, assets = [], copies = [] }) {
         outDir: 'dist',
         paths,
       },
-      exclude: ['node_modules', 'dist', '**/__test__/**', '**/__conformance__/**', '__embed_smoke__', 'jest.config.ts', 'jest.config.cjs', ...(dir === 'packages/movement-lang' ? ['conformance', 'checker/harvest', 'parser/harvest', 'parser/expression/harvest'] : [])],
+      // A module's `component.ts` is its WebAssembly component's entry, built
+      // into the component below, never loaded as JavaScript.
+      exclude: ['node_modules', 'dist', '**/__test__/**', '**/__conformance__/**', '__embed_smoke__', 'jest.config.ts', 'jest.config.cjs', 'component.ts', ...(dir === 'packages/movement-lang' ? ['conformance', 'checker/harvest', 'parser/harvest', 'parser/expression/harvest'] : [])],
     }),
   );
   try {
@@ -205,6 +209,11 @@ function build({ dir, assets = [], copies = [] }) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, fs.readFileSync(path.join(at, source), 'utf8').replace(/require\('\.\.\/(\w+)\.ts'\)/g, "require('../$1.js')"));
     fs.chmodSync(target, 0o755);
+  }
+  // A module that declares a WebAssembly component (`lf.component`) carries it
+  // in its build, made by module-kit's component build from its sources.
+  if (manifestOf(dir).lf?.component !== undefined) {
+    execFileSync(process.execPath, [path.join(ROOT, 'packages/module-kit/component/build.mjs'), at], { stdio: 'inherit' });
   }
   assertPublishedEntriesExist(dir);
   process.stdout.write(`built ${manifestOf(dir).name} (${dir}/dist)\n`);

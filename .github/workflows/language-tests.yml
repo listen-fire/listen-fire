@@ -63,6 +63,10 @@ jobs:
         run: corepack pnpm --filter @listen-fire/engine test
       - name: Handbook tests
         run: corepack pnpm --filter @listen-fire/handbook test
+      # Building it is the proof that nothing Airtable loads needs Node; its
+      # bytes differ a little from build to build, so they are never compared.
+      - name: Airtable's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/airtable build:component
       - name: module-kit tests
         run: corepack pnpm --filter @listen-fire/module-kit test
       - name: gmail tests

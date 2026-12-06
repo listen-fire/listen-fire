@@ -2,7 +2,8 @@
 // Builds the built-in modules bundle a release ships beside the listen-fire binary:
 //   modules/node_modules/   module-kit and the workspace packages it needs,
 //                           plus their third-party dependencies (tsx, zod, ...)
-//   modules/<name>/         one folder per module under repo modules/
+//   modules/<name>/         one folder per module under repo modules/, with
+//                           its WebAssembly component when it declares one
 //   VERSIONS                `name version` per shipped package and module
 // so `module: "@lf/<name>"` in an external's manifest runs offline after
 // install. The modules are TypeScript served by serve-module under tsx, so the
@@ -10,7 +11,9 @@
 // Writes <outDir>/modules/... (the folder a release archive carries at
 // share/lf/modules). esbuild (under tsx) ships a native binary per platform, so
 // a bundle is for one platform: pass os/cpu/libc (npm's names: linux x64
-// glibc) to build for another than this machine's.
+// glibc) to build for another than this machine's. A component is built here
+// from the module's sources with module-kit's tools, so the workspace must be
+// installed (`pnpm install`); the same bytes serve every platform.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
@@ -93,6 +96,17 @@ for (const [name, source] of Object.entries(WORKSPACE)) {
   cpSync(source, join(bundle, 'node_modules', name), { recursive: true, filter: skip });
 }
 for (const name of modules) cpSync(join('modules', name), join(bundle, name), { recursive: true, filter: skip });
+
+// A module that declares a WebAssembly component (`lf.component` in its
+// package.json) ships it where it says, built fresh: listen-fire loads it from
+// the module's folder in the bundle, as it finds the module itself.
+const { buildModuleComponent } = await import('../../packages/module-kit/component/build.mjs');
+for (const name of modules) {
+  const declared = JSON.parse(readFileSync(join('modules', name, 'package.json'), 'utf8')).lf?.component;
+  if (declared === undefined) continue;
+  const built = await buildModuleComponent(join('modules', name), { out: join(bundle, name, declared) });
+  console.log(`built ${built.path} (${built.bytes} bytes)`);
+}
 
 // What the bundle carries, one `name version` per line, for `listen-fire --version`:
 // modules release on their own versions, so the binary's own says nothing of them.

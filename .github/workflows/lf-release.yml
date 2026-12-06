@@ -4,7 +4,8 @@ name: lf-release
 # tag, one archive per target plus SHA256SUMS. Each archive carries the binary
 # (bin/listen-fire) and the built-in modules (share/lf/modules), so a module runs offline
 # after install (it needs node on the machine: modules are TypeScript served by
-# serve-module). Nothing runs on a push to a branch, and nothing is published
+# serve-module; a module that is also a WebAssembly component carries it in
+# its folder). Nothing runs on a push to a branch, and nothing is published
 # anywhere but that release.
 #
 # A tag with a pre-release suffix (`lf-v0.12.0-rc.1`) makes a GitHub release
@@ -104,6 +105,13 @@ jobs:
           "$bin" --version
           "$bin" init "$RUNNER_TEMP/starter"
           "$bin" check --dir "$RUNNER_TEMP/starter"
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+      # The bundle builds each module's WebAssembly component from the
+      # workspace's sources, with module-kit's tools.
+      - name: Workspace
+        run: corepack pnpm install --frozen-lockfile
       - name: Archive
         id: archive
         run: |
