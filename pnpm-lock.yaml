@@ -1637,6 +1637,9 @@ importers:
       '@listen-fire/module-runtime':
         specifier: workspace:^
         version: link:../module-runtime
+      core-js:
+        specifier: 3.38.1
+        version: 3.38.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1665,9 +1668,6 @@ importers:
       componentize-qjs:
         specifier: 0.6.1
         version: 0.6.1
-      core-js:
-        specifier: 3.38.1
-        version: 3.38.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../engine-contracts
