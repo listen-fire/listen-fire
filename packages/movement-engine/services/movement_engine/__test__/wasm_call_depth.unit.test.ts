@@ -156,8 +156,9 @@ describe('the WASM engine, going too deep', () => {
       `function m(msg: <inbox-[:message]->>) {\n  x = reduce([${Array(levels).fill('1').join(',')}], (acc, i) => { return { v: acc } }, {})\n  ${end}\n}`;
     expect(await ended(nested(2000, 'return x'))).toBeUndefined();
     for (const end of ['return 1', 'return x']) {
-      const cause = await ended(nested(5000, end));
-      endedWhereTheStackRanOut(cause, 32, `5000 levels, ${end}`);
+      // Far past where V8's stack gave out on Node 24 (it holds to about 7000 and varies up to 7500), so the result cannot vary.
+      const cause = await ended(nested(20000, end));
+      endedWhereTheStackRanOut(cause, 32, `20000 levels, ${end}`);
     }
   });
 
