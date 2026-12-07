@@ -41,4 +41,4 @@
 "@listen-fire/ocr-google": patch
 ---
 
-Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The language reads a URL as Node 24's parser does, and Node 22's answers some hosts differently (the core's CHANGELOG, under its next patch).
+Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
