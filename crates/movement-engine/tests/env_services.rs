@@ -1,5 +1,5 @@
 //! The two implementations of the environment services agree: the native
-//! one (jiff, url, ICU4X) answers every request in tests/env/fixture.json as
+//! one (jiff, Ada, ICU4X) answers every request in tests/env/fixture.json as
 //! Node answered it through packages/movement-lang/wasm/env_services.ts,
 //! which is the WASM artifact's implementation (the loader's import).
 
@@ -26,6 +26,14 @@ fn shape(json: &Json) -> Json {
 fn both_sides_read_one_zone_database() {
     let versions: Json = serde_json::from_str(include_str!("env/versions.json")).unwrap();
     assert_eq!(env_services::native::tz_version(), versions["tz"].as_str());
+}
+
+/// The URL parser both sides run is one release: a Node upgrade that moves
+/// its bundled Ada must move the ada-url pin with it.
+#[test]
+fn both_sides_run_one_url_parser() {
+    let versions: Json = serde_json::from_str(include_str!("env/versions.json")).unwrap();
+    assert_eq!(Some(env_services::native::ada_version()), versions["ada"].as_str());
 }
 
 #[test]

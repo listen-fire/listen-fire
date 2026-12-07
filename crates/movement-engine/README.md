@@ -1251,11 +1251,12 @@ Two implementations:
   calls it mid-expression. The TypeScript engine and the Rust one read zones,
   URLs and text from the one runtime.
 - **Native** (`native::Native`, the default `native-env` feature, inert on
-  wasm32): `jiff` with its bundled zone data, the `url` crate, ICU4X's
+  wasm32): `jiff` with its bundled zone data, Ada (the `ada-url` crate:
+  the URL parser Node itself bundles, at the release Node carries), ICU4X's
   normaliser and decimal formatter.
 
 tests/env_services.rs holds the native one to tests/env/fixture.json:
-8,457 requests answered by Node 22.20 through the very module the loader
+7,861 requests answered by Node 24.23 through the very module the loader
 imports (generate.ts; seeded; every IANA zone at seven instants including a
 European daylight-saving week and one before the common era; every half
 hour across the US (2026-03-08, 2026-11-01) and southern-hemisphere
@@ -1267,10 +1268,10 @@ JavaScript one to the same file. Where they differed, and what was done:
 
 | difference | handling |
 |---|---|
-| zone data: Node 22.20's ICU carries tzdata 2025b, current jiff 2026e (Morocco's and Moldova's rules, Tijuana 1974) | `jiff-tzdb` pinned to 0.1.4 (2025b), so `jiff` held at 0.2.16; `both_sides_read_one_zone_database` checks the pin against tests/env/versions.json |
+| zone data: Node's ICU carries one tzdata release (2026e on Node 24.23), jiff's bundle may carry another | `jiff-tzdb` pinned to Node's (0.1.9, 2026e), so `jiff` held at 0.2.16; `both_sides_read_one_zone_database` checks the pin against tests/env/versions.json |
 | `Factory` is an IANA file but not an ICU zone | refused natively |
 | Intl writes the year of its era (1 BC is 1), and the TypeScript derives the offset and the weekday from that reading through `Date.UTC` | the native fields are derived the same way |
-| the `url` crate reads a `\` in a non-special URL's authority into the path; WHATWG fails it | refused natively |
+| URL parsing: a WHATWG parser other than Node's answers some hosts differently (an `xn--` label that is not valid punycode: Node 24's Ada accepts `http://xn--a.com/`, the `url` crate and Node 22 refuse it) | natively, the Ada release Node bundles (`ada-url` pinned to 4.0.0, Node 24.20 onward); `both_sides_run_one_url_parser` checks the pin against tests/env/versions.json |
 | `de-CH` groups with ’ in ICU4C 77 and with ' in ICU4X 2.3's data | **accepted divergence**, not in the fixture; nothing formats locale numbers yet |
 | `-0` | not in the fixture (JSON writes it as `0`) |
 
@@ -1281,7 +1282,7 @@ scripts/build-movement-wasm.sh    # the artifact, its sha256 and size
 cargo test -p listen-fire-engine     # the executor, builders, evaluator, run, ABI and environment services, natively
 ```
 
-A native build needs a C compiler on the path (`cc`): `stacker`, which gives a deep recursion more stack (`deep.rs`), builds assembly through `psm`. That holds for a program that depends on this crate as well, such as `examples/rust-embed`. The WASM build needs none.
+A native build needs a C compiler on the path (`cc`): `stacker`, which gives a deep recursion more stack (`deep.rs`), builds assembly through `psm`. It needs a C++20 compiler too (`c++`): `ada-url` compiles Ada, the URL parser, from its C++ source. That holds for a program that depends on this crate as well, such as `examples/rust-embed`. The WASM build needs none.
 
 The TypeScript side: `packages/movement-engine/services/movement_engine/__test__/rust_engine.unit.test.ts`
 (the shim against a scripted double, and its routes against the host

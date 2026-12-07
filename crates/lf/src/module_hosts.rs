@@ -546,14 +546,14 @@ async fn spawn(label: &str, launch: &Launch, socket: Option<&std::path::Path>) -
     Ok(Running { _child: child, stopping, child_id, address, socket, mounts: Vec::new(), exited })
 }
 
-/// A declared runtime (`runtime: node 22`): the program and the lowest
+/// A declared runtime (`runtime: node 24`): the program and the lowest
 /// major version it must be.
 pub fn check_runtime(external: &str, declared: &str) -> Result<(), String> {
     thread_local! {
         /// Each program's `--version`, asked once.
         static VERSIONS: RefCell<HashMap<String, Result<String, String>>> = RefCell::new(HashMap::new());
     }
-    let malformed = || format!("external \"{external}\": runtime \"{declared}\" is not `<program> <major version>`, e.g. `node 22`");
+    let malformed = || format!("external \"{external}\": runtime \"{declared}\" is not `<program> <major version>`, e.g. `node 24`");
     let mut words = declared.split_whitespace();
     let (Some(program), Some(version), None) = (words.next(), words.next(), words.next()) else { return Err(malformed()) };
     let wanted = leading_number(version).ok_or_else(malformed)?;

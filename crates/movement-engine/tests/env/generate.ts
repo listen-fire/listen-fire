@@ -114,8 +114,8 @@ for (let i = 0; i < 800; i++) {
   ask({ op: 'normalize', text, form: pick(FORMS) });
 }
 
-const { tz, icu, unicode, cldr } = process.versions;
-writeFileSync(path.join(__dirname, 'versions.json'), `${JSON.stringify({ node: process.version, tz, icu, unicode, cldr }, null, 2)}\n`);
+const { tz, icu, unicode, cldr, ada } = process.versions;
+writeFileSync(path.join(__dirname, 'versions.json'), `${JSON.stringify({ node: process.version, tz, icu, unicode, cldr, ada }, null, 2)}\n`);
 writeFileSync(path.join(__dirname, 'fixture.json'), `[\n${cases.map((c) => JSON.stringify(c)).join(',\n')}\n]\n`);
 const by = (op: string) => cases.filter((c) => c.request.op === op).length;
 console.log(`fixture.json: ${cases.length} cases (tz_convert ${by('tz_convert')}, url_parse ${by('url_parse')}, normalize ${by('normalize')})`);

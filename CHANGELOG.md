@@ -24,6 +24,9 @@ named in [`RELEASING.md`](RELEASING.md).
 - An embedder's Node 24.20 or later loads the same file; it needs module-kit's two optional peers, and older Node is refused by name.
 - `lf-external.yaml` names it with `component:`, which `listen-fire connect` now writes for Airtable. An older listen-fire refuses such a project; a project written with `module:` runs as before.
 - Building `listen-fire` from source needs Rust 1.97; the light build has no WebAssembly and refuses a component by name.
+- **Breaking (patch, by the owner's decision):** Node 24.20 or later is needed. Every package's `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`), and a served module's default runtime is `node 24`.
+- **Breaking (patch, by the owner's decision):** the language now reads a host whose `xn--` label is not valid punycode, where it read none. `url.host("http://xn--a.com/")` is `xn--a.com`; it was null. Why: both engines read URLs with Node's own parser (Ada), and Node 24 carries Ada 4.0, which accepts these hosts. The native engine now links that same Ada release in place of the `url` crate, so the two engines still agree. It ships in a patch, not a new compatibility key, because the language's spread is small and the cases are narrow.
+- A native build of the engine needs a C++20 compiler (`c++`), for Ada.
 
 ## [0.16.5] - 2026-12-05
 

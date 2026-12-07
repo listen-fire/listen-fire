@@ -21,7 +21,7 @@ You can write `.mvt` programs in Zed with highlighting, and with errors, complet
 
 - With a `path`, Zed runs that binary with exactly the `arguments` you give, so `["lsp"]` must be there. Without a `path`, the extension finds `listen-fire` on your PATH and adds `lsp` itself.
 - The language server runs with your login shell's PATH, and each `env` entry replaces the shell's own.
-- A project with custom plugins needs Node 22. If an older `node` comes first on that PATH, the plugins don't start, and every call to one shows as an unknown import. Set `env.PATH` as above, or make Node 22 your shell's default (`nvm alias default 22`).
+- A project with custom plugins needs Node 24.20 or later. If an older `node` comes first on that PATH, the plugins don't start, and every call to one shows as an unknown import. Set `env.PATH` as above, or make Node 24 your shell's default (`nvm alias default 24`).
 
 ## Changing the grammar
 

@@ -154,7 +154,7 @@ A module runs on your machine with your permissions: it can read and write what 
 - listen-fire starts a module when a run or a check needs it, and stops it after `moduleIdleTimeout` seconds unused (in `lf.yaml`, default 300).
 - One call to a module may take `callTimeout` seconds (default 600).
 - The `@lf/*` modules share one Node process, and so does any module whose `lf-external.yaml` says `trusted: true`. Every other module gets a process of its own.
-- `runtime: node 22` in `lf-external.yaml` says what the module runs on. `listen-fire check` tells you if this machine lacks it or has an older version.
+- `runtime: node 24` in `lf-external.yaml` says what the module runs on. `listen-fire check` tells you if this machine lacks it or has an older version.
 - In a module's `env:` values, `{lf}` is replaced with the module's own folder, `.lf/externals/<name>/`, for its state and logs.
 
 ## 4. Add a credential

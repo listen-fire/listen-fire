@@ -12,10 +12,10 @@
 //!   from the JavaScript runtime itself, so the TypeScript engine and the
 //!   Rust one read zones, URLs and text identically by construction;
 //! - natively (the `native-env` feature), `Native`: the `jiff` zone
-//!   database, the `url` crate, and ICU4X's normaliser and decimal
-//!   formatter. `tests/env_services.rs` holds it to Node's own answers
-//!   (tests/env/fixture.json, written by tests/env/generate.ts through the
-//!   very module the loader imports).
+//!   database, Ada (the URL parser Node itself bundles), and ICU4X's
+//!   normaliser and decimal formatter. `tests/env_services.rs` holds it to
+//!   Node's own answers (tests/env/fixture.json, written by
+//!   tests/env/generate.ts through the very module the loader imports).
 //!
 //! Each operation is one JSON request, `{op, …args}`, answered `{value}`:
 //! that is the import's wire, and the fixture's.
@@ -199,7 +199,7 @@ impl EnvServices for HostImports {
     }
 }
 
-// ── Native: jiff, url, ICU4X ────────────────────────────────────────────────
+// ── Native: jiff, Ada, ICU4X ────────────────────────────────────────────────
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-env"))]
 pub mod native {
@@ -224,12 +224,15 @@ pub mod native {
         jiff_tzdb::VERSION
     }
 
-    /// WHATWG fails a non-special URL whose authority holds a `\\` (a
-    /// forbidden host code point, or a port that is not digits), where the
-    /// `url` crate reads the backslash into the path.
-    fn opaque_authority_has_backslash(text: &str) -> bool {
-        let Some((_, rest)) = text.split_once("://") else { return false };
-        rest.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('\\'))
+    /// The URL parser this implementation links, as `process.versions.ada`
+    /// names it.
+    pub fn ada_version() -> &'static str {
+        unsafe extern "C" {
+            fn ada_get_version() -> *const std::ffi::c_char;
+        }
+        // SAFETY: Ada answers a pointer to its static, NUL-terminated
+        // version string.
+        unsafe { std::ffi::CStr::from_ptr(ada_get_version()) }.to_str().expect("Ada names its version in ASCII")
     }
 
     /// A `toISOString` text's instant: `YYYY-MM-DDTHH:mm:ss.sssZ`, or with a
@@ -281,24 +284,18 @@ pub mod native {
         }
 
         fn url_parse(&self, text: &str) -> Option<UrlParts> {
-            let url = url::Url::parse(text).ok()?;
-            if !url.is_special() && opaque_authority_has_backslash(text) {
-                return None;
-            }
-            let hostname = url.host_str().unwrap_or("").to_string();
-            let port = url.port().map(|p| p.to_string()).unwrap_or_default();
-            let prefixed = |prefix: &str, part: Option<&str>| part.filter(|p| !p.is_empty()).map(|p| format!("{prefix}{p}")).unwrap_or_default();
+            let url = ada_url::Url::parse(text, None).ok()?;
             Some(UrlParts {
-                href: url.as_str().to_string(),
-                protocol: format!("{}:", url.scheme()),
+                href: url.href().to_string(),
+                protocol: url.protocol().to_string(),
                 username: url.username().to_string(),
-                password: url.password().unwrap_or("").to_string(),
-                host: if port.is_empty() { hostname.clone() } else { format!("{hostname}:{port}") },
-                hostname,
-                port,
-                pathname: url.path().to_string(),
-                search: prefixed("?", url.query()),
-                hash: prefixed("#", url.fragment()),
+                password: url.password().to_string(),
+                host: url.host().to_string(),
+                hostname: url.hostname().to_string(),
+                port: url.port().to_string(),
+                pathname: url.pathname().to_string(),
+                search: url.search().to_string(),
+                hash: url.hash().to_string(),
             })
         }
 

@@ -17,7 +17,7 @@ You supply four things:
 npm install @listen-fire/embed @listen-fire/engine @listen-fire/engine-contracts @listen-fire/module-kit
 ```
 
-The packages run on Node 22, from 22.23.4. With TypeScript, set `moduleResolution` to `node16`, `nodenext` or `bundler`. Plain `node` works too, through the packages' `typesVersions`.
+The packages run on Node 24, from 24.20.0. With TypeScript, set `moduleResolution` to `node16`, `nodenext` or `bundler`. Plain `node` works too, through the packages' `typesVersions`.
 
 | package | what it is |
 |---|---|

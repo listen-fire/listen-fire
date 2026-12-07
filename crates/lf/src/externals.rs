@@ -133,7 +133,7 @@ pub struct ExternalManifest {
     /// come from its manifest answer).
     #[serde(default)]
     pub settings: Vec<crate::core::Setting>,
-    /// What it runs on (`node 22`): the program and its lowest major
+    /// What it runs on (`node 24`): the program and its lowest major
     /// version, refused by name when this machine lacks it. A `module`
     /// external runs on serve-module's (MODULE_RUNTIME) unless it says.
     pub runtime: Option<String>,
@@ -145,7 +145,7 @@ pub struct ExternalManifest {
 }
 
 /// serve-module's runtime (module-kit's `engines`).
-pub const MODULE_RUNTIME: &str = "node 22";
+pub const MODULE_RUNTIME: &str = "node 24";
 
 impl ExternalManifest {
     /// First-party, or marked trusted in its install.
