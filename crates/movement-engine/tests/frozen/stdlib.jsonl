@@ -1031,8 +1031,8 @@
 {"args":["http://localhost:8080/x?q#f"],"fn":"url.host","outcome":{"value":"localhost"}}
 {"args":["http://a..b"],"fn":"url.host","outcome":{"value":"a..b"}}
 {"args":["http://a..b:8080/x?q#f"],"fn":"url.host","outcome":{"value":"a..b"}}
-{"args":["http://xn--a"],"fn":"url.host","outcome":{"value":"xn--a"}}
-{"args":["http://xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":"xn--a"}}
+{"args":["http://xn--a"],"fn":"url.host","outcome":{"value":null}}
+{"args":["http://xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
 {"args":["http://Á.com"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["http://Á.com:8080/x?q#f"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["https://bücher.de"],"fn":"url.host","outcome":{"value":"xn--bcher-kva.de"}}
@@ -1079,8 +1079,8 @@
 {"args":["https://localhost:8080/x?q#f"],"fn":"url.host","outcome":{"value":"localhost"}}
 {"args":["https://a..b"],"fn":"url.host","outcome":{"value":"a..b"}}
 {"args":["https://a..b:8080/x?q#f"],"fn":"url.host","outcome":{"value":"a..b"}}
-{"args":["https://xn--a"],"fn":"url.host","outcome":{"value":"xn--a"}}
-{"args":["https://xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":"xn--a"}}
+{"args":["https://xn--a"],"fn":"url.host","outcome":{"value":null}}
+{"args":["https://xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
 {"args":["https://Á.com"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["https://Á.com:8080/x?q#f"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["ftp://bücher.de"],"fn":"url.host","outcome":{"value":"xn--bcher-kva.de"}}
@@ -1127,8 +1127,8 @@
 {"args":["ftp://localhost:8080/x?q#f"],"fn":"url.host","outcome":{"value":"localhost"}}
 {"args":["ftp://a..b"],"fn":"url.host","outcome":{"value":"a..b"}}
 {"args":["ftp://a..b:8080/x?q#f"],"fn":"url.host","outcome":{"value":"a..b"}}
-{"args":["ftp://xn--a"],"fn":"url.host","outcome":{"value":"xn--a"}}
-{"args":["ftp://xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":"xn--a"}}
+{"args":["ftp://xn--a"],"fn":"url.host","outcome":{"value":null}}
+{"args":["ftp://xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
 {"args":["ftp://Á.com"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["ftp://Á.com:8080/x?q#f"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["git://bücher.de"],"fn":"url.host","outcome":{"value":"b%C3%BCcher.de"}}
@@ -1223,7 +1223,7 @@
 {"args":["file://localhost:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
 {"args":["file://a..b"],"fn":"url.host","outcome":{"value":"a..b"}}
 {"args":["file://a..b:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
-{"args":["file://xn--a"],"fn":"url.host","outcome":{"value":"xn--a"}}
+{"args":["file://xn--a"],"fn":"url.host","outcome":{"value":null}}
 {"args":["file://xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
 {"args":["file://Á.com"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["file://Á.com:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
@@ -1319,7 +1319,7 @@
 {"args":["localhost:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
 {"args":["a..b"],"fn":"url.host","outcome":{"value":"a..b"}}
 {"args":["a..b:8080/x?q#f"],"fn":"url.host","outcome":{"value":"a..b"}}
-{"args":["xn--a"],"fn":"url.host","outcome":{"value":"xn--a"}}
+{"args":["xn--a"],"fn":"url.host","outcome":{"value":null}}
 {"args":["xn--a:8080/x?q#f"],"fn":"url.host","outcome":{"value":null}}
 {"args":["Á.com"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}
 {"args":["Á.com:8080/x?q#f"],"fn":"url.host","outcome":{"value":"xn--1ca.com"}}

@@ -3,7 +3,9 @@
 // to (crates/movement-engine/tests/env_services.rs), so the two agree. A
 // Node whose ICU or zone data moved fails here first; regenerate the
 // fixture (crates/movement-engine/tests/env/generate.ts) and move the
-// crate's jiff-tzdb pin with it.
+// crate's jiff-tzdb pin with it. The fixture's URL answers are not this
+// module's: the engine parses URLs itself
+// (packages/movement-engine/services/movement_engine/__test__/wasm_url_parse.unit.test.ts).
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -30,9 +32,10 @@ const differing = (cases: typeof fixture) =>
 const tzIt = tzOlderThanFixture ? it.skip : it;
 
 describe('the environment services', () => {
-  it('answer every fixture request but the zone conversions as recorded', () => {
-    expect(fixture.length).toBeGreaterThan(5000);
-    expect(differing(fixture.filter(({ request }) => request.op !== 'tz_convert'))).toEqual([]);
+  it('answer every normalisation as recorded', () => {
+    const normalisations = fixture.filter(({ request }) => request.op === 'normalize');
+    expect(normalisations.length).toBeGreaterThan(500);
+    expect(differing(normalisations)).toEqual([]);
   });
 
   tzIt(
@@ -46,6 +49,7 @@ describe('the environment services', () => {
 
   it('refuse a request they cannot read', () => {
     expect(() => answerEnvRequest({ op: 'nope' })).toThrow('no environment service nope');
+    expect(() => answerEnvRequest({ op: 'url_parse', text: 'http://acme.com' })).toThrow('no environment service url_parse');
     expect(() => answerEnvRequest({ op: 'normalize', text: 'x', form: 'NFX' })).toThrow('no normalisation form NFX');
   });
 });

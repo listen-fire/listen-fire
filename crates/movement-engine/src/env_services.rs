@@ -1,8 +1,8 @@
 //! The services of the environment the engine runs in that the language
 //! leans on and that JavaScript carries in its runtime: the zone database
-//! (`Intl.DateTimeFormat`), WHATWG URL parsing (`new URL`), locale number
-//! formatting (`Intl.NumberFormat`) and Unicode normalisation
-//! (`String.prototype.normalize`).
+//! (`Intl.DateTimeFormat`), locale number formatting (`Intl.NumberFormat`)
+//! and Unicode normalisation (`String.prototype.normalize`). URLs are not
+//! among them: the engine parses those itself (src/url_parts.rs).
 //!
 //! The engine asks for them through `EnvServices`, which has two
 //! implementations with one set of answers:
@@ -10,10 +10,9 @@
 //! - in the WASM artifact, `HostImports`: a synchronous import the loader
 //!   provides (packages/movement-lang/wasm/env_services.ts), which answers
 //!   from the JavaScript runtime itself, so the TypeScript engine and the
-//!   Rust one read zones, URLs and text identically by construction;
+//!   Rust one read zones and text identically by construction;
 //! - natively (the `native-env` feature), `Native`: the `jiff` zone
-//!   database, Ada (the URL parser Node itself bundles), and ICU4X's
-//!   normaliser and decimal formatter. `tests/env_services.rs` holds it to
+//!   database, and ICU4X's normaliser and decimal formatter. `tests/env_services.rs` holds it to
 //!   Node's own answers (tests/env/fixture.json, written by
 //!   tests/env/generate.ts through the very module the loader imports).
 //!
@@ -41,21 +40,6 @@ pub struct ZonedFields {
     pub weekday: i64,
 }
 
-/// A WHATWG URL's components, as `new URL(text)` names them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UrlParts {
-    pub href: String,
-    pub protocol: String,
-    pub username: String,
-    pub password: String,
-    pub host: String,
-    pub hostname: String,
-    pub port: String,
-    pub pathname: String,
-    pub search: String,
-    pub hash: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NormalForm {
     #[serde(rename = "NFC")]
@@ -72,8 +56,6 @@ pub trait EnvServices {
     /// `instant_iso` (a `toISOString` text) read on the wall clock of
     /// `zone`, or `None` where `zone` is not one `Intl` accepts.
     fn tz_convert(&self, instant_iso: &str, zone: &str) -> Option<ZonedFields>;
-    /// `new URL(text)`, or `None` where it throws.
-    fn url_parse(&self, text: &str) -> Option<UrlParts>;
     /// `text.normalize(form)`.
     fn normalize(&self, text: &str, form: NormalForm) -> String;
 }
@@ -82,7 +64,6 @@ pub trait EnvServices {
 pub fn request_json(op: &Op<'_>) -> Json {
     match op {
         Op::TzConvert { instant_iso, zone } => json!({ "op": "tz_convert", "instantIso": instant_iso, "zone": zone }),
-        Op::UrlParse { text } => json!({ "op": "url_parse", "text": text }),
         Op::Normalize { text, form } => json!({ "op": "normalize", "text": text, "form": form }),
     }
 }
@@ -91,7 +72,6 @@ pub fn request_json(op: &Op<'_>) -> Json {
 #[derive(Debug, Clone)]
 pub enum Op<'a> {
     TzConvert { instant_iso: &'a str, zone: &'a str },
-    UrlParse { text: &'a str },
     Normalize { text: &'a str, form: NormalForm },
 }
 
@@ -101,7 +81,6 @@ impl Op<'_> {
         let text = |name: &str| request.get(name).and_then(Json::as_str).ok_or_else(|| format!("{request} has no `{name}`"));
         Ok(match text("op")? {
             "tz_convert" => json!(services.tz_convert(text("instantIso")?, text("zone")?)),
-            "url_parse" => json!(services.url_parse(text("text")?)),
             "normalize" => {
                 let form: NormalForm = serde_json::from_value(json!(text("form")?)).map_err(|e| e.to_string())?;
                 json!(services.normalize(text("text")?, form))
@@ -138,17 +117,14 @@ impl movement_checker::host::ZoneLookup for EnvZones {
     }
 }
 
-/// A native build without `native-env`: no zone database, URL parser or
-/// Unicode data to answer from.
+/// A native build without `native-env`: no zone database or Unicode data to
+/// answer from.
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "native-env")))]
 struct Missing;
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "native-env")))]
 impl EnvServices for Missing {
     fn tz_convert(&self, _: &str, _: &str) -> Option<ZonedFields> {
-        panic!("this movement engine was built without its environment services (the native-env feature)")
-    }
-    fn url_parse(&self, _: &str) -> Option<UrlParts> {
         panic!("this movement engine was built without its environment services (the native-env feature)")
     }
     fn normalize(&self, _: &str, _: NormalForm) -> String {
@@ -191,15 +167,12 @@ impl EnvServices for HostImports {
     fn tz_convert(&self, instant_iso: &str, zone: &str) -> Option<ZonedFields> {
         self.ask(&Op::TzConvert { instant_iso, zone })
     }
-    fn url_parse(&self, text: &str) -> Option<UrlParts> {
-        self.ask(&Op::UrlParse { text })
-    }
     fn normalize(&self, text: &str, form: NormalForm) -> String {
         self.ask(&Op::Normalize { text, form })
     }
 }
 
-// ── Native: jiff, Ada, ICU4X ────────────────────────────────────────────────
+// ── Native: jiff, ICU4X ─────────────────────────────────────────────────────
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-env"))]
 pub mod native {
@@ -207,7 +180,7 @@ pub mod native {
     use jiff::Timestamp;
     use jiff::tz::TimeZone;
 
-    use super::{EnvServices, NormalForm, UrlParts, ZonedFields};
+    use super::{EnvServices, NormalForm, ZonedFields};
     use crate::js_date;
 
     pub struct Native;
@@ -222,17 +195,6 @@ pub mod native {
     /// names it.
     pub fn tz_version() -> Option<&'static str> {
         jiff_tzdb::VERSION
-    }
-
-    /// The URL parser this implementation links, as `process.versions.ada`
-    /// names it.
-    pub fn ada_version() -> &'static str {
-        unsafe extern "C" {
-            fn ada_get_version() -> *const std::ffi::c_char;
-        }
-        // SAFETY: Ada answers a pointer to its static, NUL-terminated
-        // version string.
-        unsafe { std::ffi::CStr::from_ptr(ada_get_version()) }.to_str().expect("Ada names its version in ASCII")
     }
 
     /// A `toISOString` text's instant: `YYYY-MM-DDTHH:mm:ss.sssZ`, or with a
@@ -280,22 +242,6 @@ pub mod native {
                 millisecond,
                 offset_minutes: (wall + millisecond - ms) as f64 / 60_000.0,
                 weekday: (days + 4).rem_euclid(7),
-            })
-        }
-
-        fn url_parse(&self, text: &str) -> Option<UrlParts> {
-            let url = ada_url::Url::parse(text, None).ok()?;
-            Some(UrlParts {
-                href: url.href().to_string(),
-                protocol: url.protocol().to_string(),
-                username: url.username().to_string(),
-                password: url.password().to_string(),
-                host: url.host().to_string(),
-                hostname: url.hostname().to_string(),
-                port: url.port().to_string(),
-                pathname: url.pathname().to_string(),
-                search: url.search().to_string(),
-                hash: url.hash().to_string(),
             })
         }
 

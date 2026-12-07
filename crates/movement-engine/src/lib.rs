@@ -68,6 +68,7 @@ pub mod stdlib;
 pub mod trace;
 pub mod traverse;
 pub mod unique;
+pub mod url_parts;
 pub mod verbs;
 mod waits;
 pub mod write;

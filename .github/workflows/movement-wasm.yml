@@ -114,9 +114,10 @@ jobs:
       - name: Engine shim, against a double and through the committed artifact
         working-directory: packages/movement-engine
         run: pnpm run test --testPathPattern 'movement_engine/__test__/(rust_engine|rust_engine_abi|rust_run|rust_traverse|rust_verbs)\.unit\.test\.ts$'
-      # The environment services' fixture is Node's own answers: the same
-      # Node regenerates the same bytes (env_services.unit.test.ts above
-      # already fails on a Node whose answers moved).
+      # The environment services' fixture is Node's own answers (its URL
+      # answers frozen): the same Node regenerates the same bytes
+      # (env_services.unit.test.ts above already fails on a Node whose
+      # answers moved).
       - name: The environment services' fixture is current
         run: |
           TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' node_modules/.bin/ts-node --transpile-only crates/movement-engine/tests/env/generate.ts

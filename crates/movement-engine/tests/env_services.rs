@@ -1,13 +1,16 @@
 //! The two implementations of the environment services agree: the native
-//! one (jiff, Ada, ICU4X) answers every request in tests/env/fixture.json as
-//! Node answered it through packages/movement-lang/wasm/env_services.ts,
-//! which is the WASM artifact's implementation (the loader's import).
+//! one (jiff, ICU4X) answers every request in tests/env/fixture.json as Node
+//! answered it through packages/movement-lang/wasm/env_services.ts, which is
+//! the WASM artifact's implementation (the loader's import). The fixture's
+//! URL answers are frozen, and the engine's own parser (src/url_parts.rs),
+//! the one every build runs, gives them.
 
 #![cfg(feature = "native-env")]
 
 use std::collections::BTreeMap;
 
 use movement_engine::env_services::{self, Op};
+use movement_engine::url_parts;
 use serde_json::{Value as Json, json};
 
 /// Every number a double: `3` and `3.0` are one JavaScript number.
@@ -28,14 +31,6 @@ fn both_sides_read_one_zone_database() {
     assert_eq!(env_services::native::tz_version(), versions["tz"].as_str());
 }
 
-/// The URL parser both sides run is one release: a Node upgrade that moves
-/// its bundled Ada must move the ada-url pin with it.
-#[test]
-fn both_sides_run_one_url_parser() {
-    let versions: Json = serde_json::from_str(include_str!("env/versions.json")).unwrap();
-    assert_eq!(Some(env_services::native::ada_version()), versions["ada"].as_str());
-}
-
 #[test]
 fn the_native_services_answer_as_node_does() {
     let cases: Vec<Json> = serde_json::from_str(include_str!("env/fixture.json")).unwrap();
@@ -45,7 +40,10 @@ fn the_native_services_answer_as_node_does() {
     for case in &cases {
         let op = case["request"]["op"].as_str().unwrap().to_string();
         *counts.entry(op.clone()).or_default() += 1;
-        let got = Op::answer_with(&case["request"], services).unwrap();
+        let got = match op.as_str() {
+            "url_parse" => json!(url_parts::parse(case["request"]["text"].as_str().unwrap())),
+            _ => Op::answer_with(&case["request"], services).unwrap(),
+        };
         if shape(&got) != shape(&case["answer"]) {
             mismatches.entry(op).or_default().push(format!("{}\n    native {got}\n    node   {}", case["request"], case["answer"]));
         }

@@ -171,7 +171,7 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "text.slug" => text_slug(&a, around.services),
         "text.pairs" => Ok(text_pairs(&a, &b)),
         "text.serialise" => text_serialise(&a, &b),
-        "url.host" => url_host(&a, around.services),
+        "url.host" => url_host(&a),
         "number.format" => Ok(number_format(&a, &b)),
         "list.distinct" => list_distinct(&a),
         "dict.keys" | "dict.values" | "dict.entries" => dict_view(id, &a),
@@ -804,9 +804,10 @@ fn text_serialise(value: &Js, format: &Js) -> Result<Js, EvalError> {
 
 // ── URL ──────────────────────────────────────────────────────────────────────
 
-/// `URL.HOST`: the `hostname` WHATWG URL parsing finds (`new URL`, asked of
-/// the environment), after the TypeScript's own reading of what to parse.
-fn url_host(value: &Js, services: &dyn EnvServices) -> Result<Js, EvalError> {
+/// `URL.HOST`: the `hostname` WHATWG URL parsing finds (`new URL`, as
+/// crate::url_parts reads it), after the TypeScript's own reading of what to
+/// parse.
+fn url_host(value: &Js) -> Result<Js, EvalError> {
     if value.is_nullish() {
         return Ok(Js::Null);
     }
@@ -825,7 +826,7 @@ fn url_host(value: &Js, services: &dyn EnvServices) -> Result<Js, EvalError> {
         format!("http://{raw}")
     };
     // No host (`file:///x`), or userinfo: `joe@acme.com` is an email.
-    Ok(match services.url_parse(&attempt) {
+    Ok(match crate::url_parts::parse(&attempt) {
         Some(url) if !url.hostname.is_empty() && url.username.is_empty() => Js::str(url.hostname),
         _ => Js::Null,
     })

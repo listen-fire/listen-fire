@@ -2,7 +2,8 @@
 // (crates/movement-engine/src/env_services.rs), through the module the
 // loader imports for the WASM artifact (packages/movement-lang/wasm/
 // env_services.ts), so the fixture IS what the artifact is answered. The
-// native implementation is held to it by tests/env_services.rs.
+// native implementation is held to it by tests/env_services.rs. Its
+// url_parse cases are the exception, kept as they were (below).
 // Seeded: a rerun writes the same bytes on the same Node and ICU.
 //
 // Regenerate from the repository root (movement-wasm.yml checks it is current):
@@ -12,7 +13,7 @@
 // Before anything reads the clock: Node re-reads TZ when it is assigned.
 process.env.TZ = 'UTC';
 
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { answerEnvRequest, type EnvRequest } from '../../../../packages/movement-lang/wasm/env_services';
@@ -30,7 +31,8 @@ function mulberry32(seed: number): () => number {
 const random = mulberry32(20261007);
 const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
 
-const cases: Array<{ request: EnvRequest; answer: unknown }> = [];
+type UrlRequest = { op: 'url_parse'; text: string };
+const cases: Array<{ request: EnvRequest | UrlRequest; answer: unknown }> = [];
 const ask = (request: EnvRequest) => cases.push({ request, answer: answerEnvRequest(request).value });
 
 // ── tz_convert ────────────────────────────────────────────────────────────────
@@ -75,6 +77,19 @@ for (const { zones, days } of TRANSITIONS) {
 
 // ── url_parse ─────────────────────────────────────────────────────────────────
 
+// Frozen: these answers were recorded under Node 22's parser, and both
+// engines' Rust parser (src/url_parts.rs) is held to them, where Node 24's
+// `new URL` answers some hosts differently; so each is read back from the
+// fixture rather than asked, and the texts are still drawn so the seeded
+// draws after them do not move.
+const fixturePath = path.join(__dirname, 'fixture.json');
+const recorded: Array<{ request: { op: string; text?: string }; answer: unknown }> = JSON.parse(readFileSync(fixturePath, 'utf8'));
+const FROZEN_URLS = new Map(recorded.flatMap(({ request, answer }) => (request.op === 'url_parse' && request.text !== undefined ? [[request.text, answer]] : [])));
+const askUrl = (text: string) => {
+  if (!FROZEN_URLS.has(text)) throw new Error(`no frozen url_parse answer for ${JSON.stringify(text)}`);
+  cases.push({ request: { op: 'url_parse', text }, answer: FROZEN_URLS.get(text) });
+};
+
 const SCHEMES = ['http://', 'https://', 'HTTPS://', 'ws://', 'wss://', 'ftp://', 'file://', 'git://', 'mailto:', 'http:', 'http:\\\\', 'x-y+z://', ''];
 const USERS = ['', 'joe@', 'joe:pw@', ':pw@', '@', 'a@b@'];
 const HOSTS = [
@@ -86,16 +101,16 @@ const HOSTS = [
 ];
 const PORTS = ['', ':', ':80', ':443', ':8080', ':0080', ':65535', ':65536', ':8a'];
 const PATHS = ['', '/', '/x', '/a/../b', '/%7e/ü', '\\x', '?q=1', '#f', '/p?q#h', '/a b', '/./.'];
-for (const scheme of SCHEMES) for (const host of HOSTS) ask({ op: 'url_parse', text: `${scheme}${host}` });
+for (const scheme of SCHEMES) for (const host of HOSTS) askUrl(`${scheme}${host}`);
 while (cases.filter((c) => c.request.op === 'url_parse').length < 1500) {
-  ask({ op: 'url_parse', text: `${pick(SCHEMES)}${pick(USERS)}${pick(HOSTS)}${pick(PORTS)}${pick(PATHS)}` });
+  askUrl(`${pick(SCHEMES)}${pick(USERS)}${pick(HOSTS)}${pick(PORTS)}${pick(PATHS)}`);
 }
 for (const text of [
   ' http://acme.com ', '\thttp://ac\tme.com/\n', 'http://acme.com\u0000', 'HTTP://ACME.com:080', 'mailto:a@b.com',
   'data:text/plain,hi', 'javascript:alert(1)', 'urn:isbn:0451450523', 'blob:https://a.com/x', 'about:blank', 'http://',
   'http:///acme.com', 'https:acme.com', 'http://acme.com:99999999999999999999', 'file:///C:/x', 'file://host/share',
   'non-special://Host/x', 'sc://ñ/x', 'sc://%/', 'http://[::1]:8080/', 'not a url', '', '//acme.com',
-]) ask({ op: 'url_parse', text });
+]) askUrl(text);
 
 // ── normalize ─────────────────────────────────────────────────────────────────
 
@@ -114,8 +129,8 @@ for (let i = 0; i < 800; i++) {
   ask({ op: 'normalize', text, form: pick(FORMS) });
 }
 
-const { tz, icu, unicode, cldr, ada } = process.versions;
-writeFileSync(path.join(__dirname, 'versions.json'), `${JSON.stringify({ node: process.version, tz, icu, unicode, cldr, ada }, null, 2)}\n`);
-writeFileSync(path.join(__dirname, 'fixture.json'), `[\n${cases.map((c) => JSON.stringify(c)).join(',\n')}\n]\n`);
+const { tz, icu, unicode, cldr } = process.versions;
+writeFileSync(path.join(__dirname, 'versions.json'), `${JSON.stringify({ node: process.version, tz, icu, unicode, cldr }, null, 2)}\n`);
+writeFileSync(fixturePath, `[\n${cases.map((c) => JSON.stringify(c)).join(',\n')}\n]\n`);
 const by = (op: string) => cases.filter((c) => c.request.op === op).length;
 console.log(`fixture.json: ${cases.length} cases (tz_convert ${by('tz_convert')}, url_parse ${by('url_parse')}, normalize ${by('normalize')})`);

@@ -35,7 +35,7 @@
 
 use std::hint::black_box;
 
-use movement_engine::env_services::{self, NormalForm, Op, UrlParts, ZonedFields};
+use movement_engine::env_services::{self, NormalForm, Op, ZonedFields};
 use movement_engine::executor::{PendingRequest, Step};
 use movement_engine::js_string;
 use movement_engine::run::SegmentInput;
@@ -82,7 +82,6 @@ struct AskedOptions {
 #[derive(Clone, Copy)]
 enum ReplyType {
     Zoned,
-    Url,
     Text,
 }
 
@@ -93,7 +92,6 @@ struct EnvReplay {
 
 enum OwnedOp {
     TzConvert { instant_iso: String, zone: String },
-    UrlParse { text: String },
     Normalize { text: String, form: NormalForm },
 }
 
@@ -103,7 +101,6 @@ impl OwnedOp {
         let text = |name: &str| request[name].as_str().unwrap_or_else(|| panic!("a request's {name}")).to_string();
         match request["op"].as_str() {
             Some("tz_convert") => OwnedOp::TzConvert { instant_iso: text("instantIso"), zone: text("zone") },
-            Some("url_parse") => OwnedOp::UrlParse { text: text("text") },
             Some("normalize") => OwnedOp::Normalize {
                 text: text("text"),
                 form: serde_json::from_value(request["form"].clone()).expect("a normal form"),
@@ -115,7 +112,6 @@ impl OwnedOp {
     fn op(&self) -> Op<'_> {
         match self {
             OwnedOp::TzConvert { instant_iso, zone } => Op::TzConvert { instant_iso, zone },
-            OwnedOp::UrlParse { text } => Op::UrlParse { text },
             OwnedOp::Normalize { text, form } => Op::Normalize { text, form: *form },
         }
     }
@@ -123,7 +119,6 @@ impl OwnedOp {
     fn reply_type(&self) -> ReplyType {
         match self {
             OwnedOp::TzConvert { .. } => ReplyType::Zoned,
-            OwnedOp::UrlParse { .. } => ReplyType::Url,
             OwnedOp::Normalize { .. } => ReplyType::Text,
         }
     }
@@ -281,7 +276,6 @@ impl Replay {
             let value = reply.get("value").cloned().unwrap_or(Json::Null);
             n += match e.op.reply_type() {
                 ReplyType::Zoned => usize::from(black_box(serde_json::from_value::<Option<ZonedFields>>(value)).is_ok()),
-                ReplyType::Url => usize::from(black_box(serde_json::from_value::<Option<UrlParts>>(value)).is_ok()),
                 ReplyType::Text => usize::from(black_box(serde_json::from_value::<String>(value)).is_ok()),
             };
         }
