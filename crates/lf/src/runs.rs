@@ -1593,7 +1593,7 @@ impl Session {
             recording: self.recording.map(|level| Js::Obj(obj! { "level" => Js::str(level) })),
         };
         let input = facts.to_js().to_json();
-        let start = RunStart { id: run_id, file: &file.name, movement: &facts.movement_name, started_at: &fired_at, input: &input, delivery_id: came_in.delivery_id, team_id: None };
+        let start = RunStart { id: run_id, file: &file.name, movement: &facts.movement_name, started_at: &fired_at, input: &input, delivery_id: came_in.delivery_id, team_id: None, fired_by: None };
         match receipt {
             None => self.store.start_run(&start).map_err(|e| e.to_string())?,
             Some((listen, key)) => {

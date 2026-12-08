@@ -37,7 +37,7 @@ pub const STORE_METHODS: &[&str] = &[
     "processes.swap", "events.claim", "events.startRun", "runs.lapsed", "parks.commit", "work.bury", "inbound.keepDelivery",
     "inbound.deliveries", "inbound.delivery", "inbound.sweepDeliveries", "inbound.forgetDeliveryId", "work.enqueueIfAbsent", "work.completeKey",
     "runs.rerun", "waits.mark", "waits.log", "waits.open", "waits.arrivals", "waits.note", "waits.sweep", "waits.stranded",
-    "runs.failed", "releases.note", "releases.list", "unjudged.note", "unjudged.list", "unjudged.judged",
+    "runs.failed", "releases.note", "releases.list", "unjudged.note", "unjudged.list", "unjudged.judged", "runs.openFired", "runs.firedBy",
 ];
 
 pub async fn serve(spec: &StoreSpec, listen: Listen) -> Result<(), String> {
@@ -151,6 +151,7 @@ impl Params<'_> {
             input: self.str("input")?,
             delivery_id: self.opt_str("deliveryId")?,
             team_id: self.opt_str("teamId")?,
+            fired_by: self.opt_str("firedBy")?,
         })
     }
 
@@ -216,6 +217,8 @@ fn dispatch(store: &dyn RunHostStore, method: &str, p: &Params) -> Result<Js, Fa
             none
         }
         "runs.lapsed" => Ok(Js::strings(store.lapsed_runs(p.int("staleMs")?, p.int("limit")?)?)),
+        "runs.openFired" => Ok(Js::Num((store.open_fired_runs()? as i64).into())),
+        "runs.firedBy" => Ok(Js::strings(store.runs_fired_by(p.str("runId")?)?)),
         "runs.traceLength" => Ok(Js::Num(store.trace_len(p.str("runId")?)?.into())),
         "runs.spent" => Ok(num(store.run_spent(p.str("runId")?)?)),
         "runs.addSpend" => {
@@ -674,7 +677,7 @@ mod tests {
             events: vec![Js::str("e-1")],
             request: None,
         };
-        let run = RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(-120_000), input: "{}", delivery_id: Some(&receipt.id), team_id: None };
+        let run = RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(-120_000), input: "{}", delivery_id: Some(&receipt.id), team_id: None, fired_by: None };
         assert_eq!(call(&store, "events.startRun", event_run_params(&EventReceipt::own("listen:f:m", "d-1"), &run)), Js::Bool(true));
         assert_eq!(call(&store, "runs.get", obj! { "runId" => Js::str("run-1") }).get("deliveryId"), Some(&Js::str(&receipt.id)));
         assert_eq!(call(&store, "events.startRun", event_run_params(&EventReceipt::own("listen:f:m", "d-1"), &run)), Js::Bool(false));
@@ -731,13 +734,31 @@ mod tests {
         assert_eq!(call(&store, "work.claimDue", obj! { "limit" => Js::Num(10.into()), "leaseMs" => Js::Num(60_000.into()) }), Js::Arr(vec![]));
     }
 
+    /// A fired run crosses the wire with its firing run, and the two reads answer.
+    #[test]
+    fn a_fired_run_crosses_the_store_wire() {
+        let store = state_file();
+        let start = |id: &str, fired_by: Option<&str>| {
+            let mut params = obj! { "id" => Js::str(id), "file" => Js::str("f"), "movement" => Js::str("m"), "startedAt" => Js::str(iso(0)), "input" => Js::str("{}") };
+            if let Some(fired_by) = fired_by {
+                params.insert("firedBy".into(), Js::str(fired_by));
+            }
+            call(&store, "runs.start", params);
+        };
+        start("run-1", None);
+        start("run-2", Some("run-1"));
+        assert_eq!(call(&store, "runs.openFired", obj! {}), Js::Num(1.into()));
+        assert_eq!(call(&store, "runs.firedBy", obj! { "runId" => Js::str("run-1") }), Js::strings(["run-2"]));
+        assert_eq!(call(&store, "runs.get", obj! { "runId" => Js::str("run-2") }).get("firedBy"), Some(&Js::str("run-1")));
+    }
+
     /// A wait's round trip as a store module's client sends it: the mark,
     /// an arrival logged, the wait opened and parked, its arrivals read and
     /// noted.
     #[test]
     fn a_wait_crosses_the_store_wire() {
         let store = state_file();
-        store.start_run(&RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: None }).unwrap();
+        store.start_run(&RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
         let mark = call(&store, "waits.mark", obj! {});
         let arrival = |identity: &str| NewArrival {
             edge: "Comments".into(),

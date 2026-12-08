@@ -67,13 +67,15 @@ impl Wire for RunRow {
             "input" => Js::str(&self.input),
             "outcome" => opt(self.outcome.as_deref()),
             "deliveryId" => opt(self.delivery_id.as_deref()),
+            "firedBy" => opt(self.fired_by.as_deref()),
             "attempt" => Js::Num(self.attempt.into()),
             "attempts" => Js::Arr(self.attempts.clone()),
         })
     }
 
     /// A module written before delivery receipts answers no `deliveryId`, one
-    /// written before finish times no `finishedAt`: none; and one written
+    /// written before finish times no `finishedAt`, one written before a run
+    /// could fire another no `firedBy`: none; and one written
     /// before reruns no `attempt` or `attempts`: the run's first, alone.
     fn from_wire(v: &Js) -> Option<Self> {
         Some(RunRow {
@@ -86,6 +88,7 @@ impl Wire for RunRow {
             input: text(v, "input")?,
             outcome: opt_text(v, "outcome")?,
             delivery_id: opt_text(v, "deliveryId")?,
+            fired_by: opt_text(v, "firedBy")?,
             attempt: match v.get("attempt") {
                 None | Some(Js::Null) => 1,
                 Some(n) => int(n)?,
@@ -222,6 +225,10 @@ pub fn run_start_params(run: &RunStart<'_>) -> Obj {
     // member keeps every run under its own tenant.
     if let Some(team_id) = run.team_id {
         params.insert("teamId".into(), Js::str(team_id));
+    }
+    // Sent only when a run fired it, for the same reason.
+    if let Some(fired_by) = run.fired_by {
+        params.insert("firedBy".into(), Js::str(fired_by));
     }
     params
 }
@@ -534,12 +541,13 @@ mod tests {
             input: "{}".into(),
             outcome: None,
             delivery_id: Some("d".into()),
+            fired_by: Some("p".into()),
             attempt: 2,
             attempts: vec![Js::Obj(obj! { "attempt" => Js::Num(1.into()), "status" => Js::str("failed") })],
         };
         let back = RunRow::from_wire(&run.to_wire()).unwrap();
         assert_eq!((back.id, back.status, back.outcome, back.delivery_id, back.finished_at), (run.id, run.status, None, run.delivery_id, run.finished_at));
-        assert_eq!((back.attempt, back.attempts), (run.attempt, run.attempts));
+        assert_eq!((back.attempt, back.attempts, back.fired_by), (run.attempt, run.attempts, run.fired_by));
         assert!(LeafRow::from_wire(&Js::str("not a row")).is_none());
     }
 

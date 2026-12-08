@@ -139,6 +139,11 @@ pub trait RunHostStore {
     /// more than `stale_ms` ago: their worker is gone (a live first firing
     /// holds its lease and renews it). Oldest first.
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>>;
+    /// How many runs another run fired are still `running` or `parked`
+    /// (`runs.openFired`): what the cap on fired runs counts.
+    fn open_fired_runs(&self) -> Result<usize>;
+    /// The ids of the runs `run_id` fired, oldest first (`runs.firedBy`).
+    fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>>;
     /// `completed`, `parked`, `running` or `failed`.
     fn settle_run(&self, id: &str, status: &str, outcome: &Js, at: &str) -> Result<()>;
     fn mark_parked(&self, id: &str) -> Result<()>;
@@ -425,6 +430,12 @@ impl RunHostStore for Store {
     }
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         Store::lapsed_runs(self, stale_ms, limit)
+    }
+    fn open_fired_runs(&self) -> Result<usize> {
+        Store::open_fired_runs(self)
+    }
+    fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>> {
+        Store::runs_fired_by(self, run_id)
     }
     fn settle_run(&self, id: &str, status: &str, outcome: &Js, at: &str) -> Result<()> {
         Store::settle_run(self, id, status, outcome, at)

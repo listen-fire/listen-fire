@@ -121,6 +121,23 @@ impl RunHostStore for ProcessStore {
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         self.strings("runs.lapsed", obj! { "staleMs" => Js::Num(stale_ms.into()), "limit" => Js::Num(limit.into()) })
     }
+    fn open_fired_runs(&self) -> Result<usize> {
+        const METHOD: &str = "runs.openFired";
+        // A module written before a run could fire another kept no firing run, so none is open.
+        match self.client.call(METHOD, Obj::new()) {
+            Ok(answer) => int(&answer).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| self.malformed(METHOD, &answer)),
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Ok(0),
+            Err(error) => Err(self.refused(METHOD, error)),
+        }
+    }
+    fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>> {
+        const METHOD: &str = "runs.firedBy";
+        match self.client.call(METHOD, obj! { "runId" => s(run_id) }) {
+            Ok(answer) => answer.as_array().and_then(|items| items.iter().map(|i| i.as_str().map(str::to_string)).collect()).ok_or_else(|| self.malformed(METHOD, &answer)),
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Ok(Vec::new()),
+            Err(error) => Err(self.refused(METHOD, error)),
+        }
+    }
     fn settle_run(&self, id: &str, status: &str, outcome: &Js, at: &str) -> Result<()> {
         self.unit("runs.settle", obj! { "runId" => s(id), "status" => s(status), "outcome" => outcome.clone(), "at" => s(at) })
     }
