@@ -9,6 +9,7 @@ pub mod passes;
 pub mod programs;
 pub mod proxy;
 pub mod report;
+pub mod schema;
 pub mod tool;
 
 use std::time::Duration;
