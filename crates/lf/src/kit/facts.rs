@@ -48,7 +48,7 @@ pub struct RequestPattern {
     pub path: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SlowDownAnswer {
     pub status: u16,
     pub headers: Vec<(String, String)>,

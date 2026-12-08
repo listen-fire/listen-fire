@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod facts;
+pub mod proxy;
 
 pub struct KitOptions {
     pub json: bool,

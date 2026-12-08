@@ -77,9 +77,9 @@ pub async fn refresh_grant(current: &Record, token_url: &str, client_auth: Optio
     }
     let answer = post(token_url, &headers, form_text(&form)).await?;
     if !(200..300).contains(&answer.status) {
-        return Err(format!("HTTP {} from {token_url}: {}", answer.status, head(&answer.body)));
+        return Err(format!("HTTP {} from {token_url}: {}", answer.status, head(&String::from_utf8_lossy(&answer.body))));
     }
-    let body = Js::parse(answer.body.as_bytes()).map_err(|_| format!("the answer from {token_url} has no access_token"))?;
+    let body = Js::parse(&answer.body).map_err(|_| format!("the answer from {token_url} has no access_token"))?;
     token_fields(&body).ok_or_else(|| format!("the answer from {token_url} has no access_token"))
 }
 
@@ -166,9 +166,9 @@ pub async fn exchange_code(oauth2: &OAuth2Declaration, client: &ClientApp, attem
         tried += 1;
     };
     if !(200..300).contains(&answer.status) {
-        return Err(failed(format!("HTTP {}: {}", answer.status, redact_secrets(&head(&answer.body), hidden.iter()))));
+        return Err(failed(format!("HTTP {}: {}", answer.status, redact_secrets(&head(&String::from_utf8_lossy(&answer.body)), hidden.iter()))));
     }
-    let body = Js::parse(answer.body.as_bytes()).map_err(|_| failed("the answer is not JSON".into()))?;
+    let body = Js::parse(&answer.body).map_err(|_| failed("the answer is not JSON".into()))?;
     token_fields(&body).ok_or_else(|| failed("the answer has no access_token".into()))
 }
 

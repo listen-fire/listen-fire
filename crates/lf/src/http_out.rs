@@ -2,7 +2,7 @@
 //! provider's token endpoint (a refresh, a code exchange). TLS is rustls on
 //! the bundled web root set, so the binary needs no system library.
 
-#[cfg(feature = "oauth")]
+#[cfg(any(feature = "oauth", feature = "kit"))]
 mod request {
     use super::tls_connector;
     use bytes::Bytes;
@@ -11,13 +11,28 @@ mod request {
     use hyper_util::rt::TokioIo;
     use tokio::net::TcpStream;
 
+    pub struct Outgoing<'a> {
+        pub method: &'a str,
+        pub url: &'a str,
+        pub headers: &'a [(String, String)],
+        pub body: Vec<u8>,
+    }
+
     pub struct Answer {
         pub status: u16,
-        pub body: String,
+        pub headers: Vec<(String, String)>,
+        pub body: Vec<u8>,
     }
 
     /// POST `body` to `url` with `headers`; the answer whatever its status.
+    #[cfg(feature = "oauth")]
     pub async fn post(url: &str, headers: &[(String, String)], body: String) -> Result<Answer, String> {
+        send(Outgoing { method: "POST", url, headers, body: body.into_bytes() }).await
+    }
+
+    /// One request out; the answer whatever its status. No redirect is followed.
+    pub async fn send(outgoing: Outgoing<'_>) -> Result<Answer, String> {
+        let Outgoing { method, url, headers, body } = outgoing;
         let target = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
         let host = target.host_str().ok_or_else(|| format!("{url}: no host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
         let port = target.port_or_known_default().ok_or_else(|| format!("{url}: no port"))?;
@@ -29,7 +44,7 @@ mod request {
             Some(port) => format!("{}:{port}", target.host_str().unwrap_or_default()),
             None => target.host_str().unwrap_or_default().to_string(),
         };
-        let mut request = Request::post(path).header("host", authority);
+        let mut request = Request::builder().method(method).uri(path).header("host", authority);
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
@@ -57,13 +72,16 @@ mod request {
         });
         let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
-        let bytes = response.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
-        Ok(Answer { status, body: String::from_utf8_lossy(&bytes).into_owned() })
+        let headers = response.headers().iter().map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
+        let body = response.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes().to_vec();
+        Ok(Answer { status, headers, body })
     }
 }
 
 #[cfg(feature = "oauth")]
 pub use request::post;
+#[cfg(feature = "kit")]
+pub use request::{send, Answer, Outgoing};
 
 /// The TLS client every HTTPS call out uses (a token endpoint, a remote module).
 #[cfg(feature = "tls")]
