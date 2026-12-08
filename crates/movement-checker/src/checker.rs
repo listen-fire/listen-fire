@@ -492,6 +492,7 @@ impl<'c> Checker<'c> {
                 self.report_unnamed_match(statement.span);
             }
             Statement::Call(call) => self.check_call_statement(call, scope),
+            Statement::Fire(fire) => self.check_fire(fire, scope),
             Statement::Block(block) => {
                 self.check_traversal_block(&block.block, scope, None);
             }

@@ -113,6 +113,12 @@ pub const LISTEN_ALIAS_DUPLICATE: &str = "MOV_LISTEN_ALIAS_DUPLICATE";
 /// A call of the function a listen's block declares (`fire Name { … }`), or
 /// a `fire` naming it: only its listen fires it.
 pub const LISTEN_HANDLER_CALLED: &str = "MOV_LISTEN_HANDLER_CALLED";
+/// A `fire` naming anything but a function declared with `function`.
+pub const FIRE_NOT_FUNCTION: &str = "MOV_FIRE_NOT_FUNCTION";
+/// A `fire` naming a function declared inside another body.
+pub const FIRE_NOT_TOP_LEVEL: &str = "MOV_FIRE_NOT_TOP_LEVEL";
+/// A `fire` handing over a closure or a function: a run starts on values.
+pub const FIRE_CLOSURE_ARG: &str = "MOV_FIRE_CLOSURE_ARG";
 /// Raised by nothing since 0.13 (the settings form it checked is retired
 /// whole, MOV_LISTEN_SETTINGS_RETIRED); the name is never reused.
 pub const LISTEN_BAD_CONFIG: &str = "MOV_LISTEN_BAD_CONFIG";

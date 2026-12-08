@@ -26,7 +26,7 @@
 //! - MOV_STDLIB_ARG_NOT_LITERAL
 //! - MOV_TYPE_TOO_LARGE (raised by `within_type_limit`, binding_types.rs)
 
-use movement_parser::ast::{RValue, MovementDeclaration, ArmExpression, CallArg, CallStatement, CollectionOp, CollectionOpExpression, ExprSlot, Loc, MembersExpression, Span};
+use movement_parser::ast::{FireStatement, RValue, MovementDeclaration, ArmExpression, CallArg, CallStatement, CollectionOp, CollectionOpExpression, ExprSlot, Loc, MembersExpression, Span};
 use movement_parser::lowering::HeldAsData;
 use movement_parser::lowering::expression::{Expression, StaticValue};
 
@@ -1565,11 +1565,113 @@ pub(crate) fn call_arg_span(arg: &CallArg) -> Span {
     }
 }
 
+/// How a call reaches its callee: run in the caller's own run, or fired as
+/// a run of its own.
+#[derive(Clone, Copy)]
+enum Reach {
+    Called,
+    Fired,
+}
+
+/// A word the grammar reads where it stands (`sleep`, `until`, `race`),
+/// which is no function for a fire to name.
+fn is_language_word(name: &str) -> bool {
+    movement_parser::surface::table::CORE_WORDS.contains(&name)
+}
+
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
 impl Checker<'_> {
+    /// `fire Name(arguments)`: checked as the call it wraps, then held to
+    /// what a run can start on — a function declared at the top of a file,
+    /// handed values and no code.
+    pub fn check_fire(&mut self, fire: &FireStatement, scope: ScopeId) {
+        let call = &fire.call;
+        self.check_call_as(call, scope, Reach::Fired);
+        match self.scopes.resolve(scope, &call.callee) {
+            Resolution::Found(id) => {
+                let symbol = self.scopes.symbol(id);
+                match symbol.kind {
+                    // Its own diagnostic is the call check's.
+                    SymbolKind::Movement if symbol.listen_handler => {}
+                    SymbolKind::Movement => {
+                        if !self.declared_at_top(id) {
+                            self.report_fire_not_top_level(&call.callee, call.span);
+                        }
+                        self.check_fire_arguments(call, id, scope);
+                    }
+                    // Its own diagnostic is the import's.
+                    SymbolKind::FileImport => {}
+                    SymbolKind::Adapter | SymbolKind::Credential | SymbolKind::Plugin | SymbolKind::Binding | SymbolKind::Instance | SymbolKind::Param | SymbolKind::Shape | SymbolKind::Alias | SymbolKind::Type => {
+                        self.report_fire_not_function(&call.callee, call.span);
+                    }
+                }
+            }
+            // A built-in, or a module nothing imported: no function of this file.
+            Resolution::Unknown if crate::families::names::is_builtin_name(&call.callee) || is_language_word(&call.callee) || self.catalog.adapter(&call.callee).is_some() || self.catalog.plugin(&call.callee).is_some() => {
+                self.report_fire_not_function(&call.callee, call.span)
+            }
+            // Reported where the call was checked.
+            Resolution::Unknown | Resolution::Pending | Resolution::Escaped { .. } => {}
+        }
+    }
+
+    /// Whether movement `id` is declared at the top of its own file — the
+    /// firing file's or the library's it was imported from.
+    fn declared_at_top(&self, id: SymbolId) -> bool {
+        self.movement_declaration(id).is_some_and(|(_, declared_in)| self.scopes.scope(declared_in).parent.is_none())
+    }
+
+    /// A run starts on values: no argument may be code, whether written in
+    /// place, held by a name, or a function named as a value.
+    fn check_fire_arguments(&mut self, call: &CallStatement, id: SymbolId, scope: ScopeId) {
+        let params = self.movement_declared_params(id);
+        for (index, arg) in call.args.iter().enumerate() {
+            let param = params.as_ref().and_then(|params| {
+                let name = arg.name().or_else(|| params.get(index).map(|p| p.name.as_str()))?;
+                params.iter().find(|p| p.name == name)
+            });
+            let takes_code = param.and_then(|p| p.plane.field.as_ref()).is_some_and(closure_of_value);
+            let carries_code = match arg {
+                CallArg::Closure { .. } => true,
+                CallArg::Expr { expr, .. } => {
+                    let written = expr.raw.trim();
+                    crate::slots::is_bare_ident(written)
+                        && matches!(self.scopes.resolve(scope, written), Resolution::Found(held) if self.scopes.symbol(held).is_closure || self.scopes.symbol(held).kind == SymbolKind::Movement)
+                }
+                CallArg::Write { .. } | CallArg::Node { .. } | CallArg::Call { .. } | CallArg::Type { .. } => false,
+            };
+            if takes_code || carries_code {
+                self.report(
+                    codes::FIRE_CLOSURE_ARG,
+                    format!(
+                        "'fire {}' starts a new run, and a run starts on values — a function cannot be handed across. Pass what the function needs as values, or call '{}' where the function is in hand",
+                        call.callee, call.callee
+                    ),
+                    call_arg_span(arg),
+                );
+            }
+        }
+    }
+
+    fn report_fire_not_function(&mut self, name: &str, span: Span) {
+        self.report(
+            codes::FIRE_NOT_FUNCTION,
+            format!("'fire {name}' needs a function declared with `function`, and '{name}' is not one — declare `function {name}(…) {{ … }}` and fire that, or call '{name}' here without 'fire'"),
+            span,
+        );
+    }
+
+    fn report_fire_not_top_level(&mut self, name: &str, span: Span) {
+        self.report(
+            codes::FIRE_NOT_TOP_LEVEL,
+            format!("'fire {name}' starts a run of a function by name, and '{name}' is declared inside another body, where a new run cannot find it — move `function {name}(…)` to the top of the file"),
+            span,
+        );
+    }
+
     /// What a movement declares, against its symbol, for its calls.
     pub fn note_movement_params(&mut self, movement: &MovementDeclaration, scope: ScopeId) {
         if let Some(id) = self.scopes.scope(scope).symbols.get(&movement.name).copied()
@@ -1584,6 +1686,10 @@ impl Checker<'_> {
     /// `checkCall`: a function's call — its callee, its arity, and its
     /// arguments against the parameters they bind.
     pub fn check_call(&mut self, call: &CallStatement, scope: ScopeId) -> crate::types::position::ReturnShape {
+        self.check_call_as(call, scope, Reach::Called)
+    }
+
+    fn check_call_as(&mut self, call: &CallStatement, scope: ScopeId, reach: Reach) -> crate::types::position::ReturnShape {
         let bound = self.bind_plugin_call(call, scope);
         let call = bound.as_ref().unwrap_or(call);
         let mut params = None;
@@ -1594,10 +1700,11 @@ impl Checker<'_> {
         let unknown_member = matches!(resolution, Resolution::Unknown).then(|| self.unknown_package_member(&call.callee)).flatten();
         if let Some(message) = unknown_member {
             self.report(codes::V5_UNKNOWN_MEMBER, message, call.span);
-        } else if matches!(resolution, Resolution::Found(_)) || !crate::families::names::is_builtin_name(&call.callee) {
-            // A built-in's call is read as one (`readOneCall`).
+        } else if matches!(resolution, Resolution::Found(_)) || !(crate::families::names::is_builtin_name(&call.callee) || (matches!(reach, Reach::Fired) && is_language_word(&call.callee))) {
+            // A built-in's call is read as one (`readOneCall`); a fire of a
+            // language word is refused by `check_fire`, not as an unknown name.
             match resolution {
-                Resolution::Found(id) => (params, value) = self.check_callee(call, id, scope),
+                Resolution::Found(id) => (params, value) = self.check_callee(call, id, scope, reach),
                 Resolution::Unknown if self.catalog.adapter(&callee).is_none() && self.catalog.plugin(&callee).is_none() => {
                     let message = self.unknown_function_message(&call.callee, scope, None);
                     self.report(codes::FUNCTION_UNKNOWN, message, call.span);
@@ -1620,7 +1727,11 @@ impl Checker<'_> {
                 (None, Some(bound)) => Some(bound.args.iter().map(|arg| arg.name().map(str::to_string)).collect()),
                 (None, None) => None,
             };
-            self.record_node(call.span, scope, crate::story::What::Call { binding: None, callee: callee.clone(), is_movement, arg_params, row });
+            let what = match reach {
+                Reach::Called => crate::story::What::Call { binding: None, callee: callee.clone(), is_movement, arg_params, row },
+                Reach::Fired => crate::story::What::Fire { callee: callee.clone(), arg_params },
+            };
+            self.record_node(call.span, scope, what);
         }
         self.check_argument_bindings(&call.callee, &call.args, names.as_deref(), call.span, false);
         // A plugin's argument values are held to what it declares it takes.
@@ -1711,7 +1822,7 @@ impl Checker<'_> {
 
     /// The callee a call resolved to: the parameters its arguments bind, when
     /// known, and what the call hands back.
-    fn check_callee(&mut self, call: &CallStatement, id: crate::scope::SymbolId, scope: ScopeId) -> (Option<Vec<ClosureParam>>, ReturnShape) {
+    fn check_callee(&mut self, call: &CallStatement, id: crate::scope::SymbolId, scope: ScopeId, reach: Reach) -> (Option<Vec<ClosureParam>>, ReturnShape) {
         let callee = self.scopes.symbol(id).clone();
         let count = call.args.len();
         if callee.listen_handler {
@@ -1719,10 +1830,17 @@ impl Checker<'_> {
             return (None, crate::families::returns::unknown_return());
         }
         if callee.kind == SymbolKind::Movement {
-            if let Some(holder) = self.holder_of(id) {
-                self.note_hang_call(holder, call.span, crate::families::flow::spell_call(call));
+            // A fired run is the host's to start: the caller neither waits on
+            // it nor does what it does.
+            match reach {
+                Reach::Called => {
+                    if let Some(holder) = self.holder_of(id) {
+                        self.note_hang_call(holder, call.span, crate::families::flow::spell_call(call));
+                    }
+                    self.call_movement(id);
+                }
+                Reach::Fired => self.reach_movement(id),
             }
-            self.call_movement(id);
             let params = self.movement_declared_params(id);
             if let Some(params) = &params
                 && params.len() != count
@@ -2031,12 +2149,19 @@ impl Checker<'_> {
     /// is the caller's.
     pub fn call_movement(&mut self, id: SymbolId) {
         let id = self.declared_id(id);
+        self.reach_movement(id);
+        let row = self.movement_row(id);
+        self.absorb(row);
+    }
+
+    /// Something names movement `id`: what it returns is inferred from its
+    /// body unless declared.
+    fn reach_movement(&mut self, id: SymbolId) {
+        let id = self.declared_id(id);
         let declared = self.inference.declarations.get(&id).is_some_and(|(m, _)| m.return_type.is_some());
         if !declared {
             self.infer_movement(id);
         }
-        let row = self.movement_row(id);
-        self.absorb(row);
     }
 
     /// Whether movement `id` may wait, as the walk settled it.

@@ -81,6 +81,9 @@ pub(crate) enum What {
     Branch { arms: Vec<BranchArm>, otherwise: Option<(Span, ScopeId)> },
     Extract { binding: Option<String>, node: Option<Json> },
     Call { binding: Option<String>, callee: String, is_movement: bool, arg_params: Option<Vec<Option<String>>>, row: CalleeRow },
+    /// `fire Name(…)`: starts a run of its own, binds nothing, and adds
+    /// nothing to the caller's row.
+    Fire { callee: String, arg_params: Option<Vec<Option<String>>> },
     CallReading { reading: Json },
     Traversal(Walked),
     ValuePath(Walked),
@@ -810,6 +813,7 @@ impl<'w, 'c> Writer<'w, 'c> {
             What::Call { binding, callee, is_movement, arg_params, .. } => {
                 json!({ "kind": "call", "binding": binding, "callee": callee, "isMovement": is_movement, "argParams": arg_params })
             }
+            What::Fire { callee, arg_params } => json!({ "kind": "fire", "callee": callee, "argParams": arg_params }),
             What::CallReading { reading } => json!({ "kind": "callReading", "reading": reading }),
             What::Traversal(walked) | What::ValuePath(walked) => {
                 let mut entry = json!({

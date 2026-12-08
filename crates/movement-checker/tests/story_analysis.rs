@@ -24,6 +24,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("exists_where", include_str!("fixtures/story/exists_where.mvt")),
     ("file_read", include_str!("fixtures/story/file_read.mvt")),
     ("clock", include_str!("fixtures/story/clock.mvt")),
+    ("fire", include_str!("fixtures/story/fire.mvt")),
 ];
 
 fn options() -> CheckOptions<'static> {
@@ -106,7 +107,7 @@ fn every_recorded_kind_appears_in_the_fixtures() {
     }
     seen.sort();
     let kinds = [
-        "await", "branch", "call", "callReading", "combinator", "delete", "extract", "instance", "link", "listen", "refresh", "traversal", "unlink", "valuePath",
+        "await", "branch", "call", "callReading", "combinator", "delete", "extract", "fire", "instance", "link", "listen", "refresh", "traversal", "unlink", "valuePath",
     ];
     assert_eq!(seen, kinds);
 }
@@ -425,4 +426,17 @@ fn a_refused_pin_is_the_version_diagnostic_alone() {
     }
     assert_eq!(refused["storyAnalysisVersion"], json!(STORY_ANALYSIS_VERSION));
     assert!(refused_story_analysis(movement_parser::version::LANGUAGE_VERSION).is_none());
+}
+
+#[test]
+fn a_fire_is_a_node_of_its_own_and_binds_nothing() {
+    let a = analysis("fire");
+    let fire = on_line(&a, "fire", 6);
+    assert_eq!(fire["callee"], "Decide");
+    assert_eq!(fire["argParams"], json!(["d"]));
+    assert!(fire.get("binding").is_none(), "{fire}");
+    assert!(nodes(&a, "call").iter().all(|c| c["callee"] != "Decide"), "a fire is not also a call");
+    // The fired run is its own: what it waits on is not the firing function's.
+    assert_eq!(symbol(&a, "Decide")["effects"]["suspend"], true);
+    assert_eq!(symbol(&a, "Intake")["effects"]["suspend"], false);
 }

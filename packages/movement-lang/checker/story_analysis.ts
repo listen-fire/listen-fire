@@ -128,6 +128,8 @@ export type StoryNode = { span: Span; scope: number } & (
   | { kind: 'extract'; binding?: string; node?: StoryExtractNode }
   /** `argParams[i]` is null for an argument past the callee's last parameter. */
   | { kind: 'call'; binding?: string; callee: string; isMovement: boolean; argParams?: Array<string | null> }
+  /** `fire Name(…)`: starts a run of its own, binds nothing, and adds nothing to the caller's effects. */
+  | { kind: 'fire'; callee: string; argParams?: Array<string | null> }
   | { kind: 'callReading'; reading: StoryCallReading }
   | (StoryWalk & { kind: 'traversal'; from?: 'graph' | 'result' })
   /** `key` is the walk's comparable token (its root and steps as JSON, keys sorted). */
@@ -285,6 +287,7 @@ const NODE_KINDS: ReadonlySet<string> = new Set<StoryNodeKind>([
   'branch',
   'extract',
   'call',
+  'fire',
   'callReading',
   'traversal',
   'valuePath',
