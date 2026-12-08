@@ -163,7 +163,8 @@ fn server_error() -> Verdict {
 
 fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict {
     let Some(trouble) = state.trouble.clone() else { return Verdict::Pass };
-    if state.classify.exempt.iter().any(|exempt| path.trim_end_matches('/').ends_with(exempt.trim_end_matches('/'))) {
+    // An empty entry would end every path, so it names nothing.
+    if state.classify.exempt.iter().map(|exempt| exempt.trim_end_matches('/')).any(|exempt| !exempt.is_empty() && path.trim_end_matches('/').ends_with(exempt)) {
         return Verdict::Pass;
     }
     let on_side = |side: &Side| match side {
@@ -202,7 +203,8 @@ fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict 
     }
 }
 
-fn response(status: u16, headers: &[(String, String)], body: Vec<u8>) -> Response<Full<Bytes>> {
+/// The status the client really gets comes back with the response: an answer that cannot be built becomes a 500, never a 200.
+fn response(status: u16, headers: &[(String, String)], body: Vec<u8>) -> (Response<Full<Bytes>>, u16) {
     let mut built = Response::builder().status(status);
     for (name, value) in headers {
         // Length and framing are the proxy's own: the body was read whole.
@@ -211,7 +213,23 @@ fn response(status: u16, headers: &[(String, String)], body: Vec<u8>) -> Respons
         }
         built = built.header(name.as_str(), value.as_str());
     }
-    built.body(Full::new(Bytes::from(body))).unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+    match built.body(Full::new(Bytes::from(body))) {
+        Ok(response) => (response, status),
+        Err(_) => {
+            let mut response = Response::new(Full::new(Bytes::from_static(br#"{"error":"the proxy could not build the answer it was asked to send"}"#)));
+            *response.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+            (response, 500)
+        }
+    }
+}
+
+/// Removes `strip` only when it ends where a path segment ends.
+fn without_prefix<'a>(path: &'a str, strip: &str) -> &'a str {
+    let strip = strip.trim_end_matches('/');
+    match path.strip_prefix(strip) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
+        _ => path,
+    }
 }
 
 /// An `Err` here makes hyper close the connection without writing a response.
@@ -228,7 +246,7 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
         let mut state = state.borrow_mut();
         let write = !matches!(method.as_str(), "GET" | "HEAD") && !state.classify.only_reads.iter().any(|pattern| pattern.matches(&method, &path));
         let verdict = verdict(&mut state, &method, &path, write);
-        let forwarded = path.strip_prefix(state.upstream.strip.as_str()).unwrap_or(&path);
+        let forwarded = without_prefix(&path, &state.upstream.strip);
         let mut target = format!("{}{}{}", state.upstream.origin.trim_end_matches('/'), if forwarded.starts_with('/') { "" } else { "/" }, forwarded);
         if !query.is_empty() {
             target.push('?');
@@ -241,23 +259,25 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
     };
 
     if let Verdict::Refuse { status, headers: answer_headers, body: answer_body, asked_wait } = verdict {
-        record(Answered::Troubled { status, asked_wait, at: Instant::now() });
-        return Ok(response(status, &answer_headers, answer_body.into_bytes()));
+        let (built, sent) = response(status, &answer_headers, answer_body.into_bytes());
+        record(Answered::Troubled { status: sent, asked_wait, at: Instant::now() });
+        return Ok(built);
     }
 
     let forwarded_headers: Vec<(String, String)> = headers.iter().filter(|(name, _)| !["host", "connection", "transfer-encoding"].contains(&name.to_ascii_lowercase().as_str())).cloned().collect();
     match send(Outgoing { method: &method, url: &target, headers: &forwarded_headers, body: body.clone() }).await {
         Err(why) => {
             record(Answered::Unreachable { why: why.clone() });
-            Ok(response(502, &[], why.into_bytes()))
+            Ok(response(502, &[], why.into_bytes()).0)
         }
         Ok(answer) if matches!(verdict, Verdict::LoseAnswer) => {
             record(Answered::Dropped { upstream_status: answer.status, at: Instant::now() });
             Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "the proxy lost the vendor's answer on purpose"))
         }
         Ok(answer) => {
-            record(Answered::Passed { status: answer.status, headers: answer.headers.clone(), body: answer.body.clone(), at: Instant::now() });
-            Ok(response(answer.status, &answer.headers, answer.body))
+            let (built, sent) = response(answer.status, &answer.headers, answer.body.clone());
+            record(Answered::Passed { status: sent, headers: answer.headers, body: answer.body, at: Instant::now() });
+            Ok(built)
         }
     }
 }
@@ -289,6 +309,41 @@ mod tests {
             }
         });
         (origin, count)
+    }
+
+    struct Received {
+        method: String,
+        target: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    /// An upstream that keeps what reached it and answers with the given status, header and body.
+    async fn recording_upstream(status: u16) -> (String, Arc<std::sync::Mutex<Vec<Received>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keeping = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { continue };
+                let keeping = keeping.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let keeping = keeping.clone();
+                        async move {
+                            let (parts, incoming) = request.into_parts();
+                            let body = incoming.collect().await.unwrap().to_bytes().to_vec();
+                            let headers = parts.headers.iter().map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap().to_string())).collect();
+                            keeping.lock().unwrap().push(Received { method: parts.method.to_string(), target: parts.uri.to_string(), headers, body });
+                            Ok::<_, std::convert::Infallible>(Response::builder().status(status).header("x-vendor", "kept").body(Full::new(Bytes::from_static(b"vendor body"))).unwrap())
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
+                });
+            }
+        });
+        (origin, seen)
     }
 
     fn plain() -> Classify {
@@ -493,6 +548,101 @@ mod tests {
             let proxy = Proxy::start(Upstream { origin, strip: "/fake".into() }, plain()).await.unwrap();
             assert_eq!(call(&proxy, "GET", "/fake/v1/a").await.unwrap().status, 200);
             assert_eq!(proxy.take()[0].path, "/fake/v1/a");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_request_reaches_the_fake_unchanged() {
+        locally(async {
+            let (origin, seen) = recording_upstream(201).await;
+            let proxy = proxy_to(&origin, plain()).await;
+            let url = format!("{}/v1/things?limit=2&after=x%20y", proxy.url);
+            let headers = vec![("authorization".to_string(), "Bearer abc".to_string()), ("idempotency-key".to_string(), "key-1".to_string()), ("content-type".to_string(), "application/json".to_string())];
+            let body = br#"{"name":"a b","n":[1,2]}"#.to_vec();
+            let answer = send(Outgoing { method: "POST", url: &url, headers: &headers, body: body.clone() }).await.unwrap();
+            assert_eq!(answer.status, 201);
+            assert_eq!(header(&answer, "x-vendor"), Some("kept"));
+            assert_eq!(answer.body, b"vendor body");
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].method, "POST");
+            assert!(seen[0].target.ends_with("/v1/things?limit=2&after=x%20y"), "{}", seen[0].target);
+            let value = |name: &str| seen[0].headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+            assert_eq!(value("authorization"), Some("Bearer abc"));
+            assert_eq!(value("idempotency-key"), Some("key-1"));
+            assert_eq!(seen[0].body, body);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn server_error_on_reads_leaves_writes_alone() {
+        locally(async {
+            let (origin, _) = upstream().await;
+            let proxy = proxy_to(&origin, plain()).await;
+            proxy.trouble(Some(Trouble::ServerError(Side::Reads)));
+            assert_eq!(call(&proxy, "POST", "/a").await.unwrap().status, 200);
+            assert_eq!(call(&proxy, "GET", "/a").await.unwrap().status, 500);
+            assert_eq!(call(&proxy, "GET", "/a").await.unwrap().status, 200);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_empty_exempt_entry_exempts_nothing() {
+        locally(async {
+            let (origin, _) = upstream().await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec![String::new(), "/".into()] }).await;
+            proxy.trouble(Some(Trouble::NotSignedIn));
+            assert_eq!(call(&proxy, "GET", "/a").await.unwrap().status, 401);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_strip_prefix_matches_whole_segments() {
+        locally(async {
+            let (origin, seen) = recording_upstream(200).await;
+            let proxy = Proxy::start(Upstream { origin, strip: "/fake".into() }, plain()).await.unwrap();
+            call(&proxy, "GET", "/fake/v1/a").await.unwrap();
+            call(&proxy, "GET", "/fakeish/x").await.unwrap();
+            let targets: Vec<String> = seen.lock().unwrap().iter().map(|r| r.target.clone()).collect();
+            assert!(targets[0].ends_with(":/v1/a") || targets[0].ends_with("/v1/a"), "{targets:?}");
+            assert!(!targets[0].contains("/fake"), "{targets:?}");
+            assert!(targets[1].ends_with("/fakeish/x"), "{targets:?}");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_declared_answer_the_proxy_cannot_build_is_sent_and_recorded_as_a_server_error() {
+        locally(async {
+            let (origin, count) = upstream().await;
+            for answer in [
+                SlowDownAnswer { status: 99, headers: Vec::new(), body: String::new(), wait_seconds: None },
+                SlowDownAnswer { status: 429, headers: vec![("bad header".into(), "1".into())], body: String::new(), wait_seconds: None },
+            ] {
+                let proxy = proxy_to(&origin, plain()).await;
+                proxy.trouble(Some(Trouble::SlowDown(answer)));
+                let received = call(&proxy, "GET", "/a").await.unwrap();
+                assert_eq!(received.status, 500);
+                assert!(matches!(proxy.take()[0].answer, Answered::Troubled { status: 500, .. }));
+            }
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_recorded_status_is_the_status_the_client_received() {
+        locally(async {
+            let (origin, _) = upstream().await;
+            let proxy = proxy_to(&origin, plain()).await;
+            proxy.trouble(Some(Trouble::SlowDown(SlowDownAnswer { status: 503, headers: vec![("retry-after".into(), "{seconds}".into())], body: "x".into(), wait_seconds: None })));
+            let received = call(&proxy, "GET", "/a").await.unwrap();
+            assert_eq!(received.status, 503);
+            assert!(matches!(proxy.take()[0].answer, Answered::Troubled { status: 503, .. }));
         })
         .await;
     }

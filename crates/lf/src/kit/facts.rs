@@ -135,6 +135,16 @@ pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
                 Some(Value::Object(map)) => map.iter().map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_string())).ok_or_else(|| format!("lf.kit.slowDown.headers.{name} must be text"))).collect::<Result<_, String>>()?,
                 Some(_) => return Err("lf.kit.slowDown.headers must be an object".into()),
             };
+            if !(100..=599).contains(&status) {
+                return Err(format!("lf.kit.slowDown.status is {status}, which is not an HTTP status (100 to 599)"));
+            }
+            // The proxy sends the answer with a number in place of {seconds}, so that is the value to check.
+            for (name, value) in &headers {
+                let sent = value.replace("{seconds}", "1");
+                if hyper::header::HeaderName::from_bytes(name.as_bytes()).is_err() || hyper::header::HeaderValue::from_str(&sent).is_err() {
+                    return Err(format!("lf.kit.slowDown.headers.{name} is not a valid HTTP header (name \"{name}\", value \"{value}\")"));
+                }
+            }
             Ok(SlowDownAnswer { status, headers, body: text_of(s.get("body"), "lf.kit.slowDown.body")?.unwrap_or_default(), wait_seconds: s.get("waitSeconds").map(|w| w.as_f64().ok_or("lf.kit.slowDown.waitSeconds must be a number")).transpose()? })
         })
         .transpose()?;
@@ -262,5 +272,24 @@ mod tests {
         assert!(pattern.matches("post", "/v2/records/7/query"));
         assert!(!pattern.matches("GET", "/v2/records/7/query"));
         assert!(!pattern.matches("POST", "/v2/records/7/query/more"));
+    }
+
+    #[test]
+    fn a_slow_down_status_the_proxy_could_not_send_is_refused_by_name() {
+        for status in ["99", "600", "1000"] {
+            let dir = folder_with(&FULL.replace(r#""status": 429"#, &format!(r#""status": {status}"#)));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+            assert!(error.contains("lf.kit.slowDown.status"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_slow_down_header_that_is_not_valid_http_is_refused_by_name() {
+        let dir = folder_with(&FULL.replace(r#""Retry-After": "{seconds}""#, r#""Bad Header": "1""#));
+        let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+        assert!(error.contains("lf.kit.slowDown.headers") && error.contains("Bad Header"), "{error}");
+        let dir = folder_with(&FULL.replace(r#""Retry-After": "{seconds}""#, r#""Retry-After": "a\nb""#));
+        let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+        assert!(error.contains("lf.kit.slowDown.headers") && error.contains("Retry-After"), "{error}");
     }
 }
