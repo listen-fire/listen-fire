@@ -122,6 +122,10 @@ pub struct SegmentInput<'a> {
     pub movement_name: Option<&'a str>,
     /// The trigger event, as data.
     pub event: &'a Js,
+    /// A run a `fire` started: its function's arguments, in order, each a
+    /// saved descriptor on the eval wire (the engine's `args`); None for a
+    /// run an event started.
+    pub args: Option<&'a [Json]>,
     pub fired_at: &'a str,
     pub catalog: &'a Js,
     pub dry_run: bool,
@@ -394,6 +398,9 @@ fn input_text(host: &SegmentHost<'_>, input: &SegmentInput<'_>) -> Result<String
         segment.insert("movementName".into(), json!(movement_name));
     }
     segment.insert("event".into(), event);
+    if let Some(args) = input.args {
+        segment.insert("args".into(), json!(args));
+    }
     segment.insert("segmentId".into(), json!(host.segment_id));
     let credential_ids: serde_json::Map<String, Json> = input
         .catalog

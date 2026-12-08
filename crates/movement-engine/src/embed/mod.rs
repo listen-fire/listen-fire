@@ -544,6 +544,10 @@ pub struct RunInput {
     pub function: Option<String>,
     /// What fires it: an [`Arrival`], or a 0.12 [`Event`].
     pub event: Trigger,
+    /// A run a `fire` started, rather than `event`: the arguments the
+    /// function's parameters bind, in order, each a saved descriptor on the
+    /// eval wire (the segment's `args`). The run reads no event.
+    pub args: Option<Vec<Json>>,
     /// The run's pinned instant (ISO 8601): what `NOW()` and `TODAY()` read.
     pub now: String,
     pub catalog: Catalog,
@@ -567,6 +571,7 @@ impl RunInput {
             language_version: LANGUAGE_VERSION.to_string(),
             function: None,
             event: event.into(),
+            args: None,
             now: now.into(),
             catalog: Catalog::default(),
             dry_run: false,
@@ -767,6 +772,10 @@ fn input_text(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_i
     });
     if let Some(function) = &input.function {
         head["movementName"] = json!(function);
+    }
+    if let Some(args) = &input.args {
+        head["event"] = Json::Null;
+        head["args"] = json!(args);
     }
     if input.dry_run {
         head["dryRun"] = json!(true);

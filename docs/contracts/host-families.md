@@ -134,7 +134,8 @@ interface RunInput {
   source: string;                         // the pinned version's source, byte for byte (a resume re-parses it, so every address is the same)
   languageVersion?: LanguageVersion;      // the pin the run started under; absent: the current version
   movementName?: string;                  // which movement in the file; absent: the file's only one
-  event: TriggerEvent;                    // the event the run fired on (a resume passes the run's original)
+  event: TriggerEvent;                    // the event the run fired on (a resume passes the run's original); a run started from args reads none
+  args?: BindingDescriptor[];             // a run a `fire` started: its function's arguments in order, each a saved descriptor (park-state.md); passed on every entry, as event is; absent: the run is started by event
   teamId: TeamId;                         // the team the segment is opened for
   runId?: string;                         // the run record; absent for a test or a dry run
   firedAt?: string;                       // ISO 8601: when the run first fired; every clock read answers from it

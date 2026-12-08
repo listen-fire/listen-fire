@@ -1549,6 +1549,7 @@ fn statement_kind(statement: &Statement) -> &'static str {
         Statement::Write(_) => "write",
         Statement::Match(_) => "match",
         Statement::Call(_) => "call",
+        Statement::Fire(_) => "fire",
         Statement::Block(_) => "block",
         Statement::Link(_) => "link",
         Statement::Unlink(_) => "unlink",

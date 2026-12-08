@@ -46,7 +46,7 @@ struct PayloadField {
 
 /// What JSON a declared field's type takes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-enum ValueKind {
+pub(crate) enum ValueKind {
     Text,
     Number,
     Boolean,
@@ -57,7 +57,7 @@ enum ValueKind {
 }
 
 impl ValueKind {
-    fn of(written: &str, enums: &HashMap<String, Vec<String>>) -> ValueKind {
+    pub(crate) fn of(written: &str, enums: &HashMap<String, Vec<String>>) -> ValueKind {
         match written.trim() {
             "text" | "date" | "datetime" => ValueKind::Text,
             "number" => ValueKind::Number,
@@ -66,7 +66,7 @@ impl ValueKind {
         }
     }
 
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             ValueKind::Text => "text".into(),
             ValueKind::Number => "a number".into(),
@@ -76,7 +76,7 @@ impl ValueKind {
         }
     }
 
-    fn fits(&self, value: &Json) -> bool {
+    pub(crate) fn fits(&self, value: &Json) -> bool {
         match (self, value) {
             (ValueKind::Any, _) => true,
             (ValueKind::Text, Json::String(_)) | (ValueKind::Number, Json::Number(_)) | (ValueKind::Boolean, Json::Bool(_)) => true,
@@ -87,7 +87,7 @@ impl ValueKind {
 }
 
 /// What a JSON value is, as a misfit names it.
-fn json_kind(value: &Json) -> &'static str {
+pub(crate) fn json_kind(value: &Json) -> &'static str {
     match value {
         Json::String(_) => "text",
         Json::Number(_) => "a number",
@@ -173,6 +173,16 @@ impl<'a> FileScope<'a> {
     /// Whether the file imports `name` from another file.
     pub fn imports(&self, name: &str) -> bool {
         self.imports.contains_key(name)
+    }
+
+    /// Whether the file declares a node `name` itself.
+    pub(crate) fn declares_node(&self, name: &str) -> bool {
+        self.shapes.contains_key(name)
+    }
+
+    /// The options of the `type` `name` the file declares.
+    pub(crate) fn options(&self, name: &str) -> Option<&[String]> {
+        self.enums.get(name).map(Vec::as_slice)
     }
 
     /// The node `name` as this file means it, and the file that declares it:

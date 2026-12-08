@@ -5,7 +5,7 @@
 import type { CatalogSnapshot, LanguageVersion } from 'movement-lang';
 
 import type { TriggerEvent } from './event';
-import type { AnyParkedScopeState } from './park_state';
+import type { AnyParkedScopeState, BindingDescriptor, CodeByPlace } from './park_state';
 import type { TenantId } from './tenant';
 
 export interface RunInput {
@@ -21,8 +21,18 @@ export interface RunInput {
   languageVersion?: LanguageVersion;
   /** Which movement to run; optional when the program declares exactly one. */
   movementName?: string;
-  /** The triggering event — the movement parameter's position. */
+  /** The triggering event — the movement parameter's position. A run
+   *  started from `args` reads none. */
   event: TriggerEvent;
+  /**
+   * A run a `fire` started, rather than an event: the arguments its
+   * function's parameters bind, in their declared order, each the descriptor
+   * a park writes of a value (park-state.md), on the eval wire as a park
+   * state is. Passed on every entry of the run, as `event` is. Absent ⇒ the
+   * run is started by `event`, whose function takes exactly one parameter.
+   * (The Rust engine.)
+   */
+  args?: BindingDescriptor<CodeByPlace>[];
   /** The tenant the run is for: every segment it opens is opened for it. */
   teamId: TenantId;
   /**

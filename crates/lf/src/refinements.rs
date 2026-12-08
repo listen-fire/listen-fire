@@ -31,7 +31,7 @@ use movement_checker::slots::{expression_of_slot, expression_of_text};
 use movement_checker::types::event_address::conjuncts;
 use movement_parser::ast::{
     ArmExpression, AwaitExpression, AwaitSource, CallArg, CallbackSubject, ClosureExpression, CollectionOpExpression, CombinatorArms, CombinatorExpression,
-    ExprSlot, LinkTarget, MovementParam, NodeEntry, NodeLiteral, ParamTypeRef, PathHead, PathRoot, RValue, Statement, TypeRef, UniqueClause, UntilCondition,
+    ExprSlot, FireStatement, LinkTarget, MovementParam, NodeEntry, NodeLiteral, ParamTypeRef, PathHead, PathRoot, RValue, Statement, TypeRef, UniqueClause, UntilCondition,
     WriteTarget,
 };
 use movement_parser::lowering::expression::{Expression, ListElement, ObjectMember, TraversalStep};
@@ -485,7 +485,7 @@ impl Scan<'_> {
                         self.visit_write(&r#match.target, &r#match.fields, &r#match.unique_by, &scope);
                     }
                 }
-                Statement::Call(call) => {
+                Statement::Call(call) | Statement::Fire(FireStatement { call, .. }) => {
                     for arg in &call.args {
                         self.visit_call_arg(arg, &scope);
                     }

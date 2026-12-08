@@ -87,8 +87,17 @@ pub struct SegmentInput {
     #[serde(default)]
     pub movement_name: Option<String>,
     /// The trigger event, on the eval wire (its payload's key order is the
-    /// JavaScript's).
+    /// JavaScript's). Null for a run started from `args`.
     pub event: Json,
+    /// A run a `fire` started, rather than an event: the arguments its
+    /// function's parameters bind, in their declared order, each the
+    /// descriptor a park writes of a value (docs/contracts/park-state.md),
+    /// on the eval wire as a park state is. The runner has judged them to
+    /// fit the function as its file reads now (crate::fire). Passed on
+    /// every entry of the run, as `event` is: a resume prepares its entry
+    /// as the first segment did.
+    #[serde(default)]
+    pub args: Option<Vec<Json>>,
     /// The segment the run host opened for this entry (`segment.open`):
     /// every host request names it.
     pub segment_id: String,
@@ -879,7 +888,13 @@ impl Run<'_> {
         let ran = match &self.input.resume {
             None => {
                 self.trace_fired(&movement, &scope);
-                match self.enter_trigger(&declaration, &movement.params[0], &scope).await {
+                // A run started from arguments has no trigger record to open
+                // waits for: each argument holds what its descriptor held.
+                let entered = match (&self.input.args, movement.params.first()) {
+                    (None, Some(param)) => self.enter_trigger(&declaration, param, &scope).await,
+                    _ => Ok(()),
+                };
+                match entered {
                     Ok(()) => self.body(&movement.body, &scope, &Address::default(), &path, 0).await.map(|flow| matches!(flow, Flow::Returned)),
                     Err(stop) => Err(stop),
                 }
@@ -981,6 +996,10 @@ impl Run<'_> {
             DeclaringFile::Library(path) => self.library_scope(path).await?,
         };
         let declaration = crate::program::in_file(&written, &format!("/statements/{index}"));
+        if let Some(args) = &self.input.args {
+            let movement_scope = self.bind_arguments(&movement, &file, args).await?;
+            return Ok((movement, declaration, movement_scope));
+        }
         if movement.params.len() != 1 {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
@@ -1087,6 +1106,26 @@ impl Run<'_> {
         let movement_scope = file.child();
         movement_scope.declare(param.name.clone(), self.trigger_binding());
         Ok((movement, declaration, movement_scope))
+    }
+
+    /// The scope a fired function's body runs in: each parameter bound to
+    /// its argument, rehydrated as a resume rehydrates what a park held.
+    async fn bind_arguments(&self, movement: &MovementDeclaration, file: &Rc<Scope>, args: &[Json]) -> Result<Rc<Scope>, Stop> {
+        if args.len() != movement.params.len() {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{}' takes {} parameters, and the run was started with {} arguments", movement.name, movement.params.len(), args.len()),
+            )));
+        }
+        *self.file_scope.borrow_mut() = Some(file.clone());
+        self.call_stack.borrow_mut().push(movement.name.clone());
+        let movement_scope = file.child();
+        for (param, arg) in movement.params.iter().zip(args) {
+            let descriptor = env::decode(arg)
+                .map_err(|e| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("the argument for '{}' of '{}' does not read: {e}", param.name, movement.name))))?;
+            movement_scope.declare(param.name.clone(), self.rehydrate_alone(&descriptor).await?);
+        }
+        Ok(movement_scope)
     }
 
     /// `interpretFileStatement` over a file's statements other than its
@@ -1303,39 +1342,7 @@ impl Run<'_> {
     /// `instanceBinding`: the construction's arguments as text, the
     /// credential's unwrapped, and the schema the snapshot instantiates.
     fn instance_binding(&self, name: &str, construct: &ast::ConstructionCall) -> InstanceBinding {
-        // The name as written or imported: a package name resolves to the
-        // adapter installed from it, `#name` to the project's own module.
-        let written = self.original(&construct.callee);
-        let adapter_slug = self.catalog.adapter_connected(&written, construct.own).map_or_else(|| written.clone(), str::to_string);
-        let credential_arg = self
-            .catalog
-            .adapter(&adapter_slug)
-            .and_then(credential_arg_of)
-            .map_or_else(|| "credentials".to_string(), |a| a.name.clone());
-        let mut args = Args::default();
-        let mut construction_config = Vec::new();
-        for arg in &construct.args {
-            let raw = js::trim(&arg.value.raw).to_string();
-            if arg.name == credential_arg {
-                args.0.insert(arg.name.clone(), self.original(&unwrap_credential_arg(&raw).unwrap_or_else(|| raw.clone())));
-            } else {
-                args.0.insert(arg.name.clone(), raw.clone());
-                construction_config.push((arg.name.clone(), raw));
-            }
-        }
-        let credential_name = construct
-            .args
-            .iter()
-            .find(|a| a.name == credential_arg)
-            .and_then(|a| unwrap_credential_arg(js::trim(&a.value.raw)))
-            .map(|c| self.original(&c));
-        InstanceBinding {
-            name: name.to_string(),
-            schema: self.catalog.instantiate(&adapter_slug, &args).cloned(),
-            adapter_slug,
-            credential_name,
-            construction_config,
-        }
+        instance_binding_of(&self.catalog, name, construct, &|local| self.original(local))
     }
 
     /// The source adapter resolved and the event seeded (`prepareMovement`'s
@@ -2679,6 +2686,31 @@ impl Scope {
     }
 }
 
+/// A construction as the system it connects (`instanceBinding`), its names
+/// read through `original` (an import's alias to what it imports): its
+/// adapter, its credential, the rest of its arguments as text, and the
+/// schema the snapshot instantiates.
+pub(crate) fn instance_binding_of(catalog: &CatalogSnapshot, name: &str, construct: &ast::ConstructionCall, original: &dyn Fn(&str) -> String) -> InstanceBinding {
+    // The name as written or imported: a package name resolves to the
+    // adapter installed from it, `#name` to the project's own module.
+    let written = original(&construct.callee);
+    let adapter_slug = catalog.adapter_connected(&written, construct.own).map_or_else(|| written.clone(), str::to_string);
+    let credential_arg = catalog.adapter(&adapter_slug).and_then(credential_arg_of).map_or_else(|| "credentials".to_string(), |a| a.name.clone());
+    let mut args = Args::default();
+    let mut construction_config = Vec::new();
+    for arg in &construct.args {
+        let raw = js::trim(&arg.value.raw).to_string();
+        if arg.name == credential_arg {
+            args.0.insert(arg.name.clone(), original(&unwrap_credential_arg(&raw).unwrap_or_else(|| raw.clone())));
+        } else {
+            args.0.insert(arg.name.clone(), raw.clone());
+            construction_config.push((arg.name.clone(), raw));
+        }
+    }
+    let credential_name = construct.args.iter().find(|a| a.name == credential_arg).and_then(|a| unwrap_credential_arg(js::trim(&a.value.raw))).map(|c| original(&c));
+    InstanceBinding { name: name.to_string(), schema: catalog.instantiate(&adapter_slug, &args).cloned(), adapter_slug, credential_name, construction_config }
+}
+
 /// The movement a segment runs (`selectMovement`): the one named, exactly
 /// or else in any letter case (the fired name is a function's), else the
 /// file's only movement. `None` when none is picked, and the run throws
@@ -3266,6 +3298,32 @@ mod tests {
         let (done, seen) = drive_input(input, plain_host(json!({})));
         assert_eq!(done["result"]["returned"], json!(["o", [["id", "pay_1"], ["more", 1201.0]]]), "{done}");
         assert!(seen.iter().all(|r| r.family != "adapters"), "no adapter is asked: {:?}", seen.iter().map(|r| (r.family, r.method.clone())).collect::<Vec<_>>());
+    }
+
+    /// A run a `fire` started has no event: its function's parameters are
+    /// bound to the arguments, in order, each rehydrated from the descriptor
+    /// a park writes of it. Without arguments, a function of two parameters
+    /// is still no entry.
+    #[test]
+    fn a_run_started_from_arguments_binds_them_in_order() {
+        let source = "function Decide(a: <text>, b: <number>) {\n  return { a: a, b: b + 1 }\n}";
+        let saved = |value: Js| with_bare_run("", |run| env::encode_plain(&crate::park::serialize_alone(run, &Binding::Value(ValueBinding { value, trail: None, many: false })).unwrap()));
+        let mut input = segment_input(source, json!(null), &[]);
+        input["event"] = Json::Null;
+        input["movementName"] = json!("Decide");
+        input["recordsReturned"] = json!(true);
+        let (unfired, _) = drive_input(input.clone(), plain_host(json!({})));
+        assert!(unfired.to_string().contains("a dispatched movement takes exactly one"), "{unfired}");
+        input["args"] = json!([saved(Js::str("x")), saved(Js::Number(2.0))]);
+        let (done, seen) = drive_input(input, plain_host(json!({})));
+        assert_eq!(done["result"]["returned"], json!(["o", [["a", "x"], ["b", 3.0]]]), "{done}");
+        assert!(seen.iter().all(|r| r.family != "adapters"), "no adapter is asked");
+        let mut none = segment_input("function Tick() {\n  return 1\n}", json!(null), &[]);
+        none["event"] = Json::Null;
+        none["movementName"] = json!("Tick");
+        none["recordsReturned"] = json!(true);
+        none["args"] = json!([]);
+        assert_eq!(drive_input(none, plain_host(json!({}))).0["result"]["returned"], json!(1.0));
     }
 
     /// A host that records what the movement returned gets it in the

@@ -40,6 +40,7 @@ pub mod extract;
 pub mod file;
 pub mod is_test;
 pub mod filter;
+pub mod fire;
 pub mod flow;
 pub mod host;
 pub mod js;
