@@ -5186,8 +5186,25 @@ mod tests {
 
     #[test]
     fn fire_stays_an_ordinary_name() {
-        program("function a() { fire = 1 }");
-        program("function fire(x: <text>) { }\nfunction a() { fire(\"x\") }");
+        let assign = program("function a() { fire = 1 }");
+        assert_eq!(assign["statements"][0]["body"][0]["kind"], "assign");
+        let call = program("function fire(x: <text>) { }\nfunction a() { fire(\"x\") }");
+        assert_ne!(call["statements"][1]["body"][0]["kind"], "fire");
+    }
+
+    #[test]
+    fn fire_takes_a_backticked_name() {
+        let p = program("function a() { fire `My Fn`(\"x\") }");
+        let fire = &p["statements"][0]["body"][0];
+        assert_eq!(fire["kind"], "fire");
+        assert_eq!(fire["call"]["callee"], "My Fn");
+    }
+
+    #[test]
+    fn fire_without_a_call_is_not_a_fire() {
+        if let Ok(p) = crate::parse_program("function a() { fire Decide }") {
+            assert_ne!(p["statements"][0]["body"][0]["kind"], "fire", "{p}");
+        }
     }
 
     #[test]
