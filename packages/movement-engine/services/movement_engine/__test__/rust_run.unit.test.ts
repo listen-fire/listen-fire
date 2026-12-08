@@ -682,7 +682,7 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     const ran = await runOn({ source: ASSIGNS, event: webhook({ text: 'hi' }), recording: { level: 'values' } });
     expect(ran.error).toBeUndefined();
     const trace = ran.result?.trace ?? [];
-    expect(trace[0]).toMatchObject({ kind: 'recording', traceVersion: 1, level: 'values' });
+    expect(trace[0]).toMatchObject({ kind: 'recording', traceVersion: 2, level: 'values' });
     const opening = trace[0];
     if (opening?.kind !== 'recording') throw new Error('the trace opens with its recording entry');
     expect(opening.files).toHaveLength(1);

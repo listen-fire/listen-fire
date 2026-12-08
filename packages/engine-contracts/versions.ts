@@ -46,8 +46,9 @@ export const HOST_FAMILIES_VERSION = 3;
 export const SUPPORTED_HOST_FAMILIES_VERSIONS: ReadonlySet<number> = new Set([3]);
 
 /** The run's trace as a recording host reads it (docs/contracts/run-trace.md),
- *  carried as `traceVersion` on a recorded segment's opening entry. */
-export const RUN_TRACE_VERSION = 1;
+ *  carried as `traceVersion` on a recorded segment's opening entry. Version 2
+ *  adds the `fired` kind. */
+export const RUN_TRACE_VERSION = 2;
 
 /** What a system caller verifier sees and answers (docs/contracts/system-caller.md):
  *  the in-process interface a host's system endpoints authenticate through. */

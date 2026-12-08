@@ -1,6 +1,6 @@
 # The run trace
 
-Version: 1
+Version: 2
 
 The run trace is what the engine tells its host about a run as it goes: a statement at a time, over the `trace.append` request ([host-families.md](host-families.md)). A host that asks for step recording also learns where each step is written, and if it asks, what each step set or saw. A debugger reads it to step through a run line by line.
 
@@ -73,7 +73,7 @@ interface RecordedValue {
 
 ```ts
 // A recorded segment's first entry.
-{ kind: 'recording'; traceVersion: 1; level: 'places' | 'values'; files: { file: string; path: string | null }[] }
+{ kind: 'recording'; traceVersion: 2; level: 'places' | 'values'; files: { file: string; path: string | null }[] }
 // A statement starts.
 { kind: 'statement' }
 // A name was bound; `value` at values.
@@ -87,6 +87,9 @@ interface RecordedValue {
 // at values what it wrote or why it failed.
 { kind: 'write'; outcome: 'landed' | 'not_landed' | 'failed'; writeIndex?: number; into?: { name: string; path: string[] };
   modes?: Record<string, 'fill' | 'append' | 'append-missing'>; values?: RecordedValue; error?: RecordedValue }
+// A `fire` asked the host to start a run of `function` (as the declaring file names it): the run it
+// started (absent in a dry run, which asks nothing), and at values the arguments, in parameter order.
+{ kind: 'fired'; function: string; run?: string; arguments?: RecordedValue[] }
 // Where a thrown failure first left a statement: once per failure.
 { kind: 'failure'; code: string; message?: RecordedValue }
 // The run parked at this statement (a sleep, an await, an until, the cost cap): it waits for a wake.
@@ -122,3 +125,4 @@ interface RecordedValue {
 - **Still version 1, no kind or member added:** at `values` only, the fired function's `call`, with frame `""`, and a block's names as `assign` entries at each iteration's address; a record with no whole plain form recorded as its own fields (a connected system's, as its type declares them), where it was `unrecorded`. A `places` trace is unchanged.
 - **Still version 1, one optional member added:** a `write` into a graph the run built carries `into`, from `places` on; at `values` only, a collection function's parameters as `assign` entries at each member's address. A reader that does not know `into` loses nothing it read before.
 - **Still version 1, no kind or member added:** from `places` on, a collection built-in's `block`: its name as `root`, its members as `positions`, and `recorded`. A reader that knows a walk's `block` reads it the same way.
+- **Version 2 (the `fire` statement):** the kind `fired`, from `places` on, its `arguments` at `values` within the value budget. A new kind, so the version moves: a version 1 reader refuses it by name.

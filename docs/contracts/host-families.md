@@ -246,6 +246,7 @@ Every entry answers the segment's result (`MovementRunResult`, `movement_engine/
 | `trace` | `append` | yes: absent, the trace is on the run's result only |
 | `clock` | `now` | no |
 | `ids` | `mint` | no |
+| `runs` | `fire` | yes: absent, a run that reaches a `fire` fails (`MOVENG_FIRE_UNSERVED`) |
 
 "No (may throw…)" means the family must be present, and a method of it may throw naming itself: the engine fails only a run that reaches it.
 
@@ -817,6 +818,24 @@ answer:  string[]                                // exactly count distinct, non-
 - The engine asks once per batch, never with `count` 0, and refuses an answer that is not `count` distinct strings.
 - **Persist:** nothing. **Retry:** not idempotent: each call mints fresh ids.
 
+### `runs`
+
+The runs a `fire Name(arguments)` asks for. The firing run does not wait for the run it starts, and binds nothing from it.
+
+#### `runs.fire`
+
+```ts
+request: { segmentId: string; file: string | null; function: string; args: BindingDescriptor[]; key: string }
+answer:  { run: string } | { refused: 'cap' | 'missing' | 'misfit'; message: string }
+```
+
+- **The function:** a top level function of the project, which the host starts on the current text of the file that declares it. `file` names that file as an import names it; `null` is the run's own root file. `function` is the name the file declares, never an alias the firing file imported it as.
+- **`args`:** one saved descriptor per parameter, in the order the function declares them, on the eval wire as a park state is ([park-state.md](park-state.md)). The host hands them to the new run's input as `args`, untouched, and again on every entry of that run. Each stands alone: a record names its system and carries none of the firing run's waits.
+- **`key`:** the fire's address (`s1.i0.s2`): two fires in one run share it only when one statement fires twice in one place.
+- **The answer:** the run started, by its id. Or a refusal with a message for the author, which fails the firing run: `cap` (`MOVENG_FIRE_CAP`) when the run has started as many runs as the host lets one; `missing` (`MOVENG_FIRE_MISSING`) when the function is gone or no longer exported to the file that fired it; `misfit` (`MOVENG_FIRE_MISFIT`) when the arguments no longer fit it as its file reads now. Any other answer fails the run as malformed.
+- A dry run asks nothing: it traces the fire with no run.
+- **Persist:** the new run. **Retry:** not idempotent: each call may start a run.
+
 ## Spend
 
 The engine keeps the run's ledger (`movement_engine/run_context.ts`). The budget it sends with each priced call is the run's cap less what it has spent against it (`null` with no cap), and every answer's `cost` is charged. A host refuses priced work past the budget by answering a `BudgetRefusal` carrying what the call spent first; the engine charges that, raises the run's cap (`RunCostCapExceeded`) from its own figures, and suspends the run there (`park.sink.commitLimitPause`, then `commitSuspension`).
@@ -852,6 +871,8 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 | `log.write { lines }` | `undefined`; each line `{ level: 'info' \| 'warn', message, fields }` written to the platform's log, the run's id added; sent as a statement's trace is handed over | the log lines the TypeScript engine writes (an extraction stage skipped, a plugin's empty argument, a continued answer, a source file truncated for the prompt, a refinement kept) |
 
 ## Changes
+
+- **Within version 3, the optional `runs` family (`fire`).** Additive: an optional family, so the version stays. A host without it fails a run that reaches a `fire`, naming the family.
 
 - **Version 3, unchanged:** `trace.append` carries a recording option's places, addresses and kinds when the run's input asks for them (`RunInput.recording`, [run-trace.md](run-trace.md)); with none, its entries and requests are today's.
 - **Version 3 (0.16, who acted is a claim).** A method removed, so the version moves:

@@ -322,8 +322,8 @@ describe('an await on a listenable edge, run in the Rust engine through the shim
 
 describe("the shim's reading of the trace", () => {
   it('refuses a trace of another version by name', () => {
-    const read = () => traceEntryOf({ kind: 'recording', traceVersion: 2, level: 'places', files: [] });
+    const read = () => traceEntryOf({ kind: 'recording', traceVersion: 1, level: 'places', files: [] });
     expect(read).toThrow(RustShimError);
-    expect(read).toThrow(/run-trace.*2/);
+    expect(read).toThrow(/run-trace.*1/);
   });
 });

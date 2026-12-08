@@ -262,6 +262,31 @@ export interface HostIds {
   mint(input: Scoped<{ count: number }>): Promise<string[]>;
 }
 
+/** A `fire`: a new run of a top level function, on the current text of the
+ *  file that declares it. `file` is that file as an import names it, null
+ *  for the run's own root file; `function` the name the file declares it by;
+ *  `args` one saved descriptor per parameter in declared order, on the eval
+ *  wire as a park state is, to hand the new run as its `args` untouched;
+ *  `key` the fire's address (`s1.i0.s2`), the same each time one statement
+ *  fires in one place. The run asking does not wait for the run. */
+export interface FireRequest {
+  file: string | null;
+  function: string;
+  args: unknown[];
+  key: string;
+}
+
+/** The run a fire started, or why it started none: the asking run is at
+ *  its host's cap, the function is gone or no longer exported (`missing`),
+ *  or the arguments do not fit it as its file reads now (`misfit`). */
+export type FireAnswer = { run: string } | { refused: 'cap' | 'missing' | 'misfit'; message: string };
+
+/** The host's runs: starting one a `fire` asks for. Optional: a host without
+ *  it fails every fire (`MOVENG_FIRE_UNSERVED`). */
+export interface HostRuns {
+  fire(input: Scoped<FireRequest>): Promise<FireAnswer>;
+}
+
 // ── The manifest ────────────────────────────────────────────────────────────
 
 /**
@@ -302,6 +327,7 @@ export const HOST_FAMILIES = {
   trace: { optional: true, methods: ['append'] },
   clock: { methods: ['now'] },
   ids: { methods: ['mint'] },
+  runs: { optional: true, methods: ['fire'] },
 } as const satisfies Record<string, { optional?: true; methods: readonly string[]; optionalMethods?: readonly string[] }>;
 
 type Manifest = typeof HOST_FAMILIES;

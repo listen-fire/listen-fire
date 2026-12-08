@@ -95,6 +95,7 @@ const TRACE_KINDS: &[&str] = &[
     "call",
     "return",
     "write",
+    "fired",
     "failure",
     "parked",
     "values_left_out",
