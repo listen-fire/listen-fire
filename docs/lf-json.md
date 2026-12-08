@@ -159,15 +159,16 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 This runs the module test kit and prints its report, the same document it writes to `kit-report.json` in the module's folder. It exits 1 when the report has any failure.
 
 ```json
-{ "module": "@lf/kit-fixture", "listenFire": "…", "ok": true, "failureCount": 0, "restsOn": null,
+{ "module": "@lf/kit-fixture", "listenFire": "…", "ok": true, "failureCount": 0,
+  "restsOn": { "source": "description", "url": "https://kit-fixture.invalid/openapi.yaml", "sha256": "…" },
   "coverage": { "collections": { "done": 2, "of": 2 }, "links": { "done": 1, "of": 1 }, "writes": { "done": 1, "of": 1 },
     "secondPage": true, "failures": [] },
-  "messages": null,
+  "messages": { "checked": 18, "failures": [], "couldNotCheck": [], "error": null },
   "passes": [{ "pass": "clean", "programs": [{ "program": "kit_reads", "runId": "…", "ok": true, "failures": [], "note": null }] }] }
 ```
 
 - `listenFire` is the version of the `listen-fire` that ran the kit.
-- `ok` is true when `failureCount` is 0. `failureCount` counts every failure in `coverage` and in `passes`.
+- `ok` is true when `failureCount` is 0. `failureCount` counts every failure in `coverage`, `messages` and `passes`.
 - `restsOn` says what the fake was checked against: `{ "source": "description", "url", "sha256" }` for the vendor's description, `{ "source": "shapes", "file", "recordedAt" }` for recorded shapes, or `{ "source": "documentation" }`. It is `null` when the fake was checked against nothing.
 - `coverage` is what the clean run reached:
   - `collections` counts the collections a program can read, and how many returned at least one record.
@@ -175,7 +176,10 @@ This runs the module test kit and prints its report, the same document it writes
   - `writes` counts the record types a program can create, and how many a write program created.
   - `secondPage` is true when one run asked for the same list twice with different queries.
   - `failures` names each one missed, with what to do about it.
-- `messages` counts the requests and answers checked against the vendor's description: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }] }`. It is `null` when there was nothing to check them against.
+- `messages` counts the requests and answers checked against the vendor's description: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }], "error" }`. It is `null` when there was nothing to check them against.
+  - `message` names one message, such as `GET /things answer`, and `says` what in it the description does not allow.
+  - `couldNotCheck` lists what the kit cannot check, and where: a schema keyword it does not handle, a body that is not JSON, or a refusal's body the description declares no content for. These are never failures.
+  - `error` says why the vendor's description could not be loaded: it could not be fetched, or its checksum is not the one the module declares. The messages then went unchecked, and that counts as one failure. It is `null` otherwise.
 - `passes` lists the runs, the clean run (`clean`) first. Each program is one run:
   - `program` is its function: `kit_reads` is the program the kit writes to read every collection, and the others are the module's write programs.
   - `runId` is the run, for `listen-fire runs show`. It is `null` for a program that did not run.

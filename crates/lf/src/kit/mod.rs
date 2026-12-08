@@ -3,6 +3,7 @@
 
 pub mod compare;
 pub mod coverage;
+pub mod description;
 pub mod fake;
 pub mod facts;
 pub mod passes;
@@ -19,7 +20,7 @@ use fake::start_fake;
 use facts::Facts;
 use programs::{ConnectLine, ReadPlan};
 use proxy::{Classify, Proxy, Upstream};
-use report::{PassReport, ProgramReport, Report};
+use report::{Messages, PassReport, ProgramReport, Report, RestsOn};
 use tool::{Setup, Tool};
 
 use crate::json::Js;
@@ -98,12 +99,13 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     let mut facts = facts::facts_of(module)?;
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
     let exempt = facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default();
-    let classify = Classify { only_reads: std::mem::take(&mut facts.only_reads), exempt };
+    let classify = Classify { only_reads: std::mem::take(&mut facts.only_reads), exempt: exempt.clone() };
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await?;
     let tool = Tool::in_temp_project()?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
     let plan = read_plan(&tool, module).await?;
     let functions = programs_in_place(&tool, &facts, &plan).await?;
+    let fake_path = fake.path.clone();
     fake.stop().await;
     proxy.take();
 
@@ -117,11 +119,29 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     let repeat_header = facts.repeat_header.as_deref();
     let programs = std::iter::once(&clean.reads).chain(&clean.writes).map(|run| program_report(run, repeat_header)).collect();
 
+    let (rests_on, messages) = match &facts.description {
+        None => (RestsOn::Documentation, None),
+        Some(declared) => match description::load_description(declared).await {
+            Ok(description) => {
+                // The sign in requests go to the vendor's sign in server, which its API description does not cover.
+                let exchanges = std::iter::once(&clean.reads).chain(&clean.writes).flat_map(|run| &run.exchanges);
+                let messages = description::messages_of(&description, exchanges, &fake_path, &exempt);
+                (RestsOn::Description { url: declared.url.clone(), file_name: description.file_name, sha256: description.sha256 }, Some(messages))
+            }
+            Err(error) => (
+                RestsOn::Description { url: declared.url.clone(), file_name: description::file_name_of(&declared.url), sha256: declared.sha256.clone() },
+                Some(Messages { checked: 0, failures: Vec::new(), could_not_check: Vec::new(), error: Some(error) }),
+            ),
+        },
+    };
+
     let written_to = facts.folder.join("kit-report.json");
     let report = Report {
         module: module.to_string(),
         written_to: written_to.display().to_string(),
+        rests_on,
         coverage: Coverage::of(&plan, &clean),
+        messages,
         passes: vec![PassReport { pass: "clean".into(), programs }],
     };
     std::fs::write(&written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| format!("cannot write {}: {e}", written_to.display()))?;

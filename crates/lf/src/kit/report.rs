@@ -9,8 +9,38 @@ pub struct Report {
     pub module: String,
     /// Where `kit-report.json` is written.
     pub written_to: String,
+    pub rests_on: RestsOn,
     pub coverage: Coverage,
+    /// `None` when there was nothing to check the messages against.
+    pub messages: Option<Messages>,
     pub passes: Vec<PassReport>,
+}
+
+/// What vouches for the fake.
+pub enum RestsOn {
+    Description { url: String, file_name: String, sha256: String },
+    Documentation,
+}
+
+pub struct Messages {
+    /// Each request and each answer held against the vendor's description.
+    pub checked: usize,
+    pub failures: Vec<MessageFailure>,
+    pub could_not_check: Vec<Unchecked>,
+    /// Why the vendor's description could not be loaded; the messages then went unchecked, which fails the kit.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MessageFailure {
+    /// `GET /things answer`
+    pub message: String,
+    pub says: String,
+}
+
+pub struct Unchecked {
+    pub what: String,
+    pub at: String,
 }
 
 pub struct PassReport {
@@ -52,7 +82,8 @@ fn text_or_null(text: Option<&String>) -> Js {
 
 impl Report {
     pub fn failure_count(&self) -> usize {
-        self.coverage.failures.len() + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
+        let messages = self.messages.as_ref().map_or(0, |m| m.failures.len() + usize::from(m.error.is_some()));
+        self.coverage.failures.len() + messages + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
     }
 
     pub fn ok(&self) -> bool {
@@ -62,10 +93,38 @@ impl Report {
     pub fn to_text(&self) -> String {
         let line = |label: &str, value: &str| format!("{label:<LABEL_WIDTH$}{value}\n");
         let mut out = format!("{} tested by listen-fire {}\n\n", self.module, env!("CARGO_PKG_VERSION"));
+        let rests_on = match &self.rests_on {
+            RestsOn::Description { file_name, sha256, .. } => format!("the vendor's description ({file_name}, sha256 {})", &sha256[..sha256.len().min(12)]),
+            RestsOn::Documentation => "documentation only: nothing a program can check, so the review must check each field against the vendor's pages".into(),
+        };
+        out.push_str(&line("the fake rests on", &rests_on));
         let c = &self.coverage;
         out.push_str(&line("covered", &format!("{} of {} collections, {} of {} links, {} of {} creates", c.collections.done, c.collections.of, c.links.done, c.links.of, c.writes.done, c.writes.of)));
         for failure in &c.failures {
             out.push_str(&format!("  FAIL  {failure}\n"));
+        }
+        match &self.messages {
+            None => out.push_str(&line("messages", "not checked: there is no description of the vendor to check them against")),
+            Some(Messages { error: Some(error), .. }) => {
+                out.push_str(&line("messages", "not checked"));
+                out.push_str(&format!("  FAIL  {error}\n"));
+            }
+            Some(messages) => {
+                out.push_str(&line("messages", &format!("{} checked against the vendor's description", messages.checked)));
+                for failure in &messages.failures {
+                    out.push_str(&format!("  FAIL  {}: {}\n", failure.message, failure.says));
+                }
+                let mut places: Vec<(&str, usize)> = Vec::new();
+                for unchecked in &messages.could_not_check {
+                    match places.iter_mut().find(|(what, _)| *what == unchecked.what) {
+                        Some((_, n)) => *n += 1,
+                        None => places.push((&unchecked.what, 1)),
+                    }
+                }
+                for (what, n) in places {
+                    out.push_str(&format!("  could not check {what} ({n} {})\n", if n == 1 { "place" } else { "places" }));
+                }
+            }
         }
         for pass in &self.passes {
             let passed = pass.programs.iter().filter(|p| p.failures.is_empty()).count();
@@ -113,7 +172,10 @@ impl Report {
             "listenFire" => Js::str(env!("CARGO_PKG_VERSION")),
             "ok" => Js::Bool(self.ok()),
             "failureCount" => Js::Num(self.failure_count().into()),
-            "restsOn" => Js::Null,
+            "restsOn" => match &self.rests_on {
+                RestsOn::Description { url, sha256, .. } => Js::Obj(obj! { "source" => Js::str("description"), "url" => Js::str(url), "sha256" => Js::str(sha256) }),
+                RestsOn::Documentation => Js::Obj(obj! { "source" => Js::str("documentation") }),
+            },
             "coverage" => Js::Obj(obj! {
                 "collections" => count(&c.collections),
                 "links" => count(&c.links),
@@ -121,7 +183,14 @@ impl Report {
                 "secondPage" => Js::Bool(c.second_page),
                 "failures" => Js::strings(&c.failures),
             }),
-            "messages" => Js::Null,
+            "messages" => self.messages.as_ref().map_or(Js::Null, |m| {
+                Js::Obj(obj! {
+                    "checked" => Js::Num(m.checked.into()),
+                    "failures" => Js::Arr(m.failures.iter().map(|f| Js::Obj(obj! { "message" => Js::str(&f.message), "says" => Js::str(&f.says) })).collect()),
+                    "couldNotCheck" => Js::Arr(m.could_not_check.iter().map(|u| Js::Obj(obj! { "what" => Js::str(&u.what), "where" => Js::str(&u.at) })).collect()),
+                    "error" => text_or_null(m.error.as_ref()),
+                })
+            }),
             "passes" => Js::Arr(passes),
         })
     }
@@ -135,6 +204,13 @@ mod tests {
         Report {
             module: "@lf/kit-fixture".into(),
             written_to: "test-modules/kit-fixture/kit-report.json".into(),
+            rests_on: RestsOn::Description { url: "https://kit-fixture.invalid/openapi.yaml".into(), file_name: "openapi.yaml".into(), sha256: "6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f".into() },
+            messages: Some(Messages {
+                checked: 4,
+                failures: vec![],
+                could_not_check: vec![Unchecked { what: "pattern".into(), at: "#/components/schemas/A".into() }, Unchecked { what: "pattern".into(), at: "#/components/schemas/B".into() }],
+                error: None,
+            }),
             coverage: Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: false, failures: coverage_failures },
             passes: vec![PassReport {
                 pass: "clean".into(),
@@ -153,8 +229,11 @@ mod tests {
         assert_eq!(
             lines[2..].to_vec(),
             vec![
+                "the fake rests on    the vendor's description (openapi.yaml, sha256 6150b9751ebd)",
                 "covered              2 of 2 collections, 1 of 1 links, 1 of 1 creates",
                 "  FAIL  no list needed a second page: seed more records than one page holds",
+                "messages             4 checked against the vendor's description",
+                "  could not check pattern (2 places)",
                 "clean run            1 of 2 programs pass",
                 "  FAIL  create_thing: the run says it wrote, but no write reached the vendor",
                 "",
@@ -167,6 +246,39 @@ mod tests {
     }
 
     #[test]
+    fn message_failures_count_and_a_description_that_did_not_load_fails() {
+        let mut failing = report(vec![], vec![]);
+        failing.messages = Some(Messages {
+            checked: 2,
+            failures: vec![MessageFailure { message: "GET /things answer".into(), says: "data.0.x is not in the vendor's description".into() }],
+            could_not_check: vec![],
+            error: None,
+        });
+        let text = failing.to_text();
+        assert!(text.contains("\n  FAIL  GET /things answer: data.0.x is not in the vendor's description\n"), "{text}");
+        assert_eq!(failing.failure_count(), 1);
+        assert_eq!(
+            failing.to_json().get("messages").map(Js::to_json).as_deref(),
+            Some(r#"{"checked":2,"failures":[{"message":"GET /things answer","says":"data.0.x is not in the vendor's description"}],"couldNotCheck":[],"error":null}"#)
+        );
+
+        let mut unloaded = report(vec![], vec![]);
+        unloaded.messages = Some(Messages { checked: 0, failures: vec![], could_not_check: vec![], error: Some("could not fetch the vendor's description from x: y".into()) });
+        let text = unloaded.to_text();
+        assert!(text.contains("\nmessages             not checked\n  FAIL  could not fetch the vendor's description from x: y\n"), "{text}");
+        assert!(!unloaded.ok());
+
+        let mut documented = report(vec![], vec![]);
+        documented.rests_on = RestsOn::Documentation;
+        documented.messages = None;
+        let text = documented.to_text();
+        assert!(text.contains("the fake rests on    documentation only: nothing a program can check, so the review must check each field against the vendor's pages\n"), "{text}");
+        assert!(documented.ok());
+        assert_eq!(documented.to_json().get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"documentation"}"#));
+        assert_eq!(documented.to_json().get("messages"), Some(&Js::Null));
+    }
+
+    #[test]
     fn the_json_has_the_documented_members() {
         let json = report(vec!["x".into()], vec![]).to_json();
         let Js::Obj(members) = &json else { panic!("an object") };
@@ -174,6 +286,7 @@ mod tests {
         assert_eq!(json.get("listenFire").and_then(Js::as_str), Some(env!("CARGO_PKG_VERSION")));
         assert_eq!(json.get("ok"), Some(&Js::Bool(false)));
         assert_eq!(json.get("failureCount").map(Js::to_json).as_deref(), Some("1"));
+        assert_eq!(json.get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"description","url":"https://kit-fixture.invalid/openapi.yaml","sha256":"6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f"}"#));
         let coverage = json.get("coverage").unwrap();
         assert_eq!(coverage.to_json(), r#"{"collections":{"done":2,"of":2},"links":{"done":1,"of":1},"writes":{"done":1,"of":1},"secondPage":false,"failures":["x"]}"#);
         let program = &json.get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap()[1];

@@ -1099,8 +1099,8 @@ pub fn ships_component(module: &str) -> bool {
 /// listen-fire's cache folder: `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`,
 /// else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire`
 /// elsewhere. What is kept there is rebuilt when missing.
-#[cfg(feature = "wasm")]
-fn cache_dir() -> Option<PathBuf> {
+#[cfg(any(feature = "wasm", feature = "kit"))]
+pub fn cache_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     if let Some(dir) = var("LF_CACHE_DIR") {
         return Some(dir);

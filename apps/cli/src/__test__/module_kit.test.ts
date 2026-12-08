@@ -61,12 +61,20 @@ test('the fixture connects, checks and runs against its fake', async () => {
   }
 });
 
-/** `listen-fire modules test @lf/kit-fixture <args>`, with the vendor's description already in a fresh cache. */
-function kit(args: string[], env: Record<string, string> = {}): { code: number; out: string } {
+interface KitOptions {
+  env?: Record<string, string>;
+  /** Whether the fresh cache already holds the vendor's description (the default), which the fixture's address can never serve. */
+  seeded?: boolean;
+}
+
+/** `listen-fire modules test @lf/kit-fixture <args>`, with a fresh cache. */
+function kit(args: string[], { env = {}, seeded = true }: KitOptions = {}): { code: number; out: string } {
   const cache = mkdtempSync(join(tmpdir(), 'lf-kit-cache-'));
-  const description = readFileSync(join(FIXTURE, 'openapi.yaml'));
-  mkdirSync(join(cache, 'descriptions'));
-  copyFileSync(join(FIXTURE, 'openapi.yaml'), join(cache, 'descriptions', createHash('sha256').update(description).digest('hex')));
+  if (seeded) {
+    const description = readFileSync(join(FIXTURE, 'openapi.yaml'));
+    mkdirSync(join(cache, 'descriptions'));
+    copyFileSync(join(FIXTURE, 'openapi.yaml'), join(cache, 'descriptions', createHash('sha256').update(description).digest('hex')));
+  }
   const [bin, argv] = lfCommand(['modules', 'test', '@lf/kit-fixture', ...args]);
   const ran = spawnSync(bin, argv, { cwd: FIXTURE, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', LF_MODULES_DIR: join(REPO, 'test-modules'), LF_CACHE_DIR: cache, ...env } });
   rmSync(cache, { recursive: true, force: true });
@@ -101,4 +109,30 @@ test('a run that reports a write it never sent fails by name', () => {
   const ran = kit(['--setting', 'fault=phantom-write']);
   assert.equal(ran.code, 1, ran.out);
   assert.match(ran.out, /FAIL  create_thing: the run says it wrote, but no write reached the vendor/);
+});
+
+test("the fixture's messages all match the vendor's description", () => {
+  const ran = kit([]);
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /the fake rests on\s+the vendor's description \(openapi\.yaml, sha256 [0-9a-f]{12}\)/);
+  assert.match(ran.out, /messages\s+\d+ checked against the vendor's description/);
+});
+
+test('a module that asks for a field the vendor lacks fails by name', () => {
+  const ran = kit(['--setting', 'fault=unknown-field']);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /FAIL  GET \/things request: query parameter with_secrets is not in the vendor's description/);
+});
+
+test('a fake that answers a field the vendor lacks fails by name', () => {
+  const ran = kit([], { env: { KIT_FIXTURE_FAKE_FAULT: 'extra-field' } });
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /FAIL  GET \/things answer: data\.0\.internal_score is not in the vendor's description/);
+});
+
+test('an unseeded cache and an address that cannot be fetched fail by name', () => {
+  const ran = kit([], { seeded: false });
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /could not fetch the vendor's description from https:\/\/kit-fixture\.invalid\/openapi\.yaml/);
+  assert.match(ran.out, /clean run\s+pass/);
 });
