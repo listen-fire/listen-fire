@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 use super::facts::Facts;
 
@@ -14,6 +15,17 @@ pub struct Fake {
     /// Whatever path the printed URL carries (`/v1`), or empty.
     pub path: String,
     child: Child,
+    _drain: Drain,
+}
+
+/// Keeps the fake's stdout read for its whole life: a closed pipe would make a
+/// fake that logs after it starts listening fail on write.
+struct Drain(JoinHandle<()>);
+
+impl Drop for Drain {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Fake {
@@ -63,7 +75,12 @@ pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> 
         None => format!("{}://{host}", parsed.scheme()),
     };
     let path = parsed.path().trim_end_matches('/').to_string();
-    Ok(Fake { origin, path, child })
+    let drain = Drain(tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            eprintln!("{line}");
+        }
+    }));
+    Ok(Fake { origin, path, child, _drain: drain })
 }
 
 #[cfg(test)]
@@ -124,5 +141,15 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(1), "the fake still runs after being dropped");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_fake_that_prints_after_listening_stays_alive() {
+        let fake = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:4567/v1; sleep 0.2; echo later; echo more; sleep 30"]), Duration::from_secs(10)).await.unwrap();
+        let pid = fake.child.id().unwrap().to_string();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let alive = std::process::Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success();
+        assert!(alive, "the fake died after printing past its listening line");
+        fake.stop().await;
     }
 }
