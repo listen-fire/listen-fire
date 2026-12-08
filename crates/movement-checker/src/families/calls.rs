@@ -1589,6 +1589,11 @@ impl Checker<'_> {
     /// handed values and no code.
     pub fn check_fire(&mut self, fire: &FireStatement, scope: ScopeId) {
         let call = &fire.call;
+        // No body holds it, so no run would reach it: the file's statements
+        // outside its functions only bind names.
+        if self.return_stack.is_empty() {
+            self.report_fire_outside_function(&call.callee, call.span);
+        }
         self.check_call_as(call, scope, Reach::Fired);
         match self.scopes.resolve(scope, &call.callee) {
             Resolution::Found(id) => {
@@ -1660,6 +1665,14 @@ impl Checker<'_> {
         self.report(
             codes::FIRE_NOT_FUNCTION,
             format!("'fire {name}' needs a function declared with `function`, and '{name}' is not one — declare `function {name}(…) {{ … }}` and fire that, or call '{name}' here without 'fire'"),
+            span,
+        );
+    }
+
+    fn report_fire_outside_function(&mut self, name: &str, span: Span) {
+        self.report(
+            codes::FIRE_OUTSIDE_FUNCTION,
+            format!("'fire {name}' starts a run from inside a function, and here it is at the top of the file, where no run reaches it — put it in the function that should start the run"),
             span,
         );
     }

@@ -119,6 +119,9 @@ pub const FIRE_NOT_FUNCTION: &str = "MOV_FIRE_NOT_FUNCTION";
 pub const FIRE_NOT_TOP_LEVEL: &str = "MOV_FIRE_NOT_TOP_LEVEL";
 /// A `fire` handing over a closure or a function: a run starts on values.
 pub const FIRE_CLOSURE_ARG: &str = "MOV_FIRE_CLOSURE_ARG";
+/// A `fire` written at the top of a file, outside any function: no run
+/// reaches it.
+pub const FIRE_OUTSIDE_FUNCTION: &str = "MOV_FIRE_OUTSIDE_FUNCTION";
 /// Raised by nothing since 0.13 (the settings form it checked is retired
 /// whole, MOV_LISTEN_SETTINGS_RETIRED); the name is never reused.
 pub const LISTEN_BAD_CONFIG: &str = "MOV_LISTEN_BAD_CONFIG";
