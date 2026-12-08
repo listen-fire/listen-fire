@@ -554,9 +554,11 @@ const ROUTES: Record<string, Route> = {
     const runs = host.runs;
     if (runs === undefined) throw notServed('runs.fire');
     if (!Array.isArray(request.args)) throw new RustShimError('runs.fire args is a list');
+    if (typeof request.imported !== 'boolean') throw new RustShimError('runs.fire imported is a boolean');
     return runs.fire({
       file: request.file === null ? null : string(request.file, 'runs.fire file'),
       function: string(request.function, 'runs.fire function'),
+      imported: request.imported,
       args: request.args,
       key: string(request.key, 'runs.fire key'),
       segmentId: segmentOf(request),

@@ -272,6 +272,11 @@ export interface HostIds {
 export interface FireRequest {
   file: string | null;
   function: string;
+  /** Reached through an import of the file the fire is written in, so only
+   *  an exported function may start (`fire_fits`'s `exported`). False for
+   *  the fire's own file, including a library firing its unexported
+   *  neighbour, whose `file` names that library all the same. */
+  imported: boolean;
   args: unknown[];
   key: string;
 }

@@ -67,11 +67,17 @@ impl Run<'_> {
                 .map(|(_, binding)| crate::park::serialize_standing_alone(self, binding).map(|descriptor| crate::env::encode_plain(&descriptor)))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(Stop::Thrown)?;
-            let file = match &target.file {
-                crate::program::DeclaringFile::Root => None,
-                crate::program::DeclaringFile::Library(path) => Some(path.as_str()),
+            let callee = host::runs::Callee {
+                file: match &target.file {
+                    crate::program::DeclaringFile::Root => None,
+                    crate::program::DeclaringFile::Library(path) => Some(path.as_str()),
+                },
+                function: &function,
+                // A file's own functions are bound in its scope as declared
+                // in it; any other file's, only by an import.
+                imported: target.file != scope.written_in(),
             };
-            let answer = self.ask(host::runs::fire(self.segment(), file, &function, args, &at.encode())).await.map_err(Stop::Thrown)?;
+            let answer = self.ask(host::runs::fire(self.segment(), &callee, args, &at.encode())).await.map_err(Stop::Thrown)?;
             match host::runs::fire_answer(answer.as_ref()) {
                 Some(Fired::Started(run)) => Some(run),
                 Some(Fired::Refused { refusal, message }) => {

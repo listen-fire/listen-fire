@@ -825,11 +825,12 @@ The runs a `fire Name(arguments)` asks for. The firing run does not wait for the
 #### `runs.fire`
 
 ```ts
-request: { segmentId: string; file: string | null; function: string; args: BindingDescriptor[]; key: string }
+request: { segmentId: string; file: string | null; function: string; imported: boolean; args: unknown[]; key: string }
 answer:  { run: string } | { refused: 'cap' | 'missing' | 'misfit'; message: string }
 ```
 
 - **The function:** a top level function of the project, which the host starts on the current text of the file that declares it. `file` names that file as an import names it; `null` is the run's own root file. `function` is the name the file declares, never an alias the firing file imported it as.
+- **`imported`:** true when the fire reached the function through an import of the file the fire is written in; then the host starts it only if that file still exports it. False for a function of the fire's own file, including a library's fire of its unexported neighbour, which names that library as `file`. `file` alone cannot tell these apart.
 - **`args`:** one saved descriptor per parameter, in the order the function declares them, on the eval wire as a park state is ([park-state.md](park-state.md)). The host hands them to the new run's input as `args`, untouched, and again on every entry of that run. Each stands alone: a record names its system and carries none of the firing run's waits.
 - **`key`:** the fire's address (`s1.i0.s2`): two fires in one run share it only when one statement fires twice in one place.
 - **The answer:** the run started, by its id. Or a refusal with a message for the author, which fails the firing run: `cap` (`MOVENG_FIRE_CAP`) when the run has started as many runs as the host lets one; `missing` (`MOVENG_FIRE_MISSING`) when the function is gone or no longer exported to the file that fired it; `misfit` (`MOVENG_FIRE_MISFIT`) when the arguments no longer fit it as its file reads now. Any other answer fails the run as malformed.
@@ -872,7 +873,7 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 
 ## Changes
 
-- **Within version 3, the optional `runs` family (`fire`).** Additive: an optional family, so the version stays. A host without it fails a run that reaches a `fire`, naming the family.
+- **Within version 3, the optional `runs` family (`fire`).** Additive: an optional family, so the version stays. A host without it fails a run that reaches a `fire`, naming the family. Its request carries `imported`, so a host can hold an imported function to its file's exports and leave a library's own neighbour reachable.
 
 - **Version 3, unchanged:** `trace.append` carries a recording option's places, addresses and kinds when the run's input asks for them (`RunInput.recording`, [run-trace.md](run-trace.md)); with none, its entries and requests are today's.
 - **Version 3 (0.16, who acted is a claim).** A method removed, so the version moves:

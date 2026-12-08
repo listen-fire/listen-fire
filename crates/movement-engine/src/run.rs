@@ -1380,7 +1380,7 @@ impl Run<'_> {
             read,
             address,
         }));
-        self.recorder.knows_event(self.event_record());
+        self.recorder.knows_event(self.event_record()?);
         Ok(())
     }
 

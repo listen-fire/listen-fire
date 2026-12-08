@@ -5,7 +5,7 @@
 import type { CatalogSnapshot, LanguageVersion } from 'movement-lang';
 
 import type { TriggerEvent } from './event';
-import type { AnyParkedScopeState, BindingDescriptor, CodeByPlace } from './park_state';
+import type { AnyParkedScopeState } from './park_state';
 import type { TenantId } from './tenant';
 
 export interface RunInput {
@@ -30,9 +30,10 @@ export interface RunInput {
    * a park writes of a value (park-state.md), on the eval wire as a park
    * state is. Passed on every entry of the run, as `event` is. Absent ⇒ the
    * run is started by `event`, whose function takes exactly one parameter.
-   * (The Rust engine.)
+   * (The Rust engine.) Typed as the eval wire's other values are: hosts
+   * forward them and never read them.
    */
-  args?: BindingDescriptor<CodeByPlace>[];
+  args?: unknown[];
   /** The tenant the run is for: every segment it opens is opened for it. */
   teamId: TenantId;
   /**

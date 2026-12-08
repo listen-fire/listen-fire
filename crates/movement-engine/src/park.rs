@@ -559,7 +559,7 @@ fn serialize_binding(run: &Run<'_>, name: &str, binding: &Binding, park: &mut Pa
             }
             object_of(members)
         }
-        Binding::Event if park.standing_alone => return serialize_binding(run, name, &run.event_record(), park),
+        Binding::Event if park.standing_alone => return serialize_binding(run, name, &run.event_record()?, park),
         Binding::Event => object_of(vec![kind("event")]),
         Binding::Instance(instance) => object_of(vec![kind("instance"), ("instance", identity(instance))]),
         // A credential's mark is not parked: a resume re-derives it from the

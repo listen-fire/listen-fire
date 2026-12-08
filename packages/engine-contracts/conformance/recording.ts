@@ -13,7 +13,7 @@ import type { CatalogSnapshot } from 'movement-lang';
 
 import type { TriggerEvent } from '../event';
 import { hostMethodPaths } from '../host_families';
-import type { BindingDescriptor, CodeByPlace, ParkedScopeState } from '../park_state';
+import type { ParkedScopeState } from '../park_state';
 import type { ResumeInput, RunInput, SettleRaceInput } from '../run_input';
 import { tenantIdSchema } from '../tenant';
 
@@ -58,8 +58,6 @@ const stateSchema = z.custom<ParkedScopeState>(
   (value) => isObject(value) && typeof value.address === 'string',
   'a parked scope state',
 );
-// A fire's argument, as it crossed: a descriptor object, or one on the eval wire.
-const descriptorSchema = z.custom<BindingDescriptor<CodeByPlace>>((value) => typeof value === 'object' && value !== null, 'a saved descriptor');
 const languageVersionSchema = z.string();
 
 const runInputSchema = z.object({
@@ -71,7 +69,7 @@ const runInputSchema = z.object({
   movementName: z.string().optional(),
   event: eventSchema,
   // A run a `fire` started: its saved descriptors, handed back as they are.
-  args: z.array(descriptorSchema).optional(),
+  args: z.array(z.unknown()).optional(),
   teamId: tenantIdSchema,
   firedAt: z.string().optional(),
   costCapMicrodollars: z.number().optional(),

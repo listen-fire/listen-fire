@@ -593,17 +593,33 @@ pub mod ids {
 pub mod runs {
     use super::*;
 
+    /// The function a fire names, in the file that declares it.
+    pub struct Callee<'a> {
+        /// That file as an import names it, None for the run's own root file.
+        pub file: Option<&'a str>,
+        /// The name it declares there, never an importer's alias.
+        pub function: &'a str,
+        /// Reached through an import of the file the fire is written in, so
+        /// only an exported function may be started. A library's fire of its
+        /// own neighbour names that library as `file` and is not imported,
+        /// which `file` alone cannot tell.
+        pub imported: bool,
+    }
+
     /// A new run of a top level function, started by the host on the
     /// current text of the file that declares it (`fire`); the run asking
-    /// does not wait for it. `file` is that file as an import names it, None
-    /// for the run's own root file; `function` the name it declares there;
-    /// `args` one saved descriptor per parameter, in declared order, on the
-    /// eval wire as a park state is, handed back as the new run's `args`
-    /// untouched; `key` the fire's address, the same each time the same
-    /// statement fires in the same place. Asked only of a host that serves
-    /// it, and answered as `fire_answer` reads.
-    pub fn fire(segment: &str, file: Option<&str>, function: &str, args: Vec<Json>, key: &str) -> Request {
-        Request { family: Family::Runs, method: "fire".into(), args: in_segment(segment, json!({ "file": file, "function": function, "args": args, "key": key })) }
+    /// does not wait for it. `args` one saved descriptor per parameter, in
+    /// declared order, on the eval wire as a park state is, handed back as
+    /// the new run's `args` untouched; `key` the fire's address, the same
+    /// each time the same statement fires in the same place. Asked only of a
+    /// host that serves it, and answered as `fire_answer` reads.
+    pub fn fire(segment: &str, callee: &Callee, args: Vec<Json>, key: &str) -> Request {
+        let Callee { file, function, imported } = callee;
+        Request {
+            family: Family::Runs,
+            method: "fire".into(),
+            args: in_segment(segment, json!({ "file": file, "function": function, "imported": imported, "args": args, "key": key })),
+        }
     }
 
     /// What a host answered a fire.
@@ -759,9 +775,9 @@ mod tests {
         assert_eq!(clock::instant_of(Some(&json!({ "nowIso": "2026-01-01T00:00:01.000Z" }))), Some(1_767_225_601_000.0));
         assert_eq!(clock::instant_of(Some(&json!({ "nowIso": "soon" }))), None);
         assert_eq!(clock::instant_of(Some(&json!({ "now": "2026-01-01T00:00:01.000Z" }))), None);
-        let fire = runs::fire("g1", None, "Decide", vec![json!(["o", []])], "s1.i0.s0");
+        let fire = runs::fire("g1", &runs::Callee { file: None, function: "Decide", imported: false }, vec![json!(["o", []])], "s1.i0.s0");
         assert_eq!((fire.family.as_str(), fire.method.as_str()), ("runs", "fire"));
-        assert_eq!(fire.args, json!({ "segmentId": "g1", "file": null, "function": "Decide", "args": [["o", []]], "key": "s1.i0.s0" }));
+        assert_eq!(fire.args, json!({ "segmentId": "g1", "file": null, "function": "Decide", "imported": false, "args": [["o", []]], "key": "s1.i0.s0" }));
         assert!(!fire.is_read());
         let check = check::program("src");
         assert_eq!((check.family.as_str(), check.method.as_str()), ("check", "program"));

@@ -2507,6 +2507,7 @@ fn a_fire_asks_the_host_once_and_carries_on() {
     assert_eq!(ran.fires.len(), 1, "{:?}", ran.labels);
     let fire = &ran.fires[0];
     assert_eq!((&fire["function"], &fire["key"], &fire["file"], &fire["segmentId"]), (&json!("Decide"), &json!("s0"), &Json::Null, &json!("segment")));
+    assert_eq!(fire["imported"], json!(false), "{fire}");
     assert_eq!(fire["args"].as_array().map(Vec::len), Some(1), "{fire}");
     // The statement after the fire ran, after it.
     let fired_at = ran.labels.iter().position(|label| label == "runs.fire").unwrap();
@@ -2604,6 +2605,8 @@ fn a_fire_of_an_import_names_its_file_and_own_name() {
     let ran = fire_run(&asked, true, started);
     assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
     assert_eq!((&ran.fires[0]["file"], &ran.fires[0]["function"]), (&json!("lib/decide"), &json!("decide")));
+    // Reached through an import: the host holds it to what the file exports.
+    assert_eq!(ran.fires[0]["imported"], json!(true));
 }
 
 #[test]
@@ -2613,6 +2616,8 @@ fn a_fire_inside_a_library_names_that_library() {
     let ran = fire_run(&asked, true, started);
     assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
     assert_eq!((&ran.fires[0]["file"], &ran.fires[0]["function"], &ran.fires[0]["key"]), (&json!("lib/decide"), &json!("decide"), &json!("s0.c0.s0")));
+    // Its neighbour, reached from inside its own file, whether exported or not.
+    assert_eq!(ran.fires[0]["imported"], json!(false));
 }
 
 /// `decide` reads a field of the record it is handed and writes with the
@@ -2671,4 +2676,22 @@ fn a_fired_run_stands_on_the_arguments_it_was_sent() {
     let target = crate::fire::FireTarget { source: &source, function: "decide", exported: false };
     assert_eq!(crate::fire::fire_fits(&target, &Catalog::from_json(CATALOG).unwrap().snapshot, &args), Ok(()));
     assert_eq!(decided(&source, args), vec!["Dragon slain"]);
+}
+
+/// A run started from arguments has no trigger: an argument that says it
+/// is the trigger, fired on, fails the run rather than the engine.
+#[test]
+fn a_fire_of_the_trigger_in_a_run_with_no_event_fails_the_run() {
+    let source = with_records("  fire decide(monster, \"slain\")\n");
+    assert_eq!(errors(&source), vec![]);
+    let mut asked = RunInput::new(&source, Event::new("world", Data::Null), NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap());
+    asked.args = Some(vec![o(vec![("kind", json!("event"))])]);
+    let mut wire = Wire::new(WireWorld::default(), |label, _| (label == "runs.fire").then(|| json!({ "run": "r2" })));
+    let mut serves = Hosts::new().serves();
+    serves.push("runs.fire");
+    let outcome = wire.drive_serving(&asked, Entry::Run, &serves);
+    let (code, message) = failed(&outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_RUNTIME"), "{message}");
+    assert!(message.contains("trigger"), "{message}");
+    assert!(wire.args_of("runs.fire").is_empty());
 }
