@@ -12,6 +12,24 @@
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore ."
   },
+  "lf": {
+    "kit": {
+      "onlyReads": [
+        {
+          "method": "POST",
+          "path": "/v2/objects/{object}/records/query"
+        },
+        {
+          "method": "POST",
+          "path": "/v2/lists/{list}/entries/query"
+        },
+        {
+          "method": "POST",
+          "path": "/v2/objects/records/search"
+        }
+      ]
+    }
+  },
   "main": "index.ts",
   "types": "index.ts",
   "type": "commonjs",

@@ -20,6 +20,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+- Behaviour changed (patch): the bundled modules' shared retry helper no longer sends a write again after a server error or a lost connection (GitHub, Attio and Airtable change; a create could have been applied twice); it resends a write only when the vendor refused it (429) or never received it, or a declared repeat header makes it safe, and otherwise stops with `write_may_have_applied`.
 - Airtable runs as a WebAssembly component: `listen-fire` loads it in process, with no Node on the box and no process to start ([the contract](docs/contracts/adapter-protocol.md#a-module-as-a-webassembly-component)).
 - An embedder's Node 24.20 or later loads the same file; it needs module-kit's two optional peers, and older Node is refused by name.
 - `lf-external.yaml` names it with `component:`, which `listen-fire connect` now writes for Airtable. An older listen-fire refuses such a project; a project written with `module:` runs as before.

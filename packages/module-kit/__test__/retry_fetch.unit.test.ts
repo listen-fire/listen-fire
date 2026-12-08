@@ -4,7 +4,8 @@
 // budget with an error naming both, and never retries what the caller's rule
 // refuses or a status that is not transient.
 
-import { POLICY_REFUSAL_CODE, RetriesExhaustedError, retryingFetch, networkErrorCode } from '../retry_fetch';
+import { POLICY_REFUSAL_CODE, RetriesExhaustedError, declaredRequests, isRead, retryingFetch, networkErrorCode } from '../retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
 
 const URL_ = 'https://api.example.com/x';
 
@@ -156,4 +157,111 @@ test('a policy refusal under a wrapping error is not retried either', async () =
   const { impl, sent } = script([{ error: Object.assign(new TypeError('fetch failed'), { cause: refusal }) }]);
   await expect(retryingFetch(impl, { ...clock() })(URL_)).rejects.toThrow('fetch failed');
   expect(sent).toHaveLength(1);
+});
+
+const connectionReset = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+
+test('a write answered 500 is not sent again and may have been applied', async () => {
+  const { impl, sent } = script([{ status: 500 }]);
+  const error = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect((error as Error).message).toContain('POST /x: HTTP 500');
+  expect(sent).toHaveLength(1);
+});
+
+test('a write answered 429 is sent again after the wait', async () => {
+  const { impl, sent } = script([{ status: 429, retryAfter: '1' }, { status: 201 }]);
+  const c = clock();
+  const response = await retryingFetch(impl, { ...c })(URL_, { method: 'POST' });
+  expect(response.status).toBe(201);
+  expect(sent).toHaveLength(2);
+  expect(c.waits).toEqual([1000]);
+});
+
+test('a write whose connection was never made is sent again', async () => {
+  const { impl, sent } = script([{ error: connectionRefused }, { status: 201 }]);
+  const response = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' });
+  expect(response.status).toBe(201);
+  expect(sent).toHaveLength(2);
+});
+
+test('a write whose connection was lost may have been applied', async () => {
+  const { impl, sent } = script([{ error: connectionReset }]);
+  const error = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect((error as Error).message).toContain('POST /x: network error (fetch failed, ECONNRESET)');
+  expect(sent).toHaveLength(1);
+});
+
+test('a write carrying the declared repeat header is sent again after a 500', async () => {
+  const { impl, sent } = script([{ status: 500 }, { status: 201 }]);
+  const response = await retryingFetch(impl, { ...clock(), declared: { repeatHeader: 'Idempotency-Key' } })(URL_, { method: 'POST', headers: { 'idempotency-key': 'k1' } });
+  expect(response.status).toBe(201);
+  expect(sent).toHaveLength(2);
+});
+
+test('a write without the declared repeat header is not sent again after a 500', async () => {
+  const { impl, sent } = script([{ status: 500 }, { status: 201 }]);
+  await expect(retryingFetch(impl, { ...clock(), declared: { repeatHeader: 'Idempotency-Key' } })(URL_, { method: 'POST' })).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+  expect(sent).toHaveLength(1);
+});
+
+test('a declared read sent as POST is sent again after a 500', async () => {
+  const { impl, sent } = script([{ status: 500 }, { status: 200 }]);
+  const response = await retryingFetch(impl, { ...clock(), declared: { onlyReads: [{ method: 'POST', path: '/x' }] } })(URL_, { method: 'POST' });
+  expect(response.status).toBe(200);
+  expect(sent).toHaveLength(2);
+});
+
+test('a write refused 429 every time was not applied', async () => {
+  const { impl, sent } = script([{ status: 429 }, { status: 429 }, { status: 429 }, { status: 429 }]);
+  const error = await retryingFetch(impl, { ...clock(), baseDelayMs: 10 })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteNotAppliedError);
+  expect((error as Error).cause).toBeInstanceOf(RetriesExhaustedError);
+  expect(sent).toHaveLength(4);
+});
+
+test('a write that kept failing with a repeat header may have been applied, the spent retries as its cause', async () => {
+  const { impl } = script([{ status: 500 }, { status: 500 }]);
+  const error = await retryingFetch(impl, { ...clock(), attempts: 2, baseDelayMs: 10, declared: { repeatHeader: 'Idempotency-Key' } })(URL_, { method: 'POST', headers: { 'Idempotency-Key': 'k' } }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect((error as Error).cause).toBeInstanceOf(RetriesExhaustedError);
+});
+
+test('a read is still sent again on any passing failure', async () => {
+  const { impl, sent } = script([{ status: 500 }, { status: 200 }]);
+  const response = await retryingFetch(impl, { ...clock() })(URL_);
+  expect(response.status).toBe(200);
+  expect(sent).toHaveLength(2);
+});
+
+test('the caller’s own rule keeps today’s behaviour', async () => {
+  const { impl, sent } = script([{ status: 500 }]);
+  const response = await retryingFetch(impl, { ...clock(), mayRetry: () => false })(URL_, { method: 'POST' });
+  expect(response.status).toBe(500);
+  expect(sent).toHaveLength(1);
+});
+
+test('the caller’s own rule can send a write again after a 500, and spent retries stay a RetriesExhaustedError', async () => {
+  const { impl, sent } = script([{ status: 500 }, { status: 500 }]);
+  const error = await retryingFetch(impl, { ...clock(), attempts: 2, mayRetry: () => true })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(RetriesExhaustedError);
+  expect(sent).toHaveLength(2);
+});
+
+test('declared requests are read from package.json', () => {
+  expect(declaredRequests({ lf: { kit: { repeatHeader: 'X', onlyReads: [{ method: 'POST', path: '/q' }] } } })).toEqual({ repeatHeader: 'X', onlyReads: [{ method: 'POST', path: '/q' }] });
+  expect(declaredRequests({})).toEqual({});
+  expect(declaredRequests({ lf: { component: 'x.wasm' } })).toEqual({});
+});
+
+test('a pattern matches by method and path ending, as the kit does', () => {
+  const declared = { onlyReads: [{ method: 'POST', path: '/records/{id}/query' }] };
+  expect(isRead('post', 'https://api.example.com/v2/records/7/query', declared)).toBe(true);
+  expect(isRead('POST', 'https://api.example.com/v2/records/7/query?page=2', declared)).toBe(true);
+  expect(isRead('PUT', 'https://api.example.com/v2/records/7/query', declared)).toBe(false);
+  expect(isRead('POST', 'https://api.example.com/v2/records/7/query/more', declared)).toBe(false);
+  expect(isRead('GET', 'https://api.example.com/anything', {})).toBe(true);
+  expect(isRead('head', 'https://api.example.com/anything', {})).toBe(true);
+  expect(isRead('POST', 'https://api.example.com/anything', {})).toBe(false);
 });

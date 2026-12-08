@@ -6,6 +6,14 @@
 // a run is never stalled past the call that holds it; past either, the error
 // says which status, how many attempts and how long was waited.
 //
+// A write is not sent again just because it failed: a create answered 500 may
+// have been applied, and sending it again could apply it twice. With no
+// `mayRetry` the standard (`resendsSafely`) decides: a write is sent again only
+// when the vendor refused it (429), when the connection was never made, or when
+// it carries the repeat header the module declares in its package.json; any
+// other failure stops it with `WriteMayHaveAppliedError`. A caller's own
+// `mayRetry` replaces the standard entirely.
+//
 // An error carrying `POLICY_REFUSAL_CODE` is a refusal, not a network error,
 // and is thrown at once.
 //
@@ -16,7 +24,25 @@
 
 import { vendorWaitMs } from 'module-runtime/vendor_wait';
 
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from './write_outcome';
+
 export type AttemptFailure = { kind: 'status'; status: number; retryAfterMs?: number } | { kind: 'network'; error: unknown };
+
+/** A request a module's package.json names: the method (any case) and a path
+ *  that the request's path ends with, `{name}` standing for any one segment. */
+export interface RequestPattern {
+  method: string;
+  path: string;
+}
+
+/** The requests a module declares in its package.json (`lf.kit`), which the
+ *  module test kit reads too. */
+export interface DeclaredRequests {
+  /** A header that makes a write safe to send again (an idempotency key). */
+  repeatHeader?: string;
+  /** Requests that only read although they are not GET or HEAD (a query sent as POST). */
+  onlyReads?: readonly RequestPattern[];
+}
 
 /** What `onRetry` is told before each wait. */
 export interface RetryNote {
@@ -41,9 +67,14 @@ export interface RetryFetchOptions {
    *  fails at once rather than waiting. Default: 20000. */
   budgetMs?: number;
   /** Whether a failed attempt may be sent again, asked only of a transient
-   *  failure. Default: always. A refusal returns the failed response (or
-   *  rethrows the network error) as it is. */
+   *  failure. Default: `resendsSafely`, which sends a read again always and a
+   *  write only where that cannot apply it twice. A refusal returns the failed
+   *  response (or rethrows the network error) as it is. Given, it replaces the
+   *  default entirely. */
   mayRetry?: (failure: AttemptFailure, init: RequestInit | undefined) => boolean;
+  /** The module's declared requests (`declaredRequests` of its package.json),
+   *  which the default rule reads. */
+  declared?: DeclaredRequests;
   /** Told before each wait. */
   onRetry?: (retry: RetryNote) => void;
   sleep?: (ms: number) => Promise<void>;
@@ -89,6 +120,77 @@ export function isPolicyRefusal(error: unknown): boolean {
   return networkErrorCode(error) === POLICY_REFUSAL_CODE;
 }
 
+/** The module's declared facts, from its package.json's `lf.kit`; {} when it declares none. */
+export function declaredRequests(packageJson: unknown): DeclaredRequests {
+  const kit = Reflect.get(Object(Reflect.get(Object(packageJson), 'lf') ?? {}), 'kit');
+  if (kit === undefined || kit === null) return {};
+  const repeatHeader: unknown = Reflect.get(Object(kit), 'repeatHeader');
+  const onlyReads: unknown = Reflect.get(Object(kit), 'onlyReads');
+  if (repeatHeader !== undefined && typeof repeatHeader !== 'string') throw new Error('lf.kit.repeatHeader must be text');
+  if (onlyReads !== undefined && !Array.isArray(onlyReads)) throw new Error('lf.kit.onlyReads must be a list');
+  return {
+    ...(repeatHeader === undefined ? {} : { repeatHeader }),
+    ...(onlyReads === undefined ? {} : { onlyReads: onlyReads.map(requestPattern) }),
+  };
+}
+
+function requestPattern(item: unknown): RequestPattern {
+  const method: unknown = Reflect.get(Object(item), 'method');
+  const path: unknown = Reflect.get(Object(item), 'path');
+  if (typeof method !== 'string' || typeof path !== 'string') throw new Error('lf.kit.onlyReads items need a text method and a text path');
+  return { method, path };
+}
+
+const segments = (path: string): string[] => path.split('/').filter((segment) => segment !== '');
+
+/** The same rule as the module test kit's: the method in any case, and a path
+ *  that ends with the pattern's segments. The ending lets one pattern serve
+ *  the kit, which sees the fake's path prefix, and this helper, which sees the
+ *  vendor's whole URL. */
+function patternMatches(pattern: RequestPattern, method: string, path: string): boolean {
+  if (pattern.method.toUpperCase() !== method.toUpperCase()) return false;
+  const wanted = segments(pattern.path);
+  const actual = segments(path);
+  if (actual.length < wanted.length) return false;
+  const tail = actual.slice(actual.length - wanted.length);
+  return wanted.every((want, i) => (want.startsWith('{') && want.endsWith('}')) || want === tail[i]);
+}
+
+const pathOf = (url: string): string => new URL(url, 'http://placeholder.invalid').pathname;
+
+/** GET and HEAD, and a declared request that only reads. Same matching rule as the kit. */
+export function isRead(method: string, url: string, declared: DeclaredRequests): boolean {
+  const upper = method.toUpperCase();
+  if (upper === 'GET' || upper === 'HEAD') return true;
+  const path = pathOf(url);
+  return (declared.onlyReads ?? []).some((pattern) => patternMatches(pattern, upper, path));
+}
+
+/** A connection that was never made: ECONNREFUSED, ENOTFOUND, and WASI's connection-refused, DNS-error, destination-not-found. */
+export function neverConnected(error: unknown): boolean {
+  const code = networkErrorCode(error);
+  return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'connection-refused' || code === 'DNS-error' || code === 'destination-not-found';
+}
+
+/** The standard: a read is sent again on any passing failure; a write only when the vendor refused it (429) or never received it, or it carries the declared repeat header. */
+export function resendsSafely(failure: AttemptFailure, request: { read: boolean; repeatable: boolean }): boolean {
+  if (request.read || request.repeatable) return true;
+  return failure.kind === 'status' ? failure.status === 429 : neverConnected(failure.error);
+}
+
+function describeRequest(input: Parameters<typeof fetch>[0], init: RequestInit | undefined, declared: DeclaredRequests): { method: string; path: string; read: boolean; repeatable: boolean } {
+  // Duck-typed like `networkErrorCode`: a Request or URL from a test sandbox's realm is not `instanceof` ours.
+  const url = typeof input === 'string' ? input : 'url' in input ? input.url : input.href;
+  const method = (init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')).toUpperCase();
+  const headers = new Headers(init?.headers ?? (typeof input === 'object' && 'headers' in input ? input.headers : undefined));
+  return {
+    method,
+    path: pathOf(url),
+    read: isRead(method, url, declared),
+    repeatable: declared.repeatHeader !== undefined && headers.has(declared.repeatHeader),
+  };
+}
+
 function transient(status: number): boolean {
   return status === 429 || (status >= 500 && status !== 501);
 }
@@ -103,8 +205,10 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
+  const declared = options.declared ?? {};
 
   return async (input, init) => {
+    const request = describeRequest(input, init, declared);
     let waited = 0;
     for (let attempt = 1; ; attempt++) {
       let failure: AttemptFailure;
@@ -121,19 +225,29 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
         thrown = error;
         failure = { kind: 'network', error };
       }
-      if (options.mayRetry?.(failure, init) === false) {
+      const because = failure.kind === 'status' ? `HTTP ${failure.status}` : `network error (${describeNetwork(failure.error)})`;
+      if (options.mayRetry === undefined) {
+        if (!resendsSafely(failure, request)) {
+          await response?.body?.cancel().catch(() => undefined);
+          throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: ${because}; the write may have been applied, so it was not sent again`, failure.kind === 'network' ? { cause: failure.error } : undefined);
+        }
+      } else if (options.mayRetry(failure, init) === false) {
         if (response !== undefined) return response;
         throw thrown;
       }
 
-      const because = failure.kind === 'status' ? `HTTP ${failure.status}` : `network error (${describeNetwork(failure.error)})`;
       const exhausted = async (why: string): Promise<never> => {
         const body = response === undefined ? '' : (await response.text().catch(() => '')).slice(0, 300);
-        throw new RetriesExhaustedError(`${because} ${why}${body === '' ? '' : `: ${body}`}`, {
+        const spent = new RetriesExhaustedError(`${because} ${why}${body === '' ? '' : `: ${body}`}`, {
           ...(failure.kind === 'status' ? { status: failure.status } : { cause: failure.error }),
           attempts: attempt,
           waitedMs: waited,
         });
+        if (options.mayRetry !== undefined || request.read) throw spent;
+        // The last failure says whether the vendor could have applied the write.
+        const notApplied = failure.kind === 'status' ? failure.status === 429 : neverConnected(failure.error);
+        if (notApplied) throw new WriteNotAppliedError(`${request.method} ${request.path}: ${spent.message}; the write was not applied`, { cause: spent });
+        throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: ${spent.message}; the write may have been applied`, { cause: spent });
       };
       if (attempt >= attempts) return exhausted(`after ${attempt} attempts (waited ${seconds(waited)})`);
 

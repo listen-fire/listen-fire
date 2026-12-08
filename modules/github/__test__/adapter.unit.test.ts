@@ -14,6 +14,8 @@ import {
 } from 'movement-engine/public/catalog';
 import type { Expression } from 'engine-contracts/expression/expression';
 
+import { WriteMayHaveAppliedError } from 'module-kit';
+
 import { GithubClient, normalizeNotification, normalizePullRequest } from '../api_client';
 import { GithubAdapter } from '../adapter';
 import { issueQueryFromWhere, pinnedRepository, pullQueryFromWhere } from '../filter';
@@ -236,6 +238,22 @@ describe('GithubAdapter writes', () => {
     expect(written).toMatchObject({ adapterType: 'github', recordType: 'Comment', url: expect.stringContaining('/acme/api/issues/42#issuecomment-') });
     expect(fake.comments('acme/api', 42).map((c) => c.body)).toEqual(['Looking at this today.']);
     expect(fake.requests.at(-1)).toMatchObject({ method: 'POST', path: '/repos/acme/api/issues/42/comments', body: { body: 'Looking at this today.' } });
+  });
+
+  it('a comment answered 500 is not posted twice and the error says it may have been applied', async () => {
+    let posts = 0;
+    const failing: typeof fetch = async (input, init) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        return new Response('{"message":"Server Error"}', { status: 500 });
+      }
+      return fetch(input, init);
+    };
+    adapter = new GithubAdapter(async () => new GithubClient({ token: 'ghp_test', baseUrl: fake.url, fetch: failing, log, retry: { sleep: async () => undefined } }));
+    const error = await adapter.createRecord(await along('Comments', 'Comment', { Body: 'Looking at this today.' })).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect((error as Error).message).toMatch(/POST \/repos\/acme\/api\/issues\/42\/comments: HTTP 500; the write may have been applied/);
+    expect(posts).toBe(1);
   });
 
   it('adds a label along the Labels edge, keeping the ones already there', async () => {

@@ -2,7 +2,10 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
+import { WriteMayHaveAppliedError, declaredRequests } from 'module-kit';
+
 import { AttioAPIClient } from '../api_client';
+import packageJson from '../package.json';
 
 describe('AttioAPIClient retries', () => {
   const fetchMock = jest.fn();
@@ -68,5 +71,36 @@ describe('AttioAPIClient retries', () => {
     fetchMock.mockImplementation(async () => new Response('', { status: 429 }));
     await expect(get(client())).rejects.toThrow(/HTTP 429 after 4 attempts/);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('a query sent as POST is sent again after a 500', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 500 })).mockResolvedValueOnce(ok());
+    await client().fetch({ route: '/v2/objects/people/records/query', method: 'POST', body: { limit: 1 } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(waits).toEqual([100]);
+  });
+
+  it('a create answered 500 is not sent again, by the transport or by the client\'s own retry', async () => {
+    fetchMock.mockResolvedValue(new Response('', { status: 500 }));
+    const error = await client().fetch({ route: '/v2/objects/people/records', method: 'POST', body: { data: { values: {} } } }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect((error as Error).message).toContain('POST /v2/objects/people/records: HTTP 500');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(waits).toEqual([]);
+  });
+
+  it('the client\'s declared reads are package.json\'s', async () => {
+    const reads = declaredRequests(packageJson).onlyReads ?? [];
+    expect(reads.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      'POST /v2/objects/{object}/records/query',
+      'POST /v2/lists/{list}/entries/query',
+      'POST /v2/objects/records/search',
+    ]);
+    for (const read of reads) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 500 })).mockResolvedValueOnce(ok());
+      await client().fetch({ route: read.path.replace(/\{[^}]+\}/g, 'x'), method: read.method, body: {} });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    }
   });
 });
