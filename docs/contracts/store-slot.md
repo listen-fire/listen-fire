@@ -50,8 +50,8 @@ The first request is always `store.open`. The others are the run host's store fa
 | `runs.settle` | `{ runId, status, outcome, at }`; status `completed`, `parked`, `running` or `failed` | `null` |
 | `runs.markParked` | `{ runId }` | `null` |
 | `runs.rerun` | `{ runId, input, at, fence }` | `{ attempt }`: the run's next attempt's number; `null`, and nothing written, when the run's status is not `failed`. One write, fenced as `parks.commit` is (a lost fence is `run_lease_lost`): the run's latest attempt is kept on its row as `{ attempt, status, startedAt, finishedAt, outcome }` (`outcome` the JSON object it settled with) at the end of `attempts`; the row's `attempt` goes up by one; and the run is `running` again, with `input` as its input, `at` as its `startedAt`, no `finishedAt` or outcome, no cancel request, and its spend baseline moved to what it has spent (the cost cap counts the new attempt alone). listen-fire calls it under the run's lease, for `listen-fire runs rerun` |
-| `runs.openFired` | `{}` | integer: how many runs that another run fired are still `running` or `parked`, under the team the store was opened under. A store that answers `method_not_implemented` kept no firing run: none is open |
-| `runs.firedBy` | `{ runId }` | the ids of the runs the run `runId` fired, oldest first (ties by id). A store that answers `method_not_implemented` answers none |
+| `runs.openFired` | `{}` | integer: how many runs that another run fired are still `running` or `parked`, under the team the store was opened under. A store that answers `method_not_implemented` cannot count them: the read fails, and so does every `fire` against it (the cap on fired runs open at once is never read as none) |
+| `runs.firedBy` | `{ runId }` | the ids of the runs the run `runId` fired, oldest first (ties by id). A store that answers `method_not_implemented` answers none (no `fire` can start a run against it) |
 | `runs.get` | `{ runId }` | a run row, or `null` |
 | `runs.list` | `{ limit }` | run rows, most recent first |
 | `runs.appendTrace` | `{ runId, segmentId, entries: [...] }` | `null` |
