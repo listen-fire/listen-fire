@@ -10,13 +10,14 @@ use serde_json::{Map, Value};
 use super::facts::DescriptionFacts;
 use super::proxy::{Answered, Exchange};
 use super::report::{MessageFailure, Messages, Unchecked};
-use super::schema::Schemas;
+use super::schema::{Direction, Pointers, Schemas};
 use crate::http_out::{send, Outgoing};
 
 pub struct Description {
     document: Value,
     /// The path of `servers[0].url` (`/api/v2`), or empty.
     prefix: String,
+    pointers: Pointers,
     pub file_name: String,
     pub sha256: String,
 }
@@ -105,7 +106,7 @@ pub fn description_from(bytes: &[u8], declared: &DescriptionFacts) -> Result<Des
         return Err(unreadable("it lists no paths".into()));
     }
     let prefix = document.pointer("/servers/0/url").and_then(Value::as_str).map(path_of_server).unwrap_or_default();
-    Ok(Description { document, prefix, file_name: file_name_of(&declared.url), sha256: sha256_hex(bytes) })
+    Ok(Description { document, prefix, pointers: Pointers::default(), file_name: file_name_of(&declared.url), sha256: sha256_hex(bytes) })
 }
 
 /// The path part of a server address; written by hand because a server address may hold `{variables}` a URL parser refuses.
@@ -190,6 +191,7 @@ struct Body<'b> {
     bytes: &'b [u8],
     /// `sends` or `answers`, for the failure text.
     verb: &'b str,
+    direction: Direction,
     at: String,
 }
 
@@ -303,7 +305,7 @@ impl Description {
                 let empty = Map::new();
                 let declared = body.get("content").and_then(Value::as_object).unwrap_or(&empty);
                 let at = format!("{} request", found.named());
-                self.check_body(&Body { declared, content_type: content_type(&exchange.headers), bytes: &exchange.body, verb: "sends", at }, request);
+                self.check_body(&Body { declared, content_type: content_type(&exchange.headers), bytes: &exchange.body, verb: "sends", direction: Direction::Request, at }, request);
             }
         }
     }
@@ -324,7 +326,7 @@ impl Description {
             values.iter().map(|text| self.coerced(text, schema)).collect()
         };
         for value in checked {
-            self.add_checked(schema, &value, at, request);
+            self.add_checked(schema, &value, Direction::Request, at, request);
         }
     }
 
@@ -351,8 +353,8 @@ impl Description {
     }
 
     /// The checker's findings for `value`; `at` leads each failure, except that `body.` is dropped so a field reads as its own path.
-    fn add_checked(&self, schema: &Value, value: &Value, at: &str, into: &mut Checking) {
-        let checked = Schemas { document: &self.document }.check(schema, value, at);
+    fn add_checked(&self, schema: &Value, value: &Value, direction: Direction, at: &str, into: &mut Checking) {
+        let checked = Schemas::new(&self.document, direction, &self.pointers).check(schema, value, at);
         for failure in checked.failures {
             let says = failure.strip_prefix("body.").map(str::to_string).unwrap_or(failure);
             into.fails(says);
@@ -371,7 +373,7 @@ impl Description {
         }
         let Some((_, media)) = json_declared else {
             let declared: Vec<&str> = body.declared.keys().map(String::as_str).collect();
-            into.fails(format!("{} a {sent} body; the vendor's description declares only {}", body.verb, if declared.is_empty() { "no content".to_string() } else { declared.join(", ") }));
+            into.fails(format!("{} a body of type {sent}; the vendor's description declares only {}", body.verb, if declared.is_empty() { "no content".to_string() } else { declared.join(", ") }));
             return;
         };
         let Ok(value) = serde_json::from_slice::<Value>(body.bytes) else {
@@ -379,7 +381,7 @@ impl Description {
             return;
         };
         if let Some(schema) = media.get("schema") {
-            self.add_checked(schema, &value, "body", into);
+            self.add_checked(schema, &value, body.direction, "body", into);
         }
     }
 
@@ -405,7 +407,7 @@ impl Description {
             (None, false) => into.could_not("a body on an answer for which the vendor's description declares none".into(), format!("{} {status}", found.named())),
             (Some(declared), false) => {
                 let at = format!("{} {status}", found.named());
-                self.check_body(&Body { declared, content_type: content_type(answer.headers), bytes: answer.body, verb: "answers", at }, into);
+                self.check_body(&Body { declared, content_type: content_type(answer.headers), bytes: answer.body, verb: "answers", direction: Direction::Answer, at }, into);
             }
         }
     }
