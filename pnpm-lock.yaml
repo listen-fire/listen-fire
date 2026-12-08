@@ -1793,6 +1793,43 @@ importers:
         specifier: 5.5.4
         version: 5.5.4
 
+  test-modules/kit-fixture:
+    dependencies:
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../../packages/module-kit
+    devDependencies:
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../../packages/movement-engine
+      '@listen-fire/engine-contracts':
+        specifier: workspace:^
+        version: link:../../packages/engine-contracts
+      '@listen-fire/movement-lang':
+        specifier: workspace:^
+        version: link:../../packages/movement-lang
+      '@types/node':
+        specifier: 20.16.5
+        version: 20.16.5
+      engine-contracts:
+        specifier: workspace:@listen-fire/engine-contracts@*
+        version: link:../../packages/engine-contracts
+      module-kit:
+        specifier: workspace:@listen-fire/module-kit@*
+        version: link:../../packages/module-kit
+      movement-engine:
+        specifier: workspace:@listen-fire/engine@*
+        version: link:../../packages/movement-engine
+      movement-lang:
+        specifier: workspace:@listen-fire/movement-lang@*
+        version: link:../../packages/movement-lang
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
+      typescript:
+        specifier: 5.5.4
+        version: 5.5.4
+
 packages:
 
   '@ampproject/remapping@2.3.0':

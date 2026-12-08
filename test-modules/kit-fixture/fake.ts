@@ -1,0 +1,93 @@
+// The fixture vendor, by hand: node's http server, no framework.
+//   node --require tsx/cjs fake.ts [port]
+// Prints `listening http://127.0.0.1:<port>/v1` once it answers. Set
+// KIT_FIXTURE_FAKE_FAULT=extra-field to make every thing it answers carry a
+// field the vendor's description does not list.
+
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+
+export const TOKEN = 'kit-fixture-token';
+const PAGE_SIZE = 2;
+
+interface Thing {
+  id: string;
+  name: string;
+  size: number;
+  status: 'active';
+  owner_id: string | null;
+}
+
+const people = [
+  { id: '1', name: 'Ada' },
+  { id: '2', name: 'Grace' },
+];
+
+const things: Thing[] = [
+  { id: '1', name: 'Anvil', size: 5, status: 'active', owner_id: '1' },
+  { id: '2', name: 'Bellows', size: 3, status: 'active', owner_id: '1' },
+  { id: '3', name: 'Chisel', size: 1, status: 'active', owner_id: '2' },
+  { id: '4', name: 'Drill', size: 2, status: 'active', owner_id: null },
+  { id: '5', name: 'Ember', size: 4, status: 'active', owner_id: '2' },
+];
+
+let nextId = 1000;
+
+const shown = (thing: Thing): Record<string, unknown> => (process.env['KIT_FIXTURE_FAKE_FAULT'] === 'extra-field' ? { ...thing, internal_score: 0.5 } : { ...thing });
+
+function answer(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function bodyOf(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text === '' ? undefined : JSON.parse(text);
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? '/', 'http://fake.invalid');
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) return answer(res, 401, { error: 'not signed in' });
+    const path = url.pathname.replace(/\/+$/, '');
+    const method = req.method ?? 'GET';
+
+    if (method === 'GET' && path === '/v1/things') {
+      const cursor = Number(url.searchParams.get('cursor') ?? '0') || 0;
+      const limit = Math.min(Number(url.searchParams.get('limit') ?? PAGE_SIZE) || PAGE_SIZE, PAGE_SIZE);
+      const page = things.slice(cursor, cursor + limit);
+      const next = cursor + limit < things.length ? String(cursor + limit) : null;
+      return answer(res, 200, { data: page.map(shown), next_cursor: next });
+    }
+    if (method === 'POST' && path === '/v1/things') {
+      const body = await bodyOf(req);
+      const name: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'name') : undefined;
+      const size: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'size') : undefined;
+      if (typeof name !== 'string' || name === '') return answer(res, 422, { error: 'name is required' });
+      const thing: Thing = { id: String(nextId++), name, size: typeof size === 'number' ? size : 0, status: 'active', owner_id: null };
+      things.push(thing);
+      return answer(res, 201, { data: shown(thing) });
+    }
+    const thing = /^\/v1\/things\/([^/]+)$/.exec(path);
+    if (method === 'GET' && thing !== null) {
+      const found = things.find((t) => t.id === thing[1]);
+      return found === undefined ? answer(res, 404, { error: 'no such thing' }) : answer(res, 200, { data: shown(found) });
+    }
+    if (method === 'GET' && path === '/v1/people') return answer(res, 200, { data: people });
+    const person = /^\/v1\/people\/([^/]+)$/.exec(path);
+    if (method === 'GET' && person !== null) {
+      const found = people.find((p) => p.id === person[1]);
+      return found === undefined ? answer(res, 404, { error: 'no such person' }) : answer(res, 200, { data: found });
+    }
+    return answer(res, 404, { error: 'no such route' });
+  } catch (error) {
+    return answer(res, 500, { error: String(error) });
+  }
+});
+
+server.listen(Number(process.argv[2] ?? 0), '127.0.0.1', () => {
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('the fake has no port');
+  console.log(`listening http://127.0.0.1:${address.port}/v1`);
+});

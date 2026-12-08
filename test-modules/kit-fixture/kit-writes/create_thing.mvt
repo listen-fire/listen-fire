@@ -1,0 +1,7 @@
+fx = connect `@lf/kit-fixture` using kit_test
+
+function create_thing(run: <manual-[:Invocations]->>) {
+  write fx-[:Things]-> { Name: "Made by the kit", Size: 3 }
+}
+
+listen to manual-[:Invocations]-> fire create_thing
