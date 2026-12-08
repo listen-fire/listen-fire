@@ -102,6 +102,24 @@ mod loop_breaker;
 mod records_door;
 #[cfg(feature = "anthropic")]
 mod llm_calls;
+#[cfg(feature = "kit")]
+mod kit;
+/// Without the `kit` feature there is no module test kit; `listen-fire modules test` refuses.
+#[cfg(not(feature = "kit"))]
+mod kit {
+    pub const NOT_BUILT: &str = "this listen-fire was built without the `kit` feature, so it has no module test kit (install the full listen-fire)";
+
+    pub struct KitOptions {
+        pub json: bool,
+        pub live: bool,
+        pub vendor_url: Option<String>,
+        pub settings: Vec<(String, String)>,
+    }
+
+    pub async fn command(_: &str, _: &KitOptions) -> Result<i32, String> {
+        Err(NOT_BUILT.to_string())
+    }
+}
 #[cfg(feature = "serve")]
 mod listener;
 /// Without the `serve` feature this process listens nowhere: a module that

@@ -1,0 +1,266 @@
+//! What a module declares for its test kit: `lf.kit` in its package.json.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+pub struct Facts {
+    pub module: String,
+    pub folder: PathBuf,
+    pub reaches: Vec<String>,
+    /// A command line, run in `folder`.
+    pub fake: Vec<String>,
+    pub credential: CredentialFacts,
+    pub oauth: Option<OauthFacts>,
+    pub writes: PathBuf,
+    pub description: Option<DescriptionFacts>,
+    pub repeat_header: Option<String>,
+    pub only_reads: Vec<RequestPattern>,
+    pub slow_down: Option<SlowDownAnswer>,
+    /// Written after `using kit_test` in the generated program.
+    pub connect_with: Option<String>,
+    pub settings: Vec<(String, String)>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CredentialFacts {
+    pub answers: Vec<String>,
+    pub declared: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct OauthFacts {
+    pub authorize_path: String,
+    pub token_path: String,
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DescriptionFacts {
+    pub url: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct RequestPattern {
+    pub method: String,
+    pub path: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SlowDownAnswer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    pub wait_seconds: Option<f64>,
+}
+
+impl RequestPattern {
+    /// Same method (any case), and a path that ends with the pattern's segments, `{name}` standing for any one segment.
+    /// The ending is what lets one pattern serve both the kit, which sees the fake's path prefix, and the retry helper, which sees the vendor's whole URL.
+    pub fn matches(&self, method: &str, path: &str) -> bool {
+        if !self.method.eq_ignore_ascii_case(method) {
+            return false;
+        }
+        let wanted: Vec<&str> = self.path.split('/').filter(|s| !s.is_empty()).collect();
+        let actual: Vec<&str> = path.split('?').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect();
+        if actual.len() < wanted.len() {
+            return false;
+        }
+        let tail = &actual[actual.len() - wanted.len()..];
+        wanted.iter().zip(tail).all(|(want, got)| (want.starts_with('{') && want.ends_with('}')) || want == got)
+    }
+}
+
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings"];
+
+pub fn facts_of(module: &str) -> Result<Facts, String> {
+    let folder = crate::externals::bundled_module(module).ok_or_else(|| format!("{module} is not a module bundled with this listen-fire, so it has no test kit facts to read"))?;
+    facts_in(module, Path::new(&folder))
+}
+
+pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
+    let manifest_path = folder.join("package.json");
+    let text = std::fs::read_to_string(&manifest_path).map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
+    let manifest: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", manifest_path.display()))?;
+    let lf = manifest.get("lf").and_then(Value::as_object);
+    let kit = lf.and_then(|lf| lf.get("kit")).ok_or_else(|| format!("{module} declares no test kit facts (lf.kit in {})", manifest_path.display()))?;
+    let kit = kit.as_object().ok_or("lf.kit must be an object")?;
+    if let Some(unknown) = kit.keys().find(|key| !KIT_KEYS.contains(&key.as_str())) {
+        return Err(format!("lf.kit has \"{unknown}\", which the kit does not read (it reads: {})", KIT_KEYS.join(", ")));
+    }
+
+    let fake = strings(kit.get("fake"), "lf.kit.fake")?.filter(|command| !command.is_empty()).ok_or("lf.kit.fake is required: the command line that starts the module's fake vendor server")?;
+    let credential = object(kit.get("credential"), "lf.kit.credential")?.ok_or("lf.kit.credential is required: { \"answers\": [...] }")?;
+    let credential = CredentialFacts {
+        answers: strings(credential.get("answers"), "lf.kit.credential.answers")?.ok_or("lf.kit.credential.answers is required")?,
+        declared: text_of(credential.get("declared"), "lf.kit.credential.declared")?,
+    };
+    let oauth = object(kit.get("oauth"), "lf.kit.oauth")?
+        .map(|o| -> Result<OauthFacts, String> {
+            Ok(OauthFacts {
+                authorize_path: required_text(o, "authorizePath", "lf.kit.oauth")?,
+                token_path: required_text(o, "tokenPath", "lf.kit.oauth")?,
+                client_id: required_text(o, "clientId", "lf.kit.oauth")?,
+                client_secret: required_text(o, "clientSecret", "lf.kit.oauth")?,
+            })
+        })
+        .transpose()?;
+    let description = object(kit.get("description"), "lf.kit.description")?
+        .map(|d| -> Result<DescriptionFacts, String> {
+            let sha256 = required_text(d, "sha256", "lf.kit.description")?;
+            if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(format!("lf.kit.description.sha256 must be 64 hex characters, not \"{sha256}\""));
+            }
+            Ok(DescriptionFacts { url: required_text(d, "url", "lf.kit.description")?, sha256 })
+        })
+        .transpose()?;
+    let only_reads = match kit.get("onlyReads") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                let item = item.as_object().ok_or("lf.kit.onlyReads must list { method, path } objects")?;
+                Ok(RequestPattern { method: required_text(item, "method", "lf.kit.onlyReads")?, path: required_text(item, "path", "lf.kit.onlyReads")? })
+            })
+            .collect::<Result<_, String>>()?,
+        Some(_) => return Err("lf.kit.onlyReads must be a list".into()),
+    };
+    let slow_down = object(kit.get("slowDown"), "lf.kit.slowDown")?
+        .map(|s| -> Result<SlowDownAnswer, String> {
+            let status = s.get("status").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("lf.kit.slowDown.status must be an HTTP status number")?;
+            let headers = match s.get("headers") {
+                None => Vec::new(),
+                Some(Value::Object(map)) => map.iter().map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_string())).ok_or_else(|| format!("lf.kit.slowDown.headers.{name} must be text"))).collect::<Result<_, String>>()?,
+                Some(_) => return Err("lf.kit.slowDown.headers must be an object".into()),
+            };
+            Ok(SlowDownAnswer { status, headers, body: text_of(s.get("body"), "lf.kit.slowDown.body")?.unwrap_or_default(), wait_seconds: s.get("waitSeconds").map(|w| w.as_f64().ok_or("lf.kit.slowDown.waitSeconds must be a number")).transpose()? })
+        })
+        .transpose()?;
+    let settings = match kit.get("settings") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => map.iter().map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_string())).ok_or_else(|| format!("lf.kit.settings.{name} must be text"))).collect::<Result<_, String>>()?,
+        Some(_) => return Err("lf.kit.settings must be an object".into()),
+    };
+
+    Ok(Facts {
+        module: module.to_string(),
+        folder: folder.to_path_buf(),
+        reaches: strings(lf.and_then(|lf| lf.get("reaches")), "lf.reaches")?.unwrap_or_default(),
+        fake,
+        credential,
+        oauth,
+        writes: folder.join(text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into())),
+        description,
+        repeat_header: text_of(kit.get("repeatHeader"), "lf.kit.repeatHeader")?,
+        only_reads,
+        slow_down,
+        connect_with: text_of(kit.get("connectWith"), "lf.kit.connectWith")?,
+        settings,
+    })
+}
+
+fn text_of(value: Option<&Value>, at: &str) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("{at} must be text")),
+    }
+}
+
+fn required_text(object: &Map<String, Value>, key: &str, at: &str) -> Result<String, String> {
+    text_of(object.get(key), &format!("{at}.{key}"))?.ok_or_else(|| format!("{at}.{key} is required"))
+}
+
+fn object<'a>(value: Option<&'a Value>, at: &str) -> Result<Option<&'a Map<String, Value>>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(_) => Err(format!("{at} must be an object")),
+    }
+}
+
+fn strings(value: Option<&Value>, at: &str) -> Result<Option<Vec<String>>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| format!("{at} must be a list of text"))).collect::<Result<_, _>>().map(Some),
+        Some(_) => Err(format!("{at} must be a list of text")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder_with(manifest: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lf-kit-facts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), manifest).unwrap();
+        dir
+    }
+
+    const FULL: &str = r#"{ "name": "@lf/kit-fixture", "lf": {
+      "component": "dist/x.wasm", "reaches": ["api.example.com"],
+      "kit": {
+        "fake": ["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"],
+        "credential": { "answers": ["test-token"], "declared": "oauth_name" },
+        "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" },
+        "writes": "kit-writes",
+        "description": { "url": "https://example.com/openapi.yaml", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+        "repeatHeader": "Idempotency-Key",
+        "onlyReads": [{ "method": "POST", "path": "/v2/objects/{object}/records/query" }],
+        "slowDown": { "status": 429, "headers": { "Retry-After": "{seconds}" }, "body": "", "waitSeconds": 30 },
+        "connectWith": "{ base: \"Pipeline Tracker\" }",
+        "settings": { "name": "value" }
+      } } }"#;
+
+    #[test]
+    fn facts_are_read_from_lf_kit() {
+        let dir = folder_with(FULL);
+        let facts = facts_in("@lf/kit-fixture", &dir).unwrap();
+        assert_eq!(facts.module, "@lf/kit-fixture");
+        assert_eq!(facts.folder, dir);
+        assert_eq!(facts.reaches, vec!["api.example.com"]);
+        assert_eq!(facts.fake, vec!["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"]);
+        assert_eq!(facts.credential, CredentialFacts { answers: vec!["test-token".into()], declared: Some("oauth_name".into()) });
+        assert_eq!(facts.oauth, Some(OauthFacts { authorize_path: "/oauth/authorize".into(), token_path: "/oauth/token".into(), client_id: "id".into(), client_secret: "secret".into() }));
+        assert_eq!(facts.writes, dir.join("kit-writes"));
+        assert_eq!(facts.description, Some(DescriptionFacts { url: "https://example.com/openapi.yaml".into(), sha256: "0".repeat(64) }));
+        assert_eq!(facts.repeat_header.as_deref(), Some("Idempotency-Key"));
+        assert_eq!(facts.only_reads, vec![RequestPattern { method: "POST".into(), path: "/v2/objects/{object}/records/query".into() }]);
+        assert_eq!(facts.slow_down, Some(SlowDownAnswer { status: 429, headers: vec![("Retry-After".into(), "{seconds}".into())], body: String::new(), wait_seconds: Some(30.0) }));
+        assert_eq!(facts.connect_with.as_deref(), Some("{ base: \"Pipeline Tracker\" }"));
+        assert_eq!(facts.settings, vec![("name".to_string(), "value".to_string())]);
+    }
+
+    #[test]
+    fn a_module_with_no_kit_facts_is_refused_by_name() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "component": "x.wasm" } }"#);
+        let error = facts_in("@lf/x", &dir).err().unwrap();
+        assert!(error.contains("declares no test kit facts (lf.kit in"), "{error}");
+        assert!(error.contains(&dir.join("package.json").display().to_string()), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_kit_key_is_refused_by_name() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fakes": [] } } }"#);
+        let error = facts_in("@lf/x", &dir).err().unwrap();
+        assert!(error.contains("lf.kit has \"fakes\", which the kit does not read"), "{error}");
+    }
+
+    #[test]
+    fn a_checksum_that_is_not_64_hex_is_refused() {
+        let dir = folder_with(&FULL.replace(&"0".repeat(64), "abc"));
+        let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+        assert!(error.contains("description.sha256"), "{error}");
+    }
+
+    #[test]
+    fn a_pattern_matches_by_method_and_path_ending() {
+        let pattern = RequestPattern { method: "POST".into(), path: "/records/{id}/query".into() };
+        assert!(pattern.matches("post", "/v2/records/7/query"));
+        assert!(!pattern.matches("GET", "/v2/records/7/query"));
+        assert!(!pattern.matches("POST", "/v2/records/7/query/more"));
+    }
+}
