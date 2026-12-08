@@ -223,6 +223,15 @@ export type RpcErrorShape = z.infer<typeof RpcError>;
  *  credential and retries the call once. */
 export const CREDENTIAL_REFUSED_CODE = 'credential_refused';
 
+/** The `code` of a write the vendor refused or never received: nothing changed
+ *  there, and sending it again is safe. */
+export const WRITE_NOT_APPLIED_CODE = 'write_not_applied';
+
+/** The `code` of a write that may have reached the vendor (its answer was lost,
+ *  or it failed in a way that does not say): sending it again may apply it
+ *  twice. */
+export const WRITE_MAY_HAVE_APPLIED_CODE = 'write_may_have_applied';
+
 /** The provider's throttle signal, in seconds: it asked for no further call
  *  on this credential (or install) for that long. The host's limiter holds
  *  every call there until then. */

@@ -29,3 +29,4 @@ export {
 } from './server';
 export * from './run_scopes';
 export * from './taken';
+export * from './write_outcome';

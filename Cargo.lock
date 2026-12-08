@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-module-kit"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "base64",
  "bytes",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-module-wire"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "indexmap",
  "serde",

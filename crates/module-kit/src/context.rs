@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use module_wire::envelope::{ADAPTER_ERROR_CODE, BAD_REQUEST_CODE, CREDENTIAL_REFUSED_CODE, METHOD_NOT_IMPLEMENTED_CODE};
+use module_wire::envelope::{ADAPTER_ERROR_CODE, BAD_REQUEST_CODE, CREDENTIAL_REFUSED_CODE, METHOD_NOT_IMPLEMENTED_CODE, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE};
 use module_wire::json::{Js, Obj};
 use serde::Serialize;
 
@@ -132,6 +132,18 @@ impl ModuleError {
         ModuleError::new(CREDENTIAL_REFUSED_CODE, message)
     }
 
+    /// The vendor refused the write, or it never reached the vendor: nothing
+    /// changed there, so sending it again is safe.
+    pub fn write_not_applied(message: impl Into<String>) -> ModuleError {
+        ModuleError::new(WRITE_NOT_APPLIED_CODE, message)
+    }
+
+    /// The write may have been applied (its answer was lost, or it failed in a
+    /// way that does not say): sending it again may apply it twice.
+    pub fn write_may_have_applied(message: impl Into<String>) -> ModuleError {
+        ModuleError::new(WRITE_MAY_HAVE_APPLIED_CODE, message)
+    }
+
     pub fn retryable(mut self, retryable: bool) -> ModuleError {
         self.retryable = retryable;
         self
@@ -173,4 +185,15 @@ pub fn to_js<T: Serialize>(value: &T) -> Answer<Js> {
 /// `bad_request`, worded `<method>: <problem>`.
 pub fn from_js<T: DeserializeOwned>(method: &str, params: &Js) -> Answer<T> {
     serde_json::from_str(&params.to_json()).map_err(|e| ModuleError::bad_request(format!("{method}: {e}")))
+}
+
+#[cfg(test)]
+mod write_failure_tests {
+    use super::*;
+
+    #[test]
+    fn the_two_write_failures_cross_as_their_codes_and_are_not_retryable() {
+        assert_eq!(ModuleError::write_not_applied("m").to_wire().to_json(), r#"{"code":"write_not_applied","message":"m","retryable":false}"#);
+        assert_eq!(ModuleError::write_may_have_applied("m").to_wire().to_json(), r#"{"code":"write_may_have_applied","message":"m","retryable":false}"#);
+    }
 }

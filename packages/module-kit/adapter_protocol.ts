@@ -33,11 +33,12 @@
 // serve-module does) — a URL of the server's own for the stream the adapter
 // resolves. Otherwise a ref without one answers `method_not_implemented`.
 
-import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOCOL_VERSION, METHODS, PROTOCOL_VERSION, protocolMinorOf, RpcRequest } from 'engine-contracts';
+import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOCOL_VERSION, METHODS, PROTOCOL_VERSION, protocolMinorOf, RpcRequest, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE } from 'engine-contracts';
 
 import type { z } from 'zod';
 import type { Adapter } from 'module-runtime/adapter';
 import type { ServedFile } from './served_files';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from './write_outcome';
 import type { MethodName, RpcErrorShape, RpcResponseShape, WireCredentialShape, WireHostLimitsDoorShape } from 'engine-contracts';
 
 /**
@@ -388,6 +389,10 @@ export function thrownFor(error: RpcErrorShape): Error {
       return new AdapterBadRequestError(error.message);
     case CREDENTIAL_REFUSED_CODE:
       return new CredentialRefusedError(error.message);
+    case WRITE_NOT_APPLIED_CODE:
+      return new WriteNotAppliedError(error.message);
+    case WRITE_MAY_HAVE_APPLIED_CODE:
+      return new WriteMayHaveAppliedError(error.message);
     case 'adapter_error':
       return new Error(error.message);
     default:
@@ -402,7 +407,20 @@ export function thrownFor(error: RpcErrorShape): Error {
 export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (err instanceof AdapterBadRequestError) return errorEnvelope('bad_request', `${method}: ${err.message}`, false);
   if (err instanceof CredentialRefusedError) return errorEnvelope(CREDENTIAL_REFUSED_CODE, err.message, false);
+  const write = writeErrorUnder(err);
+  if (write !== undefined) return errorEnvelope(write.code, err instanceof Error ? err.message : String(err), false);
   return errorEnvelope('adapter_error', err instanceof Error ? err.message : String(err), true);
+}
+
+/** The first write error on `err` or its `cause` chain (as deep as
+ *  `networkErrorCode` looks), so a module that wraps the helper's error in its
+ *  own keeps the distinction. */
+function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE } | undefined {
+  for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
+    if (e instanceof WriteNotAppliedError) return { code: WRITE_NOT_APPLIED_CODE };
+    if (e instanceof WriteMayHaveAppliedError) return { code: WRITE_MAY_HAVE_APPLIED_CODE };
+  }
+  return undefined;
 }
 
 /**

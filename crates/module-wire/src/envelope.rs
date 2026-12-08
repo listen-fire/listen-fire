@@ -68,6 +68,12 @@ pub const ADAPTER_TEAM_HEADER: &str = "x-listen-fire-team";
 /// The error code a module answers when the provider refused the request's
 /// credential (`CREDENTIAL_REFUSED_CODE`): refreshed and retried once.
 pub const CREDENTIAL_REFUSED_CODE: &str = "credential_refused";
+/// A write the vendor refused or never received: nothing changed there, and
+/// sending it again is safe.
+pub const WRITE_NOT_APPLIED_CODE: &str = "write_not_applied";
+/// A write that may have reached the vendor (its answer was lost, or it failed
+/// in a way that does not say): sending it again may apply it twice.
+pub const WRITE_MAY_HAVE_APPLIED_CODE: &str = "write_may_have_applied";
 /// An unknown method, or one the module does not implement.
 pub const METHOD_NOT_IMPLEMENTED_CODE: &str = "method_not_implemented";
 /// The module's own code failed.
