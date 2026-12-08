@@ -1202,6 +1202,7 @@ impl Parser {
             "fail" if self.followed_by_call("fail") => {
                 return Ok(Statement::Error(self.parse_error_statement("fail")?));
             }
+            "fire" if self.at_fire_statement() => return Ok(Statement::Fire(self.parse_fire_statement()?)),
             "extract" => {
                 return self.fail_at("An 'extract' must be bound to a name — write `name = extract from […] { … }`", start);
             }
@@ -3699,6 +3700,36 @@ impl Parser {
         called
     }
 
+    /// Is the parser at `fire Name(`? `fire` is not reserved, so `fire = 1`
+    /// and a function called `fire` keep their meaning. Restores the position.
+    fn at_fire_statement(&mut self) -> bool {
+        let save = self.pos;
+        self.pos += "fire".len();
+        let spaced = self.is(' ') || self.is('\t');
+        self.skip_inline_ws();
+        let fires = spaced
+            && self.peek().is_some_and(|c| is_ident_start(c) || c == unit('`'))
+            && self.read_name("a name").is_ok()
+            && {
+                self.skip_inline_ws();
+                self.is('(')
+            };
+        self.pos = save;
+        fires
+    }
+
+    /// `fire Decide(deal, 2)`.
+    fn parse_fire_statement(&mut self) -> SResult<FireStatement> {
+        let start = self.pos;
+        self.pos += "fire".len();
+        self.skip_inline_ws();
+        let callee_start = self.pos;
+        let callee = self.read_name("a function name")?;
+        self.skip_inline_ws();
+        let call = self.parse_call_statement(callee, callee_start)?;
+        Ok(FireStatement { call, span: self.span_from(start) })
+    }
+
     /// Is the parser at `{ … }.name` — the retired inline block? Found by
     /// scanning to the matching brace; an unbalanced brace is "no".
     fn at_retired_inline_block(&mut self) -> bool {
@@ -5142,6 +5173,31 @@ mod tests {
             Ok(ast) => panic!("{source:?} parsed: {ast}"),
             Err(e) => e,
         }
+    }
+
+    #[test]
+    fn fire_wraps_a_call() {
+        let p = program("function a() { fire Decide(deal, 2) }\nfunction Decide(d: <text>, n: <number>) { }");
+        let fire = &p["statements"][0]["body"][0];
+        assert_eq!(fire["kind"], "fire");
+        assert_eq!(fire["call"]["callee"], "Decide");
+        assert_eq!(fire["call"]["args"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn fire_stays_an_ordinary_name() {
+        program("function a() { fire = 1 }");
+        program("function fire(x: <text>) { }\nfunction a() { fire(\"x\") }");
+    }
+
+    #[test]
+    fn fire_is_a_statement_not_a_value() {
+        // A bound value is an expression slot, and the expression grammar
+        // refuses `fire`; the statement parse only keeps the text.
+        let p = crate::parse_program_eager("function a() { x = fire Decide() }\nfunction Decide() { }").unwrap();
+        let value = &p["statements"][0]["body"][0]["value"]["expr"];
+        assert_eq!(p["statements"][0]["body"][0]["kind"], "assign");
+        assert!(value.get("error").is_some(), "{value}");
     }
 
     #[test]

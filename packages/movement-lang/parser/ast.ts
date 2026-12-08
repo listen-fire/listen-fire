@@ -158,6 +158,7 @@ export type Statement =
   | WriteStatement
   | MatchStatement
   | CallStatement
+  | FireStatement
   | BlockStatement
   | LinkStatement
   | UnlinkStatement
@@ -1227,6 +1228,16 @@ export interface CallStatement {
    * a named call (`f(x: …)`) is never a built-in's.
    */
   expression?: ExprSlot;
+  span: Span;
+}
+
+/**
+ * `fire Name(args)` — starts a new run of a function and carries on. The call
+ * inside is read like any other call; `fire` is not a reserved word.
+ */
+export interface FireStatement {
+  kind: 'fire';
+  call: CallStatement;
   span: Span;
 }
 
