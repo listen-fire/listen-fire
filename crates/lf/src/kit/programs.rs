@@ -1,0 +1,405 @@
+//! The programs the kit runs: one it writes from the module's own description,
+//! reading every collection and following every link, and the author's write
+//! programs from the module's folder.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+
+use crate::json::Js;
+
+use super::tool::CREDENTIAL;
+
+pub const READ_FUNCTION: &str = "kit_reads";
+
+/// How many links the read program follows away from a collection's record.
+const MOST_HOPS: usize = 3;
+
+pub struct ReadPlan {
+    pub collections: Vec<CollectionRead>,
+    /// The record types a program can create.
+    pub writable: Vec<String>,
+    /// Links of record types the read program cannot follow.
+    pub unfollowed: Vec<Unfollowed>,
+}
+
+pub struct CollectionRead {
+    pub name: String,
+    pub record: RecordRead,
+}
+
+pub struct RecordRead {
+    pub type_name: String,
+    pub fields: Vec<String>,
+    pub links: Vec<LinkRead>,
+}
+
+pub struct LinkRead {
+    pub name: String,
+    /// `None` where the target type is read in full elsewhere in the plan.
+    pub expanded: Option<RecordRead>,
+}
+
+pub struct Unfollowed {
+    pub type_name: String,
+    pub link: String,
+    pub why: String,
+}
+
+pub struct WriteProgram {
+    pub function: String,
+    pub source: String,
+}
+
+pub struct ConnectLine<'a> {
+    pub module: &'a str,
+    /// Written after `using kit_test`, such as `{ base: "Ops" }`.
+    pub with: Option<&'a str>,
+}
+
+struct TypeShape {
+    fields: Vec<String>,
+    /// Readable edges only: name and target.
+    edges: Vec<(String, String)>,
+}
+
+struct Shapes {
+    /// In the order the description lists them.
+    order: Vec<String>,
+    types: HashMap<String, TypeShape>,
+    /// Readable collections only: name and target.
+    collections: Vec<(String, String)>,
+    writable: Vec<String>,
+}
+
+/// From `modules show <module> --json`, for a module that describes its own types.
+pub fn read_plan_of_module(show: &Js) -> Result<ReadPlan, String> {
+    let source = show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str);
+    if source != Some("module") {
+        let why = show.get("schema").and_then(|s| s.get("why")).and_then(Js::as_str).map(|why| format!(": {why}")).unwrap_or_default();
+        return Err(format!("the module's types were not read from the module (schema.source is {}){why}", source.unwrap_or("missing")));
+    }
+    let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![] };
+    for record in list(show, "records")? {
+        let name = text(record, "name", "a record")?;
+        let fields = list(record, "fields")?.iter().map(|f| text(f, "name", "a field")).collect::<Result<_, _>>()?;
+        let edges = list(record, "edges")?
+            .iter()
+            .filter(|e| !Js::is_false(e.get("readable")))
+            .map(|e| Ok((text(e, "name", "an edge")?, text(e, "target", "an edge")?)))
+            .collect::<Result<_, String>>()?;
+        shapes.order.push(name.clone());
+        shapes.types.insert(name, TypeShape { fields, edges });
+    }
+    for collection in list(show, "collections")?.iter().filter(|c| !Js::is_false(c.get("readable"))) {
+        shapes.collections.push((text(collection, "name", "a collection")?, text(collection, "target", "a collection")?));
+    }
+    for write in list(show, "writes")? {
+        let target = text(write, "target", "a write")?;
+        if !shapes.writable.contains(&target) {
+            shapes.writable.push(target);
+        }
+    }
+    Ok(plan_of(&shapes))
+}
+
+/// From `catalog --json`, for a module whose types come from the connected account.
+/// `adapter` is the connection's key under `adapters`.
+pub fn read_plan_of_catalog(snapshot: &Js, adapter: &str) -> Result<ReadPlan, String> {
+    let entry = snapshot.get("adapters").and_then(|a| a.get(adapter)).ok_or_else(|| format!("the catalog has no connection {adapter}"))?;
+    let Some(Js::Obj(schemas)) = entry.get("schemas") else { return Err(format!("the catalog's {adapter} has no schemas")) };
+    let schema = match schemas.get(CREDENTIAL) {
+        Some(schema) => schema,
+        None if schemas.len() == 1 => schemas.values().next().ok_or("unreachable: one schema")?,
+        None => return Err(format!("the catalog's {adapter} has no schema for the credential {CREDENTIAL}")),
+    };
+    let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![] };
+    if let Some(Js::Obj(positions)) = schema.get("positions") {
+        for (name, position) in positions {
+            let fields = match position.get("properties") {
+                Some(Js::Obj(properties)) => properties.keys().cloned().collect(),
+                _ => vec![],
+            };
+            let edges = match position.get("edges") {
+                Some(Js::Obj(edges)) => edges
+                    .iter()
+                    .filter(|(_, e)| !Js::is_false(e.get("readable")))
+                    .map(|(edge, e)| Ok((edge.clone(), text(e, "target", "an edge")?)))
+                    .collect::<Result<_, String>>()?,
+                _ => vec![],
+            };
+            shapes.order.push(name.clone());
+            shapes.types.insert(name.clone(), TypeShape { fields, edges });
+        }
+    }
+    if let Some(Js::Obj(collections)) = schema.get("collections") {
+        for (name, collection) in collections.iter().filter(|(_, c)| !Js::is_false(c.get("readable"))) {
+            shapes.collections.push((name.clone(), text(collection, "target", "a collection")?));
+        }
+    }
+    if let Some(Js::Obj(roots)) = schema.get("writableRoots") {
+        shapes.writable = roots.keys().cloned().collect();
+    }
+    Ok(plan_of(&shapes))
+}
+
+fn list<'a>(value: &'a Js, key: &str) -> Result<&'a [Js], String> {
+    value.get(key).and_then(Js::as_array).ok_or_else(|| format!("the module's description has no list {key}"))
+}
+
+fn text(value: &Js, key: &str, what: &str) -> Result<String, String> {
+    value.get(key).and_then(Js::as_str).map(str::to_string).ok_or_else(|| format!("{what} in the module's description has no {key}"))
+}
+
+#[derive(PartialEq)]
+enum Expander {
+    Collection(String),
+    Link { from: String, link: String },
+}
+
+/// Breadth first from every collection: each type is read in full where it is
+/// first reached, and its links followed there, up to `MOST_HOPS` away.
+fn plan_of(shapes: &Shapes) -> ReadPlan {
+    let mut reached: HashMap<&str, (Expander, usize)> = HashMap::new();
+    let mut queue = VecDeque::new();
+    for (name, target) in &shapes.collections {
+        if !reached.contains_key(target.as_str()) {
+            reached.insert(target, (Expander::Collection(name.clone()), 0));
+            queue.push_back(target.as_str());
+        }
+    }
+    while let Some(type_name) = queue.pop_front() {
+        let hops = reached[type_name].1;
+        let Some(shape) = shapes.types.get(type_name).filter(|_| hops < MOST_HOPS) else { continue };
+        for (link, target) in &shape.edges {
+            if !reached.contains_key(target.as_str()) {
+                reached.insert(target, (Expander::Link { from: type_name.to_string(), link: link.clone() }, hops + 1));
+                queue.push_back(target.as_str());
+            }
+        }
+    }
+
+    let read = |type_name: &str, hops: usize| record_read(shapes, &reached, type_name, hops);
+    let collections = shapes
+        .collections
+        .iter()
+        .map(|(name, target)| {
+            let first = reached.get(target.as_str()).is_some_and(|(by, _)| *by == Expander::Collection(name.clone()));
+            let record = if first { read(target, 0) } else { RecordRead { links: vec![], ..read(target, MOST_HOPS) } };
+            CollectionRead { name: name.clone(), record }
+        })
+        .collect();
+    let mut unfollowed = Vec::new();
+    for type_name in &shapes.order {
+        let why = match reached.get(type_name.as_str()) {
+            None => format!("no collection reaches {type_name}"),
+            Some((_, hops)) if *hops >= MOST_HOPS => format!("{type_name} is more than {MOST_HOPS} links from every collection"),
+            Some(_) => continue,
+        };
+        for (link, _) in &shapes.types[type_name].edges {
+            unfollowed.push(Unfollowed { type_name: type_name.clone(), link: link.clone(), why: why.clone() });
+        }
+    }
+    ReadPlan { collections, writable: shapes.writable.clone(), unfollowed }
+}
+
+fn record_read(shapes: &Shapes, reached: &HashMap<&str, (Expander, usize)>, type_name: &str, hops: usize) -> RecordRead {
+    let Some(shape) = shapes.types.get(type_name) else { return RecordRead { type_name: type_name.to_string(), fields: vec![], links: vec![] } };
+    let links = if hops >= MOST_HOPS {
+        vec![]
+    } else {
+        shape
+            .edges
+            .iter()
+            .map(|(link, target)| {
+                let expands_here = reached.get(target.as_str()).is_some_and(|(by, _)| matches!(by, Expander::Link { from, link: via } if from == type_name && via == link));
+                LinkRead { name: link.clone(), expanded: expands_here.then(|| record_read(shapes, reached, target, hops + 1)) }
+            })
+            .collect()
+    };
+    // A link is what coverage looks for, so a field of the same name gives way to it.
+    let fields = shape.fields.iter().filter(|field| !links.iter().any(|l: &LinkRead| &l.name == *field)).cloned().collect();
+    RecordRead { type_name: type_name.to_string(), fields, links }
+}
+
+/// A name as a program writes it: backticked unless it is a plain word the language leaves free.
+fn name(text: &str) -> String {
+    let plain = text.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !movement_parser::lexer::KEYWORDS.contains(&text.to_ascii_uppercase().as_str());
+    if plain { text.to_string() } else { format!("`{text}`") }
+}
+
+pub fn read_program(plan: &ReadPlan, connect: &ConnectLine<'_>) -> String {
+    let with = connect.with.map(|with| format!(" {with}")).unwrap_or_default();
+    let mut out = format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {READ_FUNCTION}(run: <manual-[:Invocations]->>) {{\n", connect.module);
+    let mut names = Names(0);
+    let mut returned = Vec::new();
+    for collection in &plan.collections {
+        let list = names.next("l");
+        let walk = format!("c-[{{r}}:{}]->", name(&collection.name));
+        out.push_str(&format!("  {list} = "));
+        walked(&mut out, &mut names, &walk, Some(&collection.record), 1);
+        returned.push(format!("{}: {list}", name(&collection.name)));
+    }
+    out.push_str(&format!("  return {{ {} }}\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", returned.join(", ")));
+    out
+}
+
+struct Names(usize);
+
+impl Names {
+    fn next(&mut self, prefix: &str) -> String {
+        self.0 += 1;
+        format!("{prefix}{}", self.0)
+    }
+}
+
+/// `<walk> { … return { … } }`, ending the line; `{r}` in `walk` is the record's name.
+fn walked(out: &mut String, names: &mut Names, walk: &str, record: Option<&RecordRead>, depth: usize) {
+    let r = names.next("r");
+    let indent = "  ".repeat(depth + 1);
+    out.push_str(&format!("{} {{\n", walk.replace("{r}", &r)));
+    let mut members = Vec::new();
+    if let Some(record) = record {
+        members.extend(record.fields.iter().map(|field| format!("{}: {r}.{}", name(field), name(field))));
+        for link in &record.links {
+            let list = names.next("l");
+            out.push_str(&format!("{indent}{list} = "));
+            walked(out, names, &format!("{r}-[{{r}}:{}]->", name(&link.name)), link.expanded.as_ref(), depth + 1);
+            members.push(format!("{}: {list}", name(&link.name)));
+        }
+    }
+    let value = if members.is_empty() { "true".to_string() } else { format!("{{ {} }}", members.join(", ")) };
+    out.push_str(&format!("{indent}return {value}\n{}}}\n", "  ".repeat(depth)));
+}
+
+/// Each `<name>.mvt` in `folder`, in name order; its function is `<name>`. No folder is no programs.
+pub fn write_programs(folder: &Path) -> Result<Vec<WriteProgram>, String> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("cannot read {}: {e}", folder.display())),
+    };
+    let mut programs = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| format!("cannot read {}: {e}", folder.display()))?.path();
+        let Some(function) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".mvt")) else { continue };
+        if function == READ_FUNCTION {
+            return Err(format!("{} is named as the kit's own read program; rename it", path.display()));
+        }
+        let source = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        programs.push(WriteProgram { function: function.to_string(), source });
+    }
+    programs.sort_by(|a, b| a.function.cmp(&b.function));
+    Ok(programs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn show(json: &str) -> Js {
+        Js::parse(json.as_bytes()).unwrap()
+    }
+
+    const DEALS: &str = r#"{"module":"@lf/crm","schema":{"source":"module"},
+        "collections":[{"name":"Deals","target":"Deal","readable":true,"listenable":false}],
+        "records":[
+          {"name":"Deal","fields":[{"name":"Title","type":"text"}],"pinned":[],"edges":[
+            {"name":"Person","target":"Person","readable":true,"listenable":false},
+            {"name":"Organization","target":"Organization","readable":true,"listenable":false}]},
+          {"name":"Person","fields":[{"name":"Full Name","type":"text"}],"pinned":[],"edges":[
+            {"name":"Organization","target":"Organization","readable":true,"listenable":false}]},
+          {"name":"Organization","fields":[{"name":"Name","type":"text"}],"pinned":[],"edges":[]},
+          {"name":"Note","fields":[{"name":"Text","type":"text"}],"pinned":[],"edges":[
+            {"name":"Deal","target":"Deal","readable":true,"listenable":false}]}],
+        "writes":[{"along":"the connection's Deals","target":"Deal","fields":[]}]}"#;
+
+    #[test]
+    fn a_plan_follows_each_link_once_breadth_first() {
+        let plan = read_plan_of_module(&show(DEALS)).unwrap();
+        assert_eq!(plan.collections.len(), 1);
+        let deal = &plan.collections[0].record;
+        assert_eq!(deal.type_name, "Deal");
+        let [person, organization] = &deal.links[..] else { panic!("Deal has two links") };
+        assert_eq!(organization.expanded.as_ref().map(|r| r.fields.clone()), Some(vec!["Name".to_string()]));
+        let person = person.expanded.as_ref().expect("Person read under Deal");
+        assert_eq!(person.links[0].name, "Organization");
+        assert!(person.links[0].expanded.is_none(), "Organization is read in full under Deal, not again under Person");
+        assert_eq!(plan.writable, vec!["Deal".to_string()]);
+        let unfollowed: Vec<String> = plan.unfollowed.iter().map(|u| format!("{} {}: {}", u.type_name, u.link, u.why)).collect();
+        assert_eq!(unfollowed, vec!["Note Deal: no collection reaches Note".to_string()]);
+    }
+
+    #[test]
+    fn names_with_spaces_are_quoted() {
+        let plan = read_plan_of_module(&show(DEALS)).unwrap();
+        let program = read_program(&plan, &ConnectLine { module: "@lf/crm", with: Some("{ base: \"Ops\" }") });
+        assert!(program.contains("r.`Full Name`") || program.contains(".`Full Name`"), "{program}");
+        assert!(program.contains("`Full Name`: r"), "{program}");
+        assert!(program.starts_with("c = connect `@lf/crm` using kit_test { base: \"Ops\" }\n"), "{program}");
+        assert!(program.contains("function kit_reads(run: <manual-[:Invocations]->>)"), "{program}");
+        assert!(program.contains("return { Deals: l1 }"), "{program}");
+    }
+
+    #[test]
+    fn a_plan_stops_three_links_from_a_collection() {
+        let chain = r#"{"schema":{"source":"module"},
+            "collections":[{"name":"As","target":"A","readable":true}],
+            "records":[
+              {"name":"A","fields":[],"edges":[{"name":"B","target":"B","readable":true}]},
+              {"name":"B","fields":[],"edges":[{"name":"C","target":"C","readable":true}]},
+              {"name":"C","fields":[],"edges":[{"name":"D","target":"D","readable":true}]},
+              {"name":"D","fields":[{"name":"X","type":"text"}],"edges":[{"name":"E","target":"E","readable":true}]},
+              {"name":"E","fields":[],"edges":[]}],
+            "writes":[]}"#;
+        let plan = read_plan_of_module(&show(chain)).unwrap();
+        let d = plan.collections[0].record.links[0].expanded.as_ref().unwrap().links[0].expanded.as_ref().unwrap().links[0].expanded.as_ref().unwrap();
+        assert_eq!(d.type_name, "D");
+        assert!(d.links.is_empty());
+        assert_eq!(plan.unfollowed.iter().map(|u| u.why.as_str()).collect::<Vec<_>>(), vec!["D is more than 3 links from every collection"]);
+    }
+
+    #[test]
+    fn an_unreadable_collection_or_edge_is_left_out() {
+        let doc = r#"{"schema":{"source":"module"},
+            "collections":[{"name":"Things","target":"Thing","readable":true},{"name":"Events","target":"Thing","readable":false}],
+            "records":[{"name":"Thing","fields":[],"edges":[{"name":"Changes","target":"Thing","readable":false}]}],
+            "writes":[]}"#;
+        let plan = read_plan_of_module(&show(doc)).unwrap();
+        assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Things"]);
+        assert!(plan.collections[0].record.links.is_empty());
+    }
+
+    #[test]
+    fn a_catalog_schema_makes_the_same_plan() {
+        let snapshot = r#"{"adapters":{"crm":{"package":"@lf/crm","schemas":{"kit_test":{
+            "positions":{"Deal":{"properties":{"Title":"text"},"edges":{"Person":{"target":"Person"}}},"Person":{"properties":{"Name":"text"},"edges":{}}},
+            "collections":{"Deals":{"target":"Deal"},"Feed":{"target":"Deal","readable":false}},
+            "writableRoots":{"Deal":{"fields":{}}}}}}}}"#;
+        let plan = read_plan_of_catalog(&show(snapshot), "crm").unwrap();
+        assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Deals"]);
+        assert_eq!(plan.collections[0].record.links[0].expanded.as_ref().unwrap().fields, vec!["Name".to_string()]);
+        assert_eq!(plan.writable, vec!["Deal".to_string()]);
+    }
+
+    #[test]
+    fn a_module_whose_types_were_not_read_says_why() {
+        let error = read_plan_of_module(&show(r#"{"schema":{"source":"unread","why":"it did not start"}}"#)).err().unwrap();
+        assert!(error.contains("unread") && error.contains("it did not start"), "{error}");
+    }
+
+    #[test]
+    fn a_write_programs_function_is_its_file_name() {
+        let folder = std::env::temp_dir().join(format!("lf-kit-writes-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("make_person.mvt"), "// person\n").unwrap();
+        std::fs::write(folder.join("create_deal.mvt"), "// deal\n").unwrap();
+        std::fs::write(folder.join("notes.txt"), "not a program").unwrap();
+        let programs = write_programs(&folder).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(programs.iter().map(|p| p.function.as_str()).collect::<Vec<_>>(), vec!["create_deal", "make_person"]);
+        assert_eq!(programs[0].source, "// deal\n");
+        assert!(write_programs(Path::new("/no/such/kit-writes")).unwrap().is_empty());
+    }
+}

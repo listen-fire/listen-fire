@@ -3,14 +3,15 @@
 // Run with LF_MODULES_DIR set to test-modules.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
-import { lf as lfSync } from './example';
+import { lf as lfSync, lfCommand } from './example';
 import { lf, ok } from './interactive';
 
 const REPO = resolve(__dirname, '../../../..');
@@ -58,4 +59,46 @@ test('the fixture connects, checks and runs against its fake', async () => {
   } finally {
     fake.stop();
   }
+});
+
+/** `listen-fire modules test @lf/kit-fixture <args>`, with the vendor's description already in a fresh cache. */
+function kit(args: string[], env: Record<string, string> = {}): { code: number; out: string } {
+  const cache = mkdtempSync(join(tmpdir(), 'lf-kit-cache-'));
+  const description = readFileSync(join(FIXTURE, 'openapi.yaml'));
+  mkdirSync(join(cache, 'descriptions'));
+  copyFileSync(join(FIXTURE, 'openapi.yaml'), join(cache, 'descriptions', createHash('sha256').update(description).digest('hex')));
+  const [bin, argv] = lfCommand(['modules', 'test', '@lf/kit-fixture', ...args]);
+  const ran = spawnSync(bin, argv, { cwd: FIXTURE, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', LF_MODULES_DIR: join(REPO, 'test-modules'), LF_CACHE_DIR: cache, ...env } });
+  rmSync(cache, { recursive: true, force: true });
+  return { code: ran.status ?? -1, out: `${ran.stdout}${ran.stderr}` };
+}
+
+const REPORT = join(FIXTURE, 'kit-report.json');
+
+function reportOk(): unknown {
+  assert.ok(existsSync(REPORT), 'the kit wrote no kit-report.json');
+  const report: unknown = JSON.parse(readFileSync(REPORT, 'utf8'));
+  return typeof report === 'object' && report !== null ? Reflect.get(report, 'ok') : undefined;
+}
+
+test("the fixture's clean pass covers everything and writes its report", () => {
+  rmSync(REPORT, { force: true });
+  const ran = kit([]);
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /covered\s+2 of 2 collections, 1 of 1 links, 1 of 1 creates/);
+  assert.match(ran.out, /clean run\s+pass/);
+  assert.equal(reportOk(), true);
+});
+
+test('a module that reads only the first page fails by name', () => {
+  const ran = kit(['--setting', 'fault=first-page-only']);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /FAIL  no list needed a second page/);
+  assert.equal(reportOk(), false);
+});
+
+test('a run that reports a write it never sent fails by name', () => {
+  const ran = kit(['--setting', 'fault=phantom-write']);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /FAIL  create_thing: the run says it wrote, but no write reached the vendor/);
 });

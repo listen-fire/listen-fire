@@ -1,0 +1,223 @@
+//! Whether the clean run touched everything: each collection read, each link
+//! followed, each writable type created, and one list long enough to page.
+
+use std::collections::BTreeSet;
+
+use super::compare::RunResult;
+use super::programs::{ReadPlan, RecordRead};
+use super::proxy::Exchange;
+use crate::json::Js;
+
+/// One program's run, with every message it sent through the proxy.
+pub struct ProgramRun {
+    pub program: String,
+    pub result: RunResult,
+    pub exchanges: Vec<Exchange>,
+}
+
+pub struct CleanRun {
+    pub reads: ProgramRun,
+    pub writes: Vec<ProgramRun>,
+    /// Where the author keeps write programs, as a failure names it.
+    pub writes_folder: String,
+}
+
+pub struct Coverage {
+    pub collections: Count,
+    pub links: Count,
+    pub writes: Count,
+    pub second_page: bool,
+    pub failures: Vec<String>,
+}
+
+pub struct Count {
+    pub done: usize,
+    pub of: usize,
+}
+
+impl Coverage {
+    pub fn of(plan: &ReadPlan, clean: &CleanRun) -> Coverage {
+        let mut failures = Vec::new();
+        let returned = &clean.reads.result.returned;
+
+        let mut collections_done = 0;
+        let mut links = Links::default();
+        for collection in &plan.collections {
+            let records = returned.get(&collection.name).and_then(Js::as_array).unwrap_or_default();
+            if records.is_empty() {
+                failures.push(format!("collection {} read nothing: seed the fake with some", collection.name));
+            } else {
+                collections_done += 1;
+            }
+            links.walk(&collection.record, records);
+        }
+        for (type_name, link) in &links.followed {
+            if !links.landed.contains(&(type_name.clone(), link.clone())) {
+                failures.push(format!("link {link} of {type_name} landed nothing: seed the fake so it does"));
+            }
+        }
+        for unfollowed in &plan.unfollowed {
+            failures.push(format!("link {} of {} was never followed: {}", unfollowed.link, unfollowed.type_name, unfollowed.why));
+        }
+
+        let created: BTreeSet<&str> = clean
+            .writes
+            .iter()
+            .flat_map(|run| &run.result.write_records)
+            .filter(|record| Js::is_true(record.get("committed")) && record.get("action").and_then(Js::as_str) == Some("create"))
+            .filter_map(|record| record.get("recordType").and_then(Js::as_str))
+            .collect();
+        let mut writes_done = 0;
+        for writable in &plan.writable {
+            if created.contains(writable.as_str()) {
+                writes_done += 1;
+            } else {
+                failures.push(format!("nothing created a {writable}: add a program to {}", clean.writes_folder));
+            }
+        }
+
+        let second_page = std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges));
+        if !second_page {
+            failures.push("no list needed a second page: seed more records than one page holds".into());
+        }
+
+        Coverage {
+            collections: Count { done: collections_done, of: plan.collections.len() },
+            links: Count { done: links.landed.len(), of: links.followed.len() + plan.unfollowed.len() },
+            writes: Count { done: writes_done, of: plan.writable.len() },
+            second_page,
+            failures,
+        }
+    }
+}
+
+/// Each link as (record type, link name).
+#[derive(Default)]
+struct Links {
+    followed: BTreeSet<(String, String)>,
+    landed: BTreeSet<(String, String)>,
+}
+
+impl Links {
+    fn walk(&mut self, record: &RecordRead, values: &[Js]) {
+        for link in &record.links {
+            let key = (record.type_name.clone(), link.name.clone());
+            self.followed.insert(key.clone());
+            let landed: Vec<Js> = values.iter().filter_map(|value| value.get(&link.name).and_then(Js::as_array)).flatten().cloned().collect();
+            if !landed.is_empty() {
+                self.landed.insert(key);
+            }
+            if let Some(expanded) = &link.expanded {
+                self.walk(expanded, &landed);
+            }
+        }
+    }
+}
+
+/// Two requests to one method and path with different queries: the module asked for a next page.
+fn paged(exchanges: &[Exchange]) -> bool {
+    let mut seen: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
+    for exchange in exchanges {
+        seen.insert((&exchange.method, &exchange.path, &exchange.query));
+    }
+    seen.iter().zip(seen.iter().skip(1)).any(|(a, b)| a.0 == b.0 && a.1 == b.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::compare::tests::run_returning;
+    use crate::kit::passes::tests::{exchange, passed};
+    use crate::kit::programs::read_plan_of_module;
+
+    const THINGS: &str = r#"{"schema":{"source":"module"},
+        "collections":[{"name":"Things","target":"Thing","readable":true},{"name":"People","target":"Person","readable":true}],
+        "records":[
+          {"name":"Thing","fields":[{"name":"Name","type":"text"}],"edges":[{"name":"Owner","target":"Person","readable":true}]},
+          {"name":"Person","fields":[{"name":"Name","type":"text"}],"edges":[]},
+          {"name":"Tag","fields":[],"edges":[{"name":"Things","target":"Thing","readable":true}]}],
+        "writes":[{"along":"the connection's Things","target":"Thing","fields":[]}]}"#;
+
+    const ALL_READ: &str = r#"{"Things":[{"Name":"Anvil","Owner":[true]},{"Name":"Drill","Owner":[]}],"People":[{"Name":"Ada"}]}"#;
+
+    fn plan() -> ReadPlan {
+        read_plan_of_module(&Js::parse(THINGS.as_bytes()).unwrap()).unwrap()
+    }
+
+    fn program(name: &str, result: RunResult, exchanges: Vec<Exchange>) -> ProgramRun {
+        ProgramRun { program: name.into(), result, exchanges }
+    }
+
+    fn paging() -> Vec<Exchange> {
+        vec![exchange("GET", "/v1/things", "", passed(200)), exchange("GET", "/v1/things", "cursor=2", passed(200))]
+    }
+
+    fn created_thing() -> ProgramRun {
+        let result = RunResult { write_records: vec![Js::parse(br#"{"recordType":"Thing","action":"create","committed":true}"#).unwrap()], ..run_returning("null") };
+        program("create_thing", result, vec![exchange("POST", "/v1/things", "", passed(201))])
+    }
+
+    fn clean(returned: &str, reads: Vec<Exchange>, writes: Vec<ProgramRun>) -> CleanRun {
+        CleanRun { reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into() }
+    }
+
+    fn failures(clean: &CleanRun) -> Vec<String> {
+        Coverage::of(&plan(), clean).failures
+    }
+
+    const UNREACHED_TAG: &str = "link Things of Tag was never followed: no collection reaches Tag";
+
+    #[test]
+    fn a_full_clean_run_misses_only_what_no_collection_reaches() {
+        let coverage = Coverage::of(&plan(), &clean(ALL_READ, paging(), vec![created_thing()]));
+        assert_eq!(coverage.failures, vec![UNREACHED_TAG.to_string()]);
+        assert_eq!((coverage.collections.done, coverage.collections.of), (2, 2));
+        assert_eq!((coverage.links.done, coverage.links.of), (1, 2));
+        assert_eq!((coverage.writes.done, coverage.writes.of), (1, 1));
+        assert!(coverage.second_page);
+    }
+
+    #[test]
+    fn a_collection_that_read_nothing_fails_by_name() {
+        let failures = failures(&clean(r#"{"Things":[{"Name":"Anvil","Owner":[true]}],"People":[]}"#, paging(), vec![created_thing()]));
+        assert!(failures.contains(&"collection People read nothing: seed the fake with some".to_string()), "{failures:?}");
+    }
+
+    #[test]
+    fn a_link_that_landed_nothing_fails_by_name() {
+        let failures = failures(&clean(r#"{"Things":[{"Name":"Drill","Owner":[]}],"People":[{"Name":"Ada"}]}"#, paging(), vec![created_thing()]));
+        assert!(failures.contains(&"link Owner of Thing landed nothing: seed the fake so it does".to_string()), "{failures:?}");
+    }
+
+    #[test]
+    fn a_link_no_collection_reaches_fails_by_name() {
+        let failures = failures(&clean(ALL_READ, paging(), vec![created_thing()]));
+        assert!(failures.contains(&UNREACHED_TAG.to_string()), "{failures:?}");
+    }
+
+    #[test]
+    fn a_writable_type_nothing_created_fails_by_name() {
+        let failures = failures(&clean(ALL_READ, paging(), vec![]));
+        assert!(failures.contains(&"nothing created a Thing: add a program to kit-writes".to_string()), "{failures:?}");
+    }
+
+    #[test]
+    fn no_second_page_fails_by_name() {
+        let failures = failures(&clean(ALL_READ, vec![exchange("GET", "/v1/things", "", passed(200))], vec![created_thing()]));
+        assert!(failures.contains(&"no list needed a second page: seed more records than one page holds".to_string()), "{failures:?}");
+    }
+
+    #[test]
+    fn two_requests_to_one_path_with_different_queries_are_a_second_page() {
+        assert!(paged(&paging()));
+        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/people", "a=2", passed(200))]));
+        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/things", "a=1", passed(200))]));
+    }
+
+    #[test]
+    fn requests_of_two_runs_are_not_one_runs_pages() {
+        let reads = vec![exchange("GET", "/v1/things", "", passed(200))];
+        let write = program("create_thing", created_thing().result, vec![exchange("GET", "/v1/things", "cursor=2", passed(200))]);
+        assert!(!Coverage::of(&plan(), &clean(ALL_READ, reads, vec![write])).second_page);
+    }
+}

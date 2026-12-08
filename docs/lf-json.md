@@ -154,6 +154,34 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 - `connectNeeds` are the flags that `connect --yes` can't choose a default for.
 - `protocolMinor` is the minor version of adapter protocol 2 that the module needs its host to speak. It is `null` for a slot module.
 
+## `listen-fire modules test <module> --json`
+
+This runs the module test kit and prints its report, the same document it writes to `kit-report.json` in the module's folder. It exits 1 when the report has any failure.
+
+```json
+{ "module": "@lf/kit-fixture", "listenFire": "…", "ok": true, "failureCount": 0, "restsOn": null,
+  "coverage": { "collections": { "done": 2, "of": 2 }, "links": { "done": 1, "of": 1 }, "writes": { "done": 1, "of": 1 },
+    "secondPage": true, "failures": [] },
+  "messages": null,
+  "passes": [{ "pass": "clean", "programs": [{ "program": "kit_reads", "runId": "…", "ok": true, "failures": [], "note": null }] }] }
+```
+
+- `listenFire` is the version of the `listen-fire` that ran the kit.
+- `ok` is true when `failureCount` is 0. `failureCount` counts every failure in `coverage` and in `passes`.
+- `restsOn` says what the fake was checked against: `{ "source": "description", "url", "sha256" }` for the vendor's description, `{ "source": "shapes", "file", "recordedAt" }` for recorded shapes, or `{ "source": "documentation" }`. It is `null` when the fake was checked against nothing.
+- `coverage` is what the clean run reached:
+  - `collections` counts the collections a program can read, and how many returned at least one record.
+  - `links` counts the links of every record type, and how many landed on at least one record. The kit follows each link where its record type is first reached from a collection, up to three links away.
+  - `writes` counts the record types a program can create, and how many a write program created.
+  - `secondPage` is true when one run asked for the same list twice with different queries.
+  - `failures` names each one missed, with what to do about it.
+- `messages` counts the requests and answers checked against the vendor's description: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }] }`. It is `null` when there was nothing to check them against.
+- `passes` lists the runs, the clean run (`clean`) first. Each program is one run:
+  - `program` is its function: `kit_reads` is the program the kit writes to read every collection, and the others are the module's write programs.
+  - `runId` is the run, for `listen-fire runs show`. It is `null` for a program that did not run.
+  - `failures` says what went wrong, such as a failed run, or a run that says it wrote when no write reached the vendor. `ok` is true when it is empty.
+  - `note` says why a program was skipped, or `null`.
+
 ## `listen-fire credential list --json`
 
 `{ "credentials": [{ "name", "module", "binding", "declaredCredential", "kept", "expiresAt" }] }`. It never prints a secret value.
