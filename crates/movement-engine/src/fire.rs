@@ -1,7 +1,14 @@
-//! Whether the arguments a `fire` computed fit the function it names, as
-//! that function's file reads now. The firing run was written against an
-//! older text of the file; the run it starts runs on the current one. So
-//! before the runner creates that run it asks here, and a function that is
+//! `fire Name(arguments)`: a run asks its host to start a new run of a top
+//! level function (`Run::fire`), and whether the arguments it computed fit
+//! the function it names, as that function's file reads now (`fire_fits`).
+//!
+//! The firing run does not wait for the run it starts. The host answers
+//! with that run, or refuses: the firing run is at its host's cap, or the
+//! function no longer takes the arguments.
+//!
+//! The firing run was written against an older text of the function's
+//! file; the run it starts runs on the current one. So before the runner
+//! creates that run it asks `fire_fits`, and a function that is
 //! gone, or whose parameters have changed under the arguments, refuses the
 //! fire with a message for the author rather than starting a run that
 //! misreads them.
@@ -12,16 +19,83 @@
 //! (crate::run's `args`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
-use movement_parser::ast::{ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, ValueType, ValueTypeKey};
+use movement_parser::ast::{FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, ValueType, ValueTypeKey};
 use movement_checker::families::imports::ProgramLink;
 use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::util::form::form_of_text;
 use serde_json::Value as Json;
 
+use crate::bindings::{Binding, Scope};
+use crate::host::{self, runs::{Fired, Refusal}};
 use crate::js::Js;
+use crate::run::{Address, Failure, Run, Stop};
+use crate::trace::TraceEntry;
 use crate::listen_landing::{DeclaredPayload, FileScope, ValueKind, json_kind};
 use crate::park::{at, items, pairs, text};
+
+impl Run<'_> {
+    /// `fire Name(arguments)`: the arguments evaluated as a call evaluates
+    /// them, each written for the new run to stand on alone, and the host
+    /// asked to start that run; this one does not wait for it and binds
+    /// nothing. A rehearsal asks nothing: it runs on its own text, which the
+    /// checker has already held the arguments to. `path` is the statement's.
+    pub(crate) async fn fire(&self, fire: &FireStatement, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<(), Stop> {
+        let call = &fire.call;
+        let Some(Binding::Movement(target)) = scope.resolve(&call.callee) else {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{}' is not a function a fire can start — the checker should have caught this", call.callee),
+            )));
+        };
+        if !self.input.dry_run && !self.serves("runs.fire") {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_FIRE_UNSERVED",
+                format!("`fire {}(…)` asks the host to start a run, and this host starts none (it serves no runs.fire)", target.name),
+            )));
+        }
+        let (declaration, _) = self.declaration(&target)?;
+        let evaluated = self.argument_bindings(call, &declaration, &target.file, scope, at, &format!("{path}/call")).await?;
+        let arguments = crate::call::in_declared_order(&declaration, &evaluated)?;
+        let function = target.name.clone();
+        let run = if self.input.dry_run {
+            None
+        } else {
+            let args = arguments
+                .iter()
+                .map(|(_, binding)| crate::park::serialize_standing_alone(self, binding).map(|descriptor| crate::env::encode_plain(&descriptor)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Stop::Thrown)?;
+            let file = match &target.file {
+                crate::program::DeclaringFile::Root => None,
+                crate::program::DeclaringFile::Library(path) => Some(path.as_str()),
+            };
+            let answer = self.ask(host::runs::fire(self.segment(), file, &function, args, &at.encode())).await.map_err(Stop::Thrown)?;
+            match host::runs::fire_answer(answer.as_ref()) {
+                Some(Fired::Started(run)) => Some(run),
+                Some(Fired::Refused { refusal, message }) => {
+                    let code = match refusal {
+                        Refusal::Cap => "MOVENG_FIRE_CAP",
+                        Refusal::Missing => "MOVENG_FIRE_MISSING",
+                        Refusal::Misfit => "MOVENG_FIRE_MISFIT",
+                    };
+                    return Err(Stop::Thrown(Failure::engine(code, message)));
+                }
+                None => {
+                    let got = answer.as_ref().map_or(Js::Undefined, crate::env::js_of_json);
+                    return Err(Stop::Thrown(Failure::host_answer("runs.fire", "{ run } or { refused: \"cap\" | \"missing\" | \"misfit\", message }", &got)));
+                }
+            }
+        };
+        self.record_with(|recorder| TraceEntry::Fired {
+            function,
+            run,
+            arguments: recorder.args(&arguments).map(|named| named.into_iter().map(|(_, value)| value).collect()),
+        });
+        Ok(())
+    }
+}
 
 /// Why a fire does not start its run; the text is the message for the
 /// author.
@@ -707,5 +781,52 @@ mod tests {
         let source = "import { crm } from \"lib\"\nfunction Decide(c: <crm-[:Company]->>) {\n}\n";
         let message = misfit(fits_with(&[("lib", &library)], source, "Decide", &[record("crm", "team", "Company")]));
         assert_eq!(message, "Decide's parameter `c` takes a record of `crm`, which its file imports from \"lib\", and \"lib\" does not export `crm`");
+    }
+
+    /// A fire's argument is written so a new run can stand on it alone: the
+    /// firing run's trigger, and a record read off the trigger's source,
+    /// name the system they belong to (a park leaves that to the run it
+    /// resumes), and neither carries the waits the firing run opened.
+    #[test]
+    fn a_fired_record_names_its_system_and_carries_none_of_the_firing_run_s_waits() {
+        let source = format!("{CHAT}c = connect chat using team\nfunction Decide(c: <c-[:Company]->>) {{\n}}\n");
+        crate::run::with_bare_run("", |run| {
+            let graph = Rc::new(InstanceBinding { name: "c".into(), adapter_slug: "chat".into(), credential_name: Some("team".into()), construction_config: Vec::new(), schema: None });
+            let read = Rc::new(crate::traverse::Read {
+                instance: crate::host::Instance { id: "i1".into(), methods: Rc::new(Vec::new()) },
+                adapter_type: "chat".into(),
+                graph,
+                start_surface_type: None,
+                incoming: false,
+                edge_properties: false,
+                streams: false,
+                raw: false,
+            });
+            let position = Position::stable("chat", Some("Company".into()), "c1".into(), Js::Undefined);
+            *run.source.borrow_mut() = Some(Rc::new(crate::run::Source {
+                instance: read.instance.clone(),
+                adapter_type: "chat".into(),
+                instance_name: "c".into(),
+                position: position.clone(),
+                surface: Js::Undefined,
+                read: read.clone(),
+                address: None,
+            }));
+            let landed = Landed::new(position.to_js(), None, read);
+            landed.waits.borrow_mut().insert("Deals".into(), "wait-1".into());
+            let landed = Binding::Landed(Rc::new(landed));
+            let plain = |js: Js| crate::env::json_of_js(&js);
+            // A park is as it was: the source's record names no read, and keeps its waits.
+            let parked = plain(crate::park::serialize_alone(run, &landed).unwrap());
+            assert!(parked.get("read").is_none() && parked.get("waits").is_some(), "{parked}");
+            for (binding, what) in [(landed, "a record off the source"), (Binding::Event, "the trigger")] {
+                let sent = crate::park::serialize_standing_alone(run, &binding).unwrap();
+                let json = plain(sent.clone());
+                assert_eq!(json["kind"], json!("sourcePosition"), "{what}: {json}");
+                assert_eq!(json["read"]["instance"], json!({ "name": "c", "adapterSlug": "chat", "credentialName": "team" }), "{what}: {json}");
+                assert!(json.get("waits").is_none(), "{what}: {json}");
+                assert_eq!(fits(&source, "Decide", &[env::encode_plain(&sent)]), Ok(()), "{what}");
+            }
+        });
     }
 }

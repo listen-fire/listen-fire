@@ -118,36 +118,9 @@ impl Run<'_> {
             let entries = self.parameter_entries(declared_at, declaration.params.len()).await?;
             let file = self.scope_of_file(&declared_file).ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "no file scope for a movement call".into())))?;
             let callee = file.child();
-            // `argumentBindings`: a named argument the parameter it names, a
-            // positional one the parameter declared at its index; evaluated
-            // in the caller's source order, a later one for the same
-            // parameter replacing an earlier.
-            let mut evaluated: Vec<(String, Binding)> = Vec::new();
-            for (position, arg) in call.args.iter().enumerate() {
-                let param = arg.name().map(String::from).or_else(|| declaration.params.get(position).map(|p| p.name.clone()));
-                let Some(declared) = param.as_deref().and_then(|p| declaration.params.iter().find(|d| d.name == p)) else {
-                    let which = arg.name().map_or_else(|| "for this argument".to_string(), |n| format!("'{n}'"));
-                    return Err(Stop::Thrown(Failure::engine(
-                        "MOVENG_RUNTIME",
-                        format!("'{}' has no parameter {which} — the checker should have caught this", declaration.name),
-                    )));
-                };
-                // A parameter typed by a refinement names one the callee's file declares.
-                let takes_value = self.takes_value(declared.type_.as_ref(), &declared_file);
-                let bound = self.call_arg(arg, scope, at, &format!("{path}/args/{position}"), takes_value).await?;
-                match evaluated.iter_mut().find(|(p, _)| *p == declared.name) {
-                    Some(slot) => slot.1 = bound,
-                    None => evaluated.push((declared.name.clone(), bound)),
-                }
-            }
-            for param in &declaration.params {
-                let Some((_, binding)) = evaluated.iter().find(|(p, _)| *p == param.name) else {
-                    return Err(Stop::Thrown(Failure::engine(
-                        "MOVENG_RUNTIME",
-                        format!("'{}' call supplies no argument '{}' — the checker should have caught this", declaration.name, param.name),
-                    )));
-                };
-                callee.declare(param.name.clone(), binding.clone());
+            let evaluated = self.argument_bindings(call, &declaration, &declared_file, scope, at, path).await?;
+            for (name, binding) in in_declared_order(&declaration, &evaluated)? {
+                callee.declare(name, binding);
             }
             self.enter_parameters(entries, &declaration.params, &callee).await?;
             self.call_stack.borrow_mut().push(declaration.name.clone());
@@ -164,6 +137,40 @@ impl Run<'_> {
             self.trace_return(&name, &address, returned.as_ref());
             Ok(returned)
         })
+    }
+
+    /// `argumentBindings`: a named argument the parameter it names, a
+    /// positional one the parameter declared at its index; evaluated in the
+    /// caller's source order, a later one for the same parameter replacing
+    /// an earlier. `path` is the call's AST path.
+    pub(crate) async fn argument_bindings(
+        &self,
+        call: &CallStatement,
+        declaration: &MovementDeclaration,
+        declared_file: &program::DeclaringFile,
+        scope: &Rc<Scope>,
+        at: &Address,
+        path: &str,
+    ) -> Result<Vec<(String, Binding)>, Stop> {
+        let mut evaluated: Vec<(String, Binding)> = Vec::new();
+        for (position, arg) in call.args.iter().enumerate() {
+            let param = arg.name().map(String::from).or_else(|| declaration.params.get(position).map(|p| p.name.clone()));
+            let Some(declared) = param.as_deref().and_then(|p| declaration.params.iter().find(|d| d.name == p)) else {
+                let which = arg.name().map_or_else(|| "for this argument".to_string(), |n| format!("'{n}'"));
+                return Err(Stop::Thrown(Failure::engine(
+                    "MOVENG_RUNTIME",
+                    format!("'{}' has no parameter {which} — the checker should have caught this", declaration.name),
+                )));
+            };
+            // A parameter typed by a refinement names one the callee's file declares.
+            let takes_value = self.takes_value(declared.type_.as_ref(), declared_file);
+            let bound = self.call_arg(arg, scope, at, &format!("{path}/args/{position}"), takes_value).await?;
+            match evaluated.iter_mut().find(|(p, _)| *p == declared.name) {
+                Some(slot) => slot.1 = bound,
+                None => evaluated.push((declared.name.clone(), bound)),
+            }
+        }
+        Ok(evaluated)
     }
 
     /// `executeClosureCall`: `f(3)` where `f` names a closure — called as a
@@ -429,3 +436,18 @@ impl Run<'_> {
     }
 }
 
+/// What `argument_bindings` evaluated, one per parameter in the order the
+/// function declares them.
+pub(crate) fn in_declared_order(declaration: &MovementDeclaration, evaluated: &[(String, Binding)]) -> Result<Vec<(String, Binding)>, Stop> {
+    declaration
+        .params
+        .iter()
+        .map(|param| match evaluated.iter().find(|(p, _)| *p == param.name) {
+            Some((_, binding)) => Ok((param.name.clone(), binding.clone())),
+            None => Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{}' call supplies no argument '{}' — the checker should have caught this", declaration.name, param.name),
+            ))),
+        })
+        .collect()
+}

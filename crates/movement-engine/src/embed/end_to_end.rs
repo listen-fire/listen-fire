@@ -239,8 +239,13 @@ impl<'a> Wire<'a> {
     /// The outcome of running `input` through the JSON boundary, its segment
     /// entered as `entry` says.
     fn drive(&mut self, input: &RunInput, entry: Entry<'_>, served: &mut Hosts<'_>) -> Outcome {
+        self.drive_serving(input, entry, &served.serves())
+    }
+
+    /// `drive`, for a host that serves the optional methods `serves`.
+    fn drive_serving(&mut self, input: &RunInput, entry: Entry<'_>, serves: &[&str]) -> Outcome {
         let credential_ids = input.catalog.snapshot.credential_names().into_iter().map(|name| (name.to_string(), json!(name))).collect();
-        let mut segment = crate::begin(&input_text(&served.serves(), input, &entry, credential_ids, "segment")).unwrap();
+        let mut segment = crate::begin(&input_text(serves, input, &entry, credential_ids, "segment")).unwrap();
         let mut queue = VecDeque::new();
         let mut step = segment.start().unwrap();
         let done = loop {
@@ -1780,7 +1785,7 @@ fn a_recorded_run_places_each_entry_at_its_file_line_and_address() {
     let source = movement("", SLAIN);
     let (json, _) = traced_with(&source, Recording::places());
     let file = crate::recording::file_hash(&source);
-    assert_eq!(json[0], json!({"kind": "recording", "traceVersion": 1, "level": "places", "files": [{"file": file, "path": null}]}));
+    assert_eq!(json[0], json!({"kind": "recording", "traceVersion": 2, "level": "places", "files": [{"file": file, "path": null}]}));
     assert!(json.contains(&json!({"kind": "gate", "outcome": true, "address": "s0", "place": {"file": file, "line": 4, "col": 7}})), "{json:#?}");
     let statements: Vec<(String, u64)> =
         json.iter().filter(|e| e["kind"] == "statement").map(|e| (e["address"].as_str().unwrap().into(), e["place"]["line"].as_u64().unwrap())).collect();
@@ -2218,7 +2223,7 @@ fn places_records_no_fired_call_and_no_block_names() {
     assert_eq!(
         json,
         vec![
-            json!({"kind": "recording", "traceVersion": 1, "level": "places", "files": [{"file": file, "path": null}]}),
+            json!({"kind": "recording", "traceVersion": 2, "level": "places", "files": [{"file": file, "path": null}]}),
             json!({"kind": "statement", "address": "s0", "place": at(4, 3)}),
             json!({"kind": "block", "root": "monster-[n:Lair]->", "positions": 2, "recorded": 2, "address": "s0", "place": at(4, 3)}),
             json!({"kind": "statement", "address": "s0.i0.s0", "place": at(5, 5)}),
@@ -2423,4 +2428,247 @@ fn a_collection_built_in_counts_its_members_as_a_walk_counts_its_landings() {
         let blocks: Vec<(&Json, &Json, &Json)> = json.iter().filter(|e| e["kind"] == "block").map(|e| (&e["root"], &e["positions"], &e["recorded"])).collect();
         assert_eq!(blocks, vec![(&json!(op), &json!(3), &json!(3))], "{op}");
     }
+}
+
+// ── fire ──
+
+/// `Decide`, which a fire starts, beside the movement.
+const DECIDE: &str = "function Decide(name: <text>) {\n  x = 1\n}\n";
+
+/// A run of `asked` through the JSON boundary on a host that serves
+/// `runs.fire` (or not, `serves_runs`) and answers it with `fired`'s answer
+/// to each request's args; a walk of the monster's lair lands on two notes.
+struct FireRun {
+    outcome: Outcome,
+    /// Each `runs.fire` request's args, in order.
+    fires: Vec<Json>,
+    /// Every request, by label, in order.
+    labels: Vec<String>,
+    /// The trace entries handed over, in order.
+    trace: Vec<Json>,
+}
+
+fn fire_run(asked: &RunInput, serves_runs: bool, mut fired: impl FnMut(&Json) -> Json) -> FireRun {
+    let mut wire = Wire::new(WireWorld::default(), |label, args| match label {
+        "runs.fire" => Some(fired(args)),
+        "adapters.call" if args["method"] == "getRelated" => {
+            let note = |id: &str, title: &str| {
+                o(vec![(
+                    "position",
+                    o(vec![("recordType", json!("Note")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!(id)), ("data", o(vec![("Title", json!(title))]))]))]),
+                )])
+            };
+            Some(json!({ "result": l(vec![note("note-1", "Cave"), note("note-2", "Pit")]) }))
+        }
+        _ => None,
+    });
+    let mut serves = Hosts::new().serves();
+    if serves_runs {
+        serves.push("runs.fire");
+    }
+    let outcome = wire.drive_serving(asked, Entry::Run, &serves);
+    let trace = wire
+        .args_of("trace.append")
+        .into_iter()
+        .flat_map(|args| match crate::env::json_of_js(&crate::env::decode(&args["entries"]).unwrap()) {
+            Json::Array(entries) => entries.into_iter().map(as_written).collect::<Vec<_>>(),
+            other => panic!("entries: {other}"),
+        })
+        .collect();
+    let fires = wire.args_of("runs.fire").into_iter().cloned().collect();
+    let labels = wire.seen.iter().map(|(label, _)| label.clone()).collect();
+    FireRun { outcome, fires, labels, trace }
+}
+
+/// The catalog with the project's files, by path.
+fn catalog_with_files(files: &[(&str, &str)]) -> Catalog {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    catalog["files"] = files.iter().map(|(path, source)| (path.to_string(), json!({ "source": source }))).collect::<serde_json::Map<_, _>>().into();
+    Catalog::from_json(&catalog.to_string()).unwrap()
+}
+
+fn started(_: &Json) -> Json {
+    json!({ "run": "r2" })
+}
+
+fn failed(outcome: &Outcome) -> (Option<String>, String) {
+    match outcome {
+        Outcome::Failed(failure) => (failure.code.clone(), failure.message.clone()),
+        other => panic!("not failed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_fire_asks_the_host_once_and_carries_on() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n  after = monster.Slayer\n");
+    assert_eq!(errors(&source), vec![]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert_eq!(ran.fires.len(), 1, "{:?}", ran.labels);
+    let fire = &ran.fires[0];
+    assert_eq!((&fire["function"], &fire["key"], &fire["file"], &fire["segmentId"]), (&json!("Decide"), &json!("s0"), &Json::Null, &json!("segment")));
+    assert_eq!(fire["args"].as_array().map(Vec::len), Some(1), "{fire}");
+    // The statement after the fire ran, after it.
+    let fired_at = ran.labels.iter().position(|label| label == "runs.fire").unwrap();
+    assert!(ran.labels[fired_at + 1..].iter().any(|label| label == "adapters.call"), "{:?}", ran.labels);
+}
+
+#[test]
+fn a_fire_in_a_walk_keys_each_round_apart() {
+    let source = movement(DECIDE, "  monster-[n:Lair]-> {\n    fire Decide(n.Title)\n  }\n");
+    assert_eq!(errors(&source), vec![]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    let keys: Vec<&Json> = ran.fires.iter().map(|fire| &fire["key"]).collect();
+    assert_eq!(keys, vec![&json!("s0.i0.s0"), &json!("s0.i1.s0")]);
+}
+
+#[test]
+fn a_fire_at_the_cap_fails_the_run() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n  after = monster.Slayer\n");
+    let ran = fire_run(&input(&source), true, |_| json!({ "refused": "cap", "message": "this run has started its 100 runs" }));
+    let (code, message) = failed(&ran.outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_FIRE_CAP"));
+    assert!(message.contains("this run has started its 100 runs"), "{message}");
+    // The run stopped at the fire.
+    let fired_at = ran.labels.iter().position(|label| label == "runs.fire").unwrap();
+    assert!(!ran.labels[fired_at + 1..].iter().any(|label| label == "adapters.call"), "{:?}", ran.labels);
+}
+
+#[test]
+fn a_fire_the_host_cannot_place_fails_the_run() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    for (refused, code) in [("missing", "MOVENG_FIRE_MISSING"), ("misfit", "MOVENG_FIRE_MISFIT")] {
+        let ran = fire_run(&input(&source), true, |_| json!({ "refused": refused, "message": "there is no function Decide in its file" }));
+        let (got, message) = failed(&ran.outcome);
+        assert_eq!(got.as_deref(), Some(code), "{refused}");
+        assert!(message.contains("there is no function Decide in its file"), "{message}");
+    }
+    // An answer that is neither is the host's mistake, named.
+    let ran = fire_run(&input(&source), true, |_| json!({ "refused": "later", "message": "m" }));
+    let (code, message) = failed(&ran.outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_RUNTIME"));
+    assert!(message.contains("runs.fire answered something malformed"), "{message}");
+}
+
+#[test]
+fn a_dry_run_fires_nothing() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    let mut asked = input(&source).recording(Recording::values());
+    asked.dry_run = true;
+    let ran = fire_run(&asked, true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert!(ran.fires.is_empty(), "{:?}", ran.labels);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(fired.len(), 1, "{:#?}", ran.trace);
+    assert_eq!(fired[0]["function"], json!("Decide"));
+    assert!(fired[0].get("run").is_none(), "{}", fired[0]);
+}
+
+#[test]
+fn a_fire_is_traced_with_the_run_it_started() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    let file = crate::recording::file_hash(&source);
+    let ran = fire_run(&input(&source).recording(Recording::values()), true, started);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(
+        fired,
+        vec![&json!({ "kind": "fired", "function": "Decide", "run": "r2", "arguments": [{ "value": "Dragon" }], "address": "s0", "place": { "file": file, "line": 7, "col": 3 } })]
+    );
+    assert_eq!(ran.trace[0]["traceVersion"], json!(2));
+    // From `places` on, with no values; with no recording, not at all.
+    let ran = fire_run(&input(&source).recording(Recording::places()), true, started);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(fired, vec![&json!({ "kind": "fired", "function": "Decide", "run": "r2", "address": "s0", "place": { "file": file, "line": 7, "col": 3 } })]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(ran.trace.iter().all(|entry| entry["kind"] != "fired"), "{:#?}", ran.trace);
+}
+
+#[test]
+fn a_host_without_the_family_fails_the_fire() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n  after = monster.Slayer\n");
+    let ran = fire_run(&input(&source), false, started);
+    let (code, _) = failed(&ran.outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_FIRE_UNSERVED"));
+    assert!(ran.fires.is_empty(), "{:?}", ran.labels);
+}
+
+/// `decide`, exported from a library, and `intake`, which fires its
+/// neighbour there.
+const LIBRARY: &str = "export function decide(name: <text>) {\n  x = 1\n}\nexport function intake(name: <text>) {\n  fire decide(name)\n}\n";
+
+#[test]
+fn a_fire_of_an_import_names_its_file_and_own_name() {
+    let source = movement("import { decide as d } from \"lib/decide\"\n", "  fire d(monster.Name)\n");
+    let asked = input(&source).catalog(catalog_with_files(&[("lib/decide", LIBRARY)]));
+    let ran = fire_run(&asked, true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert_eq!((&ran.fires[0]["file"], &ran.fires[0]["function"]), (&json!("lib/decide"), &json!("decide")));
+}
+
+#[test]
+fn a_fire_inside_a_library_names_that_library() {
+    let source = movement("import { intake } from \"lib/decide\"\n", "  intake(monster.Name)\n");
+    let asked = input(&source).catalog(catalog_with_files(&[("lib/decide", LIBRARY)]));
+    let ran = fire_run(&asked, true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert_eq!((&ran.fires[0]["file"], &ran.fires[0]["function"], &ran.fires[0]["key"]), (&json!("lib/decide"), &json!("decide"), &json!("s0.c0.s0")));
+}
+
+/// `decide` reads a field of the record it is handed and writes with the
+/// file's connection: what a run a fire started does with what it was sent.
+const RECORDS: &str = "function decide(monster: <game-[:Monster]->>, note: <text>) {\n  name = monster.Name\n  write game-[:notes]-> { Title: \"${name} ${note}\" }\n}\n";
+
+/// The movement, with `decide` after the connection it writes with.
+fn with_records(body: &str) -> String {
+    format!("import {{ world }} from adapters\ngame = connect world\n{RECORDS}function m(monster: <game-[:Monster]->>) {{\n{body}}}\nlisten to game-[:Monster]-> fire m\n")
+}
+
+/// A run of `decide` started from `args`, as the runner starts one a fire
+/// asked for: the titles it wrote.
+fn decided(source: &str, args: Vec<Json>) -> Vec<String> {
+    let mut asked = RunInput::new(source, Event::new("world", Data::Null), NOW).function("decide").catalog(Catalog::from_json(CATALOG).unwrap());
+    asked.args = Some(args);
+    let mut wire = Wire::new(WireWorld::default(), |_, _| None);
+    let outcome = wire.drive_serving(&asked, Entry::Run, &Hosts::new().serves());
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    wire.args_of("adapters.call")
+        .into_iter()
+        .filter(|args| args["method"] == "createRecord")
+        .map(|args| {
+            let call = Data::from_wire(&args["args"]).unwrap();
+            call.get("fields").and_then(|f| f.get("Title")).and_then(Data::as_text).unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+/// A run started from arguments, one a record read from a connection,
+/// reads the record's fields through its system and writes with the file's
+/// connection, as a run an event started does.
+#[test]
+fn a_run_started_from_a_record_argument_reads_it_and_writes() {
+    let source = with_records("  x = 1\n");
+    assert_eq!(errors(&source), vec![]);
+    let record = o(vec![
+        ("kind", json!("sourcePosition")),
+        ("position", o(vec![("recordType", json!("Monster")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!("m7")), ("data", o(vec![("Name", json!("Wyrm"))]))]))])),
+        ("read", o(vec![("instanceName", json!("game")), ("instance", o(vec![("name", json!("game")), ("adapterSlug", json!("world"))]))])),
+    ]);
+    let text = o(vec![("kind", json!("value")), ("value", json!("slain"))]);
+    assert_eq!(decided(&source, vec![record, text]), vec!["Wyrm slain"]);
+}
+
+/// The pieces meet: a function fires another with its own trigger record
+/// and a text; what the host was sent fits the function as its file reads,
+/// and a run started from exactly that reads the record and the text.
+#[test]
+fn a_fired_run_stands_on_the_arguments_it_was_sent() {
+    let source = with_records("  fire decide(monster, \"slain\")\n");
+    assert_eq!(errors(&source), vec![]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    let args: Vec<Json> = ran.fires[0]["args"].as_array().unwrap().clone();
+    let target = crate::fire::FireTarget { source: &source, function: "decide", exported: false };
+    assert_eq!(crate::fire::fire_fits(&target, &Catalog::from_json(CATALOG).unwrap().snapshot, &args), Ok(()));
+    assert_eq!(decided(&source, args), vec!["Dragon slain"]);
 }

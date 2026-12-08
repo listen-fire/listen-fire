@@ -256,6 +256,18 @@ pub(crate) fn serialize_alone(run: &Run<'_>, binding: &Binding) -> Result<Js, Fa
     one_park(|park| serialize_binding(run, "", binding, park))
 }
 
+/// One binding written for another run to stand on alone (a `fire`'s
+/// argument): as `serialize_alone` writes it, except that a record names
+/// its system even where it is the run's own event or was read off the
+/// event's source, which a park leaves to the run it resumes, and carries
+/// none of the waits this run opened, which are this run's.
+pub(crate) fn serialize_standing_alone(run: &Run<'_>, binding: &Binding) -> Result<Js, Failure> {
+    one_park(|park| {
+        park.standing_alone = true;
+        serialize_binding(run, "", binding, park)
+    })
+}
+
 /// One binding written alone by a park that knows no program
 /// (`serializeBinding(value)`, a bare `newParkWriter()`): a collection op's
 /// kept member and its start. Such a park takes any scope nested in none
@@ -335,6 +347,8 @@ pub(crate) struct ParkWriter {
     /// A park that knows no program (a bare `newParkWriter()`): a scope is a
     /// file's when it is nested in none, and its link names no library.
     plain: bool,
+    /// What is written is for another run (`serialize_standing_alone`).
+    standing_alone: bool,
 }
 
 impl ParkWriter {
@@ -372,7 +386,7 @@ fn one_park(write: impl Fn(&mut ParkWriter) -> Result<Js, Failure>) -> Result<Js
     if known.is_empty() && !renumber_scopes {
         return Ok(written);
     }
-    write(&mut ParkWriter { known, known_scopes: park.scope_ids, plain: park.plain, ..ParkWriter::default() })
+    write(&mut ParkWriter { known, known_scopes: park.scope_ids, plain: park.plain, standing_alone: park.standing_alone, ..ParkWriter::default() })
 }
 
 /// The number `written` has in this park, numbering it if it is new.
@@ -545,6 +559,7 @@ fn serialize_binding(run: &Run<'_>, name: &str, binding: &Binding, park: &mut Pa
             }
             object_of(members)
         }
+        Binding::Event if park.standing_alone => return serialize_binding(run, name, &run.event_record(), park),
         Binding::Event => object_of(vec![kind("event")]),
         Binding::Instance(instance) => object_of(vec![kind("instance"), ("instance", identity(instance))]),
         // A credential's mark is not parked: a resume re-derives it from the
@@ -596,7 +611,7 @@ fn serialize_binding(run: &Run<'_>, name: &str, binding: &Binding, park: &mut Pa
                 members.push(("id", Js::Number(*id as f64)));
             }
             let waits = handle.waits.borrow();
-            if !waits.is_empty() {
+            if !waits.is_empty() && !park.standing_alone {
                 members.push(("waits", Run::waits_js(&waits)));
             }
             object_of(members)
@@ -641,12 +656,12 @@ fn serialize_binding(run: &Run<'_>, name: &str, binding: &Binding, park: &mut Pa
                 descriptor.push(("edgeProperties", json_round_trip(properties)));
             }
             let from_source = run.source.borrow().as_ref().is_some_and(|source| Rc::ptr_eq(&source.read, &landed.read));
-            if !from_source {
+            if !from_source || park.standing_alone {
                 let graph = &landed.read.graph;
                 descriptor.push(("read", object_of(vec![("instanceName", Js::str(graph.name.clone())), ("instance", identity(graph))])));
             }
             let waits = landed.waits.borrow();
-            if !waits.is_empty() {
+            if !waits.is_empty() && !park.standing_alone {
                 descriptor.push(("waits", Run::waits_js(&waits)));
             }
             object_of(descriptor)

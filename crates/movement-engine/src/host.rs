@@ -32,6 +32,7 @@ pub enum Family {
     Clock,
     Files,
     Ids,
+    Runs,
     Check,
     Log,
     #[cfg(test)]
@@ -54,6 +55,7 @@ const FAMILIES: &[Family] = &[
     Family::Clock,
     Family::Files,
     Family::Ids,
+    Family::Runs,
     Family::Check,
     Family::Log,
     #[cfg(test)]
@@ -78,6 +80,7 @@ impl Family {
             Family::Clock => "clock",
             Family::Files => "files",
             Family::Ids => "ids",
+            Family::Runs => "runs",
             Family::Check => "check",
             Family::Log => "log",
             #[cfg(test)]
@@ -587,6 +590,66 @@ pub mod ids {
     }
 }
 
+pub mod runs {
+    use super::*;
+
+    /// A new run of a top level function, started by the host on the
+    /// current text of the file that declares it (`fire`); the run asking
+    /// does not wait for it. `file` is that file as an import names it, None
+    /// for the run's own root file; `function` the name it declares there;
+    /// `args` one saved descriptor per parameter, in declared order, on the
+    /// eval wire as a park state is, handed back as the new run's `args`
+    /// untouched; `key` the fire's address, the same each time the same
+    /// statement fires in the same place. Asked only of a host that serves
+    /// it, and answered as `fire_answer` reads.
+    pub fn fire(segment: &str, file: Option<&str>, function: &str, args: Vec<Json>, key: &str) -> Request {
+        Request { family: Family::Runs, method: "fire".into(), args: in_segment(segment, json!({ "file": file, "function": function, "args": args, "key": key })) }
+    }
+
+    /// What a host answered a fire.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Fired {
+        /// The run it started.
+        Started(String),
+        /// It started none, and says why.
+        Refused { refusal: Refusal, message: String },
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Refusal {
+        /// The run has started as many runs as its host lets one start.
+        Cap,
+        /// The function is not there to start: gone, or no longer exported.
+        Missing,
+        /// The arguments do not fit the function as its file reads now.
+        Misfit,
+    }
+
+    impl Refusal {
+        fn parse(word: &str) -> Option<Refusal> {
+            match word {
+                "cap" => Some(Refusal::Cap),
+                "missing" => Some(Refusal::Missing),
+                "misfit" => Some(Refusal::Misfit),
+                _ => None,
+            }
+        }
+    }
+
+    /// `{run}` or `{refused: "cap" | "missing" | "misfit", message}`; None
+    /// for anything else.
+    pub fn fire_answer(answer: Option<&Json>) -> Option<Fired> {
+        let answer = answer?.as_object()?;
+        match (answer.get("run"), answer.get("refused"), answer.get("message")) {
+            (Some(Json::String(run)), None, None) if answer.len() == 1 => Some(Fired::Started(run.clone())),
+            (None, Some(Json::String(refused)), Some(Json::String(message))) if answer.len() == 2 => {
+                Some(Fired::Refused { refusal: Refusal::parse(refused)?, message: message.clone() })
+            }
+            _ => None,
+        }
+    }
+}
+
 pub mod log {
     use super::*;
 
@@ -696,6 +759,10 @@ mod tests {
         assert_eq!(clock::instant_of(Some(&json!({ "nowIso": "2026-01-01T00:00:01.000Z" }))), Some(1_767_225_601_000.0));
         assert_eq!(clock::instant_of(Some(&json!({ "nowIso": "soon" }))), None);
         assert_eq!(clock::instant_of(Some(&json!({ "now": "2026-01-01T00:00:01.000Z" }))), None);
+        let fire = runs::fire("g1", None, "Decide", vec![json!(["o", []])], "s1.i0.s0");
+        assert_eq!((fire.family.as_str(), fire.method.as_str()), ("runs", "fire"));
+        assert_eq!(fire.args, json!({ "segmentId": "g1", "file": null, "function": "Decide", "args": [["o", []]], "key": "s1.i0.s0" }));
+        assert!(!fire.is_read());
         let check = check::program("src");
         assert_eq!((check.family.as_str(), check.method.as_str()), ("check", "program"));
         assert_eq!(check.args, json!({ "source": "src" }));
@@ -714,8 +781,21 @@ mod tests {
     }
 
     #[test]
+    fn a_fire_answers_the_run_it_started_or_why_it_started_none() {
+        use runs::{Fired, Refusal, fire_answer};
+        assert_eq!(fire_answer(Some(&json!({ "run": "r2" }))), Some(Fired::Started("r2".into())));
+        for (word, refusal) in [("cap", Refusal::Cap), ("missing", Refusal::Missing), ("misfit", Refusal::Misfit)] {
+            assert_eq!(fire_answer(Some(&json!({ "refused": word, "message": "m" }))), Some(Fired::Refused { refusal, message: "m".into() }));
+        }
+        for malformed in [json!({ "refused": "later", "message": "m" }), json!({ "refused": "cap" }), json!({ "run": 2 }), json!({ "run": "r2", "message": "m" }), json!(null)] {
+            assert_eq!(fire_answer(Some(&malformed)), None, "{malformed}");
+        }
+        assert_eq!(fire_answer(None), None);
+    }
+
+    #[test]
     fn every_family_parses_back_from_its_name() {
-        for name in ["adapters", "llm", "llm.client", "llm.transforms", "park.sink", "park.waits", "control.cancel", "locks", "trace", "clock", "files", "ids", "check", "log", "echo"] {
+        for name in ["adapters", "llm", "llm.client", "llm.transforms", "park.sink", "park.waits", "control.cancel", "locks", "trace", "clock", "files", "ids", "runs", "check", "log", "echo"] {
             assert_eq!(Family::parse(name).map(Family::as_str), Some(name));
         }
         assert_eq!(Family::parse("nope"), None);

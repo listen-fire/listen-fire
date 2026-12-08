@@ -1620,6 +1620,10 @@ impl Run<'_> {
                 self.call(call, scope, at, path).await?;
                 Ok(Flow::FellThrough)
             }
+            Statement::Fire(fire) => {
+                self.fire(fire, scope, at, path).await?;
+                Ok(Flow::FellThrough)
+            }
             Statement::If(statement) => {
                 for (index, arm) in statement.arms.iter().enumerate() {
                     let taken = self.condition(&arm.condition, scope).await?;
