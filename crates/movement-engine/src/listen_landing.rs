@@ -172,12 +172,13 @@ impl<'a> FileScope<'a> {
 
     /// Whether the file imports `name` from another file.
     pub fn imports(&self, name: &str) -> bool {
-        self.imports.contains_key(name)
+        self.imported(name).is_some()
     }
 
-    /// Whether the file declares a node `name` itself.
-    pub(crate) fn declares_node(&self, name: &str) -> bool {
-        self.shapes.contains_key(name)
+    /// The file the file imports `name` from, and the name that file
+    /// declares it by.
+    pub(crate) fn imported(&self, name: &str) -> Option<(&str, &str)> {
+        self.imports.get(name).map(|(path, original)| (path.as_str(), original.as_str()))
     }
 
     /// The options of the `type` `name` the file declares.

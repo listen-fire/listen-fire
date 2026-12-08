@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use movement_parser::ast::{ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, ValueType, ValueTypeKey};
+use movement_checker::families::imports::ProgramLink;
 use movement_parser::catalog::types::CatalogSnapshot;
+use movement_parser::util::form::form_of_text;
 use serde_json::Value as Json;
 
 use crate::js::Js;
@@ -65,7 +67,8 @@ pub fn fire_fits(target: &FireTarget, catalog: &CatalogSnapshot, args: &[Json]) 
     if function.params.len() != args.len() {
         return Err(FireRefusal::Misfit(format!("{name} takes {} arguments, and {} arrived", function.params.len(), args.len())));
     }
-    let file = DeclaringFile::of(&program, catalog);
+    let link = movement_checker::families::imports::link_imports(&program, catalog);
+    let file = DeclaringFile::of(&program, &link, catalog);
     for (param, arg) in function.params.iter().zip(args) {
         let at = format!("{name}'s parameter `{}`", param.name);
         if let Some(problem) = judge_parameter(&file, param, arg, &at) {
@@ -87,17 +90,22 @@ fn judge_parameter(file: &DeclaringFile<'_>, param: &MovementParam, arg: &Json, 
 }
 
 /// The file that declares the function, as its parameters' types read in
-/// it: its nodes and option sets, and the systems its connections connect.
+/// it: its nodes and option sets, the nodes it imports from the project's
+/// other files as the checker links them, and the systems its connections
+/// connect.
 struct DeclaringFile<'p> {
     program: &'p Program,
     scope: FileScope<'p>,
+    link: &'p ProgramLink,
+    /// Each file the link reached, by its path.
+    scopes: HashMap<String, FileScope<'p>>,
     catalog: &'p CatalogSnapshot,
     /// An import's alias to the name it imports (adapters, credentials).
     originals: HashMap<String, String>,
 }
 
 impl<'p> DeclaringFile<'p> {
-    fn of(program: &'p Program, catalog: &'p CatalogSnapshot) -> DeclaringFile<'p> {
+    fn of(program: &'p Program, link: &'p ProgramLink, catalog: &'p CatalogSnapshot) -> DeclaringFile<'p> {
         let mut originals = HashMap::new();
         for statement in &program.statements {
             if let Statement::Import(import) = statement
@@ -110,7 +118,70 @@ impl<'p> DeclaringFile<'p> {
                 }
             }
         }
-        DeclaringFile { program, scope: FileScope::of(program), catalog, originals }
+        let scopes = link.files.iter().map(|(path, linked)| (path.clone(), FileScope::of(&linked.program))).collect();
+        DeclaringFile { program, scope: FileScope::of(program), link, scopes, catalog, originals }
+    }
+
+    /// Why the node `name`, as `file` reads it (None: the declaring file),
+    /// cannot be judged in full; None when it and every base it extends
+    /// resolve. A base left unresolved would drop its fields from the
+    /// judgement without a word.
+    fn unresolved_node(&self, name: &str, file: Option<&str>, depth: usize) -> Option<String> {
+        let (program, linked) = match file {
+            None => (self.program, &self.link.imports),
+            Some(path) => match self.link.files.get(path) {
+                Some(library) => (&library.program, &library.imports),
+                None => return Some(format!("\"{path}\" does not read")),
+            },
+        };
+        let declared = program.statements.iter().find_map(|s| match s {
+            Statement::Shape(shape) if shape.name == name => Some(shape),
+            _ => None,
+        });
+        if let Some(shape) = declared {
+            let base = &shape.extends.as_ref()?.name;
+            if depth >= 16 {
+                return Some(format!("extends `{base}` through a chain of bases that does not end"));
+            }
+            return self.unresolved_node(base, file, depth + 1).map(|reason| format!("extends `{base}`, which {reason}"));
+        }
+        match linked.get(name) {
+            Some(export) if export.is_movement => Some(format!("{} imports from \"{}\", where it is a function", named(file), export.file)),
+            Some(export) => self.unresolved_node(&export.name, Some(&export.file), depth + 1),
+            None => Some(self.import_failure(name, file).unwrap_or_else(|| format!("{} does not declare", named(file)))),
+        }
+    }
+
+    /// Why `file`'s import of `name` did not link, as the checker's linker
+    /// would refuse it; None when `file` does not import `name`.
+    fn import_failure(&self, name: &str, file: Option<&str>) -> Option<String> {
+        let scope = match file {
+            None => &self.scope,
+            Some(path) => self.scopes.get(path)?,
+        };
+        let (path, original) = scope.imported(name)?;
+        let from = format!("{} imports from \"{path}\"", named(file));
+        let source = self.catalog.files.as_ref().and_then(|files| files.get(path));
+        Some(match (source, self.link.files.get(path)) {
+            (None, _) => format!("{from}, and there is no file \"{path}\""),
+            (Some(source), None) => match movement_parser::stmt::parse_program(&form_of_text(&source.source), false) {
+                Err(e) => format!("{from}, and \"{path}\" does not parse: {}", e.message),
+                Ok(_) => format!("{from}, and \"{path}\" does not read"),
+            },
+            (Some(_), Some(library)) => {
+                let declares = library.program.statements.iter().any(|s| match s {
+                    Statement::Movement(m) => m.name == original && !m.listen_handler,
+                    Statement::Shape(shape) => shape.name == original,
+                    Statement::Type(declaration) => declaration.name == original,
+                    Statement::Assign(assign) => assign.name == original,
+                    _ => false,
+                });
+                match declares {
+                    true => format!("{from}, and \"{path}\" does not export `{original}`"),
+                    false => format!("{from}, and \"{path}\" does not declare `{original}`"),
+                }
+            }
+        })
     }
 
     fn wanted(&self, declared: &ParamTypeRef) -> Wanted {
@@ -149,14 +220,15 @@ impl<'p> DeclaringFile<'p> {
         match name {
             "file" => Wanted::File,
             "text" | "date" | "datetime" | "number" | "boolean" | "json" => Wanted::Value(ValueKind::of(name, &HashMap::new())),
-            _ if self.scope.imports(name) => Wanted::Unjudged(format!("takes `{name}`, which its file imports from another file, and a fire reads only the function's own file")),
-            _ => match (self.scope.options(name), self.scope.declares_node(name)) {
-                (Some(options), _) => Wanted::Value(ValueKind::OneOf(options.to_vec())),
-                (None, true) => match DeclaredPayload::of(name, &self.scope, &HashMap::new()) {
-                    Some(node) => Wanted::Node(node),
-                    None => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
+            _ => match self.scope.options(name) {
+                Some(options) => Wanted::Value(ValueKind::OneOf(options.to_vec())),
+                None => match self.unresolved_node(name, None, 0) {
+                    Some(reason) => Wanted::Unjudged(format!("takes `{name}`, which {reason}")),
+                    None => match DeclaredPayload::of(name, &self.scope, &self.scopes) {
+                        Some(node) => Wanted::Node(node),
+                        None => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
+                    },
                 },
-                (None, false) => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
             },
         }
     }
@@ -178,12 +250,25 @@ impl<'p> DeclaringFile<'p> {
                 System::of(&instance.adapter_slug, instance.credential_name.as_deref(), &instance.construction_config)
             }
             None if movement_parser::version::RUN_HOST_UNITS.contains(&connection) => System::of(connection, None, &[]),
-            None if self.scope.imports(connection) => {
-                return Wanted::Unjudged(format!("takes a record of `{connection}`, which its file imports from another file, and a fire reads only the function's own file"));
+            // A file exports only its functions and nodes, so a connection
+            // its file imports never links as one.
+            None => {
+                let reason = match self.link.imports.get(connection) {
+                    Some(export) => format!("its file imports from \"{}\", where it is a {}", export.file, if export.is_movement { "function" } else { "node" }),
+                    None => self.import_failure(connection, None).unwrap_or_else(|| "its file does not connect".into()),
+                };
+                return Wanted::Unjudged(format!("takes a record of `{connection}`, which {reason}"));
             }
-            None => return Wanted::Unjudged(format!("takes a record of `{connection}`, which its file does not connect")),
         };
         Wanted::Record { connection: connection.to_string(), system, record_type: record_type.map(str::to_string) }
+    }
+}
+
+/// A file as a message names it.
+fn named(file: Option<&str>) -> String {
+    match file {
+        None => "its file".into(),
+        Some(path) => format!("\"{path}\""),
     }
 }
 
@@ -385,6 +470,23 @@ mod tests {
         CatalogSnapshot::load(CATALOG).unwrap()
     }
 
+    /// The catalog with the project's files, by path, as the host holds them.
+    fn catalog_with(files: &[(&str, &str)]) -> CatalogSnapshot {
+        let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+        catalog["files"] = files.iter().map(|(path, source)| (path.to_string(), json!({ "source": source }))).collect::<serde_json::Map<_, _>>().into();
+        CatalogSnapshot::load(&catalog.to_string()).unwrap()
+    }
+
+    fn fits_with(files: &[(&str, &str)], source: &str, function: &str, args: &[Json]) -> Result<(), FireRefusal> {
+        fire_fits(&FireTarget { source, function, exported: false }, &catalog_with(files), args)
+    }
+
+    fn object(pairs: Json) -> Json {
+        value(env::decode(&json!(["o", pairs])).unwrap())
+    }
+
+    const TYPES: &str = "type Stage = <\"A\" | \"B\">\nexport node Charge {\n  id: <text>\n}\nexport node Payment extends Charge {\n  amount: <number>\n  stage: <Stage>\n}\n";
+
     /// A descriptor as a park writes it: the engine's own serialiser, so
     /// these cases cannot drift from the saved form.
     fn saved(binding: Binding) -> Json {
@@ -535,5 +637,75 @@ mod tests {
         assert_eq!(misfit(fits(source, "Decide", &[json!({ "kind": "value" })])), "Decide's parameter `a` arrived in a form this engine cannot read");
         assert_eq!(misfit(fits(source, "Decide", &[json!(["o", [["kind", "closure"]]])])), "Decide's parameter `a` takes text, and a closure arrived");
         assert_eq!(misfit(fits(source, "Decide", &[json!(7)])), "Decide's parameter `a` takes text, and a descriptor of no kind arrived");
+    }
+
+    #[test]
+    fn a_node_imported_from_another_file_is_judged_by_its_fields_and_its_base() {
+        let source = "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n";
+        let files = [("types", TYPES)];
+        assert_eq!(fits_with(&files, source, "Decide", &[object(json!([["id", "p1"], ["amount", 3], ["stage", "A"]]))]), Ok(()));
+        let message = misfit(fits_with(&files, source, "Decide", &[object(json!([["id", 7], ["amount", "3"], ["stage", "A"]]))]));
+        assert_eq!(message, "Decide's parameter `p` takes a Payment, and what arrived does not fit it: `id` is a number, not text; `amount` is text, not a number");
+    }
+
+    #[test]
+    fn an_option_set_another_file_declares_judges_the_field_of_its_node() {
+        let source = "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n";
+        let message = misfit(fits_with(&[("types", TYPES)], source, "Decide", &[object(json!([["id", "p1"], ["amount", 3], ["stage", "Q"]]))]));
+        assert_eq!(message, "Decide's parameter `p` takes a Payment, and what arrived does not fit it: `stage` is text, not one of \"A\", \"B\"");
+    }
+
+    #[test]
+    fn an_aliased_import_resolves_to_the_name_its_file_declares() {
+        let source = "import { Payment as Paid } from \"types\"\nfunction Decide(p: <Paid>) {\n}\n";
+        let files = [("types", TYPES)];
+        assert_eq!(fits_with(&files, source, "Decide", &[object(json!([["id", "p1"], ["amount", 3], ["stage", "B"]]))]), Ok(()));
+        let message = misfit(fits_with(&files, source, "Decide", &[object(json!([["id", "p1"], ["stage", "B"]]))]));
+        assert_eq!(message, "Decide's parameter `p` takes a Paid, and what arrived does not fit it: `amount` is missing (a number)");
+    }
+
+    #[test]
+    fn a_node_extending_a_base_imported_from_another_file_judges_the_bases_fields() {
+        let source = "import { Charge } from \"types\"\nnode Refund extends Charge {\n  reason: <text>\n}\nfunction Decide(r: <Refund>) {\n}\n";
+        let files = [("types", TYPES)];
+        assert_eq!(fits_with(&files, source, "Decide", &[object(json!([["id", "c1"], ["reason", "late"]]))]), Ok(()));
+        let message = misfit(fits_with(&files, source, "Decide", &[object(json!([["id", 7], ["reason", "late"]]))]));
+        assert_eq!(message, "Decide's parameter `r` takes a Refund, and what arrived does not fit it: `id` is a number, not text");
+    }
+
+    #[test]
+    fn an_import_from_a_file_that_is_not_there_misfits_naming_the_file() {
+        let payment = object(json!([["id", "p1"], ["amount", 3], ["stage", "A"]]));
+        let message = misfit(fits_with(&[], "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n", "Decide", &[payment]));
+        assert_eq!(message, "Decide's parameter `p` takes `Payment`, which its file imports from \"types\", and there is no file \"types\"");
+        let source = "import { Charge } from \"types\"\nnode Refund extends Charge {\n  reason: <text>\n}\nfunction Decide(r: <Refund>) {\n}\n";
+        let message = misfit(fits(source, "Decide", &[object(json!([["id", "c1"], ["reason", "late"]]))]));
+        assert_eq!(message, "Decide's parameter `r` takes `Refund`, which extends `Charge`, which its file imports from \"types\", and there is no file \"types\"");
+    }
+
+    #[test]
+    fn an_import_from_a_file_that_does_not_parse_misfits() {
+        let source = "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n";
+        let message = misfit(fits_with(&[("types", "node {")], source, "Decide", &[object(json!([["id", "p1"]]))]));
+        assert!(message.starts_with("Decide's parameter `p` takes `Payment`, which its file imports from \"types\", and \"types\" does not parse: "), "{message}");
+    }
+
+    #[test]
+    fn a_name_the_other_file_does_not_export_misfits() {
+        // A file exports only its functions and nodes: an option set or a
+        // connection is never another file's to import.
+        let files = [("types", TYPES)];
+        let message = misfit(fits_with(&files, "import { Stage } from \"types\"\nfunction Decide(s: <Stage>) {\n}\n", "Decide", &[value(Js::str("A"))]));
+        assert_eq!(message, "Decide's parameter `s` takes `Stage`, which its file imports from \"types\", and \"types\" does not export `Stage`");
+        let message = misfit(fits_with(&files, "import { Gone } from \"types\"\nfunction Decide(g: <Gone>) {\n}\n", "Decide", &[object(json!([]))]));
+        assert_eq!(message, "Decide's parameter `g` takes `Gone`, which its file imports from \"types\", and \"types\" does not declare `Gone`");
+    }
+
+    #[test]
+    fn a_record_of_a_connection_another_file_makes_misfits() {
+        let library = format!("{CHAT}crm = connect chat using team\nexport node Marker {{\n  id: <text>\n}}\n");
+        let source = "import { crm } from \"lib\"\nfunction Decide(c: <crm-[:Company]->>) {\n}\n";
+        let message = misfit(fits_with(&[("lib", &library)], source, "Decide", &[record("crm", "team", "Company")]));
+        assert_eq!(message, "Decide's parameter `c` takes a record of `crm`, which its file imports from \"lib\", and \"lib\" does not export `crm`");
     }
 }
