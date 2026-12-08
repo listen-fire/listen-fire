@@ -11,6 +11,7 @@ use crate::json::{Js, Obj};
 use crate::obj;
 use crate::runs::{Fired, RerunRefused, RunOutcome};
 use crate::secrets::MissingCredential;
+use crate::segment::WriteOutcome;
 use crate::store::{DeliveryRow, RunRow};
 use crate::store_wire::Wire;
 use crate::waits::{Stranded, StrandedOf};
@@ -88,6 +89,7 @@ pub fn outcome(o: &RunOutcome) -> Js {
         "dryRunWrites" => o.captured.as_ref().map_or(Js::Null, |writes| Js::Arr(writes.clone())),
         "traceEntries" => num(o.trace_entries),
         "error" => opt(o.error.as_deref()),
+        "writeFailed" => opt(o.write_failed.map(WriteOutcome::json_name)),
         "returned" => o.returned.clone().unwrap_or(Js::Null),
     })
 }
@@ -178,6 +180,7 @@ fn attempts(run: &RunRow) -> Js {
             "writes" => field("writes"),
             "writeRecords" => field("writeRecords"),
             "error" => field("error"),
+            "writeFailed" => field("writeFailed"),
         })
     };
     let latest = crate::store::kept_attempt(run);
@@ -238,6 +241,7 @@ pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String
     shown.insert("writes".into(), outcome.get("writes").cloned().unwrap_or(Js::Null));
     shown.insert("writeRecords".into(), outcome.get("writeRecords").cloned().unwrap_or(Js::Null));
     shown.insert("error".into(), outcome.get("error").cloned().unwrap_or(Js::Null));
+    shown.insert("writeFailed".into(), outcome.get("writeFailed").cloned().unwrap_or(Js::Null));
     shown.insert("returned".into(), outcome.get("returned").cloned().unwrap_or(Js::Null));
     shown.insert("outcome".into(), outcome);
     shown.insert("costMicrodollars".into(), serde_json::Number::from_f64(store.run_spent(run_id).map_err(io)?).map_or(Js::Null, Js::Num));

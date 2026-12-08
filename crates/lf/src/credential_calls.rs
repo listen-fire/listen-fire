@@ -74,8 +74,13 @@ impl From<SendError> for String {
 impl From<SendError> for CallFailure {
     fn from(error: SendError) -> CallFailure {
         match error {
-            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None },
-            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None },
+            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None, code: None },
+            // Refused as it stood and not refreshed: the module said the vendor
+            // refused the credential, so the call was refused, not applied.
+            SendError::Secret(error @ SecretError::RefusedUnrefreshed { .. }) => {
+                CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: Some(CREDENTIAL_REFUSED_CODE.to_string()) }
+            }
+            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: None },
             SendError::Rpc(error) => error.into(),
         }
     }

@@ -113,18 +113,27 @@ pub enum CallFailure {
     /// The segment made as many calls as one may.
     Ceiling(String),
     /// What the adapter (or the call to it) failed with: its message, its
-    /// own name, and the HTTP status it carries.
-    Adapter { message: String, name: Option<String>, status: Option<u16> },
+    /// own name, the HTTP status it carries, and the module's error code
+    /// (which says whether a failed write was applied).
+    Adapter { message: String, name: Option<String>, status: Option<u16>, code: Option<String> },
 }
 
 impl CallFailure {
     fn adapter(message: impl Into<String>) -> CallFailure {
-        CallFailure::Adapter { message: message.into(), name: None, status: None }
+        CallFailure::Adapter { message: message.into(), name: None, status: None, code: None }
     }
 
     pub fn message(&self) -> &str {
         match self {
             CallFailure::Ceiling(message) | CallFailure::Adapter { message, .. } => message,
+        }
+    }
+
+    /// The module's error code, for a call the module itself answered failed.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            CallFailure::Ceiling(_) => None,
+            CallFailure::Adapter { code, .. } => code.as_deref(),
         }
     }
 
@@ -140,7 +149,7 @@ impl CallFailure {
     pub fn answer(&self) -> Js {
         match self {
             CallFailure::Ceiling(message) => Js::Obj(obj! { "kind" => Js::str("call_ceiling"), "message" => Js::str(message) }),
-            CallFailure::Adapter { message, name, status } => {
+            CallFailure::Adapter { message, name, status, .. } => {
                 let mut out = obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message) };
                 if let Some(name) = name {
                     out.insert("name".into(), Js::str(name));
@@ -156,7 +165,11 @@ impl CallFailure {
 
 impl From<RpcError> for CallFailure {
     fn from(error: RpcError) -> CallFailure {
-        CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status() }
+        let code = match &error {
+            RpcError::Protocol { code, .. } => Some(code.clone()),
+            RpcError::Unreachable(_) | RpcError::Transport { .. } | RpcError::Shape(_) => None,
+        };
+        CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status(), code }
     }
 }
 
@@ -378,7 +391,7 @@ impl<'s> SegmentAdapters<'s> {
         let signer = signer_of(ext.credentials, &running.external.manifest.name, credential);
         let raw = send(&target, ext.credentials, credential, signer, sending).await?;
         wire_results::check(method, &running.external.manifest.name, &raw)
-            .map_err(|message| CallFailure::Adapter { message, name: Some("RemoteResponseShapeError".into()), status: None })
+            .map_err(|message| CallFailure::Adapter { message, name: Some("RemoteResponseShapeError".into()), status: None, code: None })
     }
 
     fn count(&self) -> Result<(), CallFailure> {
@@ -522,6 +535,7 @@ impl<'s> SegmentAdapters<'s> {
                 ),
                 name: Some("RemoteDescribeFailed".into()),
                 status: None,
+                code: None,
             }
         })?;
         // The first field the catalog names so decides, as `find` does.

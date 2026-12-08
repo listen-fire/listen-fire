@@ -728,6 +728,7 @@ mod tests {
             captured: None,
             trace_entries: 0,
             error: None,
+            write_failed: None,
             returned: Some(Js::Obj(obj! { "value" => Js::str("secret summary") })),
         };
         assert_eq!(

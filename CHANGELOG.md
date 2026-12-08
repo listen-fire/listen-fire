@@ -26,6 +26,7 @@ named in [`RELEASING.md`](RELEASING.md).
 - Building `listen-fire` from source needs Rust 1.97; the light build has no WebAssembly and refuses a component by name.
 - **Breaking (patch, by the owner's decision):** Node 24.20 or later is needed. Every package's `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`), and a served module's default runtime is `node 24`. Why: the toolchain and its tests run on Node 24 only.
 - The language now parses URLs itself, in every build of the engine, so its answers no longer depend on the host's Node version. The answers are unchanged.
+- A failed run says whether the write it failed on was applied: `writeFailed` in `listen-fire run --json` and `runs show --json` is `notApplied` or `mayHaveApplied`, from the module's new error codes ([adapter protocol](docs/contracts/adapter-protocol.md#errors)). A module that does not send them leaves it `null`.
 
 ## [0.16.5] - 2026-12-05
 

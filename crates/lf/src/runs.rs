@@ -34,7 +34,7 @@ use crate::run_host::{
     settle_if_cancel_requested, with_run_lease, work_failed,
 };
 use crate::secrets::{Secrets, credential_for, imported_credentials, missing_credentials};
-use crate::segment::{Ended, Entry, Ran, SegmentHost, SegmentHostParts, SegmentInput, commit, run_segment};
+use crate::segment::{Ended, Entry, Ran, RunFailure, SegmentHost, SegmentHostParts, SegmentInput, WriteOutcome, commit, run_segment};
 use crate::movements_slot::{Change, ChangeKind, Listed, MovementsStore, Watched, movement_file, ordered};
 use crate::sources::{MOVEMENT_EXTENSION, MovementFile, Parsed, scan_movements};
 use crate::backend::{RunHostStore, StoreSpec, open_store};
@@ -698,6 +698,9 @@ pub struct RunOutcome {
     pub captured: Option<Vec<Js>>,
     pub trace_entries: i64,
     pub error: Option<String>,
+    /// Whether the write a failed run failed on was applied, as its module
+    /// said (`writeFailed`).
+    pub write_failed: Option<WriteOutcome>,
     /// What the movement returned, as the run's history keeps it
     /// (crate::returned), once the run has completed.
     pub returned: Option<Js>,
@@ -738,9 +741,9 @@ fn with_writes(before: Option<&str>, writes: usize, records: Vec<Js>, returned: 
     Js::Obj(outcome)
 }
 
-/// The outcome of a run that failed with `message`: what it settled with
+/// The outcome of a run that failed with `failure`: what it settled with
 /// before, the writes its failed segment made (`committed`) beside them.
-fn failed_outcome(before: Option<&str>, committed: &[Js], message: &str) -> Js {
+fn failed_outcome(before: Option<&str>, committed: &[Js], failure: &RunFailure) -> Js {
     let mut outcome = match before.and_then(|text| Js::parse(text.as_bytes()).ok()) {
         Some(Js::Obj(outcome)) => outcome,
         _ => Obj::new(),
@@ -750,8 +753,28 @@ fn failed_outcome(before: Option<&str>, committed: &[Js], message: &str) -> Js {
     {
         outcome.extend(writes);
     }
-    outcome.insert("error".into(), Js::str(message));
+    outcome.insert("error".into(), Js::str(&failure.message));
+    keep_write_failed(&mut outcome, failure.write);
     Js::Obj(outcome)
+}
+
+/// The outcome says whether the write its run failed on was applied; an
+/// earlier settle's says nothing of this failure.
+fn keep_write_failed(outcome: &mut Obj, write: Option<WriteOutcome>) {
+    match write {
+        Some(write) => {
+            outcome.insert("writeFailed".into(), Js::str(write.json_name()));
+        }
+        None => {
+            outcome.shift_remove("writeFailed");
+        }
+    }
+}
+
+/// `writeFailed` as a settled outcome keeps it.
+fn write_failed_of(outcome: Option<&str>) -> Option<WriteOutcome> {
+    let outcome = Js::parse(outcome?.as_bytes()).ok()?;
+    WriteOutcome::from_json_name(outcome.get("writeFailed").and_then(Js::as_str)?)
 }
 
 /// What a run entry has done so far: its writes, as the run's history
@@ -1646,9 +1669,9 @@ impl Session {
         let ran = match ran {
             Ok(ran) => ran,
             Err(Ended::LeaseLost) => return Ok(StepOutcome::LeaseLost),
-            Err(Ended::Failed(message)) => {
+            Err(Ended::Failed(failure)) => {
                 tally.borrow_mut().writes.extend(committed);
-                return Ok(StepOutcome::Failed(message));
+                return Ok(StepOutcome::Failed(failure.message));
             }
         };
         if let Some(captured) = captured {
@@ -1665,19 +1688,21 @@ impl Session {
         })
     }
 
-    /// The run fails with `message`, the writes its failed segment had
+    /// The run fails with `failure`, the writes its failed segment had
     /// already made (`committed`) kept beside the ones before it: a rerun
-    /// reads them to say what the failed attempt already did. A run already
-    /// settled stays, as `mark_failed` leaves it.
-    fn fail_keeping_writes(&self, run_id: &str, message: &str, committed: &[Js]) -> Result<(), String> {
-        if !committed.is_empty()
+    /// reads them to say what the failed attempt already did. Whether the
+    /// write it failed on was applied is kept beside them, so no store's
+    /// `mark_failed` need know of it. A run already settled stays, as
+    /// `mark_failed` leaves it.
+    fn fail_keeping_writes(&self, run_id: &str, failure: &RunFailure, committed: &[Js]) -> Result<(), String> {
+        if (!committed.is_empty() || failure.write.is_some())
             && let Some(row) = self.store.run(run_id).map_err(|e| e.to_string())?
             && (row.status == "running" || row.status == "parked")
         {
-            let outcome = with_writes(row.outcome.as_deref(), committed.len(), committed.to_vec(), None);
+            let outcome = failed_outcome(row.outcome.as_deref(), committed, failure);
             self.store.settle_run(run_id, &row.status, &outcome, &iso(0)).map_err(|e| e.to_string())?;
         }
-        self.store.mark_failed(run_id, message).map_err(|e| e.to_string())
+        self.store.mark_failed(run_id, &failure.message).map_err(|e| e.to_string())
     }
 
     /// One engine segment of the run, entered as `entry`, under `fence`, and
@@ -1791,13 +1816,14 @@ impl Session {
         let ran = match ran {
             Ok(ran) => ran,
             Err(Ended::LeaseLost) => return Ok(Err(Ended::LeaseLost)),
-            Err(Ended::Failed(message)) => return self.end_failed_segment(host, message, committed),
+            Err(Ended::Failed(failure)) => return self.end_failed_segment(host, failure, committed),
         };
         let before = || -> Result<Option<String>, String> { Ok(self.store.run(run_id).map_err(|e| e.to_string())?.and_then(|row| row.outcome)) };
         let (status, outcome) = if ran.cancelled {
             let reason = self.store.cancel_request(run_id).map_err(|e| e.to_string())?.flatten();
             host.discard_progress();
-            ("failed", failed_outcome(before()?.as_deref(), &[], reason.as_deref().unwrap_or(CANCELLED_BY_OPERATOR)))
+            let cancelled = RunFailure::from(reason.as_deref().unwrap_or(CANCELLED_BY_OPERATOR).to_string());
+            ("failed", failed_outcome(before()?.as_deref(), &[], &cancelled))
         } else {
             let outcome = with_writes(before()?.as_deref(), ran.writes, ran.write_records.clone(), ran.returned.clone());
             let ends = ran.parked_address.is_none() && !host.holds_progress() && ran.deferred_race_frames.is_empty() && self.nothing_left(run_id, completing)?;
@@ -1810,9 +1836,9 @@ impl Session {
             Ok(()) => Ok(Ok(ran)),
             Err(Ended::LeaseLost) => Ok(Err(Ended::LeaseLost)),
             // Refused, or a replay that diverged: nothing was written.
-            Err(Ended::Failed(message)) => {
-                self.fail_keeping_writes(run_id, &message, committed)?;
-                Ok(Err(Ended::Failed(message)))
+            Err(Ended::Failed(failure)) => {
+                self.fail_keeping_writes(run_id, &failure, committed)?;
+                Ok(Err(Ended::Failed(failure)))
             }
         }
     }
@@ -1820,19 +1846,19 @@ impl Session {
     /// A segment that failed its run: the failure, with the writes it made,
     /// kept in its commit beside the end of the leaf it resumed. A run
     /// already settled stays, as `mark_failed` leaves it.
-    fn end_failed_segment(&self, host: &SegmentHost<'_>, message: String, committed: &[Js]) -> Result<Result<Ran, Ended>, String> {
+    fn end_failed_segment(&self, host: &SegmentHost<'_>, failure: RunFailure, committed: &[Js]) -> Result<Result<Ran, Ended>, String> {
         let run_id = host.run_id.as_str();
         host.discard_progress();
         let row = self.store.run(run_id).map_err(|e| e.to_string())?;
-        let Some(row) = row.filter(|row| row.status == "running" || row.status == "parked") else { return Ok(Err(Ended::Failed(message))) };
-        let outcome = failed_outcome(row.outcome.as_deref(), committed, &message);
+        let Some(row) = row.filter(|row| row.status == "running" || row.status == "parked") else { return Ok(Err(Ended::Failed(failure))) };
+        let outcome = failed_outcome(row.outcome.as_deref(), committed, &failure);
         let at = iso(0);
         match commit(host, Some(RunSettle { status: "failed", outcome: &outcome, at: &at }), &[]) {
             Ok(()) => {}
             Err(Ended::LeaseLost) => return Ok(Err(Ended::LeaseLost)),
-            Err(Ended::Failed(_)) => self.fail_keeping_writes(run_id, &message, committed)?,
+            Err(Ended::Failed(_)) => self.fail_keeping_writes(run_id, &failure, committed)?,
         }
-        Ok(Err(Ended::Failed(message)))
+        Ok(Err(Ended::Failed(failure)))
     }
 
     /// Whether nothing of the run is left but `completing`: no join waits,
@@ -1859,6 +1885,7 @@ impl Session {
             captured: None,
             trace_entries,
             error: None,
+            write_failed: None,
             returned: None,
         };
         if lease_lost {
@@ -1874,6 +1901,7 @@ impl Session {
                 outcome.status = "failed".into();
                 let error = row.outcome.as_deref().and_then(|o| Js::parse(o.as_bytes()).ok()).and_then(|o| o.get("error").and_then(Js::as_str).map(str::to_string));
                 outcome.error = Some(error.unwrap_or_else(|| "failed".into()));
+                outcome.write_failed = write_failed_of(row.outcome.as_deref());
             }
             "parked" | "running" => {
                 if let Some(wake_at) = next_timer_wake(&*self.store, run_id)? {

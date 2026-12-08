@@ -30,6 +30,7 @@ use crate::store::{HeldJoin, HeldPark, HeldRace, ParkKind, RunSettle, SETTLE_RAC
 use crate::store_wire::Wire as _;
 use crate::waits::{Noted, OpenWait};
 use crate::wire::{Hv, Wire, js_of_json, json_of_js};
+use module_wire::envelope::{CREDENTIAL_REFUSED_CODE, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE};
 
 /// The one tenant a local project's files are (`LOCAL_TENANT`); its run
 /// state's tenant is its store's (`RunHostStore::tenant`).
@@ -153,10 +154,59 @@ pub struct Ran {
 
 /// Why a segment did not run to a result.
 pub enum Ended {
-    /// The run failed, with this message (`runFailureCause(error).message`).
-    Failed(String),
+    /// The run failed (`runFailureCause(error)`).
+    Failed(RunFailure),
     /// A fenced write found the run's lease gone.
     LeaseLost,
+}
+
+/// What a run failed with: its message, and, when it failed on a write the
+/// module said failed, whether that write was applied.
+pub struct RunFailure {
+    pub message: String,
+    pub write: Option<WriteOutcome>,
+}
+
+impl From<String> for RunFailure {
+    fn from(message: String) -> RunFailure {
+        RunFailure { message, write: None }
+    }
+}
+
+/// Whether a write that failed was applied, as its module said: a person
+/// deciding whether running again is safe needs to know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// The vendor refused it or never received it: running again cannot apply it twice.
+    NotApplied,
+    /// It may have been applied: running again may apply it twice.
+    MayHaveApplied,
+}
+
+impl WriteOutcome {
+    /// The kind of a failed call, from its method and the module's error code.
+    pub fn of(method: &str, code: Option<&str>) -> Option<WriteOutcome> {
+        match code? {
+            WRITE_NOT_APPLIED_CODE => Some(WriteOutcome::NotApplied),
+            WRITE_MAY_HAVE_APPLIED_CODE => Some(WriteOutcome::MayHaveApplied),
+            // The vendor refused the credential, so nothing was applied.
+            CREDENTIAL_REFUSED_CODE | "unauthorized" if WRITE_METHODS.contains(&method) => Some(WriteOutcome::NotApplied),
+            _ => None,
+        }
+    }
+
+    /// As a run's JSON spells it (`writeFailed`).
+    pub fn json_name(self) -> &'static str {
+        match self {
+            WriteOutcome::NotApplied => "notApplied",
+            WriteOutcome::MayHaveApplied => "mayHaveApplied",
+        }
+    }
+
+    /// The kind a run's stored outcome names.
+    pub fn from_json_name(name: &str) -> Option<WriteOutcome> {
+        [WriteOutcome::NotApplied, WriteOutcome::MayHaveApplied].into_iter().find(|kind| kind.json_name() == name)
+    }
 }
 
 /// A host call that failed: what the engine is answered with, and what the
@@ -165,6 +215,8 @@ struct HostFailure {
     message: String,
     name: Option<String>,
     lease_lost: bool,
+    /// A failed write's outcome, as its module said it.
+    write: Option<WriteOutcome>,
 }
 
 /// A fault in this host itself: the run fails, the engine is never answered.
@@ -432,17 +484,17 @@ fn input_text(host: &SegmentHost<'_>, input: &SegmentInput<'_>) -> Result<String
 /// Run one segment to its result. What it holds is kept only by its
 /// `commit`, which its caller makes once it knows where the run stands.
 pub async fn run_segment(host: &SegmentHost<'_>, input: SegmentInput<'_>) -> Result<Ran, Ended> {
-    let text = input_text(host, &input).map_err(Ended::Failed)?;
-    let wall_clock = segment_wall_clock().map_err(Ended::Failed)?;
+    let text = input_text(host, &input).map_err(|message| Ended::Failed(message.into()))?;
+    let wall_clock = segment_wall_clock().map_err(|message| Ended::Failed(message.into()))?;
     let done = drive(host, &text, wall_clock).await;
     // What it spent is the run's whatever the segment came to: the money is gone.
     let spent: f64 = host.spent.borrow().values().sum();
     if spent > 0.0 {
-        host.store.add_run_spend(&host.run_id, spent).map_err(|e| Ended::Failed(e.to_string()))?;
+        host.store.add_run_spend(&host.run_id, spent).map_err(|e| Ended::Failed(e.to_string().into()))?;
     }
     match done {
         Ok(done) => read_result(host, &done),
-        Err(Fault(message)) => Err(Ended::Failed(message)),
+        Err(Fault(message)) => Err(Ended::Failed(message.into())),
     }
 }
 
@@ -456,7 +508,7 @@ pub async fn read_positions(host: &SegmentHost<'_>, input: SegmentInput<'_>) -> 
     let done = drive(host, &text, wall_clock).await.map_err(|Fault(message)| message)?;
     if let Some(error) = done.get("thrown") {
         return Err(match failure_of(host, error) {
-            Ended::Failed(message) => message,
+            Ended::Failed(failure) => failure.message,
             Ended::LeaseLost => "its lease was lost".to_string(),
         });
     }
@@ -547,12 +599,12 @@ fn write_commit(host: &SegmentHost<'_>, settle: Option<RunSettle<'_>>, owed_race
     let store = host.store;
     let ended = |error: StoreError| match error {
         StoreError::LeaseLost { .. } => Ended::LeaseLost,
-        other => Ended::Failed(other.to_string()),
+        other => Ended::Failed(other.to_string().into()),
     };
     let owed_races = match (&host.resumed_state, owed_races) {
         (_, []) => Vec::new(),
         (Some(state), owed) => owed.iter().map(|frame_address| HeldRace { frame_address, state }).collect(),
-        (None, [frame, ..]) => return Err(Ended::Failed(format!("the race at {frame} was left to the run to settle by a segment that resumed no leaf to settle it from"))),
+        (None, [frame, ..]) => return Err(Ended::Failed(format!("the race at {frame} was left to the run to settle by a segment that resumed no leaf to settle it from").into())),
     };
     if held.parks.is_empty() && held.joins.is_empty() && resumed.is_none() && settled_race.is_none() {
         return match settle {
@@ -563,7 +615,7 @@ fn write_commit(host: &SegmentHost<'_>, settle: Option<RunSettle<'_>>, owed_race
     if let Some(leaf) = resumed
         && let Some(diverged) = replay_diverged(host, &held, leaf).map_err(ended)?
     {
-        return Err(Ended::Failed(diverged));
+        return Err(Ended::Failed(diverged.into()));
     }
     let team_id = store.tenant();
     let commit = SegmentCommit {
@@ -812,12 +864,12 @@ async fn drive(host: &SegmentHost<'_>, input: &str, wall_clock: std::time::Durat
 /// The segment's `done`: its result, or the error the run failed with.
 fn read_result(host: &SegmentHost<'_>, done: &Json) -> Result<Ran, Ended> {
     if let Some(reason) = done.get("refused").or_else(|| done.get("declined")).and_then(Json::as_str) {
-        return Err(Ended::Failed(format!("the Rust engine does not run this movement ({reason})")));
+        return Err(Ended::Failed(format!("the Rust engine does not run this movement ({reason})").into()));
     }
     let mut reported: BTreeMap<String, f64> = BTreeMap::new();
     for line in done.get("cost").and_then(Json::as_array).into_iter().flatten() {
         let (Some(source), Some(microdollars)) = (line.get("source").and_then(Json::as_str), line.get("microdollars").and_then(Json::as_f64)) else {
-            return Err(Ended::Failed("a Rust engine cost line is {source, microdollars}".into()));
+            return Err(Ended::Failed(String::from("a Rust engine cost line is {source, microdollars}").into()));
         };
         *reported.entry(source.to_string()).or_insert(0.0) += microdollars;
     }
@@ -825,20 +877,21 @@ fn read_result(host: &SegmentHost<'_>, done: &Json) -> Result<Ran, Ended> {
         return Err(Ended::Failed(format!(
             "the Rust engine reports spending {reported:?}, but its host charged {:?}",
             host.spent.borrow()
-        )));
+        )
+        .into()));
     }
     let failure = done.get("thrown").or_else(|| done.get("failed").and_then(|f| f.get("error")));
     if let Some(error) = failure {
         return Err(failure_of(host, error));
     }
     let Some(result) = done.get("result") else {
-        return Err(Ended::Failed(format!("the Rust engine finished with {done}, which this host does not decode")));
+        return Err(Ended::Failed(format!("the Rust engine finished with {done}, which this host does not decode").into()));
     };
     let write_records = match result.get("writes") {
         None => Vec::new(),
         Some(wire) => match host.wire.borrow_mut().read(wire) {
             Ok(Hv::List(items)) => items.iter().map(write_summary).collect(),
-            _ => return Err(Ended::Failed("the Rust engine result writes are write records".into())),
+            _ => return Err(Ended::Failed(String::from("the Rust engine result writes are write records").into())),
         },
     };
     let parked = result.get("parked") == Some(&json!(true));
@@ -902,11 +955,11 @@ fn failure_of(host: &SegmentHost<'_>, error: &Json) -> Ended {
         let errors = host.host_errors.borrow();
         return match reference.as_u64().and_then(|r| errors.get(r as usize)) {
             Some(failure) if failure.lease_lost => Ended::LeaseLost,
-            Some(failure) => Ended::Failed(failure.message.clone()),
-            None => Ended::Failed(format!("the Rust engine failed with a host error this host never answered ({reference})")),
+            Some(failure) => Ended::Failed(RunFailure { message: failure.message.clone(), write: failure.write }),
+            None => Ended::Failed(format!("the Rust engine failed with a host error this host never answered ({reference})").into()),
         };
     }
-    Ended::Failed(thrown_message(error))
+    Ended::Failed(thrown_message(error).into())
 }
 
 /// The message of the error the TypeScript engine would have thrown
@@ -1020,12 +1073,12 @@ fn wait_key(args: &Json) -> Result<Option<&str>, Fault> {
 }
 
 fn failure(message: impl Into<String>) -> HostFailure {
-    HostFailure { message: message.into(), name: None, lease_lost: false }
+    HostFailure { message: message.into(), name: None, lease_lost: false, write: None }
 }
 
 fn store_failure(error: StoreError) -> HostFailure {
     let lease_lost = matches!(error, StoreError::LeaseLost { .. });
-    HostFailure { name: lease_lost.then(|| "RunLeaseLost".to_string()), message: error.to_string(), lease_lost }
+    HostFailure { name: lease_lost.then(|| "RunLeaseLost".to_string()), message: error.to_string(), lease_lost, write: None }
 }
 
 fn rules_failure(message: String) -> HostFailure {
@@ -1050,7 +1103,7 @@ async fn serve(host: &SegmentHost<'_>, request: &Json) -> Result<Json, Fault> {
         Ok(None) => json!({}),
         Err(failure) => {
             let mut errors = host.host_errors.borrow_mut();
-            errors.push(HostFailure { message: failure.message.clone(), name: failure.name.clone(), lease_lost: failure.lease_lost });
+            errors.push(HostFailure { message: failure.message.clone(), name: failure.name.clone(), lease_lost: failure.lease_lost, write: failure.write });
             let mut error = serde_json::Map::new();
             error.insert("message".into(), json!(failure.message));
             if let Some(name) = failure.name {
@@ -1521,7 +1574,8 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         Err(failed) => {
             let message = failed.message().to_string();
             let mut errors = host.host_errors.borrow_mut();
-            errors.push(HostFailure { message, name: failed.name().map(str::to_string), lease_lost: false });
+            let write = WriteOutcome::of(&method, failed.code());
+            errors.push(HostFailure { message, name: failed.name().map(str::to_string), lease_lost: false, write });
             let mut error = match failed.answer() {
                 Js::Obj(map) => map,
                 _ => Obj::new(),
@@ -1683,6 +1737,21 @@ fn is_text_type(content_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_failure_is_read_from_its_code_and_method() {
+        assert_eq!(WriteOutcome::of("createRecord", Some("write_not_applied")), Some(WriteOutcome::NotApplied));
+        assert_eq!(WriteOutcome::of("updateRecord", Some("write_may_have_applied")), Some(WriteOutcome::MayHaveApplied));
+        assert_eq!(WriteOutcome::of("deleteRecord", Some("credential_refused")), Some(WriteOutcome::NotApplied));
+        assert_eq!(WriteOutcome::of("linkRecords", Some("unauthorized")), Some(WriteOutcome::NotApplied));
+        assert_eq!(WriteOutcome::of("describe", Some("credential_refused")), None);
+        assert_eq!(WriteOutcome::of("createRecord", Some("internal")), None);
+        assert_eq!(WriteOutcome::of("createRecord", None), None);
+        assert_eq!(WriteOutcome::NotApplied.json_name(), "notApplied");
+        assert_eq!(WriteOutcome::MayHaveApplied.json_name(), "mayHaveApplied");
+        assert_eq!(WriteOutcome::from_json_name("mayHaveApplied"), Some(WriteOutcome::MayHaveApplied));
+        assert_eq!(WriteOutcome::from_json_name("applied"), None);
+    }
 
     #[test]
     fn an_engine_error_reads_as_the_typescript_one() {

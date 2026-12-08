@@ -33,12 +33,13 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
 { "ok": true,
   "runs": [{ "runId": "…", "file": "hello", "movement": "hello", "entry": "fired",
     "status": "completed", "writes": 0, "writeRecords": [], "dryRunWrites": null, "traceEntries": 0, "error": null,
-    "returned": { "value": "Hello, Ada!" } }],
+    "writeFailed": null, "returned": { "value": "Hello, Ada!" } }],
   "redelivered": ["…"] }
 ```
 
 - `entry` is `fired`, `resumed` or `rerun`. `status` is `completed`, `parked`, `failed` or `leaseLost`.
 - `ok` is false when any run failed. `dryRunWrites` is an array only under `--dry-run`.
+- `writeFailed` is `notApplied` when the run failed on a write the vendor refused or never received (running again cannot apply it twice), `mayHaveApplied` when that write may have been applied, and `null` otherwise.
 - `--record <none|places|values>` says what the run's trace records of each step ([run-trace.md](contracts/run-trace.md)). Without it nothing extra is recorded, and the stored trace is as before. The run keeps its level, so its resumes and reruns record the same. `runs show` prints a recorded step at its file and line.
 - `writeRecords` lists each write this entry into the run made, in order, in the same form as `runs show` (below). A dry run's writes have `committed` false. Without `--json`, a line for each write follows the run's line.
 - `redelivered` has a line for each listen that had already seen the event's idempotency key.
@@ -66,11 +67,11 @@ It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `
 
 ```json
 { "run": { "runId", "file", "movement", "status", "startedAt", "finishedAt", "attempt", "deliveryId", "firedAt", "languageVersion",
-  "event": {…}, "chain": [ "…" ], "writes": 0, "writeRecords": [ … ], "error": null, "returned": { "value": … }, "outcome": {…},
+  "event": {…}, "chain": [ "…" ], "writes": 0, "writeRecords": [ … ], "error": null, "writeFailed": null, "returned": { "value": … }, "outcome": {…},
   "costMicrodollars": 0.0, "traceEntries": 0, "trace": [ … ],
   "parked": [{ "address": "…", "reason": "timer", "wakeAt": "…" }],
   "stranded": [{ "waitId": "…", "adapterType": "slack", "edge": "Interactions", "key": "C1:…", "at": "…", "says": "waiting on Interactions of slack C1:… — its record was deleted, so nothing will arrive; a race with a sleep is the way out" }],
-  "attempts": [{ "attempt": 1, "status", "startedAt", "finishedAt", "writes", "writeRecords", "error" }],
+  "attempts": [{ "attempt": 1, "status", "startedAt", "finishedAt", "writes", "writeRecords", "error", "writeFailed" }],
   "cancelRequested": false, "cancelReason": null } }
 ```
 
@@ -85,11 +86,12 @@ It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `
   - `values` are the fields the write set, with a file as its reference. Over 2 KiB of JSON they become `{ "truncated": true, "bytes", "preview" }`, and nested more than 64 levels deep they become `{ "json" }`.
   - The first 100 writes are listed. It is `null` for a run that settled before listen-fire kept writes.
   - A failed run lists the writes it made before it failed, including the failing step's.
+- `writeFailed` is `notApplied` when the run failed on a write the vendor refused or never received (running again cannot apply it twice), `mayHaveApplied` when that write may have been applied, and `null` otherwise.
 - `returned` is what the program returned, in the forms listed under `listen-fire run` above. Every run records it, however it was started.
 - `trace` is `null` when the run's store can't hand entries back, as with a store module over its wire. `traceEntries` is always the count.
 - `parked` is what the run waits on now. It is empty unless `status` is `parked`.
 - `stranded` lists each wait the run is parked on whose record was deleted, so nothing will arrive on it. It is empty unless `status` is `parked`. `key` is `null` for a record already gone when the wait opened. `at` is when the store found the wait parked on a deleted record ([stranded waits](contracts/stranded-waits.md)).
-- `attempts` lists every attempt of the run, oldest first. The last is the latest, with the run's own `status`, `writes` and `error`. A run that was never rerun has one.
+- `attempts` lists every attempt of the run, oldest first. The last is the latest, with the run's own `status`, `writes`, `error` and `writeFailed`. A run that was never rerun has one.
 - Without `--json`, `listen-fire runs show <id>` prints text: the status and error, the event once (each record that arrived, with the fields its record type declares), a line for each write and each trace entry, what the run is parked on, and its attempts when there were several.
 
 ## `listen-fire runs rerun <run-id> [--force] --json`
