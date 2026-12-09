@@ -350,7 +350,7 @@ function Ask(m: <inbox-[:Emails]->>) {
 - A line the run has already passed is not held against it. If the question's message could no longer be written today, the run still resumes.
 - A plain value the run holds (\`subject\`) keeps the type it had when the run waited, whatever the system's fields became since.
 - Code still ahead must check against the systems as they are now. A write after the wait that the system no longer takes refuses the resume, and the refusal names the line.
-- Code after the wait that fits only the system's newer type for a field the run held before the wait refuses the resume, and a refused resume ends the run. A fire after the wait is not held to the arguments' types at the resume; they are checked when the fire happens.
+- Code after the wait that compares a value the run held before the wait with a fresh read of a field whose type has since changed refuses the resume, and a refused resume ends the run. A fire after the wait is not held to the arguments' types at the resume; they are checked when the fire happens.
 
 ### hand-off-to-a-new-run
 

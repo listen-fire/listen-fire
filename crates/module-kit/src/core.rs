@@ -154,7 +154,8 @@ pub struct LeafRow {
     pub wake_at: Option<String>,
 }
 
-/// `parks.states`'s answer row: a parked leaf of a parked run, with its state.
+/// `parks.states`'s answer row: a parked leaf of a parked run, with its state
+/// (`null` for a state the store cannot read: that run is then left uncompared).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParkedState {
