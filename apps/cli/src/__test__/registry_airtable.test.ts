@@ -1,8 +1,8 @@
-// The only test here that needs a real module. When Airtable's source moves to the modules repository, this test switches to a small module kept in this repository.
+// The one test here that publishes a real module. When Airtable's source moves to the modules repository, it publishes test-modules/pipedrive instead.
 //
 // The guide's path for a module from a registry, end to end: the built Airtable
-// component is pushed to a container registry in memory (fake_registry.ts),
-// `listen-fire add` pins it, `connect` and `credential add` point it at fake
+// component is published by `listen-fire modules publish` to a container registry
+// in memory (fake_registry.ts), `listen-fire add` pins it, `connect` and `credential add` point it at fake
 // Airtable (packages/fake-channels), a clean copy of what version control holds
 // is rebuilt with `install --frozen`, and the program there runs twice, the
 // second time with the registry gone. `LF_MODULES_DIR` names an empty folder
@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { companies, fakeChannels, ok, pushAirtable, WASM_PATH, within } from './fake_airtable';
+import { companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, within } from './fake_airtable';
 import { startFakeRegistry } from './fake_registry';
 import { freePort, lf, type Running } from './interactive';
 
@@ -46,6 +46,16 @@ function cleanCopy(from: string): string {
   return dir;
 }
 
+function lockedAirtable(dir: string): { checksum: string; protocolMinor: unknown } {
+  const lock: unknown = JSON.parse(readFileSync(join(dir, 'lf.lock'), 'utf8'));
+  if (typeof lock !== 'object' || lock === null || !('modules' in lock) || typeof lock.modules !== 'object' || lock.modules === null) throw new Error('lf.lock has no modules');
+  const entry: unknown = Object.entries(lock.modules).find(([name]) => name === '@lf/airtable')?.[1];
+  if (typeof entry !== 'object' || entry === null || !('checksum' in entry) || typeof entry.checksum !== 'string' || !('manifest' in entry) || typeof entry.manifest !== 'object' || entry.manifest === null) {
+    throw new Error('lf.lock has no entry for @lf/airtable');
+  }
+  return { checksum: entry.checksum, protocolMinor: 'protocolMinor' in entry.manifest ? entry.manifest.protocolMinor : undefined };
+}
+
 async function refused(step: string, running: Running): Promise<{ code: number; out: string }> {
   try {
     return await within(step, running.done);
@@ -64,15 +74,13 @@ async function line(step: string, running: Running, pattern: RegExp): Promise<st
   }
 }
 
-test('airtable from the registry: add, install --frozen in a clean copy, then a run that fetches nothing', async () => {
+test('airtable from the registry: publish, add, install --frozen in a clean copy, then a run that fetches nothing', async () => {
   assert.ok(existsSync(WASM_PATH), `${WASM_PATH} is not built: build it: corepack pnpm --filter @listen-fire/airtable build:component`);
-  const registry = await startFakeRegistry();
+  const registry = await startFakeRegistry({ pushPassword: PUBLISH_TOKEN });
   const fake = await fakeChannels();
   let registryOpen = true;
   const made: string[] = [];
   try {
-    pushAirtable(registry);
-
     const parent = mkdtempSync(join(tmpdir(), 'lf-airtable-registry-'));
     const noBundled = mkdtempSync(join(tmpdir(), 'lf-no-bundled-modules-'));
     made.push(parent, noBundled);
@@ -80,7 +88,11 @@ test('airtable from the registry: add, install --frozen in a clean copy, then a 
     await ok('init', lf(parent, ['init', 'proj'], { env }));
     const dir = join(parent, 'proj');
 
+    const published = await publishAirtable(registry, { workDir: dir, env });
     await ok('add', lf(dir, ['add', '@lf/airtable@0.14', '--yes'], { env }));
+    const locked = lockedAirtable(dir);
+    assert.equal(locked.protocolMinor, published.stated);
+    assert.ok(published.out.includes(`checksum ${locked.checksum}\n`), published.out);
 
     await ok(
       'connect',

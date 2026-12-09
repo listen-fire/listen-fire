@@ -3,15 +3,18 @@
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import type { FakeRegistry } from './fake_registry';
-import { ok as okUntimed, type Running } from './interactive';
+import { lf, ok as okUntimed, type Running } from './interactive';
 
-export const WASM_PATH = resolve(__dirname, '../../../../modules/airtable/dist/airtable.wasm');
+// Reading what a module states of itself needs its process; a test that forbids module processes for its runs (no_module_process.ts) still reads this one way.
+const SERVE_MODULE = resolve(__dirname, '../../../../packages/module-kit/bin/serve-module.cjs');
+const AIRTABLE_FOLDER = resolve(__dirname, '../../../../modules/airtable');
+export const WASM_PATH = join(AIRTABLE_FOLDER, 'dist/airtable.wasm');
 const REPOSITORY = 'listen-fire/modules/airtable';
 
 export function pushAirtable(registry: FakeRegistry): void {
@@ -19,6 +22,39 @@ export function pushAirtable(registry: FakeRegistry): void {
     manifest: { name: '@lf/airtable', version: '0.14.0', protocol: 2, runs: 'component', reaches: ['api.airtable.com'] },
     wasm: readFileSync(WASM_PATH),
   });
+}
+
+/** Long and unlike anything else printed, so finding it in the output can only be a leak. */
+export const PUBLISH_TOKEN = 'airtable-publish-token-3b8e1f6d40';
+
+export interface Published {
+  out: string;
+  /** The protocol minor the module states of itself, as `modules show` reads it from the bundled module. */
+  stated: number;
+}
+
+/** Publishes a copy of Airtable's folder holding only what the command reads, then reports what the module states of itself. */
+export async function publishAirtable(registry: FakeRegistry, options: { workDir: string; env: Record<string, string> }): Promise<Published> {
+  const folder = mkdtempSync(join(tmpdir(), 'lf-airtable-folder-'));
+  try {
+    mkdirSync(join(folder, 'dist'));
+    cpSync(join(AIRTABLE_FOLDER, 'package.json'), join(folder, 'package.json'));
+    cpSync(WASM_PATH, join(folder, 'dist/airtable.wasm'));
+    const port = registry.address.split(':')[1] ?? '';
+    const env = { ...options.env, [`LF_REGISTRY_TOKEN_127_0_0_1___${port}`]: PUBLISH_TOKEN };
+    const published = await ok('modules publish', lf(options.workDir, ['modules', 'publish', folder], { env }));
+    const credentials = Buffer.from(`listen-fire:${PUBLISH_TOKEN}`).toString('base64');
+    assert.ok(!published.includes(PUBLISH_TOKEN) && !published.includes(credentials), `the token was printed:\n${published}`);
+
+    const shown = await ok('modules show', lf(options.workDir, ['modules', 'show', '@lf/airtable', '--json'], { env: { ...options.env, LF_MODULES_DIR: resolve(AIRTABLE_FOLDER, '..'), LF_SERVE_MODULE: SERVE_MODULE } }));
+    const parsed: unknown = JSON.parse(shown);
+    if (typeof parsed !== 'object' || parsed === null || !('protocolMinor' in parsed) || typeof parsed.protocolMinor !== 'number') {
+      throw new Error(`modules show states no protocolMinor: ${shown}`);
+    }
+    return { out: published, stated: parsed.protocolMinor };
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 }
 
 export interface Fake {
