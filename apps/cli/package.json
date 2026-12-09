@@ -10,6 +10,7 @@
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "node --conditions=movement-engine-internals --test --require tsx/cjs --require ./src/__test__/fakes_no_keep_alive.ts src/__test__/*.test.ts",
+    "test:proof": "node --conditions=movement-engine-internals --test --test-concurrency=1 --require tsx/cjs --require ./src/__test__/fakes_no_keep_alive.ts src/__test__/proof/*.test.ts",
     "test:postgres": "node --conditions=movement-engine-internals --test --require tsx/cjs --require ./src/__test__/fakes_no_keep_alive.ts src/__test__/integration/*.test.ts"
   },
   "type": "commonjs",

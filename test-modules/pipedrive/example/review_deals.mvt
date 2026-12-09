@@ -1,0 +1,16 @@
+# Walk every open deal to the person and the organization it is with, with no
+# id in sight, and give a deal that has an organization but nobody to talk to a
+# person to ring: "Contact at <organization>", once.
+pd = connect `@lf/pipedrive` using pd_test
+
+function `Review Deals`(run: <manual-[:Invocations]->>) {
+  pd-[d:Deals WHERE d.Status == "open"]-> {
+    person = only(d-[:Person]->)
+    org = only(d-[:Organization]->)
+    if (person == null && org != null && !exists(pd-[p:Persons WHERE p.Name == "Contact at ${org.Name}"]->)) {
+      write pd-[:Persons]-> { Name: "Contact at ${org.Name}" }
+    }
+  }
+}
+
+listen to manual-[:Invocations]-> fire `Review Deals`

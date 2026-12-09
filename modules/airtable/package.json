@@ -20,7 +20,32 @@
     "component": "dist/airtable.wasm",
     "reaches": [
       "api.airtable.com"
-    ]
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "",
+          ""
+        ],
+        "declared": "airtable"
+      },
+      "oauth": {
+        "authorizePath": "/oauth/authorize",
+        "tokenPath": "/oauth/token",
+        "clientId": "lf-airtable-app",
+        "clientSecret": "lf-airtable-secret"
+      },
+      "connectWith": "{ base: \"Pipeline Tracker\" }",
+      "slowDown": {
+        "status": 429,
+        "body": "{\"errors\":[{\"error\":\"RATE_LIMIT_REACHED\"}]}",
+        "waitSeconds": 30
+      }
+    }
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
@@ -35,6 +60,7 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/fake-channels": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",

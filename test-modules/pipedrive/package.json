@@ -1,0 +1,94 @@
+{
+  "name": "@listen-fire/pipedrive",
+  "private": true,
+  "license": "Apache-2.0",
+  "version": "0.14.0",
+  "description": "Pipedrive (deals, persons, organizations) as a module: read, linked by the ids a deal and a person carry, and a person written. Loaded in process by the platform, served by serve-module everywhere else.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
+  "scripts": {
+    "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
+    "test": "jest --config jest.config.cjs",
+    "prepack": "node ../../scripts/build-packages.cjs .",
+    "postpack": "node ../../scripts/build-packages.cjs --restore .",
+    "build:component": "node node_modules/module-kit/component/build.mjs"
+  },
+  "main": "index.ts",
+  "types": "index.ts",
+  "type": "commonjs",
+  "lf": {
+    "component": "dist/pipedrive.wasm",
+    "reaches": [
+      "api.pipedrive.com"
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "--require",
+        "tsx/cjs",
+        "__test__/serve_fake.ts"
+      ],
+      "credential": {
+        "answers": [
+          "test-token"
+        ]
+      },
+      "writes": "kit-writes"
+    }
+  },
+  "dependencies": {
+    "@listen-fire/module-kit": "workspace:^",
+    "zod": "4.1.12"
+  },
+  "peerDependencies": {
+    "@listen-fire/engine": ">=0.13.0 <1.0.0",
+    "@listen-fire/engine-contracts": ">=0.13.0 <1.0.0",
+    "@listen-fire/movement-lang": ">=0.13.0 <1.0.0"
+  },
+  "devDependencies": {
+    "@listen-fire/engine": "workspace:^",
+    "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/movement-lang": "workspace:^",
+    "@types/jest": "29.5.14",
+    "@types/node": "20.16.5",
+    "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "module-kit": "workspace:@listen-fire/module-kit@*",
+    "movement-engine": "workspace:@listen-fire/engine@*",
+    "movement-lang": "workspace:@listen-fire/movement-lang@*",
+    "tsx": "4.21.0",
+    "typescript": "5.5.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/listen-fire/listen-fire.git",
+    "directory": "modules/pipedrive"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./*": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      },
+      "./package.json": "./package.json"
+    },
+    "typesVersions": {
+      "*": {
+        "*": [
+          "dist/*",
+          "*"
+        ]
+      }
+    }
+  }
+}

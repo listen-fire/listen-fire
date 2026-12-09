@@ -1,0 +1,7 @@
+crm = connect `@lf/airtable` using kit_test { base: "Pipeline Tracker" }
+
+function create_company(run: <manual-[:Invocations]->>) {
+  write crm-[:Companies]-> { Name: "Made by the kit", Stage: "Open" }
+}
+
+listen to manual-[:Invocations]-> fire create_company

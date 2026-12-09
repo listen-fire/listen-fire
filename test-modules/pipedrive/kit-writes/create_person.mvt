@@ -1,0 +1,7 @@
+pd = connect `@lf/pipedrive` using kit_test
+
+function create_person(run: <manual-[:Invocations]->>) {
+  write pd-[:Persons]-> { Name: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_person
