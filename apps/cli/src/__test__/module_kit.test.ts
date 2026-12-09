@@ -229,7 +229,7 @@ test('a module whose creates carry the repeat header it declares passes every pa
   const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
   manifest.lf.kit.repeatHeader = 'Idempotency-Key';
   writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
-  const ran = kit(['--setting', 'repeatHeader=Idempotency-Key'], { modules, env: { KIT_FIXTURE_FAKE_REPEAT_HEADER: 'Idempotency-Key' } });
+  const ran = kit(['--setting', 'repeat_header=Idempotency-Key'], { modules, env: { KIT_FIXTURE_FAKE_REPEAT_HEADER: 'Idempotency-Key' } });
   assert.equal(ran.code, 0, ran.out);
   assert.match(ran.out, /server error on writes\s+pass/);
   assert.match(ran.out, /lost answer on writes\s+pass/);
@@ -260,6 +260,8 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
     const env = { LF_MODULES_DIR: modules, LF_CACHE_DIR: cache, HOME: home };
     live = lf(FIXTURE, ['modules', 'test', '@lf/kit-fixture', '--live', '--vendor-url', standIn.url], { env });
     await live.line(/fault/i);
+    live.answer('');
+    await live.line(/repeat_header|header to send/i);
     live.answer('');
     await live.line(/token/i);
     live.answer(TOKEN);

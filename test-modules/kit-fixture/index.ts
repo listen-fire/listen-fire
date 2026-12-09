@@ -198,7 +198,7 @@ function personPosition(o: Record<string, unknown>): RelatedResult {
 /** The client the context's credential reaches the vendor with. */
 export function kitFixtureClientFrom(ctx: ModuleContext): ClientSource {
   const fault = faultOf(ctx.config.constructionArgs['fault']);
-  const repeatHeader = ctx.config.constructionArgs['repeatHeader'] || undefined;
+  const repeatHeader = ctx.config.constructionArgs['repeat_header'] || undefined;
   return async () => {
     const fields = await ctx.credential.fields();
     const token = fields['token'];
@@ -215,7 +215,7 @@ export const kitFixtureModule = defineModule({
   credentials: [{ name: 'kit_fixture', kind: 'static', fields: [{ name: 'token', label: 'Token (any text the fake accepts)' }] }],
   settings: [
     { name: 'fault', label: 'A deliberate mistake to switch on, for the module test kit to catch (resend-write, phantom-write, ignore-wait, first-page-only, unknown-field)', optional: true },
-    { name: 'repeatHeader', label: 'A header to send with each create, holding a key that makes it safe to send again; the fake honours it when KIT_FIXTURE_FAKE_REPEAT_HEADER names it', optional: true },
+    { name: 'repeat_header', label: 'A header to send with each create, holding a key that makes it safe to send again; the fake honours it when KIT_FIXTURE_FAKE_REPEAT_HEADER names it', optional: true },
   ],
   create: (ctx) => new KitFixtureAdapter(kitFixtureClientFrom(ctx)),
 });
