@@ -219,9 +219,15 @@ importers:
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-kit:
         specifier: workspace:@listen-fire/module-kit@*
         version: link:../../packages/module-kit
@@ -1860,9 +1866,15 @@ importers:
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-kit:
         specifier: workspace:@listen-fire/module-kit@*
         version: link:../../packages/module-kit

@@ -52,7 +52,7 @@ const PACKAGES = [
   { dir: 'packages/ocr-google' },
   // The component imports' declarations, which the component files' own
   // declarations reference.
-  { dir: 'packages/module-kit', assets: [/^component\/wasi\.d\.ts$/, /^native_import\.cjs$/] },
+  { dir: 'packages/module-kit', assets: [/^component\/wasi\.d\.ts$/, /^native_import\.cjs$/, /^wit\/.+\.wit$/] },
   // The embedded host: the engine's public entries and the module kit.
   { dir: 'packages/embed' },
   // The authoring tools over MCP: the handbook and the engine's public entries.
@@ -237,13 +237,18 @@ function restoreManifest(dir) {
   if (fs.existsSync(backup)) fs.renameSync(backup, path.join(ROOT, dir, 'package.json'));
 }
 
-const restoring = process.argv[2] === '--restore';
-const only = restoring ? process.argv[3] : process.argv[2];
-if (restoring) {
-  restoreManifest(path.relative(ROOT, path.resolve(only)));
-  process.exit(0);
+// A test reads PACKAGES by requiring this file, which must not build.
+if (require.main === module) {
+  const restoring = process.argv[2] === '--restore';
+  const only = restoring ? process.argv[3] : process.argv[2];
+  if (restoring) {
+    restoreManifest(path.relative(ROOT, path.resolve(only)));
+    process.exit(0);
+  }
+  const targets = only === undefined ? PACKAGES : closureOf(path.relative(ROOT, path.resolve(only)));
+  if (targets.length === 0) throw new Error(`${only} is not a publishable package`);
+  targets.forEach(build);
+  if (only !== undefined) stripWorkspaceAliases(path.relative(ROOT, path.resolve(only)));
 }
-const targets = only === undefined ? PACKAGES : closureOf(path.relative(ROOT, path.resolve(only)));
-if (targets.length === 0) throw new Error(`${only} is not a publishable package`);
-targets.forEach(build);
-if (only !== undefined) stripWorkspaceAliases(path.relative(ROOT, path.resolve(only)));
+
+module.exports = { PACKAGES };

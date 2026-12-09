@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // Builds a module's WebAssembly component: esbuild bundles the component's
 // own file (and everything it imports) into one ES module, refusing any Node
 // built-in, then componentize-qjs makes it a component of lf:module's
@@ -8,8 +9,12 @@
 // "dist/<name>.wasm" }`; the component's own file is `component.ts` beside it.
 //
 //   node packages/module-kit/component/build.mjs [<module dir>]
+//   lf-build-component [<module dir>]          (an installed kit's bin)
+//
+// esbuild and componentize-qjs are optional peers of the kit: a host that only
+// runs modules never installs them, and a module's author adds them.
 
-import { realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { builtinModules, createRequire } from 'node:module';
 import path from 'node:path';
@@ -17,9 +22,34 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const kit = path.resolve(here, '..');
-const fromKit = createRequire(path.join(kit, 'package.json'));
-const esbuild = fromKit('esbuild');
-const { componentize } = fromKit('componentize-qjs');
+// The kit's package.json is beside `component/` in the source tree and one
+// folder above `dist/` in the published tarball.
+const kitManifest = [path.join(kit, 'package.json'), path.join(kit, '..', 'package.json')].find((file) => existsSync(file));
+const fromKit = createRequire(kitManifest ?? path.join(kit, 'package.json'));
+
+const TOOLS = ['esbuild', 'componentize-qjs'];
+
+/** The two build tools, or an error that names the missing ones and the
+ *  command that adds them, raised before any work is done. */
+function loadTools() {
+  const missing = TOOLS.filter((tool) => {
+    try {
+      fromKit.resolve(tool);
+      return false;
+    } catch (error) {
+      if (error?.code === 'MODULE_NOT_FOUND') return true;
+      throw error;
+    }
+  });
+  if (missing.length > 0) {
+    const peers = kitManifest === undefined ? {} : (JSON.parse(readFileSync(kitManifest, 'utf8')).peerDependencies ?? {});
+    const specs = missing.map((tool) => `"${tool}${peers[tool] === undefined ? '' : `@${peers[tool]}`}"`);
+    throw new Error(
+      `lf-build-component needs ${missing.join(' and ')}, which this package does not have. The module kit uses ${missing.length > 1 ? 'them' : 'it'} only to build a module. Add ${missing.length > 1 ? 'them' : 'it'}: npm install --save-dev ${specs.join(' ')}`,
+    );
+  }
+  return { esbuild: fromKit('esbuild'), componentize: fromKit('componentize-qjs').componentize };
+}
 
 const NODE_BUILTINS = new Set(builtinModules);
 
@@ -35,6 +65,7 @@ const refuseNode = {
 
 /** Bundles `entry` and writes its component to `out`; the bytes' size. */
 export async function buildComponent({ entry, out }) {
+  const { esbuild, componentize } = loadTools();
   const bundle = await esbuild.build({
     entryPoints: [entry],
     bundle: true,
@@ -73,6 +104,7 @@ export async function buildModuleComponent(dir, { out } = {}) {
 // Run through a package's `node_modules` link too, where argv names the link.
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    loadTools();
     const built = await buildModuleComponent(path.resolve(process.argv[2] ?? '.'));
     console.log(`${path.relative(process.cwd(), built.path)}: ${built.bytes} bytes`);
   } catch (error) {

@@ -9,7 +9,7 @@
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
     "test": "jest --config jest.config.cjs",
-    "build:component": "node node_modules/module-kit/component/build.mjs",
+    "build:component": "lf-build-component",
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore ."
   },
@@ -65,7 +65,9 @@
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "movement-lang": "workspace:@listen-fire/movement-lang@*",

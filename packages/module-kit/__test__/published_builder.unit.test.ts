@@ -1,0 +1,62 @@
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { z } from 'zod';
+
+const { PACKAGES } = require('../../../scripts/build-packages.cjs');
+
+const Manifest = z.object({
+  dependencies: z.record(z.string(), z.string()).optional(),
+  devDependencies: z.record(z.string(), z.string()),
+  peerDependencies: z.record(z.string(), z.string()),
+  peerDependenciesMeta: z.record(z.string(), z.object({ optional: z.boolean().optional() })),
+  publishConfig: z.object({ bin: z.record(z.string(), z.string()) }),
+});
+const DevOnly = z.object({ devDependencies: z.record(z.string(), z.string()) });
+
+const read = (relative: string): unknown => JSON.parse(readFileSync(join(__dirname, '../../..', relative), 'utf8'));
+const manifest = Manifest.parse(read('packages/module-kit/package.json'));
+const TOOLS = ['esbuild', 'componentize-qjs'];
+
+test('the builder and its world are in the tarball', () => {
+  const kit = PACKAGES.find((p: { dir: string }) => p.dir === 'packages/module-kit');
+  const wit = readdirSync(join(__dirname, '../wit'), { recursive: true }).map(String).filter((f) => f.endsWith('.wit'));
+  expect(wit.length).toBeGreaterThan(0);
+  for (const file of wit) expect(kit.assets.some((pattern: RegExp) => pattern.test(`wit/${file}`))).toBe(true);
+  expect(manifest.publishConfig.bin['lf-build-component']).toBe('dist/component/build.mjs');
+});
+
+test('the builder runs as a program', () => {
+  const builder = join(__dirname, '../component/build.mjs');
+  expect(readFileSync(builder, 'utf8').split('\n')[0]).toBe('#!/usr/bin/env node');
+  expect(statSync(builder).mode & 0o111).not.toBe(0);
+});
+
+test('the build tools are optional peers of the kit, so a host that only runs modules installs neither', () => {
+  for (const tool of TOOLS) {
+    expect(manifest.peerDependencies[tool]).toBe(`^${manifest.devDependencies[tool]}`);
+    expect(manifest.peerDependenciesMeta[tool]?.optional).toBe(true);
+    expect(manifest.dependencies?.[tool]).toBeUndefined();
+  }
+});
+
+test('each module in this repository that builds a component lists the tools at the kit versions', () => {
+  for (const module of ['modules/airtable', 'test-modules/pipedrive']) {
+    const { devDependencies } = DevOnly.parse(read(`${module}/package.json`));
+    for (const tool of TOOLS) expect(`${module} ${tool} ${devDependencies[tool]}`).toBe(`${module} ${tool} ${manifest.devDependencies[tool]}`);
+  }
+});
+
+test('the builder names a missing tool and the command that adds it, before any work', () => {
+  // NODE_PATH is cleared because pnpm sets it to this workspace's modules.
+  // A copy of the builder beside a manifest, in a folder where neither tool resolves.
+  const kit = mkdtempSync(join(tmpdir(), 'lf-kit-'));
+  mkdirSync(join(kit, 'component'));
+  copyFileSync(join(__dirname, '../component/build.mjs'), join(kit, 'component/build.mjs'));
+  writeFileSync(join(kit, 'package.json'), JSON.stringify({ name: 'kit', peerDependencies: { esbuild: '^1.2.3', 'componentize-qjs': '^4.5.6' } }));
+  const run = spawnSync(process.execPath, [join(kit, 'component/build.mjs'), kit], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+  expect(run.status).not.toBe(0);
+  expect(run.stderr).toContain('lf-build-component needs esbuild and componentize-qjs');
+  expect(run.stderr).toContain('npm install --save-dev "esbuild@^1.2.3" "componentize-qjs@^4.5.6"');
+});
