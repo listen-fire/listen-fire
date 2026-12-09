@@ -1508,6 +1508,9 @@ impl Checker<'_> {
                 }
                 let (min, max) = builtin_arity(builtin);
                 let count = args.len();
+                if crate::families::typed_spelling::is_round_with_places(builtin.name, count) {
+                    return;
+                }
                 if count < min || max.is_some_and(|max| count > max) {
                     let expected = match max {
                         Some(max) if max == min => format!("{min}"),

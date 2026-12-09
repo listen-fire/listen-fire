@@ -644,6 +644,40 @@ mod tests {
         assert!(matches!(evaluate_predicate(&missing_eq_empty, &read).unwrap(), Js::Bool(false)));
     }
 
+    /// `Number.toPrecision` inside a walk's brackets: the hop's WHERE as the
+    /// lowering writes it, decided over one record by the filter.
+    #[test]
+    fn to_precision_decides_a_walks_where() {
+        use movement_parser::lowering::expression::{EdgeStep, TraversalStep};
+        let walk = "co-[o:Orders WHERE Number.toPrecision(o.Amount, 1) > 3]->";
+        let tree = movement_parser::expr::parse_expression(walk).unwrap();
+        let Expression::Traverse { steps, .. } = movement_parser::lowering::lower_expression(&tree, walk).unwrap() else { panic!("not a walk") };
+        let TraversalStep::Edge(EdgeStep { expression_filter: Some(filter), .. }) = &steps[0] else { panic!("no WHERE: {steps:?}") };
+        let keeps = |amount: Js| {
+            let read = move |name: &str| if name == "Amount" { amount.clone() } else { Js::Undefined };
+            evaluate_predicate(filter, &read).unwrap()
+        };
+        // 3.06 is 3.1 to one place; 3.04 is 3; an absent amount is absent.
+        assert!(matches!(keeps(Js::Number(3.06)), Js::Bool(true)));
+        assert!(matches!(keeps(Js::Number(3.04)), Js::Bool(false)));
+        assert!(matches!(keeps(Js::Null), Js::Bool(false)));
+    }
+
+    /// The refused `Number.round(x, places)` lowers with its places, and
+    /// the run ignores them, as it always did: 3.4 rounds to 3.
+    #[test]
+    fn a_round_with_places_ignores_them() {
+        use movement_parser::lowering::expression::{EdgeStep, TraversalStep};
+        let walk = "co-[o:Orders WHERE Number.round(o.Amount, 1) > 3]->";
+        let tree = movement_parser::expr::parse_expression(walk).unwrap();
+        let Expression::Traverse { steps, .. } = movement_parser::lowering::lower_expression(&tree, walk).unwrap() else { panic!("not a walk") };
+        let TraversalStep::Edge(EdgeStep { expression_filter: Some(filter), .. }) = &steps[0] else { panic!("no WHERE: {steps:?}") };
+        let Expression::Compare { left, .. } = filter.as_ref() else { panic!("{filter:?}") };
+        assert!(matches!(left.as_ref(), Expression::Function { fn_, args } if fn_ == "round" && args.len() == 2), "{left:?}");
+        let read = |name: &str| if name == "Amount" { Js::Number(3.4) } else { Js::Undefined };
+        assert!(matches!(evaluate_predicate(filter, &read).unwrap(), Js::Bool(false)));
+    }
+
     #[test]
     fn remainder_and_division_by_zero() {
         assert!(matches!(arithmetic(ArithmeticOp::Rem, -7.0, 20.0), Js::Number(n) if n == -7.0));

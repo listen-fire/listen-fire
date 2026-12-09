@@ -294,8 +294,7 @@ impl<'s> Canon<'s> {
     // ── Inside walk brackets: the everyday spelling, as outside; a CAPS walk word is retired ──
 
     fn inside_walk(&mut self, e: &mut MExpr) {
-        let MExpr::Call { callee, args, at: call_at } = e else { return };
-        let (call_at, two_args) = (*call_at, args.len() == 2);
+        let MExpr::Call { callee, .. } = e else { return };
         // `LOWER(x)` (any letter case), the walk word 0.14 read here, is
         // written as outside the brackets (0.15). It reads into the tree it
         // always did, so the fix is safe.
@@ -303,18 +302,9 @@ impl<'s> Canon<'s> {
             && !name.quoted
             && let Some((_, everyday)) = table::WALK_CAPS.iter().find(|(caps, everyday)| caps.eq_ignore_ascii_case(&name.text) && name.text != *everyday)
         {
-            let (at, written, everyday) = (*at, name.text.clone(), *everyday);
-            // `ROUND(x, 2)`: the places are the finding, not the spelling.
-            match table::by_current(everyday).filter(|row| row.shape == Shape::RoundWhole && two_args) {
-                Some(row) => {
-                    self.old_call(row, &written, args, call_at, at);
-                    drop_places(e);
-                }
-                None => {
-                    let message = format!("inside walk brackets `{written}` is written `{everyday}`, as it is outside them");
-                    self.old(at, message, Some(Edit { at, text: everyday.to_string() }));
-                }
-            }
+            let (at, written) = (*at, name.text.clone());
+            let message = format!("inside walk brackets `{written}` is written `{everyday}`, as it is outside them");
+            self.old(at, message, Some(Edit { at, text: everyday.to_string() }));
             if let Some(finding) = self.findings.last_mut() {
                 finding.unless_bound = Some(written);
             }
@@ -338,14 +328,8 @@ impl<'s> Canon<'s> {
         let written = format!("{}.{}", ns.text, property.text);
         // `Text.lower(x)` reads into the walk word's tree, as the lowering
         // and every adapter that pushes a predicate down have always read it.
-        if let Some((caps, everyday)) = table::WALK_CAPS.iter().find(|(_, everyday)| *everyday == written) {
-            let callee_at = *at;
-            if two_args && let Some(row) = table::by_current(everyday).filter(|row| row.shape == Shape::RoundWhole) {
-                self.old_call(row, &written, args, call_at, callee_at);
-                drop_places(e);
-            }
-            let MExpr::Call { callee, .. } = e else { return };
-            **callee = canonical_callee(caps, callee_at);
+        if let Some((caps, _)) = table::WALK_CAPS.iter().find(|(_, everyday)| *everyday == written) {
+            **callee = canonical_callee(caps, *at);
             return;
         }
         // `Text.includes(t, v)` and `List.includes(xs, v)` read inside the
@@ -488,11 +472,6 @@ impl<'s> Canon<'s> {
             }
             if self.is_old_shape(row, args) {
                 self.old_call(row, &written, args, at, callee_at);
-                // The tree is the call as it always ran: one number.
-                if row.shape == Shape::RoundWhole {
-                    drop_places(e);
-                    self.rewrite(row, e);
-                }
                 return;
             }
             self.rewrite(row, e);
@@ -518,9 +497,6 @@ impl<'s> Canon<'s> {
                 self.retired(row, &written, at);
             } else {
                 self.old_call(row, &written, args, at, callee_at);
-                if row.shape == Shape::RoundWhole && args.len() == 2 {
-                    drop_places(e);
-                }
             }
             return;
         }
@@ -552,7 +528,6 @@ impl<'s> Canon<'s> {
         match row.shape {
             Shape::CallbackClosure => args.first().is_some_and(|a| !matches!(a.value, MExpr::Closure { .. })),
             Shape::ExistsWalk => args.first().is_some_and(|a| !is_walk(&a.value) && !is_value_read(&a.value)),
-            Shape::RoundWhole => args.len() == 2,
             _ => false,
         }
     }
@@ -582,16 +557,6 @@ impl<'s> Canon<'s> {
         let rename = Edit { at: callee_at, text: row.current.to_string() };
         let (message, edit) = match row.shape {
             Shape::Same | Shape::Contains | Shape::ListIncludes => (format!("the retired spelling `{written}` is written `{}`", row.current), Some(rename)),
-            Shape::RoundWhole if args.len() == 2 => (
-                format!(
-                    "Number.round takes one number and answers a whole number, and the places it was given were never used: to keep {} decimal places write `Number.toPrecision({}, {})`",
-                    a(1),
-                    a(0),
-                    a(1)
-                ),
-                Some(Edit { at, text: format!("Number.toPrecision({}, {})", a(0), a(1)) }),
-            ),
-            Shape::RoundWhole => (format!("the retired spelling `{written}` is written `{}`", row.current), Some(rename)),
             Shape::SettingsLast if args.len() == 3 => {
                 (format!("`{written}` is written `{}`, its settings last", row.current), Some(Edit { at, text: format!("{}({}, {}, {})", row.current, a(0), a(2), a(1)) }))
             }
@@ -673,8 +638,6 @@ impl<'s> Canon<'s> {
         let safe = match row.shape {
             Shape::NullTest => false,
             Shape::ExistsWalk => args.first().is_some_and(|arg| is_walk(&arg.value)),
-            // The old call ignored its places; the new one uses them.
-            Shape::RoundWhole => args.len() != 2,
             _ => true,
         };
         // A sort key read off a bare name read an outer variable of that name
@@ -814,12 +777,5 @@ impl<'s> Canon<'s> {
             args.remove(1);
         }
         SortReading::Plain
-    }
-}
-
-/// `Number.round(x, places)` read as the call it always ran: one number.
-fn drop_places(e: &mut MExpr) {
-    if let MExpr::Call { args, .. } = e {
-        args.truncate(1);
     }
 }

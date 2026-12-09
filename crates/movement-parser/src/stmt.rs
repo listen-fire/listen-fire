@@ -2718,7 +2718,7 @@ impl Parser {
                 return crate::surface::table::SORT_BY.to_string();
             }
             Shape::SettingsLast | Shape::ReduceOrder if args.len() == 3 => args.swap(1, 2),
-            Shape::Same | Shape::SettingsLast | Shape::ReduceOrder | Shape::RoundWhole => {}
+            Shape::Same | Shape::SettingsLast | Shape::ReduceOrder => {}
             _ => return callee,
         }
         row.canonical.to_string()

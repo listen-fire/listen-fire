@@ -31,6 +31,8 @@ pub enum ValueKind {
     /// A list, and what its members are (families::members).
     List(Members),
     Text,
+    /// A number that is never absent.
+    Number,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,16 @@ pub enum Found {
     Respell,
     /// A current-spelling call given the wrong kind of value.
     Misuse,
+    /// A current-spelling call in a shape this release refuses, which the
+    /// parser reads as written (MOV_V5_SPELLING).
+    OldShape,
+}
+
+/// `Number.round(x, places)`: 0.16 checked it clean and the run ignored the
+/// places. Refused here, where the places' type decides the remedy, and so
+/// not counted as a call of the wrong number of arguments.
+pub fn is_round_with_places(builtin: &str, args: usize) -> bool {
+    builtin.eq_ignore_ascii_case("ROUND") && args == 2
 }
 
 /// A typed rewrite's one edit.
@@ -175,23 +187,25 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut KindOf<
 /// hop's record typed as that record's own (`List.sum(o.Scores)`).
 fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let MExpr::Call { callee, args, at } = e else { return None };
-    let (MExpr::Name { name, .. }, [arg]) = (callee.as_ref(), args.as_slice()) else { return None };
+    let MExpr::Name { name, .. } = callee.as_ref() else { return None };
+    let text = |at: At| src.text(at.start, at.end);
+    let written = text(callee.at());
+    if let [number, places] = args.as_slice()
+        && is_round_with_places(&name.text, args.len())
+    {
+        let typed = read_off_hop(&places.value, scope);
+        let places_kind = kind_of(typed.as_ref().unwrap_or(&places.value), Reading::Value);
+        // The walk word `ROUND` is the parser's finding at its name alone.
+        let found = if written == "Number.round" { (Found::OldShape, *at) } else { (Found::Respell, callee.at()) };
+        return Some(round_with_places(found, callee.at(), (&text(number.value.at()), &text(places.value.at())), places_kind));
+    }
+    let [arg] = args.as_slice() else { return None };
     let retirement = movement_parser::surface::table::retirement(&name.text);
     if !name.text.eq_ignore_ascii_case("LENGTH") && retirement.is_none() {
         return None;
     }
     let arg = &arg.value;
-    let text = |at: At| src.text(at.start, at.end);
-    let written = text(callee.at());
-    let read_off = |walk: &WalkTo, property: &movement_parser::tree::Name, at: At| MExpr::Member { object: Box::new(walk.clone()), property: property.clone(), optional: false, at };
-    let typed = match arg {
-        MExpr::Name { name, field: true, at } => scope.hop.as_ref().map(|walk| read_off(walk, name, *at)),
-        MExpr::Member { object, property, optional: false, at } => match object.as_ref() {
-            MExpr::Name { name, field: false, .. } => scope.alias(&name.text).map(|walk| read_off(walk, property, *at)),
-            _ => None,
-        },
-        _ => None,
-    };
+    let typed = read_off_hop(arg, scope);
     if let Some(retirement) = retirement {
         let Some(ValueKind::List(members)) = kind_of(typed.as_ref().unwrap_or(arg), Reading::Members { walk_values: false }) else { return None };
         return retired_fold(retirement, &members, &written, (*at, callee.at()), None);
@@ -207,9 +221,51 @@ fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut KindOf<'_>) 
     })
 }
 
+/// A field read off the hop's record (`o.Amount`, or the bare field the
+/// parser reads it into), as the walk read for that field, which the checker
+/// types; `None` for anything else, typed as written.
+fn read_off_hop(arg: &MExpr, scope: &WalkScope) -> Option<MExpr> {
+    let read_off = |walk: &WalkTo, property: &movement_parser::tree::Name, at: At| MExpr::Member { object: Box::new(walk.clone()), property: property.clone(), optional: false, at };
+    match arg {
+        MExpr::Name { name, field: true, at } => scope.hop.as_ref().map(|walk| read_off(walk, name, *at)),
+        MExpr::Member { object, property, optional: false, at } => match object.as_ref() {
+            MExpr::Name { name, field: false, .. } => scope.alias(&name.text).map(|walk| read_off(walk, property, *at)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The refusal of `Number.round(x, places)` (`is_round_with_places`). Only
+/// places that are a number that is never absent can be handed to
+/// `Number.toPrecision`: there the remedy is that call, a rename of the
+/// callee (so a nested refusal's rewrite never overlaps it), and unsafe, as
+/// the old call ignored its places. Otherwise no call is printed, since that
+/// call would itself be refused.
+fn round_with_places((found, at): (Found, At), callee: At, (number, places): (&str, &str), places_kind: Option<ValueKind>) -> TypedSpelling {
+    let refused = "Number.round takes one number and answers a whole number, and the places it was given were never used";
+    let (message, fix) = match places_kind {
+        Some(ValueKind::Number) => (
+            format!("{refused}: to keep {places} decimal places write `Number.toPrecision({number}, {places})`"),
+            Some(TypedFix { at: callee, text: "Number.toPrecision".into(), safe: false }),
+        ),
+        _ => (format!("{refused}: Number.toPrecision keeps decimal places, and takes the number of places as a number that is never absent"), None),
+    };
+    TypedSpelling { found, at, message, fix }
+}
+
 fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let text = |at: At| src.text(at.start, at.end);
     match e {
+        MExpr::Call { callee, args, at } if args.len() == 2 => {
+            let MExpr::Name { name, .. } = callee.as_ref() else { return None };
+            if !is_round_with_places(&name.text, args.len()) {
+                return None;
+            }
+            let found = if text(callee.at()) == "Number.round" { Found::OldShape } else { Found::Respell };
+            let places_kind = kind_of(&args[1].value, Reading::Value);
+            Some(round_with_places((found, *at), callee.at(), (&text(args[0].value.at()), &text(args[1].value.at())), places_kind))
+        }
         MExpr::Call { callee, args, at } if args.len() == 1 => {
             let MExpr::Name { name, .. } = callee.as_ref() else { return None };
             let canonical = name.text.to_ascii_uppercase();
@@ -323,7 +379,8 @@ impl Checker<'_> {
                 match reading {
                     Reading::Members { walk_values } => members(walk_values),
                     // A length or a membership reads a list as a list, text as
-                    // text, and nothing else.
+                    // text; a round's places, a number that is never absent.
+                    Reading::Value if matches!(ty, Some(Ty::Number)) => Some(ValueKind::Number),
                     Reading::Value => match ty.as_ref().map(strip_absent) {
                         Some(Ty::List { .. } | Ty::Tuple { .. }) => members(false),
                         None if matches!(&lowered, movement_parser::lowering::expression::Expression::List { elements } if elements.is_empty()) => members(false),
@@ -345,6 +402,7 @@ impl Checker<'_> {
                     self.respelled.insert(span_key(&span), (f.message, fix));
                 }
                 Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
+                Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
             }
         }
     }

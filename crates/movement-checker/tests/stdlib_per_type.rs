@@ -409,17 +409,27 @@ fn every_remedy_printed_checks_clean() {
             }
         }
     }
-    // The call `Number.round(x, places)` is refused with, as written.
-    let message = refused("  s = Number.round(n * 3, 2)").message;
-    let remedy = message.rsplit_once('`').and_then(|(rest, _)| rest.rsplit_once('`')).map(|(_, code)| code.to_string()).unwrap();
-    assert_eq!(remedy, "Number.toPrecision(n * 3, 2)");
-    assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{message}");
-    tried += 1;
+    // The call `Number.round(x, places)` is refused with, as written, where
+    // its places are a number that is never absent; otherwise with no call.
+    for (places, printed) in [("2", true), ("n", true), ("\"2\"", false), ("t", false), ("Number.average(xs)", false), ("j.places", false)] {
+        let body = format!("  s = Number.round(n * 3, {places})");
+        let d = refused(&body);
+        let remedy = d.message.rsplit_once('`').and_then(|(rest, _)| rest.rsplit_once('`')).map(|(_, code)| code.to_string());
+        if !printed {
+            assert_eq!(remedy, None, "{body}: {}", d.message);
+            assert!(d.fix.is_none(), "{body}: {d:?}");
+            continue;
+        }
+        let remedy = remedy.unwrap();
+        assert_eq!(remedy, format!("Number.toPrecision(n * 3, {places})"));
+        assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{}", d.message);
+        tried += 1;
+    }
     // Each of the eight new folds over `ys`, `["a"]` and `j.items`; the
     // retired sum and average over the same three; the retired minimum and
     // maximum over `j.items`, one remedy per type of member (three each,
     // listed once per successor they rename to); and the round's.
-    assert_eq!(tried, 49, "every remedy of text and of unknown members, and of a round with places");
+    assert_eq!(tried, 50, "every remedy of text and of unknown members, and of a round with places");
 }
 
 #[test]
@@ -625,6 +635,59 @@ fn a_round_with_places_is_refused_with_the_call_that_keeps_them() {
     assert_eq!(applied("  s = ROUND(n, 2)", &d), "  s = Number.toPrecision(n, 2)");
     // One argument keeps no finding where it is written well.
     assert_eq!(errors("  s = co-[o:Orders WHERE Number.round(o.Amount) > 3]->"), vec![]);
+}
+
+/// Places that are not a number that is never absent: the call is refused,
+/// once, naming `Number.toPrecision`, with no call printed and no fix, as a
+/// `Number.toPrecision` of them would itself be refused.
+#[test]
+fn a_round_with_places_that_are_no_number_prints_no_call() {
+    let sentence = "Number.round takes one number and answers a whole number, and the places it was given were never used: Number.toPrecision keeps decimal places, and takes the number of places as a number that is never absent";
+    for body in [
+        "  s = Number.round(n, \"2\")",
+        "  s = Number.round(n, Number.average(xs))",
+        "  s = ROUND(n, t)",
+        "  s = co-[o:Orders WHERE Number.round(o.Amount, o.Opt) > 3]->",
+        "  s = co-[o:Orders WHERE ROUND(o.Amount, o.Note) > 3]->",
+    ] {
+        let d = refused(body);
+        assert_eq!(d.message, sentence, "{body}");
+        assert!(d.fix.is_none(), "{body}: {d:?}");
+        assert_eq!(codes(body), vec!["MOV_V5_SPELLING"], "{body}: refused once");
+    }
+    // A field of the hop's record that is a number is typed as one.
+    let walk = "  s = co-[o:Orders WHERE Number.round(o.Amount, o.Amount) > 3]->";
+    assert_eq!(applied(walk, &refused(walk)), "  s = co-[o:Orders WHERE Number.toPrecision(o.Amount, o.Amount) > 3]->");
+}
+
+/// The second argument stays in the tree and is checked as any expression:
+/// its own errors and rewrites are reported beside the round's refusal.
+#[test]
+fn a_round_checks_its_second_argument() {
+    let told = errors("  s = Number.round(n, nowhere)");
+    assert!(told.iter().any(|(code, message)| *code == "MOV_V5_SPELLING" && message.starts_with("Number.round takes one number")), "{told:?}");
+    assert!(told.iter().any(|(code, message)| *code != "MOV_V5_SPELLING" && message.contains("nowhere")), "{told:?}");
+    let inside = errors("  s = co-[o:Orders WHERE Number.round(o.Amount, nowhere) > 3]->");
+    assert!(inside.iter().any(|(code, message)| *code != "MOV_V5_SPELLING" && message.contains("nowhere")), "{inside:?}");
+    // A retired fold in the places keeps its typed rewrite.
+    let body = "  s = Number.round(n, List.sum(xs))";
+    let found: Vec<Diagnostic> = check(body).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+    let sum = found.iter().find(|d| d.message.starts_with("the retired spelling `List.sum`")).unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(sum.fix.as_ref().unwrap()["edits"][0]["text"], "Number.sum");
+    assert!(found.iter().any(|d| d.message.starts_with("Number.round takes one number")), "{found:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
+}
+
+/// No argument, or three: the ordinary count of arguments, nothing of
+/// `Number.toPrecision`.
+#[test]
+fn a_round_of_another_count_is_the_ordinary_arity_error() {
+    for body in ["  s = Number.round()", "  s = Number.round(n, 1, 2)"] {
+        let told = errors(body);
+        assert_eq!(told.iter().map(|(code, _)| *code).collect::<Vec<_>>(), vec!["MOV_BUILTIN_ARGS"], "{body}: {told:?}");
+        assert!(told[0].1.starts_with("'Number.round' takes 1 argument, got "), "{told:?}");
+        assert!(!told[0].1.contains("toPrecision"), "{told:?}");
+    }
 }
 
 /// A list of the other date type is refused with the function of the family

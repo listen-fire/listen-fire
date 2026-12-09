@@ -833,6 +833,18 @@ mod tests {
         // One argument is today's call: nothing to do.
         let one = rounded("Number.round(n)");
         assert_eq!(upgrade_source(&one, &catalog, false, "0.16.5").source, one);
+        // Nested, each refusal renames its own callee, so the edits never
+        // overlap; the older spelling the same.
+        for nested in ["Number.round(Number.round(n, 1), 2)", "ROUND(ROUND(n, 1), 2)"] {
+            let asked = upgrade_source(&rounded(nested), &catalog, true, "0.16.5");
+            assert_eq!(asked.source, rounded("Number.toPrecision(Number.toPrecision(n, 1), 2)"), "{nested}");
+            assert!(asked.remaining.is_empty(), "{nested}: {:?}", asked.remaining);
+        }
+        // Places that are no number: no rewrite, even with --all.
+        let text = rounded("Number.round(n, \"2\")");
+        let asked = upgrade_source(&text, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, text);
+        assert_eq!(asked.remaining.len(), 1, "{:?}", asked.remaining);
     }
 
     /// `List.avg` was typed always present though an empty list answered
