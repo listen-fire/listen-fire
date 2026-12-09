@@ -3607,6 +3607,48 @@ mod relaxed {
         assert!(refused.contains("\n  the whole text was checked, because the run holds `the deal` and its type could not be saved"), "{refused}");
     }
 
+    /// A newer release may save a type this one cannot read: it counts as
+    /// unsaved, never as a lost type that ends the run.
+    fn with_an_unreadable_saved_type(mut state: Json) -> Json {
+        fn edit(json: &mut Json) {
+            match json {
+                Json::Object(object) => {
+                    if let Some(Json::Object(binding)) = object.get_mut("s")
+                        && let Some(declared) = binding.get_mut("declared")
+                    {
+                        declared["type"] = json!({ "field": { "kind": "a kind from a newer release" } });
+                    }
+                    object.values_mut().for_each(edit);
+                }
+                Json::Array(items) => items.iter_mut().for_each(edit),
+                _ => {}
+            }
+        }
+        edit(&mut state);
+        state
+    }
+
+    #[test]
+    fn a_saved_type_this_release_cannot_read_counts_as_unsaved() {
+        let named = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  s = monster.Name\n  await sleep(1h)\n  write game-[:notes]-> { Title: s }\n");
+        let (state, _, _) = park(&named, &[]);
+        assert_eq!(declared(&plain(&state), "s")["type"], json!({ "field": "text" }), "the park saved a readable type to edit");
+        let refused = refusal(&resumed_with(&named, &[], with_an_unreadable_saved_type).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(refused.contains("\n  the whole text was checked, because the run holds `s` and its type could not be saved"), "{refused}");
+        assert!(!refused.contains("MOV_RESUME_LOST_TYPE"), "{refused}");
+        // Named ahead, with nothing broken: the whole text check passes.
+        let clean = movement("", "  s = monster.Name\n  await sleep(1h)\n  write game-[:notes]-> { Title: s }\n");
+        let Resumed { outcome, world, .. } = resumed_with(&clean, &[], with_an_unreadable_saved_type);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["Dragon"]);
+        // Named by nothing ahead: skipped, and the passed line is forgiven.
+        let unnamed = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  s = monster.Name\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"second\" }\n");
+        let Resumed { outcome, world, .. } = resumed_with(&unnamed, &[], with_an_unreadable_saved_type);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "second"]);
+    }
+
     #[test]
     fn a_held_value_with_no_saved_type_that_nothing_names_does_not() {
         let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"second\" }}\n"));

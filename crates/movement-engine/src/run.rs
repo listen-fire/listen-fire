@@ -792,9 +792,12 @@ enum Saved {
     Unsaved,
 }
 
+/// A field this release's checker cannot read back (one a newer release
+/// wrote) counts as unsaved; read by the checker's own reader, so the two
+/// cannot drift.
 fn saved_as(written: &Option<Json>) -> Saved {
     match written {
-        Some(Json::Object(members)) if members.len() == 1 && members.contains_key("field") => Saved::Field(Json::Object(members.clone())),
+        Some(field) if movement_checker::written_type::read_field(field).is_some() => Saved::Field(field.clone()),
         Some(written) if *written == json!({ "live": true }) => Saved::Live,
         _ => Saved::Unsaved,
     }
