@@ -84,11 +84,16 @@ impl Bench<'_> {
     }
 }
 
-async fn read_plan(tool: &Tool, module: &str) -> Result<ReadPlan, String> {
+async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, String> {
+    let module = connect.module;
     let shown = tool.run(&["modules", "show", module, "--json"], &[], Duration::from_secs(120)).await?;
     let show = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", shown.out, shown.err))))?;
     if show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) != Some("account") {
         return programs::read_plan_of_module(&show);
+    }
+    if connect.with.is_some() {
+        let stand_in = tool.dir().join("movements").join(format!("{}.mvt", programs::READ_FUNCTION));
+        std::fs::write(&stand_in, programs::connection_program(connect)).map_err(|e| format!("cannot write {}: {e}", stand_in.display()))?;
     }
     let catalog = tool.run(&["catalog", "--json"], &[], Duration::from_secs(120)).await?;
     let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", catalog.out, catalog.err))))?;
@@ -169,7 +174,7 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await?;
     let tool = Tool::in_temp_project()?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
-    let plan = read_plan(&tool, module).await?;
+    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -274,7 +279,7 @@ async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, String> 
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await?;
     let tool = Tool::in_temp_project()?;
     tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
-    let plan = read_plan(&tool, module).await?;
+    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
     programs_in_place(&tool, &InPlace { facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: true }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -333,7 +338,7 @@ struct Account<'a> {
 async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(std::collections::BTreeMap<String, shapes::Shape>, usize), String> {
     let Account { module, facts, options, proxy, origin, tool, connect_with } = *account;
     tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
-    let plan = read_plan(tool, module).await?;
+    let plan = read_plan(tool, &ConnectLine { module, with: connect_with }).await?;
     programs_in_place(tool, &InPlace { facts, plan: &plan, connect_with, only_reads: true }).await?;
     proxy.take();
     let ran = tool::run_program(tool, programs::READ_FUNCTION).await;

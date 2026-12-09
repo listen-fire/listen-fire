@@ -107,10 +107,13 @@ pub fn read_plan_of_module(show: &Js) -> Result<ReadPlan, String> {
 pub fn read_plan_of_catalog(snapshot: &Js, adapter: &str) -> Result<ReadPlan, String> {
     let entry = snapshot.get("adapters").and_then(|a| a.get(adapter)).ok_or_else(|| format!("the catalog has no connection {adapter}"))?;
     let Some(Js::Obj(schemas)) = entry.get("schemas") else { return Err(format!("the catalog's {adapter} has no schemas")) };
-    let schema = match schemas.get(CREDENTIAL) {
-        Some(schema) => schema,
-        None if schemas.len() == 1 => schemas.values().next().ok_or("unreachable: one schema")?,
-        None => return Err(format!("the catalog's {adapter} has no schema for the credential {CREDENTIAL}")),
+    // The kit's project holds one credential and at most one connection argument, so any schema besides the credential's own is the one a pinned entry position (`{ base: "Ops" }`) was described in, and the programs read through it.
+    let pinned: Vec<&Js> = schemas.iter().filter(|(key, _)| key.as_str() != CREDENTIAL).map(|(_, schema)| schema).collect();
+    let schema = match (pinned.as_slice(), schemas.get(CREDENTIAL)) {
+        ([one], _) => *one,
+        ([], Some(schema)) => schema,
+        ([], None) => return Err(format!("the catalog's {adapter} has no schema for the credential {CREDENTIAL}")),
+        (many, _) => return Err(format!("the catalog's {adapter} describes {} connections besides the credential {CREDENTIAL}'s own; the kit expected at most one", many.len())),
     };
     let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![] };
     if let Some(Js::Obj(positions)) = schema.get("positions") {
@@ -243,6 +246,12 @@ pub fn read_program(plan: &ReadPlan, connect: &ConnectLine<'_>) -> String {
     }
     out.push_str(&format!("  return {{ {} }}\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", returned.join(", ")));
     out
+}
+
+/// A stand in for the read program, made only so the project connects as the read program will: the catalog describes a connection that pins an entry position (`{ base: "Ops" }`) only where a program makes one.
+pub fn connection_program(connect: &ConnectLine<'_>) -> String {
+    let with = connect.with.map(|with| format!(" {with}")).unwrap_or_default();
+    format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {READ_FUNCTION}(run: <manual-[:Invocations]->>) {{\n  return true\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", connect.module)
 }
 
 struct Names(usize);
@@ -381,6 +390,23 @@ mod tests {
         assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Deals"]);
         assert_eq!(plan.collections[0].record.links[0].expanded.as_ref().unwrap().fields, vec!["Name".to_string()]);
         assert_eq!(plan.writable, vec!["Deal".to_string()]);
+    }
+
+    #[test]
+    fn a_connection_that_pins_a_position_is_planned_from_that_positions_schema() {
+        let snapshot = r#"{"adapters":{"airtable":{"package":"@lf/airtable","schemas":{
+            "kit_test":{"positions":{"Base":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Bases":{"target":"Base"}},"writableRoots":{}},
+            "kit_test::[[\"base\",\"Ops\"]]":{"positions":{"Companies":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Companies"}},"writableRoots":{"Companies":{"fields":{}}}}}}}}"#;
+        let plan = read_plan_of_catalog(&show(snapshot), "airtable").unwrap();
+        assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Companies"]);
+        assert_eq!(plan.writable, vec!["Companies".to_string()]);
+    }
+
+    #[test]
+    fn the_connection_program_connects_as_the_read_program_will() {
+        let program = connection_program(&ConnectLine { module: "@lf/airtable", with: Some("{ base: \"Ops\" }") });
+        assert!(program.starts_with("c = connect `@lf/airtable` using kit_test { base: \"Ops\" }\n"), "{program}");
+        assert!(program.contains("function kit_reads(run: <manual-[:Invocations]->>)"), "{program}");
     }
 
     #[test]
