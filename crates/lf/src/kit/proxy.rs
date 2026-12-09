@@ -127,7 +127,11 @@ impl Proxy {
         let serving = state.clone();
         let accepting = tokio::task::spawn_local(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else { continue };
+                let Ok((stream, _)) = listener.accept().await else {
+                    // An error that keeps coming (out of file handles) must not spin a core.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
                 let state = serving.clone();
                 tokio::task::spawn_local(async move {
                     let service = service_fn(move |request| handle(state.clone(), request));
