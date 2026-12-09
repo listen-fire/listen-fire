@@ -7,7 +7,7 @@ use crate::json::Js;
 pub const PROTOCOL_VERSION: &str = "2";
 /// The highest minor of version 2 this kit knows (`PROTOCOL_MINOR`): a module
 /// states the minor its manifest uses, from 0 to this.
-pub const PROTOCOL_MINOR: u64 = 10;
+pub const PROTOCOL_MINOR: u64 = 11;
 
 /// The method that names a minor's feature (`ProtocolMinorUse`), by name or by
 /// its ending.
@@ -29,8 +29,8 @@ pub struct ProtocolMinor {
 /// (`PROTOCOL_MINORS`, test-held equal to it in crates/lf). Offering one
 /// never raises the minor a module states: an older host never calls it. 2.3,
 /// labelled poll events, 2.7, `pollAgainAt`, 2.8, `hostRelease` on a slot
-/// request, and 2.9, `proven` on an actor identity (gone from 2.10), are host
-/// behaviours and name no method. 2.10's, `plugins.invalidate`, is a method a
+/// request, 2.9, `proven` on an actor identity (gone from 2.10), and 2.11, two
+/// kinds of failed write, are host behaviours and name no method. 2.10's, `plugins.invalidate`, is a method a
 /// module calls at its host: an older host keeps no answers, so it has none to
 /// forget.
 pub const PROTOCOL_MINORS: &[ProtocolMinor] = &[

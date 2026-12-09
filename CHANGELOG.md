@@ -20,6 +20,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+- Adapter protocol 2.11 records the two kinds of failed write: a host says whether a failed write was applied, and `listen-fire runs rerun` refuses a run whose write may have been applied. A module states no minor for it. `listen-fire` speaks 2.0–2.11.
 - Behaviour changed (patch): the bundled modules' shared retry helper no longer sends a write again after a server error or a lost connection. This holds for every write: creates, updates and deletes. Why: a write sent again after a server error could be applied twice. It resends a write only when the vendor answered "slow down" (429), when the connection was never made, or when a declared repeat header makes it safe. Otherwise the run fails, saying the write may have been applied. A passing 503 on a write used to be sent again; it now fails the run that way.
   - GitHub: the same resend decisions as before. The error's code and text change: it says whether the write may have been applied, and keeps GitHub's own answer.
   - Attio: a server error or a lost connection stops a write at once. Queries sent as POST are still sent again. A create or update that fails after one of its requests was applied says the write may have been applied.
