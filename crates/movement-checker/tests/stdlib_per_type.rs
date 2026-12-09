@@ -88,9 +88,11 @@ fn applied(body: &str, d: &Diagnostic) -> String {
 /// What every remedy for members that are not numbers says before its code.
 const CONVERT: &str = "convert them first; a member that does not read as a number is skipped";
 
-/// The code a message ends with (`… — \`code\``), where it prints a remedy.
-fn remedy_of(message: &str) -> Option<String> {
-    message.rsplit_once(" — `").and_then(|(_, code)| code.strip_suffix('`')).map(str::to_string)
+/// The code each remedy a message prints is (`… — \`code\``, or one per type
+/// of member: "for numbers \`a\`, for dates \`b\`"), where it prints any.
+fn remedies_of(message: &str) -> Vec<String> {
+    let Some((_, remedies)) = message.rsplit_once(" — ") else { return Vec::new() };
+    remedies.split('`').skip(1).step_by(2).map(str::to_string).collect()
 }
 
 fn clean(body: &str) -> bool {
@@ -160,10 +162,16 @@ fn every_fold_holds_its_members_to_numbers() {
     for (_, fold) in FOLDS {
         for (arg, members) in [("bs", "boolean"), ("ds", "dates"), ("ls", "number[]"), ("rs", "{ ys: number[] }"), ("co-[o:Orders]->.Note", "text"), ("co-[o:Orders]->.Status", "text")] {
             // No remedy where converting is no answer, nor where `map` cannot
-            // take the list (a walk read for a field).
+            // take the list (a walk read for a field). The function of the
+            // family that takes the list is named.
+            let sibling = match (fold, members) {
+                ("Number.smallest", "dates") => "; `Date.earliest` takes such a list",
+                ("Number.largest", "dates") => "; `Date.latest` takes such a list",
+                _ => "",
+            };
             assert_eq!(
                 errors(&format!("  s = {fold}({arg})")),
-                vec![("MOV_BUILTIN_ARG_TYPE", format!("{fold} takes a list of numbers, and this list's members are {members}"))],
+                vec![("MOV_BUILTIN_ARG_TYPE", format!("{fold} takes a list of numbers, and this list's members are {members}{sibling}"))],
                 "{fold}({arg})"
             );
         }
@@ -233,7 +241,10 @@ fn the_old_folds_are_refused_with_their_rewrite() {
     );
     let unknown = refused("  m = List.max(j.items)");
     assert!(unknown.fix.is_none());
-    assert_eq!(refused("  s = List.sum(j.items)").message, "the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers");
+    assert_eq!(
+        refused("  s = List.sum(j.items)").message,
+        format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and the checker does not know what this list's members are: {CONVERT} — `Number.sum(map(xs, (x) => Number.parse(x)))`")
+    );
 }
 
 // ── Review fixes ──
@@ -384,13 +395,17 @@ fn every_remedy_printed_checks_clean() {
         for list in LISTS {
             let messages: Vec<String> = told(&format!("  s = {new}({list})")).into_iter().map(|d| d.message).chain([refused(&format!("  s = {old}({list})")).message]).collect();
             for message in messages {
-                let Some(remedy) = remedy_of(&message) else { continue };
-                assert!(message.contains("convert them first; a member that does not read as "), "{message}");
-                // `xs` stands for an argument that is not a name.
-                let remedy = if list.chars().all(|c| c.is_ascii_alphanumeric()) { remedy } else { remedy.replace("map(xs,", &format!("map({list},")) };
-                let body = if remedy.starts_with("map(") { format!("  s = {new}({remedy})") } else { format!("  s = {remedy}") };
-                assert_eq!(errors(&body), vec![], "{message}\n{body}");
-                tried += 1;
+                let remedies = remedies_of(&message);
+                if !remedies.is_empty() {
+                    assert!(message.contains("convert them first; a member that does not read as "), "{message}");
+                }
+                for remedy in remedies {
+                    // `xs` stands for an argument that is not a name.
+                    let remedy = if list.chars().all(|c| c.is_ascii_alphanumeric()) { remedy } else { remedy.replace("map(xs,", &format!("map({list},")) };
+                    let body = if remedy.starts_with("map(") { format!("  s = {new}({remedy})") } else { format!("  s = {remedy}") };
+                    assert_eq!(errors(&body), vec![], "{message}\n{body}");
+                    tried += 1;
+                }
             }
         }
     }
@@ -400,9 +415,11 @@ fn every_remedy_printed_checks_clean() {
     assert_eq!(remedy, "Number.toPrecision(n * 3, 2)");
     assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{message}");
     tried += 1;
-    // Each of the eight new folds over `ys`, `["a"]` and `j.items`, and the
-    // retired sum and average over the first two, and the round's.
-    assert_eq!(tried, 29, "every remedy of text and of unknown members, and of a round with places");
+    // Each of the eight new folds over `ys`, `["a"]` and `j.items`; the
+    // retired sum and average over the same three; the retired minimum and
+    // maximum over `j.items`, one remedy per type of member (three each,
+    // listed once per successor they rename to); and the round's.
+    assert_eq!(tried, 49, "every remedy of text and of unknown members, and of a round with places");
 }
 
 #[test]
@@ -424,11 +441,8 @@ fn a_retired_fold_inside_walk_brackets_is_judged_as_outside() {
         assert!(text.message.ends_with("list of numbers, and this list's members are text") || text.message.ends_with("list of date and times, and this list's members are text"), "{}", text.message);
         // What the rewrite cannot judge: only that the name is retired and
         // what replaces it.
-        let default = match old {
-            "List.min" => "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times".to_string(),
-            "List.max" => "the retired spelling `List.max` is replaced by `Number.largest` for a list of numbers, `Date.latest` for a list of dates or `DateTime.latest` for a list of date and times".to_string(),
-            _ => format!("the retired spelling `{old}` is replaced by `{new}`, which takes a list of numbers"),
-        };
+        let retirement = movement_parser::surface::table::retirement(&old.strip_prefix("List.").unwrap().to_ascii_uppercase()).unwrap();
+        let default = format!("the retired spelling `{old}` is {}", retirement.replaced_by());
         assert_eq!(refused(&walk(&format!("{old}(o.Amount)"))).message, default);
         assert_eq!(refused(&format!("  s = {old}(xs, xs)")).message, default);
         assert_eq!(refused(&format!("  s = {old}(t)")).message, default);
@@ -523,10 +537,10 @@ fn date_extremes_take_dates() {
         }
         assert_eq!(type_of(&format!("  d = {datetime}(dts)"), "d"), "datetime | null");
     }
-    assert_eq!(errors("  d = Date.earliest([1])"), vec![("MOV_BUILTIN_ARG_TYPE", "Date.earliest takes a list of dates, and this list's members are numbers".into())]);
+    assert_eq!(errors("  d = Date.earliest([1])"), vec![("MOV_BUILTIN_ARG_TYPE", "Date.earliest takes a list of dates, and this list's members are numbers; `Number.smallest` takes such a list".into())]);
     // A date is not a date and time, nor the other way round.
-    assert_eq!(errors("  d = DateTime.latest(ds)"), vec![("MOV_BUILTIN_ARG_TYPE", "DateTime.latest takes a list of date and times, and this list's members are dates".into())]);
-    assert_eq!(errors("  d = Date.latest(dts)"), vec![("MOV_BUILTIN_ARG_TYPE", "Date.latest takes a list of dates, and this list's members are date and times".into())]);
+    assert_eq!(errors("  d = DateTime.latest(ds)"), vec![("MOV_BUILTIN_ARG_TYPE", "DateTime.latest takes a list of date and times, and this list's members are dates; `Date.latest` takes such a list".into())]);
+    assert_eq!(errors("  d = Date.latest(dts)"), vec![("MOV_BUILTIN_ARG_TYPE", "Date.latest takes a list of dates, and this list's members are date and times; `DateTime.latest` takes such a list".into())]);
     assert_eq!(
         errors("  d = Date.earliest(ys)"),
         vec![("MOV_BUILTIN_ARG_TYPE", "Date.earliest takes a list of dates, and this list's members are text: convert them first; a member that does not read as a date is skipped — `map(ys, (x) => Date.parse(x))`".into())]
@@ -541,13 +555,13 @@ fn date_extremes_take_dates() {
     assert_eq!(codes("  d = Date.earliest(t)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
 }
 
-/// The old call over dates always answered absent (it read each member as
-/// a number); the new one answers a date, so the rename is asked.
+/// The old call over dates never answered a date (it read each member as a
+/// number); the new one answers a date, so the rename is asked.
 #[test]
 fn a_date_min_is_respelled_only_with_all() {
     let body = "  orders = co-[o:Orders]->\n  due = List.min(map(orders, (o) => o.Close))";
     let d = refused(body);
-    assert_eq!(d.message, "the retired spelling `List.min` of a list of dates is written `Date.earliest`; the old call always answered absent, so `listen-fire upgrade --all` applies it");
+    assert_eq!(d.message, "the retired spelling `List.min` of a list of dates is written `Date.earliest`; the old call never answered a date (it answered absent, or 0 when every member was absent), so `listen-fire upgrade --all` applies it");
     assert!(d.fix.as_ref().unwrap().get("safe").is_none_or(|s| s == false));
     let fixed = applied(body, &d);
     assert_eq!(fixed, "  orders = co-[o:Orders]->\n  due = Date.earliest(map(orders, (o) => o.Close))");
@@ -556,12 +570,12 @@ fn a_date_min_is_respelled_only_with_all() {
         for (list, of, now) in [("ds", "dates", date), ("co-[o:Orders]->.Close", "dates", date), ("dts", "date and times", datetime), ("co-[o:Orders]->.At", "date and times", datetime)] {
             let body = format!("  d = {old}({list})");
             let d = refused(&body);
-            assert_eq!(d.message, format!("the retired spelling `{old}` of a list of {of} is written `{now}`; the old call always answered absent, so `listen-fire upgrade --all` applies it"));
+            assert_eq!(d.message, format!("the retired spelling `{old}` of a list of {of} is written `{now}`; the old call never answered a date (it answered absent, or 0 when every member was absent), so `listen-fire upgrade --all` applies it"));
             assert!(d.fix.as_ref().unwrap().get("safe").is_none_or(|s| s == false), "{body}");
             assert_eq!(applied(&body, &d), format!("  d = {now}({list})"));
         }
         // Whether a member may be absent changes nothing: the old call
-        // answered absent whatever the members.
+        // never answered a date whatever the members.
         let maybe = format!("  orders = co-[o:Orders]->\n  d = {old}(map(orders, (o) => Date.parse(o.Note)))");
         assert!(refused(&maybe).fix.as_ref().unwrap().get("safe").is_none_or(|s| s == false));
         // Inside walk brackets, as outside.
@@ -611,4 +625,72 @@ fn a_round_with_places_is_refused_with_the_call_that_keeps_them() {
     assert_eq!(applied("  s = ROUND(n, 2)", &d), "  s = Number.toPrecision(n, 2)");
     // One argument keeps no finding where it is written well.
     assert_eq!(errors("  s = co-[o:Orders WHERE Number.round(o.Amount) > 3]->"), vec![]);
+}
+
+/// A list of the other date type is refused with the function of the family
+/// that takes it, and that call on the same argument checks clean.
+#[test]
+fn a_list_of_the_other_date_type_names_the_sibling_that_takes_it() {
+    for (call, list, sibling) in [("Date.earliest", "dts", "DateTime.earliest"), ("Date.latest", "dts", "DateTime.latest"), ("DateTime.earliest", "ds", "Date.earliest"), ("DateTime.latest", "ds", "Date.latest")] {
+        let message = errors(&format!("  d = {call}({list})")).remove(0).1;
+        assert!(message.ends_with(&format!("; `{sibling}` takes such a list")), "{message}");
+        assert_eq!(errors(&format!("  d = {sibling}({list})")), vec![], "{sibling}({list})");
+    }
+    // The number folds name the date function for dates, and nothing for
+    // text, which no function of their family takes.
+    assert!(errors("  d = Number.smallest(dts)")[0].1.ends_with("; `DateTime.earliest` takes such a list"));
+    assert!(errors("  d = Date.earliest(bs)")[0].1.ends_with("this list's members are boolean"));
+    assert!(errors("  d = Number.sum(ds)")[0].1.ends_with("this list's members are dates"));
+}
+
+/// A fold whose members are unknown (JSON) has a successor for each type of
+/// member the checker could know, so each is offered, over the argument as
+/// written; no fix is attached. A fold with one successor offers its one.
+#[test]
+fn a_retired_fold_over_unknown_members_offers_each_successor() {
+    let d = refused("  m = List.min(j.items)");
+    assert!(d.fix.is_none());
+    assert_eq!(
+        d.message,
+        "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them is skipped — for numbers `Number.smallest(map(j.items, (x) => Number.parse(x)))`, for dates `Date.earliest(map(j.items, (x) => Date.parse(x)))` or for date and times `DateTime.earliest(map(j.items, (x) => DateTime.from(x)))`"
+    );
+    let d = refused("  m = List.max(j.items)");
+    assert!(d.fix.is_none());
+    assert!(d.message.contains("for dates `Date.latest(map(j.items, (x) => Date.parse(x)))`"), "{}", d.message);
+    // An argument that is no name is written out in each remedy.
+    let walked = refused("  m = List.min(co-[o:Orders]->.Note)");
+    assert!(walked.message.ends_with("this list's members are text"), "{}", walked.message);
+    // A list of text is no successor's.
+    assert!(refused("  m = List.min(ys)").message.ends_with("this list's members are text"));
+    // Inside walk brackets no closure is written, so no remedy.
+    assert!(!refused("  s = co-[o:Orders WHERE List.min(o.Tags) != null]->").message.contains("convert them first"));
+}
+
+/// A retired date fold inside another's closure: the inner call over a
+/// record's dates and the outer over what the inner answers (dates, or absent)
+/// are each the unasked rename of their own (`Date.earliest`, then
+/// `Date.latest`); one upgrade pass with `--all` makes both.
+#[test]
+fn a_retired_date_fold_inside_another_gets_its_own_fix() {
+    let body = "  orders = co-[o:Orders]->\n  s = List.max(map(orders, (o) => List.min(o.Dates)))";
+    let found: Vec<Diagnostic> = check(body).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    let renamed_to = |d: &Diagnostic| d.fix.as_ref().unwrap()["edits"][0]["text"].as_str().unwrap().to_string();
+    assert_eq!(found.iter().map(renamed_to).collect::<Vec<_>>(), ["Date.earliest", "Date.latest"], "inner then outer: {found:?}");
+    assert!(found.iter().all(|d| d.fix.as_ref().is_some_and(|f| f.get("safe").is_none_or(|s| s == false))), "{found:?}");
+    let outer = applied(body, &found[1]);
+    let both = applied(&outer, &check(&outer).into_iter().find(|d| d.code == "MOV_V5_SPELLING").unwrap());
+    assert_eq!(both, "  orders = co-[o:Orders]->\n  s = Date.latest(map(orders, (o) => Date.earliest(o.Dates)))");
+    assert_eq!(errors(&both), vec![]);
+}
+
+#[test]
+fn date_and_time_extremes_take_members_that_may_be_absent() {
+    for fold in ["Date.earliest", "Date.latest"] {
+        assert_eq!(errors(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => Date.parse(o.Note)))")), vec![], "{fold}");
+    }
+    for fold in ["DateTime.earliest", "DateTime.latest"] {
+        assert_eq!(errors(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.from(o.Note)))")), vec![], "{fold}");
+        assert_eq!(type_of(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.from(o.Note)))"), "d"), "datetime | null");
+    }
 }

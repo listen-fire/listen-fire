@@ -190,8 +190,13 @@ fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdl
     let Some(members) = crate::families::members::members_of(typing.env, arg, ty, true) else { return false };
     if !members.fit(takes) {
         let xs = crate::types::narrowing::bare_name(arg).filter(|name| !is_nested_call_name(name)).unwrap_or("xs");
-        let explained = crate::families::members::explained(&members, takes, Some(xs), None, true);
-        typing.report(codes::BUILTIN_ARG_TYPE, format!("{name} takes {}, and {explained}", describe_param_type(param.ty)));
+        let explained = crate::families::members::explained(&members, &[crate::families::members::Conversion { takes, call: None }], Some(xs), true);
+        // A list of another type the family has a function for names it.
+        let sibling = match &members.kind {
+            crate::families::members::MemberKind::Of(of) => movement_parser::surface::table::sibling(name, *of).map(|sibling| format!("; `{sibling}` takes such a list")),
+            _ => None,
+        };
+        typing.report(codes::BUILTIN_ARG_TYPE, format!("{name} takes {}, and {explained}{}", describe_param_type(param.ty), sibling.unwrap_or_default()));
     }
     true
 }

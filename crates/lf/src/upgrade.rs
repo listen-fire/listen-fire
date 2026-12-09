@@ -790,7 +790,7 @@ mod tests {
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
-    /// The old call over dates always answered absent; `Date.earliest`
+    /// The old call over dates never answered a date; `Date.earliest`
     /// answers a date, so the rename waits for `--all`, and the pin with it.
     #[test]
     fn a_date_min_waits_for_all() {
@@ -803,8 +803,8 @@ mod tests {
         assert_eq!(
             left,
             [
-                "the retired spelling `List.min` of a list of dates is written `Date.earliest`; the old call always answered absent, so `listen-fire upgrade --all` applies it",
-                "the retired spelling `List.max` of a list of date and times is written `DateTime.latest`; the old call always answered absent, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `List.min` of a list of dates is written `Date.earliest`; the old call never answered a date (it answered absent, or 0 when every member was absent), so `listen-fire upgrade --all` applies it",
+                "the retired spelling `List.max` of a list of date and times is written `DateTime.latest`; the old call never answered a date (it answered absent, or 0 when every member was absent), so `listen-fire upgrade --all` applies it",
             ]
         );
         assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 2, .. }));

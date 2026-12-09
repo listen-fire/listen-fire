@@ -18,12 +18,13 @@ use indexmap::IndexMap;
 use crate::checker::Checker;
 use crate::codes;
 use crate::diagnostic::Diagnostic;
+use crate::families::members::Conversion;
 use crate::families::calls::{expression_children, span_of_extent};
 use crate::scope::ScopeId;
 use crate::types::Typing;
 use crate::families::members::{MemberKind, Members};
 use crate::types::field::{Ty, strip_absent};
-use movement_parser::surface::table::{MemberType, OverText, Retirement};
+use movement_parser::surface::table::{OverText, Retirement};
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum ValueKind {
@@ -234,7 +235,7 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
             }
             if let Some(retirement) = movement_parser::surface::table::retirement(&canonical) {
                 let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
-                return retired_fold(retirement, &members, &written, (*at, callee.at()), Some(arg));
+                return retired_fold(retirement, &members, &written, (*at, callee.at()), Some((arg, &text(arg.at()))));
             }
             None
         }
@@ -257,17 +258,16 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
 /// A retired fold's refusal, from what its list's members are: where a
 /// successor takes them (`RETIREMENTS`), a rename of the callee alone, safe
 /// where it answers what the old call did; otherwise what is true of them,
-/// with the remedy by hand where this release has one. A list the checker
-/// could not type keeps the parser's own message. `at` is the call and its
-/// callee.
-fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<&MExpr>) -> Option<TypedSpelling> {
+/// with the remedy by hand where this release has one: for each successor
+/// where there are several and the members are unknown. `at` is the call and
+/// its callee.
+fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<(&MExpr, &str)>) -> Option<TypedSpelling> {
     let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix });
     let successor = match members.kind {
-        MemberKind::Untyped => return None,
         // An empty list is every successor's empty answer.
         MemberKind::Nothing => retirement.successors.first(),
         MemberKind::Of(of) => retirement.successor(of),
-        MemberKind::Other(_) | MemberKind::Unknown => None,
+        MemberKind::Other(_) | MemberKind::Unknown | MemberKind::Untyped => None,
     };
     if let Some(successor) = successor {
         let now = movement_parser::surface::table::spell(successor.now);
@@ -280,12 +280,16 @@ fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, 
         return respell(message, Some(TypedFix { at: callee, text: now, safe: change.is_none() }));
     }
     // `None` inside walk brackets, where no remedy's closure can be written.
-    let xs = arg.map(|arg| match arg {
+    // With several successors each is offered over the argument as written;
+    // with one, the argument's name or `xs`.
+    let several = retirement.successors.len() > 1;
+    let xs = arg.map(|(arg, written)| match arg {
+        _ if several => written,
         MExpr::Name { name, field: false, .. } if !crate::families::calls::is_nested_call_name(&name.text) => name.text.as_str(),
         _ => "xs",
     });
-    let numbers = retirement.successor(MemberType::Number).map(|s| movement_parser::surface::table::spell(s.now));
-    let explained = crate::families::members::explained(members, MemberType::Number, xs, numbers.as_deref(), retirement.over_text == OverText::Converted);
+    let each: Vec<Conversion> = retirement.successors.iter().map(|s| Conversion { takes: s.members, call: Some(movement_parser::surface::table::spell(s.now)) }).collect();
+    let explained = crate::families::members::explained(members, &each, xs, retirement.over_text == OverText::Converted);
     respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None)
 }
 

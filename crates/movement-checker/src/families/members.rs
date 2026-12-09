@@ -105,15 +105,23 @@ impl Members {
     }
 }
 
-/// What a message says of members that do not fit `takes`, and the remedy
-/// where one can be written: the one place each remedy's text is built.
-/// `xs` names the list in the remedy (the argument's name where it is a bare
-/// name), or is `None` where no remedy can be written there (inside walk
-/// brackets no closure is); `call` is the function the remedy hands the
-/// converted list to (`Number.sum`), or `None` where the remedy is the
-/// argument alone. `converts_text`: a list of text is read as numbers
+/// What a function that takes a list of `takes` is called, for a remedy to
+/// hand the converted list to; `None` where the remedy is the converted list
+/// alone (a member rule's own message).
+pub struct Conversion {
+    pub takes: MemberType,
+    pub call: Option<String>,
+}
+
+/// What a message says of members that do not fit, and the remedy where one
+/// can be written: the one place each remedy's text is built. `each` is what
+/// the members may be converted to: one function, or (a retired fold with a
+/// successor per type) one per type, each with its own remedy. `xs` names
+/// the list in the remedy (the argument's name where it is a bare name), or
+/// is `None` where no remedy can be written there (inside walk brackets no
+/// closure is). `converts_text`: a list of text is read as the type
 /// (`OverText::Converted`); otherwise its remedy is not this release's.
-pub fn explained(members: &Members, takes: MemberType, xs: Option<&str>, call: Option<&str>, converts_text: bool) -> String {
+pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, converts_text: bool) -> String {
     let what = match &members.kind {
         MemberKind::Of(of) => format!("this list's members are {}", of.plural()),
         MemberKind::Other(spelled) => format!("this list's members are {spelled}"),
@@ -126,23 +134,36 @@ pub fn explained(members: &Members, takes: MemberType, xs: Option<&str>, call: O
         _ => false,
     };
     let xs = xs.filter(|_| !members.walk_read);
-    match xs.filter(|_| converts).and_then(|xs| remedy(takes, xs, call)) {
+    match xs.filter(|_| converts).and_then(|xs| remedy(each, xs)) {
         Some(remedy) => format!("{what}: {remedy}"),
         None => what,
     }
 }
 
-/// The by hand conversion of each member to `takes`: a member that does not
-/// read as one is then absent, which every fold skips. `None` where this
-/// release has no conversion to offer.
-fn remedy(takes: MemberType, xs: &str, call: Option<&str>) -> Option<String> {
-    let (parse, one) = match takes {
-        MemberType::Number => ("Number.parse", "a number"),
-        MemberType::Date => ("Date.parse", "a date"),
-        MemberType::Datetime => ("DateTime.from", "a date and time"),
-        MemberType::Text => return None,
+/// The by hand conversion of each member: a member that does not read as the
+/// type is then absent, which every fold skips. `None` where this release has
+/// no conversion to offer.
+fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
+    let written = |conversion: &Conversion| {
+        let (parse, one) = match conversion.takes {
+            MemberType::Number => ("Number.parse", "a number"),
+            MemberType::Date => ("Date.parse", "a date"),
+            MemberType::Datetime => ("DateTime.from", "a date and time"),
+            MemberType::Text => return None,
+        };
+        let converted = format!("map({xs}, (x) => {parse}(x))");
+        Some((one, conversion.call.as_ref().map_or_else(|| converted.clone(), |call| format!("{call}({converted})"))))
     };
-    let converted = format!("map({xs}, (x) => {parse}(x))");
-    let written = call.map_or_else(|| converted.clone(), |call| format!("{call}({converted})"));
-    Some(format!("convert them first; a member that does not read as {one} is skipped — `{written}`"))
+    match each {
+        [only] => {
+            let (one, written) = written(only)?;
+            Some(format!("convert them first; a member that does not read as {one} is skipped — `{written}`"))
+        }
+        many => {
+            let each: Vec<String> = many.iter().map(|c| written(c).map(|(_, written)| format!("for {} `{written}`", c.takes.plural()))).collect::<Option<_>>()?;
+            let (last, rest) = each.split_last()?;
+            let named = if rest.is_empty() { last.clone() } else { format!("{} or {last}", rest.join(", ")) };
+            Some(format!("convert them first; a member that does not read as one of them is skipped — {named}"))
+        }
+    }
 }

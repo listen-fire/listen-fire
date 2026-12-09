@@ -209,7 +209,7 @@ impl Retirement {
 /// `List.avg`, `List.min` and `List.max` read an absent member as 0 (`AVG`
 /// counted it in its divisor too); `List.sum` did, which is what skipping it
 /// adds up to. `List.min` and `List.max` read a date as a number, which no
-/// date reads as, so over dates they always answered absent.
+/// date reads as, so over dates they never answered a date.
 pub const RETIREMENTS: &[Retirement] = &[
     Retirement {
         canonical: "SUM",
@@ -225,8 +225,8 @@ pub const RETIREMENTS: &[Retirement] = &[
         canonical: "MIN",
         successors: &[
             Successor { members: MemberType::Number, now: "NUMBER.SMALLEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
-            Successor { members: MemberType::Date, now: "DATE.EARLIEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
-            Successor { members: MemberType::Datetime, now: "DATETIME.EARLIEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
+            Successor { members: MemberType::Date, now: "DATE.EARLIEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
+            Successor { members: MemberType::Datetime, now: "DATETIME.EARLIEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
         over_text: OverText::Ordered,
     },
@@ -234,14 +234,22 @@ pub const RETIREMENTS: &[Retirement] = &[
         canonical: "MAX",
         successors: &[
             Successor { members: MemberType::Number, now: "NUMBER.LARGEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
-            Successor { members: MemberType::Date, now: "DATE.LATEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
-            Successor { members: MemberType::Datetime, now: "DATETIME.LATEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
+            Successor { members: MemberType::Date, now: "DATE.LATEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
+            Successor { members: MemberType::Datetime, now: "DATETIME.LATEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
         over_text: OverText::Ordered,
     },
 ];
 
-const ALWAYS_ABSENT: &str = "always answered absent";
+const NEVER_A_DATE: &str = "never answered a date (it answered absent, or 0 when every member was absent)";
+
+/// The function of the same family as `function` (a successor in
+/// `RETIREMENTS`, by its canonical name) that takes a list of `members`:
+/// `DATETIME.LATEST` for `DATE.LATEST` and date and times.
+pub fn sibling(function: &str, members: MemberType) -> Option<&'static str> {
+    let family = RETIREMENTS.iter().find(|r| r.successors.iter().any(|s| s.now.eq_ignore_ascii_case(function)))?;
+    family.successor(members).map(|s| s.now)
+}
 
 /// What replaces the retired built-in the tree calls `canonical`, in any
 /// letter case.
