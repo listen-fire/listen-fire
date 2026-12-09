@@ -147,7 +147,7 @@ interface RunInput {
   credentialIds?: Record<string, string>; // import name to credential id
   dryRun?: boolean;                       // rehearse every target
   suspendAt?: string[];                   // addresses to suspend at, once each
-  triggerMark?: number;                   // the arrival log's mark where the delivery that started the run was kept; absent: the mark as the trigger's record enters
+  triggerMark?: number;                   // the arrival log's mark where the delivery that started the run was kept; for a run a `fire` started (`args`), the mark taken when the fire was made, from which its first entry opens the waits on its arguments; absent: the mark as the trigger's record enters
 }
 ```
 
@@ -833,9 +833,9 @@ answer:  { run: string } | { refused: 'cap' | 'missing' | 'misfit'; message: str
 - **`imported`:** true when the fire reached the function through an import of the file the fire is written in; then the host starts it only if that file still exports it. False for a function of the fire's own file, including a library's fire of its unexported neighbour, which names that library as `file`. `file` alone cannot tell these apart.
 - **`args`:** one saved descriptor per parameter, in the order the function declares them, on the eval wire as a park state is ([park-state.md](park-state.md)). The host keeps them as it keeps a park state, a file as its descriptor rather than the firing segment's handle, and hands them to the new run's input as `args` on every entry of that run, each file made in that entry's own file table as a resumed park's files are. Data and records come back as they were sent. Each stands alone: a record names its system and carries none of the firing run's waits.
 - **`key`:** the fire's address (`s1.i0.s2`): two fires in one run share it only when one statement fires twice in one place.
-- **The answer:** the run started, by its id. Or a refusal with a message for the author, which fails the firing run: `cap` (`MOVENG_FIRE_CAP`) when the run has started as many runs as the host lets one; `missing` (`MOVENG_FIRE_MISSING`) when the function is gone or no longer exported to the file that fired it; `misfit` (`MOVENG_FIRE_MISFIT`) when the arguments no longer fit it as its file reads now. Any other answer fails the run as malformed.
+- **The answer:** the run started, by its id. Or a refusal with a message for the author, which fails the firing run: `cap` (`MOVENG_FIRE_CAP`) when the host will start no more fired runs (the limit is the host's to scope: `listen-fire`'s is `fireLimit`, per project, and counts the fired runs still open); `missing` (`MOVENG_FIRE_MISSING`) when the function is gone or no longer exported to the file that fired it; `misfit` (`MOVENG_FIRE_MISFIT`) when the arguments no longer fit it as its file reads now. Any other answer fails the run as malformed.
 - A dry run asks nothing: it traces the fire with no run.
-- **Persist:** the new run. **Retry:** not idempotent: each call may start a run.
+- **Persist:** the new run. **Retry:** idempotent per fire. A host MUST start one run for each (the firing run, its attempt, `key`), however often the request is repeated, and answer that run's id each time: the engine's stretch may be tried again after a crash, and the fire in it asks again. A rerun of the firing run is a new attempt, so the same `key` starts a new run, and the runs an earlier attempt started stand. `listen-fire` derives the new run's id from the firing run, its attempt and `key`, and keeps a receipt under the same three.
 
 ## Spend
 
