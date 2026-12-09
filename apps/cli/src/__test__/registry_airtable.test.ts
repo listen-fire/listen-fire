@@ -18,9 +18,11 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
 import { startFakeRegistry } from './fake_registry';
-import { freePort, lf, ok } from './interactive';
+import { freePort, lf, ok as okUntimed, type Running } from './interactive';
 
 const WASM_PATH = resolve(__dirname, '../../../../modules/airtable/dist/airtable.wasm');
+// The program names the adapter by its import name, not as @lf/airtable.
+const NO_MODULE_OUTPUT = /MOV_IMPORT_UNKNOWN .*Unknown adapter 'airtable'/;
 const REPOSITORY = 'listen-fire/modules/airtable';
 
 interface Fake {
@@ -44,7 +46,7 @@ async function fakeChannels(): Promise<Fake> {
     });
     void exited.then(() => failed(new Error('fake-channels exited before listening')));
   });
-  return { url, json: async (path) => (await fetch(`${url}${path}`)).json(), stop: async () => (child.kill('SIGTERM'), exited) };
+  return { url, json: async (path) => (await fetch(`${url}${path}`)).json(), stop: async () => (child.kill('SIGTERM'), await exited, rmSync(cwd, { recursive: true, force: true })) };
 }
 
 const PROGRAM = `import { \`@lf/airtable\` as airtable } from adapters
@@ -70,8 +72,46 @@ function cleanCopy(from: string): string {
   return dir;
 }
 
-async function companies(fake: Fake): Promise<string> {
-  return JSON.stringify(await fake.json('/airtable/v0/appTEST001/tblCOMPANIES'));
+/** Every wait on a child fails by naming its step, so a prompt that never comes cannot hang the run. */
+function within<T>(step: string, waiting: Promise<T>, ms = 60_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, failed) => {
+    timer = setTimeout(() => failed(new Error(`timed out after ${ms / 1000}s: ${step}`)), ms);
+  });
+  return Promise.race([waiting, late]).finally(() => clearTimeout(timer));
+}
+
+async function ok(step: string, running: Running): Promise<string> {
+  try {
+    return await within(step, okUntimed(running));
+  } catch (e) {
+    running.stop();
+    throw e;
+  }
+}
+
+async function refused(step: string, running: Running): Promise<{ code: number; out: string }> {
+  try {
+    return await within(step, running.done);
+  } catch (e) {
+    running.stop();
+    throw e;
+  }
+}
+
+async function line(step: string, running: Running, pattern: RegExp): Promise<string> {
+  try {
+    return await within(step, running.line(pattern));
+  } catch (e) {
+    running.stop();
+    throw e;
+  }
+}
+
+async function companies(fake: Fake): Promise<string[]> {
+  const body = await fake.json('/airtable/v0/appTEST001/tblCOMPANIES');
+  assert.ok(typeof body === 'object' && body !== null && 'records' in body && Array.isArray(body.records), `fake Airtable listed no records array: ${JSON.stringify(body)}`);
+  return body.records.map((record) => JSON.stringify(record));
 }
 
 test('airtable from the registry: add, install --frozen in a clean copy, then a run that fetches nothing', async () => {
@@ -79,6 +119,7 @@ test('airtable from the registry: add, install --frozen in a clean copy, then a 
   const registry = await startFakeRegistry();
   const fake = await fakeChannels();
   let registryOpen = true;
+  const made: string[] = [];
   try {
     registry.push(REPOSITORY, '0.14.0', {
       manifest: { name: '@lf/airtable', version: '0.14.0', protocol: 2, runs: 'component', reaches: ['api.airtable.com'] },
@@ -87,57 +128,82 @@ test('airtable from the registry: add, install --frozen in a clean copy, then a 
 
     const parent = mkdtempSync(join(tmpdir(), 'lf-airtable-registry-'));
     const noBundled = mkdtempSync(join(tmpdir(), 'lf-no-bundled-modules-'));
+    made.push(parent, noBundled);
     const env = { LF_MODULES_DIR: noBundled, LF_REGISTRY_BASE: `${registry.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') };
-    await ok(lf(parent, ['init', 'proj'], { env }));
+    await ok('init', lf(parent, ['init', 'proj'], { env }));
     const dir = join(parent, 'proj');
 
-    await ok(lf(dir, ['add', '@lf/airtable@0.14', '--yes'], { env }));
+    await ok('add', lf(dir, ['add', '@lf/airtable@0.14', '--yes'], { env }));
 
     await ok(
+      'connect',
       lf(dir, ['connect', '@lf/airtable', '--yes', '--base-url', `${fake.url}/airtable`, '--oauth-authorize-url', `${fake.url}/oauth/authorize`, '--oauth-token-url', `${fake.url}/oauth/token`, '--client-id', 'lf-airtable-app', '--client-secret', 'lf-airtable-secret', '--redirect-port', '0'], { env }),
     );
     const adding = lf(dir, ['credential', 'add', '--module', '@lf/airtable', 'henry_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], env });
-    const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
-    const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
+    const authorize = (await line('credential add: authorize URL', adding, /^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
+    const location = (await fetch(authorize, { redirect: 'manual', signal: AbortSignal.timeout(60_000) })).headers.get('location');
     assert.ok(location !== null);
-    await adding.line(/paste the URL your browser was sent back to/);
+    await line('credential add: paste prompt', adding, /paste the URL your browser was sent back to/);
     adding.answer(location);
-    await ok(adding);
+    await ok('credential add', adding);
     assert.ok(!existsSync(join(dir, 'externals/airtable')), 'connect writes no externals/airtable for an installed module');
     mkdirSync(join(dir, 'movements'), { recursive: true });
     writeFileSync(join(dir, 'movements/tag.mvt'), PROGRAM);
 
     // A fresh cache, as on another machine: install fetches from the registry.
     const clean = cleanCopy(dir);
+    made.push(join(clean, '..'));
     const elsewhere = { ...env, LF_CACHE_DIR: join(clean, '..', 'cache') };
     const fetched = registry.requests.length;
-    await ok(lf(clean, ['install', '--frozen'], { env: elsewhere }));
+    await ok('install --frozen', lf(clean, ['install', '--frozen'], { env: elsewhere }));
     assert.ok(registry.requests.slice(fetched).some((r) => r.path.startsWith('/hop/')), 'install fetched the file');
     assert.equal(readFileSync(join(clean, 'lf.lock'), 'utf8'), readFileSync(join(dir, 'lf.lock'), 'utf8'));
+    assert.deepEqual((await companies(fake)), [], 'nothing in fake Airtable before any run');
+
+    // Nothing bundled can supply Airtable here: with the lock file and
+    // lf-modules/ gone, the same project cannot find @lf/airtable at all. So the
+    // only Airtable in this environment is the one in lf-modules/.
+    const bare = cleanCopy(clean);
+    made.push(join(bare, '..'));
+    rmSync(join(bare, 'lf.lock'), { force: true });
+    assert.ok(!existsSync(join(bare, 'lf-modules')));
+    const noModule = await refused('run with no installed module', lf(bare, ['run', 'tag', '--text', 'Initech'], { env: elsewhere }));
+    assert.notEqual(noModule.code, 0, noModule.out);
+    assert.match(noModule.out, NO_MODULE_OUTPUT);
+    assert.equal((await companies(fake)).length, 0, 'the refused run wrote no record');
 
     const before = registry.requests.length;
-    await ok(lf(clean, ['check'], { env: elsewhere }));
-    await ok(lf(clean, ['run', 'tag', '--text', 'Acme'], { env: elsewhere }));
-    assert.match(await companies(fake), /Acme/);
+    await ok('check', lf(clean, ['check'], { env: elsewhere }));
+    await ok('run Acme', lf(clean, ['run', 'tag', '--text', 'Acme'], { env: elsewhere }));
+    const first = await companies(fake);
+    assert.equal(first.length, 1);
+    assert.match(first[0] ?? '', /Acme/);
     assert.equal(registry.requests.length, before, 'check and run send no request to the registry');
 
-    await registry.close();
-    registryOpen = false;
-    await ok(lf(clean, ['run', 'tag', '--text', 'Globex'], { env: elsewhere }));
-    const stored = await companies(fake);
-    assert.match(stored, /Acme/);
-    assert.match(stored, /Globex/);
+    // The run reads the installed file: with one byte of it changed, the run is
+    // refused by its checksum, so the file in lf-modules/ is what runs.
+    const tampered = join(mkdtempSync(join(tmpdir(), 'lf-airtable-tampered-')), 'proj');
+    made.push(join(tampered, '..'));
+    cpSync(clean, tampered, { recursive: true });
+    const wasmPath = join(tampered, 'lf-modules/@lf/airtable/module.wasm');
+    const bytes = readFileSync(wasmPath);
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
+    writeFileSync(wasmPath, bytes);
+    const changed = await refused('run with one byte changed', lf(tampered, ['run', 'tag', '--text', 'Initech'], { env: elsewhere }));
+    assert.notEqual(changed.code, 0, changed.out);
+    assert.match(changed.out, /MODULE_CHECKSUM_MISMATCH/);
+    assert.equal((await companies(fake)).length, 1, 'the refused run wrote no record');
 
-    // The same run with lf-modules/ gone fails by the module's name: the runs
-    // above used the installed copy, and nothing else could stand in for it.
-    const uninstalled = cleanCopy(clean);
-    rmSync(join(uninstalled, 'lf-modules'), { recursive: true, force: true });
-    const refused = await lf(uninstalled, ['run', 'tag', '--text', 'Initech'], { env: elsewhere }).done;
-    assert.notEqual(refused.code, 0, refused.out);
-    assert.match(refused.out, /@lf\/airtable .*MODULE_NOT_INSTALLED/);
-    assert.doesNotMatch(await companies(fake), /Initech/);
+    registryOpen = false;
+    await registry.close();
+    await ok('run Globex, registry closed', lf(clean, ['run', 'tag', '--text', 'Globex'], { env: elsewhere }));
+    const stored = await companies(fake);
+    assert.equal(stored.length, 2);
+    assert.equal(stored.filter((r) => /Acme/.test(r)).length, 1);
+    assert.equal(stored.filter((r) => /Globex/.test(r)).length, 1);
   } finally {
     if (registryOpen) await registry.close();
     await fake.stop();
+    for (const folder of made) rmSync(folder, { recursive: true, force: true });
   }
 });
