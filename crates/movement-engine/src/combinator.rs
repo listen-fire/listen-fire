@@ -97,7 +97,9 @@ impl Run<'_> {
         }
         let (on_error, concurrency) = self.combinator_settings(expr, arms.len())?;
         let fork = self.fork_writes();
-        let envs: Vec<Rc<Scope>> = arms.iter().map(|_| scope.child()).collect();
+        // Each arm's scope is the code it runs: a function named as an arm
+        // may be written in another file than the combinator.
+        let envs: Vec<Rc<Scope>> = arms.iter().map(|arm| scope.child_written_in(crate::program::file_of_path(&arm.path).0)).collect();
         let addresses: Vec<Address> = (0..arms.len()).map(|index| at.branch(index)).collect();
         let count = arms.len();
         let (arms, envs, addresses_of, fork) = (&arms, &envs, &addresses, &fork);
@@ -356,8 +358,8 @@ impl Run<'_> {
         // the scope it holds, flat, as it stands now — a body closure's whole
         // chain, a file's own scope, a snapshot's own bindings.
         if let Some(captured) = &arm.captured {
-            for (name, binding, declared) in captured.capture().own_declared() {
-                env.declare_at(name, binding, declared);
+            for (name, binding, held) in captured.capture().own_declared() {
+                env.declare_held(name, binding, held);
             }
         }
         self.within_named_call(arm.name.as_deref(), self.body(&arm.body, env, address, &arm.path, 0)).await

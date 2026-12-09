@@ -348,7 +348,9 @@ impl Run<'_> {
                 },
                 _ => None,
             };
-            let child = scope.child();
+            // The body it descends into may be written in another file (a
+            // library function named as an arm).
+            let child = scope.child_written_in(crate::program::file_of_path(&body_path).0);
             self.rehydrate_into(chains.get(segment).and_then(|chain| chain.get(chain_index)), &child, &park).await?;
             chain_index += 1;
             spine.push(Spine::Container {
@@ -905,20 +907,36 @@ impl Run<'_> {
         let Some(bindings) = serialized.and_then(|s| at(s, "bindings")) else { return Ok(()) };
         for (name, descriptor) in pairs(Some(bindings)) {
             let kind = text(at(descriptor, "kind")).unwrap_or("");
+            // The live binding is kept, with this stretch's declaration (the
+            // entry function's trigger parameter): its type is not the one it
+            // was saved with. That never matters to the check: a binding of
+            // these kinds is a record of a system, a connected system or
+            // code, never a plain value, so it is typed `live` (or not at
+            // all) in every stretch, never by a `field` type.
             if scope.resolve(name).is_some() && matches!(kind, "event" | "instance" | "movement" | "shape") {
                 continue;
             }
             // Past `prepareMovement` the run has touched its source, so what
             // does not rehydrate fails the run, as it does on TypeScript.
             let binding = self.rehydrate(descriptor, park).await?;
-            scope.declare_at(name.clone(), binding, crate::park::declared_of(descriptor));
+            scope.declare_held(name.clone(), binding, park.held_of(descriptor));
         }
         Ok(())
     }
 
     /// A descriptor stored on its own, its own park.
     pub(crate) async fn rehydrate_alone(&self, descriptor: &Js) -> Result<Binding, Stop> {
-        let park = ParkReader::over_descriptor(descriptor);
+        self.rehydrate_read(descriptor, ParkReader::over_descriptor(descriptor)).await
+    }
+
+    /// A descriptor another run wrote for this one (a fire's argument): no
+    /// declaration it carries is read, at any depth — it names a place in
+    /// the other run's text.
+    pub(crate) async fn rehydrate_foreign(&self, descriptor: &Js) -> Result<Binding, Stop> {
+        self.rehydrate_read(descriptor, ParkReader::over_foreign_descriptor(descriptor)).await
+    }
+
+    async fn rehydrate_read(&self, descriptor: &Js, park: ParkReader) -> Result<Binding, Stop> {
         let binding = self.rehydrate(descriptor, &park).await?;
         park.assert_read().map_err(runtime)?;
         Ok(binding)
@@ -1098,7 +1116,7 @@ impl Run<'_> {
                     let (code, written) = self.closure_code(at(descriptor, "closure"))?;
                     let captured = Scope::root_written_in(written);
                     for (name, entry) in pairs(at(descriptor, "captured")) {
-                        captured.declare_at(name.clone(), self.rehydrate(entry, park).await?, crate::park::declared_of(entry));
+                        captured.declare_held(name.clone(), self.rehydrate(entry, park).await?, park.held_of(entry));
                     }
                     Binding::Closure(Rc::new(Closure { code, captured, self_name: text(at(descriptor, "self")).map(String::from), file_name: None, by_reference: false }))
                 }
@@ -1141,7 +1159,7 @@ impl Run<'_> {
             }
             park.scope_registered(id, scope.clone());
             for (name, entry) in pairs(at(&copy, "bindings")) {
-                scope.declare_at(name.clone(), self.rehydrate(entry, park).await?, crate::park::declared_of(entry));
+                scope.declare_held(name.clone(), self.rehydrate(entry, park).await?, park.held_of(entry));
             }
             Ok(scope)
         })

@@ -176,6 +176,12 @@ impl Checked {
         }
     }
 
+    /// Whether the check lists no declaration of `name` in any file, and
+    /// lists its declarations at all: then no program code binds `name`.
+    pub fn declares_no(&self, name: &str) -> bool {
+        self.bindings.as_ref().is_some_and(|bindings| bindings.keys().all(|(_, _, declared)| declared != name))
+    }
+
     /// The stamp at an engine AST path.
     pub fn stamp(&self, path: &str) -> Option<Stamp> {
         let (file, rest) = file_of_path(path);
@@ -404,7 +410,9 @@ fn kept_texts() -> Vec<String> {
 /// every stamp placed.
 pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
     let diagnostics = answer.get("diagnostics").and_then(Json::as_array).cloned().ok_or("the check answer has no diagnostics")?;
-    let bindings = answer.get("bindings").map(bindings_of).transpose()?;
+    // A `bindings` member that does not read is read as none: the run goes
+    // on, and its parks say nothing of held types.
+    let bindings = answer.get("bindings").and_then(bindings_of);
     let mut checked = Checked { root, imports: Vec::new(), files: BTreeMap::new(), diagnostics, declarations: Declarations::default(), bindings };
     if let Some(link) = answer.get("link") {
         checked.imports = imports_of(link.get("imports"))?;
@@ -460,8 +468,9 @@ fn stamp_of(path: &str, node: &Json, stamp: &Json) -> Result<Option<Stamp>, Stri
     stamped.map(Some).ok_or_else(|| format!("the stamp at {path} does not fit the node there: {stamp}"))
 }
 
-/// The answer's `bindings`: `[{ file?, at: [line, col], name, type? }]`.
-fn bindings_of(list: &Json) -> Result<BTreeMap<DeclarationKey, Option<Json>>, String> {
+/// The answer's `bindings`: `[{ file?, at: [line, col], name, type? }]`;
+/// none when it does not read, or gives one declaration two types.
+fn bindings_of(list: &Json) -> Option<BTreeMap<DeclarationKey, Option<Json>>> {
     #[derive(serde::Deserialize)]
     struct Entry {
         #[serde(default)]
@@ -471,8 +480,15 @@ fn bindings_of(list: &Json) -> Result<BTreeMap<DeclarationKey, Option<Json>>, St
         #[serde(default, rename = "type")]
         written: Option<Json>,
     }
-    let entries: Vec<Entry> = serde_json::from_value(list.clone()).map_err(|e| format!("the check answer's bindings: {e}"))?;
-    Ok(entries.into_iter().map(|e| ((e.file, e.at, e.name), e.written)).collect())
+    let entries: Vec<Entry> = serde_json::from_value(list.clone()).ok()?;
+    let mut read = BTreeMap::new();
+    for entry in entries {
+        let written = entry.written;
+        if read.insert((entry.file, entry.at, entry.name), written.clone()).is_some_and(|earlier| earlier != written) {
+            return None;
+        }
+    }
+    Some(read)
 }
 
 fn imports_of(list: Option<&Json>) -> Result<Vec<Import>, String> {
@@ -521,6 +537,24 @@ mod tests {
         assert!(matches!(checked.code(&format!("{nested}/value/call/args/1/closure")), Some(crate::code::CodeAt::Closure(_))));
         // An extent that is no call there is no node.
         assert_eq!(node_at(&checked.root, &format!("{slot}/nested/0-3/value")), None);
+    }
+
+    /// A `bindings` member that does not read is read as none: the run
+    /// goes on, and its parks say nothing of held types.
+    #[test]
+    fn a_malformed_bindings_member_reads_as_none() {
+        for bindings in [json!("nonsense"), json!([{ "at": "x", "name": "n" }]), json!([{ "at": [1, 2] }]), json!({ "n": 1 })] {
+            let answer = json!({ "diagnostics": [], "stamps": [], "bindings": bindings });
+            let checked = join_check(parse(SOURCE).unwrap(), &answer).unwrap_or_else(|e| panic!("{bindings}: {e}"));
+            assert_eq!(checked.bindings, None, "{bindings}");
+        }
+        // Two types for one declaration is no answer for it either.
+        let twice = json!([{ "at": [7, 3], "name": "x", "type": { "field": "number" } }, { "at": [7, 3], "name": "x", "type": { "field": "text" } }]);
+        let checked = join_check(parse(SOURCE).unwrap(), &json!({ "diagnostics": [], "stamps": [], "bindings": twice })).unwrap();
+        assert_eq!(checked.bindings, None);
+        let read = json!([{ "at": [7, 3], "name": "x", "type": { "field": "number" } }]);
+        let checked = join_check(parse(SOURCE).unwrap(), &json!({ "diagnostics": [], "stamps": [], "bindings": read })).unwrap();
+        assert_eq!(checked.bindings.map(|b| b.len()), Some(1));
     }
 
     #[test]

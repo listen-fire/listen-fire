@@ -3014,20 +3014,39 @@ fn a_held_value_with_no_written_type_is_saved_without_one() {
 }
 
 /// An arm of `all` that names a function runs over a flat copy of the
-/// function's file scope: the file's own names, which no statement the
-/// engine keys declared, held in a scope a park saves. The state then says
-/// nothing of held types, and a resume checks the run as it always did.
+/// function's file scope. Those names are the file's own, made again from
+/// the program on every resume, so they need no declaration: the state
+/// still says every held name is typed, across a resume too.
+#[test]
+fn an_arm_that_names_a_function_still_gets_the_marker() {
+    let functions = "function slow() {\n  w = 1\n  await sleep(1h)\n  v = 2\n  await sleep(1h)\n  return \"slow ${w}${v}\"\n}\nfunction quick() {\n  return \"quick\"\n}\n";
+    let source = movement_with(functions, "  r = all(slow, quick)\n  write game-[:notes]-> { Title: \"${r[0]}+${r[1]}\" }\n");
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    let first = plain(&first);
+    assert_eq!(declared(&first, "w"), json!({ "at": [4, 3], "type": { "field": "number" } }));
+    every_name_is_declared_as_the_checker_lists(&first, &source, CATALOG);
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(first)), Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(declared(&second, "v"), json!({ "at": [6, 3], "type": { "field": "number" } }));
+    every_name_is_declared_as_the_checker_lists(&second, &source, CATALOG);
+}
+
+/// A name the run holds that the engine does not know the declaration of
+/// withholds the marker: a resume then checks the run as it always did.
+/// (The engine keys every name a program can bind; this one's saved
+/// declaration is spoiled by hand, the marker kept.)
 #[test]
 fn a_binding_with_no_declaration_withholds_the_marker() {
-    let functions = "function slow() {\n  w = 1\n  await sleep(1h)\n  return \"slow ${w}\"\n}\nfunction quick() {\n  return \"quick\"\n}\n";
-    let source = movement_with(functions, "  r = all(slow, quick)\n  write game-[:notes]-> { Title: \"${r[0]}+${r[1]}\" }\n");
-    let (state, _, _) = parked_on_sleep(&source, &input(&source));
-    let state = plain(&state);
-    assert_eq!(state.get("heldTypes"), None, "{state}");
-    let undeclared = undeclared();
-    assert!(undeclared.contains(&"game".to_string()), "{undeclared:?}");
-    // What the arm declared itself is saved with its declaration all the same.
-    assert_eq!(declared(&state, "w"), json!({ "at": [4, 3], "type": { "field": "number" } }));
+    let source = movement("", "  n = 1\n  await sleep(1h)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${n}\" }\n");
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    let mut first = plain(&first);
+    first["scopeChain"][1]["bindings"]["n"]["declared"] = json!("does not read");
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(first)), Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(second.get("heldTypes"), None, "{second}");
+    assert_eq!(undeclared(), vec!["n".to_string()]);
 }
 
 /// A state written before declarations were saved resumes, and the park it
@@ -3090,7 +3109,184 @@ fn every_binding_kind_finds_its_type() {
         let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap();
         assert!(matches!(parked, Outcome::Parked(_)), "{kind}: {parked:?}");
         let state = plain(&parks.timers.pop().unwrap_or_else(|| panic!("{kind}: no timer park")).state);
-        eprintln!("{kind}: {state}");
         every_name_is_declared_as_the_checker_lists(&state, &source, catalog);
     }
+}
+
+/// The catalog with `path` as a library of the project.
+fn catalog_with_library(path: &str, source: &str) -> String {
+    CATALOG.replacen("\"credentials\": {},", &format!("\"credentials\": {{}},\n  \"files\": {{ {}: {{ \"source\": {} }} }},", serde_json::to_string(path).unwrap(), serde_json::to_string(source).unwrap()), 1)
+}
+
+/// `slow`, a library function an arm runs: `w` declared at line 5, `v` at
+/// line 7, both numbers, a park after each.
+const ARMS_LIBRARY: &str = "export function slow() {\n\n\n\n  w = 1\n  await sleep(1h)\n  v = 2\n  await sleep(1h)\n  return \"${w}${v}\"\n}\n";
+
+/// The root runs `slow` from `lib/arms` as an arm of `all`, beside
+/// `quick`, which is `root_quick`'s body.
+fn arms_root(quick_body: &str) -> String {
+    format!(
+        "import {{ world }} from adapters\nimport {{ slow }} from \"lib/arms\"\ngame = connect world\nfunction quick() {{\n{quick_body}}}\nfunction m(monster: <game-[:Monster]->>) {{\n  r = all(slow, quick)\n  write game-[:notes]-> {{ Title: \"${{r[0]}}+${{r[1]}}\" }}\n}}\nlisten to game-[:Monster]-> fire m\n"
+    )
+}
+
+/// The run of `source` parked in the library arm, then resumed once and
+/// parked again: both states.
+fn parked_in_library_arm(source: &str) -> (Json, Json) {
+    let catalog = catalog_with_library("lib/arms", ARMS_LIBRARY);
+    let input = input(source).catalog(Catalog::from_json(&catalog).unwrap());
+    assert_eq!(check(source, &Catalog::from_json(&catalog).unwrap(), LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect::<Vec<_>>(), vec![]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let first = parks.timers.pop().unwrap().state;
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &first, Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    (plain(&first), plain(&parks.timers.pop().unwrap().state))
+}
+
+/// A library function an arm runs declares its names in the library: the
+/// arm's scope is the library's code, whoever named it.
+#[test]
+fn a_library_function_run_as_an_arm_keys_its_names_in_the_library() {
+    let source = arms_root("  return \"quick\"\n");
+    let (first, _) = parked_in_library_arm(&source);
+    assert_eq!(declared(&first, "w"), json!({ "at": [5, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+/// The root declares `w` and `v` at the very places the library does, as
+/// text: the library's values are saved with the library's place and type.
+#[test]
+fn a_same_place_same_name_in_the_root_does_not_lend_its_type_to_a_library_arm() {
+    let source = arms_root("  w = \"root\"\n  x = \"x\"\n  v = \"root\"\n  return \"${w}${x}${v}\"\n");
+    let (first, _) = parked_in_library_arm(&source);
+    assert_eq!(declared(&first, "w"), json!({ "at": [5, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+/// The same, through a resume: what the resumed arm declares is keyed in
+/// the library too.
+#[test]
+fn a_library_arm_resumed_keys_its_names_in_the_library() {
+    let source = arms_root("  return \"quick\"\n");
+    let (_, second) = parked_in_library_arm(&source);
+    assert_eq!(declared(&second, "w"), json!({ "at": [5, 3], "file": "lib/arms", "type": { "field": "number" } }));
+    assert_eq!(declared(&second, "v"), json!({ "at": [7, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+#[test]
+fn a_same_place_same_name_in_the_root_does_not_lend_its_type_to_a_resumed_library_arm() {
+    let source = arms_root("  w = \"root\"\n  x = \"x\"\n  v = \"root\"\n  return \"${w}${x}${v}\"\n");
+    let (_, second) = parked_in_library_arm(&source);
+    assert_eq!(declared(&second, "v"), json!({ "at": [7, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+/// A name a program spells with a `#` (a parameter, backtick-quoted) is a
+/// held name like any other: saved with its declaration.
+#[test]
+fn a_parameter_spelled_with_a_hash_is_saved_with_its_declaration() {
+    let source = movement_with("function f(`#k`: <number>) {\n  await sleep(1h)\n  return `#k`\n}\n", "  r = f(1)\n  write game-[:notes]-> { Title: \"${r}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(declared(&state, "#k")["type"], json!({ "field": "number" }), "{state}");
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// A program may spell the engine's return slot (a backtick-quoted
+/// parameter): the slot a held closure's call scope keeps then cannot be
+/// told from the program's name, and withholds the marker.
+#[test]
+fn a_program_that_spells_the_return_slot_gets_no_marker_for_it() {
+    let functions = "function z(`#return`: <number>) {\n  return 1\n}\nfunction adder(k: <number>) {\n  g = (x: <number>) => { return x + k }\n  return g\n}\n";
+    let source = movement_with(functions, "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}${z(1)}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(state.get("heldTypes"), None, "{state}");
+    assert_eq!(undeclared(), vec!["#return".to_string()]);
+    // Where none does, the slot needs no declaration.
+    let source = movement_with(&functions["function z(`#return`: <number>) {\n  return 1\n}\n".len()..], "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    assert_eq!(plain(&state)["heldTypes"], json!(1));
+}
+
+/// A walk whose second round parks: the round's names are saved with their
+/// own places, its hop alias with the walk head's.
+#[test]
+fn a_walk_round_that_parks_saves_its_names_with_their_places() {
+    let source = movement("", "  monster-[n:Lair]-> {\n    u = n.Title\n    if (exists(n-[:Comments]->)) {\n      t = \"${u}!\"\n      await sleep(1h)\n      write game-[:notes]-> { Title: t }\n    }\n  }\n");
+    let mut input = input(&source);
+    input = input.catalog(Catalog::from_json(CATALOG).unwrap());
+    assert_eq!(errors(&source), vec![]);
+    let (mut world, mut parks) = (World { lair: vec!["note-1".into(), "note-2".into()], commented: vec!["note-2".into()], ..World::default() }, Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    assert_eq!(parks.timers.len(), 1, "one round parked");
+    let state = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(declared(&state, "u"), json!({ "at": [5, 5], "type": { "field": "text" } }));
+    assert_eq!(declared(&state, "t"), json!({ "at": [7, 7], "type": { "field": "text" } }));
+    assert_eq!(declared(&state, "n")["at"], json!([4, 3]));
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// A closure's own name, which its body may call it by, is held in its
+/// call's scope across a park, declared where the closure is written; the
+/// name it is assigned to is declared by the assignment.
+#[test]
+fn a_closures_own_name_is_held_with_its_declaration() {
+    let source = movement("", "  f = (s: <text>) => {\n    await sleep(1h)\n    return s\n  }\n  r = f(\"a\")\n  write game-[:notes]-> { Title: r }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    let mut places: Vec<Json> = held_names(&state).into_iter().filter(|(n, _)| n == "f").map(|(_, d)| d["declared"]["at"].clone()).collect();
+    places.sort_by_key(|at| at.to_string());
+    places.dedup();
+    assert_eq!(places, vec![json!([4, 3]), json!([4, 7])], "{state}");
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// Nothing the firing run's text declared crosses into a fired run, whose
+/// text may be another: a fire writes no declaration into its arguments,
+/// and a fired run reads none out of them.
+#[test]
+fn a_fired_runs_arguments_carry_no_declaration_from_the_firing_text() {
+    // Out: a closure's capture, typed by the firing text, sent alone.
+    crate::run::with_bare_run("", |run| {
+        use crate::bindings::{Binding, Scope};
+        use std::rc::Rc;
+        let captured = Scope::root();
+        let declared = crate::bindings::Declared { file: crate::program::DeclaringFile::Root, at: (2, 3), written: crate::bindings::WrittenType::Saved(Some(json!({ "field": "number" }))) };
+        captured.declare_at("k", Binding::Value(crate::env::ValueBinding { value: crate::js::Js::Number(1.0), trail: None, many: false }), Some(declared));
+        let closure = Binding::Closure(Rc::new(crate::bindings::Closure {
+            code: crate::flow::Code { ast: Rc::new(movement_parser::ast::ClosureExpression { params: vec![], return_type: None, body: vec![], span: movement_parser::ast::Span { start: movement_parser::ast::Loc { line: 1, col: 1 }, end: movement_parser::ast::Loc { line: 1, col: 1 } } }), path: "/statements/0/value/closure".into() },
+            captured,
+            self_name: None,
+            file_name: None,
+            by_reference: false,
+        }));
+        let list = Binding::Value(crate::env::ValueBinding { value: crate::js::Js::array(vec![crate::record::held(closure.clone())]), trail: None, many: false });
+        for binding in [closure, list] {
+            let sent = crate::env::json_of_js(&crate::park::serialize_standing_alone(run, &binding).unwrap());
+            assert!(held_names(&sent).iter().all(|(_, d)| d.get("declared").is_none()), "{sent}");
+            assert!(!sent.to_string().contains("declared"), "{sent}");
+        }
+    });
+    // In: a fired run reads no declaration an argument carries, at any depth.
+    let held = "function hold(f: <number>) {\n  g = (x: <number>) => { return x }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${g(1)}\" }\n}\n";
+    let source = movement_with(held, "  x = 1\n");
+    assert_eq!(errors(&source), vec![]);
+    let mut asked = input(&source).function("hold");
+    let closure = json!({
+        "kind": "closure",
+        "closure": "/statements/2/body/0/value/closure",
+        "captured": { "k": { "kind": "value", "value": 1, "declared": { "at": [9, 9], "type": { "field": "text" } } } },
+        "declared": { "at": [9, 9], "type": { "field": "text" } },
+    });
+    asked.args = Some(vec![wire(closure)]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let state = plain(&parks.timers.pop().unwrap().state);
+    let k: Vec<Json> = held_names(&state).into_iter().filter(|(n, _)| n == "k").map(|(_, d)| d).collect();
+    assert_eq!(k.len(), 1, "{state}");
+    assert_eq!(k[0].get("declared"), None, "{state}");
+    assert_eq!(declared(&state, "f")["at"], json!([3, 15]), "the parameter is declared by the fired text");
+    assert_eq!(state.get("heldTypes"), None, "{state}");
 }

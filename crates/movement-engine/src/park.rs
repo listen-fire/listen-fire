@@ -38,7 +38,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::code::CodeAt;
-use crate::bindings::{Binding, Declared, Handle, InstanceBinding, LandingShape, Node, Scope};
+use crate::bindings::{Binding, Declared, Handle, Held, InstanceBinding, LandingShape, Node, Scope};
 use crate::env::Trail;
 use crate::env::{json_round_trip, object_of};
 use crate::host;
@@ -220,7 +220,8 @@ pub struct HeldDeclaration {
 /// handed it) saved beside a value it holds: in each scope of its chain and
 /// of its frames', and in what each held closure captured, wherever a
 /// descriptor holds one. A name saved without its declaration is not among
-/// them (the state then says nothing of held types: no `heldTypes`). Read by
+/// them: one that needed none (under `heldTypes`), or one whose declaration
+/// the park did not know (and then there is no `heldTypes`). Read by
 /// the state's structure only: data the run held is never looked into.
 pub fn held_declarations(state: &Json) -> Vec<HeldDeclaration> {
     let Ok(state) = crate::env::decode(state) else { return Vec::new() };
@@ -593,7 +594,7 @@ fn write_bindings(run: &Run<'_>, scope: &Rc<Scope>, park: &mut ParkWriter) -> Re
     let mut bindings = JsObject::new();
     for (name, binding, declared) in scope.own_declared() {
         let descriptor = serialize_binding(run, &name, &binding, park)?;
-        let descriptor = if held { with_declared(run, &name, descriptor, declared.as_ref(), park) } else { descriptor };
+        let descriptor = if held { with_declared(run, &name, descriptor, &declared, park) } else { descriptor };
         bindings.set(name.clone(), descriptor);
     }
     Ok(bindings)
@@ -603,13 +604,25 @@ fn write_bindings(run: &Run<'_>, scope: &Rc<Scope>, park: &mut ParkWriter) -> Re
 /// type? }`: where the program declared it and the type a resume checks it
 /// as (absent: the checker wrote none). A name whose declaration or type
 /// is not known is written as it always was, and noted.
-fn with_declared(run: &Run<'_>, name: &str, descriptor: Js, declared: Option<&Declared>, park: &mut ParkWriter) -> Js {
-    // The engine's own names (`#return`, a nested call's) are spelled by no
-    // program: no code the check reads names them, so no type of theirs
-    // can matter to it.
-    if name.starts_with('#') {
+fn with_declared(run: &Run<'_>, name: &str, descriptor: Js, held: &Held, park: &mut ParkWriter) -> Js {
+    // What another run stands on was declared in this run's text, which
+    // need not be the text the other run runs: no place of it crosses.
+    if park.standing_alone {
         return descriptor;
     }
+    let declared = match held {
+        Held::At(declared) => Some(declared),
+        // Made again from the program on every resume, as the file's own
+        // scope is: no saved type of its can matter to the check.
+        Held::MadeAgain => return descriptor,
+        // The engine's return slot, where the program binds no name spelled
+        // as it is (a backtick-quoted parameter can be): no code the check
+        // reads names it. Any other unknown name, a nested call's hidden one
+        // included, withholds the marker; a nested call that waits is
+        // refused, so none of those is ever held.
+        Held::Unknown if name == crate::run::RETURN_SLOT && run.checked.declares_no(name) => return descriptor,
+        Held::Unknown => None,
+    };
     let Some((declared, written)) = declared.and_then(|d| Some((d, run.checked.saved_type(name, d)?))) else {
         park.undeclared.push(name.to_string());
         return descriptor;
@@ -900,7 +913,7 @@ fn serialize_captured(run: &Run<'_>, captured: &Rc<Scope>, park: &mut ParkWriter
     let mut out = JsObject::new();
     for (name, binding, declared) in captured.own_declared() {
         let descriptor = serialize_binding(run, &name, &binding, park)?;
-        out.set(name.clone(), with_declared(run, &name, descriptor, declared.as_ref(), park));
+        out.set(name.clone(), with_declared(run, &name, descriptor, &declared, park));
     }
     Ok(Js::object(out))
 }
@@ -1325,13 +1338,19 @@ pub(crate) struct ParkReader {
     /// (`scopes`): the live scope a resume read a chain copy into, or one
     /// built from the scope's written copy.
     scopes: RefCell<Vec<(u64, Rc<Scope>)>>,
+    /// The state says every held name was typed (`heldTypes`): one it
+    /// saved with no `declared` needed none.
+    held_types: bool,
+    /// What is read came from another run, on a text that need not be this
+    /// one's: nothing it says of declarations is read.
+    foreign: bool,
 }
 
 impl ParkReader {
     /// A reader of the park `state` was written as — a whole parked state
     /// (`newParkReader(state)`).
     pub(crate) fn over_state(state: &Js) -> ParkReader {
-        let mut park = ParkReader::default();
+        let mut park = ParkReader { held_types: matches!(at(state, "heldTypes"), Some(Js::Number(n)) if *n == 1.0), ..ParkReader::default() };
         index_state(state, &mut park);
         park
     }
@@ -1341,6 +1360,26 @@ impl ParkReader {
         let mut park = ParkReader::default();
         index_descriptor(descriptor, &mut park);
         park
+    }
+
+    /// A reader of a descriptor another run wrote (a fire's argument).
+    pub(crate) fn over_foreign_descriptor(descriptor: &Js) -> ParkReader {
+        ParkReader { foreign: true, ..ParkReader::over_descriptor(descriptor) }
+    }
+
+    /// What a held name's descriptor says of where it was declared. A park
+    /// that typed every held name saved one with no `declared` only when it
+    /// needed none (the return slot, a file's own name in a flat copy);
+    /// a `declared` that does not read says nothing.
+    pub(crate) fn held_of(&self, descriptor: &Js) -> Held {
+        if self.foreign {
+            return Held::Unknown;
+        }
+        match at(descriptor, "declared") {
+            Some(_) => declared_of(descriptor).into(),
+            None if self.held_types => Held::MadeAgain,
+            None => Held::Unknown,
+        }
     }
 
     pub(crate) fn node(&self, id: u64) -> Option<Rc<RefCell<Node>>> {

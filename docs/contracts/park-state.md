@@ -34,7 +34,7 @@ interface ParkedScopeState {
   captured?: BindingDescriptor[];    // version 3: an await on a wait, what its WHERE read of the run when first reached, in hole order (each a `value` or `recordValue`)
   eventWaits?: ParkedWaits;          // version 3: the trigger's record's waits
   recordedValueBytes?: number;       // the bytes of recorded step values the run had spent (run-trace.md); absent: none
-  heldTypes?: 1;                     // every name held outside a file's own scope carries `declared`; absent: some does not
+  heldTypes?: 1;                     // every name held outside a file's own scope that needs one carries `declared`; absent: some does not
 }
 
 type ParkedWaits = Record<string, string>;   // version 3: by edge, the wait's id (a record already gone has one opened without a key)
@@ -91,7 +91,9 @@ interface HeldDeclaration {
 }
 ```
 
-A walk's hop aliases are declared where the walk's head starts, and a closure's own name inside its body where the closure is written, as the checker keys them. A name a resumed run still holds keeps the `declared` it was saved with, type included, whatever the resumed check makes of that line; a name bound since takes this check's type. The engine's own names (`#return`, a nested call's) carry none and count for nothing: no program spells them. `heldTypes: 1` says every other held name carries one. A resume may then check the run by the saved types; without it, the run is checked as it always was.
+A walk's hop aliases are declared where the walk's head starts, and a closure's own name inside its body where the closure is written, as the checker keys them. A name a resumed run still holds keeps the `declared` it was saved with, type included, whatever the resumed check makes of that line; a name bound since takes this check's type. Two kinds of held name need no `declared`, carry none, and count for nothing: a file's own binding copied into a flat scope (the scope an arm that names a function runs over, a function's flat capture), which a resume makes again from the program as it does the file's scope; and the return slot `#return`, where the program binds no name spelled so (a backtick-quoted parameter can be; then it counts as unknown). A nested call's hidden name is never held: a nested call that waits is refused. `heldTypes: 1` says every other held name carries one, so a resume reading a state with it reads a name saved without `declared` as one that needed none; a `declared` that does not read is unknown. A resume may then check the run by the saved types; without it, the run is checked as it always was. A name a library's code declares is keyed in that library wherever its code runs (an arm of the root's `all` included).
+
+What a `fire` sends another run (its arguments) carries no `declared` at any depth, and a run started from arguments reads none out of them: the places name the firing run's text, which need not be the fired run's. The fired function's parameters are declared by its own text as it binds them.
 
 A `handle` and a `sourcePosition` descriptor carry `waits?: ParkedWaits` (version 3): the waits opened on the record's edges since it entered the run, which an `await` on it reads after the resume.
 

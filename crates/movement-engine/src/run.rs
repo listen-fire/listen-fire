@@ -1141,7 +1141,7 @@ impl Run<'_> {
                 )));
             }
             let declared = Declared::at(movement_scope.written_in(), param.span.start);
-            movement_scope.declare_at(param.name.clone(), self.rehydrate_alone(&descriptor).await?, Some(declared));
+            movement_scope.declare_at(param.name.clone(), self.rehydrate_foreign(&descriptor).await?, Some(declared));
         }
         Ok(movement_scope)
     }

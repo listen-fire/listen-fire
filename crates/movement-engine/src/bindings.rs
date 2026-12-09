@@ -424,12 +424,30 @@ impl Declared {
     }
 }
 
+/// What a park knows of where a held name was declared.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Held {
+    /// Nothing: a park that holds it says nothing of held types.
+    Unknown,
+    At(Declared),
+    /// A file's own binding, copied into a flat scope: made again from the
+    /// program on every resume, as the file's scope is, so it needs no
+    /// declaration.
+    MadeAgain,
+}
+
+impl From<Option<Declared>> for Held {
+    fn from(declared: Option<Declared>) -> Held {
+        declared.map_or(Held::Unknown, Held::At)
+    }
+}
+
 /// One name a scope binds, with where it was declared when the engine knows.
 #[derive(Debug, Clone)]
 struct Slot {
     name: String,
     binding: Binding,
-    declared: Option<Declared>,
+    held: Held,
 }
 
 /// A scope's bindings, let go of on enough stack: a closure holds the scope it
@@ -560,21 +578,26 @@ impl Scope {
 
     /// `declare`, with where the program's text declared it.
     pub fn declare_at(&self, name: impl Into<String>, binding: Binding, declared: Option<Declared>) {
+        self.declare_held(name, binding, declared.into());
+    }
+
+    /// `declare`, with what a park knows of where it was declared.
+    pub fn declare_held(&self, name: impl Into<String>, binding: Binding, held: Held) {
         let name = name.into();
         let mut bindings = self.bindings.borrow_mut();
         match bindings.iter_mut().find(|slot| slot.name == name) {
             Some(slot) => {
                 slot.binding = binding;
-                slot.declared = declared;
+                slot.held = held;
             }
-            None => bindings.push(Slot { name, binding, declared }),
+            None => bindings.push(Slot { name, binding, held }),
         }
     }
 
     /// The name this scope itself binds was declared at `declared`.
     pub fn mark_declared(&self, name: &str, declared: Declared) {
         if let Some(slot) = self.bindings.borrow_mut().iter_mut().find(|slot| slot.name == name) {
-            slot.declared = Some(declared);
+            slot.held = Held::At(declared);
         }
     }
 
@@ -595,20 +618,23 @@ impl Scope {
         self.bindings.borrow().iter().map(|slot| (slot.name.clone(), slot.binding.clone())).collect()
     }
 
-    /// This scope's own bindings, in declaration order, each with where it
-    /// was declared when the engine knows.
-    pub fn own_declared(&self) -> Vec<(String, Binding, Option<Declared>)> {
-        self.bindings.borrow().iter().map(|slot| (slot.name.clone(), slot.binding.clone(), slot.declared.clone())).collect()
+    /// This scope's own bindings, in declaration order, each with what a
+    /// park knows of where it was declared.
+    pub fn own_declared(&self) -> Vec<(String, Binding, Held)> {
+        self.bindings.borrow().iter().map(|slot| (slot.name.clone(), slot.binding.clone(), slot.held.clone())).collect()
     }
 
     /// `captureScope`: every binding the chain holds, flat, in a scope of
     /// its own — an inner binding over an outer one of its name, in the
-    /// outer's place.
+    /// outer's place. What a file's own scope holds is the file's own
+    /// binding of that name (made again on every resume); a scope inside
+    /// it that binds the name again replaces it, and says where it did.
     pub fn capture(self: &Rc<Self>) -> Rc<Scope> {
         let captured = Rc::new(Scope { written_in: Some(self.written_in()), ..Scope::default() });
         for scope in self.chain_from_root() {
-            for (name, binding, declared) in scope.own_declared() {
-                captured.declare_at(name, binding, declared);
+            let file_own = scope.is_file_scope();
+            for (name, binding, held) in scope.own_declared() {
+                captured.declare_held(name, binding, if file_own { Held::MadeAgain } else { held });
             }
         }
         captured
