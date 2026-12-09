@@ -8,7 +8,7 @@ use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
 
-const BODY: &str = "function m(t: <text>) {\n  u = Text.upper(t)\n  xs = [t, u]\n  y = xs[0]\n  if (y == \"a\" && u != \"b\") {\n    z = sort(xs, (x) => x, { order: \"desc\" })\n  }\n}\n";
+const BODY: &str = "function m(t: <text>) {\n  u = Text.upper(t)\n  xs = [t, u]\n  y = xs[0]\n  if (y == \"a\" && u != \"b\") {\n    z = Text.sort(xs, (x) => x, { order: \"desc\" })\n  }\n}\n";
 
 #[test]
 fn a_version_5_programs_slots_are_read_under_5() {
@@ -21,17 +21,17 @@ fn a_version_5_programs_slots_are_read_under_5() {
     assert_eq!(errors, Vec::<String>::new());
 }
 
-/// An index on a call's result (`sort(…)[0]`) is TypeScript's indexing, read
+/// An index on a call's result (`Text.sort(…)[0]`) is TypeScript's indexing, read
 /// on whatever value the call hands back — also when the call is one the
 /// checker hoists to a name of its own (a key that calls `Text.upper`).
 #[test]
 fn an_index_on_a_hoisted_calls_result_reads_the_result() {
     let catalog = CatalogSnapshot::load(CATALOG).unwrap();
     for line in [
-        "y = sort(tags, (k) => Text.upper(k))[0]",
-        "y = sort(tags, (k) => Text.upper(k), { order: \"desc\" })[0]",
-        "y = sort(tags, (k) => Text.upper(k))[0] == \"b\"",
-        "y = 1 + count(sort(tags, (k) => Text.upper(k))[0])",
+        "y = Text.sort(tags, (k) => Text.upper(k))[0]",
+        "y = Text.sort(tags, (k) => Text.upper(k), { order: \"desc\" })[0]",
+        "y = Text.sort(tags, (k) => Text.upper(k))[0] == \"b\"",
+        "y = 1 + count(Text.sort(tags, (k) => Text.upper(k))[0])",
     ] {
         let source = format!("function m(t: <text>) {{\n  tags = [\"b\", \"a\"]\n  {line}\n  return y\n}}\n");
         let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };

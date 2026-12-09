@@ -142,6 +142,16 @@ fn the_member_rule_accepts_empty_options_and_walks_and_refuses_a_mix() {
         errors("  orders = co-[o:Orders]->\n  s = Number.sum(map(orders, (o) => o.Status))")[0].1,
         format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(map(orders, (o) => o.Status), (x) => Number.parse(x))`")
     );
+    // A typed sort holds its members by the same rule: an empty literal,
+    // options, a walk read and text are text; a mixture is refused.
+    for list in ["[]", "co-[o:Orders]->.Note", "co-[o:Orders]->.Status", "ys", "[\"b\", \"a\"]"] {
+        assert_eq!(errors(&format!("  s = Text.sort({list})")), vec![], "{list}");
+    }
+    assert_eq!(errors("  orders = co-[o:Orders]->\n  s = Text.sort(map(orders, (o) => o.Status))"), vec![]);
+    let mixed = errors("  s = Text.sort([1, \"a\"])");
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert_eq!(mixed[0].0, "MOV_BUILTIN_ARG_TYPE");
+    assert!(mixed[0].1.contains("number | text"), "{}", mixed[0].1);
 }
 
 /// The engine skips an absent member, so a list that may hold one is a
@@ -324,12 +334,20 @@ fn no_message_offers_a_retired_name() {
     literals(&root.join("../movement-parser/src/surface"), &mut found);
     assert!(found.len() > 1000, "{} literals", found.len());
     let retired: Vec<_> = SPELLINGS.iter().filter(|s| s.retired).collect();
+    // A retired core word (`sort`) is an English word too: it is named where
+    // it is written as code, in quotes or called.
+    let names_code = |message: &str, word: &str| {
+        message.contains(&format!("`{word}`")) || message.contains(&format!("'{word}'")) || message.match_indices(&format!("{word}(")).any(|(at, _)| !message[..at].chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+    };
     for (file, literal) in found.iter().filter(|(_, l)| l.contains(' ')) {
         let spelled = spell_message(literal);
         for row in &retired {
-            assert!(!spelled.contains(row.current) && !names_word(&spelled, row.canonical), "{file}: {literal:?} names {}", row.current);
+            let names_current = if row.current.contains('.') { spelled.contains(row.current) } else { names_code(&spelled, row.current) };
+            assert!(!names_current && !names_word(&spelled, row.canonical), "{file}: {literal:?} names {}", row.current);
         }
     }
+    // The table holds `sort` and its tree names as retired.
+    assert!(["sort", "SORT", "SORTBY"].iter().all(|w| movement_parser::surface::table::by_canonical(w).is_some_and(|row| row.retired)));
     // The two messages that named them, as a program meets them.
     let order = errors("  s = co-[o:Orders ORDER BY o.Scores]->");
     assert!(order.iter().any(|(_, m)| m.contains("(Number.smallest(…), Number.largest(…), first(…))")), "{order:?}");
@@ -944,11 +962,12 @@ fn settings_rule(sort: &str) -> String {
 }
 
 /// A settings mistake draws one finding, at the settings record, saying
-/// the rule: plain, keyed, with the old `sort`, and inside walk brackets.
+/// the rule: plain, keyed, and inside walk brackets (the retired `sort`'s:
+/// `a_retired_sort_with_a_settings_mistake_is_refused_once`).
 #[test]
 fn a_sort_settings_mistake_is_one_finding_at_the_record() {
-    let plain = [("Number.sort", "xs"), ("Text.sort", "ys"), ("Date.sort", "ds"), ("DateTime.sort", "dts"), ("sort", "xs")];
-    let keys = ["(r) => r.score", "(r) => r.Name", "(r) => r.Close", "(r) => r.At", "(r) => r.score"];
+    let plain = [("Number.sort", "xs"), ("Text.sort", "ys"), ("Date.sort", "ds"), ("DateTime.sort", "dts")];
+    let keys = ["(r) => r.score", "(r) => r.Name", "(r) => r.Close", "(r) => r.At"];
     let mistakes = ["{ order: n }", "{ order: \"DESC\" }", "{ limit: 3 }", "{ ordr: \"desc\" }", "{ order: \"desc\", limit: 3 }", "{ order: \"desc\", order: \"asc\" }", "{ ...j }"];
     for ((sort, list), key) in plain.into_iter().zip(keys) {
         for settings in mistakes {
@@ -1050,28 +1069,247 @@ fn a_named_key_remedy_checks_clean() {
 }
 
 
-/// What a sort inside a walk's brackets gets at this release, pinned for
-/// the task that retires the old `sort` (each is that task's to change):
-/// the old plain sort reads; its settings record is read as a key; a typed
-/// sort by a named key is refused under the tree's name; a closure key is
-/// refused as any closure there.
+/// A sort inside a walk's brackets: the retired `sort` gets the typed
+/// judgement it gets outside them, its fix checking clean (a typed sort with
+/// settings reads there as outside); a typed sort by a named key is refused
+/// under its own name, with no call that cannot be written there; a closure
+/// key is refused as any closure there.
 #[test]
-fn a_sort_inside_walk_brackets_today() {
-    let told_in_brackets = |call: &str| {
-        let body = format!("  key = (v: <number>) => v * 2\n  s = count(co-[o:Orders WHERE (first({call}) ?? 0) > 3]->)");
-        told(&body).into_iter().map(|d| (leak(d.code), d.message, (d.span.start.col, d.span.end.col))).collect::<Vec<_>>()
-    };
-    assert_eq!(told_in_brackets("sort(o.Scores)"), vec![]);
-    assert_eq!(
-        told_in_brackets("sort(o.Scores, { order: \"desc\" })"),
-        vec![("MOV_SORT_KEY_ON_SCALAR", "sort reads this key off each member, and these members are plain values — there is nothing to read it from. Order them by themselves: sort(…) or sort(…, DESC).".to_string(), (7, 87))]
-    );
+fn a_sort_inside_walk_brackets() {
+    let in_brackets = |call: &str| format!("  key = (v: <number>) => v * 2\n  s = count(co-[o:Orders WHERE (first({call}) ?? 0) > 3]->)");
+    let told_in_brackets = |call: &str| told(&in_brackets(call)).into_iter().map(|d| (leak(d.code), d.message, (d.span.start.col, d.span.end.col))).collect::<Vec<_>>();
+    for (call, renamed) in [("sort(o.Scores)", "Number.sort(o.Scores)"), ("sort(o.Scores, { order: \"desc\" })", "Number.sort(o.Scores, { order: \"desc\" })")] {
+        let d = refused(&in_brackets(call));
+        assert_eq!(d.message, "the retired spelling `sort` of a list of numbers is written `Number.sort`", "{call}");
+        assert_eq!(d.fix.as_ref().unwrap()["safe"], true, "{call}");
+        let fixed = applied(&in_brackets(call), &d);
+        assert_eq!(fixed, in_brackets(renamed));
+        assert_eq!(errors(&fixed), vec![], "{fixed}");
+        assert_eq!(told(&in_brackets(call)).len(), 1, "{call}");
+    }
+    // A list of text in brackets: `Text.sort`.
+    let text = in_brackets("sort(o.Tags)").replace("?? 0) > 3", "?? \"\") == \"a\"");
+    let d = refused(&text);
+    assert_eq!(d.message, "the retired spelling `sort` of a list of text is written `Text.sort`");
+    assert_eq!(errors(&applied(&text, &d)), vec![]);
+    // A list the checker does not type there: what replaces it, no fix.
+    let d = refused(&in_brackets("sort([o.Amount, 1])"));
+    assert!(d.fix.is_none() && d.message.ends_with("and the checker does not know what this list's members are"), "{}", d.message);
     assert_eq!(
         told_in_brackets("Number.sort(o.Scores, key)"),
-        vec![("MOV_CALL_NESTED", "'SORTBY_NUMBER(…)' runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing — bind it first, then use the name: `answer = SORTBY_NUMBER(…)`".to_string(), (39, 80))]
+        vec![("MOV_CALL_NESTED", "'Number.sort' by a function runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing: here a sort ranks the members by themselves, with no function".to_string(), (39, 80))]
     );
     assert_eq!(
         told_in_brackets("Number.sort(o.Scores, (v) => v * 2)"),
         vec![("MOV_EXPR_CLOSURE_POSITION", "a closure cannot be written here — bind it to a name first and pass the name".to_string(), (7, 89))]
     );
+    // The retired sort by a closure: refused as retired, and the closure as
+    // any closure there; neither offers `sort`.
+    let closure = told_in_brackets("sort(o.Scores, (v) => v * 2)");
+    assert_eq!(closure.iter().map(|d| d.0).collect::<Vec<_>>(), ["MOV_V5_SPELLING", "MOV_EXPR_CLOSURE_POSITION"], "{closure:?}");
+    assert_eq!(closure[0].1, "the retired spelling `sort` is replaced by `Number.sort` for a list of numbers, `Text.sort` for a list of text, `Date.sort` for a list of dates or `DateTime.sort` for a list of date and times");
+    // By a named key: refused as retired alone.
+    assert_eq!(told_in_brackets("sort(o.Scores, key)").iter().map(|d| d.0).collect::<Vec<_>>(), ["MOV_V5_SPELLING"]);
+}
+
+// ── `sort` retired (Task 5.5) ──
+
+/// What the retired `sort` of members of each type gets, as `upgrade`
+/// sees it: the fix's text, whether it is safe, and the message.
+fn respelled(body: &str) -> (Option<String>, bool, String) {
+    let d = refused(body);
+    let fixed = d.fix.as_ref().map(|_| applied(body, &d));
+    let safe = d.fix.as_ref().is_some_and(|f| f["safe"] == true);
+    (fixed, safe, d.message)
+}
+
+/// `sort(xs)` and `sort(xs, { order })` are the sort of their members'
+/// type: numbers, text (an option too), dates and an empty list unasked,
+/// date and times only when asked; members the checker cannot type, or
+/// JSON, are left for the author with what replaces it.
+#[test]
+fn plain_sorts_are_respelled_by_their_members() {
+    let said = |of: &str, now: &str| format!("the retired spelling `sort` of a list of {of} is written `{now}`");
+    for (list, of, now) in [
+        ("xs", "numbers", "Number.sort"),
+        ("[3, -1, null]", "numbers", "Number.sort"),
+        ("co-[o:Orders]->.Amount", "numbers", "Number.sort"),
+        ("ys", "text", "Text.sort"),
+        ("co-[o:Orders]->.Status", "text", "Text.sort"),
+        ("ds", "dates", "Date.sort"),
+        ("[]", "numbers", "Number.sort"),
+    ] {
+        for settings in ["", ", { order: \"desc\" }"] {
+            let body = format!("  s = sort({list}{settings})");
+            let (fixed, safe, message) = respelled(&body);
+            assert_eq!(message, said(of, now), "{body}");
+            assert!(safe, "{body}");
+            let fixed = fixed.unwrap();
+            assert_eq!(fixed, format!("  s = {now}({list}{settings})"));
+            assert_eq!(errors(&fixed), vec![], "{fixed}");
+            assert_eq!(told(&body).len(), 1, "{body}");
+        }
+    }
+    let (fixed, safe, message) = respelled("  s = sort(dts, { order: \"desc\" })");
+    assert_eq!(
+        message,
+        "the retired spelling `sort` of a list of date and times is written `DateTime.sort`; the old call compared them as text, which can order them differently, so `listen-fire upgrade --all` applies it"
+    );
+    assert!(!safe);
+    assert_eq!(fixed.as_deref(), Some("  s = DateTime.sort(dts, { order: \"desc\" })"));
+    let replaced = "the retired spelling `sort` is replaced by `Number.sort` for a list of numbers, `Text.sort` for a list of text, `Date.sort` for a list of dates or `DateTime.sort` for a list of date and times";
+    // Members the checker cannot type: one remedy per successor, no fix.
+    let (fixed, _, message) = respelled("  s = sort(j.items)");
+    assert_eq!(fixed, None);
+    assert_eq!(
+        message,
+        format!("{replaced}, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them goes last — for numbers `Number.sort(map(j.items, (x) => Number.parse(x)))`, for text `Text.sort(map(j.items, (x) => \"${{x}}\"))`, for dates `Date.sort(map(j.items, (x) => Date.parse(x)))` or for date and times `DateTime.sort(map(j.items, (x) => DateTime.from(x)))`")
+    );
+    for remedy in remedies_of(&message) {
+        assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{remedy}");
+    }
+    // JSON members are given a type, not converted.
+    let (fixed, _, message) = respelled("  s = sort(jl)");
+    assert_eq!(fixed, None);
+    assert_eq!(message, format!("{replaced}, and this list's members are JSON values: each is a structured value and nothing describes its shape, so they must be given a type before a function can read them"));
+    // Members no sort ranks by themselves.
+    let (fixed, _, message) = respelled("  s = sort(bs)");
+    assert_eq!((fixed, message), (None, format!("{replaced}, and this list's members are boolean")));
+    assert_eq!(respelled("  s = sort(rows)").0, None);
+    // A typed sort of members that are not its type says so (Task 5.4's
+    // member rule), and no sort of a member that does not read is said to
+    // skip it: it goes last.
+    assert!(errors("  s = Number.sort(j.items)")[0].1.contains("a member that does not read as a number goes last"));
+}
+
+/// `sort(xs, f)` is the sort of what `f` answers, renamed in place: in a
+/// statement, with settings, and inside another function's closure.
+#[test]
+fn a_keyed_sort_is_respelled_by_what_its_function_answers() {
+    for (key, now) in [("(r) => r.score", "Number.sort"), ("(r) => r.Name", "Text.sort"), ("(r) => r.Close", "Date.sort"), ("(r) => Number.parse(r.Name)", "Number.sort")] {
+        for settings in ["", ", { order: \"desc\" }"] {
+            let body = format!("  ranked = sort(rows, {key}{settings})");
+            let (fixed, safe, message) = respelled(&body);
+            let answers = match now {
+                "Number.sort" => "numbers",
+                "Text.sort" => "text",
+                _ => "dates",
+            };
+            assert_eq!(message, format!("the retired spelling `sort` by a function that answers {answers} is written `{now}`"), "{body}");
+            assert!(safe, "{body}");
+            let fixed = fixed.unwrap();
+            assert_eq!(fixed, format!("  ranked = {now}(rows, {key}{settings})"));
+            assert_eq!(errors(&fixed), vec![], "{fixed}");
+            assert_eq!(told(&body).len(), 1, "{body}: {:?}", told(&body));
+        }
+    }
+    let (fixed, safe, message) = respelled("  ranked = sort(rows, (r) => r.At)");
+    assert_eq!(
+        message,
+        "the retired spelling `sort` by a function that answers date and times is written `DateTime.sort`; the old call compared them as text, which can order them differently, so `listen-fire upgrade --all` applies it"
+    );
+    assert!(!safe);
+    assert_eq!(fixed.as_deref(), Some("  ranked = DateTime.sort(rows, (r) => r.At)"));
+    // A key no sort ranks by, a JSON key and one the checker cannot type:
+    // what replaces it, and for the last the key converted for each.
+    let replaced = "the retired spelling `sort` is replaced by `Number.sort`, `Text.sort`, `Date.sort` or `DateTime.sort`, the sort of what its function answers";
+    assert_eq!(respelled("  ranked = sort(rows, (r) => r.Done)"), (None, false, format!("{replaced}, and it answers boolean")));
+    assert_eq!(
+        respelled("  ranked = sort(rows, (r) => j)"),
+        (None, false, format!("{replaced}, and it answers a JSON value: each is a structured value and nothing describes its shape, so it must be given a type before a sort can rank by it"))
+    );
+    let (fixed, _, message) = respelled("  ranked = sort(rows, (r) => j.x, { order: \"desc\" })");
+    assert_eq!(fixed, None);
+    assert_eq!(
+        message,
+        format!("{replaced}, and the checker does not know what it answers: convert the key first; a member whose key does not read as the type goes last — for numbers `Number.sort(rows, (r) => Number.parse(j.x), {{ order: \"desc\" }})`, for text `Text.sort(rows, (r) => \"${{j.x}}\", {{ order: \"desc\" }})`, for dates `Date.sort(rows, (r) => Date.parse(j.x), {{ order: \"desc\" }})` or for date and times `DateTime.sort(rows, (r) => DateTime.from(j.x), {{ order: \"desc\" }})`")
+    );
+    let remedies: Vec<&str> = message.split('`').skip(1).step_by(2).filter(|r| r.contains('(')).collect();
+    assert_eq!(remedies.len(), 4);
+    for remedy in remedies {
+        assert_eq!(errors(&format!("  ranked = {remedy}")), vec![], "{remedy}");
+    }
+    assert_eq!(respelled("  ranked = sort(rows, (r) => null)").2, format!("{replaced}, and it never answers a value, so there is nothing to rank the members by"));
+}
+
+/// Review 3: the keyed sort's rename covers exactly `sort`, in a closure
+/// inside `map` and in a statement with settings.
+#[test]
+fn a_keyed_sort_in_a_map_is_respelled_in_place() {
+    let body = "  groups = [rows, rows]\n  lines = map(groups, (g) => sort(g, (r) => r.score))";
+    let d = refused(body);
+    assert_eq!(applied(body, &d), "  groups = [rows, rows]\n  lines = map(groups, (g) => Number.sort(g, (r) => r.score))");
+    assert_eq!(d.fix.as_ref().unwrap()["safe"], true);
+    assert_eq!(errors(&applied(body, &d)), vec![]);
+}
+
+#[test]
+fn a_statement_sort_with_settings_is_respelled_in_place() {
+    let body = "  ranked = sort(rows, (r) => r.score, { order: \"desc\" })";
+    let d = refused(body);
+    assert_eq!(applied(body, &d), "  ranked = Number.sort(rows, (r) => r.score, { order: \"desc\" })");
+    let nested = "  top = first(sort(rows, (r) => r.score, { order: \"desc\" }))";
+    let d = refused(nested);
+    assert_eq!(applied(nested, &d), "  top = first(Number.sort(rows, (r) => r.score, { order: \"desc\" }))");
+}
+
+/// A settings mistake on the retired `sort` is refused as retired alone;
+/// the settings mistake is the renamed call's.
+#[test]
+fn a_retired_sort_with_a_settings_mistake_is_refused_once() {
+    for (body, renamed) in [
+        ("  s = sort(xs, { order: n })", "  s = Number.sort(xs, { order: n })"),
+        ("  s = sort(xs, (x) => x, { limit: 3 })", "  s = Number.sort(xs, (x) => x, { limit: 3 })"),
+        ("  s = sort(rows, (r) => r.score, { order: \"DESC\" })", "  s = Number.sort(rows, (r) => r.score, { order: \"DESC\" })"),
+    ] {
+        let found = told(body);
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_SPELLING"], "{body}: {found:?}");
+        let fixed = applied(body, &found[0]);
+        assert_eq!(fixed, renamed);
+        assert_eq!(codes(&fixed), ["MOV_COLLECTION_OP_CONFIG"], "{fixed}");
+        assert_eq!(errors(&fixed)[0].1, "`Number.sort`'s settings are `{ order: \"asc\" }` or `{ order: \"desc\" }`, written in place");
+    }
+}
+
+/// `sort` in another letter case, or the tree's own names, is refused as
+/// retired in one pass: renamed where the rename writes the current call.
+#[test]
+fn sort_in_another_spelling_is_refused_as_retired() {
+    for (body, renamed) in [
+        ("  s = Sort(xs)", Some("  s = Number.sort(xs)")),
+        ("  s = SORT(ys)", Some("  s = Text.sort(ys)")),
+        ("  s = SORT(xs, { order: \"desc\" })", Some("  s = Number.sort(xs, { order: \"desc\" })")),
+        ("  s = SORT(xs, DESC)", None),
+        ("  s = SORTBY(rows, { order: \"desc\" }, (r) => r.score)", None),
+    ] {
+        let found = told(body);
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_SPELLING"], "{body}: {found:?}");
+        assert_eq!(found[0].fix.as_ref().map(|_| applied(body, &found[0])).as_deref(), renamed, "{body}: {}", found[0].message);
+        assert!(!found[0].message.contains("written `sort`"), "{}", found[0].message);
+    }
+    // `sort` stays a reserved word: no name takes it.
+    assert!(codes("  sort = 1\n  s = sort").iter().any(|c| *c == "MOV_V5_HIDES_BUILTIN"), "{:?}", codes("  sort = 1\n  s = sort"));
+}
+
+/// Each remedy a retired sort's message prints checks clean, over every
+/// list.
+#[test]
+fn every_retired_sort_remedy_checks_clean() {
+    let mut tried = 0;
+    for list in LISTS {
+        let d = refused(&format!("  s = sort({list})"));
+        if let Some(fix) = &d.fix {
+            let fixed = applied(&format!("  s = sort({list})"), &d);
+            assert!(fix["edits"][0]["text"].as_str().unwrap().ends_with(".sort"), "{list}");
+            assert_eq!(errors(&fixed), vec![], "{fixed}");
+            continue;
+        }
+        for remedy in remedies_of(&d.message) {
+            assert!(remedy.contains(&format!("map({list},")), "{}", d.message);
+            assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{}\n{remedy}", d.message);
+            tried += 1;
+        }
+    }
+    // `j.items`: one per successor.
+    assert_eq!(tried, 4);
 }

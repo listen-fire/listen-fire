@@ -56,6 +56,10 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("wrong letter case, a retired fold", "list.sum(o.Data) > 1"),
     ("wrong letter case, a walk word's function", "text.lower(o.Note) == \"a\""),
     ("wrong letter case, the tree's own name", "NUMBER.SUM(o.Scores) > 1"),
+    // The retired `sort`, plain and with its settings, and in capitals.
+    ("retired sort", "first(sort(o.Scores)) == 1"),
+    ("retired sort, settings", "first(sort(o.Scores,{order:\"desc\"})) == 1"),
+    ("retired sort, capitals", "first(SORT(o.Scores)) == 1"),
     // Current spellings: clean everywhere.
     ("current", "Number.sum(o.Scores) > 1"),
     ("current exists of a list", "exists(o.Scores)"),
@@ -376,10 +380,13 @@ fn a_line_break_between_hops_ends_the_head() {
 #[test]
 fn a_type_address_says_of_a_spelling_what_a_slot_says() {
     let retired = "the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers";
-    for expression in ["LOWER(o.Note) == \"a\"", "abs(o.Amount) > 1", "!o.Amount == 1", "number.sum(o.Scores) > 1", "text.lower(o.Note) == \"a\"", "List.sum(o.Scores) > 1"] {
+    let sort = "the retired spelling `sort` is replaced by `Number.sort` for a list of numbers, `Text.sort` for a list of text, `Date.sort` for a list of dates or `DateTime.sort` for a list of date and times";
+    for expression in ["LOWER(o.Note) == \"a\"", "abs(o.Amount) > 1", "!o.Amount == 1", "number.sum(o.Scores) > 1", "text.lower(o.Note) == \"a\"", "List.sum(o.Scores) > 1", "first(sort(o.Scores)) == 1"] {
         let walk = format!("co-[o:Orders WHERE {expression}]->");
         let slot: Vec<Fact> = if expression.starts_with("List.sum") {
             vec![("MOV_V5_SPELLING".into(), retired.into(), vec![("@".into(), "List.sum(o.Scores)".into())], false)]
+        } else if expression.starts_with("first(sort") {
+            vec![("MOV_V5_SPELLING".into(), sort.into(), vec![("@".into(), "sort(o.Scores)".into())], false)]
         } else {
             facts(&places(&walk)[0].1)
         };

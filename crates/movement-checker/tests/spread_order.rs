@@ -52,8 +52,8 @@ fn a_spread_of_an_ordered_collection_stays_ordered() {
     for body in [
         format!("{ORDERED}  return Text.join([...ns], \",\")"),
         format!("{ORDERED}  xs = [\"a\", ...ns]\n  return first(xs)"),
-        format!("{UNORDERED}  return Text.join([...sort(ns)], \",\")"),
-        format!("{UNORDERED}  xs = [...sort(ns)]\n  return reduce(xs, (s, n) => \"${{s}}${{n}}\", \"\")"),
+        format!("{UNORDERED}  return Text.join([...Text.sort(ns)], \",\")"),
+        format!("{UNORDERED}  xs = [...Text.sort(ns)]\n  return reduce(xs, (s, n) => \"${{s}}${{n}}\", \"\")"),
         format!("{UNORDERED}  return Text.join([\"a\", \"b\"], \",\")"),
         format!("{UNORDERED}  return count([...ns])"),
     ] {

@@ -212,17 +212,17 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &m
         let found = if written == "Number.round" { (Found::OldShape, *at) } else { (Found::Respell, callee.at()) };
         return Some(round_with_places(found, (*at, callee.at()), (&text(number.value.at()), &text(places.value.at())), places_kind));
     }
+    if let Some((retirement, arg, renamed)) = retired_list(&name.text, args, src) {
+        let typed = read_off_hop(arg, scope);
+        let Some(ValueKind::List(members)) = kind_of(typed.as_ref().unwrap_or(arg), Reading::Members { walk_values: false }) else { return None };
+        return retired_fold(retirement, &members, &written, (*at, callee.at()), None, renamed);
+    }
     let [arg] = args.as_slice() else { return None };
-    let retirement = movement_parser::surface::table::retirement(&name.text);
-    if !name.text.eq_ignore_ascii_case("LENGTH") && retirement.is_none() {
+    if !name.text.eq_ignore_ascii_case("LENGTH") {
         return None;
     }
     let arg = &arg.value;
     let typed = read_off_hop(arg, scope);
-    if let Some(retirement) = retirement {
-        let Some(ValueKind::List(members)) = kind_of(typed.as_ref().unwrap_or(arg), Reading::Members { walk_values: false }) else { return None };
-        return retired_fold(retirement, &members, &written, (*at, callee.at()), None);
-    }
     if !is_list(kind_of(typed.as_ref().unwrap_or(arg), Reading::Value)) {
         return None;
     }
@@ -267,8 +267,33 @@ fn round_with_places((found, at): (Found, At), (call, callee): (At, At), (number
     TypedSpelling { found, at, message, fix, replaces_arity_of: Some(call) }
 }
 
+/// A retired built-in that takes one list (`List.sum(xs)`, `sort(xs)`), as
+/// the tree holds it: what replaces it, the list, and whether a rename of
+/// its callee alone writes the call it is now. A plain sort's order is the
+/// tree's `DESC`, written `{ order: "desc" }` (which the rename keeps) or,
+/// in the older spelling, `DESC` (which it does not).
+fn retired_list<'e>(name: &str, args: &'e [movement_parser::tree::CallArg], src: &Utf16) -> Option<(&'static Retirement, &'e MExpr, bool)> {
+    let retirement = movement_parser::surface::table::retirement(name).filter(|r| r.canonical.eq_ignore_ascii_case(name))?;
+    let is_direction = |word: &str| word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC");
+    match args {
+        [list] => Some((retirement, &list.value, true)),
+        [list, order] if name.eq_ignore_ascii_case("SORT") && matches!(&order.value, MExpr::Name { name, .. } if is_direction(&name.text)) => {
+            let written = src.text(order.value.at().start, order.value.at().end);
+            Some((retirement, &list.value, !is_direction(written.trim())))
+        }
+        _ => None,
+    }
+}
+
 fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let text = |at: At| src.text(at.start, at.end);
+    if let MExpr::Call { callee, args, at } = e
+        && let MExpr::Name { name, .. } = callee.as_ref()
+        && let Some((retirement, arg, renamed)) = retired_list(&name.text, args, src)
+    {
+        let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
+        return retired_fold(retirement, &members, &text(callee.at()), (*at, callee.at()), Some(&text(arg.at())), renamed);
+    }
     match e {
         MExpr::Call { callee, args, at } if args.len() == 2 => {
             let MExpr::Name { name, .. } = callee.as_ref() else { return None };
@@ -303,10 +328,6 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
                     replaces_arity_of: None,
                 });
             }
-            if let Some(retirement) = movement_parser::surface::table::retirement(&canonical) {
-                let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
-                return retired_fold(retirement, &members, &written, (*at, callee.at()), Some(&text(arg.at())));
-            }
             None
         }
         MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value)) => {
@@ -330,8 +351,10 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
 /// where it answers what the old call did; otherwise what is true of them,
 /// with the remedy by hand where this release has one: for each successor
 /// where there are several and the members are unknown. `at` is the call and
-/// its callee.
-fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<&str>) -> Option<TypedSpelling> {
+/// its callee; `renamed`, whether renaming the callee writes the call it is
+/// now (`SORT(xs, DESC)` is no `Number.sort(xs, DESC)`): where not, the
+/// message alone.
+fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<&str>, renamed: bool) -> Option<TypedSpelling> {
     let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix, replaces_arity_of: None });
     let successor = match members.kind {
         // An empty list is every successor's empty answer.
@@ -341,17 +364,17 @@ fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, 
     };
     if let Some(successor) = successor {
         let now = movement_parser::surface::table::spell(successor.now);
-        let renamed = format!("the retired spelling `{written}` of {} is written `{now}`", successor.members.list());
+        let said = format!("the retired spelling `{written}` of {} is written `{now}`", successor.members.list());
         let change = successor.keeps.change(written, members.may_be_absent);
         let message = match &change {
-            Some(change) => format!("{renamed}; {change}"),
-            None => renamed,
+            Some(change) => format!("{said}; {change}"),
+            None => said,
         };
-        return respell(message, Some(TypedFix { at: callee, text: now, safe: change.is_none() }));
+        return respell(message, renamed.then_some(TypedFix { at: callee, text: now, safe: change.is_none() }));
     }
     // `None` inside walk brackets, where no remedy's closure can be written.
     // Each successor is offered over the argument as written.
-    let each: Vec<Conversion> = retirement.successors.iter().map(|s| Conversion { takes: s.members, call: Some(movement_parser::surface::table::spell(s.now)) }).collect();
+    let each: Vec<Conversion> = retirement.successors.iter().map(|s| Conversion::to(s.members, Some(movement_parser::surface::table::spell(s.now)))).collect();
     let explained = crate::families::members::explained(members, &each, arg, retirement.over_text);
     respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None)
 }
@@ -547,7 +570,12 @@ fn bare_names<'e>(e: &'e MExpr, out: &mut Vec<&'e movement_parser::tree::Name>) 
         MExpr::Name { field: true, .. } => {}
         MExpr::Name { name, .. } => out.push(name),
         MExpr::Path { .. } | MExpr::Where { .. } => {}
-        MExpr::Call { args, .. } => args.iter().for_each(|a| bare_names(&a.value, out)),
+        // A sort's last `ASC` or `DESC` is its order, as the lowering reads
+        // it (`sort(o.Scores, { order: "desc" })` is `SORT(o.Scores, DESC)`).
+        MExpr::Call { args, .. } => {
+            let order = crate::families::calls::sort_order_of(e);
+            args.iter().filter(|a| order.is_none_or(|o| !std::ptr::eq(&a.value, o))).for_each(|a| bare_names(&a.value, out));
+        }
         _ => expression_children(e).into_iter().for_each(|c| bare_names(c, out)),
     }
 }

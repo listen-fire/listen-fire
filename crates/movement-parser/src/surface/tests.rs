@@ -96,11 +96,37 @@ fn core_words() {
     // arrives (the checkers type it).
     assert!(findings("coalesce(only(xs), fail(\"no #ops\"))").is_empty());
     assert_eq!(lowered("coalesce(only(xs), fail(\"no #ops\"))"), lowered("COALESCE(ONLY(xs), ERROR(\"no #ops\"))"));
-    // `sort` with no key, by its order alone, or keyed by the member itself.
-    same("sort(xs)", "SORT(xs)");
-    same("sort(xs, { order: \"desc\" })", "SORT(xs, DESC)");
-    same("sort(xs, { order: \"asc\" })", "SORT(xs, asc)");
-    assert_eq!(lowered("sort(xs, (x) => x, { order: \"desc\" })"), lowered("SORT(xs, DESC)"));
+    // `sort` is retired (`sort_is_retired_and_still_read_into_its_tree`).
+}
+
+/// What the retired `sort` says where nothing types its members.
+const RETIRED_SORT: &str = "the retired spelling `sort` is replaced by `Number.sort` for a list of numbers, `Text.sort` for a list of text, `Date.sort` for a list of dates or `DateTime.sort` for a list of date and times";
+
+/// `sort` is retired: refused by name, with no fix of its own (which sort
+/// it is now is its members' type, which the checker knows and writes the
+/// fix from), and still read into the tree it named, so the checker can
+/// type it: with no key, by its order alone, or keyed by the member itself.
+/// A settings mistake is not judged until it is renamed.
+#[test]
+fn sort_is_retired_and_still_read_into_its_tree() {
+    for (written, tree) in [
+        ("sort(xs)", "SORT(xs)"),
+        ("sort(xs, { order: \"desc\" })", "SORT(xs, DESC)"),
+        ("sort(xs, { order: \"asc\" })", "SORT(xs, asc)"),
+        ("sort(xs, (x) => x, { order: \"desc\" })", "SORT(xs, DESC)"),
+        ("sort(xs, { order: o })", "SORT(xs)"),
+        ("Sort(xs, { order: \"desc\" })", "SORT(xs, DESC)"),
+    ] {
+        let found = findings(written);
+        assert_eq!(found.len(), 1, "{written}: {found:?}");
+        assert_eq!((found[0].code, found[0].edits.is_none()), (super::SPELLING_CODE, true), "{written}");
+        assert_eq!(found[0].message, RETIRED_SORT.replace("`sort`", &format!("`{}`", written.split('(').next().unwrap())), "{written}");
+        assert_eq!(lowered(written), lowered(tree), "{written}");
+    }
+    // Inside walk brackets alike.
+    let walk = "co-[o:Orders WHERE first(sort(o.Scores, { order: \"desc\" })) > 1]->";
+    assert_eq!(findings(walk).iter().map(|f| f.message.as_str()).collect::<Vec<_>>(), [RETIRED_SORT]);
+    assert_eq!(lowered(walk), lowered("co-[o:Orders WHERE FIRST(SORT(o.Scores, DESC)) > 1]->"));
 }
 
 /// A typed sort with no key is its family function, its order the text
@@ -151,8 +177,8 @@ fn typed_sorts_read_as_family_functions_or_keyed_ops() {
 }
 
 /// `sort` by a function key reads as the collection op `SORTBY`, its
-/// settings where `MAP`'s go; the old field key is rewritten to a function,
-/// its fix safe only where no variable of the field's name is in scope.
+/// settings where `MAP`'s go, refused as retired (the checker writes its fix
+/// from what the function answers).
 #[test]
 fn sort_by_a_function_key() {
     for (new, canonical) in [
@@ -161,19 +187,20 @@ fn sort_by_a_function_key() {
         ("sort(rows, key)", "SORTBY(rows, key)"),
         ("first(sort(rows, (r) => r.score))", "FIRST(SORTBY(rows, (r) => r.score))"),
     ] {
-        assert!(findings(new).is_empty(), "{new}: {:?}", findings(new));
+        assert_eq!(findings(new).iter().map(|f| f.message.as_str()).collect::<Vec<_>>(), [RETIRED_SORT], "{new}");
         assert_eq!(lowered(new), lowered(canonical), "{new}");
     }
-    // The tree's name is no spelling: it is refused as `sort`'s.
-    assert_eq!(upgraded("SORTBY(rows, { order: \"desc\" }, (r) => r.score)"), "sort(rows, (r) => r.score, { order: \"desc\" })");
-    // The old field key: a function reading the field, not marked safe on
-    // its own — the checker marks it where no variable hides the field.
-    let old = findings("SORT(rows, `score`, DESC)");
-    assert_eq!(old[0].edits.as_ref().unwrap()[0].text, "sort(rows, (r) => r.score, { order: \"desc\" })");
-    assert!(old[0].safe);
-    assert_eq!(old[0].unsafe_if_bound, vec!["score".to_string(), "r".to_string()]);
-    assert_eq!(upgraded("SORT(rows, `Added At`)"), "sort(rows, (r) => r.`Added At`)");
-    assert!(findings("SORT(xs, DESC)")[0].unsafe_if_bound.is_empty());
+    // The tree's names are no spelling: each is refused as the retired
+    // `sort` is, read as the older language read it, and never respelled
+    // `sort`.
+    for old in ["SORTBY(rows, { order: \"desc\" }, (r) => r.score)", "SORT(rows, `score`, DESC)", "SORT(rows, `Added At`)", "SORT(xs, DESC)"] {
+        let found = findings(old);
+        let written = old.split('(').next().unwrap();
+        assert_eq!(found.len(), 1, "{old}: {found:?}");
+        assert_eq!(found[0].message, RETIRED_SORT.replace("`sort`", &format!("`{written}`")), "{old}");
+        assert!(found[0].edits.is_none(), "{old}");
+    }
+    assert_eq!(lowered("SORT(rows, `score`, DESC)")["orderBy"]["propertyTypeId"], "score");
 }
 
 #[test]

@@ -42,7 +42,7 @@ const BY: &str = "  by = List.groupBy([{ who: \"Tom\", n: 1 }, { who: \"Ann\", n
 #[test]
 fn a_dict_lists_its_keys_values_and_entries_typed_by_the_dict() {
     let found = check(&format!(
-        "{BY}  keys = Text.join(sort(Dict.keys(by)), \", \")\n  sizes = Number.sum(map(Dict.values(by), (g) => count(g)))\n  lines = map(sort(Dict.entries(by), (e) => e.key), (e) => \"${{e.key}}: ${{Number.sum(map(e.value, (r) => r.n))}}\")\n  return \"${{keys}} ${{sizes}} ${{Text.join(lines, \", \")}}\""
+        "{BY}  keys = Text.join(Text.sort(Dict.keys(by)), \", \")\n  sizes = Number.sum(map(Dict.values(by), (g) => count(g)))\n  lines = map(Text.sort(Dict.entries(by), (e) => e.key), (e) => \"${{e.key}}: ${{Number.sum(map(e.value, (r) => r.n))}}\")\n  return \"${{keys}} ${{sizes}} ${{Text.join(lines, \", \")}}\""
     ));
     assert_eq!(codes(&found), []);
 }
@@ -63,7 +63,7 @@ fn only_a_dict_has_keys() {
         let found = check(&format!("  x = Dict.keys({arg})\n  return count(x)"));
         assert_eq!(codes(&found), [("MOV_BUILTIN_ARG_TYPE", None)], "{arg}: {found:?}");
     }
-    assert_eq!(codes(&check("  return Text.join(sort(Dict.keys({ a: 1, b: 2 })), \",\")")), []);
+    assert_eq!(codes(&check("  return Text.join(Text.sort(Dict.keys({ a: 1, b: 2 })), \",\")")), []);
 }
 
 #[test]

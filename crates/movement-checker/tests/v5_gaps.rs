@@ -111,13 +111,18 @@ fn closure_taking_built_ins_bind_in_v5_order() {
     same("  x = reduce(xs, 0, (a, s) => a)", "  x = REDUCE(xs, (a, s) => a, 0)");
 }
 
+/// The retired `sort` and its tree name `SORT` are the sort of their
+/// members' type (`SORT(xs, DESC)` and the old field key have no fix:
+/// stdlib_per_type, v5_never_sort).
 #[test]
 fn sort_with_no_key_or_by_itself() {
-    same("  x = sort(xs)", "  x = SORT(xs)");
-    same("  x = sort(xs, { order: \"desc\" })", "  x = SORT(xs, DESC)");
-    same("  x = first(sort(xs))", "  x = FIRST(SORT(xs))");
-    same("  x = sort(xs, (s) => s, { order: \"desc\" })", "  x = SORT(xs, DESC)");
-    same("  rows = List.from(co-[:companies]->)\n  x = sort(rows, (r) => r.score, { order: \"desc\" })", "  rows = COLLECT(co-[:companies]->)\n  x = SORT(rows, `score`, DESC)");
+    same("  x = Text.sort(xs)", "  x = SORT(xs)");
+    same("  x = first(Text.sort(xs))", "  x = FIRST(SORT(xs))");
+    same("  x = Text.sort(xs, { order: \"desc\" })", "  x = sort(xs, { order: \"desc\" })");
+    same("  x = Text.sort(xs, (s) => s, { order: \"desc\" })", "  x = sort(xs, (s) => s, { order: \"desc\" })");
+    // A keyed sort over the old head's connection is untyped until the head
+    // is fixed, so it gets no fix in the same pass (keyed sorts with typed
+    // keys: stdlib_per_type).
 }
 
 #[test]

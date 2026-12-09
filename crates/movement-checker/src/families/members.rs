@@ -113,6 +113,23 @@ impl Members {
 pub struct Conversion {
     pub takes: MemberType,
     pub call: Option<String>,
+    /// The function ranks the members (a sort): one that does not read as
+    /// its type goes last, where a fold skips it.
+    pub ranks: bool,
+}
+
+impl Conversion {
+    /// To `takes`, handed to `call` (a function's spelling, which says
+    /// whether it ranks the members).
+    pub fn to(takes: MemberType, call: Option<String>) -> Self {
+        Conversion { takes, ranks: false, call }.ranked_if(None)
+    }
+
+    /// Ranked where `function` (or the call) is a typed sort.
+    pub fn ranked_if(mut self, function: Option<&str>) -> Self {
+        self.ranks = function.or(self.call.as_deref()).is_some_and(movement_parser::surface::table::is_typed_sort);
+        self
+    }
 }
 
 /// What a message says of members that do not fit, and the remedy where one
@@ -176,16 +193,17 @@ fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
         };
         conversion.call.as_ref().map_or_else(|| converted.clone(), |call| format!("{call}({converted})"))
     };
+    let fate = |c: &Conversion| if c.ranks { "goes last" } else { "is skipped" };
     match each {
         [only] => Some(match only.takes {
             MemberType::Text => format!("convert them first; {} — `{}`", written_as_text("member"), written(only)),
-            takes => format!("convert them first; a member that does not read as {} is skipped — `{}`", takes.one(), written(only)),
+            takes => format!("convert them first; a member that does not read as {} {} — `{}`", takes.one(), fate(only), written(only)),
         }),
         many => {
             let each: Vec<String> = many.iter().map(|c| format!("for {} `{}`", c.takes.plural(), written(c))).collect();
             let (last, rest) = each.split_last()?;
             let named = if rest.is_empty() { last.clone() } else { format!("{} or {last}", rest.join(", ")) };
-            Some(format!("convert them first; a member that does not read as one of them is skipped — {named}"))
+            Some(format!("convert them first; a member that does not read as one of them {} — {named}", fate(&many[0])))
         }
     }
 }
@@ -278,22 +296,37 @@ pub fn key_fits(answers: &Members, takes: MemberType) -> bool {
 /// and the remedy where one can be written: the whole call by the sort that
 /// takes what it answers, and, for text or a key the checker cannot type, the
 /// call with the key converted. `written` is `None` where the call is not
-/// known as written.
-pub fn key_explained(answers: &Members, takes: MemberType, written: Option<&WrittenSort<'_>>) -> String {
+/// known as written. Where it is one of several sorts (the retired `sort`'s
+/// successors), a key the checker cannot type is converted for each.
+pub fn key_explained(answers: &Members, takes: &[MemberType], written: Option<&WrittenSort<'_>>) -> String {
     let what = match &answers.kind {
         MemberKind::Of(of) => format!("it answers {}", of.one()),
         MemberKind::Other(spelled) => format!("it answers {spelled}"),
         MemberKind::Unknown => format!("it answers a JSON value: each is {JSON_SHAPELESS}, so it must be given a type before a sort can rank by it"),
         MemberKind::Untyped => {
             let what = "the checker does not know what it answers";
-            return match written.and_then(|w| w.converted(takes)) {
-                Some(converted) => format!("{what}: convert the key first; {} — `{converted}`", key_conversion(takes)),
-                None => format!("{what}: convert it to {} first", takes.one()),
+            return match (takes, written) {
+                ([one], written) => match written.and_then(|w| w.converted(*one)) {
+                    Some(converted) => format!("{what}: convert the key first; {} — `{converted}`", key_conversion(*one)),
+                    None => format!("{what}: convert it to {} first", one.one()),
+                },
+                (many, Some(written)) => {
+                    let each: Option<Vec<String>> = many.iter().map(|t| written.converted(*t).map(|c| format!("for {} `{c}`", t.plural()))).collect();
+                    match each.as_deref().and_then(|each| each.split_last()) {
+                        Some((last, rest)) => {
+                            let named = if rest.is_empty() { last.clone() } else { format!("{} or {last}", rest.join(", ")) };
+                            format!("{what}: convert the key first; a member whose key does not read as the type goes last — {named}")
+                        }
+                        None => format!("{what}: convert it first"),
+                    }
+                }
+                (_, None) => format!("{what}: convert it first"),
             };
         }
         MemberKind::Nothing => return "it never answers a value, so there is nothing to rank the members by".to_string(),
     };
-    let MemberKind::Of(of) = answers.kind else { return what };
+    let (MemberKind::Of(of), [takes]) = (&answers.kind, takes) else { return what };
+    let (of, takes) = (*of, *takes);
     let Some(sibling) = movement_parser::surface::table::sibling(movement_parser::surface::table::typed_sort_of(takes).plain, of) else { return what };
     let sibling = movement_parser::surface::table::spell(sibling);
     let whole = written.and_then(|w| match w.key {

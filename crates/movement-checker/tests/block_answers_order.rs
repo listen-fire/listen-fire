@@ -45,7 +45,7 @@ fn an_ordered_walk_or_a_sort_gives_them_an_order() {
     for body in [
         "  ns = c-[p:People ORDER BY p.Name]-> { return p }\n  return first(ns)?.Name",
         "  ns = c-[p:People ORDER BY p.Name]-> { return p.Name }\n  return Text.join(ns, \", \")",
-        "  ns = c-[p:People]-> { return p.Name }\n  return Text.join(sort(ns), \", \")",
+        "  ns = c-[p:People]-> { return p.Name }\n  return Text.join(Text.sort(ns), \", \")",
         "  ns = c-[p:People]-> { return p }\n  return count(ns)",
     ] {
         let found = check(body);

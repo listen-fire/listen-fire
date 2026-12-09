@@ -84,6 +84,12 @@ const fn retired(canonical: &'static str, current: &'static str, shape: Shape) -
     Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true }
 }
 
+/// A second tree name of a retired spelling (`SORTBY`, `sort` by a
+/// function key): refused as the spelling it names is.
+const fn old_retired(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
+    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: true }
+}
+
 /// What a retired spelling's refusal says where the checker cannot say more
 /// (it rewrites the message, with a fix, where the argument's type tells
 /// which function the call is now): `written` as the program wrote it. It
@@ -216,12 +222,28 @@ impl Retirement {
         };
         format!("replaced by {named}")
     }
+
+    /// Its successors by name alone: "`Number.sort`, `Text.sort`,
+    /// `Date.sort` or `DateTime.sort`".
+    pub fn named(&self) -> String {
+        let each: Vec<String> = self.successors.iter().map(|s| format!("`{}`", spell(s.now))).collect();
+        match each.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
+        }
+    }
 }
 
 /// `List.avg`, `List.min` and `List.max` read an absent member as 0 (`AVG`
 /// counted it in its divisor too); `List.sum` did, which is what skipping it
 /// adds up to. `List.min` and `List.max` read a date as a number, which no
-/// date reads as, so over dates they never answered a date.
+/// date reads as, so over dates they never answered a date. `sort` compared
+/// two numbers as numbers and anything else as text: the order of numbers,
+/// of text and of ten character dates (`YYYY-MM-DD`, the one form a date
+/// has), but not of date and times, whose text differs in precision and
+/// offset (`…T10:00:00.5Z` is before `…T10:00:00Z` as text). Its successor
+/// is the sort of the members' type, or of what its function answers.
 pub const RETIREMENTS: &[Retirement] = &[
     Retirement {
         canonical: "SUM",
@@ -251,6 +273,17 @@ pub const RETIREMENTS: &[Retirement] = &[
         ],
         over_text: OverText::Ordered { descending: true },
     },
+    Retirement {
+        canonical: "SORT",
+        successors: &[
+            Successor { members: MemberType::Number, now: "NUMBER.SORT", keeps: Keeps::Always },
+            Successor { members: MemberType::Text, now: "TEXT.SORT", keeps: Keeps::Always },
+            Successor { members: MemberType::Date, now: "DATE.SORT", keeps: Keeps::Always },
+            Successor { members: MemberType::Datetime, now: "DATETIME.SORT", keeps: Keeps::Never { did: "compared them as text, which can order them differently" } },
+        ],
+        // Text has a successor of its own.
+        over_text: OverText::Converted,
+    },
 ];
 
 const NEVER_A_DATE: &str = "never answered a date";
@@ -268,9 +301,13 @@ pub fn sibling(function: &str, members: MemberType) -> Option<&'static str> {
 }
 
 /// What replaces the retired built-in the tree calls `canonical`, in any
-/// letter case.
+/// letter case: also by a second tree name of it (`SORTBY` is `SORT`'s).
 pub fn retirement(canonical: &str) -> Option<&'static Retirement> {
-    RETIREMENTS.iter().find(|r| r.canonical.eq_ignore_ascii_case(canonical))
+    RETIREMENTS.iter().find(|r| r.canonical.eq_ignore_ascii_case(canonical)).or_else(|| {
+        let row = by_canonical(canonical).filter(|row| row.old_only && row.retired)?;
+        let named = SPELLINGS.iter().find(|s| !s.old_only && s.current == row.current)?;
+        RETIREMENTS.iter().find(|r| r.canonical == named.canonical)
+    })
 }
 
 use Shape::*;
@@ -354,8 +391,8 @@ pub const SPELLINGS: &[Spelling] = &[
     row("ONLY", "only", Same),
     row("EXISTS", "exists", ExistsWalk),
     row("COALESCE", "coalesce", Same),
-    row("SORT", "sort", SortKey),
-    old(SORT_BY, "sort", SettingsLast),
+    retired("SORT", "sort", SortKey),
+    old_retired(SORT_BY, "sort", SettingsLast),
     // The typed sorts by a function key (`TYPED_SORTS`), as `SORTBY`.
     old("SORTBY_NUMBER", "Number.sort", SettingsLast),
     old("SORTBY_TEXT", "Text.sort", SettingsLast),

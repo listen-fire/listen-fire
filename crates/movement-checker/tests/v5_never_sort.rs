@@ -1,6 +1,6 @@
 //! `fail(…)` inside an expression (a value that never
-//! arrives, TypeScript's `never`) and `sort` by a function key, through the
-//! Rust checker.
+//! arrives, TypeScript's `never`) and a typed sort by a function key, through
+//! the Rust checker.
 
 use movement_checker::{CheckOptions, Diagnostic, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
@@ -112,50 +112,44 @@ fn fail_inside_an_expression_is_not_refused_as_not_yet_read() {
 
 const ROWS: &str = "  rows = List.from(crm-[:companies]->)";
 
-/// The safe marker on the fix of the first finding with `code`.
-fn fix_safe(source: &str) -> bool {
-    let found = check(source);
-    let finding = found.iter().find(|d| d.code == "MOV_V5_SPELLING" && d.message.contains("its key a function")).unwrap_or_else(|| panic!("{source}\n{found:#?}"));
-    finding.fix.as_ref().unwrap()["safe"] == serde_json::Value::Bool(true)
-}
-
 #[test]
 fn sort_by_a_function_key() {
-    clean(&format!("{ROWS}\n  x = sort(rows, (r) => Text.lower(r.name), {{ order: \"desc\" }})"));
-    clean(&format!("{ROWS}\n  x = sort(rows, (r) => r.score)"));
-    clean(&format!("{ROWS}\n  k = (r: <crm-[:company]->>) => r.score\n  x = sort(rows, k)"));
+    clean(&format!("{ROWS}\n  x = Text.sort(rows, (r) => Text.lower(r.name), {{ order: \"desc\" }})"));
+    clean(&format!("{ROWS}\n  x = Number.sort(rows, (r) => r.score)"));
+    clean(&format!("{ROWS}\n  k = (r: <crm-[:company]->>) => r.score\n  x = Number.sort(rows, k)"));
     // The members come back as themselves: a record's field reads off one.
-    clean(&format!("{ROWS}\n  top = first(sort(rows, (r) => r.score, {{ order: \"desc\" }}))\n  need(coalesce(top?.name, fail(\"no top\")))"));
+    clean(&format!("{ROWS}\n  top = first(Number.sort(rows, (r) => r.score, {{ order: \"desc\" }}))\n  need(coalesce(top?.name, fail(\"no top\")))"));
     // Plain values by a computed key.
-    clean("  x = sort(xs, (s) => Text.length(s))");
+    clean("  x = Number.sort(xs, (s) => Text.length(s))");
     // The key reads the member through its parameter, so an outer name never hides a field.
-    clean(&format!("{ROWS}\n  name = \"z\"\n  x = sort(rows, (r) => r.name)"));
+    clean(&format!("{ROWS}\n  name = \"z\"\n  x = Text.sort(rows, (r) => r.name)"));
 }
 
 #[test]
 fn sort_refuses_a_key_with_no_order() {
-    refused(&format!("{ROWS}\n  x = sort(rows, (r) => r)\n  y = 1"), "MOV_SORT_NEEDS_KEY");
-    refused(&format!("{ROWS}\n  x = sort(rows, (r) => co)"), "MOV_SORT_NEEDS_KEY");
-    refused("  x = sort(xs, (s) => Text.split(s, \",\"))", "MOV_ORDER_KEY_MULTI");
-    refused("  x = sort(xs, (s) => s, { order: \"down\" })", "MOV_COLLECTION_OP_CONFIG");
-    refused("  x = sort(xs, (s) => Text.length(s), { order: \"down\" })", "MOV_COLLECTION_OP_CONFIG");
-    refused("  x = sort(xs, (s) => Text.length(s), { by: \"desc\" })", "MOV_COLLECTION_OP_CONFIG");
-    refused("  x = sort(xs, (s) => Text.length(s), 3)", "MOV_BUILTIN_ARGS");
-    // The tree's name is an old spelling of `sort`.
+    // Keyed by the member itself is the plain sort, whose members are held
+    // to its type.
+    refused(&format!("{ROWS}\n  x = Number.sort(rows, (r) => r)\n  y = 1"), "MOV_BUILTIN_ARG_TYPE");
+    refused(&format!("{ROWS}\n  x = Number.sort(rows, (r) => co)"), "MOV_SORT_NEEDS_KEY");
+    refused("  x = Text.sort(xs, (s) => Text.split(s, \",\"))", "MOV_ORDER_KEY_MULTI");
+    refused("  x = Text.sort(xs, (s) => s, { order: \"down\" })", "MOV_COLLECTION_OP_CONFIG");
+    refused("  x = Number.sort(xs, (s) => Text.length(s), { order: \"down\" })", "MOV_COLLECTION_OP_CONFIG");
+    refused("  x = Number.sort(xs, (s) => Text.length(s), { by: \"desc\" })", "MOV_COLLECTION_OP_CONFIG");
+    refused("  x = Number.sort(xs, (s) => Text.length(s), 3)", "MOV_BUILTIN_ARGS");
+    // The tree's name is an old spelling of the retired `sort`.
     refused("  x = SORTBY(xs, (s) => Text.length(s))", "MOV_V5_SPELLING");
 }
 
+/// The old field key (`SORT(rows, `score`, DESC)`, refused already in
+/// 0.16) is the retired `sort`'s: refused by name with what replaces it, and
+/// no fix, since which sort it is now is the field's type and the rewrite
+/// would also move the key into a function.
 #[test]
-fn the_old_field_key_upgrades_to_a_function_safe_only_where_no_variable_hides_the_field() {
+fn the_old_field_key_is_refused_as_the_retired_sort() {
     let old = old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)");
-    let fixed = upgraded(&old);
-    assert!(fixed.contains("sort(rows, (r) => r.score, { order: \"desc\" })"), "{fixed}");
-    assert_eq!(codes(&fixed), Vec::<String>::new(), "{fixed}");
-    assert!(fix_safe(&old));
-    // An outer `score` was what the old key read: the rewrite reads the field.
-    assert!(!fix_safe(&old_form("  score = 3\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)")));
-    // So was an outer `r`, which the rewrite's parameter would hide.
-    assert!(!fix_safe(&old_form("  r = 3\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`)")));
-    // A name bound elsewhere, out of scope at the sort, changes nothing.
-    assert!(fix_safe(&old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`)\n  if t == \"a\" {\n    score = 1\n  }")));
+    let found = check(&old);
+    let sort = found.iter().find(|d| d.message.contains("`SORT`")).unwrap_or_else(|| panic!("{found:#?}"));
+    assert_eq!(sort.code, "MOV_V5_SPELLING");
+    assert_eq!(sort.message, "the retired spelling `SORT` is replaced by `Number.sort` for a list of numbers, `Text.sort` for a list of text, `Date.sort` for a list of dates or `DateTime.sort` for a list of date and times");
+    assert!(sort.fix.is_none());
 }

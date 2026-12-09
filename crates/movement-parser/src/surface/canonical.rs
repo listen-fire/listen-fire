@@ -321,7 +321,12 @@ impl<'s> Canon<'s> {
             let written = name.text.clone();
             self.retired(row, &written, e.at());
             if let Some(finding) = self.findings.last_mut() {
-                finding.unless_bound = Some(written);
+                finding.unless_bound = Some(written.clone());
+            }
+            // `sort(o.Scores, { order: "desc" })` reads as outside the
+            // brackets, so the typed rewrite judges it as there.
+            if self.reads_as_current(row, &written, e) {
+                self.rewrite(row, e);
             }
             return;
         }
@@ -515,6 +520,9 @@ impl<'s> Canon<'s> {
         if let Some(row) = table::by_canonical(written) {
             if row.retired {
                 self.retired(row, written, at);
+                if self.reads_as_current(row, written, e) {
+                    self.rewrite(row, e);
+                }
             } else {
                 self.old_call(row, written, args, at, callee_at);
             }
@@ -533,6 +541,20 @@ impl<'s> Canon<'s> {
             let message = format!("`{written}` — did you mean `{}`?", row.current);
             self.old(callee_at, message, Some(Edit { at: callee_at, text: row.current.to_string() }));
         }
+    }
+
+    /// Whether a retired spelling written `written` reads into the tree its
+    /// current spelling does: `sort(…)` always; `Sort(…)` and `SORT(…)` (its
+    /// letter case, or the tree's name) where nothing after the list is a
+    /// word, which `SORT(xs, DESC)` and `SORT(xs, Name)` (a field key) read
+    /// as the older language did. A second tree name (`SORTBY`) never: it
+    /// is the tree.
+    fn reads_as_current(&self, row: &Spelling, written: &str, e: &MExpr) -> bool {
+        let MExpr::Call { args, .. } = e else { return false };
+        if row.old_only || !written.eq_ignore_ascii_case(row.current) {
+            return false;
+        }
+        written == row.current || args.iter().skip(1).all(|a| matches!(a.value, MExpr::Map { .. } | MExpr::Closure { .. }))
     }
 
     /// A retired spelling, refused at the whole call with no rewrite: which
@@ -710,6 +732,9 @@ impl<'s> Canon<'s> {
                     **callee = canonical_callee(table::keyed_callee(row.canonical), callee_at);
                     return;
                 }
+                // A retired sort is refused as retired alone: its settings
+                // are judged once it is renamed.
+                SortReading::SettingsRefused { .. } if row.retired => {}
                 SortReading::SettingsRefused { at } => {
                     let message = table::sort_settings_rule(row.current);
                     self.findings.push(Finding { code: SETTINGS_CODE, message, at, edits: None, unless_bound: None, safe: false, unsafe_if_bound: Vec::new() });

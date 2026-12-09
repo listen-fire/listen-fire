@@ -40,7 +40,7 @@ fn a_number_or_a_text_is_no_number() {
 fn arguments_of_one_kind_check_as_before() {
     for body in [
         "  x = coalesce(i.Count, 0)\n  return x + 1",
-        "  x = coalesce(i.Tags, [])\n  return Text.join(sort(map(x, (t) => Text.upper(t))), \", \")",
+        "  x = coalesce(i.Tags, [])\n  return Text.join(Text.sort(map(x, (t) => Text.upper(t))), \", \")",
         "  x = coalesce(i.Tags, [\"none\"])\n  return count(x)",
         "  x = coalesce(i.Stage, \"none\")\n  return Text.upper(x)",
         "  x = coalesce(i.Text, \"\")\n  return Text.upper(x)",

@@ -562,7 +562,7 @@ impl<'c> Checker<'c> {
                 self.check_combinator(&statement.combinator, scope);
             }
             Statement::Collection(statement) => {
-                self.check_collection_op(&statement.collection, scope);
+                self.check_collection_op(&statement.collection, scope, None);
             }
             Statement::Error(statement) => self.check_expr_slot(&statement.message, scope),
         }
@@ -623,7 +623,7 @@ impl<'c> Checker<'c> {
                 return Bound { receipt: Some(receipt), ..Bound::default() };
             }
             RValue::Collection { collection } => {
-                let (returned, arms_each_return) = self.check_collection_op_arms(collection, scope);
+                let (returned, arms_each_return) = self.check_collection_op_arms(collection, scope, None);
                 return Bound { returned: Some(returned), arms_each_return, ..Bound::default() };
             }
             RValue::Members { members } => {

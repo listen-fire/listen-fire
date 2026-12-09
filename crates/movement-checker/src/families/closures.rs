@@ -544,17 +544,22 @@ impl Checker<'_> {
     /// `checkCollectionOp`: the slots, the function the op is given, and
     /// the op's value — what the function hands back, collected as the op
     /// collects it.
-    pub fn check_collection_op(&mut self, op: &CollectionOpExpression, scope: ScopeId) -> ReturnShape {
-        self.check_collection_op_arms(op, scope).0
+    pub fn check_collection_op(&mut self, op: &CollectionOpExpression, scope: ScopeId, callee: Option<&str>) -> ReturnShape {
+        self.check_collection_op_arms(op, scope, callee).0
     }
 
     /// `checkCollectionOp`, and — for a `MAP` whose function hands back
     /// functions — what each of those returns (`collectionArmsReturn`).
-    pub fn check_collection_op_arms(&mut self, op: &CollectionOpExpression, scope: ScopeId) -> (ReturnShape, Option<ReturnShape>) {
+    /// `callee`: the op's name as the author wrote it (`sort`), where the
+    /// call is written in place.
+    pub fn check_collection_op_arms(&mut self, op: &CollectionOpExpression, scope: ScopeId, callee: Option<&str>) -> (ReturnShape, Option<ReturnShape>) {
         let spelling = &op_spelling(op);
         let source = self.check_expr_slot_with(&op.source, scope, crate::checker::SlotOptions::default());
         let init = op.init.as_ref().map(|init| self.check_expr_slot_with(init, scope, crate::checker::SlotOptions::default()));
-        if let Some(config) = &op.config {
+        // A retired sort is refused as retired alone (`respell_keyed_sort`):
+        // its settings are judged once it is renamed.
+        let retired_sort = op.op == CollectionOp::Sort && op.compare.is_none();
+        if let Some(config) = op.config.as_ref().filter(|_| !retired_sort) {
             if op.op == CollectionOp::Sort {
                 self.check_sort_settings(config, spelling);
             } else {
@@ -649,7 +654,9 @@ impl Checker<'_> {
         if matches!(op.op, CollectionOp::Groupby | CollectionOp::Keyby) && may_be_closure(element.as_ref()) {
             self.report(codes::CLOSURE_NOT_DATA, closure_not_data_message(&format!("'{spelling}' files each member under a key, and each member is")), op.source.span);
         }
-        if op.op == CollectionOp::Sort {
+        if retired_sort {
+            self.respell_keyed_sort(op, returned.as_ref(), callee);
+        } else if op.op == CollectionOp::Sort {
             self.check_sort_by(op, source.expr.as_ref(), element.as_ref(), returned.as_ref());
         }
         if matches!(op.op, CollectionOp::Groupby | CollectionOp::Keyby) {
@@ -767,6 +774,54 @@ impl Checker<'_> {
         self.refuse_sort_key(op, compare, &crate::families::members::member_of(key));
     }
 
+    /// The retired `sort` by a function key, respelled from what its
+    /// function answers through the table of what replaces it (`RETIREMENTS`):
+    /// the sort of that type, a rename of the callee where it is written
+    /// `sort` in place (`callee`), applied unasked where the old text
+    /// comparison orders it alike; otherwise what is true of the key, with
+    /// the key converted for each successor where the checker cannot type
+    /// it. Taken by the parser's finding at the call.
+    fn respell_keyed_sort(&mut self, op: &CollectionOpExpression, key: Option<&Ty>, callee: Option<&str>) {
+        use crate::families::members::{MemberKind, Members};
+        let Some(retirement) = movement_parser::surface::table::retirement(movement_parser::surface::table::SORT_BY) else { return };
+        let answers = match key {
+            Some(key) => crate::families::members::member_of(key),
+            None => Members { kind: if key_answers_null(&op.r#fn) { MemberKind::Nothing } else { MemberKind::Untyped }, may_be_absent: false, walk_read: false },
+        };
+        let written = callee.unwrap_or("sort");
+        let successor = match answers.kind {
+            MemberKind::Of(of) => retirement.successor(of),
+            _ => None,
+        };
+        let (message, fix) = match successor {
+            Some(successor) => {
+                let now = movement_parser::surface::table::spell(successor.now);
+                let renamed = format!("the retired spelling `{written}` by a function that answers {} is written `{now}`", successor.members.plural());
+                let change = successor.keeps.change(written, answers.may_be_absent);
+                let message = match &change {
+                    Some(change) => format!("{renamed}; {change}"),
+                    None => renamed,
+                };
+                // Only `sort` in its own letters is renamed in place: the
+                // tree's `SORTBY` holds its arguments in another order.
+                let fix = callee.filter(|c| c.eq_ignore_ascii_case("sort")).map(|c| {
+                    let end = Loc { line: op.span.start.line, col: op.span.start.col + c.encode_utf16().count() };
+                    let edits = json!([edit(op.span.start, end, &now)]);
+                    if change.is_none() { json!({ "edits": edits, "safe": true }) } else { json!({ "edits": edits }) }
+                });
+                (message, fix)
+            }
+            None => {
+                let takes: Vec<_> = retirement.successors.iter().map(|s| s.members).collect();
+                let written_sort = written_sort(op);
+                let explained = crate::families::members::key_explained(&answers, &takes, written_sort.as_ref());
+                (format!("the retired spelling `{written}` is replaced by {}, the sort of what its function answers, and {explained}", retirement.named()), None)
+            }
+        };
+        let span = op.span;
+        self.respelled.insert(crate::families::typed_spelling::span_key(&span), crate::families::typed_spelling::Respelled { span, message, fix });
+    }
+
     /// A typed sort's key, which answers `answers` for each member, held to
     /// the type the sort ranks by.
     fn refuse_sort_key(&mut self, op: &CollectionOpExpression, compare: SortCompare, answers: &crate::families::members::Members) {
@@ -775,7 +830,7 @@ impl Checker<'_> {
             return;
         }
         let written = written_sort(op);
-        let explained = crate::families::members::key_explained(answers, takes, written.as_ref());
+        let explained = crate::families::members::key_explained(answers, &[takes], written.as_ref());
         self.report(codes::BUILTIN_ARG_TYPE, format!("{} ranks the members by what its function answers, and {explained}", sort_spelling(Some(compare))), arm_span(&op.r#fn));
     }
 

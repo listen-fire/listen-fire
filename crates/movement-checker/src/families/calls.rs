@@ -197,7 +197,7 @@ fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdl
             _ => None,
         };
         let written = written_argument(typing, arg).filter(|_| sibling.is_none());
-        let explained = crate::families::members::explained(&members, &[crate::families::members::Conversion { takes, call: None }], written.as_deref(), movement_parser::surface::table::OverText::Converted);
+        let explained = crate::families::members::explained(&members, &[crate::families::members::Conversion::to(takes, None).ranked_if(Some(name))], written.as_deref(), movement_parser::surface::table::OverText::Converted);
         typing.report(codes::BUILTIN_ARG_TYPE, format!("{name} takes {}, and {explained}{}", describe_param_type(param.ty), sibling.unwrap_or_default()));
     }
     true
@@ -445,16 +445,29 @@ impl Checker<'_> {
     }
 }
 
-/// `sortKeyOf`: `SORT(xs, key)`'s key, read once per member.
-pub fn sort_key_of(e: &MExpr) -> Option<&MExpr> {
+/// The arguments of a call of the tree's `SORT`.
+fn sort_args(e: &MExpr) -> Option<&[movement_parser::tree::CallArg]> {
     let MExpr::Call { callee, args, .. } = e else { return None };
     let MExpr::Name { name, .. } = callee.as_ref() else { return None };
-    if !name.text.eq_ignore_ascii_case("SORT") {
-        return None;
-    }
+    name.text.eq_ignore_ascii_case("SORT").then_some(args.as_slice())
+}
+
+fn is_direction(e: &MExpr) -> bool {
+    matches!(e, MExpr::Name { name, .. } if name.text.eq_ignore_ascii_case("ASC") || name.text.eq_ignore_ascii_case("DESC"))
+}
+
+/// `sortKeyOf`: `SORT(xs, key)`'s key, read once per member.
+pub fn sort_key_of(e: &MExpr) -> Option<&MExpr> {
+    let args = sort_args(e)?;
     let key = &args.get(1)?.value;
-    let direction = matches!(key, MExpr::Name { name, .. } if name.text.eq_ignore_ascii_case("ASC") || name.text.eq_ignore_ascii_case("DESC"));
-    if direction && args.len() == 2 { None } else { Some(key) }
+    if is_direction(key) && args.len() == 2 { None } else { Some(key) }
+}
+
+/// `SORT(xs, DESC)`'s order: its last argument, `ASC` or `DESC`, after the
+/// list (`/^(ASC|DESC)$/i`, as the lowering reads it).
+pub fn sort_order_of(e: &MExpr) -> Option<&MExpr> {
+    let args = sort_args(e)?;
+    args.get(1..).and_then(|rest| rest.last()).map(|a| &a.value).filter(|last| is_direction(last))
 }
 
 /// `valueChildren` (nested_calls.ts): the sub-expressions read once, as
@@ -981,6 +994,14 @@ fn arm_of(arg: &CallArg, spelling: &str) -> Result<ArmExpression, String> {
 
 /// `collectionReading`: `MAP(xs, f)` and its kin, the arguments in the
 /// places the op reads them.
+/// A call's name as its author wrote it (`sort`, where the tree reads
+/// `SORTBY`): the text its positional reading starts with, up to its
+/// arguments.
+fn written_callee(call: &CallStatement) -> Option<&str> {
+    let raw = call.expression.as_ref()?.raw.as_str();
+    raw.split_once('(').map(|(callee, _)| callee).filter(|callee| !callee.is_empty() && !callee.contains(char::is_whitespace))
+}
+
 fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
     let spelling = &call.callee;
     let compare = movement_parser::surface::table::keyed_sort(builtin.name);
@@ -1074,7 +1095,7 @@ impl Checker<'_> {
                 self.check_call(call, scope);
             }
             CallReading::Collection(collection) => {
-                self.check_collection_op(&collection, scope);
+                self.check_collection_op(&collection, scope, written_callee(call));
             }
             CallReading::Refused { code, message, span } => self.report(code, message, span),
             CallReading::Value(expr) => self.check_expr_slot(&expr, scope),
@@ -1103,7 +1124,7 @@ impl Checker<'_> {
             }
             CallReading::Value(expr) => self.check_expr_slot(&expr, scope),
             CallReading::Collection(collection) => {
-                let (returned, arms_each_return) = self.check_collection_op_arms(&collection, scope);
+                let (returned, arms_each_return) = self.check_collection_op_arms(&collection, scope, written_callee(call));
                 return crate::checker::Bound { returned: Some(returned), arms_each_return, ..Default::default() };
             }
             CallReading::Members(members) => {
@@ -1254,7 +1275,14 @@ pub fn nested_message(callee: &str) -> String {
 
 /// `sortKeyNestedMessage`.
 fn sort_key_nested_message(callee: &str) -> String {
-    format!("'{callee}(…)' runs once where it is written, and SORT reads its key once per member — every member would sort by that one answer. Work the key out per member first, then sort by it: `keyed = MAP(xs, (x) => {{ return {{ item: x, key: {callee}(…) }} }})`, then `SORT(keyed, key)`")
+    format!("'{callee}(…)' runs once where it is written, and a sort reads its key once per member — every member would sort by that one answer: call it in the function a typed sort ranks the members by")
+}
+
+/// A typed sort by a function key (`Number.sort(o.Scores, key)`) inside a
+/// walk's brackets, named as written: no binding of it outside the walk can
+/// read the hop's record, so no call is offered.
+fn keyed_sort_nested_message(sort: &str) -> String {
+    format!("'{sort}' by a function runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing: here a sort ranks the members by themselves, with no function")
 }
 
 /// `builtinNotRun`.
@@ -1557,7 +1585,11 @@ impl Checker<'_> {
                     return;
                 }
                 if form != BuiltinForm::Value {
-                    self.report(codes::CALL_NESTED, nested_message(written), span);
+                    let message = match movement_parser::surface::table::keyed_sort(written) {
+                        Some(Some(compare)) => keyed_sort_nested_message(&movement_parser::surface::table::spell(movement_parser::surface::table::typed_sort(compare).plain)),
+                        _ => nested_message(written),
+                    };
+                    self.report(codes::CALL_NESTED, message, span);
                     return;
                 }
                 let (min, max) = builtin_arity(builtin);

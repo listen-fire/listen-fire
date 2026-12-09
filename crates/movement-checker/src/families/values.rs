@@ -124,10 +124,12 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
                 check_fold_order(typing, Fold::At, expression, position);
             }
         }
-        Expression::Aggregate { fn_, expression, order_by, .. } => {
+        Expression::Aggregate { fn_, expression, .. } => {
             let inner = operands[0].as_ref();
+            // Retired (`sort`): refused by name, with the sort of its
+            // members' type (families::typed_spelling), which is judged once
+            // it is renamed.
             if *fn_ == AggregationFunction::Sort {
-                check_sort(typing, expression, order_by.as_deref(), inner, position);
                 return;
             }
             check_fold_order(typing, Fold::Aggregate(*fn_), expression, position);
@@ -1194,58 +1196,6 @@ pub fn sub_expressions(expr: &Expression) -> Vec<&Expression> {
     }
 }
 
-/// `inferSort`, the judging half.
-fn check_sort(typing: &mut Typing, argument: &Expression, order_by: Option<&Expression>, inner: Option<&Ty>, position: Option<&Position>) {
-    let members = sort_element_position(typing, argument, position);
-    let element = inner.map(unwrap_list);
-    if is_bare_walk(argument) {
-        typing.report(
-            codes::SORT_KEY_ON_WALK,
-            "SORT reads a key off each record, and a walk written inside the call hands its records over without the graph they came from. Bind the walk first — `entries = … { return … }` — then SORT the name.",
-        );
-    } else if order_by.is_none() && (members.is_some() || element.as_ref().is_some_and(is_keyed_value)) {
-        typing.report(
-            codes::SORT_NEEDS_KEY,
-            format!(
-                "SORT is ordering {}, and one of those has no order of its own — say what to rank them by: SORT(…, `Added At`, DESC).",
-                if members.is_some() { "records" } else { "values with named parts" }
-            ),
-        );
-    } else if let Some(order_by) = order_by {
-        if members.is_none() && element.as_ref().is_some_and(is_plain_value) {
-            typing.report(
-                codes::SORT_KEY_ON_SCALAR,
-                "SORT reads this key off each member, and these members are plain values — there is nothing to read it from. Order them by themselves: SORT(…) or SORT(…, DESC).",
-            );
-        } else {
-            let key_ty = typing.infer_at(order_by, members.as_ref());
-            ordering_key(typing, order_by, key_ty.as_ref(), "SORT");
-        }
-    } else if members.is_none()
-        && let Some(inner) = inner
-        && collection_element_of(inner).is_none()
-        && !matches!(argument, Expression::Traverse { steps, .. } if !steps.is_empty())
-        && is_plain_value(inner)
-    {
-        typing.report(codes::SORT_NOT_COLLECTION, "SORT orders a collection, and this is one value — there is nothing to put in order.");
-    }
-}
-
-/// `sortElementPosition`: where a `SORT`'s members stand, when they are records.
-fn sort_element_position(typing: &Typing, argument: &Expression, position: Option<&Position>) -> Option<Position> {
-    match argument {
-        Expression::Traverse { steps, .. } => {
-            if steps.is_empty() {
-                None
-            } else {
-                typing.walk_destination_of(argument).cloned()
-            }
-        }
-        Expression::Property { property_type_id, .. } if position.is_none() => typing.root_type(property_type_id),
-        Expression::AliasRef { name } => typing.root_type(name),
-        _ => None,
-    }
-}
 
 /// `isBareWalk`: a walk read for its landings.
 pub fn is_bare_walk(expr: &Expression) -> bool {

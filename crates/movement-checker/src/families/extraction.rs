@@ -816,7 +816,7 @@ pub fn observe_function(typing: &mut Typing, function: &str) {
     };
     typing.report(
         codes::EXTRACT_CALL_NESTED,
-        format!("'{spelled}(…)' runs a model over its content, and a walk's WHERE is read once per landing (a SORT key once per member) — bind it first, then use the name: `found = {spelled}(content, Shape)`"),
+        format!("'{spelled}(…)' runs a model over its content, and a walk's WHERE is read once per landing (a sort's key once per member) — bind it first, then use the name: `found = {spelled}(content, Shape)`"),
     );
 }
 

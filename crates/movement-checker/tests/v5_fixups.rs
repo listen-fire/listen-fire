@@ -119,11 +119,11 @@ fn sort_by_a_function_key_is_refused_where_sort_with_a_key_was() {
         check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).map(|d| d.code).collect()
     };
     let names = "  names = c-[p:Members]-> { return p.Name }\n";
-    assert_eq!(codes(&format!("{names}  t = sort(names, (r) => r.Name)")), ["MOV_SORT_KEY_ON_SCALAR"]);
-    assert_eq!(codes(&format!("{names}  t = sort(names, (r) => Text.lower(r.Name))")), ["MOV_SORT_KEY_ON_SCALAR"]);
-    assert_eq!(codes(&format!("{names}  t = sort(names, (r) => Text.lower(r))")), Vec::<String>::new());
-    assert_eq!(codes("  t = count(sort(c-[p:Members]->, (r) => r.Name))"), ["MOV_SORT_KEY_ON_WALK"]);
-    assert_eq!(codes("  people = c-[p:Members]-> { return p }\n  t = count(sort(people, (r) => r.Name))"), Vec::<String>::new());
+    assert_eq!(codes(&format!("{names}  t = Text.sort(names, (r) => r.Name)")), ["MOV_SORT_KEY_ON_SCALAR"]);
+    assert_eq!(codes(&format!("{names}  t = Text.sort(names, (r) => Text.lower(r.Name))")), ["MOV_SORT_KEY_ON_SCALAR"]);
+    assert_eq!(codes(&format!("{names}  t = Text.sort(names, (r) => Text.lower(r))")), Vec::<String>::new());
+    assert_eq!(codes("  t = count(Text.sort(c-[p:Members]->, (r) => r.Name))"), ["MOV_SORT_KEY_ON_WALK"]);
+    assert_eq!(codes("  people = c-[p:Members]-> { return p }\n  t = count(Text.sort(people, (r) => r.Name))"), Vec::<String>::new());
 }
 
 #[test]
