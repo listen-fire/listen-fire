@@ -117,6 +117,7 @@ Every module kind — adapter, plugin, and every core slot (store, models, judge
 - **A module the host starts** is told where to listen: `MODULE_SOCKET` (a socket path) when set, else `PORT` (`0` picks one). It requires `Authorization: Bearer <MODULE_TOKEN>` when that is set, and prints one line on its stdout once it answers: `listening unix:<socket path>`, or `listening <port>`.
 - **A URL below a socket** (a file a module serves) is `http+unix://<socket path, percent-encoded>/<path>`.
 - **A remote module** is an `lf-external.yaml` with `url:` (and `auth:` naming the install field holding its secret). A credential goes only over HTTPS, a socket or loopback.
+- **The kit's call label.** Under `listen-fire modules test` only, each request to a module carries `x-listen-fire-kit-call`, naming the call ([Which call sent a request](#which-call-sent-a-request)). A module host of your own may ignore it.
 - **Outgoing auth.** A remote module behind a platform's own sign-in (Cloud Run with IAM, a proxy) is reached with a second credential, set per install: `outgoing_auth: google-identity` sends a Google identity token for `outgoing_audience` (default: the URL's origin), minted by the metadata server; `outgoing_auth: bearer` sends `outgoing_token`. It goes in `outgoing_header`, by default `authorization`, or `x-serverless-authorization` when the module's own secret holds `authorization`. The module never sees these fields as settings.
 
 ## Versioning
@@ -2310,14 +2311,28 @@ Three more rules hold in every pass:
 - A failed write says one of two things, in the run's JSON as `writeFailed`: `notApplied` or `mayHaveApplied`. A module says it with the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)). Your retry code does not need to; the shared retry helper in `module-kit` does it, and its default meets this table.
 - A run may not say a write was not applied after the fake took one of its writes (answered it below 400). The kit fails it: `the run said the write was not applied, but a write had already reached the vendor`. A write call that makes two requests must say "may have been applied" when its second one fails ([Errors](#errors)).
 
-In every pass with trouble, no write may reach the vendor more often than it did in the clean run. The write the trouble hit is held to its own count, in the table above. The kit compares the other writes in two ways:
+In every pass with trouble, no write may reach the vendor more often than it did in the clean run. The write the trouble hit is held to its own count, in the table above. Every other module call may send each write once, as in the clean run below. The kit also compares the other writes with the clean run in two ways:
 
 - A write the clean run also sent, with the same method, path, query and body, may not reach the vendor more often than it did there. A module that makes its whole create again after a read failed fails like this: `a write reached the vendor 2 times in this pass, 1 in the clean run`.
 - A write the clean run never sent is counted by its method and path, without the query. This covers a body that holds a new id or time on every run, and a new repeat header value. All the writes at that method and path may not reach the vendor more often than all of the clean run's writes there did: `POST /v1/things reached the vendor 2 times in this pass, 1 in the clean run`. A module that makes its whole create again under a new repeat header value fails this way.
 
 A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it: `the write was sent without the <header> header`.
 
-The clean run holds a module to two rules: a declared repeat header must be on every write, and the same write may not reach the vendor more often than the run says it made writes. The second counts every request that repeats another one, and fails like this: `identical writes reached the vendor 2 times, but the run says it made 1 write`.
+The clean run holds a module to three rules:
+
+- A declared repeat header must be on every write.
+- One module call may not send the same write twice. Two writes are the same when their method, path, query and body match, or their repeat header values do. It fails like this: `POST /v1/things was sent 2 times by one createRecord call`. A program may make several writes, and two identical records on purpose: each is its own call.
+- The same write may not reach the vendor more often than the run says it made writes. This counts every request that repeats another one, over the whole program, and fails like this: `identical writes reached the vendor 2 times, but the run says it made 1 write`. It is the only rule for a request that names no call.
+
+### Which call sent a request
+
+The kit labels each module call of a program's run. Every request the module sends its vendor during the call carries the header `x-listen-fire-kit-call`, naming the call's number and method: `17 createRecord`. The proxy takes the header off before it checks, records or passes on the request, so the vendor and the fake never see it.
+
+- Only the kit asks for the label. `listen-fire run` sends it only when the kit sets `LF_KIT_CALL_LABELS=1`. `--live` never sets it.
+- A module served by `module-kit` adds it for you, through `ctx.fetch` and through the global `fetch`.
+- A module built as a WebAssembly component gets it through `ctx.fetch` only. A request it sends with the global `fetch` names no call.
+- A module host of your own receives the header on each request to the module. Put it on every request the call sends its vendor to get the per call rule.
+- A request without the label is judged by the older rule alone: the count over the whole program.
 
 When something fails, the report names it. This is the report of the kit's test module with a fault added, one that sends a write again after a server error:
 
@@ -2359,7 +2374,7 @@ Without the fault, every line says `pass` and the last line reads `no failures.`
 - A wrong field or link in a record after the third of a list, when the count holds. A trouble pass compares only the count and the first three records.
 - A retry that returns the first page again in place of the second, when both pages hold the same number of records.
 - A program that makes two identical writes on purpose, when the module derives its repeat header from the write's content. Both writes carry the same value, so the kit counts one write, and the module fails though it is right. Make the value random for each write, or make the two writes differ.
-- A write sent twice in a program that makes other writes too. A program that creates a record and then updates it names two writes; a module that sends the create twice also passes, and every pass with trouble compares with that run. Give each write program one write, as the test module does.
+- A write sent twice in a program that makes other writes too, when the module's requests name no call ([Which call sent a request](#which-call-sent-a-request)). A program that creates a record and then updates it names two writes; a module that sends the create twice also passes, and every pass with trouble compares with that run.
 
 A person reviewing the module still reads what a program cannot check.
 
