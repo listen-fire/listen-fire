@@ -48,6 +48,7 @@ struct Bench<'a> {
 
 impl Bench<'_> {
     /// On a freshly started fake, so record ids repeat between runs; the proxy forgets what it has broken, so each run is troubled afresh.
+    /// A module that signs in with OAuth signs in again first: the fresh fake knows none of the tokens an earlier one issued.
     async fn run(&self, program: &str, trouble: Option<Trouble>) -> ProgramRun {
         let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
         let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
@@ -55,6 +56,15 @@ impl Bench<'_> {
             Err(why) => return ran(Err(why), Vec::new()),
         };
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new() });
+        if self.facts.oauth.is_some() {
+            self.proxy.trouble(None);
+            let signed_in = tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await;
+            self.proxy.take();
+            if let Err(why) = signed_in {
+                fake.stop().await;
+                return ran(Err(why), Vec::new());
+            }
+        }
         self.proxy.trouble(trouble);
         let result = tool::run_program(self.tool, program).await;
         let exchanges = self.proxy.take();
@@ -398,6 +408,66 @@ mod tests {
         assert_eq!(shown_address("https://me:pa55@api.example.com/v1"), "https://api.example.com/v1");
         assert_eq!(shown_address("https://me@api.example.com"), "https://api.example.com");
         assert_eq!(shown_address("http://127.0.0.1:9/v1"), "http://127.0.0.1:9/v1");
+    }
+
+    /// A vendor's authorize page: it sends the browser back with a code, as a fake's sign in does.
+    async fn authorize_page() -> String {
+        use http_body_util::Full;
+        use hyper::service::service_fn;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { continue };
+                tokio::spawn(async move {
+                    let service = service_fn(|_request: hyper::Request<hyper::body::Incoming>| async {
+                        hyper::Response::builder().status(302).header("location", "http://127.0.0.1:1/back?code=c1").body(Full::new(bytes::Bytes::new()))
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
+                });
+            }
+        });
+        origin
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_module_that_signs_in_with_oauth_signs_in_again_on_each_fresh_fake() {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let root = std::env::temp_dir().join(format!("lf-kit-oauth-{}", uuid::Uuid::new_v4()));
+                let (module, project) = (root.join("module"), root.join("project"));
+                std::fs::create_dir_all(&project).unwrap();
+                std::fs::create_dir_all(&module).unwrap();
+                let vendor = authorize_page().await;
+                let manifest = format!(
+                    r#"{{ "lf": {{ "kit": {{ "fake": ["sh", "-c", "echo listening {vendor}; sleep 30"], "credential": {{ "answers": [] }},
+                        "oauth": {{ "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" }} }} }} }}"#
+                );
+                std::fs::write(module.join("package.json"), manifest).unwrap();
+                let facts = facts::facts_in("@lf/x", &module).unwrap();
+                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new() }, classify_of(&facts)).await.unwrap();
+                let log = root.join("commands.log");
+                let exe = root.join("lf.sh");
+                let script = format!(
+                    "#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1 $2\" in\n  'credential add') echo '{proxy}/oauth/authorize?state=s'; read back; exit 0;;\n  'run '*) echo '{{\"error\":\"the run stopped\"}}'; exit 1;;\nesac\nexit 0\n",
+                    log = log.display(),
+                    proxy = proxy.url,
+                );
+                std::fs::write(&exe, script).unwrap();
+                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let tool = Tool::of(exe, project);
+
+                let run = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await;
+                assert_eq!(run.result.err().as_deref(), Some("listen-fire run kit_reads: the run stopped"));
+                let commands: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|line| line.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
+                assert_eq!(commands, vec!["credential delete kit_test", "credential add --module", "run kit_reads --record"]);
+                assert!(run.exchanges.is_empty(), "the sign in's own requests are not the program's");
+                drop(tool);
+                let _ = std::fs::remove_dir_all(&root);
+            })
+            .await;
     }
 
     #[cfg(unix)]

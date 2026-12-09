@@ -217,7 +217,11 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), String> {
         ]);
     }
     tool.must(&connect.iter().map(String::as_str).collect::<Vec<_>>(), &[]).await?;
+    credential_added(tool, facts, &proxy).await
+}
 
+/// The credential `kit_test`, signed in at `proxy` for a module that signs in with OAuth.
+async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), String> {
     let mut add: Vec<String> = vec!["credential".into(), "add".into(), "--module".into(), facts.module.clone(), CREDENTIAL.into()];
     if let Some(declared) = &facts.credential.declared {
         add.extend(["--credential".into(), declared.clone()]);
@@ -227,9 +231,15 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), String> {
         Some(oauth) => {
             let port = free_port().await?;
             add.extend(["--headless".into(), "--redirect-port".into(), port.to_string()]);
-            signed_in(tool, &add, &facts.credential.answers, &joined(&proxy, &oauth.authorize_path)).await
+            signed_in(tool, &add, &facts.credential.answers, &joined(proxy, &oauth.authorize_path)).await
         }
     }
+}
+
+/// A fresh fake never issued the tokens an earlier fake did, so a module that signs in with OAuth signs in again on each one; `proxy` already points at it.
+pub async fn signed_in_again(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), String> {
+    tool.must(&["credential", "delete", CREDENTIAL], &[]).await?;
+    credential_added(tool, facts, proxy).await
 }
 
 pub struct LiveSetup<'a> {
