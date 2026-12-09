@@ -963,6 +963,23 @@ mod tests {
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
+    /// The retired `Text.from` of a JSON value is refused by the opaque value
+    /// rule alone: no conversion exists to write, so nothing is rewritten,
+    /// the pin holds (unasked and with `--all`), and the message that
+    /// remains is that rule's.
+    #[test]
+    fn text_from_of_json_keeps_the_pin_and_says_the_opaque_value_rule() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = "function go(j: <json>) {\n  s = Text.from(j)\n  return s\n}\n";
+        for all in [false, true] {
+            let upgraded = upgrade_source(source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            let left: Vec<(&str, &str)> = upgraded.remaining.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect();
+            assert_eq!(left, [("MOV_JSON_OPAQUE", "json is a structured value and nothing describes its shape, so it can't be handed to Text.from — pass it through unchanged into a json field instead")], "all: {all}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "all: {all}");
+        }
+    }
+
     /// A list given to `File.from` is joined by hand: nothing is rewritten
     /// and the pin holds.
     #[test]

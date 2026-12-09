@@ -1170,7 +1170,7 @@ impl Checker<'_> {
                     self.respelled.insert(span_key(&span), Respelled::Said { message: f.message, fix });
                 }
                 Found::Withdrawn => {
-                    self.respelled.insert(span_key(&span), Respelled::Withdrawn);
+                    self.respelled.insert(span_key(&span), Respelled::Withdrawn { tree: place.tree_span() });
                 }
                 Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
                 Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
@@ -1207,14 +1207,21 @@ impl Checker<'_> {
 pub enum Respelled {
     /// The finding takes this message and fix.
     Said { message: String, fix: Option<serde_json::Value> },
-    /// Another rule refuses the call (`Found::Withdrawn`): the finding is
-    /// withdrawn.
-    Withdrawn,
+    /// Another rule refuses the call (`Found::Withdrawn`), in the tree at
+    /// `tree`: the finding is withdrawn once that rule has said so there.
+    Withdrawn { tree: Span },
 }
 
 impl Respelled {
-    pub fn withdrawn(&self) -> bool {
-        matches!(self, Respelled::Withdrawn)
+    /// Whether the finding is withdrawn: the opaque value rule has reported
+    /// in the tree of the call (`reported` are the diagnostics of the file).
+    /// Checked against what was raised, not assumed, so a place the rule
+    /// does not read (a write target's WHERE) keeps the retirement and a
+    /// retired call never passes unsaid.
+    pub fn withdrawn(&self, reported: &[Diagnostic]) -> bool {
+        let Respelled::Withdrawn { tree } = self else { return false };
+        let within = (tree.start.line, tree.start.col)..=(tree.end.line, tree.end.col);
+        reported.iter().any(|d| d.code == codes::JSON_OPAQUE && within.contains(&(d.span.start.line, d.span.start.col)))
     }
 }
 

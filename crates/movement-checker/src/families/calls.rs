@@ -1204,6 +1204,14 @@ impl TreeAt<'_> {
         }
     }
 
+    /// The tree's own place in the file.
+    pub fn tree_span(&self) -> Span {
+        match self {
+            TreeAt::Slot(slot) => slot.span,
+            TreeAt::Head { head, .. } => head.span,
+        }
+    }
+
     /// One call of this tree, wherever its text is: the tree's own place and
     /// the call's extent within it.
     pub fn call_key(&self, at: At) -> CallKey {

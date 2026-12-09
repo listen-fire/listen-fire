@@ -328,9 +328,10 @@ impl Checker<'_> {
     /// Whether a spelling finding of the file at `path` (none for the root)
     /// stands: one about a call's bare name does not where the program binds
     /// that name, nor one another rule refuses the call for
-    /// (`typed_spelling::Respelled::Withdrawn`).
-    pub fn spelling_stands(&self, finding: &SpellingFinding, path: Option<&str>) -> bool {
-        let withdrawn = self.respelled.get(&crate::families::typed_spelling::span_key(&finding.span)).is_some_and(|r| r.withdrawn());
+    /// (`typed_spelling::Respelled::Withdrawn`), once it has reported
+    /// (`reported`, the file's diagnostics).
+    pub fn spelling_stands(&self, finding: &SpellingFinding, path: Option<&str>, reported: &[crate::diagnostic::Diagnostic]) -> bool {
+        let withdrawn = self.respelled.get(&crate::families::typed_spelling::span_key(&finding.span)).is_some_and(|r| r.withdrawn(reported));
         !withdrawn && (finding.unless_bound.is_none() || !self.bound_callees.borrow().contains(&(path.map(str::to_string), finding.span.start.line, finding.span.start.col)))
     }
 

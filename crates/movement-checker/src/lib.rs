@@ -100,7 +100,7 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
     let spelling: Vec<Diagnostic> = program
         .spelling
         .iter()
-        .filter(|f| checker.spelling_stands(f, None))
+        .filter(|f| checker.spelling_stands(f, None, &found))
         .filter_map(|f| {
             if let Some(named) = &f.named {
                 return families::typed_spelling::positional(f, named, &checker.named_orders);

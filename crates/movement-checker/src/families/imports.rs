@@ -333,7 +333,7 @@ impl Checker<'_> {
             .program
             .spelling
             .iter()
-            .filter(|f| self.spelling_stands(f, Some(&file.path)))
+            .filter(|f| self.spelling_stands(f, Some(&file.path), &surfaced))
             .map(|f| self.spelling_diagnostic(f, Some(&file.path)))
             .collect();
         self.respelled = outer_respelled;
