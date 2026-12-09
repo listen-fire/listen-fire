@@ -591,8 +591,7 @@ mod tests {
     #[test]
     fn a_trace_stored_at_version_1_is_still_shown() {
         // A run recorded before the `fired` kind existed keeps the version it
-        // was written at; no reader refuses it, and a run that fired shows the
-        // new kind beside it.
+        // was written at; no reader refuses it.
         let trace = Js::parse(
             br#"[{"kind":"recording","traceVersion":1,"level":"places","files":[{"file":"sha256:aa","path":null}]},
              {"kind":"statement","address":"s0","place":{"file":"sha256:aa","line":3,"col":3}},
