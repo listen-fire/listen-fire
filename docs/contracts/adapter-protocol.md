@@ -2192,13 +2192,13 @@ from `apps/cli`.
 
 ## Testing a module: `listen-fire modules test`
 
-`listen-fire modules test <module>` tells you whether a module is right, without a real account.
+`listen-fire modules test <module>` is the module test kit, called the kit below. It checks a module against its fake without a real account.
 
 ```
 listen-fire modules test @lf/pipedrive
 ```
 
-It starts your module's fake, the small server that stands in for the vendor. It runs the module against the fake through a proxy that records every message. Then it checks three things:
+It starts your module's fake, the small server that stands in for the vendor. It runs the module against the fake through a proxy that records every message. Then it checks three things. Passing them does not prove the module right: [what the kit cannot see](#what-the-kit-cannot-see) lists the gaps.
 
 - Every message the module sends, and every answer the fake gives, matches the vendor's description of its API.
 - The run reads every collection, follows every link and makes every kind of record the module can make.
@@ -2231,12 +2231,12 @@ The kit refuses a key it does not know, and says which.
 
 - `fake` (required): the command line that starts your fake, run in the module's folder. The fake prints one line, `listening <address>` (the address includes any path prefix the vendor's API has), and keeps running. The kit starts a new fake for each run.
 - `credential` (required): `answers` lists what the kit types when `listen-fire connect` asks for the credential. `declared` names the credential's kind when the module has more than one.
-- `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks.
+- `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks. When the vendor refuses the module's sign in, the module must refresh it exactly once, and then give the clean result ([not signed in](#the-passes)).
 - `writes`: the folder of write programs, relative to the module. The default is `kit-writes`.
 - `description`: where the vendor's own description of its API is (`url`) and its checksum (`sha256`, 64 hex characters). It must be an OpenAPI 3 file, in YAML or JSON. Without it, the kit cannot check your messages, and the report says the fake rests on documentation only.
 - `repeatHeader`: the header the vendor uses to apply the same write once when it is sent twice, such as `Idempotency-Key`. Declare it when the vendor has one. It changes what the kit expects (below).
 - `onlyReads`: requests that look like writes but only read, such as a search sent as POST. Each is `{ "method": "POST", "path": "/v2/objects/{object}/records/query" }`. `{name}` stands for any one path segment, and the path may be the end of the whole path.
-- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes), its `body`, and `waitSeconds` when the vendor names a wait. Airtable names none, so it declares no `waitSeconds`.
+- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable names none, so it declares no `waitSeconds`. A `waitSeconds` with no `{seconds}` anywhere slows down only the first request of each program.
 - `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
 - `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
 
@@ -2254,9 +2254,9 @@ function create_thing(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire create_thing
 ```
 
-The program must pass `listen-fire check`. The kit writes the program that reads, itself, from the module's own description (`listen-fire modules show`): it reads every collection and follows every link.
+The program must pass `listen-fire check`. Do not name a program `kit_reads`: the kit uses that name for the program it writes itself, and refuses yours. The kit writes that program from the module's own description (`listen-fire modules show`): it reads every collection and follows every link.
 
-The kit fails by name when a collection read nothing, a link landed nothing, no program made a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does.
+The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does.
 
 ### The passes
 
@@ -2264,18 +2264,22 @@ First the clean run: every program runs once, with nothing broken. It must compl
 
 | The kit does this | A read must | A write must, with no repeat header | A write must, with a repeat header |
 |---|---|---|---|
-| Slow down: answers "slow down" once, and does not pass the request on | give the clean result, after waiting as long as the vendor asked | give the clean result; the write reaches the fake once | the same |
-| Server error: answers with a server error once, and does not pass the request on | give the clean result | fail, saying the write may have been applied; the write reaches the fake zero times and is not sent again | give the clean result; the write is sent again with the same header value |
-| Lost answer: passes the request on, then drops the answer | give the clean result | fail, saying the write may have been applied; the write reaches the fake once and is not sent again | give the clean result; the fake sees the write twice, with the same header value |
-| Fails every time: answers with a server error every time | fail with a named error after at most 10 tries and 60 seconds | the same, saying the write may have been applied | the same |
-| Not signed in: answers "not signed in" | fail after one try, with an error that names the credential (or the module) | the same, saying the write was not applied | the same |
+| Slow down: answers "slow down" once, and does not pass the request on | Give the clean result, after waiting as long as the vendor asked. | Give the clean result. The write reaches the fake once. | Give the clean result. The write reaches the fake once. |
+| Server error: answers with a server error once, and does not pass the request on | Give the clean result. | Fail, saying the write may have been applied. The write reaches the fake zero times and is not sent again. | Give the clean result. The write is sent again with the same header value. |
+| Lost answer: passes the request on, then drops the answer | Give the clean result. | Fail, saying the write may have been applied. The write reaches the fake once and is not sent again. | Give the clean result. The fake sees the write twice, with the same header value. |
+| Fails every time: answers with a server error every time | Fail with a named error after at most 10 tries and 60 seconds. | Fail with a named error after at most 10 tries and 60 seconds, saying the write may have been applied. | Fail with a named error after at most 10 tries and 60 seconds, saying the write may have been applied. |
+| Not signed in: answers "not signed in" | Without `oauth`: fail after one try, with an error that names the credential or the module. With `oauth`: refresh the sign in exactly once, then give the clean result. The run must not fail. | Without `oauth`: fail after one try, saying the write was not applied. With `oauth`: refresh the sign in exactly once, then give the clean result. | Without `oauth`: fail after one try, saying the write was not applied. With `oauth`: refresh the sign in exactly once, then give the clean result. |
+
+With `oauth` declared, the kit fails a module that refreshes any other number of times: `refreshed the sign in <n> times after "not signed in", 1 expected`.
 
 Two more rules hold in every pass:
 
 - The run's own account must agree with the fake. A run that says it wrote must have written: if the write never reached the fake, the kit fails it.
 - A failed write says one of two things, in the run's JSON as `writeFailed`: `notApplied` or `mayHaveApplied`. A module says it with the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)). Your retry code does not need to; the shared retry helper in `module-kit` does it, and its default meets this table.
 
-A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it.
+A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it: `the write was sent without a <header> value`.
+
+The clean run has two more rules. It fails when the same write reaches the vendor more often than the run says it made writes: `the same write reached the vendor 2 times, but the run says it made 1 write`.
 
 When something fails, the report names it. This is the report of the kit's test module with a fault added, one that sends a write again after a server error:
 
@@ -2311,14 +2315,17 @@ Without the fault, every line says `pass` and the last line reads `no failures.`
 - A write sent twice with a different random id in its body each time. The kit sees two different writes.
 - Whether a module waits between tries when the vendor names no wait. The kit checks the wait only when the vendor asks for one.
 - Messages in the passes that break the vendor's answers. Only the clean run's messages are checked against the vendor's description.
+- Listens, polls and webhooks. The kit does not exercise them.
+- Updates and deletes. The kit exercises one only when a write program does it.
+- Coverage counts only the kinds of record a program created. It does not count updates or deletes.
 
-A review still reads what a program cannot check.
+A person reviewing the module still reads what a program cannot check.
 
 ### The vendor's description
 
 The kit reads the description from `lf.kit.description.url` once, checks it against the checksum, and keeps it in a cache folder named by the checksum. It does not touch the network again while the cached file matches. The cache is `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere. In CI, put the file at `$LF_CACHE_DIR/descriptions/<sha256>` first and the command needs no network.
 
-When the vendor changes its file, the checksum no longer matches, and the report says so. Read the change, update the fake and the module if they need it, and then update the checksum.
+When the vendor changes its file, the checksum no longer matches. The kit fails, the report says the description changed and names both checksums, and the exit is 1. The kit fails the same way when it cannot fetch the file and has no cached copy. Read the change, update the fake and the module if they need it, and then update the checksum.
 
 Some things in a description the kit cannot check, such as a query parameter style it does not decode or a schema keyword it does not handle. The report lists each under the messages line as `could not check`, with how many places. These are never failures.
 
@@ -2337,13 +2344,13 @@ shapes of 8 answers written to modules/airtable/kit-shapes.json
 Read the file before you commit it: its field names and path words come from your account.
 ```
 
-The file holds the shape of each answer: field names and types, never a value. Each answer is filed under its path. A word of that path is kept only when the fake was asked for the same word in the same place; every other word is written `{}`. So a table name, a handle or an id from your account never reaches the file. Field names do.
+The file holds the shape of each answer: field names and types, and no values. Each answer is filed under its path. A word of that path is kept only when the fake was asked for the same word in the same place; every other word is written `{}`. So a table name, a handle or an id that appears as a word of a path does not reach the file. Field names do. An answer keyed by ids puts those ids in the file as field names. Read the file before you commit it.
 
 Later runs of `modules test` hold the fake to those shapes when the module declares no description. Each of the fake's answers takes the shape of the recorded path it fits, `{}` fitting any one word. When several fit, the one with the most kept words wins. When none of the fake's answers fits any recorded path, the run fails: `none of the fake's answers matches an answer recorded from the real system (kit-shapes.json); record them again with --live`. The report says the fake rests on shapes recorded from the real system.
 
-- `--live` only reads. The proxy refuses any write, and the command fails by name.
+- `--live` only reads. The proxy refuses every write, with no exception, and the command fails by name. The module's own sign in (the OAuth token exchange) goes straight to the vendor, not through the proxy.
 - It asks for the credential on your terminal, and keeps it in a temporary folder that is removed when the command ends. It keeps no value of an answer, and shows none of what the real system said.
-- `--vendor-url <url>` says where the real system is, when `lf.reaches` does not name one host.
+- `--vendor-url <url>` says where the real system is. The kit uses it whenever it is given. Without it, the kit uses the first host of `lf.reaches`, and refuses to start when that is a pattern with `*`.
 - `--connect-with <text>` says what your account connects with, for a module that declares `connectWith`. The declared text names something only the fake has, such as its base, so the command refuses to start without yours: `--connect-with '{ base: "My base" }'`.
 - It writes no `kit-report.json`.
 
