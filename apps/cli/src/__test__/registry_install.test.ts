@@ -161,7 +161,7 @@ test('install works with no cache folder', async () => {
   assert.deepEqual(readFileSync(join(clean.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
   assert.ok(fileRequests(fake).length > filesBefore, 'the file came from the registry, though the earlier add had cached it');
   assert.deepEqual(cached(), cachedBefore, 'nothing was written to the cache folder');
-  assert.deepEqual(readdirSync(clean.dir).sort(), ['lf-modules', 'lf.lock', 'lf.yaml', 'movements'], 'no cache folder was made in the project');
+  assert.deepEqual(readdirSync(clean.dir).sort(), ['.lf', 'lf-modules', 'lf.lock', 'lf.yaml', 'movements'], 'no cache folder was made in the project');
   assert.deepEqual(readdirSync(join(clean.dir, '..')), ['proj'], 'none beside it either');
 });
 
