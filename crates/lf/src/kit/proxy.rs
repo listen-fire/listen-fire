@@ -79,6 +79,8 @@ pub enum Answered {
     /// Reached the fake; its answer was not passed back.
     Dropped { upstream_status: u16, at: Instant },
     Unreachable { why: String },
+    /// Its body was longer than the proxy keeps: the proxy answered 413 itself, and the vendor never saw it.
+    TooLong,
 }
 
 const SECONDS_SLOT: &str = "{seconds}";
@@ -284,19 +286,33 @@ fn without_prefix<'a>(path: &'a str, strip: &str) -> &'a str {
     super::paths::segment_prefix_removed(path, strip).unwrap_or(path)
 }
 
+fn is_write(state: &State, method: &str, path: &str) -> bool {
+    !matches!(method, "GET" | "HEAD") && !state.classify.only_reads.iter().any(|pattern| pattern.matches(method, path))
+}
+
 /// An `Err` here makes hyper close the connection without writing a response.
 async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
     let (parts, incoming) = request.into_parts();
-    let body = http_body_util::Limited::new(incoming, MOST_BODY_BYTES).collect().await.map_err(std::io::Error::other)?.to_bytes().to_vec();
     let method = parts.method.as_str().to_string();
     let path = parts.uri.path().to_string();
     let query = parts.uri.query().unwrap_or_default().to_string();
     let headers: Vec<(String, String)> = parts.headers.iter().map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
     let sent_at = Instant::now();
+    let body = match http_body_util::Limited::new(incoming, MOST_BODY_BYTES).collect().await {
+        Ok(collected) => collected.to_bytes().to_vec(),
+        // Answered and recorded, so the module's error and the report can say why, where a closed connection says nothing.
+        Err(error) if error.is::<http_body_util::LengthLimitError>() => {
+            let write = is_write(&state.borrow(), &method, &path);
+            state.borrow_mut().exchanges.push(Exchange { method, path, query, headers, body: Vec::new(), write, sent_at, answer: Answered::TooLong });
+            let text = format!("the request body was longer than {} MiB, the most the module test kit takes", MOST_BODY_BYTES >> 20);
+            return Ok(response(413, &[("content-type".to_string(), "text/plain".to_string())], text.into_bytes()).0);
+        }
+        Err(error) => return Err(std::io::Error::other(error)),
+    };
 
     let (write, verdict, target, refused) = {
         let mut state = state.borrow_mut();
-        let write = !matches!(method.as_str(), "GET" | "HEAD") && !state.classify.only_reads.iter().any(|pattern| pattern.matches(&method, &path));
+        let write = is_write(&state, &method, &path);
         let refused = write && state.reads_only;
         if refused {
             state.refused.push(format!("{method} {path}"));
@@ -574,6 +590,24 @@ mod tests {
         let error = send(Outgoing { method: "GET", url: &url, headers: &[], body: Vec::new(), most_answer_bytes: 4 }).await.err().expect("an error");
         assert!(error.contains("the answer was longer than"), "{error}");
         assert!(send(Outgoing { method: "GET", url: &url, headers: &[], body: Vec::new(), most_answer_bytes: 64 }).await.is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_request_body_longer_than_the_limit_is_answered_413_naming_it_and_recorded() {
+        locally(async {
+            let (origin, count) = upstream().await;
+            let proxy = proxy_to(&origin, plain()).await;
+            let url = format!("{}/v1/files", proxy.url);
+            let sending = send(Outgoing { method: "POST", url: &url, headers: &[], body: vec![b'x'; MOST_BODY_BYTES + 1], most_answer_bytes: MOST_BODY_BYTES });
+            let answer = tokio::time::timeout(Duration::from_secs(30), sending).await.expect("an answer within 30 s").unwrap();
+            assert_eq!(answer.status, 413);
+            assert_eq!(String::from_utf8_lossy(&answer.body), "the request body was longer than 64 MiB, the most the module test kit takes");
+            assert_eq!(count.load(Ordering::SeqCst), 0, "nothing reached the vendor");
+            let taken = proxy.take();
+            assert_eq!(taken.len(), 1);
+            assert!(matches!(taken[0].answer, Answered::TooLong) && taken[0].write && taken[0].path == "/v1/files", "{:?}", taken[0].path);
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]

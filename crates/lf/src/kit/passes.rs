@@ -292,7 +292,7 @@ fn not_applied_after_a_write(observed: &Observed<'_>) -> Option<String> {
     let taken = |exchange: &&Exchange| match exchange.answer {
         Answered::Passed { status, .. } => status < 400,
         Answered::Dropped { upstream_status, .. } => upstream_status < 400,
-        Answered::Troubled { .. } | Answered::Unreachable { .. } => false,
+        Answered::Troubled { .. } | Answered::Unreachable { .. } | Answered::TooLong => false,
     };
     let took_a_write = observed.exchanges.iter().filter(|e| e.write && !signs_in(observed, e)).any(|e| taken(&e));
     (observed.run.write_failed.as_deref() == Some("notApplied") && took_a_write).then(|| "the run said the write was not applied, but a write had already reached the vendor".to_string())
@@ -392,7 +392,7 @@ fn fails_every_time(observed: &Observed<'_>, at: usize) -> Judged {
         let first = attempts.first().map(|e| e.sent_at);
         let last = attempts.last().and_then(|e| match e.answer {
             Answered::Troubled { at, .. } | Answered::Dropped { at, .. } => Some(at),
-            Answered::Passed { .. } | Answered::Unreachable { .. } => None,
+            Answered::Passed { .. } | Answered::Unreachable { .. } | Answered::TooLong => None,
         });
         let spent = first.zip(last).map_or(Duration::ZERO, |(first, last)| last.saturating_duration_since(first));
         format!("gave up after {} {}, {}", attempts.len(), if attempts.len() == 1 { "try" } else { "tries" }, seconds(spent))
@@ -445,7 +445,7 @@ fn arrived(exchange: &Exchange) -> bool {
     match &exchange.answer {
         Answered::Passed { status, .. } => (200..300).contains(status),
         Answered::Dropped { .. } => true,
-        Answered::Troubled { .. } | Answered::Unreachable { .. } => false,
+        Answered::Troubled { .. } | Answered::Unreachable { .. } | Answered::TooLong => false,
     }
 }
 

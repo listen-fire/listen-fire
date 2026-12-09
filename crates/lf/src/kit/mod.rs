@@ -493,7 +493,7 @@ fn seen_text(exchanges: &[proxy::Exchange]) -> String {
     let by_answer = exchanges.iter().fold(std::collections::BTreeMap::<(String, Option<u16>), usize>::new(), |mut seen, e| {
         let status = match &e.answer {
             proxy::Answered::Passed { status, .. } => Some(*status),
-            proxy::Answered::Troubled { .. } | proxy::Answered::Dropped { .. } | proxy::Answered::Unreachable { .. } => None,
+            proxy::Answered::Troubled { .. } | proxy::Answered::Dropped { .. } | proxy::Answered::Unreachable { .. } | proxy::Answered::TooLong => None,
         };
         *seen.entry((e.method.clone(), status)).or_insert(0) += 1;
         seen

@@ -200,7 +200,7 @@ pub fn shape_for<'s>(shapes: &'s Shapes, method: &str, path: &str) -> Option<&'s
 fn json_answer(exchange: &Exchange) -> Option<Value> {
     match &exchange.answer {
         Answered::Passed { status, body, .. } if (200..300).contains(status) => serde_json::from_slice(body).ok(),
-        Answered::Passed { .. } | Answered::Troubled { .. } | Answered::Dropped { .. } | Answered::Unreachable { .. } => None,
+        Answered::Passed { .. } | Answered::Troubled { .. } | Answered::Dropped { .. } | Answered::Unreachable { .. } | Answered::TooLong => None,
     }
 }
 
