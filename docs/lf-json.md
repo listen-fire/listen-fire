@@ -39,7 +39,10 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
 
 - `entry` is `fired`, `resumed` or `rerun`. `status` is `completed`, `parked`, `failed` or `leaseLost`.
 - `ok` is false when any run failed. `dryRunWrites` is an array only under `--dry-run`.
-- `writeFailed` is `notApplied` when the run failed on a write the vendor refused or never received (running again cannot apply it twice), `mayHaveApplied` when that write may have been applied, and `null` otherwise.
+- `writeFailed` says whether the write the run failed on was applied:
+  - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, or the vendor refused the credential on a write.
+  - `mayHaveApplied`: the write may have been applied. Its answer was lost, the vendor answered with a server error, or the call made one request the vendor took before it failed.
+  - `null`: the run failed elsewhere, or the module said neither. A write the vendor turned down as wrong (400, 409, 422) is `null`: the module throws its own error for it.
 - `--record <none|places|values>` says what the run's trace records of each step ([run-trace.md](contracts/run-trace.md)). Without it nothing extra is recorded, and the stored trace is as before. The run keeps its level, so its resumes and reruns record the same. `runs show` prints a recorded step at its file and line.
 - `writeRecords` lists each write this entry into the run made, in order, in the same form as `runs show` (below). A dry run's writes have `committed` false. Without `--json`, a line for each write follows the run's line.
 - `redelivered` has a line for each listen that had already seen the event's idempotency key.
@@ -86,7 +89,10 @@ It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `
   - `values` are the fields the write set, with a file as its reference. Over 2 KiB of JSON they become `{ "truncated": true, "bytes", "preview" }`, and nested more than 64 levels deep they become `{ "json" }`.
   - The first 100 writes are listed. It is `null` for a run that settled before listen-fire kept writes.
   - A failed run lists the writes it made before it failed, including the failing step's.
-- `writeFailed` is `notApplied` when the run failed on a write the vendor refused or never received (running again cannot apply it twice), `mayHaveApplied` when that write may have been applied, and `null` otherwise.
+- `writeFailed` says whether the write the run failed on was applied:
+  - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, or the vendor refused the credential on a write.
+  - `mayHaveApplied`: the write may have been applied. Its answer was lost, the vendor answered with a server error, or the call made one request the vendor took before it failed.
+  - `null`: the run failed elsewhere, or the module said neither. A write the vendor turned down as wrong (400, 409, 422) is `null`: the module throws its own error for it.
 - `returned` is what the program returned, in the forms listed under `listen-fire run` above. Every run records it, however it was started.
 - `trace` is `null` when the run's store can't hand entries back, as with a store module over its wire. `traceEntries` is always the count.
 - `parked` is what the run waits on now. It is empty unless `status` is `parked`.
