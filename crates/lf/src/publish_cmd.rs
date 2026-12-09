@@ -34,8 +34,23 @@ fn refusal(code: &'static str, message: String) -> Refusal {
     Refusal { code, message }
 }
 
+/// The most of a package.json that publish reads: the file is written by whoever opened the pull
+/// request, so its size is theirs to choose.
+const MOST_PACKAGE_BYTES: u64 = 1024 * 1024;
+
+fn in_folder(folder: &Path) -> String {
+    shown(&folder.display().to_string())
+}
+
 fn unreadable(folder: &Path, why: &str) -> Refusal {
-    refusal("PUBLISH_FOLDER_UNREADABLE", format!("{}/package.json cannot be read: {why}.", folder.display()))
+    refusal("PUBLISH_FOLDER_UNREADABLE", format!("{}/package.json cannot be read: {why}.", in_folder(folder)))
+}
+
+fn outside_the_folder(folder: &Path, component: &str) -> Refusal {
+    refusal(
+        "PUBLISH_NOT_A_COMPONENT",
+        format!("{}/package.json gives lf.component \"{}\". lf.component must name a file inside the module's folder.", in_folder(folder), shown(component)),
+    )
 }
 
 /// Looks at a path without following it: through a link, a folder cloned from a stranger could make
@@ -53,8 +68,9 @@ fn regular_file_size(path: &Path) -> Result<Option<u64>, String> {
 fn read_package(folder: &Path) -> Result<Map<String, Value>, Refusal> {
     let path = folder.join("package.json");
     match regular_file_size(&path) {
+        Ok(Some(size)) if size > MOST_PACKAGE_BYTES => return Err(unreadable(folder, "it is larger than 1 MiB, the most listen-fire reads of a package.json")),
         Ok(Some(_)) => {}
-        Ok(None) => return Err(unreadable(folder, &shown(&std::io::Error::from(std::io::ErrorKind::NotFound).to_string()))),
+        Ok(None) => return Err(unreadable(folder, "it is not there")),
         Err(why) => return Err(unreadable(folder, &why)),
     }
     let text = std::fs::read_to_string(&path).map_err(|e| unreadable(folder, &shown(&e.to_string())))?;
@@ -65,18 +81,47 @@ fn read_package(folder: &Path) -> Result<Map<String, Value>, Refusal> {
     }
 }
 
-fn source_url_of(package: &Map<String, Value>) -> Option<String> {
-    let url = match package.get("repository")? {
-        Value::String(url) => url,
-        Value::Object(repository) => repository.get("url")?.as_str()?,
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => return None,
+/// The address the registry entry names as its source, which is public. Only a plain https address is
+/// kept; one that holds a user name or password is refused, since publishing it would leak the secret.
+fn source_url_of(folder: &Path, package: &Map<String, Value>) -> Result<Option<String>, Refusal> {
+    let text = match package.get("repository") {
+        Some(Value::String(url)) => url,
+        Some(Value::Object(repository)) => match repository.get("url").and_then(Value::as_str) {
+            Some(url) => url,
+            None => return Ok(None),
+        },
+        None | Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_)) => return Ok(None),
     };
-    let url = url.strip_suffix(".git").unwrap_or(url);
-    url.starts_with("https://").then(|| url.to_string())
+    let Ok(url) = url::Url::parse(text) else { return Ok(None) };
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Ok(None);
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        // Only the host is quoted: the rest of the address is where the secret is.
+        return Err(refusal(
+            "PUBLISH_REPOSITORY_INVALID",
+            format!(
+                "{}/package.json gives a repository address on {} that holds a user name or password. Publish would make it public. Remove it from repository.",
+                in_folder(folder),
+                shown(url.host_str().unwrap_or_default())
+            ),
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Ok(None);
+    }
+    let address = url.as_str();
+    Ok(Some(address.strip_suffix(".git").unwrap_or(address).to_string()))
 }
 
+/// Megabytes to a tenth, rounded, in whole number arithmetic.
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1}", bytes as f64 / 1_000_000.0)
+    let tenths = (u128::from(bytes) * 10 + 500_000) / 1_000_000;
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+fn most_component_bytes() -> u64 {
+    u64::try_from(MOST_COMPONENT_BYTES).unwrap_or(u64::MAX)
 }
 
 #[allow(dead_code)] // used by modules publish (Task A5)
@@ -87,7 +132,7 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
     let name = lf_text("name").ok_or_else(|| {
         refusal(
             "PUBLISH_NO_NAME",
-            format!("{}/package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": {{ \"name\": \"@lf/airtable\" }}.", folder.display()),
+            format!("{}/package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": {{ \"name\": \"@lf/airtable\" }}.", in_folder(folder)),
         )
     })?;
     if !is_module_name(name) {
@@ -100,7 +145,7 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
         let gives = given.map_or_else(|| "gives no version".to_string(), |v| format!("gives version \"{}\"", shown(v)));
         refusal(
             "PUBLISH_VERSION_INVALID",
-            format!("{}/package.json {gives}, which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\".", folder.display()),
+            format!("{}/package.json {gives}, which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\".", in_folder(folder)),
         )
     };
     let given = match package.get("version") {
@@ -112,24 +157,34 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
         .ok_or_else(|| invalid_version(None))
         .and_then(|v| semver::Version::parse(v).ok().filter(|parsed| parsed.build.is_empty()).ok_or_else(|| invalid_version(Some(v))))?;
     let component = lf_text("component").ok_or_else(|| {
-        refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json names no lf.component. This listen-fire publishes WebAssembly modules only.", folder.display()))
+        refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json names no lf.component. This listen-fire publishes WebAssembly modules only.", in_folder(folder)))
     })?;
     if Path::new(component).is_absolute() || component.split('/').any(|part| part.is_empty() || part == "..") {
         // The file is uploaded, so a value that leaves the folder would publish any file on this machine.
-        return Err(refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json gives lf.component \"{}\". lf.component must name a file inside the module's folder.", folder.display(), shown(component))));
+        return Err(outside_the_folder(folder, component));
+    }
+    let parts: Vec<&str> = component.split('/').collect();
+    let mut walked = folder.to_path_buf();
+    for part in &parts[..parts.len() - 1] {
+        walked.push(part);
+        // A folder that is a link to elsewhere would put the file outside the module's folder after all.
+        if std::fs::symlink_metadata(&walked).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(outside_the_folder(folder, component));
+        }
     }
     let wasm = folder.join(component);
-    let shown_path = format!("{}/{}", folder.display(), shown(component));
-    let not_built = |lead: &str| refusal("PUBLISH_NOT_BUILT", format!("{shown_path} {lead} Build the module first (a module built with module-kit: pnpm build:component)."));
+    let shown_path = format!("{}/{}", in_folder(folder), shown(component));
     let size = match regular_file_size(&wasm) {
         Ok(Some(size)) => size,
-        Ok(None) => return Err(not_built("is not built.")),
-        Err(why) => return Err(not_built(&format!("cannot be published: {why}."))),
+        Ok(None) => {
+            return Err(refusal("PUBLISH_NOT_BUILT", format!("{shown_path} is not built. Build the module first (a module built with module-kit: pnpm build:component).")));
+        }
+        Err(why) => return Err(refusal("PUBLISH_NOT_BUILT", format!("{shown_path} cannot be published: {why}."))),
     };
-    if size > MOST_COMPONENT_BYTES as u64 {
+    if size > most_component_bytes() {
         return Err(refusal(
             "PUBLISH_TOO_LARGE",
-            format!("{shown_path} is {} MB. listen-fire add takes a module file of at most {} MB.", megabytes(size), megabytes(MOST_COMPONENT_BYTES as u64)),
+            format!("{shown_path} is {} MB. listen-fire add takes a module file of at most {} MB.", megabytes(size), megabytes(most_component_bytes())),
         ));
     }
     let reaches = match lf.and_then(|lf| lf.get("reaches")) {
@@ -141,7 +196,7 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
             .ok_or_else(|| not_valid(name, "lf.reaches must list host names"))?,
         Some(_) => return Err(not_valid(name, "lf.reaches must be a list of host names")),
     };
-    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, source_url: source_url_of(&package) })
+    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, source_url: source_url_of(folder, &package)? })
 }
 
 fn not_valid(name: &str, why: &str) -> Refusal {
@@ -227,10 +282,20 @@ mod tests {
     }
     fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, adapter_type: "airtable".into() } }
 
+    /// A temporary folder that is removed when the test ends.
+    struct Folder(PathBuf);
+    impl std::ops::Deref for Folder {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf { &self.0 }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) { std::fs::remove_dir_all(&self.0).ok(); }
+    }
+
     /// A fresh folder holding `package` as its package.json (none when None) and, when `file` is given, `dist/m.wasm` of that many bytes (sparse).
     struct Made<'a> { package: Option<&'a str>, file: Option<u64> }
-    fn made(made: Made<'_>) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lf-publish-{}", uuid::Uuid::new_v4()));
+    fn made(made: Made<'_>) -> Folder {
+        let dir = Folder(std::env::temp_dir().join(format!("lf-publish-{}", uuid::Uuid::new_v4())));
         std::fs::create_dir_all(dir.join("dist")).unwrap();
         if let Some(package) = made.package { std::fs::write(dir.join("package.json"), package).unwrap(); }
         if let Some(len) = made.file { std::fs::File::create(dir.join("dist/m.wasm")).unwrap().set_len(len).unwrap(); }
@@ -283,7 +348,7 @@ mod tests {
     fn a_module_folder_is_read_from_its_package() {
         let dir = made(Made { package: Some(r#"{"version":"0.14.0","repository":{"url":"https://github.com/listen-fire/modules.git"},"lf":{"name":"@lf/airtable","component":"dist/m.wasm","reaches":["api.airtable.com"]}}"#), file: Some(8) });
         let module = read_module_folder(&dir).unwrap();
-        assert_eq!(module.folder, dir);
+        assert_eq!(module.folder, *dir);
         assert_eq!(module.name, "@lf/airtable");
         assert_eq!(module.version, semver::Version::new(0, 14, 0));
         assert_eq!(module.wasm, dir.join("dist/m.wasm"));
@@ -295,10 +360,10 @@ mod tests {
     fn a_module_folder_is_refused_by_name() {
         let named = |version: &str, lf: &str| format!(r#"{{"version":"{version}","lf":{lf}}}"#);
         let full = r#"{"name":"@lf/airtable","component":"dist/m.wasm"}"#;
-        let too_large = MOST_COMPONENT_BYTES as u64 + 1;
+        let too_large = most_component_bytes() + 1;
         // (package.json, file length, code, the message's start after "<folder>/" or "<folder>/dist/m.wasm")
         let cases: Vec<(Option<String>, Option<u64>, &str, &str)> = vec![
-            (None, None, "PUBLISH_FOLDER_UNREADABLE", "package.json cannot be read: "),
+            (None, None, "PUBLISH_FOLDER_UNREADABLE", "package.json cannot be read: it is not there."),
             (Some("[]".into()), None, "PUBLISH_FOLDER_UNREADABLE", "package.json cannot be read: it is not a JSON object."),
             (Some(named("0.14.0", r#"{"component":"dist/m.wasm"}"#)), Some(8), "PUBLISH_NO_NAME", "package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": { \"name\": \"@lf/airtable\" }."),
             (Some(named("0.14", full)), Some(8), "PUBLISH_VERSION_INVALID", "package.json gives version \"0.14\", which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\"."),
@@ -358,5 +423,99 @@ mod tests {
         let pipe_file = made(Made { package: Some(package), file: None });
         assert!(std::process::Command::new("mkfifo").arg(pipe_file.join("dist/m.wasm")).status().unwrap().success());
         assert_eq!(read_module_folder(&pipe_file).unwrap_err().code, "PUBLISH_NOT_BUILT");
+    }
+
+    #[test]
+    fn a_link_a_folder_or_a_pipe_at_the_module_file_is_not_told_to_build() {
+        let package = r#"{"version":"0.14.0","lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#;
+        let folder_file = made(Made { package: Some(package), file: None });
+        std::fs::create_dir(folder_file.join("dist/m.wasm")).unwrap();
+        let refusal = read_module_folder(&folder_file).unwrap_err();
+        assert_eq!(refusal.message, format!("{}/dist/m.wasm cannot be published: it is not a regular file.", folder_file.display()));
+        let missing = made(Made { package: Some(package), file: None });
+        assert!(read_module_folder(&missing).unwrap_err().message.ends_with("Build the module first (a module built with module-kit: pnpm build:component)."));
+    }
+
+    #[test]
+    fn a_folder_s_path_in_a_message_is_made_safe_to_print() {
+        let dir = Folder(std::env::temp_dir().join(format!("lf-publish-{}\u{1b}[31mred", uuid::Uuid::new_v4())));
+        std::fs::create_dir_all(&*dir).unwrap();
+        let refusal = read_module_folder(&dir).unwrap_err();
+        assert!(!refusal.message.contains('\u{1b}'), "{}", refusal.message);
+        assert_eq!(refusal.message, format!("{}/package.json cannot be read: it is not there.", shown(&dir.display().to_string())));
+    }
+
+    fn with_repository(repository: &str) -> Folder {
+        made(Made { package: Some(&format!(r#"{{"version":"0.14.0","repository":{repository},"lf":{{"name":"@lf/airtable","component":"dist/m.wasm"}}}}"#)), file: Some(8) })
+    }
+
+    #[test]
+    fn a_repository_address_that_holds_a_credential_is_refused_without_naming_it() {
+        let dir = with_repository(r#"{"url":"https://alice:ghp_x@github.com/o/r.git"}"#);
+        let refusal = read_module_folder(&dir).unwrap_err();
+        assert_eq!(refusal.code, "PUBLISH_REPOSITORY_INVALID");
+        assert_eq!(
+            refusal.message,
+            format!("{}/package.json gives a repository address on github.com that holds a user name or password. Publish would make it public. Remove it from repository.", dir.display())
+        );
+        assert!(!refusal.message.contains("alice") && !refusal.message.contains("ghp_x"), "{}", refusal.message);
+        let user_only = with_repository(r#""https://ghp_x@github.com/o/r""#);
+        assert_eq!(read_module_folder(&user_only).unwrap_err().code, "PUBLISH_REPOSITORY_INVALID");
+    }
+
+    #[test]
+    fn only_a_plain_https_repository_address_is_published() {
+        let source = |repository: &str| read_module_folder(&with_repository(repository)).unwrap().source_url;
+        assert_eq!(source(r#"{"url":"https://github.com/o/r.git"}"#).as_deref(), Some("https://github.com/o/r"));
+        assert_eq!(source(r#""https://github.com/o/r""#).as_deref(), Some("https://github.com/o/r"));
+        for not_published in [r#"{"url":"https://github.com/o/r.git?x=1"}"#, r#""https://github.com/o/r#readme""#, r#""git+https://github.com/o/r.git""#, r#""github:o/r""#, r#""https://""#, r#""git+https://u:p@github.com/o/r.git""#, "7"] {
+            assert_eq!(source(not_published), None, "{not_published}");
+        }
+    }
+
+    #[test]
+    fn a_package_file_over_a_mebibyte_is_refused_unread() {
+        let dir = made(Made { package: None, file: None });
+        std::fs::File::create(dir.join("package.json")).unwrap().set_len(1024 * 1024 + 1).unwrap();
+        let refusal = read_module_folder(&dir).unwrap_err();
+        assert_eq!(refusal.code, "PUBLISH_FOLDER_UNREADABLE");
+        assert_eq!(refusal.message, format!("{}/package.json cannot be read: it is larger than 1 MiB, the most listen-fire reads of a package.json.", dir.display()));
+    }
+
+    #[test]
+    fn a_link_in_the_way_to_the_module_file_is_refused() {
+        let package = r#"{"version":"0.14.0","lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#;
+        let elsewhere = made(Made { package: None, file: Some(8) });
+        let dir = made(Made { package: Some(package), file: None });
+        std::fs::remove_dir(dir.join("dist")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("dist"), dir.join("dist")).unwrap();
+        let refusal = read_module_folder(&dir).unwrap_err();
+        assert_eq!(refusal.code, "PUBLISH_NOT_A_COMPONENT");
+        assert_eq!(refusal.message, format!("{}/package.json gives lf.component \"dist/m.wasm\". lf.component must name a file inside the module's folder.", dir.display()));
+    }
+
+    #[test]
+    fn a_package_of_the_wrong_shape_is_refused_by_name() {
+        let wrong = |package: &str| read_module_folder(&made(Made { package: Some(package), file: Some(8) })).unwrap_err().code;
+        assert_eq!(wrong(r#"{"version":"0.14.0","lf":"x"}"#), "PUBLISH_NO_NAME");
+        assert_eq!(wrong(r#"{"version":"0.14.0","lf":{"name":7,"component":"dist/m.wasm"}}"#), "PUBLISH_NO_NAME");
+        assert_eq!(wrong(r#"{"version":"0.14.0","lf":{"name":"@lf/airtable","component":7}}"#), "PUBLISH_NOT_A_COMPONENT");
+        assert_eq!(wrong(r#"{"version":14,"lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#), "PUBLISH_VERSION_INVALID");
+        assert_eq!(wrong(r#"{"version":"0.14.0","lf":{"name":"@lf/airtable","component":"dist/m.wasm","reaches":["a.com",7]}}"#), "PUBLISH_MANIFEST_INVALID");
+        assert_eq!(wrong(r#"{"version":"0.14.0","lf":{"name":"@lf/airtable","component":"dist/m.wasm","reaches":"a.com"}}"#), "PUBLISH_MANIFEST_INVALID");
+    }
+
+    #[test]
+    fn a_prerelease_version_is_accepted_and_is_the_tag_as_written() {
+        let dir = made(Made { package: Some(r#"{"version":"0.14.0-beta.1","lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#), file: Some(8) });
+        assert_eq!(read_module_folder(&dir).unwrap().version.to_string(), "0.14.0-beta.1");
+    }
+
+    #[test]
+    fn sizes_are_shown_in_megabytes_to_a_tenth() {
+        assert_eq!(megabytes(67_108_864), "67.1");
+        assert_eq!(megabytes(50_000), "0.1");
+        assert_eq!(megabytes(49_999), "0.0");
+        assert_eq!(megabytes(u64::MAX), "18446744073709.6");
     }
 }
