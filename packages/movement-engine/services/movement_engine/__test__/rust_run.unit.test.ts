@@ -701,6 +701,44 @@ describe('a run a fire started', () => {
   });
 });
 
+describe('a file handed to a fire', () => {
+  const FILES = [
+    'function m(msg: <inbox-[:message]->>) {',
+    '  fire consume(File.from("notes on ${msg.`subject`}", "text"))',
+    '}',
+    'function consume(notes: <file>) {',
+    '  line = File.read(notes)',
+    '}',
+  ].join('\n');
+
+  it('crosses as the file itself, which the fired run reads', async () => {
+    const fires: FireRequest[] = [];
+    const firing = await runOn({ source: FILES, event: webhook({ subject: 'Acme' }), movementName: 'm', host: () => ({ fires }) });
+    expect(firing.error).toBeUndefined();
+    const [fired] = fires;
+    if (fired === undefined) throw new Error('the run fired once');
+    expect(fired).toMatchObject({ function: 'consume', args: [{ kind: 'recordValue', value: { kind: 'file', file: { __brand: 'FileRef', name: 'movement-artifact.txt' } } }] });
+
+    // The host that starts the fired run answers for the file by what it kept, as the firing host would.
+    const asked: unknown[] = [];
+    const resolveFileText = async (input: { file: { source: { objectUri: string } } }) => {
+      asked.push(input.file.source.objectUri);
+      return { text: 'notes on Acme' };
+    };
+    const started = await runOn({
+      source: FILES,
+      event: webhook({ subject: 'Not this' }),
+      movementName: 'consume',
+      args: fired.args,
+      recording: { level: 'values' },
+      host: () => ({ files: { resolveFileText: resolveFileText as never } }),
+    });
+    expect(started.error).toBeUndefined();
+    expect(asked).toEqual(['test-render://1']);
+    expect(started.result?.trace).toContainEqual(expect.objectContaining({ kind: 'assign', name: 'line', value: { value: 'notes on Acme' } }));
+  });
+});
+
 describe('step recording (docs/contracts/run-trace.md)', () => {
   const ASSIGNS = ['function m(msg: <inbox-[:message]->>) {', '  a = msg.`text`', '}'].join('\n');
   const DESCRIBES = ['function m(msg: <inbox-[:message]->>) {', '  line = ai("Describe ${msg.`text`}")', '}'].join('\n');
