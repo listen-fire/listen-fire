@@ -91,6 +91,7 @@ mod http;
 mod http_out;
 mod inbound;
 mod init;
+mod installed;
 mod lfjson;
 mod log;
 #[cfg(feature = "anthropic")]
