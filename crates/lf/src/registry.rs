@@ -480,8 +480,13 @@ fn not_a_reference(of: Reference<'_>) -> Refusal {
     entry_unreadable(of, "it is neither a tag nor a sha256 digest")
 }
 
+/// A write takes a tag only, so its refusal does not offer a digest.
+fn not_a_tag(of: Reference<'_>) -> Refusal {
+    entry_unreadable(of, "it is not a tag")
+}
+
 fn entry_unreadable(of: Reference<'_>, why: impl fmt::Display) -> Refusal {
-    Refusal { code: "MODULE_ENTRY_UNREADABLE", message: format!("{} {} is not a listen-fire module: {why}.", of.at, of.reference) }
+    Refusal { code: "MODULE_ENTRY_UNREADABLE", message: format!("{} {} is not a listen-fire module: {why}.", of.at, shown(of.reference)) }
 }
 
 fn header<'a>(answer: &'a Answer, name: &str) -> Option<&'a str> {
@@ -755,7 +760,7 @@ impl Client {
     pub async fn has_tag(&mut self, of: Reference<'_>) -> Result<bool, Refusal> {
         let Reference { at, reference: tag } = of;
         if !is_tag(tag) {
-            return Err(not_a_reference(of));
+            return Err(not_a_tag(of));
         }
         let url = Client::v2(at, &format!("manifests/{tag}"))?;
         let ask = Ask { at, url, reference: None, accept: Some(ANY_MANIFEST), access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
@@ -803,7 +808,7 @@ impl Client {
     pub async fn put_manifest(&mut self, tagged: Tagged<'_>) -> Result<(), Refusal> {
         let Tagged { at, tag, image_manifest } = tagged;
         if !is_tag(tag) {
-            return Err(not_a_reference(Reference { at, reference: tag }));
+            return Err(not_a_tag(Reference { at, reference: tag }));
         }
         let url = Client::v2(at, &format!("manifests/{tag}"))?;
         let ask = Ask { at, url, reference: None, accept: None, access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
@@ -1681,6 +1686,27 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let refused = runtime.block_on(client.put_manifest(Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" })).unwrap_err();
         assert_eq!(refused.code, "REGISTRY_UNREACHABLE");
+        assert!(refused.message.contains("pointed to plain HTTP on another machine"), "{}", refused.message);
         assert_eq!(requests.lock().unwrap().len(), 1, "nothing was asked of the plain HTTP token address");
+    }
+
+    #[test]
+    fn a_bad_tag_is_refused_escaped_and_as_a_tag_not_a_digest() {
+        let at = Address::parse("127.0.0.1:1/acme/crm").unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "1.0\u{1b}[31m" })).unwrap_err();
+        assert!(!refused.message.contains('\u{1b}'), "{:?}", refused.message);
+        assert!(refused.message.ends_with("it is not a tag."), "{}", refused.message);
+        let refused = runtime.block_on(client.put_manifest(Tagged { at: &at, tag: "bad tag", image_manifest: b"{}" })).unwrap_err();
+        assert!(refused.message.contains("it is not a tag"), "{}", refused.message);
+        let Err(FetchFailure::Refused(refused)) = runtime.block_on(client.entry(Reference { at: &at, reference: "bad tag" })) else { panic!("a bad reference is refused") };
+        assert!(refused.message.contains("neither a tag nor a sha256 digest"), "{}", refused.message);
+    }
+
+    #[test]
+    fn a_tag_of_128_characters_passes_the_tag_rule_and_129_does_not() {
+        assert!(is_tag(&"a".repeat(128)));
+        assert!(!is_tag(&"a".repeat(129)));
     }
 }
