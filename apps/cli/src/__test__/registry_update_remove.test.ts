@@ -286,10 +286,8 @@ test('remove hands a settings file back to the bundled module', async () => {
   assert.match(run.out, /^removed @lf\/airtable 0\.14\.0 from lf-modules\/ and lf\.lock$/m);
   assert.match(run.out, /^externals\/airtable still names @lf\/airtable, so it runs the version bundled with this listen-fire$/m);
   const modules = process.env.LF_MODULES_DIR;
-  if (modules === undefined || !existsSync(join(modules, 'airtable/dist/airtable.wasm'))) {
-    console.log('skipped: check of a program using the bundled module (modules/airtable/dist/airtable.wasm is not built)');
-    return;
-  }
+  const built = modules === undefined ? undefined : join(modules, 'airtable/dist/airtable.wasm');
+  assert.ok(built !== undefined && existsSync(built), `${built ?? 'LF_MODULES_DIR'} is not built: build it: corepack pnpm --filter @listen-fire/airtable build:component`);
   assert.equal(lfNow(at.dir, 'check').code, 0);
 });
 

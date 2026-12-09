@@ -1638,4 +1638,74 @@ mod tests {
         let err = ModuleManifest::parse(&json!({"name": "@a/b", "version": "1.0.0", "protocol": 2, "runs": HOSTILE})).unwrap_err();
         assert_escaped(&err);
     }
+
+    #[test]
+    fn a_lock_that_cannot_be_written_says_so() {
+        let root = temp_project().join("no-such-folder");
+        let refused = Lock::default().write(&root).unwrap_err();
+        assert_eq!(refused.code, "LOCK_NOT_WRITTEN");
+        assert!(refused.message.starts_with("lf.lock could not be written: ") && refused.message.ends_with('.'), "{}", refused.message);
+        assert!(!root.join(LOCK_PARTIAL_FILE).exists());
+    }
+
+    /// Makes `folder` read only, so nothing inside it can be removed; `false` when this process may remove anyway (it runs as root).
+    #[cfg(unix)]
+    fn locked_against_removal(folder: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = folder.join("probe");
+        let writable = std::fs::write(&probe, b"").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        !writable
+    }
+
+    #[cfg(unix)]
+    fn unlocked(folder: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_folder_that_cannot_be_removed_is_named() {
+        let root = temp_project();
+        let base = root.join(MODULES_DIR);
+        std::fs::create_dir_all(base.join(".partial-x")).unwrap();
+        if !locked_against_removal(&base) {
+            eprintln!("not checked: this process may remove a folder from a read only one");
+            return;
+        }
+        let refused = remove_partials(&root).unwrap_err();
+        unlocked(&base);
+        assert_eq!(refused.code, "MODULE_NOT_REMOVED");
+        assert!(refused.message.starts_with("lf-modules/.partial-x could not be removed: ") && refused.message.ends_with('.'), "{}", refused.message);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_module_folder_that_cannot_be_removed_is_named_after_the_lock_is_written() {
+        let root = project_with_airtable();
+        let scope = root.join(MODULES_DIR).join("@lf");
+        if !locked_against_removal(&scope) {
+            eprintln!("not checked: this process may remove a folder from a read only one");
+            return;
+        }
+        let refused = remove_module(&root, "@lf/airtable").unwrap_err();
+        unlocked(&scope);
+        assert_eq!(refused.code, "MODULE_NOT_REMOVED");
+        assert!(refused.message.starts_with("@lf/airtable could not be removed: ") && refused.message.ends_with('.'), "{}", refused.message);
+        assert!(Lock::read(&root).unwrap().unwrap().modules.is_empty(), "the lock was written first");
+    }
+
+    #[test]
+    fn a_locked_module_of_a_kind_that_is_not_installed_says_so() {
+        let root = temp_project();
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/slack".into(), slack());
+        lock.write(&root).unwrap();
+        place_module(&root, Placing { name: "@lf/slack", manifest_text: slack().manifest.to_string().as_bytes(), wasm: None, edits_gitignore: false }).unwrap();
+        let refused = installed_modules(&root).unwrap().remove(0).verify().unwrap_err();
+        assert_eq!(refused.code, "MODULE_KIND_NOT_INSTALLABLE");
+        assert_eq!(refused.message, "@lf/slack 1.0.0 is settings for an MCP server (runs: mcp). This release of listen-fire cannot install that kind of module yet.");
+    }
 }

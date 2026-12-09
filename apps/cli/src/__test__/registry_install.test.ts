@@ -152,9 +152,17 @@ test('install works with no cache folder', async () => {
   fake.push(REPOSITORY, '0.14.1', component());
   const made = await added(fake);
   const clean = checkout(made);
+  const cache = join(made.dir, '..', 'cache');
+  const cached = (): string[] => readdirSync(cache, { recursive: true, encoding: 'utf8' }).sort();
+  const cachedBefore = cached();
+  const filesBefore = fileRequests(fake).length;
   const run = await install({ ...clean, env: { ...clean.env, LF_CACHE_DIR: '', HOME: '', XDG_CACHE_HOME: '' } }, '--frozen');
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(readFileSync(join(clean.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
+  assert.ok(fileRequests(fake).length > filesBefore, 'the file came from the registry, though the earlier add had cached it');
+  assert.deepEqual(cached(), cachedBefore, 'nothing was written to the cache folder');
+  assert.deepEqual(readdirSync(clean.dir).sort(), ['lf-modules', 'lf.lock', 'lf.yaml', 'movements'], 'no cache folder was made in the project');
+  assert.deepEqual(readdirSync(join(clean.dir, '..')), ['proj'], 'none beside it either');
 });
 
 test('install refuses a file whose checksum differs from lf.lock', async () => {
