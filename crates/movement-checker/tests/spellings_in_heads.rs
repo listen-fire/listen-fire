@@ -50,16 +50,19 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("List.sum, unknown field", "List.sum(o.Missing) > 1"),
     ("List.max, members text", "List.max(o.Note) > 1"),
     ("walk word, mixed case", "Lower(o.Note) == \"a\""),
-    // Current spellings: clean everywhere. `number.sum` inside walk brackets
-    // is clean in a slot too (outside them it is refused): a slot's rule,
-    // which a head follows.
+    // A namespaced call in the wrong letter case: refused as outside the
+    // brackets (`a_wrong_letter_case_reads_as_outside_the_brackets`).
     ("wrong letter case", "number.sum(o.Scores) > 1"),
+    ("wrong letter case, a retired fold", "list.sum(o.Data) > 1"),
+    ("wrong letter case, a walk word's function", "text.lower(o.Note) == \"a\""),
+    ("wrong letter case, the tree's own name", "NUMBER.SUM(o.Scores) > 1"),
+    // Current spellings: clean everywhere.
     ("current", "Number.sum(o.Scores) > 1"),
     ("current exists of a list", "exists(o.Scores)"),
 ];
 
 /// The rows of `SPELLINGS` that are current spellings.
-const CURRENT: usize = 3;
+const CURRENT: usize = 2;
 
 /// A diagnostic as a place-free fact: its code, message, and each edit as
 /// (the text it replaces, the text it writes), plus whether it is safe.
@@ -169,6 +172,23 @@ fn two_respellings_in_one_head_are_both_reported_where_they_are() {
                 assert!(written.starts_with(fixed.as_str()), "{kind}: {message} at `{written}`, its fix at `{fixed}`");
                 assert!(["LOWER", "TRIM", "List.sum"].contains(&fixed.as_str()), "{kind}: {edits:?}");
             }
+        }
+    }
+}
+
+/// A namespaced call in the wrong letter case says inside walk brackets, in a
+/// slot and in every head, what it says outside them: the same code, message
+/// and fix.
+#[test]
+fn a_wrong_letter_case_reads_as_outside_the_brackets() {
+    for call in ["number.sum(o.Scores)", "list.sum(o.Data)", "list.sum(o.Scores)", "text.lower(o.Note)", "Text.Lower(o.Note)", "NUMBER.SUM(o.Scores)"] {
+        let outside = facts(&format!("{PRELUDE}function go(o: <co-[:Orders]->>) {{\n  x = {call}\n  return 1\n}}\n"));
+        assert_eq!(outside.len(), 1, "{call} outside: {outside:#?}");
+        let (code, message, edits, safe) = &outside[0];
+        for (kind, source) in places(&format!("co-[o:Orders WHERE {call} == 1]->")) {
+            let inside = facts(&source);
+            assert_eq!(inside.len(), 1, "{call} in a {kind}: {inside:#?}");
+            assert_eq!((&inside[0].0, &inside[0].1, &inside[0].2[1..], inside[0].3), (code, message, &edits[1..], *safe), "{call} in a {kind}");
         }
     }
 }

@@ -338,11 +338,18 @@ impl<'s> Canon<'s> {
         // keeps its shape (`Text.regexExtract(m.From, "@(.+)$", 1)`), and a
         // typed sort (`Number.sort(o.Scores, { order: "desc" })`).
         let reads_here = |row: &&Spelling| matches!(row.shape, Shape::Contains | Shape::ListIncludes | Shape::Same) || (row.shape == Shape::SortKey && row.canonical.contains('.'));
-        if let Some(row) = table::by_current(&written).filter(reads_here) {
-            if row.retired {
-                self.retired(row, &written, e.at());
+        match table::by_current(&written) {
+            Some(row) if reads_here(&row) => {
+                if row.retired {
+                    self.retired(row, &written, e.at());
+                }
+                self.rewrite(row, e);
             }
-            self.rewrite(row, e);
+            Some(_) => {}
+            // `number.sum(o.Scores)`, `list.sum(o.Data)`: no current spelling
+            // as written, refused as outside the brackets.
+            None if !ns.quoted && !property.quoted => self.not_current(e, &written),
+            None => {}
         }
     }
 
@@ -479,6 +486,15 @@ impl<'s> Canon<'s> {
             self.rewrite(row, e);
             return;
         }
+        self.not_current(e, &written);
+    }
+
+    /// A call named by no current spelling as written: a namespace's member
+    /// it does not hold, an old spelling, or a current one in the wrong
+    /// letter case. Read alike inside walk brackets and outside them.
+    fn not_current(&mut self, e: &mut MExpr, written: &str) {
+        let MExpr::Call { callee, args, at } = e else { return };
+        let (at, callee_at) = (*at, callee.at());
         // A namespace the language holds, with no such member.
         if let Some((ns, member)) = written.split_once('.')
             && table::NAMESPACES.contains(&ns)
@@ -494,21 +510,21 @@ impl<'s> Canon<'s> {
             return;
         }
         // An old spelling: refused with its rewrite.
-        if let Some(row) = table::by_canonical(&written) {
+        if let Some(row) = table::by_canonical(written) {
             if row.retired {
-                self.retired(row, &written, at);
+                self.retired(row, written, at);
             } else {
-                self.old_call(row, &written, args, at, callee_at);
+                self.old_call(row, written, args, at, callee_at);
             }
             return;
         }
         // A core word or a namespace in the wrong letter case.
-        if let Some(row) = table::SPELLINGS.iter().find(|s| !s.old_only && s.current.eq_ignore_ascii_case(&written)) {
+        if let Some(row) = table::SPELLINGS.iter().find(|s| !s.old_only && s.current.eq_ignore_ascii_case(written)) {
             // `list.sum(xs)` is the retired `List.sum`: its own refusal, read
             // into the tree that names it so the checker can type it, never
             // a rename to the retired name.
             if row.retired {
-                self.retired(row, &written, at);
+                self.retired(row, written, at);
                 self.rewrite(row, e);
                 return;
             }
