@@ -40,18 +40,10 @@ channel = only(chat-[ch:Channels WHERE ch.Name == "ops"]->)
 
 ### first
 
-`first(list)` → `T | absent` — needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or `sort` it. Refused otherwise (the message points at `only` when the source is really a single-match lookup).
+`first(list)` → `T | absent` — needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or sort it by its type (`Text.sort`, `Number.sort`). Refused otherwise (the message points at `only` when the source is really a single-match lookup).
 
 ```
 newest = first(crm-[c:Companies ORDER BY c.`Created At` DESC]->.Name)
-```
-
-### sort
-
-`sort(list)` / `sort(list, { order: "desc" })` / `sort(list, (r) => r.score)` / `sort(list, (r) => r.score, { order: "desc" })` → the same members in order, always present (commutative — reads any order in). Plain values sort by themselves; a list of records or dicts takes a key function reading one field. The settings record is last, and `"asc"` is the default order.
-
-```
-ranked = sort(rows, (r) => r.score, { order: "desc" })
 ```
 
 ### map
@@ -76,7 +68,7 @@ kept = filter(lines, (t) => { return Text.length(t) > 0 })
 
 ### reduce
 
-`reduce(list, f, start)` → whatever `f` last returned, always present when `start` is. Needs an ordered list: a walk answers a set, in no order, so `sort` it or put an `ORDER BY` on the hop. `f` is `(carried, member) => { … }` and must `return` the next carried value.
+`reduce(list, f, start)` → whatever `f` last returned, always present when `start` is. Needs an ordered list: a walk answers a set, in no order, so sort it by its type (`Number.sort`, `Text.sort`) or put an `ORDER BY` on the hop. `f` is `(carried, member) => { … }` and must `return` the next carried value.
 
 ```
 total = reduce(lines, (carried, t) => { return carried + Text.length(t) }, 0)
@@ -137,7 +129,7 @@ leftover = amount % batch_size
 Indexing, by what you index. `xs[n]` → `T | absent` — a number index into a list, needing an ordered sequence exactly as `first` does (refused otherwise). A list literal is a tuple, so `[a, b][0]` reads the first slot exactly and is always present. `d.k` → present when `k` is one of the dict's own written keys (a typo is refused with a did-you-mean). `d[key]` → `T | absent` when the key is computed at run time, or when the dict's per-key shape isn't known (a system value, a `List.groupBy`/`List.keyBy` result — its keys are data, not declarations).
 
 ```
-top    = sort(names)[0]
+top    = Text.sort(names)[0]
 copy   = { intro: "Welcome", body: "…" }
 bucket = copy.intro
 ```
@@ -210,10 +202,10 @@ line = Text.concat(msg.From, " — ", msg.Subject)
 
 ### Text.join
 
-`Text.join(list, separator)` → `text`, always present — the separator is text written in place (`", "`), never a name or a template. Needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or `sort` it (a relationship the source keeps in order needs neither); refused otherwise naming the fix. Over a bound block it joins what the iterations returned.
+`Text.join(list, separator)` → `text`, always present — the separator is text written in place (`", "`), never a name or a template. Needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or sort it (`Text.sort`; a relationship the source keeps in order needs neither); refused otherwise naming the fix. Over a bound block it joins what the iterations returned.
 
 ```
-roster = Text.join(sort(co-[t:Team]->.Name), ", ")
+roster = Text.join(Text.sort(co-[t:Team]->.Name), ", ")
 ```
 
 ### Text.chunks
@@ -560,7 +552,7 @@ known = List.includes(["won", "lost"], deal.Stage)
 `List.last(list)` → `T | absent` — the same ordering requirement as `first`, reading the other end.
 
 ```
-oldest = List.last(sort(co-[o:Orders]->.`Placed At`))
+oldest = List.last(DateTime.sort(co-[o:Orders]->.`Placed At`))
 ```
 
 ### List.from
@@ -581,7 +573,7 @@ Tags: List.compact("inbound", region, [`Sub Tag`])
 
 ### List.groupBy
 
-`List.groupBy(list, key)` → a dict of lists, always present — files each member under the key its function answers. The values carry the members' own shape (a dict literal's fields read straight off a group); the keys are data, so a lookup with `by[key]` is always `T | absent` even against a literal string. `Dict.keys(by)` lists the keys and `Dict.entries(by)` each key with its group, in no order: `sort` them for a line per key (patterns#group-and-count).
+`List.groupBy(list, key)` → a dict of lists, always present — files each member under the key its function answers. The values carry the members' own shape (a dict literal's fields read straight off a group); the keys are data, so a lookup with `by[key]` is always `T | absent` even against a literal string. `Dict.keys(by)` lists the keys and `Dict.entries(by)` each key with its group, in no order: sort them (`Text.sort`) for a line per key (patterns#group-and-count).
 
 ```
 by = List.groupBy(rows, (r) => { return r.thesis })
@@ -597,21 +589,21 @@ byId = List.keyBy(co-[p:People]->, (p) => { return p.Email })
 
 ### List.distinct
 
-`List.distinct(list)` → a list, always present — each member once, two members the same when `==` says so. The members are plain values (text, numbers, dates): a walk already reaches each record once. Each is kept where it first appears, so an ordered list stays in order; a walk's members, which come in no order, stay in none, and need a `sort` before `first`, `Text.join` or `reduce`.
+`List.distinct(list)` → a list, always present — each member once, two members the same when `==` says so. The members are plain values (text, numbers, dates): a walk already reaches each record once. Each is kept where it first appears, so an ordered list stays in order; a walk's members, which come in no order, stay in none, and need a sort by their type (`Text.sort`, `Number.sort`) before `first`, `Text.join` or `reduce`.
 
 ```
-owners = sort(List.distinct(map(open, (t) => t.Assignee ?? "Unassigned")))
+owners = Text.sort(List.distinct(map(open, (t) => t.Assignee ?? "Unassigned")))
 ```
 
 ## Dict
 
 ### Dict.keys
 
-`Dict.keys(dict)` → a list of `text`, always present — each key once, in no order (a dict holds its keys as a set, as a walk answers its records). `sort` it before `first`, `Text.join` or `reduce`; each is refused on it unsorted.
+`Dict.keys(dict)` → a list of `text`, always present — each key once, in no order (a dict holds its keys as a set, as a walk answers its records). Sort it (`Text.sort`) before `first`, `Text.join` or `reduce`; each is refused on it unsorted.
 
 ```
 by    = List.groupBy(open, (t) => t.Assignee ?? "Unassigned")
-lines = map(sort(Dict.keys(by)), (k) => "${k}: ${count(by[k] ?? [])}")
+lines = map(Text.sort(Dict.keys(by)), (k) => "${k}: ${count(by[k] ?? [])}")
 ```
 
 ### Dict.values
@@ -624,10 +616,10 @@ largest = Number.largest(map(Dict.values(by), (g) => count(g)))
 
 ### Dict.entries
 
-`Dict.entries(dict)` → a list of `{ key, value }`, always present, in no order — each key with its value, read as `e.key` and `e.value` (`e.value` always present). `sort` by the key for an order.
+`Dict.entries(dict)` → a list of `{ key, value }`, always present, in no order — each key with its value, read as `e.key` and `e.value` (`e.value` always present). Sort by the key for an order (`Text.sort(entries, (e) => e.key)`).
 
 ```
-lines = map(sort(Dict.entries(by), (e) => e.key), (e) => "${e.key}: ${count(e.value)}")
+lines = map(Text.sort(Dict.entries(by), (e) => e.key), (e) => "${e.key}: ${count(e.value)}")
 ```
 
 ## File

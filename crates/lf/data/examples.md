@@ -341,11 +341,11 @@ search: sort order before join reduce first last fold ordered list set unordered
 
 ```body
 names = m-[a:Attachments]-> { return a.Name }
-line  = Text.join(sort(names), ", ")
-top   = first(sort(names))
+line  = Text.join(Text.sort(names), ", ")
+top   = first(Text.sort(names))
 ```
 
-A walk answers a set, in no order, so `Text.join`, `reduce` and `first` need `sort` or `ORDER BY` first.
+A walk answers a set, in no order, so `Text.join`, `reduce` and `first` need a sort by their type (`Text.sort`, `Number.sort`) or `ORDER BY` first.
 
 ### count-records
 
@@ -365,7 +365,7 @@ search: group by count per key groupby tally breakdown one line per summary buck
 ```body
 authors = gh-[r:Repositories WHERE r.Name == "api"]->-[i:Issues WHERE i.State == "open"]-> { return i.Author }
 by      = List.groupBy(authors, (a) => a)
-lines   = map(sort(Dict.keys(by)), (a) => "${a}: ${count(by[a])}")
+lines   = map(Text.sort(Dict.keys(by)), (a) => "${a}: ${count(by[a])}")
 ```
 
 A dict's keys come in no order, so sort them before joining or taking the first.
@@ -377,7 +377,7 @@ search: dict dictionary keys values entries iterate list object map pairs
 
 ```body
 by    = List.groupBy(m-[:Attachments]->, (a) => a.`Content Type`)
-kinds = sort(Dict.keys(by))
+kinds = Text.sort(Dict.keys(by))
 lines = map(Dict.entries(by), (e) => "${e.key}: ${count(e.value)}")
 ```
 

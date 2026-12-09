@@ -790,6 +790,59 @@ mod tests {
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
+    /// Numbers, text and dates rank alike under the old sort and the typed
+    /// one, so the upgrade renames them unasked, plain, ordered and keyed,
+    /// and moves the pin.
+    #[test]
+    fn a_number_sort_is_renamed_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let sorts = |body: &str| format!("function go(xs: <number[]>, ys: <text[]>, ds: <date[]>) {{\n{body}\n}}\n");
+        let source = sorts("  a = sort(xs, { order: \"desc\" })\n  b = sort(ys)\n  c = sort(ds)\n  d = sort(ys, (y) => Text.length(y))\n  return [a, b, c, d]");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(
+            upgraded.source,
+            sorts("  a = Number.sort(xs, { order: \"desc\" })\n  b = Text.sort(ys)\n  c = Date.sort(ds)\n  d = Number.sort(ys, (y) => Text.length(y))\n  return [a, b, c, d]")
+        );
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// The old sort compared date and times as text, which can order them
+    /// differently (a `+01:00` offset, a fraction of a second): the rename
+    /// waits for `--all`, and the pin with it.
+    #[test]
+    fn a_datetime_sort_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let times = |body: &str| format!("function go(ts: <datetime[]>) {{\n{body}\n}}\n");
+        let source = times("  s = sort(ts)\n  return s");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            left,
+            ["the retired spelling `sort` of a list of date and times is written `DateTime.sort`; the old call compared them as text, which can order them differently, so `listen-fire upgrade --all` applies it"]
+        );
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, times("  s = DateTime.sort(ts)\n  return s"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+    }
+
+    /// Members the checker does not know: what replaces the old sort is the
+    /// author's to choose, even with `--all`.
+    #[test]
+    fn a_sort_of_unknown_members_is_left_for_the_author() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = "function go(j: <json>) {\n  s = sort(j.items)\n  return s\n}\n";
+        for all in [false, true] {
+            let upgraded = upgrade_source(source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            assert_eq!(upgraded.remaining.len(), 1, "{:?}", upgraded.remaining);
+            assert!(upgraded.remaining[0].message.starts_with("the retired spelling `sort` is replaced by `Number.sort`"), "{}", upgraded.remaining[0].message);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        }
+    }
+
     /// The old call over dates never answered a date; `Date.earliest`
     /// answers a date, so the rename waits for `--all`, and the pin with it.
     #[test]
