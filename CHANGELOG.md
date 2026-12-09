@@ -59,6 +59,7 @@ A release of the 0.16 key: it adds, and it changes what a waiting run is checked
 - `createEmbeddedHost` refuses two modules with one adapter type, naming both. It used to keep the last one.
 - `listen-fire check`, `run` and `install` refuse a module whose lock entry needs a newer adapter protocol than this listen-fire speaks. `install` refuses it before fetching anything.
 - Every `listen-fire` command that reads `lf.lock` refuses one that is a link.
+- `listen-fire init` no longer writes its example program through a `movements` folder that is a link. It says so and writes the rest.
 - `loadComponentBytes` (`@listen-fire/module-kit`) loads a WebAssembly component from bytes.
 - A failed `check` or `run` for an adapter that nothing supplies now adds a hint to run `listen-fire add`.
 - `add`, `install`, `update` and `remove` in one project wait for one another. `add` asks its question before it takes its turn.
