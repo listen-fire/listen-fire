@@ -22,6 +22,7 @@ use crate::catalog::{ConnectionSchemas, Described, catalog_of, connections_of};
 use crate::member_walk::{Walk, Walker, position_arg_options};
 use crate::externals::{External, RunningExternal, needed_externals, rpc_in, scan_externals, start_externals};
 use crate::json::Js;
+use crate::lfjson::Found;
 use crate::project::Project;
 use crate::refinements::{InstanceChain, Refining, refine_instance_schema};
 use crate::protocol::shape_error;
@@ -509,12 +510,37 @@ pub fn missing_line(m: &MissingCredential) -> String {
     format!("{}:{}:{} error MISSING_CREDENTIAL {}", m.file.display(), m.line, m.column, m.message)
 }
 
+/// A problem with the installed modules, as `check` words it.
+fn installed_line(f: &crate::installed::Finding) -> String {
+    let warning = match f.severity {
+        crate::installed::Severity::Error => "",
+        crate::installed::Severity::Warning => "warning: ",
+    };
+    format!("{}: {warning}{} ({})", crate::installed::LOCK_FILE, f.refusal.message, f.refusal.code)
+}
+
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
 pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<i32, String> {
+    // Read before anything scans the project's modules, which stops on a lock it cannot read.
+    let installed = crate::installed::check_installed(&project.root);
+    let installed_errors = installed.iter().filter(|f| f.severity == crate::installed::Severity::Error).count();
+    if json {
+        if installed_errors > 0 {
+            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed }), 1);
+        }
+    } else {
+        for f in &installed {
+            writeln!(out, "{}", installed_line(f)).map_err(|e| e.to_string())?;
+        }
+        if installed_errors > 0 {
+            writeln!(out, "{installed_errors} error(s) in {}/", crate::installed::MODULES_DIR).map_err(|e| e.to_string())?;
+            return Ok(1);
+        }
+    }
     let checking = match open_checking(project).await? {
         Opened::MissingCredentials(missing) => {
             if json {
-                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], &missing), 1);
+                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed }), 1);
             }
             for m in &missing {
                 writeln!(out, "{}", missing_line(m)).map_err(|e| e.to_string())?;
@@ -539,7 +565,7 @@ pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<
     }
     let code = if errors > 0 { 1 } else { 0 };
     if json {
-        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, &[]), code);
+        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed }), code);
     }
     writeln!(out, "{} file(s), {errors} error(s)", checking.files.len()).map_err(|e| e.to_string())?;
     Ok(code)

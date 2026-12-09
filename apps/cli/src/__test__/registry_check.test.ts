@@ -1,0 +1,148 @@
+// `listen-fire check` verifies lf-modules/ against lf.lock first, with no network,
+// and reports each problem as a finding of lf.lock. The lock file and the folder
+// are laid by hand here; `add` and `install` have their own tests.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { lf } from './example';
+
+const BYTES_A = Buffer.from('module bytes A');
+const BYTES_B = Buffer.from('module bytes B, not the pinned ones');
+
+const sha = (bytes: Buffer) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+
+function manifest(name: string): Record<string, unknown> {
+  return { name, version: '0.14.0', protocol: 2, protocolMinor: 0, runs: 'component', reaches: ['api.example.com'] };
+}
+
+function locked(name: string, pinned: Buffer): Record<string, unknown> {
+  const short = name.split('/')[1];
+  return {
+    checksum: sha(pinned),
+    digest: 'sha256:aa',
+    manifest: manifest(name),
+    range: '0.14',
+    source: `ghcr.io/listen-fire/modules/${short}`,
+    version: '0.14.0',
+  };
+}
+
+function writeLock(dir: string, modules: Record<string, Record<string, unknown>>, lockVersion = 1): void {
+  writeFileSync(join(dir, 'lf.lock'), `${JSON.stringify({ lockVersion, modules }, null, 2)}\n`);
+}
+
+function writeFolder(dir: string, name: string, bytes: Buffer): void {
+  const folder = join(dir, 'lf-modules', name);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(manifest(name)));
+  writeFileSync(join(folder, 'module.wasm'), bytes);
+}
+
+function newProject(): string {
+  const parent = mkdtempSync(join(tmpdir(), 'lf-registry-check-'));
+  assert.equal(lf(parent, 'init', 'proj').code, 0);
+  return join(parent, 'proj');
+}
+
+function withImport(dir: string): void {
+  mkdirSync(join(dir, 'movements'), { recursive: true });
+  writeFileSync(join(dir, 'movements/uses.mvt'), 'import { `@lf/airtable` as airtable } from adapters\n');
+}
+
+interface Diagnostic {
+  code: string;
+  severity: string;
+  file: string;
+  message: string;
+}
+
+function diagnostics(dir: string): { code: number; ok: boolean; found: Diagnostic[] } {
+  const run = lf(dir, 'check', '--json');
+  const doc: { ok: boolean; diagnostics: Diagnostic[] } = JSON.parse(run.out);
+  return { code: run.code, ok: doc.ok, found: doc.diagnostics };
+}
+
+test('check reports an altered installed module and starts nothing', () => {
+  const dir = newProject();
+  writeLock(dir, { '@lf/airtable': locked('@lf/airtable', BYTES_A) });
+  writeFolder(dir, '@lf/airtable', BYTES_B);
+  withImport(dir);
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /^lf\.lock: .*MODULE_CHECKSUM_MISMATCH.*$/m);
+  assert.match(run.out, /^lf\.lock: .*listen-fire install.*\(MODULE_CHECKSUM_MISMATCH\)$/m);
+  assert.match(run.out, /^1 error\(s\) in lf-modules\/$/m);
+  const lines = run.out.split('\n').filter((line) => line !== '');
+  assert.equal(lines.length, 2, `only the finding and the count, nothing from a module: ${run.out}`);
+});
+
+test('check --json lists each problem as a diagnostic of lf.lock', () => {
+  const dir = newProject();
+  writeLock(dir, { '@lf/airtable': locked('@lf/airtable', BYTES_A), '@lf/slack': locked('@lf/slack', BYTES_A) });
+  writeFolder(dir, '@lf/airtable', BYTES_B);
+  const { code, ok, found } = diagnostics(dir);
+  assert.equal(code, 1);
+  assert.equal(ok, false);
+  assert.deepEqual(found.map((d) => d.code).sort(), ['MODULE_CHECKSUM_MISMATCH', 'MODULE_NOT_INSTALLED']);
+  for (const d of found) {
+    assert.equal(d.severity, 'error');
+    assert.ok(d.file.endsWith('lf.lock'), d.file);
+  }
+});
+
+test('a stray folder is a warning and check still passes', () => {
+  const dir = newProject();
+  writeFolder(dir, '@lf/stray', BYTES_A);
+  writeLock(dir, {});
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^lf\.lock: warning: .*\(MODULE_NOT_LOCKED\)$/m);
+  const json = diagnostics(dir);
+  assert.equal(json.code, 0);
+  assert.equal(json.ok, true);
+  assert.deepEqual(json.found.map((d) => [d.code, d.severity]), [['MODULE_NOT_LOCKED', 'warning']]);
+});
+
+test('an unknown lock format is refused by name', () => {
+  const dir = newProject();
+  writeLock(dir, {}, 2);
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /^lf\.lock: .*\(LOCK_FORMAT_UNKNOWN\)$/m);
+  const json = diagnostics(dir);
+  assert.equal(json.code, 1);
+  assert.deepEqual(json.found.map((d) => d.code), ['LOCK_FORMAT_UNKNOWN']);
+  assert.ok(json.found[0]?.file.endsWith('lf.lock'));
+});
+
+test('a lock file that is not JSON is refused by name', () => {
+  const dir = newProject();
+  writeFileSync(join(dir, 'lf.lock'), 'this is not json');
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /^lf\.lock: .*\(LOCK_UNREADABLE\)$/m);
+  assert.deepEqual(diagnostics(dir).found.map((d) => d.code), ['LOCK_UNREADABLE']);
+});
+
+test('two modules that would be connected under one name are refused', () => {
+  const dir = newProject();
+  writeLock(dir, { '@lf/airtable': locked('@lf/airtable', BYTES_A), '@other/airtable': locked('@other/airtable', BYTES_A) });
+  writeFolder(dir, '@lf/airtable', BYTES_A);
+  writeFolder(dir, '@other/airtable', BYTES_A);
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /^lf\.lock: @other\/airtable would be connected as "airtable", a name @lf\/airtable already has in this project\. Remove one of them first\. \(MODULE_NAME_TAKEN\)$/m);
+});
+
+test('a project without lf.lock checks as before', () => {
+  const dir = newProject();
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(run.out, '1 file(s), 0 error(s)\n');
+  assert.deepEqual(JSON.parse(lf(dir, 'check', '--json').out), { ok: true, files: 1, errors: 0, diagnostics: [] });
+});

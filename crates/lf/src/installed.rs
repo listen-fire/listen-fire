@@ -408,21 +408,18 @@ impl Installed {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Severity {
     Error,
     Warning,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub refusal: Refusal,
     pub severity: Severity,
 }
 
-#[allow(dead_code)]
 fn is_partial(name: &str) -> bool {
     name.starts_with(".partial-")
 }
@@ -430,7 +427,6 @@ fn is_partial(name: &str) -> bool {
 /// The `<scope>/<name>` of every folder under `lf-modules/`, `.partial-*`
 /// ignored. A symbolic link is never a module folder, so nothing that walks
 /// this list can reach outside the project through one.
-#[allow(dead_code)]
 fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
     let base = root.join(MODULES_DIR);
     let mut found = Vec::new();
@@ -447,7 +443,6 @@ fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
 
 /// Names of the folders directly inside `dir` (links excluded), sorted; none
 /// when `dir` does not exist.
-#[allow(dead_code)]
 fn real_folders(dir: &Path, shown: &str) -> Result<Vec<String>, Refusal> {
     let mut names = Vec::new();
     for (name, kind) in entries(dir, shown)? {
@@ -460,7 +455,6 @@ fn real_folders(dir: &Path, shown: &str) -> Result<Vec<String>, Refusal> {
 
 /// Entries of a folder with their own file type (a link is not followed),
 /// sorted; none when the folder does not exist.
-#[allow(dead_code)]
 fn entries(dir: &Path, shown: &str) -> Result<Vec<(String, std::fs::FileType)>, Refusal> {
     let reader = match std::fs::read_dir(dir) {
         Ok(reader) => reader,
@@ -477,8 +471,28 @@ fn entries(dir: &Path, shown: &str) -> Result<Vec<(String, std::fs::FileType)>, 
     Ok(found)
 }
 
+/// A refusal for each module whose connection name an earlier module in the lock already has.
+fn name_clashes(modules: &[Installed]) -> Vec<Refusal> {
+    let mut first_with: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut clashes = Vec::new();
+    for module in modules {
+        match first_with.get(module.external_name.as_str()) {
+            Some(other) => clashes.push(Refusal {
+                code: "MODULE_NAME_TAKEN",
+                message: format!(
+                    "{} would be connected as \"{}\", a name {other} already has in this project. Remove one of them first.",
+                    module.name, module.external_name
+                ),
+            }),
+            None => {
+                first_with.insert(&module.external_name, &module.name);
+            }
+        }
+    }
+    clashes
+}
+
 /// Every lock entry verified, plus a warning for each folder the lock does not name.
-#[allow(dead_code)]
 pub fn check_installed(root: &Path) -> Vec<Finding> {
     let error = |refusal| Finding { refusal, severity: Severity::Error };
     let modules = match installed_modules(root) {
@@ -486,6 +500,7 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
         Err(refusal) => return vec![error(refusal)],
     };
     let mut findings: Vec<Finding> = modules.iter().filter_map(|m| m.verify().err()).map(error).collect();
+    findings.extend(name_clashes(&modules).into_iter().map(error));
     let locked: BTreeSet<&str> = modules.iter().map(|m| m.name.as_str()).collect();
     let on_disk = match folders_on_disk(root) {
         Ok(on_disk) => on_disk,
@@ -1129,5 +1144,20 @@ mod tests {
         assert!(root.join("lf-modules/@lf/slack/lf-module.json").exists());
         let lock = Lock::read(&root).unwrap().unwrap();
         assert_eq!(lock.modules.keys().collect::<Vec<_>>(), vec!["@lf/slack"]);
+    }
+
+    #[test]
+    fn two_modules_with_one_connection_name_are_refused() {
+        let root = project_with_airtable();
+        let mut lock = Lock::read(&root).unwrap().unwrap();
+        lock.modules.insert("@other/airtable".into(), locked_airtable());
+        lock.write(&root).unwrap();
+        let taken: Vec<Finding> = check_installed(&root).into_iter().filter(|f| f.refusal.code == "MODULE_NAME_TAKEN").collect();
+        assert_eq!(taken.len(), 1, "{taken:?}");
+        assert_eq!(taken[0].severity, Severity::Error);
+        assert_eq!(
+            taken[0].refusal.message,
+            "@other/airtable would be connected as \"airtable\", a name @lf/airtable already has in this project. Remove one of them first."
+        );
     }
 }

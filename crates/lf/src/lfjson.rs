@@ -56,8 +56,33 @@ fn missing_diagnostic(m: &MissingCredential) -> Js {
     })
 }
 
-pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], missing: &[MissingCredential]) -> Js {
-    let mut diagnostics: Vec<Js> = missing.iter().map(missing_diagnostic).collect();
+/// What a check found besides its files' diagnostics.
+pub struct Found<'a> {
+    /// The project's folder, whose `lf.lock` the installed findings are filed under.
+    pub project_root: &'a std::path::Path,
+    pub missing: &'a [MissingCredential],
+    pub installed: &'a [crate::installed::Finding],
+}
+
+/// A problem with the installed modules, filed under `lf.lock` because that is what they are checked against.
+fn installed_diagnostic(project_root: &std::path::Path, f: &crate::installed::Finding) -> Js {
+    let span = obj! { "line" => num(1), "column" => num(1), "endLine" => num(1), "endColumn" => num(1) };
+    Js::Obj(obj! {
+        "code" => Js::str(f.refusal.code),
+        "severity" => Js::str(match f.severity {
+            crate::installed::Severity::Error => "error",
+            crate::installed::Severity::Warning => "warning",
+        }),
+        "file" => Js::str(project_root.join(crate::installed::LOCK_FILE).display().to_string()),
+        "span" => Js::Obj(span),
+        "message" => Js::str(&f.refusal.message),
+        "fixes" => Js::Arr(Vec::new()),
+    })
+}
+
+pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], found: Found<'_>) -> Js {
+    let mut diagnostics: Vec<Js> = found.installed.iter().map(|f| installed_diagnostic(found.project_root, f)).collect();
+    diagnostics.extend(found.missing.iter().map(missing_diagnostic));
     for (path, found) in files {
         diagnostics.extend(found.iter().map(|d| diagnostic(&path.display().to_string(), d)));
     }
