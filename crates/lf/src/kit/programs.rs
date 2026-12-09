@@ -81,6 +81,13 @@ struct Shapes {
     /// Readable collections only: name and target.
     collections: Vec<(String, String)>,
     writable: Vec<String>,
+    /// Targets of collections and edges a program can listen to but not read: what a webhook or a poll delivers.
+    listened: Vec<String>,
+}
+
+/// Can be listened to and cannot be read: what only a listen reaches.
+fn only_listened(entry: &Js) -> bool {
+    Js::is_false(entry.get("readable")) && Js::is_true(entry.get("listenable"))
 }
 
 /// From `modules show <module> --json`, for a module that describes its own types.
@@ -90,10 +97,13 @@ pub fn read_plan_of_module(show: &Js) -> Result<ReadPlan, String> {
         let why = show.get("schema").and_then(|s| s.get("why")).and_then(Js::as_str).map(|why| format!(": {why}")).unwrap_or_default();
         return Err(format!("the module's types were not read from the module (schema.source is {}){why}", source.unwrap_or("missing")));
     }
-    let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![] };
+    let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![], listened: vec![] };
     for record in list(show, "records")? {
         let name = text(record, "name", "a record")?;
         let fields = list(record, "fields")?.iter().map(|f| text(f, "name", "a field")).collect::<Result<_, _>>()?;
+        for edge in list(record, "edges")?.iter().filter(|e| only_listened(e)) {
+            shapes.listened.push(text(edge, "target", "an edge")?);
+        }
         let edges = list(record, "edges")?
             .iter()
             .filter(|e| !Js::is_false(e.get("readable")))
@@ -101,6 +111,9 @@ pub fn read_plan_of_module(show: &Js) -> Result<ReadPlan, String> {
             .collect::<Result<_, String>>()?;
         shapes.order.push(name.clone());
         shapes.types.insert(name, TypeShape { fields, edges });
+    }
+    for collection in list(show, "collections")?.iter().filter(|c| only_listened(c)) {
+        shapes.listened.push(text(collection, "target", "a collection")?);
     }
     for collection in list(show, "collections")?.iter().filter(|c| !Js::is_false(c.get("readable"))) {
         shapes.collections.push((text(collection, "name", "a collection")?, text(collection, "target", "a collection")?));
@@ -127,13 +140,18 @@ pub fn read_plan_of_catalog(snapshot: &Js, adapter: &str) -> Result<ReadPlan, St
         ([], None) => return Err(format!("the catalog's {adapter} has no schema for the credential {CREDENTIAL}")),
         (many, _) => return Err(format!("the catalog's {adapter} describes {} connections besides the credential {CREDENTIAL}'s own; the kit expected at most one", many.len())),
     };
-    let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![] };
+    let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![], listened: vec![] };
     if let Some(Js::Obj(positions)) = schema.get("positions") {
         for (name, position) in positions {
             let fields = match position.get("properties") {
                 Some(Js::Obj(properties)) => properties.keys().cloned().collect(),
                 _ => vec![],
             };
+            if let Some(Js::Obj(edges)) = position.get("edges") {
+                for (_, edge) in edges.iter().filter(|(_, e)| only_listened(e)) {
+                    shapes.listened.push(text(edge, "target", "an edge")?);
+                }
+            }
             let edges = match position.get("edges") {
                 Some(Js::Obj(edges)) => edges
                     .iter()
@@ -147,6 +165,9 @@ pub fn read_plan_of_catalog(snapshot: &Js, adapter: &str) -> Result<ReadPlan, St
         }
     }
     if let Some(Js::Obj(collections)) = schema.get("collections") {
+        for (_, collection) in collections.iter().filter(|(_, c)| only_listened(c)) {
+            shapes.listened.push(text(collection, "target", "a collection")?);
+        }
         for (name, collection) in collections.iter().filter(|(_, c)| !Js::is_false(c.get("readable"))) {
             shapes.collections.push((name.clone(), text(collection, "target", "a collection")?));
         }
@@ -203,9 +224,12 @@ fn plan_of(shapes: &Shapes) -> ReadPlan {
             CollectionRead { name: name.clone(), record }
         })
         .collect();
+    // The kit does not exercise listening, so a type only a listen reaches has no link a program could be asked to follow.
+    let listened = reachable_from(shapes, shapes.listened.iter().map(String::as_str));
     let mut unfollowed = Vec::new();
     for type_name in &shapes.order {
         let why = match reached.get(type_name.as_str()) {
+            None if listened.contains(type_name.as_str()) => continue,
             None => format!("no collection reaches {type_name}"),
             Some((_, hops)) if *hops >= MOST_HOPS => format!("{type_name} is more than {MOST_HOPS} links from every collection"),
             Some(_) => continue,
@@ -215,6 +239,20 @@ fn plan_of(shapes: &Shapes) -> ReadPlan {
         }
     }
     ReadPlan { collections, writable: shapes.writable.clone(), unfollowed }
+}
+
+/// Every type reached from `starts` along readable edges, the starts included.
+fn reachable_from<'a>(shapes: &'a Shapes, starts: impl Iterator<Item = &'a str>) -> std::collections::HashSet<&'a str> {
+    let mut seen: std::collections::HashSet<&str> = starts.collect();
+    let mut queue: VecDeque<&str> = seen.iter().copied().collect();
+    while let Some(type_name) = queue.pop_front() {
+        for (_, target) in shapes.types.get(type_name).map(|shape| shape.edges.as_slice()).unwrap_or_default() {
+            if seen.insert(target.as_str()) {
+                queue.push_back(target.as_str());
+            }
+        }
+    }
+    seen
 }
 
 fn record_read(shapes: &Shapes, reached: &HashMap<&str, (Expander, usize)>, type_name: &str, hops: usize) -> RecordRead {
@@ -429,6 +467,27 @@ mod tests {
         assert_eq!(d.type_name, "D");
         assert!(d.links.is_empty());
         assert_eq!(plan.unfollowed.iter().map(|u| u.why.as_str()).collect::<Vec<_>>(), vec!["D is more than 3 links from every collection"]);
+    }
+
+    #[test]
+    fn a_type_only_listening_reaches_has_no_link_to_follow() {
+        let doc = r#"{"schema":{"source":"module"},
+            "collections":[{"name":"Things","target":"Thing","readable":true},{"name":"Change","target":"Change","readable":false,"listenable":true}],
+            "records":[
+              {"name":"Thing","fields":[],"edges":[]},
+              {"name":"Change","fields":[],"edges":[{"name":"Record","target":"Row","readable":true}]},
+              {"name":"Row","fields":[],"edges":[{"name":"Table","target":"Table","readable":true}]},
+              {"name":"Table","fields":[],"edges":[]},
+              {"name":"Note","fields":[],"edges":[{"name":"Thing","target":"Thing","readable":true}]}],
+            "writes":[]}"#;
+        let plan = read_plan_of_module(&show(doc)).unwrap();
+        let unfollowed: Vec<String> = plan.unfollowed.iter().map(|u| format!("{} {}: {}", u.type_name, u.link, u.why)).collect();
+        assert_eq!(unfollowed, vec!["Note Thing: no collection reaches Note".to_string()]);
+
+        let snapshot = r#"{"adapters":{"at":{"package":"@lf/at","schemas":{"kit_test":{
+            "positions":{"Thing":{"properties":{},"edges":{"Changes":{"target":"Change","readable":false,"listenable":true}}},"Change":{"properties":{},"edges":{"Record":{"target":"Thing"}}}},
+            "collections":{"Things":{"target":"Thing"}},"writableRoots":{}}}}}}"#;
+        assert!(read_plan_of_catalog(&show(snapshot), "at").unwrap().unfollowed.is_empty());
     }
 
     #[test]
