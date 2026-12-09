@@ -106,7 +106,8 @@ pub enum OneValue {
 /// Text with a type of its own, which it keeps where it is read as itself
 /// rather than as the text a call wrote of it: an option of a set (a
 /// comparison with text outside the set is refused), or a value an owner
-/// checks (where another owner's type is taken, it is refused).
+/// checks (where another owner's type is taken, it is refused or, as a
+/// plugin's argument, warned about).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
     Option,
@@ -126,7 +127,7 @@ impl Kept {
     pub fn refused(self) -> &'static str {
         match self {
             Kept::Option => "in a comparison with text outside its options",
-            Kept::Owned => "where another owner's type is taken, as a plugin's argument may be",
+            Kept::Owned => "where another owner's type is taken (a function's parameter, a declared write target), and warned about as a plugin's argument",
         }
     }
 }

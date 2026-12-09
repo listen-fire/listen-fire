@@ -229,3 +229,19 @@ fn file_from_in_a_write_body_takes_text() {
     assert_eq!(fixed, program("Number.toText(digest)"));
     assert_eq!(told(&fixed), vec![], "{fixed}");
 }
+
+/// An option bound to a name keeps its type there, and so does one read
+/// inside a closure: the rewrite is asked in both.
+#[test]
+fn text_from_of_an_option_through_a_binding_or_a_closure_is_asked() {
+    for body in [
+        "  co-[o:Orders]-> {\n    s = o.Status\n    u = Text.from(s)\n  }",
+        "  os = co-[:Orders]->\n  x = map(os, (o) => Text.from(o.Status))",
+    ] {
+        let source = slot(body);
+        let d = once(body, &source);
+        assert_eq!(d.code, "MOV_V5_SPELLING", "{body}");
+        assert!(!is_safe(&d), "{body}: {}", d.message);
+        assert!(d.message.contains("an option") && d.message.contains("the value keeps its type") && d.message.ends_with("`listen-fire upgrade --all` applies it"), "{body}: {}", d.message);
+    }
+}
