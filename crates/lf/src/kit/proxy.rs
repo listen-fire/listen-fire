@@ -86,6 +86,8 @@ struct State {
     slowed_read: bool,
     slowed_write: bool,
     fixed_wait_sent: bool,
+    /// The side of the program running: a slow down with a fixed wait slows its first request of that side.
+    program: Side,
     refused_as_not_signed_in: bool,
     /// Live mode: a write is answered by the proxy itself and never passed on.
     reads_only: bool,
@@ -119,6 +121,7 @@ impl Proxy {
             slowed_read: false,
             slowed_write: false,
             fixed_wait_sent: false,
+            program: Side::Reads,
             refused_as_not_signed_in: false,
             reads_only: false,
             refused: Vec::new(),
@@ -147,9 +150,15 @@ impl Proxy {
         self.state.borrow_mut().upstream = upstream;
     }
 
-    /// Also forgets which requests it has hit, so each program's run starts fresh.
+    /// Also forgets which requests it has hit, so each program's run starts fresh. The program is taken to read.
     pub fn trouble(&self, trouble: Option<Trouble>) {
+        self.trouble_program(trouble, Side::Reads);
+    }
+
+    /// `trouble`, for a program that reads (`Side::Reads`) or writes (`Side::Writes`).
+    pub fn trouble_program(&self, trouble: Option<Trouble>, program: Side) {
         let mut state = self.state.borrow_mut();
+        state.program = program;
         state.trouble = trouble;
         state.hit.clear();
         state.slowed_read = false;
@@ -208,8 +217,12 @@ fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict 
     let first_attempt = |state: &mut State| state.hit.insert((method.to_ascii_uppercase(), path.to_string()));
     match trouble {
         Trouble::SlowDown(declared) => {
-            // Each slowed request costs the run at least the wait the retry helper keeps, so a program is slowed once a side; a declared wait, which may be long, once in all.
+            // Each slowed request costs the run at least the wait the retry helper keeps, so a program is slowed once a side; a declared wait, which may be long, once in all,
+            // on the program's own side: a write program's first request is often the read of the account's types, and its write would never be slowed.
             let fixed_wait = declared.wait_seconds.is_some() && !mentions_seconds(&declared);
+            if fixed_wait && !on_side(&state.program) {
+                return Verdict::Pass;
+            }
             let already = match (fixed_wait, write) {
                 (true, _) => &mut state.fixed_wait_sent,
                 (false, false) => &mut state.slowed_read,
@@ -544,6 +557,26 @@ mod tests {
             assert_eq!(call(&proxy, "GET", "/b").await.unwrap().status, 200);
             assert_eq!(count.load(Ordering::SeqCst), 1);
             assert!(matches!(proxy.take()[0].answer, Answered::Troubled { status: 429, asked_wait: Some(wait), .. } if wait == Duration::from_secs(30)));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_slow_down_with_a_fixed_wait_slows_a_write_program_on_its_first_write() {
+        locally(async {
+            let (origin, count) = upstream().await;
+            let proxy = proxy_to(&origin, plain()).await;
+            let fixed = Trouble::SlowDown(SlowDownAnswer { status: 429, headers: Vec::new(), body: String::new(), wait_seconds: Some(30.0) });
+            proxy.trouble_program(Some(fixed.clone()), Side::Writes);
+            assert_eq!(call(&proxy, "GET", "/types").await.unwrap().status, 200, "the account's types read first is not slowed");
+            assert_eq!(call(&proxy, "POST", "/things").await.unwrap().status, 429);
+            assert_eq!(call(&proxy, "POST", "/things").await.unwrap().status, 200);
+            assert_eq!(call(&proxy, "PATCH", "/things/1").await.unwrap().status, 200, "one wait a program");
+            assert_eq!(count.load(Ordering::SeqCst), 3);
+            proxy.trouble_program(Some(fixed), Side::Reads);
+            assert_eq!(call(&proxy, "POST", "/things").await.unwrap().status, 200, "the read program is slowed on a read");
+            assert_eq!(call(&proxy, "GET", "/things").await.unwrap().status, 429);
+            assert_eq!(call(&proxy, "GET", "/things").await.unwrap().status, 200);
         })
         .await;
     }

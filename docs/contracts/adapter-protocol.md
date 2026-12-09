@@ -2252,7 +2252,7 @@ The kit refuses a key it does not know, and says which.
 - `onlyReads`: requests that look like writes but only read, such as a search sent as POST. Each is `{ "method": "POST", "path": "/v2/objects/{object}/records/query" }`. `{name}` stands for any one path segment, and the path may be the end of the whole path. The path must name at least one fixed word: one with none would match every request of its method, and the kit refuses it.
 - `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable's answer names no wait, but its documentation says to wait 30 seconds, so its module declares `waitSeconds: 30`.
   - With `{seconds}` in the answer, or with the plain 429, the kit slows the first read and the first write of each program, and asks for 1 second each time. It slows nothing else.
-  - A `waitSeconds` with no `{seconds}` anywhere slows only the first request of each program.
+  - A `waitSeconds` with no `{seconds}` anywhere slows one request of each program: the first read of the kit's read program, and the first write of each of your write programs.
 - `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
 - `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
 

@@ -94,7 +94,8 @@ impl Bench<'_> {
                 });
             }
         }
-        self.proxy.trouble(trouble);
+        let side = if program == programs::READ_FUNCTION { proxy::Side::Reads } else { proxy::Side::Writes };
+        self.proxy.trouble_program(trouble, side);
         let result = tool::run_program(self.tool, program).await;
         let exchanges = self.proxy.take();
         fake.stop().await;
