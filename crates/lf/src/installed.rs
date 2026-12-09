@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::http_out::hex;
 use crate::module_source::{is_digest, Address, Range};
+use crate::protocol::SPEAKS_MINOR;
 
 pub const LOCK_FILE: &str = "lf.lock";
 pub const LOCK_PARTIAL_FILE: &str = "lf.lock.partial";
@@ -17,6 +18,8 @@ pub const MODULES_DIR: &str = "lf-modules";
 pub const MANIFEST_FILE: &str = "lf-module.json";
 pub const COMPONENT_FILE: &str = "module.wasm";
 pub const LOCK_VERSION: u64 = 1;
+/// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
+pub const SPEAKS_MAJOR: u64 = 2;
 
 /// A refusal with the stable name tests and `check` match on.
 #[derive(Debug, Clone, PartialEq)]
@@ -506,7 +509,37 @@ pub fn short(checksum: &str) -> &str {
     hex.get(..12).unwrap_or(hex)
 }
 
+/// Whether this host speaks the protocol the module needs. A different question from whether the folder
+/// matches the lock: a lock can pin a module that verifies and still needs a newer host.
+pub fn protocol_refusal(manifest: &ModuleManifest) -> Option<Refusal> {
+    match manifest.runs {
+        Runs::Component { .. } | Runs::Remote { .. } => {}
+        Runs::Mcp { .. } => return None,
+    }
+    let major = manifest.protocol.unwrap_or(0);
+    let remedy = match major.cmp(&SPEAKS_MAJOR) {
+        std::cmp::Ordering::Less => format!("Add a later version of {}.", manifest.name),
+        std::cmp::Ordering::Equal if manifest.protocol_minor <= SPEAKS_MINOR => return None,
+        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => format!("Upgrade listen-fire, or add an earlier version of {}.", manifest.name),
+    };
+    Some(Refusal {
+        code: "MODULE_PROTOCOL_UNSPOKEN",
+        message: format!(
+            "{name} {version} needs adapter protocol {major}.{minor}. This listen-fire speaks {SPEAKS_MAJOR}.0 to {SPEAKS_MAJOR}.{SPEAKS_MINOR}. {remedy}",
+            name = manifest.name,
+            version = manifest.version,
+            minor = manifest.protocol_minor,
+        ),
+    })
+}
+
 impl Installed {
+    /// Whether this host speaks the protocol the lock's manifest needs. Reads the lock only, so it holds whether or not the folder is there.
+    pub fn check_protocol(&self) -> Result<(), Refusal> {
+        let manifest = ModuleManifest::parse(&self.locked.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
+        protocol_refusal(&manifest).map_or(Ok(()), Err)
+    }
+
     /// Checks the folder against the lock with no network.
     pub fn verify(&self) -> Result<Ready, Refusal> {
         let not_installed = || Refusal {
@@ -742,7 +775,7 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
         Ok(modules) => modules,
         Err(refusal) => return vec![error(refusal)],
     };
-    let mut findings: Vec<Finding> = modules.iter().filter_map(|m| m.verify().err()).map(error).collect();
+    let mut findings: Vec<Finding> = modules.iter().filter_map(|m| m.verify().and_then(|_| m.check_protocol()).err()).map(error).collect();
     findings.extend(name_clashes(&modules).into_iter().map(error));
     let locked: BTreeSet<&str> = modules.iter().map(|m| m.name.as_str()).collect();
     let on_disk = match folders_on_disk(root) {
@@ -1334,6 +1367,29 @@ mod tests {
 
     fn verify_refusal(root: &Path) -> Refusal {
         installed_airtable(root).verify().unwrap_err()
+    }
+
+    #[test]
+    fn a_module_this_host_cannot_speak_is_refused_after_it_verifies() {
+        let root = temp_project();
+        let mut manifest = manifest_json();
+        manifest["protocolMinor"] = json!(SPEAKS_MINOR + 1);
+        let locked = Locked { checksum: Some(checksum_of(WASM)), manifest: manifest.clone(), ..airtable() };
+        place_module(&root, Placing { name: "@lf/airtable", manifest_text: &serde_json::to_vec_pretty(&manifest).unwrap(), wasm: Some(WASM), edits_gitignore: true }).unwrap();
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/airtable".into(), locked);
+        lock.write(&root).unwrap();
+        let installed = installed_airtable(&root);
+        installed.verify().unwrap();
+        let refused = installed.check_protocol().unwrap_err();
+        assert_eq!(refused.code, "MODULE_PROTOCOL_UNSPOKEN");
+        assert_eq!(
+            refused.message,
+            format!("@lf/airtable 0.14.0 needs adapter protocol 2.{}. This listen-fire speaks 2.0 to 2.{SPEAKS_MINOR}. Upgrade listen-fire, or add an earlier version of @lf/airtable.", SPEAKS_MINOR + 1)
+        );
+        let findings = check_installed(&root);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].refusal, refused);
     }
 
     #[test]

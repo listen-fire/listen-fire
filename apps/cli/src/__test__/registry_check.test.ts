@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { PROTOCOL_MINOR } from 'engine-contracts';
+
 import { lf } from './example';
 
 const BYTES_A = Buffer.from('module bytes A');
@@ -266,3 +268,20 @@ for (const [why, entries, said] of badLocks) {
     assert.ok(!json.found.some((d) => d.message.includes('\u001b') || d.message.includes('\n')), JSON.stringify(json.found));
   });
 }
+
+test('check refuses an installed module that needs a newer adapter protocol', () => {
+  const dir = newProject();
+  const minor = PROTOCOL_MINOR + 1;
+  const newer = { ...manifest('@lf/airtable'), protocolMinor: minor };
+  writeLock(dir, { '@lf/airtable': { ...locked('@lf/airtable', BYTES_A), manifest: newer } });
+  writeFolder(dir, '@lf/airtable', BYTES_A);
+  writeFileSync(join(dir, 'lf-modules/@lf/airtable/lf-module.json'), JSON.stringify(newer));
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      `lf.lock: @lf/airtable 0.14.0 needs adapter protocol 2.${minor}. This listen-fire speaks 2.0 to 2.${PROTOCOL_MINOR}. Upgrade listen-fire, or add an earlier version of @lf/airtable. (MODULE_PROTOCOL_UNSPOKEN)`,
+    ),
+    run.out,
+  );
+});

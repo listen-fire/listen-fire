@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
+import { PROTOCOL_MINOR } from 'engine-contracts';
+
 import { lf as lfNow } from './example';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
@@ -264,14 +266,7 @@ test('a half written folder from an interrupted install is ignored and replaced'
   assert.deepEqual(readFileSync(join(clean.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
 });
 
-test('run refuses a module pinned in lf.lock but not installed', async () => {
-  const fake = await registry();
-  fake.push(REPOSITORY, '0.14.1', component());
-  const made = await added(fake);
-  const clean = checkout(made);
-  writeFileSync(
-    join(clean.dir, 'movements/main.mvt'),
-    `import { \`@lf/airtable\` as airtable } from adapters
+const RUNS_AIRTABLE = `import { \`@lf/airtable\` as airtable } from adapters
 import { my_airtable } from credentials
 
 finance = connect airtable using my_airtable { base: "Finance" }
@@ -281,10 +276,28 @@ function review(change: <finance-[:Change]->>) {
 }
 
 listen to finance-[t:Tables WHERE t.Name == "Expenses"]->-[c:Changes WHERE c.Kind == "created"]-> fire review
-`,
-  );
-  mkdirSync(join(clean.dir, '.lf'), { recursive: true });
-  writeFileSync(join(clean.dir, '.lf/secrets.yaml'), 'my_airtable:\n  external: airtable\n  access_token: fake\n  client_id: x\n  client_secret: x\n', { mode: 0o600 });
+`;
+
+function writeSecrets(dir: string): void {
+  mkdirSync(join(dir, '.lf'), { recursive: true });
+  writeFileSync(join(dir, '.lf/secrets.yaml'), 'my_airtable:\n  external: airtable\n  access_token: fake\n  client_id: x\n  client_secret: x\n', { mode: 0o600 });
+}
+
+function pinNewerMinor(dir: string): void {
+  const manifest = { name: '@lf/airtable', version: '0.14.1', protocol: 2, protocolMinor: PROTOCOL_MINOR + 1, runs: 'component', reaches: ['api.airtable.com'] };
+  editLock(dir, (lock) => {
+    lock.modules['@lf/airtable'].manifest = manifest;
+  });
+  writeFileSync(join(dir, 'lf-modules/@lf/airtable/lf-module.json'), JSON.stringify(manifest));
+}
+
+test('run refuses a module pinned in lf.lock but not installed', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const clean = checkout(made);
+  writeFileSync(join(clean.dir, 'movements/main.mvt'), RUNS_AIRTABLE);
+  writeSecrets(clean.dir);
   const before = fake.requests.length;
   const run = await lf(clean.dir, ['run', 'main'], { env: clean.env }).done;
   assert.equal(run.code, 1, run.out);
@@ -562,5 +575,39 @@ test('install asks the registry lf.lock names for a manifest another registry pu
   assert.equal(run.code, 1, run.out);
   assert.ok(run.out.includes(`the registry at ${a.address} has no ${REPOSITORY} at ${digest}. Check the module's name and version. (REGISTRY_NOT_FOUND)`), run.out);
   assert.ok(a.requests.some((r) => r.path === `/v2/${REPOSITORY}/manifests/${digest}`), JSON.stringify(a.requests));
+  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});
+
+test('run refuses an installed module that needs a newer adapter protocol', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  pinNewerMinor(made.dir);
+  writeFileSync(join(made.dir, 'movements/main.mvt'), RUNS_AIRTABLE);
+  writeSecrets(made.dir);
+  const before = fake.requests.length;
+  const run = await lf(made.dir, ['run', 'main'], { env: made.env }).done;
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes(`needs adapter protocol 2.${PROTOCOL_MINOR + 1}. This listen-fire speaks 2.0 to 2.${PROTOCOL_MINOR}.`), run.out);
+  assert.match(run.out, /\(MODULE_PROTOCOL_UNSPOKEN\)/);
+  assert.equal(fake.requests.length, before);
+});
+
+test('install refuses a pinned module this listen-fire cannot speak, and fetches nothing', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  pinNewerMinor(made.dir);
+  const wasm = readFileSync(join(made.dir, 'lf-modules/@lf/airtable/module.wasm'));
+  const before = fake.requests.length;
+  const run = await install(made);
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_PROTOCOL_UNSPOKEN\)/);
+  assert.equal(fake.requests.length, before, 'no request: the refusal comes before any fetch');
+  assert.deepEqual(readFileSync(join(made.dir, 'lf-modules/@lf/airtable/module.wasm')), wasm);
+  const clean = checkout(made);
+  const fresh = await install(clean);
+  assert.equal(fresh.code, 1, fresh.out);
+  assert.equal(fake.requests.length, before, 'a checkout with no lf-modules/ fetches nothing either');
   assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
 });

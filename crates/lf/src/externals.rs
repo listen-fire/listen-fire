@@ -1208,7 +1208,11 @@ fn component_reach(external: &External, _component: &str, _config: ComponentConf
 #[cfg(feature = "wasm")]
 fn component_reach(external: &External, component: &str, config: ComponentConfig<'_>) -> Result<Reach, String> {
     let declared = match &external.installed {
-        Some(installed) => DeclaredComponent::installed(installed.verify()?),
+        Some(installed) => {
+            let ready = installed.verify()?;
+            installed.check_protocol()?;
+            DeclaredComponent::installed(ready)
+        }
         None => DeclaredComponent::of(&external.manifest.name, component)?,
     };
     load_component(Declaring { external, declared, config })

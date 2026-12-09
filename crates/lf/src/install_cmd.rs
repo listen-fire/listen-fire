@@ -11,15 +11,11 @@ use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{self, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{self, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::module_source::{lf_address, pick, range_of, Address, Range};
 use crate::project::Project;
 use crate::prompt::Prompter;
-use crate::protocol::SPEAKS_MINOR;
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
-
-/// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
-const SPEAKS_MAJOR: u64 = 2;
 
 pub struct Adding<'a> {
     /// What the person typed: `@lf/airtable`, `@lf/airtable@0.14`, `ghcr.io/acme/crm@1`.
@@ -190,6 +186,10 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         .into());
     }
     let pinned = pinned_modules(&project.root)?;
+    // A lock this host cannot run is refused whole, before any request, whatever is on disk.
+    for module in &pinned {
+        module.check_protocol()?;
+    }
     let mut client = Client::new();
     let mut notes = BTreeSet::new();
     // The notes are printed whether or not a later step fails: the modules placed so far are on disk either way.
@@ -527,21 +527,7 @@ pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Re
         Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
         Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
     }
-    let major = manifest.protocol.unwrap_or(0);
-    let remedy = match major.cmp(&SPEAKS_MAJOR) {
-        std::cmp::Ordering::Less => format!("Add a later version of {}.", manifest.name),
-        std::cmp::Ordering::Equal if manifest.protocol_minor <= SPEAKS_MINOR => return Ok(()),
-        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => format!("Upgrade listen-fire, or add an earlier version of {}.", manifest.name),
-    };
-    Err(Refusal {
-        code: "MODULE_PROTOCOL_UNSPOKEN",
-        message: format!(
-            "{name} {version} needs adapter protocol {major}.{minor}. This listen-fire speaks {SPEAKS_MAJOR}.0 to {SPEAKS_MAJOR}.{SPEAKS_MINOR}. {remedy}",
-            name = manifest.name,
-            version = manifest.version,
-            minor = manifest.protocol_minor,
-        ),
-    })
+    protocol_refusal(manifest).map_or(Ok(()), Err)
 }
 
 /// Who named the checksum the fetched bytes failed to match.
@@ -604,7 +590,8 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::installed::ModuleManifest;
+    use crate::installed::{ModuleManifest, SPEAKS_MAJOR};
+    use crate::protocol::SPEAKS_MINOR;
 
     #[test]
     fn add_asks_only_on_a_terminal_without_yes() {
@@ -638,7 +625,7 @@ mod tests {
         assert_eq!(mapped_elsewhere(NamedFrom { name: "@lf/airtable", at: &address(), base }).unwrap(), Some(mapped));
     }
 
-    fn protocol_refusal(protocol: u64, minor: u64) -> Option<Refusal> {
+    fn entry_refusal(protocol: u64, minor: u64) -> Option<Refusal> {
         let manifest = ModuleManifest::parse(&serde_json::json!({"name": "@acme/crm", "version": "1.0.0", "protocol": protocol, "protocolMinor": minor, "runs": "component"})).unwrap();
         let entry = Entry { digest: format!("sha256:{}", "a".repeat(64)), manifest, manifest_text: String::new(), component: None };
         check_entry(&entry, EntryCheck { at: &address(), name: None, version: "1.0.0" }).err()
@@ -646,16 +633,16 @@ mod tests {
 
     #[test]
     fn a_protocol_this_listen_fire_does_not_speak_says_which_way_to_go() {
-        assert_eq!(protocol_refusal(SPEAKS_MAJOR, SPEAKS_MINOR), None);
-        let older = protocol_refusal(1, 4).unwrap();
+        assert_eq!(entry_refusal(SPEAKS_MAJOR, SPEAKS_MINOR), None);
+        let older = entry_refusal(1, 4).unwrap();
         assert_eq!(older.code, "MODULE_PROTOCOL_UNSPOKEN");
         assert_eq!(older.message, format!("@acme/crm 1.0.0 needs adapter protocol 1.4. This listen-fire speaks 2.0 to 2.{SPEAKS_MINOR}. Add a later version of @acme/crm."));
-        let newer_minor = protocol_refusal(SPEAKS_MAJOR, SPEAKS_MINOR + 1).unwrap();
+        let newer_minor = entry_refusal(SPEAKS_MAJOR, SPEAKS_MINOR + 1).unwrap();
         assert_eq!(
             newer_minor.message,
             format!("@acme/crm 1.0.0 needs adapter protocol 2.{}. This listen-fire speaks 2.0 to 2.{SPEAKS_MINOR}. Upgrade listen-fire, or add an earlier version of @acme/crm.", SPEAKS_MINOR + 1)
         );
-        assert!(protocol_refusal(3, 0).unwrap().message.ends_with("Upgrade listen-fire, or add an earlier version of @acme/crm."));
+        assert!(entry_refusal(3, 0).unwrap().message.ends_with("Upgrade listen-fire, or add an earlier version of @acme/crm."));
     }
 
     #[test]
