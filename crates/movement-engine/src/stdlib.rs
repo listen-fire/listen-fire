@@ -1865,6 +1865,56 @@ mod tests {
         }
     }
 
+    /// The retired `Text.from` (`tostring`) is rewritten by what it is
+    /// given (0.17). Each rewrite the upgrade makes unasked answers what the
+    /// old call answered, present or absent; the date and time's does not,
+    /// so it waits for `--all`.
+    #[test]
+    fn text_from_and_each_rewrite_answer_alike() {
+        let old = |v: Js| call("tostring", vec![v]);
+        for n in [2.0, -0.0, 1e21, 0.1 + 0.2, f64::NAN] {
+            same(call("number.to_text", vec![Js::Number(n)]), old(Js::Number(n)));
+        }
+        for b in [true, false] {
+            same(call("boolean.to_text", vec![Js::Bool(b)]), old(Js::Bool(b)));
+        }
+        // A date is held as its ten characters; text is itself.
+        for d in ["2026-03-12", "1999-12-31", "2024-02-29"] {
+            same(call("date.format", vec![s(d), s("YYYY-MM-DD")]), old(s(d)));
+        }
+        for t in ["a", "", "é😀"] {
+            same(s(t), old(s(t)));
+        }
+        // Absent in, absent out, for every rewrite and the old call alike.
+        for absent in [Js::Null, Js::Undefined] {
+            same(old(absent.clone()), Js::Null);
+            same(call("number.to_text", vec![absent.clone()]), Js::Null);
+            same(call("boolean.to_text", vec![absent.clone()]), Js::Null);
+            same(call("date.format", vec![absent.clone(), s("YYYY-MM-DD")]), Js::Null);
+            same(call("date.format_iso", vec![absent.clone()]), Js::Null);
+        }
+        // Unsafe, pinned: a date and time is written in UTC, where the old
+        // call kept the text as it was held. A date a module hands back with
+        // a time on it differs the same way (the rewrite reads its UTC day),
+        // which the checker cannot see: it types the field a date.
+        same(old(s("2026-03-12T23:30:00-05:00")), s("2026-03-12T23:30:00-05:00"));
+        same(call("date.format_iso", vec![s("2026-03-12T23:30:00-05:00")]), s("2026-03-13T04:30:00.000Z"));
+        same(call("date.format", vec![s("2026-03-12T23:30:00-05:00"), s("YYYY-MM-DD")]), s("2026-03-13"));
+    }
+
+    /// `fail`'s message and `File.from`'s content are written as the old
+    /// `Text.from` wrote them (`to_js_string`), so writing a number or a
+    /// boolean as text first changes no message and no file.
+    #[test]
+    fn a_failure_and_a_file_write_a_value_as_its_conversion_does() {
+        for n in [2.0, 1.5, 1e21] {
+            same(s(&Js::Number(n).to_js_string()), call("number.to_text", vec![Js::Number(n)]));
+        }
+        for b in [true, false] {
+            same(s(&Js::Bool(b).to_js_string()), call("boolean.to_text", vec![Js::Bool(b)]));
+        }
+    }
+
     /// Each new conversion is an evaluation the engine had: the upgrade's
     /// unasked rewrites rest on this, not on reading.
     #[test]
