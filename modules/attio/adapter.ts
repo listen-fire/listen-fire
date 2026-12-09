@@ -3037,6 +3037,8 @@ export class AttioAdapter extends BaseAdapter {
     objectSlug: string;
     recordId: string;
     fileRefs: FileRef[];
+    /** Told after each upload Attio took. */
+    uploaded?: () => void;
   }): Promise<void> {
     if (input.fileRefs.length === 0) return;
     const client = await this.getApiClient();
@@ -3048,6 +3050,7 @@ export class AttioAdapter extends BaseAdapter {
         objectSlug: input.objectSlug,
         recordId: input.recordId,
       });
+      input.uploaded?.();
     }
   }
 
@@ -3473,21 +3476,25 @@ export class AttioAdapter extends BaseAdapter {
     // reports `made`. A parent-ref knows, because it reads the parent's current
     // targets before unioning the child in.
     let anyMade = links.some((l) => l.kind === 'child-ref');
-    const rest = async (): Promise<void> => {
+    const rest = async (wrote: () => void): Promise<void> => {
       for (const link of links) {
         if (link.kind === 'parent-ref') {
           const made = await this.linkParentReference({ link, childRecordId: input.externalId });
-          if (made) anyMade = true;
+          if (made) {
+            anyMade = true;
+            wrote();
+          }
         }
       }
       await this.uploadFileRefs({
         objectSlug: objectId,
         recordId: input.externalId,
         fileRefs,
+        uploaded: wrote,
       });
     };
-    if (Object.keys(recordFields).length === 0) await rest();
-    else await afterTheWrite(`updated the record ${input.externalId}`, rest);
+    if (Object.keys(recordFields).length === 0) await fromTheFirstWrite(`changed the links or files of the record ${input.externalId}`, rest);
+    else await afterTheWrite(`updated the record ${input.externalId}`, () => rest(() => {}));
     if (association !== 'unsupported' && links.length > 0) {
       association = anyMade ? 'made' : 'already';
     }
@@ -4574,7 +4581,25 @@ async function afterTheWrite(done: string, rest: () => Promise<void>): Promise<v
   try {
     await rest();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new WriteMayHaveAppliedError(`Attio ${done}, then failed: ${message}`, { cause: error });
+    throw mayHaveApplied(done, error);
   }
+}
+
+/** A write call whose first request was a read: a failure says what it said
+ *  until the call's first write was applied, and "may have applied" after. */
+async function fromTheFirstWrite(done: string, writes: (wrote: () => void) => Promise<void>): Promise<void> {
+  let applied = false;
+  try {
+    await writes(() => {
+      applied = true;
+    });
+  } catch (error) {
+    if (!applied) throw error;
+    throw mayHaveApplied(done, error);
+  }
+}
+
+function mayHaveApplied(done: string, error: unknown): WriteMayHaveAppliedError {
+  const message = error instanceof Error ? error.message : String(error);
+  return new WriteMayHaveAppliedError(`Attio ${done}, then failed: ${message}`, { cause: error });
 }

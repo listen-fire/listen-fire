@@ -1298,6 +1298,8 @@ function makeLinkAdapter(input: {
   parentRecordValues?: Record<string, unknown>;
   /** What the PATCH of the parent throws, if it fails. */
   updateFails?: Error;
+  /** The first PATCH (counted from 0) that throws `updateFails`; every one when absent. */
+  updateFailsFrom?: number;
 }): AttioAdapter {
   const adapter = new AttioAdapter(testHost(input.teamId));
   const fakeClient = {
@@ -1319,7 +1321,7 @@ function makeLinkAdapter(input: {
     },
     updateRecord: async (args: { objectId: string; recordId: string; fields: Record<string, unknown> }) => {
       input.updateCalls.push({ objectId: args.objectId, recordId: args.recordId, fields: args.fields });
-      if (input.updateFails !== undefined) throw input.updateFails;
+      if (input.updateFails !== undefined && input.updateCalls.length > (input.updateFailsFrom ?? 0)) throw input.updateFails;
       return { id: { record_id: args.recordId }, values: {}, web_url: null };
     },
   } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
@@ -1442,6 +1444,52 @@ describe('AttioAdapter.createRecord — parentLink relationship', () => {
     });
     await expect(written).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     await expect(written).rejects.toMatchObject({ cause: failure, message: expect.stringContaining('person-new') });
+  });
+
+  // An update with no field of its own to change first reads the record, so
+  // its first write is a parent's link: once one link was applied, a later
+  // failure may not say "not applied", since running it again repeats that link.
+  const linkOnlyUpdate = (adapter: AttioAdapter) =>
+    adapter.updateRecord({
+      recordType: 'People',
+      externalId: 'person-1',
+      fields: {},
+      mutationContext: writeMutationContext,
+      parentLinks: [
+        { recordType: 'Companies', externalId: 'comp-1', edgeName: 'team' },
+        { recordType: 'Companies', externalId: 'comp-2', edgeName: 'team' },
+      ],
+    });
+
+  it('an update that only links: the second link refused after the first was applied says the write may have been applied', async () => {
+    const refused = new CredentialRefusedError('Attio refused the token');
+    const updateCalls: LinkCall[] = [];
+    const adapter = makeLinkAdapter({
+      teamId: 'team-link-second-refused',
+      attrsByObject: { 'obj-people': [], 'obj-comp': [refAttr('team', 'obj-people', true)] },
+      createCalls: [],
+      updateCalls,
+      updateFails: refused,
+      updateFailsFrom: 1,
+    });
+    const written = linkOnlyUpdate(adapter);
+    await expect(written).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(written).rejects.toMatchObject({ cause: refused, message: expect.stringContaining('person-1') });
+    expect(updateCalls.map((call) => call.recordId)).toEqual(['comp-1', 'comp-2']);
+  });
+
+  it('an update that only links: the first link refused stays not applied', async () => {
+    const refused = new CredentialRefusedError('Attio refused the token');
+    const updateCalls: LinkCall[] = [];
+    const adapter = makeLinkAdapter({
+      teamId: 'team-link-first-refused',
+      attrsByObject: { 'obj-people': [], 'obj-comp': [refAttr('team', 'obj-people', true)] },
+      createCalls: [],
+      updateCalls,
+      updateFails: refused,
+    });
+    await expect(linkOnlyUpdate(adapter)).rejects.toBe(refused);
+    expect(updateCalls.map((call) => call.recordId)).toEqual(['comp-1']);
   });
 });
 
