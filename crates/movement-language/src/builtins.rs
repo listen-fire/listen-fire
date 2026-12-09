@@ -88,6 +88,7 @@ impl CurrentBuiltin {
             Returns::MaybeAbsentText => "Returns text, or null.",
             Returns::MaybeAbsentNumber => "Returns a number, or null.",
             Returns::MaybeAbsentDate => "Returns a date, or null.",
+            Returns::MaybeAbsentDatetime => "Returns a date and time, or null.",
             Returns::Never => "Fails the run here.",
             Returns::Derived => return None,
         };

@@ -41,12 +41,18 @@
         { "name": "DAYS_BETWEEN", "params": ["from", "to"] },
         { "name": "FORMAT", "params": ["value", "pattern"] },
         { "name": "FORMAT_ISO", "params": ["value"] },
-        { "name": "TODAY", "params": ["zone"] }
+        { "name": "TODAY", "params": ["zone"] },
+        { "name": "EARLIEST", "params": ["list"] },
+        { "name": "LATEST", "params": ["list"] }
       ]
     },
     {
       "namespace": "DATETIME",
-      "functions": [{ "name": "AT", "params": ["date", "time", "zone"] }]
+      "functions": [
+        { "name": "AT", "params": ["date", "time", "zone"] },
+        { "name": "EARLIEST", "params": ["list"] },
+        { "name": "LATEST", "params": ["list"] }
+      ]
     },
     {
       "namespace": "TEXT",

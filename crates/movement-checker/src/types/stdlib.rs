@@ -20,6 +20,10 @@ pub enum ParamType {
     List,
     /// A list whose members are numbers (`Number.sum`).
     Numbers,
+    /// A list whose members are dates (`Date.earliest`).
+    Dates,
+    /// A list whose members are date and times (`DateTime.earliest`).
+    Datetimes,
     Any,
     Record,
     /// A dict: what `List.groupBy` or `List.keyBy` answers, or a `{ … }` literal.
@@ -42,6 +46,8 @@ impl ParamType {
             ParamType::TextOrList => "textOrList",
             ParamType::List => "list",
             ParamType::Numbers => "numberList",
+            ParamType::Dates => "dateList",
+            ParamType::Datetimes => "datetimeList",
             ParamType::Any => "any",
             ParamType::Record => "record",
             ParamType::Dict => "dict",
@@ -81,6 +87,7 @@ pub enum Returns {
     MaybeAbsentText,
     MaybeAbsentNumber,
     MaybeAbsentDate,
+    MaybeAbsentDatetime,
     /// Never returns: the run fails there (`fail("…")`).
     Never,
     Derived,
@@ -104,6 +111,7 @@ impl Returns {
             Returns::MaybeAbsentText => maybe_absent(Ty::Text),
             Returns::MaybeAbsentNumber => maybe_absent(Ty::Number),
             Returns::MaybeAbsentDate => maybe_absent(Ty::Date),
+            Returns::MaybeAbsentDatetime => maybe_absent(Ty::Datetime),
             Returns::Never => Ty::Never,
             Returns::Derived => return None,
         })
@@ -248,7 +256,11 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("DATE.FORMAT", [p("value", T::Temporal), p("pattern", T::Text)], R::Text, "a date written out — DATE.FORMAT(\"2026-08-31\", \"MMMM D, YYYY\") is \"August 31, 2026\". Tokens: YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s; anything else is printed as written", family),
     b!("DATE.FORMAT_ISO", [p("value", T::Temporal)], R::Date, "any readable date or timestamp normalised to a full ISO 8601 UTC timestamp", family),
     b!("DATE.TODAY", [p("zone", T::Text)], R::Date, "the calendar date it is right now in a place — DATE.TODAY(\"Europe/Berlin\") is \"2026-03-12\" from 00:00 to 23:59 there. The zone is written down (an IANA name like \"Europe/Berlin\", \"America/New_York\", \"UTC\")", family, effects: CLOCK),
+    b!("DATE.EARLIEST", [p("list", T::Dates)], R::MaybeAbsentDate, "the earliest of a list of dates, as it was held; an absent member is skipped, and an empty list is absent", family),
+    b!("DATE.LATEST", [p("list", T::Dates)], R::MaybeAbsentDate, "the latest of a list of dates, as it was held; an absent member is skipped, and an empty list is absent", family),
     b!("DATETIME.AT", [p("date", T::Temporal), p("time", T::Text), p("zone", T::Text)], R::Datetime, "the instant a wall-clock time on a date names in a place — DATETIME.AT(\"2026-06-15\", \"07:00\", \"Europe/Berlin\") is 05:00 UTC. Move days with DATE.ADD_DAYS on the date and anchor each end separately, and a daylight-saving change takes care of itself", family),
+    b!("DATETIME.EARLIEST", [p("list", T::Datetimes)], R::MaybeAbsentDatetime, "the earliest of a list of date and times, as it was held; an absent member is skipped, and an empty list is absent", family),
+    b!("DATETIME.LATEST", [p("list", T::Datetimes)], R::MaybeAbsentDatetime, "the latest of a list of date and times, as it was held; an absent member is skipped, and an empty list is absent", family),
     b!("TEXT.REGEX_EXTRACT", [p("text", T::Text), p("pattern", T::Text), opt("group", T::Number)], R::MaybeAbsentText, "the first regex match (the first capture group when the pattern has one) — absent when nothing matches", family),
     b!("TEXT.SLUG", [p("text", T::Text)], R::Text, "a lowercase-hyphen slug — TEXT.SLUG(\"Acme Corp Ltd.\") is \"acme-corp-ltd\"", family),
     b!("TEXT.PAIRS", [p("record", T::Record), opt("separator", T::Text)], R::Text, "a record or dict rendered as key=value pairs, keys in written order, joined by `separator` (default \" | \") — TEXT.PAIRS({ name: \"Acme\", url: \"acme.com\" }) is \"name=Acme | url=acme.com\"; a nested node/edge field is skipped, not stringified", family),
@@ -327,13 +339,15 @@ impl ParamType {
     pub fn members(self) -> Option<movement_parser::surface::table::MemberType> {
         match self {
             T::Numbers => Some(movement_parser::surface::table::MemberType::Number),
+            T::Dates => Some(movement_parser::surface::table::MemberType::Date),
+            T::Datetimes => Some(movement_parser::surface::table::MemberType::Datetime),
             T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
         }
     }
 }
 
 pub fn reads_as_value(param: ParamType) -> bool {
-    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Numbers)
+    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Numbers | T::Dates | T::Datetimes)
 }
 
 /// `paramAccepts`: whether a value of `ty` is one `param` takes.
@@ -350,7 +364,7 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::File => param == T::File,
         // A list of numbers is a list here: its members are the member rule's
         // (families::calls `check_member_type`).
-        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::TextOrList | T::Numbers),
+        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::TextOrList | T::Numbers | T::Dates | T::Datetimes),
         Ty::Dict { .. } => param == T::Dict,
         Ty::Json | Ty::Record(_) | Ty::HeldRecord(_) => false,
     }
@@ -367,6 +381,8 @@ pub fn describe_param_type(param: ParamType) -> &'static str {
         T::TextOrList => "text or a list",
         T::List => "a list",
         T::Numbers => "a list of numbers",
+        T::Dates => "a list of dates",
+        T::Datetimes => "a list of date and times",
         T::Any => "any value",
         T::Record => "a record or a dict",
         T::Dict => "a dict (what `List.groupBy` or `List.keyBy` answers, or a `{ … }` literal)",

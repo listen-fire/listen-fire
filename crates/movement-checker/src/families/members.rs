@@ -132,16 +132,17 @@ pub fn explained(members: &Members, takes: MemberType, xs: Option<&str>, call: O
     }
 }
 
-/// The by hand conversion of each member to `takes`, the author choosing
-/// what a member that does not read as one counts as. `None` where this
+/// The by hand conversion of each member to `takes`: a member that does not
+/// read as one is then absent, which every fold skips. `None` where this
 /// release has no conversion to offer.
 fn remedy(takes: MemberType, xs: &str, call: Option<&str>) -> Option<String> {
-    match takes {
-        MemberType::Number => {
-            let converted = format!("map({xs}, (x) => coalesce(Number.parse(x), 0))");
-            let written = call.map_or_else(|| converted.clone(), |call| format!("{call}({converted})"));
-            Some(format!("convert them first, choosing what a member that does not read as a number counts as (0 here) — `{written}`"))
-        }
-        MemberType::Text | MemberType::Date | MemberType::Datetime => None,
-    }
+    let (parse, one) = match takes {
+        MemberType::Number => ("Number.parse", "a number"),
+        MemberType::Date => ("Date.parse", "a date"),
+        MemberType::Datetime => ("DateTime.from", "a date and time"),
+        MemberType::Text => return None,
+    };
+    let converted = format!("map({xs}, (x) => {parse}(x))");
+    let written = call.map_or_else(|| converted.clone(), |call| format!("{call}({converted})"));
+    Some(format!("convert them first; a member that does not read as {one} is skipped — `{written}`"))
 }

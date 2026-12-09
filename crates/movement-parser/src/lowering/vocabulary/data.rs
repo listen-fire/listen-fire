@@ -71,12 +71,16 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "FORMAT", id: "date.format", signature: "DATE.FORMAT(value, pattern)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "FORMAT_ISO", id: "date.format_iso", signature: "DATE.FORMAT_ISO(value)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "TODAY", id: "date.today", signature: "DATE.TODAY(zone)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "EARLIEST", id: "date.earliest", signature: "DATE.EARLIEST(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "LATEST", id: "date.latest", signature: "DATE.LATEST(list)", arity: Arity { min: 1, max: 1 } },
             ],
         },
         Family {
             namespace: "DATETIME",
             functions: &[
                 FamilyFunction { name: "AT", id: "datetime.at", signature: "DATETIME.AT(date, time, zone)", arity: Arity { min: 3, max: 3 } },
+                FamilyFunction { name: "EARLIEST", id: "datetime.earliest", signature: "DATETIME.EARLIEST(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "LATEST", id: "datetime.latest", signature: "DATETIME.LATEST(list)", arity: Arity { min: 1, max: 1 } },
             ],
         },
         Family {

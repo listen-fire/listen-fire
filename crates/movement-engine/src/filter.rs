@@ -125,7 +125,7 @@ fn to_finite_number(value: &Js) -> Option<f64> {
 
 /// `toEpochMs`: `new Date(value).getTime()` for what is not a number, a
 /// finite number as itself; `None` for NaN.
-fn to_epoch_ms(value: &Js) -> Option<f64> {
+pub(crate) fn to_epoch_ms(value: &Js) -> Option<f64> {
     match value {
         Js::Undefined | Js::Null => None,
         Js::Number(n) => n.is_finite().then_some(*n),

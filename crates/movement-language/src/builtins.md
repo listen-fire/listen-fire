@@ -320,7 +320,7 @@ long  = Number.format(1200000, "grouped")   # "1,200,000"
 
 ### Number.sum
 
-`Number.sum(list of number)` → `number`, always present, reads any order — the total. An absent member is skipped, and `0` is the total of an empty list or of one with no member present. Every member must be a number: convert text first, choosing what a member that does not read as a number counts as (`map(xs, (x) => coalesce(Number.parse(x), 0))`). At run time a member that is not a number (only a module that hands back other than it declares can make one) is read as `+` reads it: text that reads as a number is that number, `true` is 1, and anything else makes the answer absent; the same holds for `Number.average`, `Number.smallest` and `Number.largest`.
+`Number.sum(list of number)` → `number`, always present, reads any order — the total. An absent member is skipped, and `0` is the total of an empty list or of one with no member present. Every member must be a number: convert text first (`map(xs, (x) => Number.parse(x))`; a member that does not read as a number is then absent, and skipped). At run time a member that is not a number (only a module that hands back other than it declares can make one) is read as `+` reads it: text that reads as a number is that number, `true` is 1, and anything else makes the answer absent; the same holds for `Number.average`, `Number.smallest` and `Number.largest`.
 
 ```
 total = Number.sum(co-[o:Orders]->.Amount)
@@ -403,6 +403,22 @@ line = Date.format(@current_date, "MMMM D, YYYY")   # "August 31, 2026"
 today = Date.today("Europe/Berlin")
 ```
 
+### Date.earliest
+
+`Date.earliest(list of date)` → `date | absent`, reads any order — the member at the earliest day, as it was held. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a date: convert text first (`map(xs, (x) => Date.parse(x))`). At run time a member that reads as no date is skipped too, and of two members on the same day the first in the list is answered.
+
+```
+first_due = Date.earliest(crm-[d:Deals]->.CloseDate)
+```
+
+### Date.latest
+
+`Date.latest(list of date)` → `date | absent`, reads any order — the member at the latest day, as it was held. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a date.
+
+```
+last_due = Date.latest(crm-[d:Deals]->.CloseDate)
+```
+
 ## DateTime
 
 ### DateTime.from
@@ -427,6 +443,22 @@ win_end = DateTime.at(today, "07:00", "Europe/Berlin")
 
 ```
 iso = DateTime.toIso(m.Date)
+```
+
+### DateTime.earliest
+
+`DateTime.earliest(list of datetime)` → `datetime | absent`, reads any order — the member at the earliest instant, as it was held (`"2026-01-01T09:30:00+00:00"` is earlier than `"2026-01-01T10:00:00Z"`, whatever their offsets). An absent member is skipped; absent over an empty list or one with no member present. Every member must be a datetime: convert text first (`map(xs, (x) => DateTime.from(x))`). At run time a member that reads as no instant is skipped too, and of two members at the same instant the first in the list is answered.
+
+```
+first_sent = DateTime.earliest(inbox-[m:Messages]->.Date)
+```
+
+### DateTime.latest
+
+`DateTime.latest(list of datetime)` → `datetime | absent`, reads any order — the member at the latest instant, as it was held. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a datetime.
+
+```
+last_sent = DateTime.latest(inbox-[m:Messages]->.Date)
 ```
 
 ## Currency

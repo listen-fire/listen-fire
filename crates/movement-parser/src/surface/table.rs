@@ -132,7 +132,8 @@ pub enum Keeps {
     /// Over a list whose members are never absent. A successor skips an
     /// absent member, where the old call did what `did` says (one clause).
     UnlessAbsent { did: &'static str },
-    /// Over no list of these members: the old call did what `did` says.
+    /// Over no list of these members: the old call did what `did` says, so
+    /// the rename is made only when asked (`--all`).
     Never { did: &'static str },
 }
 
@@ -144,7 +145,7 @@ impl Keeps {
             Keeps::Always => None,
             Keeps::UnlessAbsent { .. } if !may_be_absent => None,
             Keeps::UnlessAbsent { did } => Some(format!("a member that is absent is now skipped, where `{written}` {did}")),
-            Keeps::Never { did } => Some(format!("`{written}` {did}")),
+            Keeps::Never { did } => Some(format!("the old call {did}, so `listen-fire upgrade --all` applies it")),
         }
     }
 }
@@ -182,13 +183,20 @@ impl Retirement {
         self.successors.iter().find(|s| s.members == members)
     }
 
-    /// "replaced by `Number.sum`, which takes a list of numbers".
+    /// "replaced by `Number.sum`, which takes a list of numbers"; with more
+    /// than one successor, "replaced by `Number.smallest` for a list of
+    /// numbers, `Date.earliest` for a list of dates or …".
     pub fn replaced_by(&self) -> String {
-        let each: Vec<String> = self.successors.iter().map(|s| format!("`{}`, which takes {}", spell(s.now), s.members.list())).collect();
-        let named = match each.split_last() {
-            Some((last, [])) => last.clone(),
-            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-            None => String::new(),
+        let named = match self.successors {
+            [one] => format!("`{}`, which takes {}", spell(one.now), one.members.list()),
+            many => {
+                let each: Vec<String> = many.iter().map(|s| format!("`{}` for {}", spell(s.now), s.members.list())).collect();
+                match each.split_last() {
+                    Some((last, [])) => last.clone(),
+                    Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+                    None => String::new(),
+                }
+            }
         };
         format!("replaced by {named}")
     }
@@ -196,7 +204,8 @@ impl Retirement {
 
 /// `List.avg`, `List.min` and `List.max` read an absent member as 0 (`AVG`
 /// counted it in its divisor too); `List.sum` did, which is what skipping it
-/// adds up to.
+/// adds up to. `List.min` and `List.max` read a date as a number, which no
+/// date reads as, so over dates they always answered absent.
 pub const RETIREMENTS: &[Retirement] = &[
     Retirement {
         canonical: "SUM",
@@ -210,15 +219,25 @@ pub const RETIREMENTS: &[Retirement] = &[
     },
     Retirement {
         canonical: "MIN",
-        successors: &[Successor { members: MemberType::Number, now: "NUMBER.SMALLEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } }],
+        successors: &[
+            Successor { members: MemberType::Number, now: "NUMBER.SMALLEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
+            Successor { members: MemberType::Date, now: "DATE.EARLIEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
+            Successor { members: MemberType::Datetime, now: "DATETIME.EARLIEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
+        ],
         over_text: OverText::Ordered,
     },
     Retirement {
         canonical: "MAX",
-        successors: &[Successor { members: MemberType::Number, now: "NUMBER.LARGEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } }],
+        successors: &[
+            Successor { members: MemberType::Number, now: "NUMBER.LARGEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
+            Successor { members: MemberType::Date, now: "DATE.LATEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
+            Successor { members: MemberType::Datetime, now: "DATETIME.LATEST", keeps: Keeps::Never { did: ALWAYS_ABSENT } },
+        ],
         over_text: OverText::Ordered,
     },
 ];
+
+const ALWAYS_ABSENT: &str = "always answered absent";
 
 /// What replaces the retired built-in the tree calls `canonical`, in any
 /// letter case.
@@ -285,8 +304,12 @@ pub const SPELLINGS: &[Spelling] = &[
     row("DATE.DAYS_BETWEEN", "Date.daysBetween", Same),
     row("DATE.FORMAT", "Date.format", Same),
     row("DATE.TODAY", "Date.today", Same),
+    row("DATE.EARLIEST", "Date.earliest", Same),
+    row("DATE.LATEST", "Date.latest", Same),
     row("DATETIME", "DateTime.from", Same),
     row("DATETIME.AT", "DateTime.at", Same),
+    row("DATETIME.EARLIEST", "DateTime.earliest", Same),
+    row("DATETIME.LATEST", "DateTime.latest", Same),
     row("DATE.FORMAT_ISO", "DateTime.toIso", Same),
     // Currency, Url
     row("CURRENCY.GET_NUMBER_FROM_FIGURE", "Currency.numberFromFigure", Same),

@@ -751,7 +751,7 @@ mod tests {
             let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.message.as_str()).collect();
             assert_eq!(
                 left,
-                ["the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: convert them first, choosing what a member that does not read as a number counts as (0 here) — `Number.sum(map(ys, (x) => coalesce(Number.parse(x), 0)))`"]
+                ["the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: convert them first; a member that does not read as a number is skipped — `Number.sum(map(ys, (x) => Number.parse(x)))`"]
             );
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
         }
@@ -788,6 +788,30 @@ mod tests {
         let asked = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(asked.source, folds("  n = [1, null]\n  a = Number.average(n)\n  s = Number.sum(n)\n  return [a, s]"));
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+    }
+
+    /// The old call over dates always answered absent; `Date.earliest`
+    /// answers a date, so the rename waits for `--all`, and the pin with it.
+    #[test]
+    fn a_date_min_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let dates = |body: &str| format!("function go(ds: <date[]>, ts: <datetime[]>) {{\n{body}\n}}\n");
+        let source = dates("  soonest = List.min(ds)\n  last = List.max(ts)\n  return [soonest, last]");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            left,
+            [
+                "the retired spelling `List.min` of a list of dates is written `Date.earliest`; the old call always answered absent, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `List.max` of a list of date and times is written `DateTime.latest`; the old call always answered absent, so `listen-fire upgrade --all` applies it",
+            ]
+        );
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 2, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, dates("  soonest = Date.earliest(ds)\n  last = DateTime.latest(ts)\n  return [soonest, last]"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
     /// `List.avg` was typed always present though an empty list answered

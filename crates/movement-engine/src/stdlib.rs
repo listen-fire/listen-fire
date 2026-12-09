@@ -46,7 +46,7 @@ pub fn is_builtin(name: &str) -> bool {
     is_flat_builtin(name) || NAMESPACED.contains(&folded.as_str()) || folded == "error"
 }
 
-pub const NAMESPACED: [&str; 24] = [
+pub const NAMESPACED: [&str; 28] = [
     "currency.get_number_from_figure",
     "currency.get_code_from_figure",
     "currency.format_figure",
@@ -56,7 +56,11 @@ pub const NAMESPACED: [&str; 24] = [
     "date.format",
     "date.format_iso",
     "date.today",
+    "date.earliest",
+    "date.latest",
     "datetime.at",
+    "datetime.earliest",
+    "datetime.latest",
     "text.regex_extract",
     "text.slug",
     "text.pairs",
@@ -171,6 +175,8 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "date.format_iso" => Ok(date_format_iso(&a).map_or(Js::Null, |(iso, _)| Js::str(iso))),
         "date.today" => date_today(&a, around),
         "datetime.at" => datetime_at(args, around.services),
+        "date.earliest" | "datetime.earliest" => Ok(date_extreme(&a, false)),
+        "date.latest" | "datetime.latest" => Ok(date_extreme(&a, true)),
         "text.regex_extract" => text_regex_extract(args),
         "text.slug" => text_slug(&a, around.services),
         "text.pairs" => Ok(text_pairs(&a, &b)),
@@ -250,6 +256,30 @@ fn math_max(numbers: impl Iterator<Item = f64>) -> f64 {
         }
     }
     most
+}
+
+/// `Date.earliest`, `Date.latest` and their `DateTime` twins: the member
+/// at the earliest or latest instant, as it was held (not written out
+/// again), compared as `<` compares two dates (`filter::to_epoch_ms`). An
+/// absent member, or one that reads as no date, is skipped, as `Date.sort`
+/// puts it last; a list with none left is absent. Of two at the same
+/// instant, the first, as a stable sort keeps it first. Nothing is no
+/// members, and anything not a list is one.
+fn date_extreme(list: &Js, latest: bool) -> Js {
+    let members: Vec<Js> = match list {
+        Js::Undefined | Js::Null => Vec::new(),
+        Js::Array(members) => members.items().clone(),
+        other => vec![other.clone()],
+    };
+    let mut best: Option<(f64, Js)> = None;
+    for member in members {
+        let Some(at) = crate::filter::to_epoch_ms(&member) else { continue };
+        let better = best.as_ref().is_none_or(|(held, _)| if latest { at > *held } else { at < *held });
+        if better {
+            best = Some((at, member));
+        }
+    }
+    best.map_or(Js::Null, |(_, member)| member)
 }
 
 // ── LIST, DICT ───────────────────────────────────────────────────────────────
@@ -1124,6 +1154,36 @@ mod tests {
         same(call("number.average", vec![Js::Number(5.0)]), Js::Number(5.0));
         same(call("number.sum", vec![Js::Null]), Js::Number(0.0));
         same(call("number.largest", vec![Js::Undefined]), Js::Null);
+    }
+
+    #[test]
+    fn date_extremes_compare_dates() {
+        let d = |xs: &[&str]| Js::array(xs.iter().map(|x| s(x)).collect());
+        same(call("date.earliest", vec![d(&["2026-10-31", "2026-01-05", "2026-12-01"])]), s("2026-01-05"));
+        same(call("date.latest", vec![d(&["2026-10-31", "2026-01-05", "2026-12-01"])]), s("2026-12-01"));
+        same(call("date.earliest", vec![d(&[])]), Js::Null);
+        same(call("date.latest", vec![d(&[])]), Js::Null);
+        same(call("date.earliest", vec![Js::array(vec![Js::Null, s("not a date"), s("2026-02-01")])]), s("2026-02-01"));
+        same(call("datetime.earliest", vec![d(&["2026-01-01T10:00:00Z", "2026-01-01T09:30:00+00:00"])]), s("2026-01-01T09:30:00+00:00"));
+        same(call("datetime.latest", vec![d(&["2026-01-01T10:00:00Z", "2026-01-01T09:30:00+00:00"])]), s("2026-01-01T10:00:00Z"));
+    }
+
+    /// An absent member, or one that reads as no date, is skipped; a list
+    /// with none left is the empty list's answer. The member is answered as
+    /// it was held, and of two at the same instant the first.
+    #[test]
+    fn date_extremes_skip_what_is_no_date_and_keep_the_member_as_held() {
+        let list = |items: Vec<Js>| Js::array(items);
+        for fold in ["date.earliest", "date.latest", "datetime.earliest", "datetime.latest"] {
+            same(call(fold, vec![list(vec![Js::Null, Js::Undefined, s("not a date")])]), Js::Null);
+            same(call(fold, vec![Js::Null]), Js::Null);
+            same(call(fold, vec![Js::Undefined]), Js::Null);
+        }
+        let ties = || list(vec![s("2026-03-01T00:00:00Z"), s("2026-03-01T01:00:00+01:00"), Js::Undefined]);
+        same(call("datetime.earliest", vec![ties()]), s("2026-03-01T00:00:00Z"));
+        same(call("datetime.latest", vec![ties()]), s("2026-03-01T00:00:00Z"));
+        // Anything not a list is one member.
+        same(call("date.latest", vec![s("2026-05-05")]), s("2026-05-05"));
     }
 
     #[test]
