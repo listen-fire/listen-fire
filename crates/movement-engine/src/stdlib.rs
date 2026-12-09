@@ -1915,6 +1915,39 @@ mod tests {
         }
     }
 
+    /// `DateTime.toIso` answers text (0.17), so the retired `Text.from` of
+    /// it is the value itself, rewritten unasked: the old call answers what
+    /// the rewrite does, present or absent.
+    #[test]
+    fn text_from_of_a_date_and_time_s_iso_text_is_that_text() {
+        for t in ["2026-03-12T23:30:00-05:00", "2026-03-12T10:00:00Z", "2026-03-12 10:00", "2026-03-12"] {
+            let iso = call("date.format_iso", vec![s(t)]);
+            same(call("tostring", vec![iso.clone()]), iso);
+        }
+        for absent in [Js::Null, Js::Undefined] {
+            same(call("tostring", vec![call("date.format_iso", vec![absent.clone()])]), call("date.format_iso", vec![absent]));
+        }
+    }
+
+    /// `File.from(Text.from(stamp), "text")` ends, under `--all`, as
+    /// `File.from(DateTime.toIso(stamp), "text")`. The file keeps its time,
+    /// but not its text: the old file held the text as the run held it (its
+    /// offset and precision), the new one holds it in UTC. A file's content
+    /// is its value's text, empty for an absent one (`render_file`).
+    #[test]
+    fn a_file_of_a_date_and_time_keeps_its_time_and_is_written_in_utc() {
+        let content = |v: Js| if v.is_nullish() { String::new() } else { v.to_js_string() };
+        let held = "2026-03-12T23:30:00-05:00";
+        assert_eq!(content(call("tostring", vec![s(held)])), held);
+        assert_eq!(content(call("date.format_iso", vec![s(held)])), "2026-03-13T04:30:00.000Z");
+        // The same instant both ways: the old file's text read as a date and
+        // time is the new file's.
+        same(call("date.format_iso", vec![s(&content(call("tostring", vec![s(held)])))]), s(&content(call("date.format_iso", vec![s(held)]))));
+        for absent in [Js::Null, Js::Undefined] {
+            assert_eq!(content(call("tostring", vec![absent.clone()])), content(call("date.format_iso", vec![absent])));
+        }
+    }
+
     /// Each new conversion is an evaluation the engine had: the upgrade's
     /// unasked rewrites rest on this, not on reading.
     #[test]
