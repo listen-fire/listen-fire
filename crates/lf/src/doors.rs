@@ -3241,6 +3241,25 @@ pub(crate) mod tests {
         });
     }
 
+    /// A parameter typed by the collection its record lands in (`manual`'s
+    /// `Invocations`, of type `Invocation`) takes the record the firing run
+    /// was handed, and the fired run reads its field.
+    #[test]
+    fn a_record_named_by_its_collection_crosses_a_fire() {
+        let file = "function next(run: <manual-[:Invocations]->>) {\n  return \"next ${run.Text}\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  fire next(run)\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
+        let project = FireProject::with(&[("go.mvt", file)], "");
+        in_local(async {
+            let session = project.session().await;
+            let fired = session.run_manual("go", Some("hello"), false).await.unwrap();
+            let [run] = fired.outcomes.try_into().unwrap_or_else(|_| panic!("one listen fires go"));
+            assert_eq!(run.status, "completed", "{:?}", run.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(status(&session, &child), "completed");
+            assert_eq!(returned(&session, &child).as_deref(), Some("next hello"));
+        });
+    }
+
     const FIRES_THEN_FAILS: &str = "  fire Decide(\"x\")\n  fail(\"after the fire\")\n";
 
     /// A rerun from the start fires again, so a run that fired is refused
