@@ -112,7 +112,11 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     }
     let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
     lock.modules.insert(name.clone(), locked);
-    lock.write(&project.root)?;
+    if let Err(refusal) = lock.write(&project.root) {
+        // The folder is in place by now, so a person still needs to know `.gitignore` was left alone.
+        say_notes(out, note)?;
+        return Err(refusal.into());
+    }
     line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
     match settings {
         Some(folder) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
@@ -146,29 +150,35 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
     let pinned = pinned_modules(&project.root)?;
     let mut client = Client::new();
     let mut notes = BTreeSet::new();
-    for module in &pinned {
-        let Installed { name, locked, .. } = module;
-        let at = &locked.source;
-        if module.verify().is_ok() {
-            line(out, &format!("{name} {}: already installed", locked.version))?;
-            continue;
+    // The notes are printed whether or not a later step fails: the modules placed so far are on disk either way.
+    let installed = async {
+        for module in &pinned {
+            let Installed { name, locked, .. } = module;
+            let at = &locked.source;
+            if module.verify().is_ok() {
+                line(out, &format!("{name} {}: already installed", locked.version))?;
+                continue;
+            }
+            let entry = client.entry(Reference { at, reference: &locked.digest }).await.map_err(|failure| match failure {
+                FetchFailure::Refused(refusal) => refusal,
+                FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile }),
+            })?;
+            entry_matches_lock(module, &entry)?;
+            notes.extend(fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile, edits_gitignore: !frozen }).await?);
+            line(out, &format!("{name} {}: installed", locked.version))?;
         }
-        let entry = client.entry(Reference { at, reference: &locked.digest }).await.map_err(|failure| match failure {
-            FetchFailure::Refused(refusal) => refusal,
-            FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile }),
-        })?;
-        entry_matches_lock(module, &entry)?;
-        notes.extend(fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile, edits_gitignore: !frozen }).await?);
-        line(out, &format!("{name} {}: installed", locked.version))?;
+        let keep: BTreeSet<String> = lock.modules.keys().cloned().collect();
+        for name in remove_unlocked(&project.root, &keep)? {
+            line(out, &format!("removed {MODULES_DIR}/{}", shown(&name)))?;
+        }
+        if !canonical {
+            lock.write(&project.root)?;
+        }
+        Ok::<(), String>(())
     }
-    let keep: BTreeSet<String> = lock.modules.keys().cloned().collect();
-    for name in remove_unlocked(&project.root, &keep)? {
-        line(out, &format!("removed {MODULES_DIR}/{}", shown(&name)))?;
-    }
-    if !canonical {
-        lock.write(&project.root)?;
-    }
+    .await;
     say_notes(out, notes)?;
+    installed?;
     Ok(0)
 }
 
@@ -204,33 +214,53 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     let mut moved = false;
     let mut stopped = false;
     let mut notes = BTreeSet::new();
+    // What the loop says is held until `lf.lock` is written, so the screen never claims a change that was not saved.
+    let mut said: Vec<Said> = Vec::new();
     for module in &pinned {
         let range = module.locked.range.text();
         match update_one(project, UpdateOne { client: &mut client, module, dry_run }).await {
-            Ok(Updated::Newest) => line(out, &format!("{}: {}, the newest in {range}", module.name, module.locked.version))?,
-            Ok(Updated::Withdrawn { newest }) => line(out, &format!("{}: {}, and the registry's newest in {range} is {newest}. Left as it is.", module.name, module.locked.version))?,
+            Ok(Updated::Newest) => said.push(Said::plain(format!("{}: {}, the newest in {range}", module.name, module.locked.version))),
+            Ok(Updated::Withdrawn { newest }) => said.push(Said::plain(format!("{}: {}, and the registry's newest in {range} is {newest}. Left as it is.", module.name, module.locked.version))),
             Ok(Updated::Moved { to, locked, note }) => {
                 notes.extend(note);
                 let from = &module.locked.version;
                 if dry_run {
-                    line(out, &format!("{}: would go from {from} to {to}", module.name))?;
+                    said.push(Said::plain(format!("{}: would go from {from} to {to}", module.name)));
                 } else {
-                    line(out, &format!("{}: {from} to {to}", module.name))?;
+                    said.push(Said::change(format!("{}: {from} to {to}", module.name)));
                     lock.modules.insert(module.name.clone(), locked);
                     moved = true;
                 }
             }
             Err(refusal) => {
-                line(out, &refusal.to_string())?;
+                said.push(Said::plain(refusal.to_string()));
                 stopped = true;
             }
         }
     }
-    if moved {
-        lock.write(&project.root)?;
+    let written = if moved { lock.write(&project.root) } else { Ok(()) };
+    for said in said.iter().filter(|said| !said.claims_change || written.is_ok()) {
+        line(out, &said.text)?;
     }
     say_notes(out, notes)?;
+    written?;
     Ok(i32::from(stopped))
+}
+
+/// A line `update` will print, and whether it says a module moved, which is only true once `lf.lock` holds it.
+struct Said {
+    text: String,
+    claims_change: bool,
+}
+
+impl Said {
+    fn plain(text: String) -> Self {
+        Said { text, claims_change: false }
+    }
+
+    fn change(text: String) -> Self {
+        Said { text, claims_change: true }
+    }
 }
 
 fn lock_missing(project: &Project) -> Refusal {

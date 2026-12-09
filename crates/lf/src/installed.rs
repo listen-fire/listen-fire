@@ -101,7 +101,7 @@ fn reaches_field(raw: &Map<String, Value>) -> Result<Vec<String>, String> {
             .iter()
             .map(|item| match item {
                 Value::String(s) if is_host_name(s) => Ok(s.clone()),
-                Value::String(s) => Err(format!("the manifest's \"reaches\" lists {s:?}, which is not a host name (lower case letters, digits, \"-\", dots)")),
+                Value::String(s) => Err(format!("the manifest's \"reaches\" lists \"{}\", which is not a host name (lower case letters, digits, \"-\", dots)", shown(s))),
                 _ => Err("the manifest's \"reaches\" must list host names".to_string()),
             })
             .collect(),
@@ -414,7 +414,7 @@ pub struct Installed {
 }
 
 /// What a module needs to start, once its folder matches the lock.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Ready {
     /// Where the file was read from. Loading it again from here would run bytes nobody checked.
     pub wasm: PathBuf,
@@ -423,10 +423,23 @@ pub struct Ready {
 }
 
 /// A module's file as `verify` read it: the bytes it hashed, and their checksum.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Checked {
     pub bytes: Vec<u8>,
     pub checksum: String,
+}
+
+// Printing a module's whole file would bury whatever was being debugged.
+impl fmt::Debug for Checked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Checked").field("bytes", &format_args!("{} bytes", self.bytes.len())).field("checksum", &self.checksum).finish()
+    }
+}
+
+impl fmt::Debug for Ready {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ready").field("wasm", &self.wasm).field("reaches", &self.reaches).field("checked", &self.checked).finish()
+    }
 }
 
 fn module_dir(root: &Path, name: &str) -> PathBuf {
@@ -588,7 +601,7 @@ fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
         if is_partial(&scope) || !scope.starts_with('@') {
             continue;
         }
-        for short in real_folders(&base.join(&scope), &format!("{MODULES_DIR}/{scope}/"))? {
+        for short in real_folders(&base.join(&scope), &format!("{MODULES_DIR}/{}/", shown(&scope)))? {
             found.push(format!("{scope}/{short}"));
         }
     }
@@ -813,7 +826,7 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<Option<String>,
     if !placing.edits_gitignore {
         return Ok(None);
     }
-    match crate::init::ensure_ignored(root, &[&format!("{MODULES_DIR}/")]).map_err(not_written)? {
+    match crate::init::ensure_ignored(root, &[&format!("{MODULES_DIR}/")]) {
         crate::init::Ignoring::Added(_) => Ok(None),
         crate::init::Ignoring::LeftAlone(note) => Ok(Some(note)),
     }
@@ -1249,7 +1262,7 @@ mod tests {
                 let mut raw = component(extra);
                 raw["reaches"] = json!([bad]);
                 let err = ModuleManifest::parse(&raw).unwrap_err();
-                assert!(err.contains(&format!("{bad:?}")), "{err}");
+                assert!(err.contains(&format!("\"{}\"", shown(bad))), "{err}");
                 assert!(!err.contains('\n') && !err.contains('\u{1b}'), "{err:?}");
             }
         }
@@ -1444,6 +1457,25 @@ mod tests {
         place_airtable(&root);
         let ignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
         assert_eq!(ignore.lines().filter(|line| *line == "lf-modules/").count(), 1, "{ignore}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn placing_over_a_gitignore_that_cannot_be_written_places_and_gives_the_note() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_project();
+        let ignore = root.join(".gitignore");
+        std::fs::write(&ignore, "target/\n").unwrap();
+        std::fs::set_permissions(&ignore, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new().append(true).open(&ignore).is_ok() {
+            eprintln!("not checked: this process may write a read only file");
+            return;
+        }
+        let note = place_module(&root, Placing { name: "@lf/airtable", manifest_text: &manifest_bytes(), wasm: Some(WASM), edits_gitignore: true }).unwrap();
+        let note = note.expect("the note");
+        assert!(note.starts_with(".gitignore was not changed (") && note.ends_with("). Add lf-modules/ to it yourself."), "{note}");
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "target/\n");
+        assert!(root.join("lf-modules/@lf/airtable/module.wasm").exists());
     }
 
     #[test]
@@ -1726,6 +1758,31 @@ mod tests {
         assert!(!root.join(LOCK_PARTIAL_FILE).exists());
     }
 
+    #[test]
+    fn a_number_that_is_not_whole_inside_a_manifest_is_written_as_the_shortest_text_that_reads_back_the_same() {
+        let root = temp_project();
+        let mut locked = locked_airtable();
+        let text_of = |number: &str| serde_json::from_str::<Value>(number).unwrap();
+        let numbers = ["0.1", "0.30000000000000004", "1.5e-7", "123456.789", "-2.5"];
+        for (position, number) in numbers.iter().enumerate() {
+            locked.manifest[format!("n{position}")] = text_of(number);
+        }
+        locked.manifest["whole"] = json!(2);
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/airtable".into(), locked.clone());
+        lock.write(&root).unwrap();
+        let written = std::fs::read_to_string(root.join(LOCK_FILE)).unwrap();
+        for (position, number) in numbers.iter().enumerate() {
+            let line = written.lines().find(|line| line.trim_start().starts_with(&format!("\"n{position}\":"))).unwrap();
+            let text = line.trim().trim_start_matches(&format!("\"n{position}\": ")).trim_end_matches(',');
+            assert_eq!(text.parse::<f64>().unwrap(), number.parse::<f64>().unwrap(), "{line}");
+            assert!(text.len() <= number.len(), "{text} is not the shortest text for {number}");
+        }
+        assert!(written.contains("\"whole\": 2\n"), "{written}");
+        assert_eq!(Lock::read(&root).unwrap().unwrap().modules["@lf/airtable"], locked);
+        assert!(Lock::is_canonical(&root).unwrap());
+    }
+
     /// Makes `folder` read only, so nothing inside it can be removed; `false` when this process may remove anyway (it runs as root).
     #[cfg(unix)]
     fn locked_against_removal(folder: &Path) -> bool {
@@ -1773,6 +1830,35 @@ mod tests {
         assert_eq!(refused.code, "MODULE_NOT_REMOVED");
         assert!(refused.message.starts_with("@lf/airtable could not be removed: ") && refused.message.ends_with('.'), "{}", refused.message);
         assert!(Lock::read(&root).unwrap().unwrap().modules.is_empty(), "the lock was written first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scope_folder_that_cannot_be_read_is_named_escaped() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_project();
+        let scope = root.join(MODULES_DIR).join("@x\u{1b}[2Kforged");
+        std::fs::create_dir_all(&scope).unwrap();
+        std::fs::set_permissions(&scope, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&scope).is_ok() {
+            eprintln!("not checked: this process may list a folder it has no permission on");
+            std::fs::set_permissions(&scope, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let refused = folders_on_disk(&root).unwrap_err();
+        std::fs::set_permissions(&scope, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refused.code, "MODULE_NOT_READABLE");
+        assert!(refused.message.starts_with("lf-modules/@x\\u{1b}[2Kforged/ cannot be read: "), "{}", refused.message);
+        assert!(!refused.message.chars().any(char::is_control), "{:?}", refused.message);
+    }
+
+    #[test]
+    fn a_reaches_item_in_an_error_is_cut_like_any_text_a_manifest_chose() {
+        let mut raw = json!({"name": "@lf/x", "version": "1.0.0", "protocol": 2, "runs": "component"});
+        raw["reaches"] = json!([format!("{}.example", "a b".repeat(100))]);
+        let err = ModuleManifest::parse(&raw).unwrap_err();
+        assert!(err.contains(&format!("{}…\"", "a b".repeat(40))), "{err}");
+        assert!(err.len() < 300, "{err}");
     }
 
     #[test]

@@ -285,15 +285,6 @@ fn auth_params(text: &str) -> Vec<(String, String)> {
     }
 }
 
-/// A registry's credential goes to its token address only over HTTPS or on this machine.
-fn carries_credentials(realm: &Url) -> bool {
-    match realm.scheme() {
-        "https" => true,
-        "http" => realm.host_str().is_some_and(is_this_machine),
-        _ => false,
-    }
-}
-
 /// A redirect keeps the `Authorization` header only when scheme, host and port all stay the same.
 fn keeps_authorization(from: &Url, to: &Url) -> bool {
     from.origin() == to.origin()
@@ -538,7 +529,6 @@ async fn authorization(asked: Challenge, ask: &Ask<'_>) -> Result<String, Refusa
                 }
                 query.append_pair("scope", &format!("repository:{}:pull", at.repository));
             }
-            let basic = basic.filter(|_| carries_credentials(&address));
             let token_ask = Ask { at, url: address, reference: None, accept: None, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: ask.deadline };
             let answer = fetched(&token_ask, basic.as_deref()).await?;
             if !(200..=299).contains(&answer.status) {
@@ -977,17 +967,6 @@ mod tests {
         assert_eq!(list.code, "REGISTRY_NOT_FOUND");
         assert_eq!(list.message, "the registry at ghcr.io has no a/b. Check the module's name and version.");
         assert_eq!(not_found(&at, Some("0.14.0")).message, "the registry at ghcr.io has no a/b at 0.14.0. Check the module's name and version.");
-    }
-
-    #[test]
-    fn credentials_go_to_a_realm_only_over_https_or_on_this_machine() {
-        let url = |text: &str| url::Url::parse(text).unwrap();
-        assert!(carries_credentials(&url("https://ghcr.io/token")));
-        assert!(carries_credentials(&url("http://127.0.0.1:5000/token")));
-        assert!(carries_credentials(&url("http://localhost:5000/token")));
-        assert!(carries_credentials(&url("http://[::1]:5000/token")));
-        assert!(!carries_credentials(&url("http://auth.example/token")));
-        assert!(!carries_credentials(&url("http://127.0.0.2/token")));
     }
 
     #[test]

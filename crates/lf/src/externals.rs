@@ -1139,7 +1139,11 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
     }
     let base_url_override = install_field(install_of(credentials, name), BASE_URL_OVERRIDE_FIELD);
     if let Some(component) = &external.manifest.component {
-        return component_reach(external, component, ComponentConfig { base_url_override, credentials, call_deadline: project.call_timeout });
+        #[cfg(feature = "wasm")]
+        let cache_dir = cache_dir();
+        #[cfg(not(feature = "wasm"))]
+        let cache_dir = None;
+        return component_reach(external, component, ComponentConfig { base_url_override, credentials, call_deadline: project.call_timeout, cache_dir });
     }
     let state_dir = project.lf_dir.join("externals").join(name);
     std::fs::create_dir_all(&state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
@@ -1189,6 +1193,8 @@ struct ComponentConfig<'c> {
     /// reachable too.
     credentials: &'c Credentials,
     call_deadline: std::time::Duration,
+    /// Where compiled components are kept; a test points it at a folder of its own.
+    cache_dir: Option<PathBuf>,
 }
 
 #[cfg(not(feature = "wasm"))]
@@ -1242,7 +1248,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         reaches: module_component::Reaches { declared: reaches, user },
         base_url_override: config.base_url_override.map(str::to_string),
         call_deadline: config.call_deadline,
-        cache_dir: cache_dir().map(|dir| dir.join("components")),
+        cache_dir: config.cache_dir.map(|dir| dir.join("components")),
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
@@ -1554,7 +1560,7 @@ mod tests {
     #[test]
     fn a_build_without_wasm_refuses_a_component_by_name() {
         let external = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: airtable\ncomponent: \"@lf/airtable\"\n").unwrap(), installed: None };
-        let config = ComponentConfig { base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1) };
+        let config = ComponentConfig { base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1), cache_dir: None };
         let refusal = component_reach(&external, "@lf/airtable", config).err().unwrap();
         assert_eq!(refusal, "external \"airtable\": this build of listen-fire has no WebAssembly support");
     }
@@ -1575,7 +1581,7 @@ mod tests {
             per_request_limits_refusal(&as_component, &limits).unwrap(),
             "external \"acme\": @lf/acme limits each request to its provider (`hostLimits`), which a WebAssembly module cannot ask listen-fire for yet: install it as `module: \"@lf/acme\"`"
         );
-        assert_eq!(per_request_limits_refusal(&installed("acme", "adapter", Some("@lf/acme")), &limits), None);
+        assert_eq!(per_request_limits_refusal(&installed("acme", Declared { kind: "adapter", module: Some("@lf/acme") }), &limits), None);
     }
 
     #[test]
@@ -1588,7 +1594,13 @@ mod tests {
         assert!(refusal.ends_with("an external needs exactly one of `command`, `url`, `module` or `component`"), "{refusal}");
     }
 
-    fn installed(name: &str, kind: &str, module: Option<&str>) -> External {
+    struct Declared<'a> {
+        kind: &'a str,
+        module: Option<&'a str>,
+    }
+
+    fn installed(name: &str, declared: Declared<'_>) -> External {
+        let Declared { kind, module } = declared;
         let yaml = format!("name: {name}\nkind: {kind}\n{}", module.map_or("url: http://127.0.0.1:1/\n".to_string(), |m| format!("module: \"{m}\"\n")));
         External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str(&yaml).unwrap(), installed: None }
     }
@@ -1598,11 +1610,11 @@ mod tests {
         let file = |source: &str| std::rc::Rc::new(Parsed::of(&crate::sources::MovementFile { name: "m".into(), path: PathBuf::from("m.mvt"), source: source.into(), version: None }));
         let all = || {
             vec![
-                installed("attio", "adapter", Some("@lf/attio")),
-                installed("acme_crm", "adapter", None),
-                installed("cron", "adapter", None),
-                installed("words", "plugin", Some("./words.ts")),
-                installed("pdf", "plugin", Some("@lf/pdf")),
+                installed("attio", Declared { kind: "adapter", module: Some("@lf/attio") }),
+                installed("acme_crm", Declared { kind: "adapter", module: None }),
+                installed("cron", Declared { kind: "adapter", module: None }),
+                installed("words", Declared { kind: "plugin", module: Some("./words.ts") }),
+                installed("pdf", Declared { kind: "plugin", module: Some("@lf/pdf") }),
             ]
         };
         let names = |needed: Vec<External>| needed.into_iter().map(|e| e.manifest.name).collect::<Vec<_>>();
@@ -1620,8 +1632,8 @@ mod tests {
 
     #[test]
     fn trust_is_first_party_or_the_installs_word() {
-        assert!(installed("attio", "adapter", Some("@lf/attio")).manifest.is_trusted());
-        assert!(!installed("words", "plugin", Some("./words.ts")).manifest.is_trusted());
+        assert!(installed("attio", Declared { kind: "adapter", module: Some("@lf/attio") }).manifest.is_trusted());
+        assert!(!installed("words", Declared { kind: "plugin", module: Some("./words.ts") }).manifest.is_trusted());
         let marked: ExternalManifest = serde_yaml::from_str("name: words\nkind: plugin\nmodule: ./words.ts\ntrusted: true\n").unwrap();
         assert!(marked.is_trusted());
     }
@@ -1683,12 +1695,24 @@ mod tests {
             locked
         }
 
-        fn place_airtable(root: &Path, locked: &Locked, wasm: &[u8]) {
+        struct Placed<'a> {
+            locked: &'a Locked,
+            wasm: &'a [u8],
+        }
+
+        fn place_airtable(root: &Path, placed: Placed<'_>) {
+            let Placed { locked, wasm } = placed;
             let manifest_text = serde_json::to_vec(&locked.manifest).unwrap();
             place_module(root, Placing { name: AIRTABLE, manifest_text: &manifest_text, wasm: Some(wasm), edits_gitignore: true }).unwrap();
         }
 
-        fn settings_file(root: &Path, folder: &str, yaml: &str) {
+        struct SettingsAt<'a> {
+            folder: &'a str,
+            yaml: &'a str,
+        }
+
+        fn settings_file(root: &Path, at: SettingsAt<'_>) {
+            let SettingsAt { folder, yaml } = at;
             let dir = root.join("externals").join(folder);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(EXTERNAL_MANIFEST), yaml).unwrap();
@@ -1699,7 +1723,7 @@ mod tests {
         #[test]
         fn a_project_without_a_lock_file_scans_as_before() {
             let root = temp_root();
-            settings_file(&root, "acme", "name: acme\nurl: http://127.0.0.1:1/\n");
+            settings_file(&root, SettingsAt { folder: "acme", yaml: "name: acme\nurl: http://127.0.0.1:1/\n" });
             let found = scan_externals(&test_project(&root)).unwrap();
             assert_eq!(found.iter().map(|e| e.manifest.name.as_str()).collect::<Vec<_>>(), ["acme"]);
             assert!(found[0].installed.is_none());
@@ -1710,7 +1734,7 @@ mod tests {
         fn an_installed_module_is_an_external_named_as_connect_names_it() {
             let root = temp_root();
             let locked = lock_airtable(&root, b"wasm");
-            place_airtable(&root, &locked, b"wasm");
+            place_airtable(&root, Placed { locked: &locked, wasm: b"wasm" });
             let found = scan_externals(&test_project(&root)).unwrap();
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].manifest.name, "airtable");
@@ -1724,8 +1748,8 @@ mod tests {
         fn a_settings_file_naming_an_installed_component_runs_the_installed_file() {
             let root = temp_root();
             let locked = lock_airtable(&root, b"wasm");
-            place_airtable(&root, &locked, b"wasm");
-            settings_file(&root, "airtable", "name: airtable\ncomponent: \"@lf/airtable\"\n");
+            place_airtable(&root, Placed { locked: &locked, wasm: b"wasm" });
+            settings_file(&root, SettingsAt { folder: "airtable", yaml: "name: airtable\ncomponent: \"@lf/airtable\"\n" });
             let found = scan_externals(&test_project(&root)).unwrap();
             assert_eq!(found.len(), 1, "one external, not two");
             assert_eq!(found[0].dir, root.join("externals").join("airtable"));
@@ -1737,7 +1761,7 @@ mod tests {
         fn a_module_served_another_way_and_installed_is_refused_by_name() {
             let root = temp_root();
             lock_airtable(&root, b"wasm");
-            settings_file(&root, "airtable", "name: airtable\nmodule: \"@lf/airtable\"\n");
+            settings_file(&root, SettingsAt { folder: "airtable", yaml: "name: airtable\nmodule: \"@lf/airtable\"\n" });
             let refusal = scan_externals(&test_project(&root)).err().unwrap();
             assert!(refusal.contains("(MODULE_TWO_SOURCES)"), "{refusal}");
             assert!(refusal.contains("externals/airtable/lf-external.yaml"), "{refusal}");
@@ -1753,7 +1777,7 @@ mod tests {
         fn a_settings_file_taking_the_installed_modules_name_is_refused() {
             let root = temp_root();
             lock_airtable(&root, b"wasm");
-            settings_file(&root, "crm", "name: airtable\nurl: http://x\n");
+            settings_file(&root, SettingsAt { folder: "crm", yaml: "name: airtable\nurl: http://x\n" });
             let refusal = scan_externals(&test_project(&root)).err().unwrap();
             assert!(refusal.contains("(MODULE_TWO_SOURCES)"), "{refusal}");
             assert!(refusal.contains("externals/crm/lf-external.yaml as at http://x."), "{refusal}");
@@ -1765,9 +1789,9 @@ mod tests {
             let root = temp_root();
             let project = test_project(&root);
             assert_eq!(settings_file_for(&project, NAMES).unwrap(), SettingsFile::Absent);
-            settings_file(&root, "airtable", "name: airtable\ncomponent: \"@lf/airtable\"\n");
+            settings_file(&root, SettingsAt { folder: "airtable", yaml: "name: airtable\ncomponent: \"@lf/airtable\"\n" });
             assert_eq!(settings_file_for(&project, NAMES).unwrap(), SettingsFile::PointsAt { folder: "airtable".into() });
-            settings_file(&root, "airtable", "name: airtable\nmodule: \"@lf/airtable\"\n");
+            settings_file(&root, SettingsAt { folder: "airtable", yaml: "name: airtable\nmodule: \"@lf/airtable\"\n" });
             match settings_file_for(&project, NAMES).unwrap() {
                 SettingsFile::Conflicts(refusal) => assert_eq!(refusal.code, "MODULE_TWO_SOURCES"),
                 other => panic!("expected a conflict, got {other:?}"),
@@ -1796,10 +1820,10 @@ mod tests {
                 LoadKey { path: &ready.wasm, declared: &ready.reaches, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
-            place_airtable(&root, &first, b"the first file");
+            place_airtable(&root, Placed { locked: &first, wasm: b"the first file" });
             let before = key_now();
             let second = lock_airtable(&root, b"the second file");
-            place_airtable(&root, &second, b"the second file");
+            place_airtable(&root, Placed { locked: &second, wasm: b"the second file" });
             let after = key_now();
             assert_ne!(before, after, "the same path, another pinned file");
             std::fs::remove_dir_all(&root).ok();
@@ -1816,13 +1840,13 @@ mod tests {
                 LoadKey { path: &ready.wasm, declared: &ready.reaches, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
-            place_airtable(&root, &locked, b"the file");
+            place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
             let before = key_now();
             locked.manifest["reaches"] = serde_json::json!(["api.airtable.com", "other.example"]);
             let mut lock = Lock::default();
             lock.modules.insert(AIRTABLE.into(), locked.clone());
             lock.write(&root).unwrap();
-            place_airtable(&root, &locked, b"the file");
+            place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
             let after = key_now();
             assert_ne!(before, after, "the same file, another list of hosts");
             std::fs::remove_dir_all(&root).ok();
@@ -1838,18 +1862,20 @@ mod tests {
             let root = temp_root();
             let project = test_project(&root);
             let locked = lock_airtable(&root, EMPTY_COMPONENT);
-            place_airtable(&root, &locked, EMPTY_COMPONENT);
+            place_airtable(&root, Placed { locked: &locked, wasm: EMPTY_COMPONENT });
             let found = scan_externals(&project).unwrap();
             let declared = DeclaredComponent::installed(found[0].installed.as_ref().unwrap().verify().unwrap());
             std::fs::write(root.join("lf-modules/@lf/airtable/module.wasm"), b"not the checked module").unwrap();
             let credentials = Vec::new();
-            let config = ComponentConfig { base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1) };
+            let cache = temp_root();
+            let config = ComponentConfig { base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
             match load_component(Declaring { external: &found[0], declared, config }) {
                 Ok(Reach::Component(_)) => {}
                 Ok(_) => panic!("expected a component"),
                 Err(refusal) => panic!("the checked bytes did not load: {refusal}"),
             }
             std::fs::remove_dir_all(&root).ok();
+            std::fs::remove_dir_all(&cache).ok();
         }
 
         #[cfg(feature = "wasm")]
@@ -1867,7 +1893,7 @@ mod tests {
         fn an_altered_installed_file_is_refused_before_it_is_loaded() {
             let root = temp_root();
             let locked = lock_airtable(&root, b"the pinned file");
-            place_airtable(&root, &locked, b"another file");
+            place_airtable(&root, Placed { locked: &locked, wasm: b"another file" });
             let refusal = reach_refusal(&root);
             assert!(refusal.ends_with("(MODULE_CHECKSUM_MISMATCH)"), "{refusal}");
             std::fs::remove_dir_all(&root).ok();

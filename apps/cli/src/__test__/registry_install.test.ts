@@ -486,6 +486,25 @@ test('install --frozen leaves .gitignore as it was', async () => {
   assert.equal(readFileSync(join(clean.dir, '.gitignore'), 'utf8'), 'node_modules/');
 });
 
+test('install says .gitignore was left alone even when a later step fails', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const clean = checkout(made);
+  // An entry that is not in the form this listen-fire writes makes install rewrite lf.lock, which the folder below refuses.
+  editLock(clean.dir, () => {}, 4);
+  mkdirSync(join(clean.dir, 'lf.lock.partial'));
+  writeFileSync(join(clean.dir, 'lf.lock.partial', 'keep.txt'), 'in the way');
+  const outside = join(mkdtempSync(join(tmpdir(), 'lf-registry-outside-')), 'own.txt');
+  writeFileSync(outside, 'mine');
+  symlinkSync(outside, join(clean.dir, '.gitignore'));
+  const run = await install(clean);
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(LOCK_NOT_WRITTEN\)/);
+  assert.match(run.out, /^\.gitignore was not changed \(it is a link\)\. Add lf-modules\/ to it yourself\.$/m);
+  assert.equal(readFileSync(outside, 'utf8'), 'mine');
+});
+
 test('install with other arguments prints its usage', async () => {
   const fake = await registry();
   const run = await install({ dir: mkdtempSync(join(tmpdir(), 'lf-registry-install-')), fake, env: {} }, '@lf/airtable');

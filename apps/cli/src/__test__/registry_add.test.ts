@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -545,7 +545,7 @@ test('add refuses a reaches item that could forge a line, and prints and fetches
     const run = await add(at, '@lf/airtable');
     assert.equal(run.code, 1, run.out);
     assert.match(run.out, /\(MODULE_ENTRY_UNREADABLE\)/);
-    assert.ok(run.out.includes('"a.example\\nIt may send'), `the item is shown escaped: ${run.out}`);
+    assert.ok(run.out.includes('"a.example\\u{a}It may send'), `the item is shown escaped: ${run.out}`);
     assert.doesNotMatch(run.out, /^It may send requests to no host of its own\.$/m);
     assert.deepEqual(fileRequests(fake), []);
     nothingAdded(at.dir);
@@ -621,6 +621,28 @@ test('add over a .gitignore that is a link changes nothing behind it, says so, a
   assert.match(run.out, /^\.gitignore was not changed \(it is a link\)\. Add lf-modules\/ to it yourself\.$/m);
   assert.deepEqual(readFileSync(outside), bytes);
   assert.ok(existsSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')));
+});
+
+test('add over a .gitignore that cannot be written says so, and succeeds', async (t) => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const ignore = join(at.dir, '.gitignore');
+  writeFileSync(ignore, 'node_modules/\n');
+  chmodSync(ignore, 0o444);
+  try {
+    writeFileSync(ignore, 'probe');
+    t.skip('this process can write a read only file (it runs as the root user), so the case cannot be made');
+    return;
+  } catch {
+    // The file refuses a write, as the test needs.
+  }
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^\.gitignore was not changed \(.+\)\. Add lf-modules\/ to it yourself\.$/m);
+  assert.equal(readFileSync(ignore, 'utf8'), 'node_modules/\n');
+  assert.ok(existsSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')));
+  assert.equal(lockOf(at.dir).modules['@lf/airtable']?.version, '0.14.1');
 });
 
 test('add refuses a module of a pinned name from another source, before asking or fetching its file', async () => {

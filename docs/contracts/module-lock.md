@@ -199,7 +199,7 @@ For each module the lock names, a host checks, in this order:
 
 Any difference refuses that module, by name. A host reaches no registry to do this.
 
-A host loads the bytes it hashed. It never reads `module.wasm` a second time to load it. The file could change between two reads. The hosts the module may reach come from the lock's `manifest`, the one the host checked. A host keeps the bytes only until the module is loaded.
+A host loads the bytes it hashed. It never reads `module.wasm` a second time to load it. The file could change between two reads. The hosts the module may reach come from the lock's `manifest`, the one the host checked. A host keeps the bytes only until the module is loaded. A host that only checks, and loads nothing, drops them at once. A host that caches loaded modules keys the cache by the checksum of the checked bytes.
 
 `check` and `run` trust a folder that matches the lock. Whether an `@lf/` name came from the address `@lf/` maps to is checked only by the commands that fetch (`add`, `install`, `update`).
 

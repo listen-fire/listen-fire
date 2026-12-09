@@ -102,6 +102,20 @@ test('update moves a module to the newest version in its range', async () => {
   assert.equal(lfNow(at.dir, 'check').code, 0);
 });
 
+test('update does not say a module moved when lf.lock could not be written', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  fake.push(REPOSITORY, '0.14.3', component('0.14.3'));
+  mkdirSync(join(at.dir, 'lf.lock.partial'));
+  writeFileSync(join(at.dir, 'lf.lock.partial', 'keep.txt'), 'in the way');
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(LOCK_NOT_WRITTEN\)/);
+  assert.doesNotMatch(run.out, /^@lf\/airtable: 0\.14\.0 to 0\.14\.3$/m);
+  assert.equal(lockText(at.dir), before);
+});
+
 test('update with nothing newer says so', async () => {
   const fake = await registry();
   const at = await added(fake, '0.14.3');
