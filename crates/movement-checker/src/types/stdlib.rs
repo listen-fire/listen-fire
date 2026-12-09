@@ -156,7 +156,7 @@ impl Builtin {
         self.params.get(index).or_else(|| self.params.last().filter(|p| p.arity == Arity::Rest))
     }
 
-    /// `describeBuiltin`: the signature as the author reads it (`ROUND(number, places?)`).
+    /// `describeBuiltin`: the signature as the author reads it (`SPLIT(text, separator?)`).
     pub fn describe(&self) -> String {
         let params: Vec<String> = self
             .params
