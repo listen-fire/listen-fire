@@ -874,6 +874,56 @@ mod tests {
         }
     }
 
+    /// The rounds of fixes `upgrade_source` takes over `source`.
+    fn rounds(source: &str, catalog: &CatalogSnapshot, all: bool) -> usize {
+        let mut text = source.to_string();
+        for round in 0..MAX_PASSES {
+            let rewritten = apply(&text, &fixes_to_apply(&check_text(&text, catalog, Some("0.16.5")), all));
+            if rewritten == text {
+                return round;
+            }
+            text = rewritten;
+        }
+        MAX_PASSES
+    }
+
+    /// Old spellings written only in heads are upgraded as in a slot, in as
+    /// many rounds: a safe rename unasked, a round with places with `--all`,
+    /// two in one head over two lines after characters of two UTF-16 units;
+    /// the pin moves when nothing is left.
+    #[test]
+    fn old_spellings_in_heads_are_upgraded_as_in_a_slot() {
+        const PAYMENTS: &str = r#"{"adapters":{
+          "pay":{"canFire":true,"constructionArgs":[],
+            "schemas":{"":{"positions":{"Message":{"properties":{"Amount":"number","Note":"text"},"edges":{}}},
+              "collections":{"Messages":{"target":"Message","listenable":true,"delivery":"connection"}},"writableRoots":{}}}}
+        },"credentials":{},"plugins":{}}"#;
+        let catalog = CatalogSnapshot::load(PAYMENTS).unwrap();
+        let walk = |a: &str, b: &str, c: &str| format!("ch-[m:Messages WHERE m.Note != \"é😀\" && {a}(m.Note) == \"x\"\n    && {b}(m.Note) == \"y\" && {c} > 1]->");
+        let (old, safe, all) = (walk("LOWER", "TRIM", "ROUND(m.Amount, 2)"), walk("Text.lower", "Text.trim", "ROUND(m.Amount, 2)"), walk("Text.lower", "Text.trim", "Number.toPrecision(m.Amount, 2)"));
+        let prelude = "import { pay } from adapters\nch = connect pay\n";
+        let listen = |w: &str| format!("{prelude}listen to {w} fire took {{\n  return m.Amount\n}}\n");
+        let block = |w: &str| format!("{prelude}function go() {{\n  {w} {{\n    y = 1\n  }}\n  return 1\n}}\n");
+        let slot = |w: &str| format!("{prelude}function go() {{\n  x = count({w})\n  return x\n}}\n");
+        let in_slot = (upgrade_source(&slot(&old), &catalog, false, "0.16.5"), upgrade_source(&slot(&old), &catalog, true, "0.16.5"));
+        assert_eq!(in_slot.0.source, slot(&safe));
+        assert_eq!(in_slot.1.source, slot(&all));
+        let places: [&dyn Fn(&str) -> String; 2] = [&listen, &block];
+        for place in places {
+            let unasked = upgrade_source(&place(&old), &catalog, false, "0.16.5");
+            assert_eq!(unasked.source, place(&safe));
+            assert_eq!(rounds(&place(&old), &catalog, false), rounds(&slot(&old), &catalog, false));
+            let left: Vec<&str> = unasked.remaining.iter().map(|d| d.code.as_str()).collect();
+            assert_eq!(left, ["MOV_V5_SPELLING"], "{:?}", unasked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+            let asked = upgrade_source(&place(&old), &catalog, true, "0.16.5");
+            assert_eq!(asked.source, place(&all));
+            assert_eq!(rounds(&place(&old), &catalog, true), rounds(&slot(&old), &catalog, true));
+            assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
+        }
+    }
+
     /// `List.avg` was typed always present though an empty list answered
     /// absent; `Number.average` says so, so the upgraded call can no longer
     /// feed arithmetic unguarded, and the pin waits for the author.
