@@ -2018,9 +2018,11 @@ impl Session {
             if row.status != "failed" {
                 return Ok(Err(RerunRefused::NotFailed { status: row.status, attempt: row.attempt }));
             }
-            let committed = committed_writes(row.outcome.as_deref());
-            if !committed.is_empty() && !force {
-                return Ok(Err(RerunRefused::CommittedWrites { attempt: row.attempt, writes: committed }));
+            let writes = committed_writes(row.outcome.as_deref());
+            // A rerun from the start fires again, as it writes again.
+            let fired = self.store.runs_fired_by(run_id).map_err(|e| e.to_string())?;
+            if (!writes.is_empty() || !fired.is_empty()) && !force {
+                return Ok(Err(RerunRefused::CommittedWrites { attempt: row.attempt, writes, fired }));
             }
             let facts = self.rerun_facts(&set, &row)?;
             let input = facts.to_js().to_json();
@@ -2393,7 +2395,8 @@ impl FireRuns for Firing<'_> {
     /// stretch runs when a worker takes that row, never inside this one.
     fn fire(&self, request: &FireRequest<'_>) -> Result<FireAnswer, String> {
         let store = &*self.session.store;
-        let started = fired_run_id(self.run_id, request.key);
+        let firing = store.run(self.run_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no run {}", self.run_id))?;
+        let started = fired_run_id(self.run_id, firing.attempt, request.key);
         let work = FiredRunWork { run: &started, fired_by: self.run_id };
         if let Some(run) = store.run(&started).map_err(|e| e.to_string())? {
             // A fired run still running keeps its row until its first
@@ -2406,14 +2409,7 @@ impl FireRuns for Firing<'_> {
         if let Some(message) = cap_refusal(store.open_fired_runs().map_err(|e| e.to_string()), self.session.project.fire_limit) {
             return Ok(FireAnswer::Refused(FireRefused::Cap, message));
         }
-        let own_file;
-        let name = match request.file {
-            Some(file) => file,
-            None => {
-                own_file = store.run(self.run_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no run {}", self.run_id))?.file;
-                own_file.as_str()
-            }
-        };
+        let name = request.file.unwrap_or(firing.file.as_str());
         let function = request.function;
         let set = self.session.file_set();
         let Some(file) = set.files.iter().find(|f| f.name == name) else {
@@ -2451,7 +2447,8 @@ impl FireRuns for Firing<'_> {
         let fire = format!("fire:{}", self.run_id);
         // A false start is a race with another attempt of the same fire,
         // which made the run.
-        if !store.start_event_run(&EventReceipt::own(&fire, request.key), &start).map_err(|e| e.to_string())?
+        let key = format!("{}:{}", firing.attempt, request.key);
+        if !store.start_event_run(&EventReceipt::own(&fire, &key), &start).map_err(|e| e.to_string())?
             && store.run(&started).map_err(|e| e.to_string())?.is_none()
         {
             return Err(format!("the fire at {} started run {started} before, which is no longer there", request.key));
@@ -2495,11 +2492,11 @@ thread_local! {
     pub(crate) static FIRE_DIES_BETWEEN_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The run a `fire` at `key` in `run_id` starts: the same id for every
-/// attempt of the stretch that holds it, so an attempt finds the run an
-/// earlier one started.
-fn fired_run_id(run_id: &str, key: &str) -> String {
-    let digest = Sha256::digest(format!("fire:{run_id}\n{key}").as_bytes());
+/// The run a `fire` at `key` in attempt `attempt` of `run_id` starts: the
+/// same id for every try of the stretch that holds it, so a try finds the
+/// run an earlier one started. A rerun is a new attempt, so it fires anew.
+fn fired_run_id(run_id: &str, attempt: i64, key: &str) -> String {
+    let digest = Sha256::digest(format!("fire:{run_id}\n{attempt}\n{key}").as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes).into_uuid().to_string()
@@ -2913,8 +2910,9 @@ pub enum RerunRefused {
     NotFailed { status: String, attempt: i64 },
     /// Another listen-fire process holds the run.
     Busy,
-    /// The failed attempt committed these writes before it failed.
-    CommittedWrites { attempt: i64, writes: Vec<Js> },
+    /// The failed attempt committed these writes, or the run fired these
+    /// runs, before it failed.
+    CommittedWrites { attempt: i64, writes: Vec<Js>, fired: Vec<String> },
 }
 
 impl RerunRefused {
@@ -2934,10 +2932,18 @@ impl RerunRefused {
                 other => format!("run {run_id} is {other} on attempt {attempt}; only a failed run is rerun"),
             },
             RerunRefused::Busy => format!("run {run_id} is held by another listen-fire process; it is being stepped or rerun there"),
-            RerunRefused::CommittedWrites { attempt, writes } => {
-                let mut message = format!("run {run_id}: attempt {attempt} committed {} write(s) before it failed, which a rerun from the start makes again:", writes.len());
+            RerunRefused::CommittedWrites { attempt, writes, fired } => {
+                let did = match (writes.len(), fired.len()) {
+                    (w, 0) => format!("committed {w} write(s)"),
+                    (0, f) => format!("fired {f} run(s)"),
+                    (w, f) => format!("committed {w} write(s) and fired {f} run(s)"),
+                };
+                let mut message = format!("run {run_id}: attempt {attempt} {did} before it failed, which a rerun from the start makes again:");
                 for write in writes {
                     message.push_str(&format!("\n  {}", write_line(write)));
+                }
+                for run in fired {
+                    message.push_str(&format!("\n  fired run {run}"));
                 }
                 message.push_str(&format!("\nrerun it anyway with listen-fire runs rerun {run_id} --force"));
                 message
@@ -3117,11 +3123,12 @@ mod tests {
     /// same statement in another run, names another.
     #[test]
     fn a_fire_names_its_run_the_same_on_every_attempt() {
-        let id = super::fired_run_id("r1", "s0.i0.s0");
-        assert_eq!(super::fired_run_id("r1", "s0.i0.s0"), id);
+        let id = super::fired_run_id("r1", 1, "s0.i0.s0");
+        assert_eq!(super::fired_run_id("r1", 1, "s0.i0.s0"), id);
+        assert_ne!(super::fired_run_id("r1", 2, "s0.i0.s0"), id);
         assert!(uuid::Uuid::parse_str(&id).is_ok(), "{id}");
-        assert_ne!(super::fired_run_id("r1", "s0.i1.s0"), id);
-        assert_ne!(super::fired_run_id("r2", "s0.i0.s0"), id);
+        assert_ne!(super::fired_run_id("r1", 1, "s0.i1.s0"), id);
+        assert_ne!(super::fired_run_id("r2", 1, "s0.i0.s0"), id);
     }
 
     /// A replay's row says it is one, so a drain that takes it (its

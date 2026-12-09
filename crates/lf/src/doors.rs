@@ -3172,4 +3172,57 @@ pub(crate) mod tests {
             assert_eq!(session.store.run(&child).unwrap().unwrap().attempt, 1);
         });
     }
+
+    const FIRES_THEN_FAILS: &str = "  fire Decide(\"x\")\n  fail(\"after the fire\")\n";
+
+    /// A rerun from the start fires again, so a run that fired is refused
+    /// as a run that wrote is, naming the runs it fired.
+    #[test]
+    fn a_rerun_of_a_run_that_fired_is_refused_unless_forced() {
+        let project = FireProject::with(&[("go.mvt", &firing(FIRES_THEN_FAILS))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "failed", "{:?}", run.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let crate::runs::Rerun::Refused(refused) = session.rerun(&run.run_id, false).await.unwrap() else { panic!("the rerun ran") };
+            assert_eq!(refused.kind(), "committedWrites");
+            let message = refused.message(&run.run_id);
+            assert!(message.contains("attempt 1 fired 1 run(s) before it failed") && message.contains(&child) && message.contains("--force"), "{message}");
+            let doc = crate::lfjson::rerun_refused_doc(&run.run_id, &refused);
+            assert_eq!(doc.get("firedRuns"), Some(&Js::strings(vec![child.clone()])));
+            assert_eq!(doc.get("committedWrites"), Some(&Js::Arr(Vec::new())));
+            assert_eq!(session.store.run(&run.run_id).unwrap().unwrap().attempt, 1);
+            assert_eq!(fired_by(&session, &run.run_id), [child]);
+        });
+    }
+
+    /// The statement at the same address fires another function after the
+    /// edit: the forced rerun starts a new run of it, and the run the first
+    /// attempt fired stands as it was.
+    #[test]
+    fn a_forced_rerun_fires_again_and_the_earlier_child_stands() {
+        let project = FireProject::with(&[("go.mvt", &firing(FIRES_THEN_FAILS))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "failed", "{:?}", run.error);
+            let [first] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(returned(&session, &first).as_deref(), Some("decided x"));
+            let edited = firing("  fire Other(\"y\")\n").replacen("function go", "function Other(v: <text>) {\n  return \"other ${v}\"\n}\n\nfunction go", 1);
+            project.put("go.mvt", &edited);
+            project.refreshed(&session).await;
+            let crate::runs::Rerun::Ran { attempt, outcome } = session.rerun(&run.run_id, true).await.unwrap() else { panic!("the forced rerun was refused") };
+            assert_eq!((attempt, outcome.status.as_str()), (2, "completed"), "{:?}", outcome.error);
+            let children = fired_by(&session, &run.run_id);
+            let [second] = children.iter().filter(|c| **c != first).cloned().collect::<Vec<_>>().try_into().unwrap_or_else(|_| panic!("one new run: {children:?}"));
+            assert_eq!(session.store.run(&second).unwrap().unwrap().movement, "Other");
+            drained(&session).await;
+            assert_eq!(returned(&session, &second).as_deref(), Some("other y"));
+            let earlier = session.store.run(&first).unwrap().unwrap();
+            assert_eq!((earlier.status.as_str(), earlier.movement.as_str(), earlier.attempt), ("completed", "Decide", 1));
+            assert_eq!(returned(&session, &first).as_deref(), Some("decided x"));
+        });
+    }
 }

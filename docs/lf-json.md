@@ -101,11 +101,13 @@ This runs a failed run again as its next attempt and prints `{ "ok", "runs": [<r
 
 A failed run that a `fire` started has no listen, so it is rerun from the top on its saved arguments, its `firedBy` and its chain, after its function is checked again against the file as the project holds it now. When that function is gone or no longer takes those arguments, the rerun fails with the reason as an `{"error"}`.
 
-When the rerun is refused, it prints `{ "ok": false, "runId", "refused", "error", "status", "attempt", "committedWrites" }` and exits 1. `refused` is one of:
+A run that fires runs `fire` again when it is rerun: each `fire` statement starts a new run, and the runs the earlier attempt fired stand as they are.
+
+When the rerun is refused, it prints `{ "ok": false, "runId", "refused", "error", "status", "attempt", "committedWrites", "firedRuns" }` and exits 1. `refused` is one of:
 
 - `notFailed`: the latest attempt did not fail. `status` says what it is, and `attempt` which attempt it is. For a completed run, `error` is `run <id> succeeded on attempt <n>; nothing to rerun`.
 - `busy`: another listen-fire process holds the run. `status` and `attempt` are `null`.
-- `committedWrites`: the failed attempt committed writes before it failed. `committedWrites` lists them in the same form as `writeRecords`. `--force` reruns it anyway.
+- `committedWrites`: the failed attempt committed writes, or the run fired runs, before it failed. `committedWrites` lists the writes in the same form as `writeRecords`, and `firedRuns` the ids of the runs it fired (both `[]` when there are none, `null` for the other refusals). `--force` reruns it anyway, and fires again.
 
 An unknown run prints an `{"error"}` and exits 1. So does a run whose program no listen fires now, or whose program does not check.
 

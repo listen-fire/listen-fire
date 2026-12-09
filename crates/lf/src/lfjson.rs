@@ -124,12 +124,13 @@ pub fn rerun_doc(attempt: i64, outcome: &RunOutcome) -> Js {
 }
 
 /// `runs rerun` refused: why (`notFailed`, `busy` or `committedWrites`),
-/// the latest attempt's status and number, and the writes it committed.
+/// the latest attempt's status and number, the writes it committed and the
+/// runs the run fired.
 pub fn rerun_refused_doc(run_id: &str, refused: &RerunRefused) -> Js {
-    let (status, attempt, writes) = match refused {
-        RerunRefused::NotFailed { status, attempt } => (Js::str(status), num(*attempt), Js::Null),
-        RerunRefused::Busy => (Js::Null, Js::Null, Js::Null),
-        RerunRefused::CommittedWrites { attempt, writes } => (Js::str("failed"), num(*attempt), Js::Arr(writes.clone())),
+    let (status, attempt, writes, fired) = match refused {
+        RerunRefused::NotFailed { status, attempt } => (Js::str(status), num(*attempt), Js::Null, Js::Null),
+        RerunRefused::Busy => (Js::Null, Js::Null, Js::Null, Js::Null),
+        RerunRefused::CommittedWrites { attempt, writes, fired } => (Js::str("failed"), num(*attempt), Js::Arr(writes.clone()), Js::strings(fired.clone())),
     };
     Js::Obj(obj! {
         "ok" => Js::Bool(false),
@@ -139,6 +140,7 @@ pub fn rerun_refused_doc(run_id: &str, refused: &RerunRefused) -> Js {
         "status" => status,
         "attempt" => attempt,
         "committedWrites" => writes,
+        "firedRuns" => fired,
     })
 }
 
