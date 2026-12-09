@@ -237,7 +237,7 @@ pub const RETIREMENTS: &[Retirement] = &[
     },
 ];
 
-const NEVER_A_DATE: &str = "never answered a date (it answered absent, or 0 when every member was absent)";
+const NEVER_A_DATE: &str = "never answered a date";
 
 /// The function of the same family as `function` (a successor in
 /// `RETIREMENTS`, by its canonical name) that takes a list of `members`:
