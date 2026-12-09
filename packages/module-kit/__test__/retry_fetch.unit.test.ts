@@ -329,6 +329,49 @@ test('a write stopped after a server error keeps the vendor’s answer in its me
   expect(cut).toMatchObject({ status: 502, message: `POST /x: HTTP 502: ${'x'.repeat(300)}; the write may have been applied, so it was not sent again` });
 });
 
+test('a write stopped after a server error gives up on an answer body that never ends after 2 seconds, and says nothing of it', async () => {
+  jest.useFakeTimers();
+  try {
+    let cancelled = false;
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const impl: typeof fetch = async () => new Response(stalled, { status: 500 });
+    let settled = false;
+    const stopped = retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e).finally(() => (settled = true));
+    await jest.advanceTimersByTimeAsync(1990);
+    expect(settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(10);
+    const error = await stopped;
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(error).toMatchObject({ status: 500, message: 'POST /x: HTTP 500; the write may have been applied, so it was not sent again' });
+    expect(cancelled).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('a write stopped after a server error reads only the first 300 characters of an answer body that never ends', async () => {
+  let cancelled = false;
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode('y'.repeat(100)));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const impl: typeof fetch = async () => new Response(endless, { status: 502 });
+  const error = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 502, message: `POST /x: HTTP 502: ${'y'.repeat(300)}; the write may have been applied, so it was not sent again` });
+  expect(cancelled).toBe(true);
+});
+
 test('a write refused 429 until spent keeps its status as a field', async () => {
   const { impl } = script([{ status: 429 }, { status: 429 }]);
   const error = await retryingFetch(impl, { ...clock(), attempts: 2, baseDelayMs: 10 })(URL_, { method: 'POST' }).catch((e: unknown) => e);

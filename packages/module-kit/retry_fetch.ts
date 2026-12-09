@@ -184,9 +184,39 @@ export function resendsSafely(failure: AttemptFailure, request: { read: boolean;
   return request.read || request.repeatable || changedNothing(failure);
 }
 
-/** Up to 300 characters of a failed answer's body, read before it is let go. */
+const ANSWER_CHARACTERS = 300;
+// A vendor may send its status and then stall the body: the failed write must not wait on it.
+const ANSWER_DEADLINE_MS = 2000;
+
+/** Up to 300 characters of a failed answer's body, or nothing if it is not read within 2 seconds; the body is let go after. */
 async function answerText(response: Response | undefined): Promise<string> {
-  return response === undefined ? '' : (await response.text().catch(() => '')).slice(0, 300);
+  if (response === undefined) return '';
+  const body = response.body;
+  // A module built as a WebAssembly component may run where a body has no reader, or there is no TextDecoder:
+  // there only the deadline bounds the read.
+  const reader = body !== null && typeof Reflect.get(body, 'getReader') === 'function' && typeof TextDecoder === 'function' ? body.getReader() : undefined;
+  const reading = reader === undefined ? response.text().then((text) => text.slice(0, ANSWER_CHARACTERS)) : firstCharacters(reader);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<string>((done) => {
+    timer = setTimeout(() => done(''), ANSWER_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([reading.catch(() => ''), gaveUp]);
+  } finally {
+    clearTimeout(timer);
+    await (reader ?? body)?.cancel().catch(() => undefined);
+  }
+}
+
+async function firstCharacters(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  while (text.length < ANSWER_CHARACTERS) {
+    const { done, value } = await reader.read();
+    if (done) return (text + decoder.decode()).slice(0, ANSWER_CHARACTERS);
+    text = (text + decoder.decode(value, { stream: true })).slice(0, ANSWER_CHARACTERS);
+  }
+  return text;
 }
 
 function describeRequest(input: Parameters<typeof fetch>[0], init: RequestInit | undefined, declared: DeclaredRequests): { method: string; path: string; read: boolean; repeatable: boolean } {
