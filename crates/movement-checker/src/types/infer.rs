@@ -237,6 +237,13 @@ pub struct Typing<'a> {
     /// expression, and whether it calls a model or reads the clock. `None`,
     /// and nothing kept, unless a story is being recorded.
     pub observed: Option<Box<crate::story::Observed>>,
+    /// The slot as the author wrote it (through any hoisting of nested
+    /// calls), for a message that quotes an argument. `None` where the
+    /// caller has no slot's text; such a message then quotes nothing.
+    pub written: Option<String>,
+    /// Each nested call hoisted out of the slot, by the name it was bound to,
+    /// as the author wrote it.
+    pub hoisted: HashMap<String, String>,
 }
 
 /// A field read with nothing else in it: `m.Labels`, or the same off a hop's alias.
@@ -301,6 +308,8 @@ impl<'a> Typing<'a> {
             walk_destinations: HashMap::new(),
             closure_operand_refused: std::collections::HashSet::new(),
             observed: None,
+            written: None,
+            hoisted: HashMap::new(),
         }
     }
 

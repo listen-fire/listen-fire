@@ -109,6 +109,8 @@ pub struct Checker<'c> {
     /// The name each call hoisted out of an expression is bound to, by where
     /// the call starts in the file (`nested_call_name`).
     pub nested_call_names: std::cell::RefCell<std::collections::HashMap<(usize, usize), String>>,
+    /// Each hoisted call's name, and the call as the author wrote it.
+    pub nested_call_texts: std::cell::RefCell<std::collections::HashMap<String, String>>,
     /// Each index read hoisted out of an expression, by the name it is bound
     /// to: its structure, and its text as written.
     pub entry_reads: std::collections::HashMap<String, (crate::types::narrowing::EntryRead, String)>,
@@ -304,6 +306,7 @@ impl<'c> Checker<'c> {
             named_orders: Default::default(),
             hoisted_texts: Default::default(),
             nested_call_names: Default::default(),
+            nested_call_texts: Default::default(),
             entry_reads: Default::default(),
             proven_entries: Vec::new(),
             file_statement_spans: Vec::new(),
@@ -742,6 +745,8 @@ impl<'c> Checker<'c> {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, slot.span);
             typing.observed = self.observing();
+            typing.written = Some(self.written_text(slot).to_string());
+            typing.hoisted = self.nested_call_texts.borrow().clone();
             let ty = if holds_value { typing.infer_exact(&parsed) } else { typing.infer(&parsed) };
             let may_hold = typing.may_hold_type(&parsed);
             let held = slot_held_walk(held_takes, inspect_held, ty.as_ref().or(may_hold.as_ref()))
@@ -923,6 +928,9 @@ impl<'c> Checker<'c> {
                     let env = self.typing_env(scope);
                     let mut typing = Typing::new(&env, slot.span);
                     typing.observed = self.observing();
+                    typing.written = Some(self.written_text(slot).to_string());
+                    typing.hoisted = self.nested_call_texts.borrow().clone();
+            typing.hoisted = self.nested_call_texts.borrow().clone();
                     let ty = typing.infer(expr);
                     (ty, typing.diagnostics, typing.watchable_reads, typing.observed)
                 };

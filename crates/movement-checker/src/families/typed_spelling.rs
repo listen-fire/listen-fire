@@ -291,7 +291,7 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
             }
             if let Some(retirement) = movement_parser::surface::table::retirement(&canonical) {
                 let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
-                return retired_fold(retirement, &members, &written, (*at, callee.at()), Some((arg, &text(arg.at()))));
+                return retired_fold(retirement, &members, &written, (*at, callee.at()), Some(&text(arg.at())));
             }
             None
         }
@@ -317,7 +317,7 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
 /// with the remedy by hand where this release has one: for each successor
 /// where there are several and the members are unknown. `at` is the call and
 /// its callee.
-fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<(&MExpr, &str)>) -> Option<TypedSpelling> {
+fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<&str>) -> Option<TypedSpelling> {
     let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix });
     let successor = match members.kind {
         // An empty list is every successor's empty answer.
@@ -336,16 +336,9 @@ fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, 
         return respell(message, Some(TypedFix { at: callee, text: now, safe: change.is_none() }));
     }
     // `None` inside walk brackets, where no remedy's closure can be written.
-    // With several successors each is offered over the argument as written;
-    // with one, the argument's name or `xs`.
-    let several = retirement.successors.len() > 1;
-    let xs = arg.map(|(arg, written)| match arg {
-        _ if several => written,
-        MExpr::Name { name, field: false, .. } if !crate::families::calls::is_nested_call_name(&name.text) => name.text.as_str(),
-        _ => "xs",
-    });
+    // Each successor is offered over the argument as written.
     let each: Vec<Conversion> = retirement.successors.iter().map(|s| Conversion { takes: s.members, call: Some(movement_parser::surface::table::spell(s.now)) }).collect();
-    let explained = crate::families::members::explained(members, &each, xs, retirement.over_text == OverText::Converted);
+    let explained = crate::families::members::explained(members, &each, arg, retirement.over_text == OverText::Converted);
     respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None)
 }
 

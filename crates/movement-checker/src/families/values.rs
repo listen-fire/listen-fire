@@ -221,6 +221,10 @@ fn refuse_file_in_text(typing: &mut Typing, part: &Expression, ty: Option<&Ty>) 
 
 // ── Structured values ──
 
+/// What MOV_JSON_OPAQUE says a JSON value is; a message about a list of them
+/// says the same.
+pub const JSON_SHAPELESS: &str = "a structured value and nothing describes its shape";
+
 /// `checkJsonOpaque`: a structured value nothing describes, `operation`ed.
 pub fn json_opaque_message(ty: Option<&Ty>, operation: &str) -> Option<String> {
     let ty = ty?;
@@ -236,7 +240,7 @@ pub fn json_opaque_message(ty: Option<&Ty>, operation: &str) -> Option<String> {
         ));
     }
     Some(format!(
-        "{} is a structured value and nothing describes its shape, so it can't be {operation} — pass it through unchanged into a json field instead",
+        "{} is {JSON_SHAPELESS}, so it can't be {operation} — pass it through unchanged into a json field instead",
         spell_type(strip_absent(ty))
     ))
 }

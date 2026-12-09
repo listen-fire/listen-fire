@@ -189,8 +189,8 @@ fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdl
     let Some(takes) = param.ty.members() else { return false };
     let Some(members) = crate::families::members::members_of(typing.env, arg, ty, true) else { return false };
     if !members.fit(takes) {
-        let xs = crate::types::narrowing::bare_name(arg).filter(|name| !is_nested_call_name(name)).unwrap_or("xs");
-        let explained = crate::families::members::explained(&members, &[crate::families::members::Conversion { takes, call: None }], Some(xs), true);
+        let written = written_argument(typing, arg);
+        let explained = crate::families::members::explained(&members, &[crate::families::members::Conversion { takes, call: None }], written.as_deref(), true);
         // A list of another type the family has a function for names it.
         let sibling = match &members.kind {
             crate::families::members::MemberKind::Of(of) => movement_parser::surface::table::sibling(name, *of).map(|sibling| format!("; `{sibling}` takes such a list")),
@@ -199,6 +199,33 @@ fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdl
         typing.report(codes::BUILTIN_ARG_TYPE, format!("{name} takes {}, and {explained}{}", describe_param_type(param.ty), sibling.unwrap_or_default()));
     }
     true
+}
+
+/// The text of the call argument that lowers to `arg`, as the slot writes it.
+/// `None` where no call in `written` has one (inside a walk's brackets; a
+/// nested call hoisted out of the slot), so the message prints no remedy
+/// rather than one over text that is not the author's.
+fn written_argument(typing: &Typing, arg: &Expression) -> Option<String> {
+    if let Some(name) = crate::types::narrowing::bare_name(arg).filter(|name| is_nested_call_name(name)) {
+        return typing.hoisted.get(name).cloned();
+    }
+    let written = typing.written.as_deref()?;
+    let tree = movement_parser::expr::parse_expression(written).ok()?;
+    let src = movement_parser::util::utf16::Utf16::new(written);
+    let mut found = None;
+    let mut visit = vec![&tree];
+    while let Some(node) = visit.pop() {
+        if let MExpr::Call { args, .. } = node {
+            for a in args {
+                if found.is_none() && movement_parser::lowering::lower_expression(&a.value, written).is_ok_and(|lowered| &lowered == arg) {
+                    let at = a.value.at();
+                    found = Some(src.text(at.start, at.end));
+                }
+            }
+        }
+        visit.extend(value_children(node));
+    }
+    found
 }
 
 /// `refuseMaybeRecordForBuiltin`: a value that MAY be a record (or a file)
@@ -773,6 +800,7 @@ impl Checker<'_> {
                 let id = names.len();
                 names.entry((span.start.line, span.start.col)).or_insert_with(|| nested_call_name(id)).clone()
             };
+            self.nested_call_texts.borrow_mut().insert(name.clone(), String::from_utf16_lossy(&units[at.start..at.end]));
             rewritten.extend_from_slice(&units[from..at.start]);
             let spelled: Vec<u16> = format!("`{name}`").encode_utf16().collect();
             let extent = &units[at.start..at.end];

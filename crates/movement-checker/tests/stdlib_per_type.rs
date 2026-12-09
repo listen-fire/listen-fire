@@ -17,7 +17,7 @@ const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":false,"constructionArgs"
   "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
 },"credentials":{},"plugins":{}}"#;
 
-const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>) {\n";
+const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>, jl: <json[]>) {\n";
 
 fn source(body: &str) -> String {
     format!("{HEAD}{body}\n  return 1\n}}\n")
@@ -106,12 +106,12 @@ fn number_folds_check_numbers_and_refuse_the_rest() {
     assert_eq!(errors("  s = Number.sum([1, 2])"), vec![]);
     assert_eq!(
         errors("  s = Number.sum([\"a\"])"),
-        vec![("MOV_BUILTIN_ARG_TYPE", format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(xs, (x) => Number.parse(x))`"))]
+        vec![("MOV_BUILTIN_ARG_TYPE", format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map([\"a\"], (x) => Number.parse(x))`"))]
     );
     assert_eq!(codes("  s = Number.sum(j.items)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
     assert_eq!(
         errors("  s = Number.sum(j.items)")[0].1,
-        format!("Number.sum takes a list of numbers, and the checker does not know what this list's members are: {CONVERT} — `map(xs, (x) => Number.parse(x))`")
+        format!("Number.sum takes a list of numbers, and the checker does not know what this list's members are: {CONVERT} — `map(j.items, (x) => Number.parse(x))`")
     );
     assert_eq!(type_of("  a = Number.average([1])", "a"), "number | null");
     assert_eq!(type_of("  s = Number.sum([1])", "s"), "number");
@@ -140,7 +140,7 @@ fn the_member_rule_accepts_empty_options_and_walks_and_refuses_a_mix() {
     // An option is text: a list of a field's options, mapped off its records.
     assert_eq!(
         errors("  orders = co-[o:Orders]->\n  s = Number.sum(map(orders, (o) => o.Status))")[0].1,
-        format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(xs, (x) => Number.parse(x))`")
+        format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(map(orders, (o) => o.Status), (x) => Number.parse(x))`")
     );
 }
 
@@ -220,7 +220,7 @@ fn the_old_folds_are_refused_with_their_rewrite() {
     assert!(text.fix.is_none());
     assert_eq!(
         text.message,
-        format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: {CONVERT} — `Number.sum(map(xs, (x) => Number.parse(x)))`")
+        format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: {CONVERT} — `Number.sum(map([\"a\"], (x) => Number.parse(x)))`")
     );
     assert_eq!(
         refused("  m = List.avg(ys)").message,
@@ -243,7 +243,7 @@ fn the_old_folds_are_refused_with_their_rewrite() {
     assert!(unknown.fix.is_none());
     assert_eq!(
         refused("  s = List.sum(j.items)").message,
-        format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and the checker does not know what this list's members are: {CONVERT} — `Number.sum(map(xs, (x) => Number.parse(x)))`")
+        format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and the checker does not know what this list's members are: {CONVERT} — `Number.sum(map(j.items, (x) => Number.parse(x)))`")
     );
 }
 
@@ -342,8 +342,12 @@ fn no_message_offers_a_retired_name() {
 }
 
 /// The lists every agreement and remedy test runs over.
-const LISTS: [&str; 21] = [
+const LISTS: [&str; 25] = [
     "xs",
+    "jl",
+    "j",
+    "[j]",
+    "[1, j]",
     "ys",
     "[\"a\"]",
     "bs",
@@ -396,12 +400,16 @@ fn every_remedy_printed_checks_clean() {
             let messages: Vec<String> = told(&format!("  s = {new}({list})")).into_iter().map(|d| d.message).chain([refused(&format!("  s = {old}({list})")).message]).collect();
             for message in messages {
                 let remedies = remedies_of(&message);
+                // JSON members are given a type, not converted: no call is printed.
+                if ["jl", "j", "[j]", "[1, j]"].contains(&list) {
+                    assert!(remedies.is_empty() && message.contains("members are JSON values") && message.contains("given a type"), "{message}");
+                }
                 if !remedies.is_empty() {
                     assert!(message.contains("convert them first; a member that does not read as "), "{message}");
                 }
                 for remedy in remedies {
-                    // `xs` stands for an argument that is not a name.
-                    let remedy = if list.chars().all(|c| c.is_ascii_alphanumeric()) { remedy } else { remedy.replace("map(xs,", &format!("map({list},")) };
+                    // The list is quoted as the program writes it.
+                    assert!(remedy.contains(&format!("map({list},")), "{message}");
                     let body = if remedy.starts_with("map(") { format!("  s = {new}({remedy})") } else { format!("  s = {remedy}") };
                     assert_eq!(errors(&body), vec![], "{message}\n{body}");
                     tried += 1;
@@ -559,7 +567,7 @@ fn date_extremes_take_dates() {
         errors("  d = DateTime.latest(j.items)"),
         vec![(
             "MOV_BUILTIN_ARG_TYPE",
-            "DateTime.latest takes a list of date and times, and the checker does not know what this list's members are: convert them first; a member that does not read as a date and time is skipped — `map(xs, (x) => DateTime.from(x))`".into()
+            "DateTime.latest takes a list of date and times, and the checker does not know what this list's members are: convert them first; a member that does not read as a date and time is skipped — `map(j.items, (x) => DateTime.from(x))`".into()
         )]
     );
     assert_eq!(codes("  d = Date.earliest(t)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
@@ -571,7 +579,7 @@ fn date_extremes_take_dates() {
 fn a_date_min_is_respelled_only_with_all() {
     let body = "  orders = co-[o:Orders]->\n  due = List.min(map(orders, (o) => o.Close))";
     let d = refused(body);
-    assert_eq!(d.message, "the retired spelling `List.min` of a list of dates is written `Date.earliest`; the old call never answered a date (it answered absent, or 0 when every member was absent), so `listen-fire upgrade --all` applies it");
+    assert_eq!(d.message, "the retired spelling `List.min` of a list of dates is written `Date.earliest`; the old call never answered a date, so `listen-fire upgrade --all` applies it");
     assert!(d.fix.as_ref().unwrap().get("safe").is_none_or(|s| s == false));
     let fixed = applied(body, &d);
     assert_eq!(fixed, "  orders = co-[o:Orders]->\n  due = Date.earliest(map(orders, (o) => o.Close))");
@@ -580,7 +588,7 @@ fn a_date_min_is_respelled_only_with_all() {
         for (list, of, now) in [("ds", "dates", date), ("co-[o:Orders]->.Close", "dates", date), ("dts", "date and times", datetime), ("co-[o:Orders]->.At", "date and times", datetime)] {
             let body = format!("  d = {old}({list})");
             let d = refused(&body);
-            assert_eq!(d.message, format!("the retired spelling `{old}` of a list of {of} is written `{now}`; the old call never answered a date (it answered absent, or 0 when every member was absent), so `listen-fire upgrade --all` applies it"));
+            assert_eq!(d.message, format!("the retired spelling `{old}` of a list of {of} is written `{now}`; the old call never answered a date, so `listen-fire upgrade --all` applies it"));
             assert!(d.fix.as_ref().unwrap().get("safe").is_none_or(|s| s == false), "{body}");
             assert_eq!(applied(&body, &d), format!("  d = {now}({list})"));
         }
@@ -756,4 +764,41 @@ fn date_and_time_extremes_take_members_that_may_be_absent() {
         assert_eq!(errors(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.from(o.Note)))")), vec![], "{fold}");
         assert_eq!(type_of(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.from(o.Note)))"), "d"), "datetime | null");
     }
+}
+
+/// Members that are, or may be, JSON values are no list a conversion helps:
+/// `Number.parse` refuses a JSON value, so no call is printed and the message
+/// says what to do instead. A field read off a JSON value (`j.items`) has no
+/// type at all (the checker cannot say what it is), so its members are
+/// unknown rather than JSON, and `Number.parse` takes an untyped member.
+#[test]
+fn json_members_are_given_a_type_rather_than_converted() {
+    let json = "this list's members are JSON values: each is a structured value and nothing describes its shape, so they must be given a type before a function can read them";
+    for list in ["jl", "j", "[j]", "[1, j]"] {
+        assert_eq!(errors(&format!("  s = Number.sum({list})")), vec![("MOV_BUILTIN_ARG_TYPE", format!("Number.sum takes a list of numbers, and {json}"))], "{list}");
+    }
+    assert_eq!(
+        refused("  s = List.min(jl)").message,
+        format!("the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and {json}")
+    );
+    assert!(refused("  s = List.min(jl)").fix.is_none());
+    // Number.parse still refuses a JSON value.
+    assert_eq!(codes("  s = Number.parse(j)"), vec!["MOV_JSON_OPAQUE"]);
+    assert_eq!(codes("  s = Date.parse(j)"), vec!["MOV_JSON_OPAQUE"]);
+    // `j.items` is untyped, so its remedy is written and checks clean.
+    assert_eq!(codes("  s = Number.sum(j.items)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(errors("  s = Number.sum(map(j.items, (x) => Number.parse(x)))"), vec![]);
+}
+
+/// A remedy quotes the argument as the author wrote it, never a stand-in.
+#[test]
+fn a_remedy_quotes_the_argument_as_written() {
+    assert_eq!(
+        errors("  s = Number.sum(map(ys, (y) => y))")[0].1,
+        format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(map(ys, (y) => y), (x) => Number.parse(x))`")
+    );
+    assert_eq!(
+        refused("  s = List.sum([\"a\"])").message,
+        format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: {CONVERT} — `Number.sum(map([\"a\"], (x) => Number.parse(x)))`")
+    );
 }

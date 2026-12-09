@@ -8,6 +8,7 @@
 use movement_parser::lowering::expression::Expression;
 use movement_parser::surface::table::MemberType;
 
+use crate::families::values::JSON_SHAPELESS;
 use crate::types::field::{Ty, collection_element_of, holds_one_value, spell_type, strip_absent, unbranded};
 use crate::types::infer::TypeEnv;
 use crate::types::narrowing::{bare_name, is_walk_projection};
@@ -21,7 +22,8 @@ pub enum MemberKind {
     /// Known, and no one type of the table's (a boolean, a record, a list, a
     /// mixture): its type as a message spells it.
     Other(String),
-    /// Typed, and anything at all: JSON.
+    /// Typed, and anything at all: JSON (the members are, or may be, JSON
+    /// values; a function cannot read one until it is given a type).
     Unknown,
     /// The checker could not type the list.
     Untyped,
@@ -116,21 +118,24 @@ pub struct Conversion {
 /// What a message says of members that do not fit, and the remedy where one
 /// can be written: the one place each remedy's text is built. `each` is what
 /// the members may be converted to: one function, or (a retired fold with a
-/// successor per type) one per type, each with its own remedy. `xs` names
-/// the list in the remedy (the argument's name where it is a bare name), or
-/// is `None` where no remedy can be written there (inside walk brackets no
-/// closure is). `converts_text`: a list of text is read as the type
+/// successor per type) one per type, each with its own remedy. `xs` is the
+/// list as the author wrote it, or `None` where no remedy can be written
+/// (inside walk brackets no closure is; nor where the written text is
+/// unknown). `converts_text`: a list of text is read as the type
 /// (`OverText::Converted`); otherwise its remedy is not this release's.
 pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, converts_text: bool) -> String {
     let what = match &members.kind {
         MemberKind::Of(of) => format!("this list's members are {}", of.plural()),
         MemberKind::Other(spelled) => format!("this list's members are {spelled}"),
-        MemberKind::Unknown | MemberKind::Untyped => "the checker does not know what this list's members are".to_string(),
+        // No conversion is offered: `Number.parse` and `Date.parse` refuse a
+        // JSON value, which has to be given a type before any function reads it.
+        MemberKind::Unknown => format!("this list's members are JSON values: each is {JSON_SHAPELESS}, so they must be given a type before a function can read them"),
+        MemberKind::Untyped => "the checker does not know what this list's members are".to_string(),
         MemberKind::Nothing => return String::new(),
     };
     let converts = match members.kind {
         MemberKind::Of(MemberType::Text) => converts_text,
-        MemberKind::Unknown | MemberKind::Untyped => true,
+        MemberKind::Untyped => true,
         _ => false,
     };
     let xs = xs.filter(|_| !members.walk_read);
