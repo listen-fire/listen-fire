@@ -702,6 +702,7 @@ mod tests {
             headers: if body.is_empty() { Vec::new() } else { json.clone() },
             body: body.as_bytes().to_vec(),
             write: method != "GET",
+            call: None,
             sent_at: Instant::now(),
             answer: Answered::Passed { status, headers: if answer.is_empty() { Vec::new() } else { json }, body: answer.as_bytes().to_vec(), at: Instant::now() },
         }

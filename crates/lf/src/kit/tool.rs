@@ -133,6 +133,12 @@ impl Tool {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.exe);
         command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Taken off otherwise, so a switch left in the person's own environment cannot label a live run.
+        if labels_calls(args, self.withholding) {
+            command.env(crate::protocol::KIT_CALL_LABELS_ENV, "1");
+        } else {
+            command.env_remove(crate::protocol::KIT_CALL_LABELS_ENV);
+        }
         command
     }
 
@@ -171,7 +177,7 @@ impl Tool {
     async fn attached(&self, args: &[&str]) -> Result<(), Stop> {
         let mut command = Command::new(&self.exe);
         // Its prompts go to the terminal by way of stderr: the kit's stdout carries only the kit's own result, which `--json` makes a document.
-        command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).stdin(Stdio::inherit()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
+        command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).env_remove(crate::protocol::KIT_CALL_LABELS_ENV).stdin(Stdio::inherit()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
         let status = spawned(&mut command)?.wait().await.map_err(|e| Stop::Kit(e.to_string()))?;
         if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args, self.withholding), status.code().unwrap_or(-1)).into()) }
     }
@@ -332,6 +338,12 @@ async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: 
     Ok(flowed?)
 }
 
+/// A program's run labels each module call, so the judge can tell which call sent a request. A live run never does:
+/// nothing the kit asks for may reach a real vendor, even a header the proxy would take off.
+fn labels_calls(args: &[&str], live: bool) -> bool {
+    args.first() == Some(&"run") && !live
+}
+
 /// A live run needs only the messages the proxy saw, so the real answers' values never reach the run store.
 fn run_arguments(function: &str, live: bool) -> Vec<&str> {
     if live { vec!["run", function, "--json"] } else { vec!["run", function, "--record", "values", "--json"] }
@@ -388,6 +400,13 @@ mod tests {
         let args = ["connect", "@lf/x", "--setting", "base=appReal", "--setting=table=Hiring", "--connect-with", "{ base: \"Pipeline Tracker\" }", "--base-url", "http://127.0.0.1:9"];
         assert_eq!(shown(&args, true), "connect @lf/x --setting base=<hidden> --setting=table=<hidden> --connect-with <hidden> --base-url http://127.0.0.1:9");
         assert_eq!(shown(&["connect", "--setting", "fault=x"], false), "connect --setting fault=x");
+    }
+
+    #[test]
+    fn only_a_program_run_outside_live_labels_its_calls() {
+        assert!(labels_calls(&run_arguments("kit_writes", false), false));
+        assert!(!labels_calls(&run_arguments("kit_reads", true), true));
+        assert!(!labels_calls(&["runs", "show", "r1", "--json"], false));
     }
 
     #[test]

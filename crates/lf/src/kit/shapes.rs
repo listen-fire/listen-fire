@@ -520,6 +520,7 @@ mod tests {
             headers: Vec::new(),
             body: Vec::new(),
             write,
+            call: None,
             sent_at: at,
             answer: Answered::Passed { status: 200, headers: Vec::new(), body: body.as_bytes().to_vec(), at },
         }

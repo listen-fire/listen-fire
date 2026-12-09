@@ -66,11 +66,35 @@ pub struct Exchange {
     pub method: String,
     pub path: String,
     pub query: String,
+    /// What the module sent, the call's label taken off.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub write: bool,
+    /// The module call the request was made for, when the process that sent it said so.
+    pub call: Option<Call>,
     pub sent_at: Instant,
     pub answer: Answered,
+}
+
+/// One module call within a `listen-fire run`, as `KIT_CALL_HEADER` names it: `17 createRecord`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Call {
+    pub number: u64,
+    pub method: String,
+}
+
+impl Call {
+    fn parse(label: &str) -> Option<Call> {
+        let (number, method) = label.trim().split_once(' ')?;
+        Some(Call { number: number.parse().ok()?, method: method.trim().to_string() }).filter(|call| !call.method.is_empty())
+    }
+}
+
+/// The request's headers without the call's label, and the call it names. The label is the kit's own: no check
+/// reads it as the module's header, no recording keeps it, and no vendor is sent it.
+fn call_taken_off(headers: Vec<(String, String)>) -> (Vec<(String, String)>, Option<Call>) {
+    let (labels, headers): (Vec<_>, Vec<_>) = headers.into_iter().partition(|(name, _)| name.eq_ignore_ascii_case(crate::protocol::KIT_CALL_HEADER));
+    (headers, labels.first().and_then(|(_, label)| Call::parse(label)))
 }
 
 pub enum Answered {
@@ -296,14 +320,14 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
     let method = parts.method.as_str().to_string();
     let path = parts.uri.path().to_string();
     let query = parts.uri.query().unwrap_or_default().to_string();
-    let headers: Vec<(String, String)> = parts.headers.iter().map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
+    let (headers, call) = call_taken_off(parts.headers.iter().map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect());
     let sent_at = Instant::now();
     let body = match http_body_util::Limited::new(incoming, MOST_BODY_BYTES).collect().await {
         Ok(collected) => collected.to_bytes().to_vec(),
         // Answered and recorded, so the module's error and the report can say why, where a closed connection says nothing.
         Err(error) if error.is::<http_body_util::LengthLimitError>() => {
             let write = is_write(&state.borrow(), &method, &path);
-            state.borrow_mut().exchanges.push(Exchange { method, path, query, headers, body: Vec::new(), write, sent_at, answer: Answered::TooLong });
+            state.borrow_mut().exchanges.push(Exchange { method, path, query, headers, body: Vec::new(), write, call, sent_at, answer: Answered::TooLong });
             let text = format!("the request body was longer than {} MiB, the most the module test kit takes", MOST_BODY_BYTES >> 20);
             return Ok(response(413, &[("content-type".to_string(), "text/plain".to_string())], text.into_bytes()).0);
         }
@@ -327,7 +351,7 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
         (write, verdict, target, refused)
     };
     let record = |answer: Answered| {
-        state.borrow_mut().exchanges.push(Exchange { method: method.clone(), path: path.clone(), query: query.clone(), headers: headers.clone(), body: body.clone(), write, sent_at, answer });
+        state.borrow_mut().exchanges.push(Exchange { method: method.clone(), path: path.clone(), query: query.clone(), headers: headers.clone(), body: body.clone(), write, call: call.clone(), sent_at, answer });
     };
 
     if refused {
@@ -747,6 +771,27 @@ mod tests {
             assert_eq!(value("authorization"), Some("Bearer abc"));
             assert_eq!(value("idempotency-key"), Some("key-1"));
             assert_eq!(seen[0].body, body);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_calls_label_is_read_and_never_passed_on_or_kept() {
+        locally(async {
+            let (origin, seen) = recording_upstream(201).await;
+            let proxy = proxy_to(&origin, plain()).await;
+            let url = format!("{}/v1/things", proxy.url);
+            for label in ["17 createRecord", "not a label"] {
+                let headers = vec![(crate::protocol::KIT_CALL_HEADER.to_string(), label.to_string()), ("authorization".to_string(), "Bearer abc".to_string())];
+                send(Outgoing { method: "POST", url: &url, headers: &headers, body: b"{}".to_vec(), most_answer_bytes: MOST_BODY_BYTES }).await.unwrap();
+            }
+            call(&proxy, "POST", "/v1/things").await.unwrap();
+            assert!(seen.lock().unwrap().iter().all(|r| r.headers.iter().all(|(n, _)| n != crate::protocol::KIT_CALL_HEADER)), "the label reached the vendor");
+            let taken = proxy.take();
+            assert_eq!(taken[0].call, Some(Call { number: 17, method: "createRecord".into() }));
+            assert_eq!((taken[1].call.as_ref(), taken[2].call.as_ref()), (None, None));
+            assert!(taken.iter().all(|e| e.headers.iter().all(|(n, _)| n != crate::protocol::KIT_CALL_HEADER)), "the label was kept as the module's header");
+            assert!(taken[0].headers.iter().any(|(n, v)| n == "authorization" && v == "Bearer abc"));
         })
         .await;
     }

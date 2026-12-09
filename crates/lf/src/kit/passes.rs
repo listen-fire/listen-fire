@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::compare::{first_difference, RunResult};
 use super::facts::SlowDownAnswer;
-use super::proxy::{Answered, Exchange, Side, Trouble};
+use super::proxy::{Answered, Call, Exchange, Side, Trouble};
 use super::tool::CREDENTIAL;
 use crate::json::Js;
 
@@ -138,6 +138,7 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
     }
     if pass != Pass::Clean {
         judged.failures.extend(more_writes_than_clean(observed));
+        judged.failures.extend(sent_again_by_one_call(observed));
     }
     // A note such as "waited 1.0 s, as asked" would read as praise beside a failure of the same program.
     if !judged.failures.is_empty() {
@@ -169,6 +170,7 @@ fn clean_pass(observed: &Observed<'_>) -> Judged {
     } else if repeated > said {
         failures.push(format!("identical writes reached the vendor {}, but the run says it made {}", times(repeated), count_writes(said)));
     }
+    failures.extend(sent_again_by_one_call(observed));
     Judged { failures, note: None }
 }
 
@@ -276,6 +278,27 @@ fn more_writes_than_clean(observed: &Observed<'_>) -> Vec<String> {
         let (reached, in_clean) = (at(&pass, &place), at(&clean, &place));
         (reached > in_clean).then(|| format!("{} {} reached the vendor {} in this pass, {in_clean} in the clean run", place.0, place.1, times(reached)))
     }));
+    failures
+}
+
+/// One module call sends a write once: two identical requests of one call are the same write sent again, however many
+/// records the program makes. Only a request whose call was labelled (`proxy::Call`) is judged here; the counts over the
+/// whole program judge the rest. In a pass with trouble, a call the trouble hit is held to the pass's own counts instead,
+/// which allow a resend after "slow down" or under a repeat header.
+fn sent_again_by_one_call(observed: &Observed<'_>) -> Vec<String> {
+    let troubled_calls: BTreeSet<&Call> = observed.exchanges.iter().filter(|e| troubled(e)).filter_map(|e| e.call.as_ref()).collect();
+    let mut sent: BTreeMap<(&Call, WriteKey), (&Exchange, usize)> = BTreeMap::new();
+    for exchange in writes_that_reached(observed, observed.exchanges) {
+        let Some(call) = exchange.call.as_ref().filter(|call| !troubled_calls.contains(call)) else { continue };
+        sent.entry((call, key_of(exchange, observed.repeat_header))).or_insert((exchange, 0)).1 += 1;
+    }
+    let mut failures: Vec<String> = Vec::new();
+    for ((call, _), (exchange, n)) in sent.into_iter().filter(|(_, (_, n))| *n > 1) {
+        let failure = format!("{} {} was sent {} by one {} call", exchange.method, exchange.path, times(n), call.method);
+        if !failures.contains(&failure) {
+            failures.push(failure);
+        }
+    }
     failures
 }
 
@@ -511,7 +534,7 @@ pub(crate) mod tests {
     use crate::kit::compare::tests::run_returning;
 
     pub(crate) fn exchange(method: &str, path: &str, query: &str, answer: Answered) -> Exchange {
-        Exchange { method: method.into(), path: path.into(), query: query.into(), headers: vec![], body: vec![], write: method != "GET", sent_at: Instant::now(), answer }
+        Exchange { method: method.into(), path: path.into(), query: query.into(), headers: vec![], body: vec![], write: method != "GET", call: None, sent_at: Instant::now(), answer }
     }
 
     pub(crate) fn passed(status: u16) -> Answered {
@@ -1011,8 +1034,8 @@ pub(crate) mod tests {
         assert_eq!(case.judged(Pass::Clean), fails(&["identical writes reached the vendor 4 times, but the run says it made 2 writes"]));
     }
 
-    // Not caught, and pinned so a change to it is seen: without mapping requests to records no sound rule tells this
-    // module from one whose program makes two identical creates on purpose. The docs advise one write per program.
+    // Not caught when the requests name no call, and pinned so a change to it is seen: without knowing which call sent
+    // each request no sound rule tells this module from one whose program makes two identical creates on purpose.
     #[test]
     fn a_create_sent_twice_beside_another_write_passes_the_clean_run() {
         let created_then_updated = RunResult {
@@ -1025,6 +1048,70 @@ pub(crate) mod tests {
         let update = Exchange { path: "/v1/things/1000".into(), ..sent("PATCH", 20, passed(200)) };
         let case = writes(created_then_updated, vec![sent("POST", 0, passed(201)), sent("POST", 10, passed(201)), update]);
         assert_eq!(case.judged(Pass::Clean), passes(None));
+    }
+
+    // Judged per module call, when the process that sent each request labelled it
+
+    fn in_call(exchange: Exchange, number: u64, method: &str) -> Exchange {
+        Exchange { call: Some(Call { number, method: method.into() }), ..exchange }
+    }
+
+    fn create(at: u64, answer: Answered, number: u64) -> Exchange {
+        in_call(sent("POST", at, answer), number, "createRecord")
+    }
+
+    #[test]
+    fn two_identical_writes_in_one_call_fail_the_clean_run_by_the_call() {
+        let both = ["identical writes reached the vendor 2 times, but the run says it made 1 write", "POST /v1/things was sent 2 times by one createRecord call"];
+        let case = writes(created(), vec![create(0, passed(201), 4), create(10, passed(201), 4)]);
+        assert_eq!(case.judged(Pass::Clean), fails(&both));
+        let by_header = writes(created(), vec![keyed(create(0, passed(201), 4), "k1"), keyed(create(10, passed(201), 4), "k1")]).with_header();
+        assert_eq!(by_header.judged(Pass::Clean), fails(&both));
+    }
+
+    #[test]
+    fn two_identical_writes_in_two_calls_are_left_to_the_count_over_the_program() {
+        let on_purpose = writes(created_twice(), vec![create(0, passed(201), 4), create(10, passed(201), 5)]);
+        assert_eq!(on_purpose.judged(Pass::Clean), passes(None));
+        let one_named = writes(created(), vec![create(0, passed(201), 4), create(10, passed(201), 5)]);
+        assert_eq!(one_named.judged(Pass::Clean), fails(&["identical writes reached the vendor 2 times, but the run says it made 1 write"]));
+    }
+
+    /// A program that makes two different writes, one of which the module always sends twice: the count over the
+    /// program cannot tell it from two identical records made on purpose, and passes it.
+    fn one_of_two_writes_sent_twice(label: bool) -> Case {
+        let size = |at| Exchange { body: br#"{"name":"Bellows","size":3}"#.to_vec(), ..sent("POST", at, passed(201)) };
+        let labelled = |exchange, number| if label { in_call(exchange, number, "createRecord") } else { exchange };
+        writes(created_twice(), vec![labelled(sent("POST", 0, passed(201)), 4), labelled(size(10), 5), labelled(size(20), 5)])
+    }
+
+    #[test]
+    fn a_write_sent_twice_beside_another_write_fails_only_when_its_call_is_known() {
+        assert_eq!(one_of_two_writes_sent_twice(false).judged(Pass::Clean), passes(None));
+        assert_eq!(one_of_two_writes_sent_twice(true).judged(Pass::Clean), fails(&["POST /v1/things was sent 2 times by one createRecord call"]));
+    }
+
+    #[test]
+    fn the_troubled_calls_resend_is_held_to_its_pass_and_every_other_call_to_once() {
+        let resent = writes(created(), vec![create(0, slowed(1, 2), 4), create(1003, passed(201), 4)]);
+        assert_eq!(resent.judged(Pass::SlowDown), passes(Some("waited 1.0 s, as asked")));
+        let keyed_again = writes(created(), vec![keyed(create(0, dropped(1), 4), "k1"), keyed(create(300, passed(201), 4), "k1")]).with_header();
+        assert_eq!(keyed_again.judged(Pass::LostAnswerWrites), passes(None));
+        let other = |at, number| in_call(Exchange { path: "/v1/others".into(), ..sent("POST", at, passed(201)) }, number, "createRecord");
+        let mut beside = writes(created_twice(), vec![create(0, slowed(1, 2), 4), create(1003, passed(201), 4), other(1010, 5), other(1020, 5)]);
+        beside.clean = created_twice();
+        beside.clean_exchanges = vec![sent("POST", 0, passed(201)), Exchange { path: "/v1/others".into(), ..sent("POST", 10, passed(201)) }];
+        assert_eq!(
+            beside.judged(Pass::SlowDown),
+            fails(&["a write reached the vendor 2 times in this pass, 1 in the clean run", "POST /v1/others was sent 2 times by one createRecord call"])
+        );
+    }
+
+    #[test]
+    fn a_write_slowed_after_a_read_is_still_counted_when_labelled() {
+        let read = |at, answer| in_call(sent("GET", at, answer), 3, "getRelated");
+        let case = writes(created(), vec![read(0, slowed(1, 2)), read(1004, passed(200)), create(1010, slowed(1, 1012), 4), create(2015, passed(201), 4), create(2100, passed(201), 4)]);
+        assert_eq!(case.judged(Pass::SlowDown), fails(&["the write reached the vendor 2 times, 1 expected"]));
     }
 
     #[test]
