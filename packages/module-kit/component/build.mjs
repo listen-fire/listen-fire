@@ -29,8 +29,8 @@ const fromKit = createRequire(kitManifest ?? path.join(kit, 'package.json'));
 
 const TOOLS = ['esbuild', 'componentize-qjs'];
 
-/** The two build tools, or an error that names the missing ones and the
- *  command that adds them, raised before any work is done. */
+/** The two build tools, or an error that names the missing ones and how
+ *  to add them, raised before any work is done. */
 function loadTools() {
   const missing = TOOLS.filter((tool) => {
     try {
@@ -44,8 +44,9 @@ function loadTools() {
   if (missing.length > 0) {
     const peers = kitManifest === undefined ? {} : (JSON.parse(readFileSync(kitManifest, 'utf8')).peerDependencies ?? {});
     const specs = missing.map((tool) => `"${tool}${peers[tool] === undefined ? '' : `@${peers[tool]}`}"`);
+    const them = missing.length > 1 ? 'them' : 'it';
     throw new Error(
-      `lf-build-component needs ${missing.join(' and ')}, which this package does not have. The module kit uses ${missing.length > 1 ? 'them' : 'it'} only to build a module. Add ${missing.length > 1 ? 'them' : 'it'}: npm install --save-dev ${specs.join(' ')}`,
+      `lf-build-component needs ${missing.join(' and ')}, which this package does not have. The module kit uses ${them} only to build a module. Add ${them} to the module's development dependencies: ${specs.join(' and ')}. With npm: npm install --save-dev ${specs.join(' ')}`,
     );
   }
   return { esbuild: fromKit('esbuild'), componentize: fromKit('componentize-qjs').componentize };

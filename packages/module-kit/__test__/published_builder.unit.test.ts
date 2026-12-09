@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -52,11 +52,18 @@ test('the builder names a missing tool and the command that adds it, before any 
   // NODE_PATH is cleared because pnpm sets it to this workspace's modules.
   // A copy of the builder beside a manifest, in a folder where neither tool resolves.
   const kit = mkdtempSync(join(tmpdir(), 'lf-kit-'));
-  mkdirSync(join(kit, 'component'));
-  copyFileSync(join(__dirname, '../component/build.mjs'), join(kit, 'component/build.mjs'));
-  writeFileSync(join(kit, 'package.json'), JSON.stringify({ name: 'kit', peerDependencies: { esbuild: '^1.2.3', 'componentize-qjs': '^4.5.6' } }));
-  const run = spawnSync(process.execPath, [join(kit, 'component/build.mjs'), kit], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
-  expect(run.status).not.toBe(0);
-  expect(run.stderr).toContain('lf-build-component needs esbuild and componentize-qjs');
-  expect(run.stderr).toContain('npm install --save-dev "esbuild@^1.2.3" "componentize-qjs@^4.5.6"');
+  try {
+    mkdirSync(join(kit, 'component'));
+    copyFileSync(join(__dirname, '../component/build.mjs'), join(kit, 'component/build.mjs'));
+    writeFileSync(join(kit, 'package.json'), JSON.stringify({ name: 'kit', peerDependencies: { esbuild: '^1.2.3', 'componentize-qjs': '^4.5.6' } }));
+    const run = spawnSync(process.execPath, [join(kit, 'component/build.mjs'), kit], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain(
+      'lf-build-component needs esbuild and componentize-qjs, which this package does not have. The module kit uses them only to build a module. ' +
+        'Add them to the module\'s development dependencies: "esbuild@^1.2.3" and "componentize-qjs@^4.5.6". ' +
+        'With npm: npm install --save-dev "esbuild@^1.2.3" "componentize-qjs@^4.5.6"',
+    );
+  } finally {
+    rmSync(kit, { recursive: true, force: true });
+  }
 });
