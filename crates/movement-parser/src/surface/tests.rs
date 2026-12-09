@@ -150,6 +150,10 @@ fn namespaces() {
         ("Number.ceil(n)", "CEIL(n)"),
         ("Number.parse(v)", "NUMBER(v)"),
         ("Number.format(n, \"compact\")", "NUMBER.FORMAT(n, \"compact\")"),
+        ("Number.sum(xs)", "NUMBER.SUM(xs)"),
+        ("Number.average(xs)", "NUMBER.AVERAGE(xs)"),
+        ("Number.smallest(xs)", "NUMBER.SMALLEST(xs)"),
+        ("Number.largest(xs)", "NUMBER.LARGEST(xs)"),
         ("Date.from(v)", "DATE(v)"),
         ("Date.parse(t)", "DATE.PARSE(t)"),
         ("Date.addDays(d, 3)", "DATE.ADD_DAYS(d, 3)"),
@@ -163,10 +167,6 @@ fn namespaces() {
         ("Currency.codeFromFigure(f)", "CURRENCY.GET_CODE_FROM_FIGURE(f)"),
         ("Currency.formatFigure(n, \"USD\")", "CURRENCY.FORMAT_FIGURE(n, \"USD\")"),
         ("Url.host(t)", "URL.HOST(t)"),
-        ("List.sum(xs)", "SUM(xs)"),
-        ("List.avg(xs)", "AVG(xs)"),
-        ("List.min(xs)", "MIN(xs)"),
-        ("List.max(xs)", "MAX(xs)"),
         ("List.last(xs)", "LAST(xs)"),
         ("List.from(co-[t:Team]->)", "COLLECT(co-[t:Team]->)"),
         ("List.compact(a, b)", "MULTI(a, b)"),
@@ -183,6 +183,17 @@ fn namespaces() {
         ("d[key]", "AT(d, key)"),
     ] {
         same(new, old);
+    }
+    // A retired spelling still reads into the tree it named, so the checker
+    // can type its argument; refused, with no rewrite the parser can know
+    // (the checker writes the one its argument's type allows).
+    for (retired, canonical) in [("List.sum(xs)", "SUM(xs)"), ("List.avg(xs)", "AVG(xs)"), ("List.min(xs)", "MIN(xs)"), ("List.max(xs)", "MAX(xs)")] {
+        assert_eq!(lowered(retired), lowered(canonical), "{retired} vs {canonical}");
+        for written in [retired, canonical] {
+            let found = findings(written);
+            assert_eq!(found.len(), 1, "{written}: {found:?}");
+            assert!(found[0].edits.is_none() && found[0].message.starts_with(&format!("the retired spelling `{}`", written.split('(').next().unwrap())), "{written}: {found:?}");
+        }
     }
     // A text key stays an index: `d.k` is a field read, which on a record
     // answers where `AT(d, "k")` refused. A non-primary object is grouped,

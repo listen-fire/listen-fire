@@ -21,12 +21,53 @@ use crate::diagnostic::Diagnostic;
 use crate::families::calls::{expression_children, span_of_extent};
 use crate::scope::ScopeId;
 use crate::types::Typing;
+use crate::types::infer::TypeEnv;
 use crate::types::field::{Ty, strip_absent};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ValueKind {
-    List,
+    /// A list, and what the checker knows of its members.
+    List(Member),
     Text,
+}
+
+/// What a list's members are, as a retired fold's rewrite asks it: text
+/// counts an option and an owned text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Member {
+    Number,
+    Text,
+    Date,
+    Datetime,
+    /// Known, and none of the above (a boolean, a record, a mixture).
+    Other,
+    /// Not known: no type, or JSON.
+    Unknown,
+}
+
+impl Member {
+    fn of(element: Option<&Ty>) -> Member {
+        let Some(element) = element else { return Member::Unknown };
+        match strip_absent(&crate::types::field::unbranded(element)) {
+            Ty::Number => Member::Number,
+            Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => Member::Text,
+            Ty::Date => Member::Date,
+            Ty::Datetime => Member::Datetime,
+            Ty::Json => Member::Unknown,
+            _ => Member::Other,
+        }
+    }
+
+    /// The members, as a message names them.
+    fn spelled(self) -> &'static str {
+        match self {
+            Member::Number => "numbers",
+            Member::Text => "text",
+            Member::Date => "dates",
+            Member::Datetime => "date and times",
+            Member::Other | Member::Unknown => "not numbers",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,17 +78,41 @@ pub enum Found {
     Misuse,
 }
 
-pub struct TypedSpelling {
-    pub found: Found,
+/// A typed rewrite's one edit.
+pub struct TypedFix {
+    /// What the fix rewrites: `at`, the whole call where `at` is only its
+    /// name (a walk word, which the parser's finding names alone), or a
+    /// call's name alone where only the name changes.
     pub at: At,
-    /// What the fix rewrites: `at`, or the whole call where `at` is only its
-    /// name (a walk word, which the parser's finding names alone).
-    pub fix_at: At,
-    pub message: String,
     pub text: String,
     /// The fix keeps the meaning: from 5 `count` counts every item, as
     /// `LENGTH` of a list did and as `EXISTS` of one asked (any item at all).
     pub safe: bool,
+}
+
+pub struct TypedSpelling {
+    pub found: Found,
+    pub at: At,
+    pub message: String,
+    /// None where no rewrite keeps the call's meaning: the message says what
+    /// to write by hand. A misuse always has one.
+    pub fix: Option<TypedFix>,
+}
+
+/// How an operand is read: as the one value it is (a length, a membership),
+/// or for its members, where a walk read for a field is the list of what
+/// every record it lands on holds (a fold).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    Value,
+    Members,
+}
+
+/// What an operand is, where the checker can tell.
+pub type KindOf<'k> = dyn FnMut(&MExpr, Reading) -> Option<ValueKind> + 'k;
+
+fn is_list(kind: Option<ValueKind>) -> bool {
+    matches!(kind, Some(ValueKind::List(_)))
 }
 
 /// A walk read up to and including one hop (its WHERE, ORDER BY and LIMIT
@@ -72,7 +137,7 @@ impl WalkScope {
 
 /// Every typed respelling in `tree`, `kind_of` giving what an operand is
 /// where the checker can tell.
-pub fn typed_spellings(tree: &MExpr, raw: &str, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueKind>) -> Vec<TypedSpelling> {
+pub fn typed_spellings(tree: &MExpr, raw: &str, kind_of: &mut KindOf<'_>) -> Vec<TypedSpelling> {
     let src = Utf16::new(raw);
     let mut out = Vec::new();
     visit(tree, None, &src, kind_of, &mut out);
@@ -80,7 +145,7 @@ pub fn typed_spellings(tree: &MExpr, raw: &str, kind_of: &mut dyn FnMut(&MExpr) 
 }
 
 /// `walk` is `None` outside walk brackets.
-fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueKind>, out: &mut Vec<TypedSpelling>) {
+fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut KindOf<'_>, out: &mut Vec<TypedSpelling>) {
     match e {
         MExpr::Path { root, hops, at } => {
             if let Some(root) = root {
@@ -141,7 +206,7 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut dyn FnM
 /// is a misuse, so the checker, which can see the field's type, names
 /// `count`. `count` lowers to a fold, not to the walk word's function, so its
 /// fix is the author's to take, not one `listen-fire upgrade` applies unasked.
-fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueKind>) -> Option<TypedSpelling> {
+fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let MExpr::Call { callee, args, at } = e else { return None };
     let (MExpr::Name { name, .. }, [arg]) = (callee.as_ref(), args.as_slice()) else { return None };
     if !name.text.eq_ignore_ascii_case("LENGTH") {
@@ -159,25 +224,18 @@ fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut dyn FnMut(&M
         },
         _ => None,
     };
-    if kind_of(typed.as_ref().unwrap_or(arg)) != Some(ValueKind::List) {
+    if !is_list(kind_of(typed.as_ref().unwrap_or(arg), Reading::Value)) {
         return None;
     }
-    let fix = format!("count({})", text(arg.at()));
+    let fix = Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), safe: false });
     Some(if written == "Text.length" {
-        TypedSpelling { found: Found::Misuse, at: *at, fix_at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), text: fix, safe: false }
+        TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix }
     } else {
-        TypedSpelling {
-            found: Found::Respell,
-            at: callee.at(),
-            fix_at: *at,
-            message: format!("inside walk brackets `{written}` of a list is written `count(xs)`, as it is outside them"),
-            text: fix,
-            safe: false,
-        }
+        TypedSpelling { found: Found::Respell, at: callee.at(), message: format!("inside walk brackets `{written}` of a list is written `count(xs)`, as it is outside them"), fix }
     })
 }
 
-fn here(e: &MExpr, src: &Utf16, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueKind>) -> Option<TypedSpelling> {
+fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let text = |at: At| src.text(at.start, at.end);
     match e {
         MExpr::Call { callee, args, at } if args.len() == 1 => {
@@ -185,34 +243,106 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueK
             let canonical = name.text.to_ascii_uppercase();
             let arg = &args[0].value;
             let written = text(callee.at());
-            if canonical == "LENGTH" && kind_of(arg) == Some(ValueKind::List) {
-                let fix = format!("count({})", text(arg.at()));
+            if canonical == "LENGTH" && is_list(kind_of(arg, Reading::Value)) {
+                let fix = |safe| Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), safe });
                 return Some(if written == "Text.length" {
-                    TypedSpelling { found: Found::Misuse, at: *at, fix_at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), text: fix, safe: false }
+                    TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix: fix(false) }
                 } else {
-                    TypedSpelling { found: Found::Respell, at: *at, fix_at: *at, message: format!("the retired spelling `{written}` of a list is written `count(xs)`"), text: fix, safe: true }
+                    TypedSpelling { found: Found::Respell, at: *at, message: format!("the retired spelling `{written}` of a list is written `count(xs)`"), fix: fix(true) }
                 });
             }
-            if canonical == "EXISTS" && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. }) && kind_of(arg) == Some(ValueKind::List) {
+            if canonical == "EXISTS" && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. }) && is_list(kind_of(arg, Reading::Value)) {
                 let fix = format!("count({}) > 0", text(arg.at()));
                 let text = if whole(src, *at) { fix } else { format!("({fix})") };
-                return Some(TypedSpelling { found: Found::Respell, at: *at, fix_at: *at, message: format!("the retired spelling `{written}` of a list is written `count(xs) > 0`"), text, safe: true });
+                return Some(TypedSpelling {
+                    found: Found::Respell,
+                    at: *at,
+                    message: format!("the retired spelling `{written}` of a list is written `count(xs) > 0`"),
+                    fix: Some(TypedFix { at: *at, text, safe: true }),
+                });
+            }
+            if let Some(fold) = Fold::of(&canonical) {
+                let Some(ValueKind::List(member)) = kind_of(arg, Reading::Members) else { return None };
+                return retired_fold(fold, member, &written, (*at, callee.at()), arg);
             }
             None
         }
-        MExpr::Binary { op: BinaryOp::Contains, left, right, at } if kind_of(left) == Some(ValueKind::List) => {
-            let fix = format!("List.includes({}, {})", text(left.at()), text(right.at()));
+        MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value)) => {
+            let fix = Some(TypedFix { at: *at, text: format!("List.includes({}, {})", text(left.at()), text(right.at())), safe: false });
             Some(if text(*at).starts_with("Text.includes") {
-                TypedSpelling { found: Found::Misuse, at: *at, fix_at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), text: fix, safe: false }
+                TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix }
             } else {
-                TypedSpelling { found: Found::Respell, at: *at, fix_at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), text: fix, safe: false }
+                TypedSpelling { found: Found::Respell, at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), fix }
             })
         }
-        MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right) == Some(ValueKind::Text) => {
-            let fix = format!("Text.includes({}, {})", text(right.at()), text(left.at()));
-            Some(TypedSpelling { found: Found::Misuse, at: *at, fix_at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), text: fix, safe: false })
+        MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right, Reading::Value) == Some(ValueKind::Text) => {
+            let fix = Some(TypedFix { at: *at, text: format!("Text.includes({}, {})", text(right.at()), text(left.at())), safe: false });
+            Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix })
         }
         _ => None,
+    }
+}
+
+/// The four folds 0.17 retired, each now a function of the members' type.
+#[derive(Clone, Copy)]
+enum Fold {
+    Sum,
+    Avg,
+    Min,
+    Max,
+}
+
+impl Fold {
+    fn of(canonical: &str) -> Option<Fold> {
+        Some(match canonical {
+            "SUM" => Fold::Sum,
+            "AVG" => Fold::Avg,
+            "MIN" => Fold::Min,
+            "MAX" => Fold::Max,
+            _ => return None,
+        })
+    }
+
+    /// Its name over a list of numbers.
+    fn of_numbers(self) -> &'static str {
+        match self {
+            Fold::Sum => "Number.sum",
+            Fold::Avg => "Number.average",
+            Fold::Min => "Number.smallest",
+            Fold::Max => "Number.largest",
+        }
+    }
+}
+
+/// A retired fold's refusal, from what its list's members are: over numbers
+/// the new name, a rename of the callee alone (it answers what the old call
+/// did); over anything else the remedy by hand. Unknown members leave the
+/// parser's own message. `at` is the call and its callee.
+fn retired_fold(fold: Fold, member: Member, written: &str, (at, callee): (At, At), arg: &MExpr) -> Option<TypedSpelling> {
+    let xs = match arg {
+        MExpr::Name { name, field: false, .. } => name.text.clone(),
+        _ => "xs".to_string(),
+    };
+    let now = fold.of_numbers();
+    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix });
+    match (member, fold) {
+        (Member::Unknown, _) => None,
+        (Member::Number, _) => respell(
+            format!("the retired spelling `{written}` of a list of numbers is written `{now}`"),
+            Some(TypedFix { at: callee, text: now.to_string(), safe: true }),
+        ),
+        (Member::Text, Fold::Min | Fold::Max) => {
+            let (most, settings) = if matches!(fold, Fold::Min) { ("smallest", "") } else { ("largest", ", { order: \"desc\" }") };
+            respell(format!("the retired spelling `{written}` has no {most} of text: sort the list and take the first — `first(Text.sort({xs}{settings}))`"), None)
+        }
+        (_, Fold::Sum | Fold::Avg) => respell(
+            format!("the retired spelling `{written}` adds up numbers, and this list's members are {}: convert them first — `{now}(map({xs}, (x) => Number.parse(x)))`", member.spelled()),
+            None,
+        ),
+        (_, Fold::Min | Fold::Max) => respell(
+            format!("the retired spelling `{written}` is written `{now}` over a list of numbers, and this list's members are {}: convert them first — `{now}(map({xs}, (x) => Number.parse(x)))`", member.spelled()),
+            None,
+        ),
     }
 }
 
@@ -239,11 +369,24 @@ impl Checker<'_> {
         }
         let found = {
             let env = self.typing_env(scope);
-            let mut kind_of = |e: &MExpr| -> Option<ValueKind> {
+            let mut kind_of = |e: &MExpr, reading: Reading| -> Option<ValueKind> {
                 let lowered = movement_parser::lowering::lower_expression(e, &slot.raw).ok()?;
-                let ty = crate::types::field::unbranded(&Typing::new(&env, slot.span).infer(&lowered)?);
+                let mut typing = Typing::new(&env, slot.span);
+                let Some(ty) = typing.infer(&lowered) else {
+                    // `[]` widens to nothing: a list with no member, which
+                    // every fold reads as a list of numbers does.
+                    return matches!(&lowered, movement_parser::lowering::expression::Expression::List { elements } if elements.is_empty()).then_some(ValueKind::List(Member::Number));
+                };
+                let ty = crate::types::field::unbranded(&ty);
+                // A walk read for a field is many values under one value's type.
+                let many_valued = crate::types::narrowing::is_walk_projection(&lowered)
+                    || crate::types::narrowing::bare_name(&lowered).is_some_and(|n| env.is_many_valued_name(n));
+                if reading == Reading::Members && many_valued && crate::types::field::holds_one_value(&ty) {
+                    return Some(ValueKind::List(Member::of(Some(&ty))));
+                }
                 match strip_absent(&ty) {
-                    Ty::List { .. } | Ty::Tuple { .. } => Some(ValueKind::List),
+                    Ty::Tuple { of, rest: None } if of.is_empty() => Some(ValueKind::List(Member::Number)),
+                    Ty::List { .. } | Ty::Tuple { .. } => Some(ValueKind::List(Member::of(crate::types::field::collection_element_of(&ty).as_ref()))),
                     Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => Some(ValueKind::Text),
                     _ => None,
                 }
@@ -252,17 +395,15 @@ impl Checker<'_> {
         };
         for f in found {
             let span = span_of_extent(slot, f.at);
-            let fix_span = span_of_extent(slot, f.fix_at);
-            let fix = if f.safe {
-                serde_json::json!({ "edits": [{ "span": fix_span, "text": f.text }], "safe": true })
-            } else {
-                serde_json::json!({ "edits": [{ "span": fix_span, "text": f.text }] })
-            };
+            let fix = f.fix.map(|fix| {
+                let edits = serde_json::json!([{ "span": span_of_extent(slot, fix.at), "text": fix.text }]);
+                if fix.safe { serde_json::json!({ "edits": edits, "safe": true }) } else { serde_json::json!({ "edits": edits }) }
+            });
             match f.found {
                 Found::Respell => {
                     self.respelled.insert(span_key(&span), (f.message, fix));
                 }
-                Found::Misuse => self.push(Diagnostic { fix: Some(fix), ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
+                Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
             }
         }
     }

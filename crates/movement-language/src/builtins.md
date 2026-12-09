@@ -1,8 +1,8 @@
 ## Builtins — every function and helper family, one entry each
 
-Every built-in function, one section each — fetch one by name (`builtins#List.sum`) instead of the whole chapter. Each entry gives the signature, what it means, whether the result is always there or `T | absent`, an ordering requirement where one exists, and an example. The reference chapter's *operators-and-functions* is the one-page version of this list. Entries run in groups: the core words, then each namespace with its members. Core words are always there and never qualified; a namespace member is always written with its namespace (`Text.upper(x)`). Every argument is checked when you save, and a call is typed by what it gives back (`Text.upper(x)` is text), so a built-in's call written into a number field is refused. A call can sit inside any expression and runs left to right.
+Every built-in function, one section each — fetch one by name (`builtins#Number.sum`) instead of the whole chapter. Each entry gives the signature, what it means, whether the result is always there or `T | absent`, an ordering requirement where one exists, and an example. The reference chapter's *operators-and-functions* is the one-page version of this list. Entries run in groups: the core words, then each namespace with its members. Core words are always there and never qualified; a namespace member is always written with its namespace (`Text.upper(x)`). Every argument is checked when you save, and a call is typed by what it gives back (`Text.upper(x)` is text), so a built-in's call written into a number field is refused. A call can sit inside any expression and runs left to right.
 
-Inside walk brackets `-[…]->` a function is spelled as it is outside them, as in `ch-[m:Messages WHERE Text.lower(m.Text) CONTAINS "urgent"]->`; only the logic words keep their capitals there (`AND`, `OR`, `NOT`). Each section is headed by the name you write (`Text.upper`, `List.sum`), which is what you fetch it by.
+Inside walk brackets `-[…]->` a function is spelled as it is outside them, as in `ch-[m:Messages WHERE Text.lower(m.Text) CONTAINS "urgent"]->`; only the logic words keep their capitals there (`AND`, `OR`, `NOT`). Each section is headed by the name you write (`Text.upper`, `Number.sum`), which is what you fetch it by.
 
 ## Core words
 
@@ -469,44 +469,12 @@ host2 = Url.host("acme.com")                             # "acme.com" — no sch
 
 ## List
 
-### List.sum
-
-`List.sum(list of number)` → `number`, always present, reads any order — the total. `0` over an empty list. A list that may hold an absent member is refused: `List.compact` it first, or `filter(xs, (x) => x != null)`.
-
-```
-total = List.sum(co-[o:Orders]->.Amount)
-```
-
 ### List.includes
 
 `List.includes(list, value)` → `boolean` — whether the list holds `value`. The same test as `IN` in a `WHERE`.
 
 ```
 known = List.includes(["won", "lost"], deal.Stage)
-```
-
-### List.avg
-
-`List.avg(list of number)` → `number`, always present, reads any order — the mean.
-
-```
-average = List.avg(co-[o:Orders]->.Amount)
-```
-
-### List.min
-
-`List.min(list)` → `T | absent`, reads any order — the smallest member; absent over an empty list. The element must be orderable (a number, date, datetime, or text).
-
-```
-earliest = List.min(co-[o:Orders]->.`Placed At`)
-```
-
-### List.max
-
-`List.max(list)` → `T | absent`, reads any order — the largest member; absent over an empty list.
-
-```
-biggest = List.max(co-[o:Orders]->.Amount)
 ```
 
 ### List.last
@@ -573,7 +541,7 @@ lines = map(sort(Dict.keys(by)), (k) => "${k}: ${count(by[k] ?? [])}")
 `Dict.values(dict)` → a list of the dict's values, always present, in no order — for a `List.groupBy` dict, a list of its groups.
 
 ```
-largest = List.max(map(Dict.values(by), (g) => count(g)))
+largest = Number.largest(map(Dict.values(by), (g) => count(g)))
 ```
 
 ### Dict.entries

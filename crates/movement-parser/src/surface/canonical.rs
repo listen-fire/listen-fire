@@ -324,6 +324,9 @@ impl<'s> Canon<'s> {
         // written there. So does any other namespaced built-in whose call
         // keeps its shape (`Text.regexExtract(m.From, "@(.+)$", 1)`).
         if let Some(row) = table::by_current(&written).filter(|row| matches!(row.shape, Shape::Contains | Shape::ListIncludes | Shape::Same)) {
+            if row.retired {
+                self.retired(row, &written, e.at());
+            }
             self.rewrite(row, e);
         }
     }
@@ -451,6 +454,9 @@ impl<'s> Canon<'s> {
         }
         // A current spelling, exactly as written: read into the canonical call.
         if let Some(row) = table::by_current(&written) {
+            if row.retired {
+                self.retired(row, &written, at);
+            }
             if self.is_old_shape(row, args) {
                 self.old_call(row, &written, args, at, callee_at);
                 return;
@@ -462,7 +468,7 @@ impl<'s> Canon<'s> {
         if let Some((ns, member)) = written.split_once('.')
             && table::NAMESPACES.contains(&ns)
         {
-            let near = table::SPELLINGS.iter().find(|s| !s.old_only && s.current.eq_ignore_ascii_case(&written));
+            let near = table::SPELLINGS.iter().find(|s| !s.old_only && !s.retired && s.current.eq_ignore_ascii_case(&written));
             let message = match near {
                 Some(s) => format!("`{ns}` has no member `{member}` — did you mean `{}`?", s.current),
                 None => format!("`{ns}` has no member `{member}`"),
@@ -474,7 +480,11 @@ impl<'s> Canon<'s> {
         }
         // An old spelling: refused with its rewrite.
         if let Some(row) = table::by_canonical(&written) {
-            self.old_call(row, &written, args, at, callee_at);
+            if row.retired {
+                self.retired(row, &written, at);
+            } else {
+                self.old_call(row, &written, args, at, callee_at);
+            }
             return;
         }
         // A core word or a namespace in the wrong letter case.
@@ -482,6 +492,13 @@ impl<'s> Canon<'s> {
             let message = format!("`{written}` — did you mean `{}`?", row.current);
             self.old(callee_at, message, Some(Edit { at: callee_at, text: row.current.to_string() }));
         }
+    }
+
+    /// A retired spelling, refused at the whole call with no rewrite: which
+    /// function it is now depends on its argument's type, which the checker
+    /// knows and rewrites this finding with (`retired_message`).
+    fn retired(&mut self, row: &Spelling, written: &str, at: At) {
+        self.old_kept(at, table::retired_message(row, written), None, false);
     }
 
     /// A current-spelling name written with the old call's arguments (`callback(f(x))`,

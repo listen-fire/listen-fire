@@ -437,13 +437,15 @@ pub fn refuse_absent_number(typing: &mut Typing, operand: &Expression, ty: Optio
     report_absent_number(typing, message);
 }
 
-/// The built-in an old fold is, by its canonical name.
+/// The function a retired fold is over numbers, by its canonical name: the
+/// remedy for its absent members names what to write now (the spelling's
+/// own refusal says the rest).
 fn aggregate_builtin(fn_: AggregationFunction) -> Option<&'static str> {
     Some(match fn_ {
-        AggregationFunction::Sum => "SUM",
-        AggregationFunction::Avg => "AVG",
-        AggregationFunction::Min => "MIN",
-        AggregationFunction::Max => "MAX",
+        AggregationFunction::Sum => "NUMBER.SUM",
+        AggregationFunction::Avg => "NUMBER.AVERAGE",
+        AggregationFunction::Min => "NUMBER.SMALLEST",
+        AggregationFunction::Max => "NUMBER.LARGEST",
         _ => return None,
     })
 }

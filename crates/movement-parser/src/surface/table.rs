@@ -56,18 +56,45 @@ pub struct Spelling {
     /// form is an operator or another call's special case).
     #[serde(rename = "newOnly")]
     pub new_only: bool,
+    /// A spelling this release refuses by name (`List.sum`): still read into
+    /// the tree it always named, so the checker can type its arguments and
+    /// choose its rewrite (`retired_message` is what it says where it
+    /// cannot), but no longer one a program is taught or offered.
+    pub retired: bool,
 }
 
 const fn row(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: false }
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: false }
 }
 
 const fn old(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: true, new_only: false }
+    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: false }
 }
 
 const fn new(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: true }
+    Spelling { canonical, current, shape, old_only: false, new_only: true, retired: false }
+}
+
+const fn retired(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true }
+}
+
+/// What a retired spelling's refusal says where the checker cannot say more
+/// (it rewrites the message, with a fix, where the argument's type tells
+/// which function the call is now): `written` as the program wrote it.
+pub fn retired_message(row: &Spelling, written: &str) -> String {
+    let fold = |now: &str| {
+        format!(
+            "the retired spelling `{written}` is written `{now}` over a list of numbers; the checker does not know this list's members, so convert them first — `map(xs, (x) => Number.parse(x))`"
+        )
+    };
+    match row.canonical {
+        "SUM" => fold("Number.sum"),
+        "AVG" => fold("Number.average"),
+        "MIN" => fold("Number.smallest"),
+        "MAX" => fold("Number.largest"),
+        _ => format!("the retired spelling `{written}` is no longer read"),
+    }
 }
 
 use Shape::*;
@@ -138,10 +165,10 @@ pub const SPELLINGS: &[Spelling] = &[
     row("CURRENCY.FORMAT_FIGURE", "Currency.formatFigure", Same),
     row("URL.HOST", "Url.host", Same),
     // List
-    row("SUM", "List.sum", Same),
-    row("AVG", "List.avg", Same),
-    row("MIN", "List.min", Same),
-    row("MAX", "List.max", Same),
+    retired("SUM", "List.sum", Same),
+    retired("AVG", "List.avg", Same),
+    retired("MIN", "List.min", Same),
+    retired("MAX", "List.max", Same),
     row("LAST", "List.last", Same),
     row("COLLECT", "List.from", Same),
     row("MULTI", "List.compact", Same),

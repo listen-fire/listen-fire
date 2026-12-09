@@ -1934,7 +1934,7 @@
     "MOV_V5_SPELLING 5:7-5:25 the retired spelling `AT(x, i)` is written `x[i]`",
     "MOV_V5_SPELLING 6:7-6:15 the retired spelling `UPPER` is written `Text.upper`",
     "MOV_FUNCTION_UNKNOWN 3:7-3:23 Unknown function 'INC' — did you mean 'inc'? Write 'inc(inc(1))' — a call names a function declared or imported here, or a built-in (see handbook: front#functions-not-methods)",
-    "MOV_FUNCTION_UNKNOWN 4:7-4:23 Unknown function 'LEN' — did you mean 'List.min'? — a call names a function declared or imported here, or a built-in (see handbook: front#functions-not-methods)",
+    "MOV_FUNCTION_UNKNOWN 4:7-4:23 Unknown function 'LEN' — a call names a function declared or imported here, or a built-in (see handbook: front#functions-not-methods)",
     "MOV_ARITH_NON_NUMERIC 6:7-6:29 An arithmetic operation requires numeric operands — both sides of '+' are text. Build the string with \"${…}\" interpolation instead.",
     "MOV_EXPR_PARSE 7:7-7:28 CONTAINS is written between its operands — 'a CONTAINS b', not 'CONTAINS(a, b)'"
    ]

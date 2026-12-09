@@ -95,7 +95,7 @@ pub struct Checker<'c> {
     /// The parser's MOV_V5_SPELLING findings whose fix depends on a type, by
     /// span: the message and fix the checker, which knows the type, gives
     /// them instead (families::typed_spelling).
-    pub respelled: std::collections::HashMap<(usize, usize, usize, usize), (String, serde_json::Value)>,
+    pub respelled: std::collections::HashMap<(usize, usize, usize, usize), (String, Option<serde_json::Value>)>,
     /// A call with named arguments to a function or a plugin whose parameters
     /// are known: its parameters in order, by where its first
     /// argument's value starts — what the parser's finding for it needs for

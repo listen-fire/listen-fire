@@ -127,3 +127,29 @@ fn a_walk_argument_is_summed_and_runs() {
     assert_eq!(errors("  s = Number.sum(co-[o:Orders]->.Amount)"), vec![]);
     assert_eq!(type_of("  s = Number.sum(co-[o:Orders]->.Amount)", "s"), "number");
 }
+
+#[test]
+fn the_old_folds_are_refused_with_their_rewrite() {
+    let d = refused("  s = List.sum([1, 2])");
+    assert_eq!(d.message, "the retired spelling `List.sum` of a list of numbers is written `Number.sum`");
+    assert_eq!(d.fix.as_ref().unwrap()["safe"], true);
+    assert_eq!(applied("  s = List.sum([1, 2])", &d), "  s = Number.sum([1, 2])");
+    assert_eq!(applied("  m = List.avg(xs)", &refused("  m = List.avg(xs)")), "  m = Number.average(xs)");
+    assert_eq!(applied("  m = List.min(xs)", &refused("  m = List.min(xs)")), "  m = Number.smallest(xs)");
+    assert_eq!(applied("  m = List.max(co-[o:Orders]->.Amount)", &refused("  m = List.max(co-[o:Orders]->.Amount)")), "  m = Number.largest(co-[o:Orders]->.Amount)");
+    let text = refused("  s = List.sum([\"a\"])");
+    assert!(text.fix.is_none());
+    assert_eq!(text.message, "the retired spelling `List.sum` adds up numbers, and this list's members are text: convert them first — `Number.sum(map(xs, (x) => Number.parse(x)))`");
+    assert_eq!(
+        refused("  m = List.avg(ys)").message,
+        "the retired spelling `List.avg` adds up numbers, and this list's members are text: convert them first — `Number.average(map(ys, (x) => Number.parse(x)))`"
+    );
+    assert_eq!(refused("  m = List.min([\"b\", \"a\"])").message, "the retired spelling `List.min` has no smallest of text: sort the list and take the first — `first(Text.sort(xs))`");
+    assert_eq!(refused("  m = List.max(ys)").message, "the retired spelling `List.max` has no largest of text: sort the list and take the first — `first(Text.sort(ys, { order: \"desc\" }))`");
+    let unknown = refused("  m = List.max(j.items)");
+    assert!(unknown.fix.is_none());
+    assert_eq!(
+        refused("  s = List.sum(j.items)").message,
+        "the retired spelling `List.sum` is written `Number.sum` over a list of numbers; the checker does not know this list's members, so convert them first — `map(xs, (x) => Number.parse(x))`"
+    );
+}

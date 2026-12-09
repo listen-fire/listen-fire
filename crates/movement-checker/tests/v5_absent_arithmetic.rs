@@ -1,7 +1,7 @@
 //! A number computed from a value that may be absent is refused
 //! (MOV_ABSENT_REQUIRED): `+ - * / %`, unary minus, a built-in's number
 //! parameter (`Number.round(n)`), and a fold over a list that may hold an
-//! absent member (`List.sum`, `List.avg`, `List.min`, `List.max`). The engine
+//! absent member (`Number.sum`, `Number.average`, `Number.smallest`, `Number.largest`). The engine
 //! reads an absent value as 0 there, so the run computed a number nobody
 //! meant; TypeScript refuses `n + 1` on `number | undefined` for the same
 //! reason. A `!= null` guard, a guard clause that leaves, `coalesce`, and `?:`
@@ -77,10 +77,10 @@ fn under_5_a_builtins_number_parameter_refuses_one() {
 #[test]
 fn under_5_a_fold_refuses_a_list_that_may_hold_an_absent_member() {
     assert_eq!(
-        absent("  ys = map(xs, (x) => Number.parse(t))\n  s = List.sum(ys)"),
-        vec![("error", format!("'ys' may hold an absent member ({MAYBE}), and List.sum reads an absent member as 0. Drop the absent members first ('List.sum(List.compact(ys))' or 'List.sum(filter(ys, (x) => x != null))'), or fill them ('List.sum(map(ys, (x) => x ?? 0))').{SEE}"))]
+        absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.sum(ys)"),
+        vec![("error", format!("'ys' may hold an absent member ({MAYBE}), and Number.sum reads an absent member as 0. Drop the absent members first ('Number.sum(List.compact(ys))' or 'Number.sum(filter(ys, (x) => x != null))'), or fill them ('Number.sum(map(ys, (x) => x ?? 0))').{SEE}"))]
     );
-    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = List.max(ys)").len(), 1);
+    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.largest(ys)").len(), 1);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn under_5_a_guard_a_guard_clause_that_leaves_coalesce_and_the_conditional_each_
 
 #[test]
 fn under_5_a_folds_list_is_cleared_by_dropping_or_filling_its_absent_members() {
-    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = List.sum(List.compact(ys))"), none());
-    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = List.avg(map(ys, (y) => coalesce(y, 0)))"), none());
-    assert_eq!(absent("  s = List.sum(xs) + count(xs)"), none());
+    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.sum(List.compact(ys))"), none());
+    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.average(map(ys, (y) => coalesce(y, 0)))"), none());
+    assert_eq!(absent("  s = Number.sum(xs) + count(xs)"), none());
 }

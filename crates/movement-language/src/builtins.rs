@@ -15,7 +15,7 @@ pub struct CurrentBuiltin {
 /// Every built-in a program calls by name (operators and indexing left out).
 pub fn current_builtins() -> Vec<CurrentBuiltin> {
     let mut out: Vec<CurrentBuiltin> = Vec::new();
-    for spelling in SPELLINGS.iter().filter(|s| !s.old_only) {
+    for spelling in SPELLINGS.iter().filter(|s| !s.old_only && !s.retired) {
         let name = spelling.current;
         if !name.chars().all(|c| c.is_alphanumeric() || c == '.') || out.iter().any(|b| b.name == name) {
             continue;
@@ -36,7 +36,7 @@ pub fn namespaces() -> &'static [&'static str] {
 
 /// The built-in written `name` in the current language.
 pub fn by_name(name: &str) -> Option<CurrentBuiltin> {
-    by_current(name).map(|spelling| CurrentBuiltin { name: spelling.current, spelling })
+    by_current(name).filter(|spelling| !spelling.retired).map(|spelling| CurrentBuiltin { name: spelling.current, spelling })
 }
 
 fn param_text(param: &movement_checker::types::stdlib::Param) -> String {

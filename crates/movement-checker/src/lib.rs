@@ -108,7 +108,7 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
             }
             Some(match checker.respelled.get(&families::typed_spelling::span_key(&f.span)) {
                 Some((message, fix)) if f.code == movement_parser::surface::SPELLING_CODE => {
-                    diagnostic::Diagnostic { fix: Some(fix.clone()), ..diagnostic::Diagnostic::error(&f.code, message.clone(), f.span) }
+                    diagnostic::Diagnostic { fix: fix.clone(), ..diagnostic::Diagnostic::error(&f.code, message.clone(), f.span) }
                 }
                 _ => diagnostic::of_spelling(&checker.settled_spelling(f, None)),
             })

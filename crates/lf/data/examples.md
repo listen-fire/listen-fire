@@ -607,8 +607,8 @@ search: sum total add up average mean max min largest smallest numbers list math
 
 ```body
 sizes = m-[:Attachments]->.Size
-total = List.sum(sizes)
-most  = List.max(sizes)
+total = Number.sum(sizes)
+most  = Number.largest(sizes)
 ```
 
 ### map-and-filter

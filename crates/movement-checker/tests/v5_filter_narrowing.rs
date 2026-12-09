@@ -4,7 +4,7 @@
 //! the body's: `x != null` returned, `!(x == null)`, a guard clause that
 //! returns `false` above a `return true`, a conjunction — every `return` that
 //! may keep a member proves it present. So the filtered list clears
-//! MOV_ABSENT_REQUIRED on `List.sum` and its siblings. Nothing is keyed on a
+//! MOV_ABSENT_REQUIRED on `Number.sum` and its siblings. Nothing is keyed on a
 //! name. The TypeScript twin is
 //! lf-platform's packages/legacy-lang/checker/__test__/v5_filter_narrowing.unit.test.ts,
 //! same programs, same answers.
@@ -26,7 +26,7 @@ fn diagnostics(body: &str) -> Vec<(String, String)> {
 /// The absence refusals a sum over `filter(ns, <fn>)` draws, `ns` a list
 /// that may hold an absent member.
 fn summed(function: &str) -> Vec<String> {
-    diagnostics(&format!("  ns = map(xs, (x) => Number.parse(t))\n  ys = filter(ns, {function})\n  s = List.sum(ys)"))
+    diagnostics(&format!("  ns = map(xs, (x) => Number.parse(t))\n  ys = filter(ns, {function})\n  s = Number.sum(ys)"))
         .into_iter()
         .filter(|(code, _)| code == "MOV_ABSENT_REQUIRED")
         .map(|(_, message)| message)
@@ -49,7 +49,7 @@ fn under_5_a_test_that_keeps_only_present_members_narrows() {
 
 #[test]
 fn under_5_the_filter_written_inside_the_fold_clears_it_too() {
-    assert_eq!(diagnostics("  ns = map(xs, (x) => Number.parse(t))\n  s = List.sum(filter(ns, (n) => n != null)) + 1"), Vec::new());
+    assert_eq!(diagnostics("  ns = map(xs, (x) => Number.parse(t))\n  s = Number.sum(filter(ns, (n) => n != null)) + 1"), Vec::new());
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn under_5_a_test_that_may_keep_an_absent_member_does_not() {
 
 #[test]
 fn under_5_the_folds_remedy_offers_the_filter_form() {
-    assert!(summed("(n) => true")[0].contains("'List.sum(filter(ys, (x) => x != null))'"));
+    assert!(summed("(n) => true")[0].contains("'Number.sum(filter(ys, (x) => x != null))'"));
 }
 
 #[test]

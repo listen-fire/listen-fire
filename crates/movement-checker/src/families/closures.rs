@@ -708,7 +708,7 @@ impl Checker<'_> {
         if crate::types::field::collection_element_of(key).is_some() {
             self.report(
                 codes::ORDER_KEY_MULTI,
-                "sort needs one value per member to rank it by, and this function answers with several. Fold them to one (List.min(…), List.max(…), first(…)), or answer a single-valued field.",
+                "sort needs one value per member to rank it by, and this function answers with several. Fold them to one (Number.smallest(…), Number.largest(…), first(…)), or answer a single-valued field.",
                 span,
             );
         }

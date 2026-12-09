@@ -1308,7 +1308,9 @@ impl Checker<'_> {
     /// `closestFunctionName`.
     pub fn closest_function_name(&self, name: &str, scope: ScopeId) -> Option<String> {
         let mut folded: Vec<(String, String)> = Vec::new();
-        let flat = STANDARD_LIBRARY.iter().map(|b| b.name.to_string()).filter(|n| !n.contains('.'));
+        // A retired spelling is refused wherever it is written: never offered.
+        let offered = |n: &str| movement_parser::surface::table::by_canonical(n).is_none_or(|s| !s.retired);
+        let flat = STANDARD_LIBRARY.iter().map(|b| b.name.to_string()).filter(|n| !n.contains('.') && offered(n));
         for candidate in self.function_names(scope).into_iter().chain(flat) {
             let lower = candidate.to_lowercase();
             if !folded.iter().any(|(l, _)| *l == lower) {
