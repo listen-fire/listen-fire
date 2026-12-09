@@ -2402,4 +2402,367 @@ pub(crate) mod tests {
         assert_eq!(store.inbound_checkpoint("sub").unwrap(), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    // ── A run that fires another ────────────────────────────────────────────
+
+    /// A started project whose movements folder holds `files`, with
+    /// `lf_yaml` appended to its lf.yaml.
+    struct FireProject {
+        root: std::path::PathBuf,
+    }
+
+    impl FireProject {
+        fn with(files: &[(&str, &str)], lf_yaml: &str) -> FireProject {
+            let root = std::env::temp_dir().join(format!("lf-doors-fire-{}", uuid::Uuid::new_v4()));
+            crate::init::run(&root, &mut Vec::new()).unwrap();
+            let secrets = root.join(".lf/secrets.yaml");
+            std::fs::write(&secrets, "{}\n").unwrap();
+            std::fs::set_permissions(&secrets, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+            let lf = root.join("lf.yaml");
+            std::fs::write(&lf, format!("{}{lf_yaml}", std::fs::read_to_string(&lf).unwrap())).unwrap();
+            let project = FireProject { root };
+            for (path, text) in files {
+                project.put(path, text);
+            }
+            project
+        }
+
+        fn put(&self, path: &str, text: &str) {
+            let at = self.root.join("movements").join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+
+        fn remove(&self, path: &str) {
+            std::fs::remove_file(self.root.join("movements").join(path)).unwrap();
+        }
+
+        async fn session(&self) -> Session {
+            let project = crate::project::load_project(&self.root).unwrap();
+            crate::runs::open_session(project, &crate::runs::Opening { ephemeral: false, store: &StoreSpec::Sqlite(self.root.join(".lf/state.db")), role: crate::runs::Role::Serve, routes_listens: false }).await.unwrap()
+        }
+
+        /// The session takes the folder's files as they are now: what it said.
+        async fn refreshed(&self, session: &Session) -> String {
+            let mut log = Vec::new();
+            let env: Vec<(String, String)> = std::env::vars().collect();
+            let store = crate::movements_slot::of_project(&session.project, &env).unwrap();
+            session.refresh_movements_now(&*store, &mut log).await.unwrap();
+            String::from_utf8(log).unwrap()
+        }
+
+        /// Rewrite a run's facts in the state file, as `change` makes them.
+        fn rewrite_facts(&self, run: &str, change: impl FnOnce(&mut Obj)) {
+            let db = rusqlite::Connection::open(self.root.join(".lf/state.db")).unwrap();
+            let input: String = db.query_row("select input from run where id = ?", params![run], |r| r.get(0)).unwrap();
+            let Js::Obj(mut facts) = Js::parse(input.as_bytes()).unwrap() else { panic!("facts are an object") };
+            change(&mut facts);
+            db.execute("update run set input = ? where id = ?", params![Js::Obj(facts).to_json(), run]).unwrap();
+        }
+
+        /// A run started this long ago, as the lost-run sweep reads it.
+        fn started_ago(&self, run: &str, ms: i64) {
+            let db = rusqlite::Connection::open(self.root.join(".lf/state.db")).unwrap();
+            db.execute("update run set started_at = ? where id = ?", params![iso(-ms), run]).unwrap();
+        }
+    }
+
+    impl Drop for FireProject {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).ok();
+        }
+    }
+
+    use crate::json::Obj;
+
+    const DECIDE: &str = "function Decide(v: <text>) {\n  return \"decided ${v}\"\n}\n";
+
+    /// A file declaring `Decide` and `go`, a function run on `manual` whose
+    /// body is `body`.
+    fn firing(body: &str) -> String {
+        format!("{DECIDE}\nfunction go(run: <manual-[:Invocations]->>) {{\n{body}}}\n\nlisten to manual-[:Invocations]-> fire go\n")
+    }
+
+    /// `go`, run once: its one outcome.
+    async fn go(session: &Session) -> crate::runs::RunOutcome {
+        let fired = session.run_manual("go", None, false).await.unwrap();
+        let [outcome] = fired.outcomes.try_into().unwrap_or_else(|_| panic!("one listen fires go"));
+        outcome
+    }
+
+    fn facts_of(session: &Session, run: &str) -> Js {
+        Js::parse(session.store.run(run).unwrap().unwrap().input.as_bytes()).unwrap()
+    }
+
+    fn fired_by(session: &Session, run: &str) -> Vec<String> {
+        session.store.runs_fired_by(run).unwrap()
+    }
+
+    fn returned(session: &Session, run: &str) -> Option<String> {
+        let row = session.store.run(run).unwrap().unwrap();
+        crate::returned::of_outcome(row.outcome.as_deref()).and_then(|r| r.get("value").and_then(Js::as_str).map(str::to_string))
+    }
+
+    fn status(session: &Session, run: &str) -> String {
+        session.store.run(run).unwrap().unwrap().status
+    }
+
+    /// The firing run parks, the file is rewritten, and the run fires on
+    /// resuming: the fired run starts on the file's text as it is now, not
+    /// the text the firing run started on.
+    #[test]
+    fn a_fired_run_starts_on_the_text_the_project_holds_now() {
+        let project = FireProject::with(&[("go.mvt", &firing("  await sleep(1h)\n  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "parked", "{:?}", run.error);
+            let rewritten = firing("  await sleep(1h)\n  fire Decide(\"x\")\n").replace("decided", "v2 decided");
+            project.put("go.mvt", &rewritten);
+            assert_eq!(project.refreshed(&session).await, "movements: go.mvt changed\n");
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            assert_eq!(facts_of(&session, &child).get("source").and_then(Js::as_str), Some(rewritten.as_str()));
+            drained(&session).await;
+            assert_eq!(returned(&session, &child).as_deref(), Some("v2 decided x"));
+        });
+    }
+
+    /// A fired run is the next run of its firing run's chain only by that
+    /// chain: it inherits the chain as it is, one no longer.
+    #[test]
+    fn a_fired_run_inherits_its_chain_unchanged() {
+        let project = FireProject::with(&[("go.mvt", &firing("  await sleep(1h)\n  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "parked", "{:?}", run.error);
+            project.rewrite_facts(&run.run_id, |facts| {
+                facts.insert("chain".into(), Js::strings(vec!["earlier".to_string()]));
+            });
+            session.resume_run(&run.run_id).await.unwrap();
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            assert_eq!(facts_of(&session, &child).get("chain"), Some(&Js::strings(vec!["earlier".to_string()])));
+        });
+    }
+
+    /// The stretch that fires dies before its commit, so it runs again from
+    /// its leaf and fires again: the second fire answers with the run the
+    /// first started.
+    #[test]
+    fn a_fire_whose_stretch_is_tried_again_starts_one_run() {
+        let project = FireProject::with(&[("go.mvt", &firing("  await sleep(1h)\n  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            crate::segment::DIES_BEFORE_COMMIT.with(|dies| dies.set(true));
+            session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(status(&session, &run.run_id), "parked", "the dead stretch moved the run nowhere");
+            let [first] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
+            assert_eq!(fired_by(&session, &run.run_id), [first.clone()]);
+            drained(&session).await;
+            assert_eq!(returned(&session, &first).as_deref(), Some("decided x"));
+        });
+    }
+
+    /// Review Focus 1: each record a walk lands on fires its own run, and a
+    /// retry of the stretch starts none of them twice.
+    #[test]
+    fn a_fire_in_a_walk_starts_one_run_per_record() {
+        let body = "  await sleep(1h)\n  g = graph { items: [{ v: \"a\" }, { v: \"b\" }, { v: \"c\" }] }\n  g-[i:items]-> {\n    fire Decide(i.v)\n  }\n";
+        let project = FireProject::with(&[("go.mvt", &firing(body))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "parked", "{:?}", run.error);
+            crate::segment::DIES_BEFORE_COMMIT.with(|dies| dies.set(true));
+            session.resume_run(&run.run_id).await.unwrap();
+            let children = fired_by(&session, &run.run_id);
+            assert_eq!(children.len(), 3, "{children:?}");
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
+            assert_eq!(fired_by(&session, &run.run_id), children, "the retry started none again");
+            drained(&session).await;
+            let mut answers: Vec<String> = children.iter().filter_map(|child| returned(&session, child)).collect();
+            answers.sort();
+            assert_eq!(answers, ["decided a", "decided b", "decided c"]);
+        });
+    }
+
+    /// With `fireLimit: 1`, a second fire while the first's run is still
+    /// open is refused, and the firing run fails on it.
+    #[test]
+    fn a_fire_at_the_limit_fails_the_firing_run() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"a\")\n  fire Decide(\"b\")\n"))], "fireLimit: 1\n");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "failed");
+            let error = run.error.unwrap_or_default();
+            assert!(error.starts_with("MOVENG_FIRE_CAP: ") && error.contains("fireLimit") && error.contains('1'), "{error}");
+            assert_eq!(fired_by(&session, &run.run_id).len(), 1, "the first fire's run stands");
+        });
+    }
+
+    /// Review Focus 3: the firing run fails on a statement after its fire;
+    /// the fired run stands, as a write already sent stands.
+    #[test]
+    fn a_run_that_fails_after_its_fire_leaves_the_fired_run() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n  fail(\"after the fire\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "failed");
+            assert!(run.error.as_deref().unwrap_or_default().contains("after the fire"), "{:?}", run.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(status(&session, &child), "completed");
+            assert_eq!(returned(&session, &child).as_deref(), Some("decided x"));
+        });
+    }
+
+    /// The fired run is made in the fire, and waits in its `fired_run` row
+    /// for a worker to run its first stretch.
+    #[test]
+    fn a_fired_run_waits_in_a_work_row_until_driven() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n  return \"fired\"\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "completed", "{:?}", run.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let row = session.store.run(&child).unwrap().unwrap();
+            assert_eq!((row.status.as_str(), row.file.as_str(), row.movement.as_str(), row.fired_by.as_deref()), ("running", "go", "Decide", Some(run.run_id.as_str())));
+            let facts = facts_of(&session, &child);
+            assert_eq!(facts.get("event"), Some(&Js::Null));
+            // Kept as the fire sent it: one descriptor, on the eval wire.
+            let args = facts.get("args").and_then(Js::as_array).unwrap();
+            assert_eq!(args.len(), 1);
+            assert!(args[0].to_json().starts_with(r#"["o",[["kind","value"],["value","x"]"#), "{}", args[0].to_json());
+            let by = facts.get("firedBy").unwrap();
+            assert_eq!(by.get("run").and_then(Js::as_str), Some(run.run_id.as_str()));
+            assert_eq!(by.get("imported"), Some(&Js::Bool(false)));
+            assert!(by.get("at").and_then(Js::as_str).is_some_and(|at| !at.is_empty()), "{}", by.to_json());
+
+            let kinds = vec![crate::store::FIRED_RUN_WORK_KIND.to_string()];
+            let due = crate::store::ClaimDue { limit: 10, lease_ms: 60_000, due_by: None, kinds: Some(&kinds) };
+            let [claimed] = session.store.claim_due(&due).unwrap().try_into().unwrap_or_else(|_| panic!("one fired_run row"));
+            assert_eq!(claimed.key, crate::store::fired_run_work_key(&child));
+            let ran = session.work_row(&claimed.kind, &claimed.payload).await.unwrap();
+            assert_eq!(ran.iter().map(|o| (o.run_id.as_str(), o.status.as_str())).collect::<Vec<_>>(), [(child.as_str(), "completed")]);
+            assert_eq!(returned(&session, &child).as_deref(), Some("decided x"));
+            assert!(session.work_row(&claimed.kind, &claimed.payload).await.unwrap().is_empty(), "a row run again starts the run no second time");
+        });
+    }
+
+    const LIBRARY: &str = "export function Decide(v: <text>) {\n  return \"library decided ${v}\"\n}\n";
+
+    fn importing(body: &str) -> String {
+        format!("import {{ Decide }} from \"lib/decide\"\n\nfunction go(run: <manual-[:Invocations]->>) {{\n{body}}}\n\nlisten to manual-[:Invocations]-> fire go\n")
+    }
+
+    /// A fire of an imported function starts its run in the library that
+    /// declares it, on the library's text.
+    #[test]
+    fn a_fired_run_starts_in_the_file_that_declares_its_function() {
+        let project = FireProject::with(&[("go.mvt", &importing("  fire Decide(\"x\")\n")), ("lib/decide.mvt", LIBRARY)], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "completed", "{:?}", run.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let row = session.store.run(&child).unwrap().unwrap();
+            assert_eq!((row.file.as_str(), row.movement.as_str()), ("lib/decide", "Decide"));
+            let facts = facts_of(&session, &child);
+            assert_eq!(facts.get("source").and_then(Js::as_str), Some(LIBRARY));
+            assert_eq!(facts.get("firedBy").and_then(|by| by.get("imported")), Some(&Js::Bool(true)));
+            drained(&session).await;
+            assert_eq!(returned(&session, &child).as_deref(), Some("library decided x"));
+        });
+    }
+
+    /// The library a parked run would fire into is deleted while it waits:
+    /// the fire is refused as missing, and the firing run fails on it.
+    #[test]
+    fn a_fire_into_a_file_that_is_gone_fails_the_firing_run() {
+        let project = FireProject::with(&[("go.mvt", &importing("  await sleep(1h)\n  fire Decide(\"x\")\n")), ("lib/decide.mvt", LIBRARY)], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "parked", "{:?}", run.error);
+            project.put("go.mvt", "function go(run: <manual-[:Invocations]->>) {\n  return \"v2\"\n}\n\nlisten to manual-[:Invocations]-> fire go\n");
+            project.remove("lib/decide.mvt");
+            let said = project.refreshed(&session).await;
+            assert!(said.contains("lib/decide.mvt removed"), "{said}");
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "failed");
+            let error = resumed.error.unwrap_or_default();
+            assert!(error.starts_with("MOVENG_FIRE_MISSING: ") && error.contains("lib/decide"), "{error}");
+            assert!(fired_by(&session, &run.run_id).is_empty());
+        });
+    }
+
+    /// A fired function of two parameters parks, and its resume is given
+    /// its arguments again, as an event run is given its event.
+    #[test]
+    fn a_fired_run_keeps_its_arguments_across_a_wait() {
+        let file = "function Decide(a: <text>, n: <number>) {\n  await sleep(1h)\n  return \"${a}${n}\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  fire Decide(\"x\", 2)\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
+        let project = FireProject::with(&[("go.mvt", file)], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(status(&session, &child), "parked", "{:?}", session.store.run(&child).unwrap().unwrap().outcome);
+            let resumed = session.resume_run(&child).await.unwrap();
+            assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
+            assert_eq!(returned(&session, &child).as_deref(), Some("x2"));
+        });
+    }
+
+    /// A file crosses into a run only by the firing segment's own handle,
+    /// which the fired run never holds: refused by name, never sent broken.
+    #[test]
+    fn a_fire_with_a_file_argument_is_refused_by_name() {
+        let file = "function Decide(f: <file>) {\n  return \"got\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  f = File.from(\"hello\", \"text\")\n  fire Decide(f)\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
+        let project = FireProject::with(&[("go.mvt", file)], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            assert_eq!(run.status, "failed");
+            let error = run.error.unwrap_or_default();
+            assert!(error.starts_with("MOVENG_FIRE_MISFIT: ") && error.contains("a file cannot be handed to a fired run yet"), "{error}");
+            assert!(fired_by(&session, &run.run_id).is_empty());
+        });
+    }
+
+    /// A store that cannot count the open fired runs refuses every fire at
+    /// the cap, with its reason, never as though none were open.
+    #[test]
+    fn a_fire_against_a_store_that_cannot_count_is_refused_at_the_cap() {
+        let refused = crate::runs::cap_refusal(Err("the module lacks runs.openFired".into()), 10).unwrap();
+        assert!(refused.contains("the module lacks runs.openFired"), "{refused}");
+        assert!(crate::runs::cap_refusal(Ok(9), 10).is_none());
+        let at = crate::runs::cap_refusal(Ok(10), 10).unwrap();
+        assert!(at.contains("fireLimit") && at.contains("10"), "{at}");
+    }
+
+    /// A fired run waits in its row with no lease, however long: the lost
+    /// run sweep leaves it to the row, which starts it.
+    #[test]
+    fn a_fired_run_waiting_for_its_row_is_not_failed_as_lost() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            project.started_ago(&child, 10 * crate::run_host::RUN_LEASE_TTL_MS);
+            assert_eq!(crate::run_host::fail_lost_runs(&*session.store, 10).await.unwrap(), Vec::<String>::new());
+            drained(&session).await;
+            assert_eq!(status(&session, &child), "completed");
+        });
+    }
 }

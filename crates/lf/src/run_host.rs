@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::json::Js;
 use crate::backend::RunHostStore;
-use crate::store::{ClaimedWork, Release, SETTLE_RACE_WORK_KIND, StoreError, iso, timer_work_key, timer_work_payload};
+use crate::store::{ClaimedWork, FIRED_RUN_WORK_KIND, Release, SETTLE_RACE_WORK_KIND, StoreError, iso, timer_work_key, timer_work_payload};
 
 /// A minute of silence is a dead process, not a slow one (`RUN_LEASE_TTL_MS`).
 pub const RUN_LEASE_TTL_MS: i64 = 60_000;
@@ -97,13 +97,15 @@ pub const WORKER_LOST: &str = "worker lost: lease lapsed";
 /// `settleOrphanedRunningRuns`): still `running` while its lease lapsed, or
 /// never taken, a lease's length after it started. Each is failed under its
 /// own lease, which a live run's worker holds and renews every third of it,
-/// so a live run is never touched. The runs it failed.
+/// so a live run is never touched. A fired run waits for its `fired_run`
+/// row with no lease, so it is that row's to start, or to fail when the row
+/// gives up (`runs_of_work`). The runs it failed.
 pub async fn fail_lost_runs(store_: &dyn RunHostStore, limit: i64) -> Result<Vec<String>> {
     let mut failed = Vec::new();
     for run_id in store(store_.lapsed_runs(RUN_LEASE_TTL_MS, limit))? {
         let settled = with_run_lease(store_, &run_id, async |lease: &Lease| -> Result<bool> {
             // Settled meanwhile, by its worker or by another sweep.
-            if store(store_.run(&run_id))?.is_none_or(|r| r.status != "running") {
+            if store(store_.run(&run_id))?.is_none_or(|r| r.status != "running" || r.fired_by.is_some()) {
                 return Ok(false);
             }
             fail_run(store_, &run_id, WORKER_LOST, Some(&lease.token))
@@ -193,12 +195,12 @@ pub async fn give_up_work(store_: &dyn RunHostStore, claimed: &ClaimedWork, why:
     Ok(FailedWork::GaveUp { reason, runs })
 }
 
-/// The run a work row would have stepped: a timer's, a wait's or a race's.
-/// An event's row names none (its run, if it started, is the lost-run
-/// sweep's).
+/// The run a work row would have stepped: a timer's, a wait's, a race's
+/// or a fired run's. An event's row names none (its run, if it started, is
+/// the lost-run sweep's).
 fn runs_of_work(kind: &str, payload: &Js) -> Vec<String> {
     match kind {
-        "resume_timer" | "wake_await" | SETTLE_RACE_WORK_KIND => payload.get("runId").and_then(Js::as_str).map(str::to_string).into_iter().collect(),
+        "resume_timer" | "wake_await" | SETTLE_RACE_WORK_KIND | FIRED_RUN_WORK_KIND => payload.get("runId").and_then(Js::as_str).map(str::to_string).into_iter().collect(),
         _ => Vec::new(),
     }
 }

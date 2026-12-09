@@ -77,6 +77,57 @@ const SERVES: &[&str] = &[
     "ids.mint",
 ];
 
+/// What a `fire` asks of the host (`runs.fire`, docs/contracts/host-families.md).
+pub struct FireRequest<'a> {
+    /// The file that declares the function, as an import names it; None:
+    /// the firing run's own file.
+    pub file: Option<&'a str>,
+    /// The function as its file declares it.
+    pub function: &'a str,
+    /// Reached through an import of the file the fire is written in, so it
+    /// must be exported.
+    pub imported: bool,
+    /// One saved descriptor per parameter, in order, on the eval wire.
+    pub args: &'a [Json],
+    /// The statement's address in the firing run: the same each time the
+    /// stretch that holds it runs again.
+    pub key: &'a str,
+}
+
+/// How a `fire` is answered.
+pub enum FireAnswer {
+    /// The run it started, or one an earlier attempt of the same fire started.
+    Started(String),
+    /// No run is started; the message is for the author.
+    Refused(FireRefused, String),
+}
+
+/// Why a `fire` starts no run (the answer's `refused`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireRefused {
+    Cap,
+    Missing,
+    Misfit,
+}
+
+impl FireRefused {
+    fn word(self) -> &'static str {
+        match self {
+            FireRefused::Cap => "cap",
+            FireRefused::Missing => "missing",
+            FireRefused::Misfit => "misfit",
+        }
+    }
+}
+
+/// What starts the runs a segment's `fire`s ask for (crate::runs). A
+/// segment without one does not serve `runs.fire`.
+pub trait FireRuns {
+    /// The run `request` starts, or why none is started. An error fails the
+    /// firing run with it.
+    fn fire(&self, request: &FireRequest<'_>) -> Result<FireAnswer, String>;
+}
+
 /// The trace entry kinds the engine appends (`traceEntry`): today's, and
 /// those a recording option adds (docs/contracts/run-trace.md).
 const TRACE_KINDS: &[&str] = &[
@@ -216,6 +267,7 @@ pub struct SegmentHost<'s> {
     /// Its trace is kept with its run's; a read with no run row
     /// (`read_positions`) keeps none.
     keeps_trace: bool,
+    fires: Option<&'s dyn FireRuns>,
 }
 
 /// What a segment holds back until its end (`commit`): its parks, its
@@ -279,6 +331,7 @@ impl<'s> SegmentHost<'s> {
             settling_race: input.settling_race,
             held: RefCell::new(Held::default()),
             keeps_trace: input.keeps_trace,
+            fires: input.fires,
         }
     }
 
@@ -339,6 +392,8 @@ pub struct SegmentHostParts<'s> {
     pub settling_race: Option<String>,
     /// Its trace is kept under `run_id`: false for a read that has no run.
     pub keeps_trace: bool,
+    /// What starts the runs its `fire`s ask for; None for a read that has no run.
+    pub fires: Option<&'s dyn FireRuns>,
 }
 
 /// A number from the environment, positive and finite, else `default`.
@@ -421,7 +476,11 @@ fn input_text(host: &SegmentHost<'_>, input: &SegmentInput<'_>) -> Result<String
     }
     segment.insert("spend".into(), spend);
     segment.insert("now".into(), json!(input.fired_at));
-    segment.insert("serves".into(), json!(SERVES));
+    let mut serves = SERVES.to_vec();
+    if host.fires.is_some() {
+        serves.push("runs.fire");
+    }
+    segment.insert("serves".into(), json!(serves));
     segment.insert("recordsReturned".into(), json!(true));
     segment.insert("extractionFileChars".into(), json!(knob("EXTRACTION_FILE_CHARS", 50_000.0)));
     segment.insert("maxCallDepth".into(), json!(max_call_depth()?));
@@ -1341,6 +1400,23 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                 }
                 Err(crate::llm_calls::Failed::Fault(message)) => return Err(Fault(message)),
                 Err(crate::llm_calls::Failed::Run(message)) => Err(failure(message)),
+            }
+        }
+        "runs.fire" => {
+            const LABEL: &str = "runs.fire";
+            let Some(fires) = host.fires else { return Err(Fault(format!("{LABEL} was asked of a segment that does not serve it"))) };
+            let file = match args.get("file") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(file)) => Some(file.as_str()),
+                Some(other) => return Err(Fault(format!("{LABEL} file is a text or null, not {other}"))),
+            };
+            let imported = args.get("imported").and_then(Json::as_bool).ok_or_else(|| Fault(format!("{LABEL} imported is true or false")))?;
+            let fire_args = args.get("args").and_then(Json::as_array).ok_or_else(|| Fault(format!("{LABEL} args are a list")))?;
+            let request = FireRequest { file, function: text(args, "function", LABEL)?, imported, args: fire_args, key: text(args, "key", LABEL)? };
+            match fires.fire(&request) {
+                Ok(FireAnswer::Started(run)) => Ok(Some(json!({ "run": run }))),
+                Ok(FireAnswer::Refused(refused, message)) => Ok(Some(json!({ "refused": refused.word(), "message": message }))),
+                Err(message) => Err(failure(message)),
             }
         }
         // Families listen-fire does not serve yet: the run fails naming them.
