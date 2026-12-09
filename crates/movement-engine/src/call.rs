@@ -119,8 +119,8 @@ impl Run<'_> {
             let file = self.scope_of_file(&declared_file).ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "no file scope for a movement call".into())))?;
             let callee = file.child();
             let evaluated = self.argument_bindings(call, &declaration, &declared_file, scope, at, path).await?;
-            for (name, binding) in in_declared_order(&declaration, &evaluated)? {
-                callee.declare(name, binding);
+            for ((name, binding), param) in in_declared_order(&declaration, &evaluated)?.into_iter().zip(&declaration.params) {
+                callee.declare_at(name, binding, Some(crate::bindings::Declared::at(callee.written_in(), param.span.start)));
             }
             self.enter_parameters(entries, &declaration.params, &callee).await?;
             self.call_stack.borrow_mut().push(declaration.name.clone());

@@ -34,6 +34,7 @@ interface ParkedScopeState {
   captured?: BindingDescriptor[];    // version 3: an await on a wait, what its WHERE read of the run when first reached, in hole order (each a `value` or `recordValue`)
   eventWaits?: ParkedWaits;          // version 3: the trigger's record's waits
   recordedValueBytes?: number;       // the bytes of recorded step values the run had spent (run-trace.md); absent: none
+  heldTypes?: 1;                     // every name held outside a file's own scope carries `declared`; absent: some does not
 }
 
 type ParkedWaits = Record<string, string>;   // version 3: by edge, the wait's id (a record already gone has one opened without a key)
@@ -80,6 +81,18 @@ type CodePlace = string;             // an AST path: `/statements/2/body/0/value
 - **Code is carried as a name, or as its place in the program (version 2; version 1 carries its syntax tree).** A shape or movement declared at file scope is its name, found again in the re-parsed program — in the library its `file` names, when it is a library's. A closure bound at a file's top level is its name (`fileClosure`), found again in that file: it holds its file's scope by reference, so neither its body nor that scope is written. A closure's body, a kept walk's head and mapping, a body-local declaration and a run-time arm are their AST path: a JSON Pointer through the parser's tree of the file that wrote it, a library's behind its escaped path (`@lib~1deals/statements/0/body/1/value/closure`), read again through a call nested in an expression from its slot's text (`…/nested/<start>-<end>/value/…`). A movement read as a value is its declaration's path. A collection op is its span, found among the calls its statement makes (its expressions' nested calls included). The pin keeps the root program's text, and `libraries` every library's, so each place holds the code that parked; a place that holds no such code fails the resume, naming it.
 - **Libraries are pinned by the park (version 2).** `libraries` lists every library the run linked, not only those its parked code names: a run reads one program, so a branch's export or a member's answer written in one segment means the same code in the segment that reads it. A resume sets these texts in place of the team's saved files before it checks the program. With a host that serves `park.sources` ([host-families.md](host-families.md)), each is named by the hash the store keeps its text by, one stored text shared by every park and run that names it; without one, the park carries the text.
 
+**A held name says where it was declared and its type.** Each descriptor a scope holds by name (a chain's scope, a frame's, a closure's capture or the scope it holds; never a file's own scope, which a resume makes again from the program) may carry `declared`:
+
+```ts
+interface HeldDeclaration {
+  file?: string;                     // the library it is declared in, as `libraries[].path` names it; absent: the program run
+  at: [number, number];              // the line and column of its name, as the checker's answer keys its `bindings`
+  type?: { field: unknown } | { live: true };  // its written type when the run parked; absent: the checker wrote none
+}
+```
+
+A walk's hop aliases are declared where the walk's head starts, and a closure's own name inside its body where the closure is written, as the checker keys them. A name a resumed run still holds keeps the `declared` it was saved with, type included, whatever the resumed check makes of that line; a name bound since takes this check's type. The engine's own names (`#return`, a nested call's) carry none and count for nothing: no program spells them. `heldTypes: 1` says every other held name carries one. A resume may then check the run by the saved types; without it, the run is checked as it always was.
+
 A `handle` and a `sourcePosition` descriptor carry `waits?: ParkedWaits` (version 3): the waits opened on the record's edges since it entered the run, which an `await` on it reads after the resume.
 
 Members added to a descriptor after it was first written are optional in the same way as the five above (`fieldOrder`, a node's `id`, a landed edge's `landing`, a node's `landedOn`: the edge of a run-built node it landed on, which lets `write e { … }` update it in place after the resume; `fileFields` on a node, a shape position and an extraction's emission; a `sourcePosition` read's `instance`: the identity of the system the record was read from, which a resume rebinds the read from, since a record a library returned names a connection the root program's scope does not hold — absent, the read is rebound by `instanceName` in the root program's scope, as before). Spellings a park written earlier still carries are read too (a file source's `ownerAdapterType`, a landing's `landingShape`, a resource's unbranded `fileRef`). A descriptor's `__brand: "FileRef"` is written as its spelling, and no reader branches on it.
@@ -90,6 +103,7 @@ Beside the state, a host records why a leaf waits. The core owns three reasons: 
 
 ## Changes
 
+- **Version 4, unchanged:** `declared` on a held name's descriptor and `heldTypes` on the state, so a resume can check the run by the types its values had when it parked. Optional: a state without them is checked as before, and a name rebuilt from it carries none, so the next park writes no `heldTypes`.
 - **Version 4, unchanged:** `recordedValueBytes`, the bytes of recorded step values the run had spent ([run-trace.md](run-trace.md)), so a resumed segment's value budget is the run's. Optional: a state without it spent none.
 - **Version 4 (0.14, `lazy` retired).** `lazy` is retired for a closure, and the engine no longer keeps a walk to run at each read: a version 4 state holds no `lazyWalk` descriptor and no node edge of kind `deferred`. A version 3 reader would read version 4 exactly; the version moved because a version 3 state may hold a kept walk, which a 0.14 engine cannot run. It reads a version 3 state as version 4 when it holds none, and refuses one holding a kept walk by name, before anything is rehydrated.
 - **Version 3 (0.13, waits on listenable edges).** An await on an adapter's edge parks on a wait its record opened when it entered the run, not on a key: a record's descriptor carries its `waits`, the state its trigger's (`eventWaits`), and an await's state the values its WHERE captured (`captured`), which a re-entry judges arrivals with. A version 2 reader would drop all three, and a version 2 state's awaits wait on keys no 0.13 host wakes, so the version moved and a version 2 state is refused by name, naming 0.12. A 0.12 run parked on a `sleep` is refused the same way: its pin is 0.12's, which a 0.13 release does not run either.

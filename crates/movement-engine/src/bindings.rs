@@ -397,13 +397,48 @@ pub struct InstanceBinding {
     pub schema: Option<InstanceSchema>,
 }
 
+/// Where the program's text declares a binding, as the checker keys it (the
+/// file, the line and column of the declaring name, the name), and what a
+/// park saves as its type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Declared {
+    pub file: crate::program::DeclaringFile,
+    pub at: (usize, usize),
+    pub written: WrittenType,
+}
+
+/// The type a park saves beside a held value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WrittenType {
+    /// The one this stretch's check gives the declaration.
+    Checked,
+    /// The one an earlier park saved it with (none: the checker wrote none),
+    /// kept whatever this stretch's check says.
+    Saved(Option<serde_json::Value>),
+}
+
+impl Declared {
+    /// Declared at `at` in `file`, typed by this stretch's check.
+    pub fn at(file: crate::program::DeclaringFile, at: movement_parser::ast::Loc) -> Declared {
+        Declared { file, at: (at.line, at.col), written: WrittenType::Checked }
+    }
+}
+
+/// One name a scope binds, with where it was declared when the engine knows.
+#[derive(Debug, Clone)]
+struct Slot {
+    name: String,
+    binding: Binding,
+    declared: Option<Declared>,
+}
+
 /// A scope's bindings, let go of on enough stack: a closure holds the scope it
 /// captured, so scopes can chain as deep as the calls that made them.
 #[derive(Debug, Default)]
-struct Bindings(RefCell<Vec<(String, Binding)>>);
+struct Bindings(RefCell<Vec<Slot>>);
 
 impl std::ops::Deref for Bindings {
-    type Target = RefCell<Vec<(String, Binding)>>;
+    type Target = RefCell<Vec<Slot>>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -517,31 +552,53 @@ impl Scope {
         }
     }
 
-    /// `Map.set`: a name already declared here keeps its place.
+    /// `Map.set`: a name already declared here keeps its place. Where the
+    /// program declared it is unknown until `mark_declared` says.
     pub fn declare(&self, name: impl Into<String>, binding: Binding) {
+        self.declare_at(name, binding, None);
+    }
+
+    /// `declare`, with where the program's text declared it.
+    pub fn declare_at(&self, name: impl Into<String>, binding: Binding, declared: Option<Declared>) {
         let name = name.into();
         let mut bindings = self.bindings.borrow_mut();
-        match bindings.iter_mut().find(|(n, _)| *n == name) {
-            Some(slot) => slot.1 = binding,
-            None => bindings.push((name, binding)),
+        match bindings.iter_mut().find(|slot| slot.name == name) {
+            Some(slot) => {
+                slot.binding = binding;
+                slot.declared = declared;
+            }
+            None => bindings.push(Slot { name, binding, declared }),
+        }
+    }
+
+    /// The name this scope itself binds was declared at `declared`.
+    pub fn mark_declared(&self, name: &str, declared: Declared) {
+        if let Some(slot) = self.bindings.borrow_mut().iter_mut().find(|slot| slot.name == name) {
+            slot.declared = Some(declared);
         }
     }
 
     /// A binding this scope itself holds, not one it sees from outside.
     pub fn resolve_own(&self, name: &str) -> Option<Binding> {
-        self.bindings.borrow().iter().find(|(n, _)| n == name).map(|(_, b)| b.clone())
+        self.bindings.borrow().iter().find(|slot| slot.name == name).map(|slot| slot.binding.clone())
     }
 
     pub fn resolve(&self, name: &str) -> Option<Binding> {
-        if let Some((_, found)) = self.bindings.borrow().iter().find(|(n, _)| n == name) {
-            return Some(found.clone());
+        if let Some(slot) = self.bindings.borrow().iter().find(|slot| slot.name == name) {
+            return Some(slot.binding.clone());
         }
         self.parent.as_ref().and_then(|p| p.resolve(name))
     }
 
     /// This scope's own bindings, in declaration order.
     pub fn own_bindings(&self) -> Vec<(String, Binding)> {
-        self.bindings.borrow().clone()
+        self.bindings.borrow().iter().map(|slot| (slot.name.clone(), slot.binding.clone())).collect()
+    }
+
+    /// This scope's own bindings, in declaration order, each with where it
+    /// was declared when the engine knows.
+    pub fn own_declared(&self) -> Vec<(String, Binding, Option<Declared>)> {
+        self.bindings.borrow().iter().map(|slot| (slot.name.clone(), slot.binding.clone(), slot.declared.clone())).collect()
     }
 
     /// `captureScope`: every binding the chain holds, flat, in a scope of
@@ -550,8 +607,8 @@ impl Scope {
     pub fn capture(self: &Rc<Self>) -> Rc<Scope> {
         let captured = Rc::new(Scope { written_in: Some(self.written_in()), ..Scope::default() });
         for scope in self.chain_from_root() {
-            for (name, binding) in scope.own_bindings() {
-                captured.declare(name, binding);
+            for (name, binding, declared) in scope.own_declared() {
+                captured.declare_at(name, binding, declared);
             }
         }
         captured
@@ -561,14 +618,14 @@ impl Scope {
     /// closure goes runs over its caller's scope).
     pub fn capture_written_in(self: &Rc<Self>, file: crate::program::DeclaringFile) -> Rc<Scope> {
         let captured = self.capture();
-        Rc::new(Scope { bindings: Bindings(RefCell::new(captured.own_bindings())), parent: None, file_env: None, written_in: Some(file), expression: false })
+        Rc::new(Scope { bindings: Bindings(RefCell::new(captured.bindings.borrow().clone())), parent: None, file_env: None, written_in: Some(file), expression: false })
     }
 
     /// A fresh scope holding this one's own bindings (run.ts `closureScope`
     /// of a snapshot): each call of a function that holds a snapshot runs
     /// over a scope of its own, as the TypeScript builds one per call.
     pub fn fresh_copy(&self) -> Rc<Scope> {
-        Rc::new(Scope { bindings: Bindings(RefCell::new(self.own_bindings())), parent: self.parent.clone(), file_env: None, written_in: self.written_in.clone(), expression: self.expression })
+        Rc::new(Scope { bindings: Bindings(RefCell::new(self.bindings.borrow().clone())), parent: self.parent.clone(), file_env: None, written_in: self.written_in.clone(), expression: self.expression })
     }
 
     /// The lexical chain, root first, this scope last (`chainFromRoot`).

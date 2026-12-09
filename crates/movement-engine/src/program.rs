@@ -132,7 +132,15 @@ pub struct Checked {
     pub diagnostics: Vec<Json>,
     /// What the root file declares, and the shapes it imports.
     pub declarations: Declarations,
+    /// Each place the check found a name declared, with the type it wrote
+    /// for it (none: it wrote none); `None` when the answer lists no
+    /// bindings (a host's check, which is not asked for them).
+    pub bindings: Option<BTreeMap<DeclarationKey, Option<Json>>>,
 }
+
+/// A declaration as the checker's answer keys it: the library it is in
+/// (none for the program run), the line and column of its name, the name.
+pub type DeclarationKey = (Option<String>, (usize, usize), String);
 
 impl Checked {
     /// A file of the program, by who wrote it: the root, or a linked
@@ -149,6 +157,22 @@ impl Checked {
         match file {
             DeclaringFile::Root => &self.imports,
             DeclaringFile::Library(path) => self.files.get(path).map_or(&[], |(_, imports)| imports.as_slice()),
+        }
+    }
+
+    /// The type a park saves beside `name`, declared at `declared`: the one
+    /// it was saved with, or this check's for its declaration. `None` when
+    /// neither is known: the check lists no such declaration, or lists none.
+    pub fn saved_type(&self, name: &str, declared: &crate::bindings::Declared) -> Option<Option<Json>> {
+        match &declared.written {
+            crate::bindings::WrittenType::Saved(written) => Some(written.clone()),
+            crate::bindings::WrittenType::Checked => {
+                let file = match &declared.file {
+                    DeclaringFile::Root => None,
+                    DeclaringFile::Library(path) => Some(path.clone()),
+                };
+                self.bindings.as_ref()?.get(&(file, declared.at, name.to_string())).cloned()
+            }
         }
     }
 
@@ -380,7 +404,8 @@ fn kept_texts() -> Vec<String> {
 /// every stamp placed.
 pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
     let diagnostics = answer.get("diagnostics").and_then(Json::as_array).cloned().ok_or("the check answer has no diagnostics")?;
-    let mut checked = Checked { root, imports: Vec::new(), files: BTreeMap::new(), diagnostics, declarations: Declarations::default() };
+    let bindings = answer.get("bindings").map(bindings_of).transpose()?;
+    let mut checked = Checked { root, imports: Vec::new(), files: BTreeMap::new(), diagnostics, declarations: Declarations::default(), bindings };
     if let Some(link) = answer.get("link") {
         checked.imports = imports_of(link.get("imports"))?;
         for file in link.get("files").and_then(Json::as_array).ok_or("the link has no files")? {
@@ -433,6 +458,21 @@ fn stamp_of(path: &str, node: &Json, stamp: &Json) -> Result<Option<Stamp>, Stri
         _ => None,
     };
     stamped.map(Some).ok_or_else(|| format!("the stamp at {path} does not fit the node there: {stamp}"))
+}
+
+/// The answer's `bindings`: `[{ file?, at: [line, col], name, type? }]`.
+fn bindings_of(list: &Json) -> Result<BTreeMap<DeclarationKey, Option<Json>>, String> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        file: Option<String>,
+        at: (usize, usize),
+        name: String,
+        #[serde(default, rename = "type")]
+        written: Option<Json>,
+    }
+    let entries: Vec<Entry> = serde_json::from_value(list.clone()).map_err(|e| format!("the check answer's bindings: {e}"))?;
+    Ok(entries.into_iter().map(|e| ((e.file, e.at, e.name), e.written)).collect())
 }
 
 fn imports_of(list: Option<&Json>) -> Result<Vec<Import>, String> {

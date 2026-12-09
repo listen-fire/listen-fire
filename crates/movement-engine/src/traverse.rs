@@ -528,7 +528,9 @@ impl Run<'_> {
                 // Recorded, each name the head binds is set in the
                 // iteration's own scope, as an assignment is.
                 self.record_within(&at.iter(index), |recorder| TraceEntry::Assign { name: alias.clone(), value: recorder.admitted(recorder.value(&landed)) });
-                iteration.declare(alias, landed);
+                // Every alias of a walk is declared where its head starts,
+                // as the checker opens the walk's landing scope.
+                iteration.declare_at(alias, landed, Some(crate::bindings::Declared::at(iteration.written_in(), block.head.span.start)));
             }
             let flow = match self.body(&block.body, &iteration, &at.iter(index), &body, 0).await {
                 // A parked iteration keeps its leaf (at its `i j`) but does

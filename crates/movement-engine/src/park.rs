@@ -38,7 +38,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::code::CodeAt;
-use crate::bindings::{Binding, Handle, InstanceBinding, LandingShape, Node, Scope};
+use crate::bindings::{Binding, Declared, Handle, InstanceBinding, LandingShape, Node, Scope};
 use crate::env::Trail;
 use crate::env::{json_round_trip, object_of};
 use crate::host;
@@ -169,7 +169,166 @@ fn park_state_in(run: &Run<'_>, address: &str, binding_name: Option<&str>, leaf:
     if spent > 0 {
         state.push(("recordedValueBytes", Js::Number(spent as f64)));
     }
+    // Every held name says where it was declared and its type: a resume
+    // may check it by those types.
+    if park.undeclared.is_empty() {
+        state.push(("heldTypes", Js::Number(1.0)));
+    }
+    #[cfg(test)]
+    UNDECLARED.with(|undeclared| *undeclared.borrow_mut() = park.undeclared.clone());
     Ok(object_of(state))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The names the last park on this thread held without a declaration:
+    /// what a test names when a state says nothing of held types.
+    pub(crate) static UNDECLARED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The declaration a held name was saved with (`declared`), its type kept
+/// as saved; none when the park wrote none, or one that does not read.
+pub(crate) fn declared_of(descriptor: &Js) -> Option<Declared> {
+    let declared = at(descriptor, "declared")?;
+    let file = match at(declared, "file") {
+        None => crate::program::DeclaringFile::Root,
+        Some(Js::String(path)) => crate::program::DeclaringFile::Library(path.to_string()),
+        Some(_) => return None,
+    };
+    let place = items(at(declared, "at"));
+    let number = |at: Option<&Js>| match at {
+        Some(Js::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
+        _ => None,
+    };
+    let (Some(line), Some(col), 2) = (number(place.first()), number(place.get(1)), place.len()) else { return None };
+    let written = at(declared, "type").map(crate::env::json_of_js);
+    Some(Declared { file, at: (line, col), written: crate::bindings::WrittenType::Saved(written) })
+}
+
+/// A declaration whose value a parked state holds, keyed as the checker's
+/// answer keys its `bindings`, with the type it was saved with (none: the
+/// checker wrote none).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldDeclaration {
+    pub file: Option<String>,
+    pub at: (u32, u32),
+    pub name: String,
+    pub written: Option<Json>,
+}
+
+/// Every declaration a parked state (on the eval wire, as a resume is
+/// handed it) saved beside a value it holds: in each scope of its chain and
+/// of its frames', and in what each held closure captured, wherever a
+/// descriptor holds one. A name saved without its declaration is not among
+/// them (the state then says nothing of held types: no `heldTypes`). Read by
+/// the state's structure only: data the run held is never looked into.
+pub fn held_declarations(state: &Json) -> Vec<HeldDeclaration> {
+    let Ok(state) = crate::env::decode(state) else { return Vec::new() };
+    let mut held = Vec::new();
+    let chain = |scopes: Option<&Js>, held: &mut Vec<HeldDeclaration>| {
+        for scope in items(scopes) {
+            held_in_names(at(&scope, "bindings"), held);
+            if let Some(parent) = at(&scope, "parent") {
+                held_in_link(parent, held);
+            }
+        }
+    };
+    chain(at(&state, "scopeChain"), &mut held);
+    for frame in items(at(&state, "frames")) {
+        chain(at(&frame, "scopeChain"), &mut held);
+        held_in_journal(at(&frame, "journal"), &mut held);
+    }
+    held_in_journal(at(&state, "journal"), &mut held);
+    for value in items(at(&state, "captured")) {
+        held_in_descriptor(&value, &mut held);
+    }
+    let mut seen = Vec::new();
+    held.retain(|declaration| {
+        let new = !seen.contains(declaration);
+        if new {
+            seen.push(declaration.clone());
+        }
+        new
+    });
+    held
+}
+
+/// A map of names to descriptors: each name's declaration, and what its
+/// descriptor holds.
+fn held_in_names(names: Option<&Js>, held: &mut Vec<HeldDeclaration>) {
+    for (name, descriptor) in pairs(names) {
+        if let Some(declared) = declared_of(descriptor) {
+            let file = match declared.file {
+                crate::program::DeclaringFile::Root => None,
+                crate::program::DeclaringFile::Library(path) => Some(path),
+            };
+            let crate::bindings::WrittenType::Saved(written) = declared.written else { continue };
+            held.push(HeldDeclaration { file, at: (declared.at.0 as u32, declared.at.1 as u32), name: name.clone(), written });
+        }
+        held_in_descriptor(descriptor, held);
+    }
+}
+
+fn held_in_journal(journal: Option<&Js>, held: &mut Vec<HeldDeclaration>) {
+    for event in items(journal) {
+        if let Some(value) = at(&event, "value") {
+            held_in_descriptor(value, held);
+        }
+    }
+}
+
+/// A scope a closure holds, written in place: its names, and the scopes it
+/// is nested in.
+fn held_in_link(link: &Js, held: &mut Vec<HeldDeclaration>) {
+    if text(at(link, "kind")) == Some("scope") {
+        held_in_names(at(link, "bindings"), held);
+        if let Some(parent) = at(link, "parent") {
+            held_in_link(parent, held);
+        }
+    }
+}
+
+/// The scopes one descriptor holds, through the descriptors it holds.
+fn held_in_descriptor(descriptor: &Js, held: &mut Vec<HeldDeclaration>) {
+    match text(at(descriptor, "kind")) {
+        Some("closure") => {
+            held_in_names(at(descriptor, "captured"), held);
+            if let Some(link) = at(descriptor, "scope") {
+                held_in_link(link, held);
+            }
+        }
+        Some("tuple") => items(at(descriptor, "slots")).iter().for_each(|slot| held_in_descriptor(slot, held)),
+        Some("positions") => items(at(descriptor, "landings")).iter().for_each(|landing| held_in_descriptor(landing, held)),
+        Some("handle") => {
+            if let Some(old) = at(descriptor, "old") {
+                held_in_descriptor(old, held);
+            }
+        }
+        Some("nodePosition") => {
+            for (_, edge) in pairs(at(descriptor, "edges")) {
+                items(at(edge, "landings")).iter().for_each(|landing| held_in_descriptor(landing, held));
+            }
+        }
+        Some("recordValue") => {
+            if let Some(value) = at(descriptor, "value") {
+                held_in_value(value, held);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn held_in_value(value: &Js, held: &mut Vec<HeldDeclaration>) {
+    match text(at(value, "kind")) {
+        Some("record") => {
+            if let Some(binding) = at(value, "binding") {
+                held_in_descriptor(binding, held);
+            }
+        }
+        Some("list") => items(at(value, "of")).iter().for_each(|item| held_in_value(item, held)),
+        Some("map") => pairs(at(value, "of")).iter().for_each(|(_, item)| held_in_value(item, held)),
+        _ => {}
+    }
 }
 
 /// The bytes of recorded values a parked run had spent (none for a state
@@ -349,6 +508,10 @@ pub(crate) struct ParkWriter {
     plain: bool,
     /// What is written is for another run (`serialize_standing_alone`).
     standing_alone: bool,
+    /// The names held outside a file's scope whose declaration or saved
+    /// type this park does not know: while any is, the state says nothing
+    /// of held types (`heldTypes`).
+    undeclared: Vec<String>,
 }
 
 impl ParkWriter {
@@ -423,12 +586,46 @@ fn serialize_scope(run: &Run<'_>, scope: &Rc<Scope>, park: &mut ParkWriter) -> R
 }
 
 /// One scope's OWN bindings (`writeBindings`), an import named by its slot.
+/// A file's own scope is made again from the program on resume, so its names
+/// are held values of no park: they carry no declaration.
 fn write_bindings(run: &Run<'_>, scope: &Rc<Scope>, park: &mut ParkWriter) -> Result<JsObject, Failure> {
+    let held = !park.is_file_scope(scope);
     let mut bindings = JsObject::new();
-    for (name, binding) in scope.own_bindings() {
-        bindings.set(name.clone(), serialize_binding(run, &name, &binding, park)?);
+    for (name, binding, declared) in scope.own_declared() {
+        let descriptor = serialize_binding(run, &name, &binding, park)?;
+        let descriptor = if held { with_declared(run, &name, descriptor, declared.as_ref(), park) } else { descriptor };
+        bindings.set(name.clone(), descriptor);
     }
     Ok(bindings)
+}
+
+/// A held name's descriptor with `declared: { file?, at: [line, col],
+/// type? }`: where the program declared it and the type a resume checks it
+/// as (absent: the checker wrote none). A name whose declaration or type
+/// is not known is written as it always was, and noted.
+fn with_declared(run: &Run<'_>, name: &str, descriptor: Js, declared: Option<&Declared>, park: &mut ParkWriter) -> Js {
+    // The engine's own names (`#return`, a nested call's) are spelled by no
+    // program: no code the check reads names them, so no type of theirs
+    // can matter to it.
+    if name.starts_with('#') {
+        return descriptor;
+    }
+    let Some((declared, written)) = declared.and_then(|d| Some((d, run.checked.saved_type(name, d)?))) else {
+        park.undeclared.push(name.to_string());
+        return descriptor;
+    };
+    let Js::Object(object) = &descriptor else {
+        park.undeclared.push(name.to_string());
+        return descriptor;
+    };
+    let mut members = with_file(Vec::new(), &declared.file);
+    members.push(("at", Js::array(vec![Js::Number(declared.at.0 as f64), Js::Number(declared.at.1 as f64)])));
+    if let Some(written) = written {
+        members.push(("type", crate::env::js_of_json(&written)));
+    }
+    let mut object = JsObject::clone_of(object);
+    object.set("declared".into(), object_of(members));
+    Js::object(object)
 }
 
 /// `scopeRefOf`: where a numbered scope is — by number, or a file's by its
@@ -701,8 +898,9 @@ fn with_file<'k>(mut members: Vec<(&'k str, Js)>, file: &crate::program::Declari
 /// ordinary rules, an import named by its slot.
 fn serialize_captured(run: &Run<'_>, captured: &Rc<Scope>, park: &mut ParkWriter) -> Result<Js, Failure> {
     let mut out = JsObject::new();
-    for (name, binding) in captured.own_bindings() {
-        out.set(name.clone(), serialize_binding(run, &name, &binding, park)?);
+    for (name, binding, declared) in captured.own_declared() {
+        let descriptor = serialize_binding(run, &name, &binding, park)?;
+        out.set(name.clone(), with_declared(run, &name, descriptor, declared.as_ref(), park));
     }
     Ok(Js::object(out))
 }
@@ -1437,6 +1635,35 @@ pub fn duration_ms(raw: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The held declarations are read by the state's structure: a scope's
+    /// names, a held closure's capture and the scope it holds, a frame's
+    /// chain; never a value's data, whatever keys it carries.
+    #[test]
+    fn held_declarations_are_read_from_scopes_and_captures_never_from_data() {
+        let declared = |at: [u32; 2], written: Json| serde_json::json!({ "at": at, "type": written });
+        let number = serde_json::json!({ "field": "number" });
+        let data = serde_json::json!({ "bindings": { "x": { "kind": "value", "value": 1, "declared": declared([9, 9], number.clone()) } } });
+        let state = serde_json::json!({
+            "version": 4,
+            "address": "s1",
+            "bindingName": null,
+            "scopeChain": [
+                { "bindings": { "n": { "kind": "value", "value": 1, "declared": declared([4, 3], number.clone()) }, "d": { "kind": "value", "value": data, "declared": { "at": [5, 3] } } } },
+            ],
+            "frames": [{ "kind": "call", "index": 0, "next": 1, "callee": "f", "journal": [], "scopeChain": [
+                { "bindings": { "g": { "kind": "closure", "closure": "/statements/0/body/0/value/closure", "captured": {}, "scope": { "kind": "scope", "id": 0, "parent": { "kind": "file" }, "bindings": {
+                    "k": { "kind": "value", "value": 2, "declared": { "file": "lib/x", "at": [2, 16], "type": { "live": true } } },
+                } } } } },
+            ] }],
+            "heldTypes": 1,
+        });
+        let wire = crate::env::encode_plain(&crate::env::js_of_json(&state));
+        let held = held_declarations(&wire);
+        let keys: Vec<(Option<&str>, (u32, u32), &str, Option<&Json>)> = held.iter().map(|h| (h.file.as_deref(), h.at, h.name.as_str(), h.written.as_ref())).collect();
+        let live = serde_json::json!({ "live": true });
+        assert_eq!(keys, vec![(None, (5, 3), "d", None), (None, (4, 3), "n", Some(&number)), (Some("lib/x"), (2, 16), "k", Some(&live))]);
+    }
 
     #[test]
     fn durations_read_as_duration_to_ms_reads_them() {

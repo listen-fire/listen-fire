@@ -33,7 +33,7 @@ use std::rc::Rc;
 use movement_parser::ast::{CallStatement, CombinatorArms, CombinatorExpression, CombinatorKind, MovementDeclaration, RValue, Statement, TraversalBlock};
 use movement_parser::catalog::types::CatalogSnapshot;
 
-use crate::bindings::{Binding, Closure, Edge, Handle, InstanceBinding, Landed, Node, Scope};
+use crate::bindings::{Binding, Closure, Declared, Edge, Handle, InstanceBinding, Landed, Node, Scope};
 use crate::collection::{CollectionRun, OpOrigin};
 use crate::combinator::null_slot;
 use crate::env::{Trail, ValueBinding};
@@ -402,6 +402,9 @@ impl Run<'_> {
                     scope.declare(name, Binding::Value(ValueBinding { value: Js::Bool(true), trail: Some(Trail::default()), many: false }));
                 } else if !reenter && let (Some(name), Some(answer)) = (binding_name, answer) {
                     scope.declare(name, answer);
+                }
+                if !reenter && let Some(parked) = leaf_at.statements.get(leaf_index) {
+                    mark_bound(&scope, parked);
                 }
                 let leaf_run = if reenter { LeafRun::Reenter { at: leaf_at, replay: journal.unwrap_or_default() } } else { LeafRun::After(leaf_at) };
                 self.complete_spine(&spine, 0, &state_address, &leaf_run).await.map(movement_returned)
@@ -798,6 +801,7 @@ impl Run<'_> {
         if let Some((combinator, _)) = combinator_of(container, container_path) {
             let receipt = self.receipt_from_exports(&rows, arm_count_of(&combinator, &rows)).await?;
             parent.declare(name, receipt);
+            mark_bound(parent, container);
             return Ok(());
         }
         // An assigned fan-out: what its iterations returned, in iteration order.
@@ -808,6 +812,7 @@ impl Run<'_> {
             }
         }
         parent.declare(name, crate::traverse::block_value(returned));
+        mark_bound(parent, container);
         Ok(())
     }
 
@@ -823,6 +828,7 @@ impl Run<'_> {
         if let Some(name) = bound_name_of(container) {
             let receipt = self.receipt_from_exports(&rows, arms).await?;
             parent.declare(name, receipt);
+            mark_bound(parent, container);
         }
         Ok(())
     }
@@ -842,6 +848,7 @@ impl Run<'_> {
         self.ask(host::park::cancel_subtrees(self.segment(), &subtrees, None)).await.map_err(Stop::Thrown)?;
         if let Some(name) = bound_name_of(statement) {
             scope.declare(name, receipt);
+            mark_bound(scope, statement);
         }
         Ok(())
     }
@@ -904,7 +911,7 @@ impl Run<'_> {
             // Past `prepareMovement` the run has touched its source, so what
             // does not rehydrate fails the run, as it does on TypeScript.
             let binding = self.rehydrate(descriptor, park).await?;
-            scope.declare(name.clone(), binding);
+            scope.declare_at(name.clone(), binding, crate::park::declared_of(descriptor));
         }
         Ok(())
     }
@@ -1091,7 +1098,7 @@ impl Run<'_> {
                     let (code, written) = self.closure_code(at(descriptor, "closure"))?;
                     let captured = Scope::root_written_in(written);
                     for (name, entry) in pairs(at(descriptor, "captured")) {
-                        captured.declare(name.clone(), self.rehydrate(entry, park).await?);
+                        captured.declare_at(name.clone(), self.rehydrate(entry, park).await?, crate::park::declared_of(entry));
                     }
                     Binding::Closure(Rc::new(Closure { code, captured, self_name: text(at(descriptor, "self")).map(String::from), file_name: None, by_reference: false }))
                 }
@@ -1134,7 +1141,7 @@ impl Run<'_> {
             }
             park.scope_registered(id, scope.clone());
             for (name, entry) in pairs(at(&copy, "bindings")) {
-                scope.declare(name.clone(), self.rehydrate(entry, park).await?);
+                scope.declare_at(name.clone(), self.rehydrate(entry, park).await?, crate::park::declared_of(entry));
             }
             Ok(scope)
         })
@@ -1521,6 +1528,14 @@ fn fan_out_block_of<'a>(statement: &'a Statement, path: &str) -> Option<(&'a Tra
 }
 
 /// `boundRValueOf(…).name`: where a statement's right-hand side lands.
+/// The name an assignment binds was declared by it, in the file `scope`'s
+/// code is written in.
+fn mark_bound(scope: &Rc<Scope>, statement: &Statement) {
+    if let Statement::Assign(assign) = statement {
+        scope.mark_declared(&assign.name, Declared::at(scope.written_in(), assign.span.start));
+    }
+}
+
 fn bound_name_of(statement: &Statement) -> Option<String> {
     match statement {
         Statement::Assign(assign) => Some(assign.name.clone()),

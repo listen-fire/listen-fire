@@ -59,7 +59,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
-use crate::bindings::{Binding, InstanceBinding, MovementRef, Position, Scope, ShapeBinding};
+use crate::bindings::{Binding, Declared, InstanceBinding, MovementRef, Position, Scope, ShapeBinding};
 use crate::write::{TargetAdapter, WriteRecord};
 use crate::env::{self, Trail, ValueBinding};
 use crate::eval::{Ask, ErrorClass, EvalError, Evaluated, Evaluating, Evaluator, Prov, Reader};
@@ -688,7 +688,10 @@ async fn pin_libraries(host: &Host, input: &SegmentInput, state: &Json, catalog:
 /// gets here: the run's entry refused it.
 fn native_check(program: &ast::Program, catalog: &CatalogSnapshot) -> Result<Json, Stop> {
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
-    let answer = movement_checker::answer::check_answer(program, catalog, options);
+    // Every binding's place and written type, which a park saves beside
+    // each value the run holds.
+    let asked = movement_checker::answer::Asked { bindings: true, resume: None };
+    let answer = movement_checker::answer::check_answer_with(program, catalog, options, asked);
     let blocking: Vec<String> = answer
         .diagnostics
         .iter()
@@ -1081,7 +1084,8 @@ impl Run<'_> {
                     arrival @ Js::Object(_) => event_get(&event_get(&arrival, "landing"), "fields"),
                     _ => event_get(&self.event, "payload"),
                 };
-                movement_scope.declare(param.name.clone(), Binding::Value(ValueBinding { value: payload, trail: Some(Trail::default()), many: false }));
+                let declared = Declared::at(movement_scope.written_in(), param.span.start);
+                movement_scope.declare_at(param.name.clone(), Binding::Value(ValueBinding { value: payload, trail: Some(Trail::default()), many: false }), Some(declared));
                 return Ok((movement, declaration, movement_scope));
             }
             _ => {
@@ -1111,7 +1115,7 @@ impl Run<'_> {
         *self.file_scope.borrow_mut() = Some(file.clone());
         self.call_stack.borrow_mut().push(movement.name.clone());
         let movement_scope = file.child();
-        movement_scope.declare(param.name.clone(), self.trigger_binding());
+        movement_scope.declare_at(param.name.clone(), self.trigger_binding(), Some(Declared::at(movement_scope.written_in(), param.span.start)));
         Ok((movement, declaration, movement_scope))
     }
 
@@ -1136,7 +1140,8 @@ impl Run<'_> {
                     format!("the argument for '{}' of '{}' is the event, and a run started from arguments has none", param.name, movement.name),
                 )));
             }
-            movement_scope.declare(param.name.clone(), self.rehydrate_alone(&descriptor).await?);
+            let declared = Declared::at(movement_scope.written_in(), param.span.start);
+            movement_scope.declare_at(param.name.clone(), self.rehydrate_alone(&descriptor).await?, Some(declared));
         }
         Ok(movement_scope)
     }
@@ -1540,6 +1545,7 @@ impl Run<'_> {
                     _ => self.entry_at(path).await?,
                 };
                 self.assign(&assign.name, &assign.value, scope, at, path).await?;
+                scope.mark_declared(&assign.name, Declared::at(scope.written_in(), assign.span.start));
                 self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: recorder.admitted(scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound))) });
                 if let Some(bound) = entry.as_ref().and(scope.resolve(&assign.name)) {
                     self.enter(entry, &[bound]).await?;
