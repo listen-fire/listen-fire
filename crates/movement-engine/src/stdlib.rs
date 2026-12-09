@@ -1393,6 +1393,85 @@ mod tests {
         assert_eq!(texts(call("date.sort", vec![plan, s("desc")])), ["2026-03-01", "2026-01-02", "2026-01-02", "bad", "null"]);
     }
 
+    /// The orders `sort` gave and the typed sort of the list's type gives,
+    /// ascending then descending: the old plain arm and the old keyed op
+    /// both ranked by `order_limit::sort_by_order_key` (what walk `ORDER BY`
+    /// still ranks by), the plain over the members, the keyed over what its
+    /// function answered; the typed sort's plain function and its keyed op
+    /// rank by `sort_by_order_key_as`, so each is asked here of the same
+    /// list, the keyed one by the members as their own keys.
+    fn both_ways(kind: SortCompare, members: Vec<Js>) -> [(Vec<String>, Vec<String>); 2] {
+        let id = movement_parser::surface::table::typed_sort(kind).plain.to_ascii_lowercase();
+        let named = |order: Vec<usize>| order.into_iter().map(|i| members[i].to_js_string()).collect::<Vec<_>>();
+        [(OrderDirection::Asc, "asc"), (OrderDirection::Desc, "desc")].map(|(direction, order)| {
+            let old = named(crate::order_limit::sort_by_order_key(&members, Some(direction)));
+            let plain = texts(call(&id, vec![Js::array(members.clone()), s(order)]));
+            let keyed = named(crate::order_limit::sort_by_order_key_as(kind, &members, Some(direction)));
+            assert_eq!(plain, keyed, "{id} {order}: the plain and keyed typed sorts agree");
+            (old, plain)
+        })
+    }
+
+    /// Where `sort` and the typed sort of the list's type agree, and where
+    /// not: the record Task 5.5's safe flags rest on (numbers, text and ten
+    /// character dates agree for every well formed value; date and times do
+    /// not).
+    #[test]
+    fn the_old_sort_and_the_typed_sort_agree_on_well_formed_values() {
+        let n = Js::Number;
+        let agree = |kind, members: Vec<Js>| {
+            for (old, new) in both_ways(kind, members) {
+                assert_eq!(old, new);
+            }
+        };
+        // Numbers: negative, zero, absent (null and undefined) last.
+        agree(SortCompare::Number, vec![n(3.0), n(-2.0), Js::Null, n(0.0), n(-0.5), Js::Undefined, n(10.0), n(0.0)]);
+        // Text: by code point (capitals first), digits as text, empty first.
+        agree(SortCompare::Text, vec![s("bob"), s("Zoe"), s(""), s("10"), s("9"), Js::Null, s("adam"), s("Adam")]);
+        // Ten character dates, in and out of order, an absent one.
+        agree(SortCompare::Date, vec![s("2026-03-01"), s("2025-12-31"), Js::Null, s("2026-01-02"), s("2026-01-02"), s("2024-02-29")]);
+        agree(SortCompare::Date, vec![s("2024-01-01"), s("2025-01-01"), s("2026-01-01")]);
+        // Date and times written alike (one precision, `Z`) agree.
+        agree(SortCompare::Datetime, vec![s("2026-01-01T10:00:00Z"), s("2025-06-01T09:00:00Z"), Js::Null, s("2026-01-01T09:59:59Z")]);
+    }
+
+    /// Every difference found, each for a value that is not well formed for
+    /// the list's type (a NaN, a date that is no date, a member of another
+    /// type), or for date and times written with another precision or offset,
+    /// which is why `DateTime.sort` is applied only when asked.
+    #[test]
+    fn the_old_sort_and_the_typed_sort_differ_on_these() {
+        let n = Js::Number;
+        let orders = |kind, members: Vec<Js>| both_ways(kind, members).map(|(old, new)| [old, new]);
+        let strs = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let pinned = |kind, members: Vec<Js>, asc: [&[&str]; 2], desc: [&[&str]; 2]| {
+            assert_eq!(orders(kind, members), [[strs(asc[0]), strs(asc[1])], [strs(desc[0]), strs(desc[1])]]);
+        };
+        // A NaN member: the old comparison answered NaN, which a sort reads
+        // as equal, so it sat among the numbers; it now goes last.
+        pinned(SortCompare::Number, vec![n(3.0), n(f64::NAN), n(1.0), n(2.0)], [&["3", "NaN", "1", "2"], &["1", "2", "3", "NaN"]], [&["3", "NaN", "2", "1"], &["3", "2", "1", "NaN"]]);
+        // A text member of a list of numbers was compared as text.
+        pinned(SortCompare::Number, vec![n(10.0), s("9"), n(2.0)], [&["2", "10", "9"], &["2", "9", "10"]], [&["9", "10", "2"], &["10", "9", "2"]]);
+        // Number members of a list of text were compared as numbers.
+        pinned(SortCompare::Text, vec![s("b"), n(10.0), n(9.0), s("a")], [&["9", "10", "a", "b"], &["10", "9", "a", "b"]], [&["b", "a", "10", "9"], &["b", "a", "9", "10"]]);
+        // Text that is no date sat in text order (`""` first, `"bad"` after
+        // every date, so first when descending); it now goes last.
+        pinned(SortCompare::Date, vec![s("2026-03-01"), s(""), s("2026-01-02"), Js::Null], [&["", "2026-01-02", "2026-03-01", "null"], &["2026-01-02", "2026-03-01", "", "null"]], [&["2026-03-01", "2026-01-02", "", "null"], &["2026-03-01", "2026-01-02", "", "null"]]);
+        pinned(SortCompare::Date, vec![s("2026-03-01"), s("bad"), s("2026-01-02")], [&["2026-01-02", "2026-03-01", "bad"], &["2026-01-02", "2026-03-01", "bad"]], [&["bad", "2026-03-01", "2026-01-02"], &["2026-03-01", "2026-01-02", "bad"]]);
+        // `2026-02-30` reads as no date.
+        pinned(SortCompare::Date, vec![s("2026-03-01"), s("2026-02-30"), s("2026-02-28")], [&["2026-02-28", "2026-02-30", "2026-03-01"], &["2026-02-28", "2026-03-01", "2026-02-30"]], [&["2026-03-01", "2026-02-30", "2026-02-28"], &["2026-03-01", "2026-02-28", "2026-02-30"]]);
+        // Date and times: a fraction of a second, an offset and a time
+        // without seconds each order differently as text than as time.
+        pinned(SortCompare::Datetime, vec![s("2026-01-01T10:00:00.5Z"), s("2026-01-01T10:00:00Z")], [&["2026-01-01T10:00:00.5Z", "2026-01-01T10:00:00Z"], &["2026-01-01T10:00:00Z", "2026-01-01T10:00:00.5Z"]], [&["2026-01-01T10:00:00Z", "2026-01-01T10:00:00.5Z"], &["2026-01-01T10:00:00.5Z", "2026-01-01T10:00:00Z"]]);
+        pinned(SortCompare::Datetime, vec![s("2026-01-01T09:30:00+01:00"), s("2026-01-01T09:00:00Z")], [&["2026-01-01T09:00:00Z", "2026-01-01T09:30:00+01:00"], &["2026-01-01T09:30:00+01:00", "2026-01-01T09:00:00Z"]], [&["2026-01-01T09:30:00+01:00", "2026-01-01T09:00:00Z"], &["2026-01-01T09:00:00Z", "2026-01-01T09:30:00+01:00"]]);
+        pinned(
+            SortCompare::Datetime,
+            vec![s("2026-01-01T10:00Z"), s("2026-01-01T10:00:00Z"), s("2026-01-01T09:59:59.999Z")],
+            [&["2026-01-01T09:59:59.999Z", "2026-01-01T10:00:00Z", "2026-01-01T10:00Z"], &["2026-01-01T09:59:59.999Z", "2026-01-01T10:00Z", "2026-01-01T10:00:00Z"]],
+            [&["2026-01-01T10:00Z", "2026-01-01T10:00:00Z", "2026-01-01T09:59:59.999Z"], &["2026-01-01T10:00Z", "2026-01-01T10:00:00Z", "2026-01-01T09:59:59.999Z"]],
+        );
+    }
+
     #[test]
     fn list_distinct_keeps_each_value_once_where_it_first_appears() {
         let list = |items: Vec<Js>| Js::array(items);
