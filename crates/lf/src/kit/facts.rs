@@ -117,7 +117,12 @@ pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
             .iter()
             .map(|item| {
                 let item = item.as_object().ok_or("lf.kit.onlyReads must list { method, path } objects")?;
-                Ok(RequestPattern { method: required_text(item, "method", "lf.kit.onlyReads")?, path: required_text(item, "path", "lf.kit.onlyReads")? })
+                let pattern = RequestPattern { method: required_text(item, "method", "lf.kit.onlyReads")?, path: required_text(item, "path", "lf.kit.onlyReads")? };
+                // A pattern matches by the path's ending, so one with no fixed word would match every request of its method and switch off every rule on writes.
+                if !pattern.path.split('/').any(|segment| !segment.is_empty() && !(segment.starts_with('{') && segment.ends_with('}'))) {
+                    return Err(format!("lf.kit.onlyReads has the path \"{}\", which names no fixed word, so it would match every {} request; name at least one word of the path", pattern.path, pattern.method.to_uppercase()));
+                }
+                Ok(pattern)
             })
             .collect::<Result<_, String>>()?,
         Some(_) => return Err("lf.kit.onlyReads must be a list".into()),
@@ -267,6 +272,17 @@ mod tests {
         assert!(pattern.matches("post", "/v2/records/7/query"));
         assert!(!pattern.matches("GET", "/v2/records/7/query"));
         assert!(!pattern.matches("POST", "/v2/records/7/query/more"));
+    }
+
+    #[test]
+    fn an_only_reads_pattern_with_no_fixed_word_is_refused_by_name() {
+        for path in ["/", "", "{x}", "/{a}/{b}/"] {
+            let dir = folder_with(&FULL.replace("/v2/objects/{object}/records/query", path));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap_or_else(|| panic!("the path {path:?} was taken"));
+            assert!(error.contains(&format!("lf.kit.onlyReads has the path \"{path}\", which names no fixed word, so it would match every POST request")), "{error}");
+        }
+        let dir = folder_with(&FULL.replace("/v2/objects/{object}/records/query", "{object}/query"));
+        assert!(facts_in("@lf/kit-fixture", &dir).is_ok());
     }
 
     #[test]
