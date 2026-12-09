@@ -655,6 +655,12 @@ fn name_clashes(modules: &[Installed]) -> Vec<Refusal> {
     clashes
 }
 
+/// A module a program connects that was never added.
+pub fn not_added(name: &str) -> Refusal {
+    let name = shown(name);
+    Refusal { code: "MODULE_NOT_ADDED", message: format!("lf.json connects {name}, and no module of that name is installed or built into this listen-fire. Run listen-fire add {name}.") }
+}
+
 /// Every lock entry verified, plus a warning for each folder the lock does not name.
 pub fn check_installed(root: &Path) -> Vec<Finding> {
     let error = |refusal| Finding { refusal, severity: Severity::Error };
@@ -1717,5 +1723,13 @@ mod tests {
         let refused = installed_modules(&root).unwrap().remove(0).verify().unwrap_err();
         assert_eq!(refused.code, "MODULE_KIND_NOT_INSTALLABLE");
         assert_eq!(refused.message, "@lf/slack 1.0.0 is settings for an MCP server (runs: mcp). This release of listen-fire cannot install that kind of module yet.");
+    }
+
+    #[test]
+    fn a_module_never_added_says_to_run_add_and_prints_its_name_escaped() {
+        let refusal = not_added("@acme/crm");
+        assert_eq!(refusal.code, "MODULE_NOT_ADDED");
+        assert_eq!(refusal.message, "lf.json connects @acme/crm, and no module of that name is installed or built into this listen-fire. Run listen-fire add @acme/crm.");
+        assert!(!not_added("x\ny").message.contains('\n'));
     }
 }

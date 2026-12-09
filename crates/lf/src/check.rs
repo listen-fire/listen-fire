@@ -520,13 +520,23 @@ fn installed_line(f: &Finding) -> String {
     format!("{}: {warning}{} ({})", LOCK_FILE, f.refusal.message, f.refusal.code)
 }
 
+/// The modules the project's programs connect that were never added. Whatever cannot be
+/// read here (a lock, a program) is left to the checks that follow, which name it.
+fn modules_never_added(project: &Project) -> Vec<crate::installed::Refusal> {
+    let (Ok(externals), Ok(files)) = (scan_externals(project), scan_movements(project)) else {
+        return Vec::new();
+    };
+    crate::externals::modules_not_added(&externals, &Parsed::each(&files, &[]))
+}
+
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
 /// Then the waiting runs whose `fire` would fail against these files, as
 /// warnings (never an error: the exit code is the files'). `store` is the
 /// project's store as the other commands name it; it is read, never created.
 pub async fn run(project: &Project, json: bool, store: Result<crate::backend::StoreSpec, String>, out: &mut impl Write) -> Result<i32, String> {
     // Read before anything scans the project's modules, which stops on a lock it cannot read.
-    let installed = check_installed(&project.root);
+    let mut installed = check_installed(&project.root);
+    installed.extend(modules_never_added(project).into_iter().map(|refusal| Finding { refusal, severity: InstalledSeverity::Error }));
     let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
     if json {
         if installed_errors > 0 {

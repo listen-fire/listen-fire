@@ -693,13 +693,8 @@ async fn call_reaching(target: &Target<'_>, call: ModuleCall<'_>) -> Result<Js, 
     send(target, credentials, credential, signer, Sending { tenant, method, cache_scope_id: "<none>", params, settings, kit_label: crate::protocol::kit_call_label(method) }).await.map_err(Unanswered::of)
 }
 
-/// The externals the files connect or import (`from adapters`, `from
-/// plugins`), by name or by the module they serve; an external that takes a run host
-/// unit's name always (it replaces the unit, imported or not). A plugin
-/// import no external is named for is found in a plugin external's
-/// manifest, so then every plugin external is needed. `also`: any other
-/// external the caller needs.
-pub fn needed_externals(externals: Vec<External>, files: &[std::rc::Rc<Parsed>], also: impl Fn(&External) -> bool) -> Vec<External> {
+/// Each name the files import or connect, with whether it is a plugin's.
+fn imported_names(files: &[std::rc::Rc<Parsed>]) -> Vec<(bool, String)> {
     let mut imported = Vec::new();
     for file in files {
         let Ok(program) = &file.program else { continue };
@@ -713,6 +708,33 @@ pub fn needed_externals(externals: Vec<External>, files: &[std::rc::Rc<Parsed>],
         }
         imported.extend(crate::secrets::Named::of(program).adapters().map(|adapter| (false, adapter)));
     }
+    imported
+}
+
+/// A refusal for each adapter the files name that is a module (`@scope/name`) and that nothing
+/// supplies: no external, no lock entry and no module built into this listen-fire. The parser
+/// reads `@lf/airtable` as `airtable`, so a bare name is a module of the `@lf` scope.
+pub fn modules_not_added(externals: &[External], files: &[std::rc::Rc<Parsed>]) -> Vec<Refusal> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut refusals = Vec::new();
+    for (_, name) in imported_names(files).into_iter().filter(|(plugin, _)| !plugin) {
+        let module = if name.starts_with('@') { name.clone() } else { format!("@lf/{name}") };
+        let supplied = externals.iter().any(|e| e.manifest.name == name || e.manifest.module_name().is_some_and(|m| m == name || m == module));
+        if crate::installed::is_module_name(&module) && !supplied && bundled_module(&module).is_none() && seen.insert(module.clone()) {
+            refusals.push(crate::installed::not_added(&module));
+        }
+    }
+    refusals
+}
+
+/// The externals the files connect or import (`from adapters`, `from
+/// plugins`), by name or by the module they serve; an external that takes a run host
+/// unit's name always (it replaces the unit, imported or not). A plugin
+/// import no external is named for is found in a plugin external's
+/// manifest, so then every plugin external is needed. `also`: any other
+/// external the caller needs.
+pub fn needed_externals(externals: Vec<External>, files: &[std::rc::Rc<Parsed>], also: impl Fn(&External) -> bool) -> Vec<External> {
+    let imported = imported_names(files);
     let names = |e: &External, name: &str| e.manifest.name == name || e.manifest.module_name() == Some(name);
     let unnamed_plugin = imported.iter().any(|(plugin, name)| *plugin && !externals.iter().any(|e| names(e, name)));
     externals

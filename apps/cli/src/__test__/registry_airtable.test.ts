@@ -21,8 +21,7 @@ import { startFakeRegistry } from './fake_registry';
 import { freePort, lf, ok as okUntimed, type Running } from './interactive';
 
 const WASM_PATH = resolve(__dirname, '../../../../modules/airtable/dist/airtable.wasm');
-// The program names the adapter by its import name, not as @lf/airtable.
-const NO_MODULE_OUTPUT = /MOV_IMPORT_UNKNOWN .*Unknown adapter 'airtable'/;
+const NO_MODULE_OUTPUT = /lf\.json connects @lf\/airtable, and no module of that name is installed or built into this listen-fire\. Run listen-fire add @lf\/airtable\. \(MODULE_NOT_ADDED\)/;
 const REPOSITORY = 'listen-fire/modules/airtable';
 
 interface Fake {

@@ -362,7 +362,12 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         return Err(missing.iter().map(|m| format!("{}:{}:{} {}", m.file.display(), m.line, m.column, m.message)).collect::<Vec<_>>().join("\n"));
     }
     let registered = |e: &crate::externals::External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
-    let externals = needed_externals(scan_externals(&project)?, &parsed, registered);
+    let found = scan_externals(&project)?;
+    let not_added = crate::externals::modules_not_added(&found, &parsed);
+    if !not_added.is_empty() {
+        return Err(not_added.iter().map(|refusal| refusal.to_string()).collect::<Vec<_>>().join("\n"));
+    }
+    let externals = needed_externals(found, &parsed, registered);
     // A run's segment starts from a copy of its file's parse, kept for the process.
     movement_engine::program::keep_parses(KEPT_PARSES);
     crate::wake::install(crate::wake::of_project(&project, credentials)?);
@@ -2897,7 +2902,12 @@ impl Session {
         }
         let credentials = secrets.credentials();
         let registered = |e: &External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
-        let needed = needed_externals(scan_externals(&self.project)?, &parsed, registered);
+        let found = scan_externals(&self.project)?;
+        let not_added = crate::externals::modules_not_added(&found, &parsed);
+        if !not_added.is_empty() {
+            return self.refuse(log, pairs, not_added.iter().map(|refusal| refusal.to_string()).collect());
+        }
+        let needed = needed_externals(found, &parsed, registered);
         let is_needed = |name: &str| needed.iter().any(|e| e.manifest.name == name);
         let new_externals: Vec<&External> = needed.iter().filter(|e| !set.running.iter().any(|r| r.external.manifest.name == e.manifest.name)).collect();
         // An external no file imports now leaves the set; its process stops

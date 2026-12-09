@@ -162,6 +162,20 @@ test('a project without lf.lock checks as before', () => {
   assert.deepEqual(JSON.parse(lf(dir, 'check', '--json').out), { ok: true, files: 1, errors: 0, diagnostics: [] });
 });
 
+test('check says to run add for a module a program connects that was never added', () => {
+  const dir = newProject();
+  mkdirSync(join(dir, 'movements'), { recursive: true });
+  writeFileSync(join(dir, 'movements/uses.mvt'), 'import { `@acme/crm` as crm } from adapters\n');
+  const said = 'lf.json connects @acme/crm, and no module of that name is installed or built into this listen-fire. Run listen-fire add @acme/crm.';
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, new RegExp(`^lf\\.lock: ${said.replaceAll('.', '\\.')} \\(MODULE_NOT_ADDED\\)$`, 'm'));
+  assert.ok(!run.out.includes('MOV_IMPORT_UNKNOWN'), run.out);
+  const json = diagnostics(dir);
+  assert.equal(json.code, 1);
+  assert.deepEqual(json.found.map((d) => [d.code, d.severity, d.message]), [['MODULE_NOT_ADDED', 'error', said]]);
+});
+
 const HOSTILE = 'x\n\u001b[2Kadded @lf/airtable 9.9.9';
 const HOSTILE_SHOWN = 'x\\u{a}\\u{1b}[2Kadded @lf/airtable 9.9.9';
 
