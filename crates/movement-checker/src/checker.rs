@@ -134,6 +134,9 @@ pub struct Checker<'c> {
     /// span of the slot or head it is in (crate::walk_list); `None`, and
     /// nothing noted, unless they were asked for.
     pub(crate) walks: Option<Vec<(Span, crate::walk_list::NotedWalk)>>,
+    /// Each name the program's text declared, for the answer's `bindings`
+    /// (crate::written_type); `None`, and nothing noted, unless asked for.
+    pub(crate) declared: Option<crate::written_type::Declared>,
 }
 
 /// What a closure's caller supplies (`checkClosure`'s `suppliedParams`): the
@@ -303,6 +306,7 @@ impl<'c> Checker<'c> {
             extents: Vec::new(),
             story: None,
             walks: None,
+            declared: None,
         }
     }
 

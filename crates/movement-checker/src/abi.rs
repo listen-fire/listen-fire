@@ -9,7 +9,8 @@ use movement_parser::abi::{install_panic_hook, utf8, write_out};
 use crate::CheckOptions;
 
 /// The options a check is asked with, as JSON: `{ "upgradingFrom": "0.11.0"
-/// | null, "limitingFunction": "@lf-platform/team/isMember" | null }` (the
+/// | null, "limitingFunction": "@lf-platform/team/isMember" | null,
+/// "bindings"?: true }` (the
 /// release a move up starts from; the plugin a host limits a listen's
 /// senders with, crate::CheckOptions). A check reads its own
 /// release's language and takes no pin: the host holds a pin to the rule
@@ -21,6 +22,10 @@ struct AskedOptions {
     upgrading_from: Option<String>,
     #[serde(default)]
     limiting_function: Option<String>,
+    /// A check answer lists each name declared, with its written type
+    /// (crate::written_type); the diagnostics alone ignore it.
+    #[serde(default)]
+    bindings: bool,
 }
 
 /// The inputs a check reads: source, catalog and options, each as text.
@@ -87,7 +92,8 @@ pub unsafe fn check_answer_with(
     install_panic_hook();
     let answer = match unsafe { inputs((src_ptr, src_len), (catalog_ptr, catalog_len), (options_ptr, options_len)) } {
         Ok((source, catalog, options)) => {
-            crate::check_answer_json(source, catalog, CheckOptions { upgrading_from: options.upgrading_from.as_deref(), limiting_function: options.limiting_function.as_deref(), zones })
+            let asked = crate::answer::Asked { bindings: options.bindings };
+            crate::check_answer_json(source, catalog, CheckOptions { upgrading_from: options.upgrading_from.as_deref(), limiting_function: options.limiting_function.as_deref(), zones }, asked)
         }
         Err(error) => serde_json::json!({ "error": error }),
     };

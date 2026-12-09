@@ -128,11 +128,16 @@ impl Checker<'_> {
     /// Where a stamp on the node at `span` would be recorded now, for a fact
     /// settled only after the walk.
     pub fn stamp_site(&self, span: Span) -> StampSite {
-        let file = match &self.stamps.file {
+        StampSite { file: self.current_file(), nested: self.stamps.nested.clone(), span }
+    }
+
+    /// The file the text checked now is in (none: the program checked): a
+    /// movement's body walked from elsewhere is its declaration's.
+    pub(crate) fn current_file(&self) -> Option<String> {
+        match &self.stamps.file {
             Some(file) => file.clone(),
             None => self.imports.current_path().map(str::to_string),
-        };
-        StampSite { file, nested: self.stamps.nested.clone(), span }
+        }
     }
 
     /// `stamp`, at a site recorded earlier.
@@ -178,12 +183,26 @@ impl Checker<'_> {
     }
 }
 
-/// `checkAnswer`: `{diagnostics, stamps, link?, listens?, walks?}` for `program`, as the
+/// What a check answer carries besides what it always does, each off
+/// unless asked for.
+#[derive(Clone, Copy, Default)]
+pub struct Asked {
+    /// Each name declared, with its written type (crate::written_type).
+    pub bindings: bool,
+}
+
+/// `checkAnswer`: `{diagnostics, stamps, link?, listens?, walks?, bindings?}` for `program`, as the
 /// TypeScript's check answers the engine. A stamp whose node is not where
 /// the walk recorded it is left out, and named in `unplaced` for a test to
 /// find (never sent).
 pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> Answer {
-    let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, crate::Noting { story: false, walks: true });
+    check_answer_with(program, catalog, options, Asked::default())
+}
+
+/// `check_answer`, with what `asked` asks for (`bindings?`).
+pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions, asked: Asked) -> Answer {
+    let noting = crate::Noting { story: false, walks: true, bindings: asked.bindings };
+    let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, noting);
     checker.stamp_wait_entries();
     let listens = checker.listens.take_plans();
     checker.stamp_carried_awaits(program, &listens);
@@ -211,7 +230,8 @@ pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: Check
     let link = link.map(|link| link_json(link, catalog));
     let unwatched = checker.listens.take_unwatched();
     let walks = crate::walk_list::function_walks(program, checker.walks.as_deref().unwrap_or_default());
-    Answer { diagnostics, stamps, link, listens, walks, unwatched, unplaced }
+    let bindings = checker.bindings_json();
+    Answer { diagnostics, stamps, link, listens, walks, bindings, unwatched, unplaced }
 }
 
 /// What `check_answer` answers.
@@ -224,6 +244,9 @@ pub struct Answer {
     /// Each walk a function of the program makes from a connection
     /// (crate::walk_list).
     pub walks: Vec<crate::walk_list::FunctionWalk>,
+    /// Each place a name is declared, with its written type, when asked
+    /// for (crate::written_type).
+    pub bindings: Option<Vec<Json>>,
     /// Where each `listen to <traversal>` the check refuses is written: it
     /// has no plan, so no host watches it (never sent).
     pub unwatched: Vec<movement_parser::ast::Span>,
@@ -242,6 +265,9 @@ impl Answer {
         }
         if !self.walks.is_empty() {
             answer["walks"] = serde_json::to_value(&self.walks).expect("a walk is always JSON");
+        }
+        if let Some(bindings) = &self.bindings {
+            answer["bindings"] = json!(bindings);
         }
         answer
     }

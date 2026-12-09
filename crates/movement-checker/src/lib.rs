@@ -24,6 +24,7 @@ pub mod story;
 pub mod types;
 mod version;
 pub mod walk_list;
+pub mod written_type;
 
 pub use diagnostic::{Diagnostic, Severity};
 
@@ -65,6 +66,8 @@ pub(crate) struct Noting {
     pub story: bool,
     /// Each function's walks from a connection (crate::walk_list).
     pub walks: bool,
+    /// Each name declared, with its written type (crate::written_type).
+    pub bindings: bool,
 }
 
 /// `run_check`, noting what `noting` asks for.
@@ -76,6 +79,7 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
     checker.imports = families::imports::ImportState::new(link);
     checker.story = noting.story.then(Box::default);
     checker.walks = noting.walks.then(Vec::new);
+    checker.declared = noting.bindings.then(Default::default);
     checker.last_import = program.statements.iter().rev().find_map(|s| match s {
         movement_parser::ast::Statement::Import(import) => Some(import.span),
         _ => None,
@@ -165,13 +169,13 @@ pub fn check_json(source: &str, catalog_json: &str, options: CheckOptions) -> se
 /// `checkAnswer` as JSON: `{diagnostics, stamps, link?}` (crate::answer), or
 /// `{error}` for a source that does not parse or a catalog that does not
 /// load. What a host answers the engine's `check.program` with.
-pub fn check_answer_json(source: &str, catalog_json: &str, options: CheckOptions) -> serde_json::Value {
+pub fn check_answer_json(source: &str, catalog_json: &str, options: CheckOptions, asked: answer::Asked) -> serde_json::Value {
     let catalog = match CatalogSnapshot::load(&movement_parser::util::form::read_json_text(catalog_json)) {
         Ok(catalog) => catalog,
         Err(message) => return serde_json::json!({ "error": { "message": message } }),
     };
     match movement_parser::stmt::parse_program(&form_of_text(source), false) {
-        Ok(program) => answer::check_answer(&program, &catalog, options).to_json(),
+        Ok(program) => answer::check_answer_with(&program, &catalog, options, asked).to_json(),
         Err(e) => ParseRefusal::of(e).to_json(),
     }
 }

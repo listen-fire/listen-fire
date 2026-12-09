@@ -12,6 +12,7 @@ import { callCheckAnswer, callCheckCompatible, callCheckProgram, callLanguageSta
 import type { Loc, Span } from '../parser/ast';
 import { languageVersionDiagnostic, type LanguageVersion, type LanguageVersionStanding } from '../language_version';
 import type { CatalogSnapshot } from '../service/snapshot';
+import type { SchemaFieldType } from '../catalog/types';
 import type { Diagnostic } from './diagnostic';
 import type { DiagnosticFix, SourceEdit } from './fixes';
 
@@ -142,6 +143,25 @@ export interface CheckAnswer {
   stamps: Stamp[];
   listens?: unknown[];
   walks?: unknown[];
+  /** Each place a name is declared, when the check was asked for them
+   *  (`bindings` in the check's options). */
+  bindings?: DeclaredBinding[];
+}
+
+/** A binding's type as a parked run saves it
+ *  (crates/movement-checker/src/written_type.rs): a plain value's type as a
+ *  catalog writes a field's (`null`: untyped), or `live` for a record, a
+ *  system, a file or a closure, typed by the program when the run resumes. */
+export type WrittenBindingType = { field: SchemaFieldType | null } | { live: true };
+
+/** Where a name is declared (`file` absent: the program checked; `at` the
+ *  line and column its declaration starts at), and its written type: absent
+ *  where the type has no faithful written form. */
+export interface DeclaredBinding {
+  file?: string;
+  at: readonly [line: number, col: number];
+  name: string;
+  type?: WrittenBindingType;
 }
 
 /** `checkSourceInRust` as data (crates/movement-checker/src/answer.rs). */

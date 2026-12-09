@@ -662,6 +662,7 @@ impl Checker<'_> {
                 Err(e) => self.report(codes::EXPR_PARSE, format!("{} (line {}, col {})", e.message, e.loc.line, e.loc.col), span),
             }
             let symbol = self.scopes.add_symbol(Symbol::new(&name, SymbolKind::Binding, span));
+            self.note_declared(symbol);
             self.scopes.declare(scope, symbol);
             // The name holds what the call hands back, as a binding of it
             // would (`boundCallShape`), typed in the order a binding is.

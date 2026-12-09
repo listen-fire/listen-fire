@@ -1,0 +1,294 @@
+//! The type of each binding, written so a run that parks can save it beside
+//! the value and the check of its resume can read it back (`bindings` in
+//! crate::answer). A binding is named by where its name is declared: the
+//! file (none: the program checked), the start of the declaring symbol's
+//! span, and the name. The engine reads the same place off the parsed text.
+//!
+//! A type is written only where reading it back gives exactly the type the
+//! check held: a lossy written type would let a resume check less than the
+//! program says. A record, a connected system, a file and a closure keep
+//! their live type, taken from the program as it is now (`live`); a node
+//! the run built, an extraction's result and a plain type that does not
+//! survive the round trip are written as nothing.
+
+use serde_json::{Value as Json, json};
+
+use movement_parser::catalog::types::FieldType as SchemaFieldType;
+
+use crate::checker::Checker;
+use crate::scope::{Symbol, SymbolId, SymbolKind};
+use crate::types::field::{Ty, strip_absent, value_union};
+use crate::types::position::Position;
+use crate::types::scope_env::SymbolTypes;
+
+/// A binding's type as a parked run saves it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Written {
+    /// A plain value's type, as a catalog writes a field's (`null`: untyped).
+    Field(Json),
+    /// Typed by the program as it is when the run resumes.
+    Live,
+}
+
+impl Written {
+    /// `{"field": <catalog field type>}` or `{"live": true}`.
+    pub fn to_json(&self) -> Json {
+        match self {
+            Written::Field(field) => json!({ "field": field }),
+            Written::Live => json!({ "live": true }),
+        }
+    }
+}
+
+/// What `types`, a declaration's, writes as.
+pub fn write_types(types: &SymbolTypes) -> Option<Written> {
+    // Facts beside the type that a written type cannot carry: a value
+    // holding records its type does not show, a walk's records, functions
+    // in a list, many values under one value's type.
+    if types.may_hold.is_some() || types.plural.is_some() || types.arm_returns.is_some() || types.arms_each_return.is_some() || types.many_valued {
+        return None;
+    }
+    if let Some(position) = &types.pos {
+        return live_position(position).then_some(Written::Live);
+    }
+    if types.is_record {
+        return Some(Written::Live);
+    }
+    let Some(ty) = &types.field else { return Some(Written::Field(Json::Null)) };
+    if matches!(strip_absent(ty), Ty::File) {
+        return Some(Written::Live);
+    }
+    let schema = ty.to_schema();
+    let back = Ty::from_schema(&schema);
+    exactly(ty, &back).then(|| Written::Field(serde_json::to_value(&schema).expect("a field type is always JSON")))
+}
+
+/// The type a written `field` reads back as (`None` inside: untyped);
+/// `None` for anything that is not a written field.
+pub fn read_field(written: &Json) -> Option<Option<Ty>> {
+    let field = written.as_object().filter(|o| o.len() == 1)?.get("field")?;
+    if field.is_null() {
+        return Some(None);
+    }
+    let schema: SchemaFieldType = serde_json::from_value(field.clone()).ok()?;
+    Some(Some(Ty::from_schema(&schema)))
+}
+
+/// A record of a system, a system, a closure, or one of several of them.
+fn live_position(position: &Position) -> bool {
+    match position {
+        Position::Meta { .. } | Position::Union(_) | Position::Handle(_) | Position::Closure(_) => true,
+        Position::Position(record) => !record.run_built,
+        Position::MaybeEmpty(of) => live_position(of),
+        Position::OneOf(members) => members.iter().all(live_position),
+        Position::Extract { .. } | Position::Local(_) => false,
+    }
+}
+
+/// The same type, member for member: unlike `field_type_equals`, absence,
+/// order, a list's order and an enum's open pattern all count.
+fn exactly(a: &Ty, b: &Ty) -> bool {
+    let slots = |a: &[Option<Ty>], b: &[Option<Ty>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| optionally(a.as_ref(), b.as_ref()));
+    match (a, b) {
+        (Ty::Text, Ty::Text)
+        | (Ty::Number, Ty::Number)
+        | (Ty::Boolean, Ty::Boolean)
+        | (Ty::Date, Ty::Date)
+        | (Ty::Datetime, Ty::Datetime)
+        | (Ty::File, Ty::File)
+        | (Ty::Json, Ty::Json)
+        | (Ty::Absent, Ty::Absent)
+        | (Ty::Never, Ty::Never)
+        | (Ty::Record(None), Ty::Record(None)) => true,
+        (Ty::List { of: a, unordered: au }, Ty::List { of: b, unordered: bu }) => au == bu && exactly(a, b),
+        (Ty::Tuple { of: a, rest: ar }, Ty::Tuple { of: b, rest: br }) => {
+            slots(a, b)
+                && match (ar, br) {
+                    (None, None) => true,
+                    (Some(ar), Some(br)) => ar.at == br.at && optionally(ar.of.as_deref(), br.of.as_deref()),
+                    _ => false,
+                }
+        }
+        (Ty::Dict { of: a, shape: ash }, Ty::Dict { of: b, shape: bsh }) => {
+            exactly(a, b)
+                && match (ash, bsh) {
+                    (None, None) => true,
+                    (Some(ash), Some(bsh)) => {
+                        ash.0.len() == bsh.0.len() && ash.0.iter().zip(bsh.0.iter()).all(|((ak, av), (bk, bv))| ak == bk && optionally(av.as_ref(), bv.as_ref()))
+                    }
+                    _ => false,
+                }
+        }
+        (Ty::Enum { options: a, open: ao }, Ty::Enum { options: b, open: bo }) => {
+            a == b && ao.as_ref().map(|o| &o.allow_pattern) == bo.as_ref().map(|o| &o.allow_pattern)
+        }
+        (Ty::Owned(a), Ty::Owned(b)) => a == b,
+        (Ty::MaybeAbsent(a), Ty::MaybeAbsent(b)) => exactly(a, b),
+        (Ty::Branded { of: a, brands: ab }, Ty::Branded { of: b, brands: bb }) => ab == bb && exactly(a, b),
+        (Ty::Union(a), Ty::Union(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| exactly(a, b)),
+        _ => false,
+    }
+}
+
+fn optionally(a: Option<&Ty>, b: Option<&Ty>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => exactly(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// What one declaration writes as, from every typing it was given (a body
+/// walked more than once declares its names once per walk): their union, or
+/// nothing where they do not all write alike.
+fn written_union(writings: &[Option<Written>]) -> Option<Written> {
+    let mut fields = Vec::new();
+    let mut live = false;
+    for writing in writings {
+        match writing.as_ref()? {
+            Written::Live => live = true,
+            Written::Field(field) => fields.push(field),
+        }
+    }
+    match (live, fields.as_slice()) {
+        (true, []) => Some(Written::Live),
+        (false, [first, rest @ ..]) if rest.iter().all(|f| f == first) => Some(Written::Field((*first).clone())),
+        // An untyped typing beside a typed one would read back as untyped,
+        // which checks less than the typed one does.
+        (false, fields) if fields.iter().all(|f| !f.is_null()) => {
+            let types = fields.iter().map(|f| read_field(&json!({ "field": f })).flatten()).collect::<Option<Vec<_>>>()?;
+            write_types(&SymbolTypes { field: Some(value_union(&types)?), ..SymbolTypes::default() })
+        }
+        _ => None,
+    }
+}
+
+/// Each name the check declared, as the answer's `bindings` lists it.
+#[derive(Default)]
+pub struct Declared {
+    /// In declaration order, each with the file it is declared in.
+    symbols: Vec<(SymbolId, Option<String>)>,
+}
+
+/// Where a binding is declared: the file, the line and column, the name.
+type Place = (Option<String>, [usize; 2], String);
+
+impl Checker<'_> {
+    /// `id`, just declared by the program's text, for the answer's
+    /// `bindings` when they were asked for.
+    pub(crate) fn note_declared(&mut self, id: SymbolId) {
+        if self.declared.is_none() {
+            return;
+        }
+        let file = self.current_file();
+        if let Some(declared) = self.declared.as_mut() {
+            declared.symbols.push((id, file));
+        }
+    }
+
+    /// `[{file?, at, name, type?}]`: one entry per place a name is declared,
+    /// typed by every declaration made there; `None` unless asked for.
+    pub(crate) fn bindings_json(&self) -> Option<Vec<Json>> {
+        let declared = self.declared.as_ref()?;
+        let mut places: indexmap::IndexMap<Place, Vec<Option<Written>>> = indexmap::IndexMap::new();
+        for (id, file) in &declared.symbols {
+            let symbol = self.scopes.symbol(*id);
+            let at = [symbol.span.start.line, symbol.span.start.col];
+            places.entry((file.clone(), at, symbol.name.clone())).or_default().push(written_of(symbol));
+        }
+        let entries = places
+            .into_iter()
+            .map(|((file, at, name), writings)| {
+                let mut entry = json!({ "at": at, "name": name });
+                if let Some(file) = file {
+                    entry["file"] = json!(file);
+                }
+                if let Some(written) = written_union(&writings) {
+                    entry["type"] = written.to_json();
+                }
+                entry
+            })
+            .collect();
+        Some(entries)
+    }
+}
+
+/// What a declared symbol's value writes as: a name that holds no value (a
+/// function, a node, a type, an import) writes nothing.
+fn written_of(symbol: &Symbol) -> Option<Written> {
+    match symbol.kind {
+        // A closure's own name inside its body, or a parameter typed as a
+        // function, carries no type of its own: it is the closure.
+        SymbolKind::Binding | SymbolKind::Param if symbol.is_closure && symbol.types.pos.is_none() => Some(Written::Live),
+        SymbolKind::Binding | SymbolKind::Param | SymbolKind::Alias => write_types(&symbol.types),
+        // A connected system: the program's connection, made again.
+        SymbolKind::Instance => Some(Written::Live),
+        SymbolKind::Adapter | SymbolKind::Credential | SymbolKind::Plugin | SymbolKind::FileImport | SymbolKind::Movement | SymbolKind::Shape | SymbolKind::Type => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use movement_parser::catalog::types::CatalogSnapshot;
+    use movement_parser::util::form::form_of_text;
+
+    use serde_json::json;
+
+    use super::{Written, written_union};
+    use crate::{CheckOptions, Noting};
+
+    #[test]
+    fn a_declaration_typed_more_than_once_writes_the_union() {
+        let field = |f: serde_json::Value| Some(Written::Field(f));
+        assert_eq!(written_union(&[field(json!("text")), field(json!("text"))]), field(json!("text")));
+        let union = written_union(&[field(json!("text")), field(json!("number"))]).expect("text or number is written");
+        let back = super::read_field(&union.to_json()).flatten().expect("a field");
+        assert!(matches!(back, crate::types::Ty::Union(_)), "{back:?}");
+        assert_eq!(written_union(&[Some(Written::Live), Some(Written::Live)]), Some(Written::Live));
+        assert_eq!(written_union(&[field(json!(null)), field(json!("text"))]), None, "untyped beside typed would check less");
+        assert_eq!(written_union(&[Some(Written::Live), field(json!("text"))]), None);
+        assert_eq!(written_union(&[field(json!("text")), None]), None);
+    }
+
+    /// Every symbol in the checker's scopes, but the host's units, has an
+    /// entry at its place: a narrowing re-declares a name at its own place,
+    /// so a declaration site that never noted itself shows up here.
+    #[test]
+    fn every_example_program_lists_every_symbol() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut programs = Vec::new();
+        let mut dirs = vec![root];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "mvt") {
+                    programs.push(path);
+                }
+            }
+        }
+        assert!(!programs.is_empty(), "no example programs found");
+        let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+        for path in programs {
+            let source = std::fs::read_to_string(&path).unwrap();
+            let Ok(program) = movement_parser::stmt::parse_program(&form_of_text(&source), false) else { continue };
+            let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::host::native::NativeZones };
+            let (_, checker) = crate::run_check_with(&program, &catalog, options, Noting { bindings: true, ..Noting::default() });
+            let listed: BTreeSet<(Vec<usize>, String)> = checker
+                .bindings_json()
+                .unwrap()
+                .iter()
+                .map(|b| (serde_json::from_value(b["at"].clone()).unwrap(), b["name"].as_str().unwrap().to_string()))
+                .collect();
+            let symbols: Vec<_> = checker.scopes.all_symbols().filter(|s| !s.unit).collect();
+            assert!(!symbols.is_empty(), "{}", path.display());
+            for symbol in symbols {
+                let place = (vec![symbol.span.start.line, symbol.span.start.col], symbol.name.clone());
+                assert!(listed.contains(&place), "{}: {} at {:?} is not listed", path.display(), symbol.name, symbol.span.start);
+            }
+        }
+    }
+}
