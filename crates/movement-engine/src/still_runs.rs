@@ -6,7 +6,9 @@
 //! body. A level is entered once while every step down to it is a plain
 //! statement, an `if` arm or a call: the statements before the one the run is
 //! in have run and will not run again, unless something that can still run
-//! re-enters the code they are in. A walk round, a collection op's member or
+//! re-enters the code they are in. So are an `if`'s conditions and the arms
+//! it did not take, where the run is in one of its arms: the `if` ran once
+//! and chose. A walk round, a collection op's member or
 //! a combinator's arm is entered again, so everything from it inward can
 //! still run, and the descent stops there.
 //!
@@ -184,6 +186,11 @@ struct Level<'p> {
     /// The name the statement calls the function in progress by, when it
     /// holds a call into one.
     call: Option<String>,
+    /// When the statement is an `if` and the next level is the body of the
+    /// arm the run took, that body's place: the `if` runs once, so its
+    /// conditions and its other arms are behind the run as the statements
+    /// before it are.
+    taken: Option<String>,
 }
 
 /// Where the descent found the run to be.
@@ -217,7 +224,7 @@ fn descend<'p>(text: &Text<'p>, entry: Function, state: &Js) -> Option<Position<
     loop {
         let (kind, index) = *address.get(step)?;
         let statement = statements.get(index).filter(|_| kind == 's')?;
-        let level = |call: Option<String>| Level { file: file.clone(), body: body.clone(), statements, index, call };
+        let level = |call: Option<String>| Level { file: file.clone(), body: body.clone(), statements, index, call, taken: None };
         let Some(&(descent, child)) = address.get(step + 1) else {
             levels.push(level(None));
             break;
@@ -253,11 +260,12 @@ fn descend<'p>(text: &Text<'p>, entry: Function, state: &Js) -> Option<Position<
             }
             'b' => match statement {
                 Statement::If(written) => {
-                    levels.push(level(None));
-                    (statements, body) = match written.arms.get(child) {
+                    let (arm, path) = match written.arms.get(child) {
                         Some(arm) => (arm.body.as_slice(), format!("{body}/{index}/arms/{child}/body")),
                         None => (written.else_arm.as_ref()?.body.as_slice(), format!("{body}/{index}/elseArm/body")),
                     };
+                    levels.push(Level { taken: Some(path.clone()), ..level(None) });
+                    (statements, body) = (arm, path);
                     step += 2;
                 }
                 _ if crate::resume::combinator_of(statement, "").is_some() => {
@@ -564,6 +572,22 @@ fn analyse(text: &Text<'_>, parked: &Parked<'_>) -> Option<StillRuns> {
             if index < level.index && runs_once(statement) {
                 continue;
             }
+            if index == level.index
+                && let Some(untaken) = untaken_arms(level, statement)
+            {
+                // Only the taken arm's body runs on, and the next level walks
+                // it; of the untaken arms' statements, those that do not run
+                // once are read as the statements before the `if` are.
+                for (path, statements) in untaken {
+                    for (at, _) in statements.iter().enumerate().filter(|(_, statement)| !runs_once(statement)) {
+                        let path = format!("{path}/{at}");
+                        let mut found = Found::default();
+                        walk(&text.node(&level.file, &path)?, &path, &level.file, false, skip_of(&level.file), &mut found);
+                        take(&level.file, found, None, &mut naming);
+                    }
+                }
+                continue;
+            }
             let path = format!("{}/{index}", level.body);
             let node = text.node(&level.file, &path)?;
             let mut found = Found::default();
@@ -618,8 +642,10 @@ fn analyse(text: &Text<'_>, parked: &Parked<'_>) -> Option<StillRuns> {
 
     let mut past: Vec<Region> = Vec::new();
     for level in &position.levels {
-        for (index, statement) in level.statements[..level.index].iter().enumerate() {
-            let path = format!("{}/{index}", level.body);
+        let before = level.statements[..level.index].iter().enumerate().map(|(index, statement)| (format!("{}/{index}", level.body), statement));
+        let untaken = level.statements.get(level.index).and_then(|statement| untaken_arms(level, statement)).into_iter().flatten();
+        let untaken = untaken.flat_map(|(path, statements)| statements.iter().enumerate().map(move |(at, statement)| (format!("{path}/{at}"), statement)));
+        for (path, statement) in before.chain(untaken) {
             if runs_once(statement) && !runs_whole(&level.file, &path) {
                 past.push((level.file.clone(), path));
             }
@@ -646,6 +672,18 @@ fn analyse(text: &Text<'_>, parked: &Parked<'_>) -> Option<StillRuns> {
     }
     let past: BTreeSet<Place> = past.iter().map(place).collect::<Option<_>>()?;
     Some(StillRuns { past: past.into_iter().collect(), past_ends, live_closures: live_closures.into_iter().collect(), names, fires: fires.into_iter().collect() })
+}
+
+/// The arms of the `if` a level is in, other than the one the run took
+/// (the next level's body), each by its body's place and its statements;
+/// `None` unless the level was entered through exactly one of its arms.
+fn untaken_arms<'p>(level: &Level<'p>, statement: &'p Statement) -> Option<Vec<(String, &'p [Statement])>> {
+    let (Statement::If(written), Some(taken)) = (statement, level.taken.as_deref()) else { return None };
+    let at = format!("{}/{}", level.body, level.index);
+    let arms = written.arms.iter().enumerate().map(|(index, arm)| (format!("{at}/arms/{index}/body"), arm.body.as_slice()));
+    let otherwise = written.else_arm.iter().map(|arm| (format!("{at}/elseArm/body"), arm.body.as_slice()));
+    let (taken, untaken): (Vec<_>, Vec<_>) = arms.chain(otherwise).partition(|(path, _)| path == taken);
+    (taken.len() == 1).then_some(untaken)
 }
 
 /// Everything can still run: every name and every `fire` the text writes.
@@ -1065,6 +1103,63 @@ mod tests {
         assert!(!still.past.contains(&root(6, 1)), "{:?}", still.past);
         run.root = crate::program::parse(&source("fire `Fire On`(msg)")).unwrap().program;
         assert!(run.still_runs().fires.contains(&root(12, 3)), "{:?}", run.still_runs().fires);
+    }
+
+    const OTHER: &str = "function other(msg: <inbox-[:message]->>) {\n  z = 1\n}\n";
+
+    /// `if` (line 8) with the wait in its first arm; an `else if` (line 11)
+    /// and an `else` (line 13), each holding a fire.
+    const WAITS_IN_AN_ARM: &str = "  if (a > 0) {\n    await sleep(1h)\n    b = 1\n  } else if (a < -1) {\n    fire other(msg)\n  } else {\n    fire other(msg)\n  }\n";
+
+    #[test]
+    fn the_untaken_arms_of_the_if_the_run_waits_in_are_past() {
+        let run = parked(&program(&format!("{OTHER}function m(msg: <inbox-[:message]->>) {{\n  a = 1\n{WAITS_IN_AN_ARM}  c = a\n}}\n")), &[]);
+        assert_eq!(run.address, "s1.b0.s0");
+        let still = run.still_runs();
+        assert_eq!(still.fires, vec![], "{still:?}");
+        assert_eq!(still.past, vec![root(3, 1), root(7, 3), root(12, 5), root(14, 5)]);
+        // The conditions ran before the wait and will not run again.
+        assert!(still.names.contains("c") && still.names.contains("b"), "{:?}", still.names);
+    }
+
+    #[test]
+    fn the_untaken_arms_of_an_if_inside_a_function_called_again_can_still_run() {
+        let waits = format!("function waits(msg: <inbox-[:message]->>, a: <number>) {{\n{WAITS_IN_AN_ARM}}}\n");
+        let run = parked(&program(&format!("{OTHER}{waits}function m(msg: <inbox-[:message]->>) {{\n  waits(msg, 1)\n  waits(msg, 2)\n}}\n")), &[]);
+        assert_eq!(run.address, "s0.c0.s0.b0.s0");
+        let still = run.still_runs();
+        assert_eq!(still.fires, vec![root(11, 5), root(13, 5)], "{still:?}");
+        assert_eq!(still.past, vec![root(3, 1)], "the fire's target only");
+    }
+
+    #[test]
+    fn the_untaken_arms_of_an_if_inside_a_recursive_call_can_still_run() {
+        let source = program(&format!("{OTHER}function down(msg: <inbox-[:message]->>, n: <number>): <number> {{\n  if (n > 0) {{\n    return down(msg, n - 1)\n  }} else {{\n    await sleep(1h)\n    fire other(msg)\n  }}\n  return n\n}}\nfunction m(msg: <inbox-[:message]->>) {{\n  r = down(msg, 1)\n}}\n"));
+        let run = parked(&source, &[]);
+        assert_eq!(run.address, "s0.c0.s0.b0.s0.c0.s0.b1.s0");
+        let still = run.still_runs();
+        assert!(!still.past.iter().any(|place| place.at.0 >= 6 && place.at.0 <= 14), "{:?}", still.past);
+        assert_eq!(still.fires, vec![root(11, 5)]);
+    }
+
+    #[test]
+    fn the_untaken_arms_of_an_if_inside_a_loop_body_can_still_run() {
+        let body = WAITS_IN_AN_ARM.replace("\n  ", "\n      ").replacen("  if", "      if", 1);
+        let run = parked(&program(&format!("{OTHER}function m(msg: <inbox-[:message]->>) {{\n  r = map([1, 2], (a) => {{\n{body}    return a\n  }})\n}}\n")), &[]);
+        assert!(run.address.starts_with("s0.c0.i"), "{}", run.address);
+        let still = run.still_runs();
+        assert_eq!(still.fires.len(), 2, "{still:?}");
+        assert!(!still.past.iter().any(|place| place.at.0 >= 8), "{:?}", still.past);
+    }
+
+    #[test]
+    fn the_untaken_arms_of_an_if_inside_a_walk_body_can_still_run() {
+        let body = WAITS_IN_AN_ARM.replace("\n  ", "\n    ").replacen("  if", "    if", 1);
+        let source = program(&format!("{OTHER}function m(msg: <inbox-[:message]->>) {{\n  a = 1\n  inbox-[n:message]-> {{\n{body}  }}\n}}\n"));
+        let state = json!({ "version": 4, "address": "s1.i0.s0.b0.s0", "bindingName": null, "scopeChain": [{ "bindings": {} }, { "bindings": {} }, { "bindings": {} }] });
+        let still = written(&source, state).still_runs();
+        assert_eq!(still.fires.len(), 2, "{still:?}");
+        assert_eq!(still.past, vec![root(3, 1), root(7, 3)]);
     }
 
     #[test]

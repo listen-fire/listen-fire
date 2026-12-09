@@ -3540,6 +3540,20 @@ mod relaxed {
         assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
     }
 
+    /// The `if` ran once and took its first arm: the other arm's broken
+    /// line can never run, so it is forgiven; in a function called again
+    /// after the wait it can, so it refuses.
+    #[test]
+    fn a_broken_line_in_the_untaken_arm_of_the_waiting_if() {
+        let arms = "  if (monster.Name == \"Dragon\") {\n    await sleep(1h)\n    write game-[:notes]-> { Title: \"then\" }\n  } else {\n    write game-[:notes]-> { Title: \"else\", Stage: \"a\" }\n  }\n";
+        let Resumed { outcome, world, .. } = resumed(&movement("", arms));
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["then"]);
+        let f = format!("function f(monster: <game-[:Monster]->>) {{\n{arms}}}\n");
+        let refused = refusal(&resumed(&movement_with(&f, "  f(monster)\n  f(monster)\n")).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 8)"), "{refused}");
+    }
+
     /// `f` parks in its first call; its second call reads the stage afresh,
     /// so `v` may be `c` there, which `pick` does not take.
     #[test]
@@ -3767,15 +3781,28 @@ mod waiting_fires {
         assert_eq!((findings(&answer).len(), &answer["compared"], &answer["unjudged"]), (0, &json!(0), &json!(0)), "{answer}");
     }
 
-    /// Where the wait is inside an arm, the analysis reads the sibling arm as
-    /// part of the statement the run is in (it errs toward "can still run"), so its fire is reported though this run will never reach it.
-    /// Pinned so that narrowing the analysis changes this test on purpose.
+    /// Where the wait is inside an arm, the `if` ran once and chose that arm:
+    /// the sibling arm's fire can never run.
     #[test]
-    fn a_fire_in_the_untaken_sibling_arm_of_the_waiting_if_is_still_reported() {
+    fn a_fire_in_the_untaken_sibling_arm_of_the_waiting_if_is_not_reported() {
         let body = "  if (monster.Name == \"Dragon\") {\n    await sleep(1h)\n    fire Decide(\"then\")\n  } else {\n    fire Decide(\"else\")\n  }\n";
         let source = movement_with(DECIDE_FN, body);
         let state = waiting(&source);
         let gone = movement_with("", body);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&source, "fire Decide(\"then\")")], "{answer}");
+    }
+
+    /// The same `if` in a function the run calls again after the wait: the
+    /// next call may take the other arm.
+    #[test]
+    fn a_fire_in_the_untaken_arm_of_an_if_in_a_function_called_again_is_reported() {
+        let functions = format!("{DECIDE_FN}function f(monster: <game-[:Monster]->>) {{\n  if (monster.Name == \"Dragon\") {{\n    await sleep(1h)\n    fire Decide(\"then\")\n  }} else {{\n    fire Decide(\"else\")\n  }}\n}}\n");
+        let body = "  f(monster)\n  f(monster)\n";
+        let source = movement_with(&functions, body);
+        let state = waiting(&source);
+        let gone = movement_with(&functions.replace(DECIDE_FN, ""), body);
         let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
         let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
         assert_eq!(at, vec![&place(&source, "fire Decide(\"then\")"), &place(&source, "fire Decide(\"else\")")], "{answer}");
