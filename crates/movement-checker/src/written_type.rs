@@ -43,24 +43,33 @@ impl Written {
 /// What `types`, a declaration's, writes as.
 pub fn write_types(types: &SymbolTypes) -> Option<Written> {
     // Facts beside the type that a written type cannot carry: a value
-    // holding records its type does not show, a walk's records, functions
-    // in a list, many values under one value's type.
-    if types.may_hold.is_some() || types.plural.is_some() || types.arm_returns.is_some() || types.arms_each_return.is_some() || types.many_valued {
+    // holding records its type does not show, functions in a list.
+    if types.may_hold.is_some() || types.arm_returns.is_some() || types.arms_each_return.is_some() {
         return None;
     }
+    // A walk's records park as the records they are (`positions`), so they
+    // are typed again as the record type is.
     if let Some(position) = &types.pos {
         return live_position(position).then_some(Written::Live);
     }
     if types.is_record {
         return Some(Written::Live);
     }
-    let Some(ty) = &types.field else { return Some(Written::Field(Json::Null)) };
+    let Some(ty) = &types.field else { return (!types.many_valued).then_some(Written::Field(Json::Null)) };
+    // Many values under one value's type: a written field would say one.
+    // Only records and files keep no data of their own to type.
+    if types.many_valued {
+        return only_records_and_files(ty).then_some(Written::Live);
+    }
     if matches!(strip_absent(ty), Ty::File) {
         return Some(Written::Live);
     }
     let schema = ty.to_schema();
     let back = Ty::from_schema(&schema);
-    exactly(ty, &back).then(|| Written::Field(serde_json::to_value(&schema).expect("a field type is always JSON")))
+    if exactly(ty, &back) {
+        return Some(Written::Field(serde_json::to_value(&schema).expect("a field type is always JSON")));
+    }
+    only_records_and_files(ty).then_some(Written::Live)
 }
 
 /// The type a written `field` reads back as (`None` inside: untyped);
@@ -74,14 +83,36 @@ pub fn read_field(written: &Json) -> Option<Option<Ty>> {
     Some(Some(Ty::from_schema(&schema)))
 }
 
-/// A record of a system, a system, a closure, or one of several of them.
+/// A record of a system, a system, a closure, or one of several of them. A
+/// record of a node the program declares (its instance's `declared`) is one
+/// the run built and holds as data, whichever variant carries it.
 fn live_position(position: &Position) -> bool {
     match position {
-        Position::Meta { .. } | Position::Union(_) | Position::Handle(_) | Position::Closure(_) => true,
-        Position::Position(record) => !record.run_built,
+        Position::Meta { .. } | Position::Closure(_) => true,
+        Position::Position(record) => !record.run_built && record.instance.declared.is_none(),
+        Position::Union(union) => union.instance.declared.is_none(),
+        Position::Handle(handle) => handle.instance.declared.is_none(),
         Position::MaybeEmpty(of) => live_position(of),
         Position::OneOf(members) => members.iter().all(live_position),
         Position::Extract { .. } | Position::Local(_) => false,
+    }
+}
+
+/// A value made of nothing but records of a system and files, however
+/// nested: a park writes each as a reference (`sourcePosition`, `handle`,
+/// a `recordValue` whose parts are `record`, `file`, `list` and `map`), so
+/// no data of its own needs a written type. Absence is allowed beside them;
+/// an untyped part is not.
+fn only_records_and_files(ty: &Ty) -> bool {
+    let typed = |slot: &Option<Ty>| slot.as_ref().is_some_and(only_records_and_files);
+    match ty {
+        Ty::Record(Some(position)) => live_position(position),
+        Ty::File => true,
+        Ty::List { of, .. } | Ty::MaybeAbsent(of) => only_records_and_files(of),
+        Ty::Tuple { of, rest } => of.iter().all(typed) && rest.as_ref().is_none_or(|rest| rest.of.as_deref().is_some_and(only_records_and_files)),
+        Ty::Dict { of, shape } => only_records_and_files(of) && shape.as_ref().is_none_or(|shape| shape.0.values().all(typed)),
+        Ty::Union(members) => members.iter().all(|member| matches!(member, Ty::Absent) || only_records_and_files(member)),
+        _ => false,
     }
 }
 
@@ -252,6 +283,37 @@ mod tests {
         assert_eq!(written_union(&[field(json!("text")), None]), None);
     }
 
+    /// A union of records or a write's record is live only when it is of a
+    /// system: of a node the program declares, the run holds it as data.
+    #[test]
+    fn a_union_or_a_handle_is_live_only_of_a_system() {
+        use std::rc::Rc;
+
+        use crate::types::position::{HandlePosition, Instance, Position, UnionPosition, WriteLanding};
+
+        let schema = || Rc::new(serde_json::from_value(json!({ "positions": {}, "collections": {}, "writableRoots": {} })).unwrap());
+        let instance = |declared: Option<crate::scope::SymbolId>| Rc::new(Instance { name: "x".into(), schema: schema(), declared, adapter: None, address: None });
+        let union = |declared| {
+            Position::Union(UnionPosition {
+                instance: instance(declared),
+                union: "U".into(),
+                variants: vec!["A".into(), "B".into()],
+                narrows: None,
+                display: None,
+                address: None,
+                parameter: None,
+            })
+        };
+        let handle = |declared| Position::Handle(HandlePosition::of_shape(&instance(declared), WriteLanding { written_type: "A", root: None, written: true }));
+        let written = |position: Position| super::write_types(&crate::types::scope_env::SymbolTypes { pos: Some(position), ..Default::default() });
+        assert_eq!(written(union(None)), Some(Written::Live));
+        assert_eq!(written(handle(None)), Some(Written::Live));
+        let declared = Some(crate::scope::SymbolId(0));
+        assert_eq!(written(union(declared)), None, "a union of a declared node's records");
+        assert_eq!(written(handle(declared)), None, "a write to a declared node");
+        assert_eq!(written(Position::OneOf(vec![union(None), handle(declared)])), None, "one member built by the run");
+    }
+
     /// Every symbol in the checker's scopes, but the host's units, has an
     /// entry at its place: a narrowing re-declares a name at its own place,
     /// so a declaration site that never noted itself shows up here.
@@ -274,7 +336,7 @@ mod tests {
         let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
         for path in programs {
             let source = std::fs::read_to_string(&path).unwrap();
-            let Ok(program) = movement_parser::stmt::parse_program(&form_of_text(&source), false) else { continue };
+            let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
             let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::host::native::NativeZones };
             let (_, checker) = crate::run_check_with(&program, &catalog, options, Noting { bindings: true, ..Noting::default() });
             let listed: BTreeSet<(Vec<usize>, String)> = checker

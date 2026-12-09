@@ -12,7 +12,7 @@ import { callCheckAnswer, callCheckCompatible, callCheckProgram, callLanguageSta
 import type { Loc, Span } from '../parser/ast';
 import { languageVersionDiagnostic, type LanguageVersion, type LanguageVersionStanding } from '../language_version';
 import type { CatalogSnapshot } from '../service/snapshot';
-import type { SchemaFieldType } from '../catalog/types';
+import type { SchemaFieldType, SchemaPositionRef } from '../catalog/types';
 import type { Diagnostic } from './diagnostic';
 import type { DiagnosticFix, SourceEdit } from './fixes';
 
@@ -150,9 +150,30 @@ export interface CheckAnswer {
 
 /** A binding's type as a parked run saves it
  *  (crates/movement-checker/src/written_type.rs): a plain value's type as a
- *  catalog writes a field's (`null`: untyped), or `live` for a record, a
- *  system, a file or a closure, typed by the program when the run resumes. */
-export type WrittenBindingType = { field: SchemaFieldType | null } | { live: true };
+ *  catalog writes a field's (`null`: untyped), or `live` for a value made
+ *  only of records of a system and files, a system, or a closure, typed by
+ *  the program when the run resumes. */
+export type WrittenBindingType = { field: WrittenFieldType | null } | { live: true };
+
+/** A field type as the checker writes one (`Ty::to_schema`): every
+ *  `SchemaFieldType`, and what only the checker's typing builds, which a
+ *  schema never declares: a union, a tuple's rest, a dict's known keys, and
+ *  a record nobody can name. */
+export type WrittenFieldType =
+  | Exclude<SchemaFieldType, { kind: 'list' | 'tuple' | 'dict' | 'maybeAbsent' | 'branded' | 'record' }>
+  | { kind: 'list'; of: WrittenFieldType; unordered?: true }
+  | {
+      kind: 'tuple';
+      of: Array<WrittenFieldType | null>;
+      /** From slot `at` on, every slot is `of` (`null`: untyped). */
+      rest?: { at: number; of: WrittenFieldType | null };
+    }
+  /** `shape`: a literal's keys, in their order, each typed (`null`: untyped). */
+  | { kind: 'dict'; of: WrittenFieldType; shape?: Record<string, WrittenFieldType | null> }
+  | { kind: 'maybeAbsent'; of: WrittenFieldType }
+  | { kind: 'branded'; of: WrittenFieldType; brands: string[] }
+  | { kind: 'union'; of: WrittenFieldType[] }
+  | { kind: 'record'; position?: SchemaPositionRef };
 
 /** Where a name is declared (`file` absent: the program checked; `at` the
  *  line and column its declaration starts at), and its written type: absent

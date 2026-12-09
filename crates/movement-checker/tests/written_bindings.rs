@@ -17,8 +17,8 @@ use movement_parser::util::form::form_of_text;
 use serde_json::{Value as Json, json};
 
 const ADAPTER: &str = r#""at":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
-  "Table":{"properties":{"Name":"text"},"edges":{"History":{"target":"Change"}}},
-  "Change":{"properties":{"Id":"text","Kind":"text"},"edges":{}}},
+  "Table":{"properties":{"Name":"text","Before":{"kind":"record","position":{"kind":"position","position":"Table"}}},"edges":{"History":{"target":"Change"}}},
+  "Change":{"properties":{"Id":"text","Kind":"text","Doc":"file"},"edges":{}}},
   "collections":{"Tables":{"target":"Table"}},
   "writableRoots":{}}}}"#;
 
@@ -84,9 +84,52 @@ fn an_untyped_plain_binding_writes_field_null() {
 
 #[test]
 fn a_type_that_does_not_round_trip_writes_nothing() {
-    let bindings = bindings_of(&format!("{HEADER}function go(t: <at-[:Tables]->>) {{\n  both = [t, t]\n  return both\n}}\n"), "{}");
-    let both = entry(&bindings, None, [4, 3], "both");
-    assert!(both.get("type").is_none(), "a list of records held by position has no written form: {both}");
+    let bindings = bindings_of(&format!("{HEADER}function go(t: <at-[:Tables]->>) {{\n  before = t.Before\n  return before\n}}\n"), "{}");
+    let before = entry(&bindings, None, [4, 3], "before");
+    assert!(before.get("type").is_none(), "a record's fields held as a value have no written form: {before}");
+}
+
+/// A value made only of records of a system and files parks as references
+/// to them, never as their data, so it is typed again from the program.
+#[test]
+fn records_of_a_system_however_held_write_live() {
+    let source = format!(
+        "{HEADER}function go(t: <at-[:Tables]->>, flag: <boolean>) {{\n  msgs = t-[:History]->\n  both = [t, t]\n  d = {{ a: t }}\n  first = FIRST(t-[:History]->)\n  u = IF flag THEN t ELSE first END\n  rows = at-[a:Tables]-> {{ return a }}\n  docs = t-[:History]->.Doc\n  return 1\n}}\n"
+    );
+    let bindings = bindings_of(&source, "{}");
+    let live = json!({ "live": true });
+    assert_eq!(entry(&bindings, None, [4, 3], "msgs")["type"], live, "records inside a list");
+    assert_eq!(entry(&bindings, None, [5, 3], "both")["type"], live, "records in a tuple");
+    assert_eq!(entry(&bindings, None, [6, 3], "d")["type"], live, "records in a dict");
+    assert_eq!(entry(&bindings, None, [8, 3], "u")["type"], live, "one of several records, or none");
+    assert_eq!(entry(&bindings, None, [9, 3], "rows")["type"], live, "a walk's records");
+    assert_eq!(entry(&bindings, None, [10, 3], "docs")["type"], live, "many files under one type");
+}
+
+/// Plain data beside a record is saved as data: its type must be written,
+/// and a written field cannot hold the record, so it writes nothing.
+#[test]
+fn plain_data_beside_records_writes_nothing() {
+    let source = format!(
+        "{HEADER}function go(t: <at-[:Tables]->>, flag: <boolean>) {{\n  mix = [t, \"x\"]\n  dm = {{ a: t, b: 1 }}\n  kinds = t-[:History]->.Kind\n  o = IF flag THEN t ELSE \"none\" END\n  return 1\n}}\n"
+    );
+    let bindings = bindings_of(&source, "{}");
+    for (line, name) in [(4, "mix"), (5, "dm"), (6, "kinds"), (7, "o")] {
+        let b = entry(&bindings, None, [line, 3], name);
+        assert!(b.get("type").is_none(), "{name} holds plain data beside records: {b}");
+    }
+}
+
+/// A record of a node the program declares is data the run holds: it is no
+/// record of a system, so it is not written `live`.
+#[test]
+fn a_record_of_a_declared_node_writes_nothing() {
+    let source = "node Note {\n  Body: <text>\n}\nfunction go(n: <Note>) {\n  nn = n\n  nl = [n]\n  return 1\n}\n";
+    let bindings = bindings_of(source, "{}");
+    for (at, name) in [([4, 13], "n"), ([5, 3], "nn"), ([6, 3], "nl")] {
+        let b = entry(&bindings, None, at, name);
+        assert!(b.get("type").is_none(), "{name} holds a declared node's record: {b}");
+    }
 }
 
 #[test]
