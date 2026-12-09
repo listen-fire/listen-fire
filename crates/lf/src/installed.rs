@@ -1,9 +1,6 @@
 //! The project's pinned modules, as data: a module's manifest and `lf.lock`
 //! (docs/contracts/module-lock.md). Nothing here fetches or starts a module.
 
-// Read by `add`, `install` and `check`, which land after this data layer.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -14,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::http_out::hex;
 
 pub const LOCK_FILE: &str = "lf.lock";
+#[allow(dead_code)]
 pub const LOCK_PARTIAL_FILE: &str = "lf.lock.partial";
 pub const MODULES_DIR: &str = "lf-modules";
 pub const MANIFEST_FILE: &str = "lf-module.json";
@@ -201,6 +199,7 @@ impl Locked {
         })
     }
 
+    #[allow(dead_code)]
     fn to_value(&self) -> Value {
         let mut entry = Map::new();
         if let Some(checksum) = &self.checksum {
@@ -258,6 +257,7 @@ impl Lock {
     }
 
     /// Keys sort because serde_json's maps do (its `preserve_order` is off).
+    #[allow(dead_code)]
     pub fn to_text(&self) -> String {
         let modules: Map<String, Value> = self
             .modules
@@ -275,6 +275,7 @@ impl Lock {
 
     /// A reader only ever sees a whole `lf.lock`: the text goes to a partial
     /// file beside it, which is renamed into place.
+    #[allow(dead_code)]
     pub fn write(&self, root: &Path) -> Result<(), String> {
         let partial = root.join(LOCK_PARTIAL_FILE);
         std::fs::write(&partial, self.to_text()).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
@@ -284,6 +285,7 @@ impl Lock {
 
     /// Whether the file's bytes are what this program would write for it.
     /// A project with no lock file is not canonical.
+    #[allow(dead_code)]
     pub fn is_canonical(root: &Path) -> Result<bool, Refusal> {
         let Some(lock) = Lock::read(root)? else {
             return Ok(false);
@@ -406,18 +408,21 @@ impl Installed {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Severity {
     Error,
     Warning,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub refusal: Refusal,
     pub severity: Severity,
 }
 
+#[allow(dead_code)]
 fn is_partial(name: &str) -> bool {
     name.starts_with(".partial-")
 }
@@ -425,6 +430,7 @@ fn is_partial(name: &str) -> bool {
 /// The `<scope>/<name>` of every folder under `lf-modules/`, `.partial-*`
 /// ignored. A symbolic link is never a module folder, so nothing that walks
 /// this list can reach outside the project through one.
+#[allow(dead_code)]
 fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
     let base = root.join(MODULES_DIR);
     let mut found = Vec::new();
@@ -441,6 +447,7 @@ fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
 
 /// Names of the folders directly inside `dir` (links excluded), sorted; none
 /// when `dir` does not exist.
+#[allow(dead_code)]
 fn real_folders(dir: &Path, shown: &str) -> Result<Vec<String>, Refusal> {
     let mut names = Vec::new();
     for (name, kind) in entries(dir, shown)? {
@@ -453,6 +460,7 @@ fn real_folders(dir: &Path, shown: &str) -> Result<Vec<String>, Refusal> {
 
 /// Entries of a folder with their own file type (a link is not followed),
 /// sorted; none when the folder does not exist.
+#[allow(dead_code)]
 fn entries(dir: &Path, shown: &str) -> Result<Vec<(String, std::fs::FileType)>, Refusal> {
     let reader = match std::fs::read_dir(dir) {
         Ok(reader) => reader,
@@ -470,6 +478,7 @@ fn entries(dir: &Path, shown: &str) -> Result<Vec<(String, std::fs::FileType)>, 
 }
 
 /// Every lock entry verified, plus a warning for each folder the lock does not name.
+#[allow(dead_code)]
 pub fn check_installed(root: &Path) -> Vec<Finding> {
     let error = |refusal| Finding { refusal, severity: Severity::Error };
     let modules = match installed_modules(root) {
@@ -499,18 +508,21 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
     findings
 }
 
+#[allow(dead_code)]
 pub struct Placing<'a> {
     pub name: &'a str,
     pub manifest_text: &'a [u8],
     pub wasm: Option<&'a [u8]>,
 }
 
+#[allow(dead_code)]
 fn io_error(what: &str, path: &Path, e: std::io::Error) -> String {
     format!("cannot {what} {}: {e}", path.display())
 }
 
 /// Writes the module's folder beside its place as `.partial-<random>`, then
 /// swaps it in, so a reader never sees half a module.
+#[allow(dead_code)]
 pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String> {
     if !is_module_name(placing.name) {
         return Err(Refusal {
@@ -553,6 +565,7 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String
 }
 
 /// Removes every `lf-modules/.partial-*` folder and nothing else.
+#[allow(dead_code)]
 pub fn remove_partials(root: &Path) -> Result<(), String> {
     let base = root.join(MODULES_DIR);
     for (name, kind) in entries(&base, &format!("{MODULES_DIR}/")).map_err(|r| r.message)? {
@@ -567,6 +580,7 @@ pub fn remove_partials(root: &Path) -> Result<(), String> {
 
 /// Removes every module folder `keep` does not name, and every `.partial-*`
 /// folder. Returns the module names removed.
+#[allow(dead_code)]
 pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<String>, String> {
     remove_partials(root)?;
     let mut removed = Vec::new();
@@ -581,6 +595,7 @@ pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<Strin
 }
 
 /// Removes a module's folder, and its scope folder when that is left empty.
+#[allow(dead_code)]
 fn remove_module_folder(root: &Path, name: &str) -> std::io::Result<()> {
     let dir = module_dir(root, name);
     match std::fs::remove_dir_all(&dir) {
@@ -595,6 +610,7 @@ fn remove_module_folder(root: &Path, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     let mut lock = Lock::read(root)?.unwrap_or_default();
     let Some(removed) = lock.modules.remove(name) else {

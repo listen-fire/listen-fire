@@ -27,6 +27,7 @@ use crate::module_hosts::{Launch, Lease, ModuleProcess, Mount};
 use crate::project::Project;
 use crate::sources::Parsed;
 use crate::credential_calls::{Sending, Target, send};
+use crate::installed::{Installed, Refusal, installed_modules};
 use crate::oauth2::{Declaration, declarations_of};
 use crate::protocol::{Package, Speaker, shape_error};
 use crate::secrets::{Credential, Credentials, credential_for, install_of, signer_of};
@@ -148,6 +149,13 @@ pub struct ExternalManifest {
 pub const MODULE_RUNTIME: &str = "node 24";
 
 impl ExternalManifest {
+    /// A settings file of only `name:` and `component:`, every other field
+    /// its serde default.
+    pub fn of_component(name: &str, component: &str) -> ExternalManifest {
+        let fields: serde_yaml::Mapping = [("name", name), ("component", component)].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        serde_yaml::from_value(serde_yaml::Value::Mapping(fields)).expect("a name and a component are a whole settings file")
+    }
+
     /// First-party, or marked trusted in its install.
     pub fn is_trusted(&self) -> bool {
         self.trusted || self.module_name().is_some_and(|m| m.starts_with("@lf/"))
@@ -201,9 +209,39 @@ fn protocol_2() -> u64 {
 pub struct External {
     pub dir: PathBuf,
     pub manifest: ExternalManifest,
+    /// The module `lf.lock` pins under `lf-modules/`, which it runs instead
+    /// of a bundled component.
+    pub installed: Option<Installed>,
 }
 
 impl External {
+    /// An installed module no settings file points at.
+    fn of_installed(installed: Installed) -> External {
+        External { dir: installed.dir.clone(), manifest: ExternalManifest::of_component(&installed.external_name, &installed.name), installed: Some(installed) }
+    }
+
+    /// How it runs, as `listen-fire connect` lists it.
+    pub fn how(&self) -> String {
+        if let Some(installed) = &self.installed {
+            return format!("component {} {}, installed in lf-modules", installed.name, installed.locked.version);
+        }
+        match (&self.manifest.module, &self.manifest.component, &self.manifest.url) {
+            (Some(module), _, _) => format!("module {module}"),
+            (None, Some(component), _) => format!("component {component}"),
+            (None, None, Some(url)) => format!("at {url}"),
+            (None, None, None) => "command".to_string(),
+        }
+    }
+
+    fn points_at(&self, module: &str) -> bool {
+        self.manifest.component.as_deref() == Some(module)
+    }
+
+    /// Its folder's name under the externals folder.
+    fn folder(&self) -> String {
+        self.dir.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    }
+
     /// The package it is installed from (`module: "@lf/github"`), which a
     /// `connect` names it by. None for a module of the project's own (a
     /// `command:`, a `url:`, a local file `module: ./words.ts`), named by
@@ -223,9 +261,78 @@ impl External {
 }
 
 /// The adapters and plugin packages the host starts and calls over the
-/// protocol: every installed folder but the core modules.
+/// protocol: every settings file but the core modules', then each module
+/// `lf.lock` pins that no settings file points at. A settings file whose
+/// `component:` names a pinned module runs the pinned file.
 pub fn scan_externals(project: &Project) -> Result<Vec<External>, String> {
+    let mut found = settings_files(project)?;
+    let mut unpointed = Vec::new();
+    for installed in installed_modules(&project.root)? {
+        let names = ModuleNames { name: &installed.name, external_name: &installed.external_name };
+        match settings_file_among(&found, names) {
+            SettingsFile::Conflicts(refusal) => return Err(refusal.into()),
+            SettingsFile::PointsAt { .. } => {
+                for external in found.iter_mut().filter(|e| e.points_at(&installed.name)) {
+                    external.installed = Some(installed.clone());
+                }
+            }
+            SettingsFile::Absent => unpointed.push(External::of_installed(installed)),
+        }
+    }
+    found.extend(unpointed);
+    Ok(found)
+}
+
+fn settings_files(project: &Project) -> Result<Vec<External>, String> {
     Ok(scan_folders(&project.externals_dir)?.into_iter().filter(|e| e.manifest.kind != CORE_KIND).collect())
+}
+
+/// A module by its two names: as `lf.lock` names it, and as `connect` does.
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleNames<'a> {
+    pub name: &'a str,
+    pub external_name: &'a str,
+}
+
+/// What the project's settings files say of one module.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingsFile {
+    Absent,
+    /// A settings file's `component:` names it: `folder` under the externals folder.
+    PointsAt { folder: String },
+    /// A settings file runs it another way, or takes its external name.
+    Conflicts(Refusal),
+}
+
+/// Which settings file points at the module `names`, or conflicts with it.
+#[allow(dead_code)]
+pub fn settings_file_for(project: &Project, names: ModuleNames<'_>) -> Result<SettingsFile, String> {
+    Ok(settings_file_among(&settings_files(project)?, names))
+}
+
+fn settings_file_among(externals: &[External], names: ModuleNames<'_>) -> SettingsFile {
+    let mut found = SettingsFile::Absent;
+    for external in externals {
+        if external.points_at(names.name) {
+            if found == SettingsFile::Absent {
+                found = SettingsFile::PointsAt { folder: external.folder() };
+            }
+        } else if external.manifest.module_name() == Some(names.name) || external.manifest.name == names.external_name {
+            return SettingsFile::Conflicts(two_sources(names.name, external));
+        }
+    }
+    found
+}
+
+fn two_sources(name: &str, external: &External) -> Refusal {
+    let folder = external.folder();
+    Refusal {
+        code: "MODULE_TWO_SOURCES",
+        message: format!(
+            "{name} is installed in lf-modules/ and is also set up in externals/{folder}/{EXTERNAL_MANIFEST} as {}. Keep one: listen-fire remove {name}, or delete externals/{folder}.",
+            external.how()
+        ),
+    }
 }
 
 /// The core modules run as processes (`kind: core`) installed in `dir`,
@@ -271,7 +378,7 @@ fn scan_folders(externals_dir: &Path) -> Result<Vec<External>, String> {
         if reaches != 1 {
             return Err(format!("{}: an external needs exactly one of `command`, `url`, `module` or `component`", file.display()));
         }
-        found.push(External { dir, manifest });
+        found.push(External { dir, manifest, installed: None });
     }
     Ok(found)
 }
@@ -733,6 +840,10 @@ fn per_request_limits_refusal(external: &External, limits: &crate::limiter::Modu
 /// The package an external serves, for a refusal to name: its built-in
 /// module's folder in the release's bundle, else its own folder.
 fn package_of(external: &External) -> Option<Package> {
+    // The bundled package beside an installed module is another version.
+    if external.installed.is_some() {
+        return None;
+    }
     let bundled = external.manifest.module_name().and_then(bundled_module).map(PathBuf::from);
     Package::in_dir(bundled.as_deref().unwrap_or(&external.dir))
 }
@@ -1060,7 +1171,10 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
         static LOADED: std::cell::RefCell<HashMap<String, Rc<ComponentModule>>> = std::cell::RefCell::default();
     }
     let name = &external.manifest.name;
-    let declared = DeclaredComponent::of(name, component)?;
+    let declared = match &external.installed {
+        Some(installed) => DeclaredComponent::installed(installed.verify()?),
+        None => DeclaredComponent::of(name, component)?,
+    };
     let base_url_fields: Vec<&str> = CONFIGURATION_FIELDS.iter().filter(|(_, read_as)| *read_as == ReadAs::ReachableBaseUrl).map(|(field, _)| *field).collect();
     let own_base_urls = config.credentials.iter().filter(|credential| credential.external == *name).flat_map(|credential| {
         let mut fields = crate::secret_stores::current_fields(credential);
@@ -1115,8 +1229,8 @@ pub fn cache_dir() -> Option<PathBuf> {
     })
 }
 
-/// What a built-in module's package declares of its component
-/// (`"lf": { "component", "reaches" }`).
+/// What a module declares of its component: a built-in module's package
+/// (`"lf": { "component", "reaches" }`), or an installed module's manifest.
 #[cfg(feature = "wasm")]
 struct DeclaredComponent {
     path: PathBuf,
@@ -1125,6 +1239,11 @@ struct DeclaredComponent {
 
 #[cfg(feature = "wasm")]
 impl DeclaredComponent {
+    /// An installed module's file, once its folder matches `lf.lock`.
+    fn installed(ready: crate::installed::Ready) -> DeclaredComponent {
+        DeclaredComponent { path: ready.wasm, reaches: ready.reaches }
+    }
+
     /// `component` (`@lf/airtable`) in the release's modules: the file its
     /// package names, which must be built. Running never builds it.
     fn of(external: &str, component: &str) -> Result<DeclaredComponent, String> {
@@ -1349,7 +1468,7 @@ mod tests {
     #[cfg(not(feature = "wasm"))]
     #[test]
     fn a_build_without_wasm_refuses_a_component_by_name() {
-        let external = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: airtable\ncomponent: \"@lf/airtable\"\n").unwrap() };
+        let external = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: airtable\ncomponent: \"@lf/airtable\"\n").unwrap(), installed: None };
         let config = ComponentConfig { base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1) };
         let refusal = component_reach(&external, "@lf/airtable", config).err().unwrap();
         assert_eq!(refusal, "external \"airtable\": this build of listen-fire has no WebAssembly support");
@@ -1366,7 +1485,7 @@ mod tests {
     fn a_component_whose_limits_count_each_request_is_refused_by_name() {
         let limits = crate::limiter::module_limits_of(&Js::parse(br#"{"hostLimits":true}"#).unwrap()).unwrap();
         assert!(limits.per_request);
-        let as_component = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: acme\ncomponent: \"@lf/acme\"\n").unwrap() };
+        let as_component = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: acme\ncomponent: \"@lf/acme\"\n").unwrap(), installed: None };
         assert_eq!(
             per_request_limits_refusal(&as_component, &limits).unwrap(),
             "external \"acme\": @lf/acme limits each request to its provider (`hostLimits`), which a WebAssembly module cannot ask listen-fire for yet: install it as `module: \"@lf/acme\"`"
@@ -1386,7 +1505,7 @@ mod tests {
 
     fn installed(name: &str, kind: &str, module: Option<&str>) -> External {
         let yaml = format!("name: {name}\nkind: {kind}\n{}", module.map_or("url: http://127.0.0.1:1/\n".to_string(), |m| format!("module: \"{m}\"\n")));
-        External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str(&yaml).unwrap() }
+        External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str(&yaml).unwrap(), installed: None }
     }
 
     #[test]
@@ -1445,6 +1564,162 @@ mod tests {
         assert_eq!(Js::Obj(listen).to_json(), format!(r#"{{"listenSettingsBecome":{declared}}}"#));
         let unknown_op = Js::parse(br#"{ "listenSettingsBecome": { "path": ["N"], "aliases": ["n"], "keys": { "events": { "hop": 0, "field": "Reason", "op": "within" } } } }"#).unwrap();
         assert!(listen_declarations(&unknown_op).unwrap_err().starts_with("listenSettingsBecome: unknown variant `within`"));
+    }
+
+    mod installed_modules {
+        use super::*;
+        use crate::installed::{Lock, Locked, Placing, place_module};
+        use sha2::{Digest, Sha256};
+
+        const AIRTABLE: &str = "@lf/airtable";
+
+        fn temp_root() -> PathBuf {
+            let root = std::env::temp_dir().join(format!("lf-discovery-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).unwrap();
+            root
+        }
+
+        /// `@lf/airtable` pinned in lf.lock with `pinned`'s checksum.
+        fn lock_airtable(root: &Path, pinned: &[u8]) -> Locked {
+            let locked = Locked {
+                version: "0.14.0".into(),
+                range: "0.14".into(),
+                source: "ghcr.io/listen-fire/modules/airtable".into(),
+                digest: "sha256:aa".into(),
+                checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(pinned)))),
+                manifest: serde_json::json!({
+                    "name": AIRTABLE, "version": "0.14.0", "protocol": 2,
+                    "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]
+                }),
+            };
+            let mut lock = Lock::default();
+            lock.modules.insert(AIRTABLE.into(), locked.clone());
+            lock.write(root).unwrap();
+            locked
+        }
+
+        fn place_airtable(root: &Path, locked: &Locked, wasm: &[u8]) {
+            let manifest_text = serde_json::to_vec(&locked.manifest).unwrap();
+            place_module(root, Placing { name: AIRTABLE, manifest_text: &manifest_text, wasm: Some(wasm) }).unwrap();
+        }
+
+        fn settings_file(root: &Path, folder: &str, yaml: &str) {
+            let dir = root.join("externals").join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(EXTERNAL_MANIFEST), yaml).unwrap();
+        }
+
+        const NAMES: ModuleNames<'static> = ModuleNames { name: AIRTABLE, external_name: "airtable" };
+
+        #[test]
+        fn a_project_without_a_lock_file_scans_as_before() {
+            let root = temp_root();
+            settings_file(&root, "acme", "name: acme\nurl: http://127.0.0.1:1/\n");
+            let found = scan_externals(&test_project(&root)).unwrap();
+            assert_eq!(found.iter().map(|e| e.manifest.name.as_str()).collect::<Vec<_>>(), ["acme"]);
+            assert!(found[0].installed.is_none());
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn an_installed_module_is_an_external_named_as_connect_names_it() {
+            let root = temp_root();
+            let locked = lock_airtable(&root, b"wasm");
+            place_airtable(&root, &locked, b"wasm");
+            let found = scan_externals(&test_project(&root)).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].manifest.name, "airtable");
+            assert_eq!(found[0].manifest.component.as_deref(), Some(AIRTABLE));
+            assert_eq!(found[0].connect_name(), "`@lf/airtable`");
+            assert_eq!(found[0].installed.as_ref().map(|i| i.name.as_str()), Some(AIRTABLE));
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn a_settings_file_naming_an_installed_component_runs_the_installed_file() {
+            let root = temp_root();
+            let locked = lock_airtable(&root, b"wasm");
+            place_airtable(&root, &locked, b"wasm");
+            settings_file(&root, "airtable", "name: airtable\ncomponent: \"@lf/airtable\"\n");
+            let found = scan_externals(&test_project(&root)).unwrap();
+            assert_eq!(found.len(), 1, "one external, not two");
+            assert_eq!(found[0].dir, root.join("externals").join("airtable"));
+            assert_eq!(found[0].installed.as_ref().map(|i| i.locked.version.as_str()), Some("0.14.0"));
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn a_module_served_another_way_and_installed_is_refused_by_name() {
+            let root = temp_root();
+            lock_airtable(&root, b"wasm");
+            settings_file(&root, "airtable", "name: airtable\nmodule: \"@lf/airtable\"\n");
+            let refusal = scan_externals(&test_project(&root)).err().unwrap();
+            assert!(refusal.contains("(MODULE_TWO_SOURCES)"), "{refusal}");
+            assert!(refusal.contains("externals/airtable/lf-external.yaml"), "{refusal}");
+            assert!(refusal.contains("listen-fire remove @lf/airtable"), "{refusal}");
+            assert_eq!(
+                refusal,
+                "@lf/airtable is installed in lf-modules/ and is also set up in externals/airtable/lf-external.yaml as module @lf/airtable. Keep one: listen-fire remove @lf/airtable, or delete externals/airtable. (MODULE_TWO_SOURCES)"
+            );
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn a_settings_file_taking_the_installed_modules_name_is_refused() {
+            let root = temp_root();
+            lock_airtable(&root, b"wasm");
+            settings_file(&root, "crm", "name: airtable\nurl: http://x\n");
+            let refusal = scan_externals(&test_project(&root)).err().unwrap();
+            assert!(refusal.contains("(MODULE_TWO_SOURCES)"), "{refusal}");
+            assert!(refusal.contains("externals/crm/lf-external.yaml as at http://x."), "{refusal}");
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn settings_file_for_says_which_settings_file_points_at_a_module() {
+            let root = temp_root();
+            let project = test_project(&root);
+            assert_eq!(settings_file_for(&project, NAMES).unwrap(), SettingsFile::Absent);
+            settings_file(&root, "airtable", "name: airtable\ncomponent: \"@lf/airtable\"\n");
+            assert_eq!(settings_file_for(&project, NAMES).unwrap(), SettingsFile::PointsAt { folder: "airtable".into() });
+            settings_file(&root, "airtable", "name: airtable\nmodule: \"@lf/airtable\"\n");
+            match settings_file_for(&project, NAMES).unwrap() {
+                SettingsFile::Conflicts(refusal) => assert_eq!(refusal.code, "MODULE_TWO_SOURCES"),
+                other => panic!("expected a conflict, got {other:?}"),
+            }
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[cfg(feature = "wasm")]
+        fn reach_refusal(root: &Path) -> String {
+            let project = test_project(root);
+            let found = scan_externals(&project).unwrap();
+            match reach(&project, &found[0], &Vec::new()) {
+                Ok(_) => panic!("expected a refusal"),
+                Err(refusal) => refusal,
+            }
+        }
+
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn a_missing_installed_module_is_refused_only_when_started() {
+            let root = temp_root();
+            lock_airtable(&root, b"wasm");
+            let refusal = reach_refusal(&root);
+            assert!(refusal.ends_with("(MODULE_NOT_INSTALLED)"), "{refusal}");
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn an_altered_installed_file_is_refused_before_it_is_loaded() {
+            let root = temp_root();
+            let locked = lock_airtable(&root, b"the pinned file");
+            place_airtable(&root, &locked, b"another file");
+            let refusal = reach_refusal(&root);
+            assert!(refusal.ends_with("(MODULE_CHECKSUM_MISMATCH)"), "{refusal}");
+            std::fs::remove_dir_all(&root).ok();
+        }
     }
 
     #[test]

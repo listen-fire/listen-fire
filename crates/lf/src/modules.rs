@@ -126,7 +126,7 @@ fn scratch_external(reference: &str) -> Result<(External, std::path::PathBuf), S
     let dir = std::env::temp_dir().join(format!("lf-modules-show-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let manifest: ExternalManifest = serde_yaml::from_str(&format!("name: {name}\nmodule: {}\n", serde_json::Value::String(reference.into()))).map_err(|e| e.to_string())?;
-    Ok((External { dir: dir.clone(), manifest }, dir))
+    Ok((External { dir: dir.clone(), manifest, installed: None }, dir))
 }
 
 async fn read_module(project: &Project, reference: &str, external: &External, credentials: &Credentials, installed: bool) -> Result<Summary, String> {

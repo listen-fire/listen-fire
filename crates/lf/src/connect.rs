@@ -79,12 +79,7 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
     let mut modules = Vec::new();
     for external in &installed {
         let name = &external.manifest.name;
-        let how = match (&external.manifest.module, &external.manifest.component, &external.manifest.url) {
-            (Some(module), _, _) => format!("module {module}"),
-            (None, Some(component), _) => format!("component {component}"),
-            (None, None, Some(url)) => format!("at {url}"),
-            (None, None, None) => "command".to_string(),
-        };
+        let how = external.how();
         let install = install_of(&credentials, name);
         let install_text = match install {
             Some(install) => format!("install set up ({})", install.name),
@@ -765,7 +760,7 @@ async fn install_external(project: &Project, reference: &str, interview: &mut In
     let path = dir.join(EXTERNAL_MANIFEST);
     std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     let manifest: ExternalManifest = serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(External { dir, manifest })
+    Ok(External { dir, manifest, installed: None })
 }
 
 fn yaml_scalar(text: &str) -> String {
@@ -799,6 +794,31 @@ mod tests {
         assert_eq!(external_name_of("@acme/hubspot"), "hubspot");
         assert_eq!(external_name_of("@lf/google-sheets"), "google_sheets");
         assert_eq!(external_name_of("./mods/crm/"), "crm");
+    }
+
+    #[test]
+    fn find_external_finds_an_installed_module_by_its_name() {
+        let root = std::env::temp_dir().join(format!("lf-connect-installed-{}", uuid::Uuid::new_v4()));
+        crate::init::run(&root, &mut Vec::new()).unwrap();
+        let manifest = serde_json::json!({"name": "@lf/airtable", "version": "0.14.0", "protocol": 2, "runs": "component"});
+        let mut lock = crate::installed::Lock::default();
+        let locked = crate::installed::Locked {
+            version: "0.14.0".into(),
+            range: "0.14".into(),
+            source: "ghcr.io/listen-fire/modules/airtable".into(),
+            digest: "sha256:aa".into(),
+            checksum: Some("sha256:bb".into()),
+            manifest,
+        };
+        lock.modules.insert("@lf/airtable".into(), locked);
+        lock.write(&root).unwrap();
+        let project = crate::project::load_project(&root).unwrap();
+        let externals_before = std::fs::read_dir(&project.externals_dir).map(|d| d.count()).unwrap_or(0);
+        let found = find_external(&project, "@lf/airtable").unwrap().expect("the installed module");
+        assert_eq!(found.manifest.name, "airtable");
+        assert_eq!(found.installed.map(|i| i.name), Some("@lf/airtable".to_string()));
+        assert_eq!(std::fs::read_dir(&project.externals_dir).map(|d| d.count()).unwrap_or(0), externals_before, "nothing is written under externals/");
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
