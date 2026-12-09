@@ -630,6 +630,26 @@ mod tests {
         assert!(library.iter().any(|(m, past)| m.starts_with("\"lib/a\" line 5:") && !*past), "{library:#?}");
     }
 
+    /// `Decide`, as the run's own text declares it, takes `a` or `b`; the
+    /// record's `Stage` is now `b` or `c`. A fire runs the project's current
+    /// `Decide`, which the engine judges the values against, so at a resume
+    /// the old declaration judges neither the argument types nor their
+    /// number; that the function is there still checks.
+    const FIRE_STAGE: &str = "type S = <\"a\" | \"b\">\nfunction Decide(x: <S>) {\n  return x\n}\nfunction m() {\n  r = c-[:Companies]->\n  fire Decide(r.Stage)\n  fire Decide(r.Stage, 1)\n  fire Nosuch(1)\n}\n";
+
+    #[test]
+    fn a_fire_s_arguments_are_not_held_to_the_old_declaration_at_a_resume() {
+        let codes_on = |found: &Json, line: usize| errors(found).into_iter().filter(|(_, l, _)| *l == line).map(|(code, _, _)| code).collect::<Vec<_>>();
+        let ordinary = answer(FIRE_STAGE, None);
+        assert_eq!(codes_on(&ordinary, 9), [crate::codes::CALL_ARG_TYPE], "{ordinary:#}");
+        assert!(codes_on(&ordinary, 10).contains(&crate::codes::CALL_ARITY.to_string()), "{ordinary:#}");
+        let resumed = answer(FIRE_STAGE, Some(past(&[[8, 3]])));
+        assert_eq!(codes_on(&resumed, 9), Vec::<String>::new(), "{resumed:#}");
+        assert_eq!(codes_on(&resumed, 10), Vec::<String>::new(), "{resumed:#}");
+        assert_eq!(codes_on(&resumed, 11), codes_on(&ordinary, 11), "a fire of nothing is refused all the same: {resumed:#}");
+        assert!(!codes_on(&resumed, 11).is_empty(), "{resumed:#}");
+    }
+
     /// Every example program, and a few that check clean against this
     /// module's catalog (so the walk reaches past `connect`), answers
     /// through the JSON entry with no `resume` exactly as `check_answer`

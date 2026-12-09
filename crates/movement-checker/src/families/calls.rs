@@ -1795,6 +1795,14 @@ impl Checker<'_> {
             };
             self.record_node(call.span, scope, what);
         }
+        // At a resume the text checked is the run's own, older one, and a
+        // fire starts a run of the function as the CURRENT text declares it,
+        // which judges the values when the fire runs (and part 3's report
+        // ahead of it). The old declaration is the wrong judge either way:
+        // its parameters bind nothing here. The arguments are still checked
+        // in their own right, and what they hand over is still noted.
+        let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
+        let (names, params) = if judged_by_old { (None, None) } else { (names, params) };
         self.check_argument_bindings(&call.callee, &call.args, names.as_deref(), call.span, false);
         // A plugin's argument values are held to what it declares it takes.
         let plugin = match self.scopes.resolve(scope, &callee) {
@@ -1904,8 +1912,11 @@ impl Checker<'_> {
                 Reach::Fired => self.reach_movement(id),
             }
             let params = self.movement_declared_params(id);
+            // A fire at a resume: see `check_call_as`.
+            let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
             if let Some(params) = &params
                 && params.len() != count
+                && !judged_by_old
             {
                 self.report(codes::CALL_ARITY, format!("'{}' takes {} argument{}, got {count}", call.callee, params.len(), plural(params.len())), call.span);
             }
