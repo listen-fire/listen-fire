@@ -8,6 +8,7 @@
 #[path = "support/places.rs"]
 mod places;
 use places::*;
+use movement_parser::catalog::types::CatalogSnapshot;
 
 /// The one diagnostic `source` says.
 fn once(what: &str, source: &str) -> Diagnostic {
@@ -123,4 +124,108 @@ fn every_form_of_fail_takes_text() {
         let codes: Vec<String> = told(&slot(body)).into_iter().map(|d| d.code).filter(|c| c != "MOV_FOLD_NEEDS_ORDER").collect();
         assert_eq!(codes, Vec::<String>::new(), "{body}");
     }
+}
+
+/// Text written over lines, or a call whose parentheses span a line: the
+/// parentheses stay and only the callee goes, since outside parentheses a
+/// line break ends the slot. With LF and with CRLF, and a comment inside.
+#[test]
+fn text_from_over_lines_keeps_its_parentheses() {
+    for (body, after) in [
+        ("  s = Text.from(\n    t\n  )", "  s = (\n    t\n  )"),
+        ("  s = Text.from(\n    t\n  ) == \"a\"", "  s = (\n    t\n  ) == \"a\""),
+        ("  s = Text.from(t\n  )", "  s = (t\n  )"),
+        ("  s = Text.from(\n    t # the note\n  )", "  s = (\n    t # the note\n  )"),
+        ("  s = Text.from(\n    # the note\n    t ?? \"a\"\n  ) == \"b\"", "  s = (\n    # the note\n    t ?? \"a\"\n  ) == \"b\""),
+    ] {
+        for eol in ["\n", "\r\n"] {
+            let source = slot(body).replace('\n', eol);
+            let d = once(body, &source);
+            assert_eq!(d.code, "MOV_V5_SPELLING", "{body}");
+            assert!(is_safe(&d), "{body}: {}", d.message);
+            let fixed = applied(&source, &d);
+            assert_eq!(fixed, slot(after).replace('\n', eol), "{body} ({eol:?})");
+            assert_eq!(told(&fixed), vec![], "{body} ({eol:?}):\n{fixed}");
+        }
+    }
+    // On one line the parentheses go where nothing around reads them.
+    let source = slot("  s = Text.from(t) # the note");
+    assert_eq!(applied(&source, &once("one line", &source)), slot("  s = t # the note"));
+}
+
+/// An option keeps its type when the call around it goes: a comparison with
+/// text outside its options is then refused, so the rewrite is asked, and
+/// the message prints the interpolation that writes it as plain text, which
+/// checks clean where the value itself would not.
+#[test]
+fn text_from_of_an_option_is_asked_and_says_the_value_keeps_its_type() {
+    let body = "  co-[o:Orders]-> {\n    if (Text.from(o.Status) == \"closed\") {\n      x = 1\n    }\n  }";
+    let source = slot(body);
+    let d = once(body, &source);
+    assert_eq!(d.code, "MOV_V5_SPELLING");
+    assert!(!is_safe(&d), "{}", d.message);
+    assert_eq!(
+        d.message,
+        "the retired spelling `Text.from` of an option is written `o.Status`; the value keeps its type, so it is then refused in a comparison with text outside its options, and `\"${o.Status}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it"
+    );
+    let interpolated = source.replace("Text.from(o.Status)", "\"${o.Status}\"");
+    assert_eq!(told(&interpolated), vec![], "{interpolated}");
+    let fixed = applied(&source, &d);
+    assert_eq!(fixed, source.replace("Text.from(o.Status)", "o.Status"));
+    assert_eq!(told(&fixed).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    // Plain text is its own text: unasked.
+    let source = slot("  co-[o:Orders]-> {\n    if (Text.from(o.Note) == \"closed\") {\n      x = 1\n    }\n  }");
+    let d = once("text", &source);
+    assert!(is_safe(&d), "{}", d.message);
+    assert_eq!(told(&applied(&source, &d)), vec![]);
+}
+
+/// A JSON value is refused as every function refuses one, once: no
+/// retirement is said of it and no conversion is printed.
+#[test]
+fn text_from_of_json_is_the_opaque_value_rule_s_alone() {
+    for body in ["  s = Text.from(j)", "  s = \"${Text.from(j)}\"", "  co-[o:Orders]-> {\n    s = Text.from(o.Data)\n  }", "  x = co-[o:Orders WHERE Text.from(o.Data) == \"a\"]->"] {
+        let codes: Vec<String> = told(&slot(body)).into_iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["MOV_JSON_OPAQUE"], "{body}");
+    }
+}
+
+/// Inside interpolation: one diagnostic, and the fix gives text that checks
+/// clean.
+#[test]
+fn text_from_inside_interpolation_is_respelled_in_place() {
+    for (body, after) in [
+        ("  s = \"${Text.from(n)} left\"", "  s = \"${Number.toText(n)} left\""),
+        ("  s = \"é😀 ${Text.from(t)}\"", "  s = \"é😀 ${t}\""),
+    ] {
+        let source = slot(body);
+        let d = once(body, &source);
+        assert!(is_safe(&d), "{body}: {}", d.message);
+        let fixed = applied(&source, &d);
+        assert_eq!(fixed, slot(after), "{body}");
+        assert_eq!(told(&fixed), vec![], "{body}:\n{fixed}");
+    }
+}
+
+/// `File.from` inside a write's body, as the reference writes it
+/// (`File: File.from(digest, "text")`), given a number: refused once, the
+/// fix applied checks clean.
+#[test]
+fn file_from_in_a_write_body_takes_text() {
+    const MAIL: &str = r#"{"adapters":{"mail":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
+      "Message":{"properties":{"Subject":"text","File":"file"},"edges":{}}},
+      "collections":{"Messages":{"target":"Message","readable":false}},
+      "writableRoots":{"Message":{"fields":{"Subject":"text","File":"file"},"resultShape":{"externalId":"text"}}}}}}
+    },"credentials":{},"plugins":{}}"#;
+    let told = |source: &str| check_source(source, &CatalogSnapshot::load(MAIL).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    let program = |content: &str| format!("import {{ mail }} from adapters\nma = connect mail\nfunction go(digest: <number>) {{\n  m = write ma-[:Messages]-> {{ Subject: \"a\", File: File.from({content}, \"text\") }}\n  return m\n}}\n");
+    let source = program("digest");
+    let found = told(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, "MOV_BUILTIN_ARG_TYPE");
+    assert_eq!(found[0].message, "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(digest), \"text\")`");
+    assert!(is_safe(&found[0]));
+    let fixed = applied(&source, &found[0]);
+    assert_eq!(fixed, program("Number.toText(digest)"));
+    assert_eq!(told(&fixed), vec![], "{fixed}");
 }

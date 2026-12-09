@@ -1663,6 +1663,8 @@ fn text_from_is_respelled_by_what_it_is_given() {
         // A nested call as the argument is left as it is written.
         ("  s = Text.from(Number.sum(xs))", "  s = Number.toText(Number.sum(xs))", true),
         ("  s = Text.from(Text.upper(t))", "  s = Text.upper(t)", true),
+        // A date and time's text is text: the value itself, unasked.
+        ("  s = Text.from(DateTime.toIso(stamp))", "  s = DateTime.toIso(stamp)", true),
         // Parentheses stay where an operator around the call would read the
         // argument otherwise.
         ("  s = Text.from(t ?? \"a\") == \"b\"", "  s = (t ?? \"a\") == \"b\"", true),
@@ -1710,6 +1712,9 @@ fn text_from_twice_and_nested_upgrade_together() {
         ("  s = Text.from(Text.from(n))", "  s = Number.toText(n)"),
         ("  s = Text.from(Text.from(Text.from(day)))", "  s = Date.format(day, \"YYYY-MM-DD\")"),
         ("  s = map(xs, (x) => Text.from(x))", "  s = map(xs, (x) => Number.toText(x))"),
+        // Under `--all`, a date and time handed to `File.from` through the
+        // retired call ends as its UTC text.
+        ("  f = File.from(Text.from(stamp), \"text\")", "  f = File.from(DateTime.toIso(stamp), \"text\")"),
     ] {
         assert_eq!(all_applied(before), after, "{before}");
         assert_eq!(errors(after), vec![], "{after}");
@@ -1730,9 +1735,9 @@ fn text_from_of_what_has_no_text_of_its_own_is_said_with_no_fix() {
         assert_eq!(found[0].message, format!("{replaced}, and {what}"), "{body}");
         assert!(found[0].fix.is_none(), "{body}");
     }
-    // A JSON value is given a type first: the opaque value rule says so too.
-    assert_eq!(codes("  s = Text.from(j)"), vec!["MOV_V5_SPELLING", "MOV_JSON_OPAQUE"]);
-    assert!(refused("  s = Text.from(j)").message.ends_with("and this is a JSON value: it is a plain value, a list or a record, so it must be given a type before a function can read it") || refused("  s = Text.from(j)").message.contains("must be given a type"));
+    // A JSON value gets no conversion: the opaque value rule refuses it, as
+    // it does for every function, and no retirement is said of it.
+    assert_eq!(codes("  s = Text.from(j)"), vec!["MOV_JSON_OPAQUE"]);
     // `ai`'s answer has no type: the text of each type it may hold.
     let body = "  w = ai(\"a word\")\n  s = Text.from(w)";
     let d = refused(body);
@@ -1771,6 +1776,12 @@ fn file_from_and_fail_take_text() {
             "  if (n > 1) {\n    fail(stamp)\n  }",
             "  if (n > 1) {\n    fail(DateTime.toIso(stamp))\n  }",
             "fail takes text, and this is a date and time: write it as text first — `fail(DateTime.toIso(stamp))`; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it",
+            false,
+        ),
+        (
+            "  f = File.from(stamp, \"text\")",
+            "  f = File.from(DateTime.toIso(stamp), \"text\")",
+            "File.from takes text, and this is a date and time: write it as text first — `File.from(DateTime.toIso(stamp), \"text\")`; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it",
             false,
         ),
         ("  if (n > 1) {\n    fail(Number.smallest(xs))\n  }", "  if (n > 1) {\n    fail(Number.toText(Number.smallest(xs)))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(Number.smallest(xs)))`", true),

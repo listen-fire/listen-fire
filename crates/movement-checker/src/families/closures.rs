@@ -807,7 +807,7 @@ impl Checker<'_> {
             Some(if fix.safe { json!({ "edits": edits, "safe": true }) } else { json!({ "edits": edits }) })
         });
         let span = op.span;
-        self.respelled.insert(crate::families::typed_spelling::span_key(&span), crate::families::typed_spelling::Respelled { span, message, fix });
+        self.respelled.insert(crate::families::typed_spelling::span_key(&span), crate::families::typed_spelling::Respelled::Said { message, fix });
     }
 
     /// A typed sort's key, which answers `answers` for each member, held to

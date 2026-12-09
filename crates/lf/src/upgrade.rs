@@ -829,9 +829,9 @@ mod tests {
     #[test]
     fn text_from_is_rewritten_across_crlf_and_wide_characters() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let source = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Text.from(n), Text.from(Text.from(b))]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  return [s, f, u]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let source = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Text.from(n), Text.from(Text.from(b))]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  v = Text.from(\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        let want = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Date.format(\r\n    d, \"YYYY-MM-DD\"\r\n  )\r\n  return [s, f, u]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let want = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Date.format(\r\n    d, \"YYYY-MM-DD\"\r\n  )\r\n  v = (\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         assert_eq!(upgraded.source, want);
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         let fail = as_text("  if (n > 1) {\r\n    fail(\"é😀\" == t ? n : 2)\r\n  }\r\n  return 1").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
@@ -853,6 +853,58 @@ mod tests {
         assert_eq!(upgraded.source, as_text("  s = DateTime.toIso(dt)\n  return s"));
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    const KEPT: &str = r#"{"adapters":{
+      "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+        "Order":{"properties":{"Status":{"kind":"enum","options":["open","paid"]},"Note":"text",
+          "Zone":{"kind":"owned","name":"Zone","owner":"shop","format":"timeZone"}},"edges":{}}},
+        "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
+    },"credentials":{},"plugins":{"tz":{"args":["zone"],"requiredArgs":["zone"],
+      "argTypes":{"zone":{"kind":"owned","name":"Zone","owner":"mail","format":"timeZone"}},"output":{"kind":"value","type":"text"}}}}"#;
+
+    fn kept(body: &str) -> String {
+        format!("import {{ shop }} from adapters\nimport {{ tz }} from plugins\nco = connect shop\nfunction go(o: <co-[:Orders]->>) {{\n{body}\n  return 1\n}}\n")
+    }
+
+    /// An option or an owned value keeps its type when the retired call
+    /// around it goes: compared with text outside its options, or handed to
+    /// a plugin that takes another owner's type, it is then refused where
+    /// the old call's text was taken. So the rewrite to the value itself is
+    /// asked: the unasked upgrade leaves the call and holds the pin, with
+    /// the interpolation that writes it as plain text printed (which checks
+    /// clean there); `--all` rewrites.
+    #[test]
+    fn text_from_of_an_option_or_an_owned_value_waits_for_all() {
+        let catalog = CatalogSnapshot::load(KEPT).unwrap();
+        // Every code a check says but the function's want of a listener.
+        let told = |source: &str| -> Vec<String> { check_text(source, &catalog, Some("0.16.5")).into_iter().map(|d| d.code).filter(|c| c != "MOV_LISTEN_MISSING").collect() };
+        let option = "the retired spelling `Text.from` of an option is written `o.Status`; the value keeps its type, so it is then refused in a comparison with text outside its options, and `\"${o.Status}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it";
+        let owned = "the retired spelling `Text.from` of an owned value is written `o.Zone`; the value keeps its type, so it is then refused where another owner's type is taken, as a plugin's argument may be, and `\"${o.Zone}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it";
+        for (body, value, message, after_all) in [
+            ("  if (Text.from(o.Status) == \"closed\") {\n    return 2\n  }", "o.Status", option, "MOV_ENUM_UNKNOWN_VALUE"),
+            ("  t = Text.from(o.Status)\n  if (t == \"closed\") {\n    return 2\n  }", "o.Status", option, "MOV_ENUM_UNKNOWN_VALUE"),
+            ("  p = tz(Text.from(o.Zone))", "o.Zone", owned, "MOV_CALL_ARG_TYPE"),
+        ] {
+            let source = kept(body);
+            assert_eq!(told(&source), ["MOV_V5_SPELLING"], "{body}");
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, source, "{body}");
+            let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(left, [message], "{body}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{body}");
+            let printed = source.replace(&format!("Text.from({value})"), &format!("\"${{{value}}}\""));
+            assert_eq!(told(&printed), Vec::<String>::new(), "{printed}");
+            // `--all` writes the value itself, which keeps its type.
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, source.replace(&format!("Text.from({value})"), value), "{body}");
+            assert_eq!(told(&upgraded.source), [after_all], "{body}");
+        }
+        // Plain text is its own text: rewritten unasked, and the pin moves.
+        let source = kept("  if (Text.from(o.Note) == \"closed\") {\n    return 2\n  }");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source.replace("Text.from(o.Note)", "o.Note"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
     /// A list given to `File.from` is joined by hand: nothing is rewritten

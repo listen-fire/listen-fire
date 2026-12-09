@@ -84,8 +84,9 @@ pub fn is_list_value(arg: &Expression, ty: Option<&Ty>) -> bool {
 /// read two ways.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OneValue {
-    /// Of one type the table names, and whether it may be absent.
-    Of { of: MemberType, may_be_absent: bool },
+    /// Of one type the table names, whether it may be absent, and for text
+    /// whether it is text with a type of its own (`Kept`).
+    Of { of: MemberType, may_be_absent: bool, kept: Option<Kept> },
     /// A list (`is_list_value`), and what its members are.
     List(Members),
     /// A record, a held record, or (`dict`) a dict.
@@ -100,6 +101,45 @@ pub enum OneValue {
     Nothing,
     /// The checker could not type it.
     Untyped,
+}
+
+/// Text with a type of its own, which it keeps where it is read as itself
+/// rather than as the text a call wrote of it: an option of a set (a
+/// comparison with text outside the set is refused), or a value an owner
+/// checks (where another owner's type is taken, it is refused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Option,
+    Owned,
+}
+
+impl Kept {
+    /// As a message says it is: "an option", "an owned value".
+    pub fn one(self) -> &'static str {
+        match self {
+            Kept::Option => "an option",
+            Kept::Owned => "an owned value",
+        }
+    }
+
+    /// Where keeping its type refuses it, where its text was taken.
+    pub fn refused(self) -> &'static str {
+        match self {
+            Kept::Option => "in a comparison with text outside its options",
+            Kept::Owned => "where another owner's type is taken, as a plugin's argument may be",
+        }
+    }
+}
+
+/// What `ty` keeps as text: `None` for plain text (and anything else). A
+/// union keeps a type where any of its members does.
+pub fn kept(ty: &Ty) -> Option<Kept> {
+    match strip_absent(&unbranded(ty)) {
+        Ty::Enum { .. } => Some(Kept::Option),
+        Ty::Owned(_) => Some(Kept::Owned),
+        Ty::Union(each) => each.iter().find_map(kept),
+        _ => None,
+    }
 }
 
 impl OneValue {
@@ -132,7 +172,7 @@ pub fn one_value(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>) -> OneVal
     }
     let one = of_member(&ty);
     match one.kind {
-        MemberKind::Of(of) => OneValue::Of { of, may_be_absent: one.may_be_absent },
+        MemberKind::Of(of) => OneValue::Of { of, may_be_absent: one.may_be_absent, kept: kept(&ty) },
         MemberKind::Other(spelled) => OneValue::Other(spelled),
         MemberKind::Unknown => OneValue::Json,
         MemberKind::Nothing => OneValue::Nothing,

@@ -52,6 +52,11 @@ pub enum Found {
     Respell,
     /// A current-spelling call given the wrong kind of value.
     Misuse,
+    /// A retired call that another rule refuses for what it is given, as
+    /// every function given that value is (a JSON value, MOV_JSON_OPAQUE):
+    /// the parser's finding at `at` is withdrawn, so the call draws one
+    /// diagnostic.
+    Withdrawn,
     /// A current-spelling call in a shape this release refuses, which the
     /// parser reads as written (MOV_V5_SPELLING).
     OldShape,
@@ -477,6 +482,11 @@ fn parentheses(src: &Utf16, callee: At, at: At) -> Option<(usize, usize)> {
     Some((open, close))
 }
 
+/// Whether the text at `at` holds a line break.
+fn over_lines(src: &Utf16, at: At) -> bool {
+    src.units()[at.start..at.end].iter().any(|&u| u == u16::from(b'\n') || u == u16::from(b'\r'))
+}
+
 /// `text` (the call at `at`) with `edits` made, each an extent inside it.
 fn edited(src: &Utf16, at: At, edits: &[(At, &str)]) -> String {
     let mut edits = edits.to_vec();
@@ -721,9 +731,14 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     let written = src.text(call.callee.start, call.callee.end);
     let quoted = quotable(call.arg, src);
     let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None });
-    let OneValue::Of { of, may_be_absent } = *one else {
+    let OneValue::Of { of, may_be_absent, kept } = *one else {
         if *one == OneValue::Nothing {
             return None;
+        }
+        // A JSON value gets no conversion: the opaque value rule refuses it,
+        // as it does in every function, and says all there is to say.
+        if *one == OneValue::Json {
+            return Some(TypedSpelling { found: Found::Withdrawn, at: call.at, message: String::new(), fix: None, replaces_arity_of: None });
         }
         let explained = crate::families::members::value_explained(one, quoted.as_deref());
         return respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None);
@@ -736,12 +751,28 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
         // After the argument (its end is the call's even where the check
         // hoisted it), so a call over lines closes as it was written.
         Now::FunctionThen(f, then) => vec![(call.callee, movement_parser::surface::table::spell(f)), (At { start: call.arg.at().end, end: call.arg.at().end }, format!(", {then}"))],
-        // Its parentheses go too, where nothing around it reads it otherwise.
-        Now::Itself if is_primary(call.arg) || whole(src, call.at) => vec![(head, String::new()), (tail, String::new())],
+        // Its parentheses go too, where nothing around it reads it otherwise
+        // and they hold no line break, which outside them ends the slot.
+        Now::Itself if (is_primary(call.arg) || whole(src, call.at)) && !over_lines(src, call.at) => vec![(head, String::new()), (tail, String::new())],
         Now::Itself => vec![(call.callee, String::new())],
     };
     let printed = quoted.as_ref().map(|_| edited(src, call.at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()));
-    let (mut message, mut safe) = successor_said(&written, &format!("of {}", of.one()), successor, may_be_absent, printed.as_deref());
+    let kept = kept.filter(|_| successor.now == Now::Itself);
+    let of_what = kept.map_or_else(|| of.one(), |kept| kept.one());
+    let (mut message, mut safe) = successor_said(&written, &format!("of {of_what}"), successor, may_be_absent, printed.as_deref());
+    // An option or an owned value read as itself keeps its type, where the
+    // old call's text was plain text: asked.
+    if let Some(kept) = kept {
+        let interpolated = match quoted.as_deref().filter(|value| !value.contains('"')) {
+            Some(value) => format!("`\"${{{value}}}\"`"),
+            None => "interpolation (`\"${…}\"`)".to_string(),
+        };
+        message.push_str(&format!(
+            "; the value keeps its type, so it is then refused {}, and {interpolated} writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it",
+            kept.refused()
+        ));
+        safe = false;
+    }
     // A field read alone inside walk brackets can be handed to the module
     // that lists the records, which may compare it as the run does not; a
     // call never is (`walks::is_pure_predicate`).
@@ -1093,7 +1124,10 @@ impl Checker<'_> {
             }
             match f.found {
                 Found::Respell => {
-                    self.respelled.insert(span_key(&span), Respelled { span, message: f.message, fix });
+                    self.respelled.insert(span_key(&span), Respelled::Said { message: f.message, fix });
+                }
+                Found::Withdrawn => {
+                    self.respelled.insert(span_key(&span), Respelled::Withdrawn);
                 }
                 Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
                 Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
@@ -1111,27 +1145,34 @@ impl Checker<'_> {
     /// the type decides.
     pub fn spelling_diagnostic(&self, finding: &movement_parser::surface::SpellingFinding, path: Option<&str>) -> Diagnostic {
         match self.respelled.get(&span_key(&finding.span)) {
-            Some(typed) if finding.code == movement_parser::surface::SPELLING_CODE => {
-                let mut fix = typed.fix.clone();
+            Some(Respelled::Said { message, fix }) if finding.code == movement_parser::surface::SPELLING_CODE => {
+                let mut fix = fix.clone();
                 if self.binds_what_a_fix_must_not_meet(finding, path)
                     && let Some(fix) = fix.as_mut().and_then(|f| f.as_object_mut())
                 {
                     fix.remove("safe");
                 }
-                Diagnostic { fix, ..Diagnostic::error(&finding.code, typed.message.clone(), finding.span) }
+                Diagnostic { fix, ..Diagnostic::error(&finding.code, message.clone(), finding.span) }
             }
             _ => crate::diagnostic::of_spelling(&self.settled_spelling(finding, path)),
         }
     }
 }
 
-/// A typed respelling: the message and fix the parser's finding at `span`
-/// takes.
+/// A typed respelling of the parser's finding at a span.
 #[derive(Clone)]
-pub struct Respelled {
-    pub span: Span,
-    pub message: String,
-    pub fix: Option<serde_json::Value>,
+pub enum Respelled {
+    /// The finding takes this message and fix.
+    Said { message: String, fix: Option<serde_json::Value> },
+    /// Another rule refuses the call (`Found::Withdrawn`): the finding is
+    /// withdrawn.
+    Withdrawn,
+}
+
+impl Respelled {
+    pub fn withdrawn(&self) -> bool {
+        matches!(self, Respelled::Withdrawn)
+    }
 }
 
 // ── A walk's fields through its alias (design §2.5) ──
