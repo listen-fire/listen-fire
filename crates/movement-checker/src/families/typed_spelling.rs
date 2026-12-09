@@ -262,35 +262,37 @@ enum Place {
 
 /// The refusal of a list's length written as text's, and its remedy: the
 /// callee becomes `count`, the argument left as it is written (so the call
-/// printed is the author's own). `count` is a fold, which a walk's brackets
-/// do not push to a host, so inside them the fix is the author's to take; an
-/// older spelling there is the parser's finding at its name alone (a walk
-/// word), outside at the whole call.
+/// printed is the author's own). The fix is safe wherever it is written:
+/// `count` of a list answers what the old length of it did, a walk pushes
+/// neither to a host (each is evaluated by the run), and a listen's judge
+/// and a wait fold `count` as a run does. An older spelling inside walk
+/// brackets is the parser's finding at its name alone (a walk word), outside
+/// at the whole call.
 fn list_length(length: &Length<'_>, place: Place) -> TypedSpelling {
     let Length { at, callee, written, list } = length;
     let (at, callee) = (*at, *callee);
-    let fix = |safe| Some(TypedFix { at: callee, text: "count".into(), also: Vec::new(), safe });
+    let fix = Some(TypedFix { at: callee, text: "count".into(), also: Vec::new(), safe: true });
     let written_as = match list {
         Some(list) => format!("is written `count({list})`"),
         None => "is counted with `count`".to_string(),
     };
     match (*written == "Text.length", place) {
-        (true, place) => TypedSpelling {
+        (true, _) => TypedSpelling {
             found: Found::Misuse,
             at,
             message: match list {
                 Some(list) => format!("`Text.length` takes text; a list's length is `count({list})`"),
                 None => "`Text.length` takes text; a list is counted with `count`".to_string(),
             },
-            fix: fix(matches!(place, Place::Outside)),
+            fix,
             replaces_arity_of: None,
         },
-        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}"), fix: fix(true), replaces_arity_of: None },
+        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}"), fix, replaces_arity_of: None },
         (false, Place::InBrackets) => TypedSpelling {
             found: Found::Respell,
             at: callee,
             message: format!("inside walk brackets `{written}` of a list {written_as}, as it is outside them"),
-            fix: fix(false),
+            fix,
             replaces_arity_of: None,
         },
     }

@@ -686,11 +686,12 @@ mod tests {
         assert!(upgraded.remaining.iter().all(|d| d.code != "MOV_V5_SPELLING"), "{:?}", upgraded.remaining);
     }
 
-    /// The walk word `LENGTH` of text is rewritten to `Text.length` unasked;
-    /// of a list it is left with its diagnostic, which names `count(xs)`:
-    /// `count` lowers to a fold, not to the walk word's function.
+    /// The walk word `LENGTH` is rewritten unasked inside a walk's brackets
+    /// as outside them: of text to `Text.length`, of a list to `count`, the
+    /// argument as written (`count` of a list answers what the old length
+    /// did, and a walk pushes neither to a host).
     #[test]
-    fn a_walk_s_length_of_a_list_is_left_for_the_author() {
+    fn a_walk_s_length_of_a_list_is_counted_unasked() {
         const LISTS: &str = r#"{"adapters":{
           "store":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
             "Table":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"}},"edges":{}}},
@@ -699,9 +700,11 @@ mod tests {
         let catalog = CatalogSnapshot::load(LISTS).unwrap();
         let source = "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[t:Tables WHERE LENGTH(t.Name) > 1 AND LENGTH(t.Tags) > 0]->)\n}\n";
         let upgraded = upgrade_source(source, &catalog, false, "0.14.0");
-        assert_eq!(upgraded.source, source.replacen("LENGTH(", "Text.length(", 1));
-        let left: Vec<&str> = upgraded.remaining.iter().filter(|d| d.code == "MOV_V5_SPELLING").map(|d| d.message.as_str()).collect();
-        assert_eq!(left, ["inside walk brackets `LENGTH` of a list is written `count(t.Tags)`, as it is outside them"]);
+        assert_eq!(
+            upgraded.source,
+            "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[t:Tables WHERE Text.length(t.Name) > 1 AND count(t.Tags) > 0]->)\n}\n"
+        );
+        assert!(upgraded.remaining.iter().all(|d| d.code != "MOV_V5_SPELLING"), "{:?}", upgraded.remaining);
     }
 
     /// A list's length written as text's is counted unasked, the callee
@@ -734,27 +737,40 @@ mod tests {
         }
     }
 
-    /// A list's length inside a walk's brackets is the author's: the fix
-    /// is not applied unasked (`count` is a fold, which a walk's brackets do
-    /// not push to a host), and the pin is held; with `--all` the callee is
-    /// renamed and the argument left as written.
+    /// A list's length inside a walk's brackets is counted unasked, as it
+    /// is outside them: the callee renamed and the argument as written.
     #[test]
-    fn a_length_of_a_list_inside_brackets_is_renamed_only_when_asked() {
+    fn a_length_of_a_list_inside_brackets_is_counted_unasked() {
         const LISTS: &str = r#"{"adapters":{
           "store":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
             "Table":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"}},"edges":{}}},
             "collections":{"Tables":{"target":"Table"}},"writableRoots":{}}}}
         },"credentials":{},"plugins":{}}"#;
         let catalog = CatalogSnapshot::load(LISTS).unwrap();
+        let counted = "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[t:Tables WHERE count(t.Tags) > 1]->)\n}\n";
         for written in ["Text.length", "LENGTH", "length"] {
             let source = format!("import {{ store }} from adapters\ns = connect store\n\nfunction f() {{\n  return count(s-[t:Tables WHERE {written}(t.Tags) > 1]->)\n}}\n");
-            let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
-            assert_eq!(unasked.source, source, "{written}");
-            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{written}");
-            let asked = upgrade_source(&source, &catalog, true, "0.16.5");
-            assert_eq!(asked.source, source.replacen(&format!("{written}(t.Tags)"), "count(t.Tags)", 1), "{written}");
-            assert!(asked.remaining.is_empty(), "{written}: {:?}", asked.remaining);
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, counted, "{written}, all: {all}");
+                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+            }
         }
+    }
+
+    /// The rename lands on the callee in a file of CRLF line endings, and
+    /// after characters of more than one byte (and more than one UTF-16
+    /// unit) on the same line.
+    #[test]
+    fn a_length_of_a_list_is_counted_across_crlf_and_wide_characters() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = "function go(ys: <text[]>) {\r\n  label = \"é😀\"\r\n  n = Text.length(ys) + Text.length(\"é😀\") + Text.length(ys)\r\n  return n\r\n}\r\n";
+        let upgraded = upgrade_source(source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, "function go(ys: <text[]>) {\r\n  label = \"é😀\"\r\n  n = count(ys) + Text.length(\"é😀\") + count(ys)\r\n  return n\r\n}\r\n");
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        let wide = "function go(ys: <text[]>) {\r\n  n = \"é😀\" == \"x\" ? 0 : Text.length(ys)\r\n  return n\r\n}\r\n";
+        assert_eq!(upgrade_source(wide, &catalog, false, "0.16.5").source, "function go(ys: <text[]>) {\r\n  n = \"é😀\" == \"x\" ? 0 : count(ys)\r\n  return n\r\n}\r\n");
     }
 
     /// `fire` is reserved from 0.17, and a name called `fire` is renamed by

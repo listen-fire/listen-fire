@@ -145,8 +145,8 @@ fn a_list_s_length_membership_and_presence_follow_the_operand_s_type() {
 
 /// Inside walk brackets the walk word `LENGTH` of a list is written
 /// `count(xs)`, as it is outside them, and of text `Text.length(t)`. The
-/// list's fix is not marked safe: `count` lowers to a fold, not to the walk
-/// word's function, so `listen-fire upgrade` leaves it to the author.
+/// list's fix is safe, as outside: `count` of a list answers what the walk
+/// word's length of it did, and a walk pushes neither to a host.
 #[test]
 fn inside_a_walk_a_list_s_length_is_count() {
     let walk = |predicate: &str| format!("{HEAD5}function go(c: <chat-[:channel]->>, xs: <text[]>) {{\n  ms = c-[m:Messages WHERE {predicate}]->\n}}");
@@ -155,7 +155,7 @@ fn inside_a_walk_a_list_s_length_is_count() {
     assert_eq!(found[0].message, "inside walk brackets `LENGTH` of a list is written `count(m.Tags)`, as it is outside them");
     let fix = found[0].fix.as_ref().unwrap();
     assert_eq!(fix["edits"][0]["text"], "count");
-    assert_ne!(fix["safe"], serde_json::json!(true), "{fix}");
+    assert_eq!(fix["safe"], serde_json::json!(true), "{fix}");
     // The diagnostic names the walk word, as the parser's does; the fix
     // renames it, and leaves the argument as it is written.
     assert_eq!(found[0].span.end.col - found[0].span.start.col, "LENGTH".len());

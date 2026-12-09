@@ -135,10 +135,10 @@ fn refuse_closure_operands(typing: &mut Typing, builtin: &Builtin, whole: &Expre
 fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>], exprs: &[Expression]) {
     for (index, ty) in args.iter().enumerate() {
         let Some(param) = builtin.param_at(index) else { continue };
-        // A list given `Text.length` is the typed rewrite's refusal, which
-        // names `count` and has the fix: one diagnostic, not two (nor the
-        // record or opaque value rule's over what the list holds).
-        if builtin.name == "LENGTH" && exprs.get(index).is_some_and(|expr| crate::families::members::is_list_value(expr, ty.as_ref())) {
+        // The typed rewrite's refusal names the call that takes a list and
+        // has the fix: one diagnostic, not two (nor the record or opaque
+        // value rule's over what the list holds).
+        if param.list_respelled && exprs.get(index).is_some_and(|expr| crate::families::members::is_list_value(expr, ty.as_ref())) {
             continue;
         }
         // A dict is read for its keys and values, whose shapes it carries: it

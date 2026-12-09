@@ -9,14 +9,16 @@ use movement_parser::catalog::types::CatalogSnapshot;
 const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
   "Order":{"properties":{"Amount":"number","Note":"text","Data":"json","Scores":{"kind":"list","of":"number"},"Tags":{"kind":"list","of":"text"},
     "MaybeTags":{"kind":"maybeAbsent","of":{"kind":"list","of":"text"}},"Status":{"kind":"enum","options":["open","paid"]}},"edges":{"Items":{"target":"Order"}}}},
-  "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
+  "collections":{"Orders":{"target":"Order","listenable":true,"delivery":"connection"}},"writableRoots":{}}}}
 },"credentials":{},"plugins":{}}"#;
 
 const PRELUDE: &str = "import { shop } from adapters\nco = connect shop\n";
 const PARAMS: &str = "t: <text>, n: <number>, xs: <number[]>, ys: <text[]>, rs: <{ a: number }[]>, ls: <text[][]>, j: <json>";
 
-/// What a place that is not the one under test says of itself.
-const UNRELATED: [&str; 3] = ["MOV_LISTEN_EDGE_NOT_LISTENABLE", "MOV_LAZY_RETIRED", "MOV_WRITE_READ_ONLY_EDGE"];
+/// What a place that is not the one under test says of itself. `Orders`
+/// is listenable, so a listen's and a wait's rules on their WHERE are
+/// reached.
+const UNRELATED: [&str; 2] = ["MOV_LAZY_RETIRED", "MOV_WRITE_READ_ONLY_EDGE"];
 
 fn options() -> CheckOptions<'static> {
     CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }
@@ -103,7 +105,7 @@ fn a_list_given_text_length_is_refused_once_in_a_slot_with_its_own_argument_in_t
     for list in ["ys", "xs", "rs", "ls", "[]", "[\"a\", \"b\"]", "Text.sort(ys)", "co-[o:Orders]->", "co-[o:Orders]->.Tags", "co-[o:Orders]->.MaybeTags"] {
         let source = slot(&format!("  x = Text.length({list})"));
         let d = refused_once("slot", &source, list);
-        assert!(is_safe(&d), "{list}: outside walk brackets the fix keeps the meaning");
+        assert!(is_safe(&d), "{list}: the fix keeps the meaning");
         let fixed = applied(&source, &d);
         assert_eq!(fixed, source.replacen("Text.length(", "count(", 1), "{list}");
         assert_eq!(told(&fixed), vec![], "{list}: the remedy checks clean");
@@ -177,7 +179,7 @@ fn a_list_in_a_walk_s_brackets_and_in_every_head_is_refused_once_and_its_fix_is_
             let walk = if position == "WHERE" { format!("co-[o:Orders WHERE {predicate}]->") } else { format!("co-[o:Orders ORDER BY {}{tail}]->", predicate.trim_end_matches(" > 1")) };
             for (place, source) in places(&walk) {
                 let d = refused_once(&format!("{position} in a {place}"), &source, list);
-                assert!(!is_safe(&d), "{position} in a {place}: `count` is a fold, which a walk's brackets do not push to a host");
+                assert!(is_safe(&d), "{position} in a {place}: `count` of a list answers what the old length did, judged or run");
                 // `count` inside brackets is no refusal: its fix checks clean there too.
                 let fixed = applied(&source, &d);
                 assert_eq!(told(&fixed), vec![], "{position} in a {place}:\n{fixed}");
@@ -257,8 +259,32 @@ fn an_older_spelling_of_a_list_s_length_is_one_diagnostic_with_the_authors_argum
             assert_eq!(found.len(), 1, "{written} in a {place}: {found:#?}");
             assert_eq!(found[0].message, format!("inside walk brackets `{written}` of a list is written `count(o.Tags)`, as it is outside them"), "{place}");
             assert_eq!(replaced(&source, &found[0]), [written], "{place}: the callee alone");
-            assert!(!is_safe(&found[0]), "{place}");
+            assert!(is_safe(&found[0]), "{place}");
             assert_eq!(told(&applied(&source, &found[0])), vec![], "{place}");
         }
     }
+}
+
+/// The call check leaves a list to the typed rewrite; a list the call check
+/// types through a narrowing or a closure's parameter is one the rewrite
+/// refuses too, so the call is never left unsaid.
+#[test]
+fn a_list_typed_through_a_narrowing_or_a_closure_parameter_is_refused_once() {
+    for (body, list) in [
+        ("  m = co-[o:Orders]->.MaybeTags\n  if (m != null) {\n    x = Text.length(m)\n  }", "m"),
+        ("  v = n > 1 ? ys : null\n  if (v != null) {\n    x = Text.length(v)\n  }", "v"),
+        ("  k = ls[0]\n  x = Text.length(k)", "k"),
+        ("  x = Text.length(ls[0])", "ls[0]"),
+        ("  x = map(co-[o:Orders]->, (o) => Text.length(o.Tags))", "o.Tags"),
+        ("  co-[o:Orders]-> {\n    x = Text.length(o.Tags)\n  }", "o.Tags"),
+        ("  x = map(ls, (l) => Text.length(l))", "l"),
+        ("  x = map(ls, (l) => Text.length(map(l, (w) => w)))", ""),
+    ] {
+        let source = slot(body);
+        let d = refused_once(body, &source, list);
+        assert!(is_safe(&d), "{body}");
+        assert_eq!(told(&applied(&source, &d)), vec![], "{body}");
+    }
+    // Text read through the same closure is text, and clean.
+    assert_eq!(told(&slot("  x = map(ls, (l) => Text.length(l[0]))")), vec![]);
 }

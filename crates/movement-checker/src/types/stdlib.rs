@@ -82,6 +82,10 @@ pub struct Param {
     pub name: &'static str,
     pub ty: ParamType,
     pub arity: Arity,
+    /// A list handed here is the typed rewrite's to refuse, which names the
+    /// call that takes one (`Text.length(xs)` is `count(xs)`): the argument
+    /// check says nothing of it, so the call draws one diagnostic.
+    pub list_respelled: bool,
 }
 
 /// What a built-in returns: a fixed type, or one derived from its arguments.
@@ -182,13 +186,17 @@ impl Builtin {
 }
 
 const fn p(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::One }
+    Param { name, ty, arity: Arity::One, list_respelled: false }
 }
 const fn opt(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::Optional }
+    Param { name, ty, arity: Arity::Optional, list_respelled: false }
 }
 const fn rest(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::Rest }
+    Param { name, ty, arity: Arity::Rest, list_respelled: false }
+}
+/// Text whose list is respelled (`Param::list_respelled`).
+const fn text_not_list(name: &'static str) -> Param {
+    Param { name, ty: ParamType::Text, arity: Arity::One, list_respelled: true }
 }
 
 use ParamType as T;
@@ -215,7 +223,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("TRIM", [p("text", T::Text)], R::Text, "text without its leading and trailing whitespace"),
     b!("LOWER", [p("text", T::Text)], R::Text, "text in lower case"),
     b!("UPPER", [p("text", T::Text)], R::Text, "text in upper case"),
-    b!("LENGTH", [p("text", T::Text)], R::Number, "a text's characters, counted"),
+    b!("LENGTH", [text_not_list("text")], R::Number, "a text's characters, counted"),
     b!("ABS", [p("number", T::Number)], R::Number, "a number without its sign"),
     b!("ROUND", [p("number", T::Number)], R::Number, "a number rounded to a whole one"),
     b!("FLOOR", [p("number", T::Number)], R::Number, "a number rounded down"),
