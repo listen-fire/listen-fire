@@ -61,6 +61,41 @@ test('the fixture connects, checks and runs against its fake', async () => {
   }
 });
 
+test("the first three records the read program keeps are the first three the module gave, in its order", async () => {
+  // The kit's read program (the idiom of crates/lf/src/kit/programs.rs: `sort` with one key for all, then keep three) written by hand for the fixture's things;
+  // the fixture's fake lists Anvil, Bellows, Chisel, Drill, Ember, in that order.
+  const fake = await startFake();
+  try {
+    const dir = await fixtureProject(fake);
+    writeFileSync(
+      join(dir, 'movements/kit_reads.mvt'),
+      `fx = connect \`@lf/kit-fixture\` using kit_test
+
+function kit_reads(run: <manual-[:Invocations]->>) {
+  l1 = fx-[r2:Things]-> {
+    return r2
+  }
+  k3 = reduce(sort(l1, (r5) => 0), (k6, r5) => count(k6) < 3 ? [...k6, r5] : k6, [])
+  v4 = map(k3, (r7) => {
+    return { Name: r7.Name }
+  })
+  return { Things: { records: count(l1), first: v4 } }
+}
+
+listen to manual-[:Invocations]-> fire kit_reads
+`,
+    );
+    const checked = lfSync(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+    const ran = lfSync(dir, 'run', 'kit_reads', '--json');
+    assert.equal(ran.code, 0, ran.out);
+    const { runs } = JSON.parse(ran.out) as { runs: Array<{ returned: unknown }> };
+    assert.deepEqual(runs[0]!.returned, { value: { Things: { records: 5, first: [{ Name: 'Anvil' }, { Name: 'Bellows' }, { Name: 'Chisel' }] } } });
+  } finally {
+    fake.stop();
+  }
+});
+
 interface KitOptions {
   env?: Record<string, string>;
   /** The folder holding `kit-fixture`, as `LF_MODULES_DIR`; the repository's `test-modules` by default. */

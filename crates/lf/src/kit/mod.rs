@@ -50,11 +50,12 @@ struct Bench<'a> {
 impl Bench<'_> {
     /// On a freshly started fake, so record ids repeat between runs; the proxy forgets what it has broken, so each run is troubled afresh.
     /// A module that signs in with OAuth signs in again first: the fresh fake knows none of the tokens an earlier one issued.
-    async fn run(&self, program: &str, trouble: Option<Trouble>) -> ProgramRun {
+    /// A sign in that fails is the kit's own error, not the module's behaviour, so it stops the kit instead of becoming a run.
+    async fn run(&self, program: &str, trouble: Option<Trouble>) -> Result<ProgramRun, String> {
         let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
         let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
             Ok(fake) => fake,
-            Err(why) => return ran(Err(why.into()), Vec::new()),
+            Err(why) => return Ok(ran(Err(why.into()), Vec::new())),
         };
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new() });
         if self.facts.oauth.is_some() {
@@ -63,14 +64,14 @@ impl Bench<'_> {
             self.proxy.take();
             if let Err(why) = signed_in {
                 fake.stop().await;
-                return ran(Err(why.into()), Vec::new());
+                return Err(format!("the kit could not sign in again on a fresh fake: {why}"));
             }
         }
         self.proxy.trouble(trouble);
         let result = tool::run_program(self.tool, program).await;
         let exchanges = self.proxy.take();
         fake.stop().await;
-        ran(result, exchanges)
+        Ok(ran(result, exchanges))
     }
 
 }
@@ -213,7 +214,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool };
     let mut runs = Vec::new();
     for function in &functions {
-        runs.push(bench.run(function, None).await);
+        runs.push(bench.run(function, None).await?);
     }
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
@@ -228,7 +229,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
                 programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, skipped: true, failures: Vec::new(), note: Some("skipped: its clean run failed".into()) });
                 continue;
             }
-            let run = bench.run(&clean_run.program, trouble.clone()).await;
+            let run = bench.run(&clean_run.program, trouble.clone()).await?;
             programs.push(program_report(&facts, pass, clean_run, &run));
         }
         passes.push(PassReport { pass, programs });
@@ -314,7 +315,7 @@ async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, String> 
     let fake_path = fake.path.clone();
     fake.stop().await;
     proxy.take();
-    let run = Bench { facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await;
+    let run = Bench { facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await?;
     if let Err(no_run) = &run.result {
         return Err(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why()));
     }
@@ -523,6 +524,17 @@ mod tests {
     }
 
     #[test]
+    fn a_write_program_that_stopped_before_it_started_under_not_signed_in_says_so() {
+        let (facts, folder) = facts_with("");
+        let clean = ProgramRun { program: "create_thing".into(), result: Ok(passes::tests::created_run()), exchanges: Vec::new() };
+        let refused = vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })];
+        let run = ProgramRun { program: "create_thing".into(), ..stopped("credential \"kit_test\" was refused", refused) };
+        let report = program_report(&facts, Pass::NotSignedIn, &clean, &run);
+        assert_eq!((report.failures, report.note.as_deref(), report.run_id), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started"), None));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn a_run_that_stopped_before_it_started_is_held_to_the_passes_limits() {
         let (facts, folder) = facts_with("");
         let report = program_report(&facts, Pass::FailsEveryTimeReads, &clean_reads(), &stopped(GAVE_UP, types_read_failing(11)));
@@ -595,11 +607,45 @@ mod tests {
                 std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
                 let tool = Tool::of(exe, project);
 
-                let run = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await;
+                let run = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await.unwrap();
                 assert_eq!(run.result.err().as_ref().map(NoRun::why), Some("listen-fire run kit_reads: the run stopped"));
                 let commands: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|line| line.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
                 assert_eq!(commands, vec!["credential delete kit_test", "credential add --module", "run kit_reads --record"]);
                 assert!(run.exchanges.is_empty(), "the sign in's own requests are not the program's");
+                drop(tool);
+                let _ = std::fs::remove_dir_all(&root);
+            })
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_sign_in_that_fails_on_a_fresh_fake_is_the_kits_own_error_and_no_program_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let root = std::env::temp_dir().join(format!("lf-kit-signin-{}", uuid::Uuid::new_v4()));
+                let (module, project) = (root.join("module"), root.join("project"));
+                std::fs::create_dir_all(&project).unwrap();
+                std::fs::create_dir_all(&module).unwrap();
+                let manifest = r#"{ "lf": { "kit": { "fake": ["sh", "-c", "echo listening http://127.0.0.1:1; sleep 30"], "credential": { "answers": [] },
+                        "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" } } } }"#;
+                std::fs::write(module.join("package.json"), manifest).unwrap();
+                let facts = facts::facts_in("@lf/x", &module).unwrap();
+                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new() }, classify_of(&facts)).await.unwrap();
+                let log = root.join("commands.log");
+                let exe = root.join("lf.sh");
+                let script = format!("#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1 $2\" in\n  'credential add') echo 'the token exchange was refused' >&2; exit 3;;\nesac\nexit 0\n", log = log.display());
+                std::fs::write(&exe, script).unwrap();
+                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let tool = Tool::of(exe, project);
+
+                let said = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await.err().expect("a sign in that fails stops the kit");
+                assert!(said.starts_with("the kit could not sign in again on a fresh fake: "), "{said}");
+                assert!(said.contains("the token exchange was refused"), "{said}");
+                assert!(!said.contains("FAIL") && !said.contains("kit_reads"), "{said}");
+                let commands = std::fs::read_to_string(&log).unwrap();
+                assert!(!commands.lines().any(|line| line.starts_with("run ")), "no program ran: {commands}");
                 drop(tool);
                 let _ = std::fs::remove_dir_all(&root);
             })

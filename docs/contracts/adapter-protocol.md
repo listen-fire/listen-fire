@@ -2230,7 +2230,7 @@ The kit needs a few facts from you. Put them in your module's `package.json`, un
 The kit refuses a key it does not know, and says which.
 
 - `fake` (required): the command line that starts your fake, run in the module's folder. The fake prints one line, `listening <address>` (the address includes any path prefix the vendor's API has), and keeps running. The kit starts a new fake for each run.
-  - The kit starts the fake as the leader of its own process group. It stops the fake by killing that whole group, so a helper process the fake starts stops with it. Ctrl-C stops the kit, and the kit then stops the fake.
+  - The kit starts the fake as the leader of its own process group. It stops the fake by killing that whole group, so a helper process the fake starts stops with it. The kit stops the fake, with its helper processes, when the kit ends or when you interrupt it with Ctrl-C. A kit killed outright leaves the fake running.
   - The kit keeps what the fake prints to itself. It shows it only when the fake fails to start, or exits before the kit is done with it.
 - `credential` (required): `answers` lists what the kit types when `listen-fire connect` asks for the credential. `declared` names the credential's kind when the module has more than one.
 - `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks. When the vendor refuses the module's sign in, the module must refresh it exactly once, and then give the clean result ([not signed in](#the-passes)). A fresh fake knows none of the tokens an earlier fake gave, so the kit signs in again on each fresh fake, before the run. Your fake may refuse a refresh token it did not give.
@@ -2262,7 +2262,7 @@ The program must pass `listen-fire check`. Do not name a program `kit_reads`: th
 
 - It reads every collection whole, every page of it, and counts the records.
 - It reads the fields, and follows the links, of only the first three records of each list, in the order the module gave them. Reading every field and link of every record could pass the engine's limit on module calls in a run.
-- So a link counts as followed when it landed on a record from one of those first three. Seed your fake so that one of them has it.
+- So a link counts as followed only when one of the first three records of a list carries it. Seed your fake so that one of them does.
 - It returns the count and those first three records, never every record. A trouble pass compares that with the clean run.
 
 The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read.
@@ -2336,6 +2336,8 @@ Without the fault, every line says `pass` and the last line reads `no failures.`
 - Listens, polls and webhooks. The kit does not exercise them.
 - Updates and deletes. The kit exercises one only when a write program does it.
 - Coverage counts only the kinds of record a program created. It does not count updates or deletes.
+- A wrong field or link in a record after the third of a list, when the count holds. A trouble pass compares only the count and the first three records.
+- A retry that returns the first page again in place of the second, when both pages hold the same number of records.
 
 A person reviewing the module still reads what a program cannot check.
 

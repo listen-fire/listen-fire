@@ -8,8 +8,9 @@
 //! every field and link of every record would pass the engine's limit on
 //! module calls in a run. It returns, for each collection, how many records it
 //! read and those first few records, with their fields and links. That stays
-//! small, so the run's 64 KiB cut on a returned value never reaches it, and a
-//! run that read other records or other values differs from the clean run.
+//! small, so the run's 64 KiB cut on a returned value never reaches it. A run
+//! that read a different number of records, or other values in the first few,
+//! differs from the clean run; a wrong value in a later record does not show.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;

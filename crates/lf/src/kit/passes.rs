@@ -471,6 +471,10 @@ pub(crate) mod tests {
         Answered::Passed { status, headers: vec![], body: vec![], at: Instant::now() }
     }
 
+    pub(crate) fn created_run() -> RunResult {
+        created()
+    }
+
     fn created() -> RunResult {
         RunResult { write_records: vec![Js::parse(br#"{"recordType":"Thing","recordId":"1000","action":"create","committed":true}"#).unwrap()], ..run_returning("null") }
     }
@@ -838,6 +842,21 @@ pub(crate) mod tests {
     fn not_signed_in_write_with_header_fails() {
         let case = writes(failed("refused", NOT_APPLIED), vec![keyed(sent("POST", 0, refused(401, 1)), "k1")]).with_header();
         assert_eq!(case.judged(Pass::NotSignedIn), fails(&["the error does not name the connection"]));
+    }
+
+    #[test]
+    fn a_write_that_stopped_before_the_run_started_under_not_signed_in_is_judged_on_the_error_rules_alone() {
+        let stopped = stopped_before_start(SAYS_REFUSED, Duration::from_secs(1));
+        // The module's own read at start-up is what was refused; the program's write was never sent.
+        let case = writes(stopped, vec![sent("GET", 0, refused(401, 1))]);
+        assert_eq!(case.judged(Pass::NotSignedIn), passes(Some("1 try, error names the connection kit_test")));
+    }
+
+    #[test]
+    fn a_run_that_stopped_before_it_started_with_no_troubled_exchange_fails() {
+        let stopped = stopped_before_start("the program could not start", Duration::from_secs(1));
+        let case = reads(stopped, vec![sent("GET", 0, passed(200))]);
+        assert_eq!(case.judged(Pass::NotSignedIn), fails(&[r#"the result differs from the clean run at status: "completed" in the clean run, "failed" here"#]));
     }
 
     // A repeat header the module never sends

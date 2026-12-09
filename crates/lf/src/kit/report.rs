@@ -64,6 +64,8 @@ pub struct ProgramReport {
 /// The longest label, "fails every time on writes", and two spaces.
 const LABEL_WIDTH: usize = 28;
 
+const NONE_RAN: &str = "none of its programs ran";
+
 impl ProgramReport {
     fn skipped(&self) -> bool {
         self.skipped
@@ -162,7 +164,7 @@ impl Report {
         for pass in &self.passes {
             out.push_str(&line(pass.pass.label(), &pass.summary()));
             if pass.none_ran() {
-                out.push_str("  FAIL  none of its programs ran\n");
+                out.push_str(&format!("  FAIL  {NONE_RAN}\n"));
             }
             for program in &pass.programs {
                 for failure in &program.failures {
@@ -201,7 +203,8 @@ impl Report {
                         })
                     })
                     .collect();
-                Js::Obj(obj! { "pass" => Js::str(pass.pass.json_name()), "programs" => Js::Arr(programs) })
+                let failures: Vec<String> = if pass.none_ran() { vec![NONE_RAN.to_string()] } else { Vec::new() };
+                Js::Obj(obj! { "pass" => Js::str(pass.pass.json_name()), "programs" => Js::Arr(programs), "failures" => Js::strings(&failures) })
             })
             .collect();
         Js::Obj(obj! {
@@ -376,6 +379,18 @@ mod tests {
         assert!(text.contains("server error on writes      not run\n  FAIL  none of its programs ran\n  create_thing skipped: its clean run failed\n"), "{text}");
         assert!(text.contains("lost answer on writes       not run: it has no program to run\n"), "{text}");
         assert!(text.ends_with("1 failure. Report written to test-modules/kit-fixture/kit-report.json\n"), "{text}");
+    }
+
+    #[test]
+    fn a_pass_none_of_whose_programs_ran_names_that_failure_in_the_json_too() {
+        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()) };
+        let mut report = report(vec![], vec![]);
+        report.passes.push(PassReport { pass: Pass::ServerErrorWrites, programs: vec![skipped] });
+        let json = report.to_json();
+        let passes = json.get("passes").and_then(Js::as_array).unwrap();
+        assert_eq!(passes[0].get("failures"), Some(&Js::Arr(vec![])));
+        assert_eq!(passes[1].get("failures"), Some(&Js::strings(&["none of its programs ran".to_string()])));
+        assert_eq!(json.get("failureCount"), Some(&Js::Num(1.into())));
     }
 
     #[test]
