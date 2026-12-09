@@ -6,7 +6,7 @@ A project can pin the modules it runs against. `listen-fire add` fetches a modul
 
 - **The version is an integer**, stated at the top of this document and held by `MODULE_LOCK_VERSION`. It is written as `lockVersion` in `lf.lock`.
 - **Refusal:** a reader handed another `lockVersion` refuses the lock file by name. It never reads it as though it were version 1.
-- **Who reads this:** `listen-fire` (every command that starts a module, and `check`). In this release only `listen-fire` reads `lf.lock`. Any other host that runs a project's installed modules, such as a Node loader, follows this document.
+- **Who reads this:** `listen-fire` (every command that starts a module, and `check`) and `@listen-fire/embed` (`loadInstalledModules`). A reader handed the `lf-modules` folder reads `lf.lock` from the folder's parent. Any other host that runs a project's installed modules follows this document.
 - **What is not here:** how a module is built or published, and how a host starts a module. The module's protocol is [adapter-protocol.md](adapter-protocol.md).
 
 ## The module manifest
@@ -41,7 +41,11 @@ interface ModuleManifest {
   - A reader refuses a manifest whose `reaches` is not a list of such names.
 - **A reader refuses a manifest** whose `name` is not a module name (see Names), whose `version` is not text, whose `protocol` or `protocolMinor` is not a whole number, whose `protocol` is absent for `component` or `remote`, or whose `url` is absent or not text for `remote` or `mcp`.
 - **A reader ignores fields it does not know.**
-- **A host refuses a `runs` it does not know, by name.**
+- **Numbers:** every number in `lf.lock` and in a module manifest is a whole number, whether or not the field is known. It is digits only, with no sign, no fraction and no exponent, no leading zero except `0` itself, and at most 18446744073709551615. A field that needs a fraction is written as text. This binds every future manifest field.
+  - A lock that holds any other number is `LOCK_UNREADABLE`.
+  - An `lf-module.json` that holds one is `MODULE_MANIFEST_MISMATCH`, because it cannot match the lock.
+  - `add`, `install` and `update` refuse a registry manifest that holds one (`MODULE_ENTRY_UNREADABLE`), before fetching the file.
+- **A host refuses a `runs` it does not know, by name.** Inside a lock entry, a `runs` a reader does not know makes the lock `LOCK_UNREADABLE`.
 - **An installer refuses a module before fetching its file** when the module's `protocol` is not one it speaks, or its `protocolMinor` is above the minor it speaks.
 
 ## A registry entry
@@ -70,6 +74,7 @@ A module version is one entry in a container registry. The entry follows the Web
 - **`LF_REGISTRY_BASE` replaces `ghcr.io/listen-fire/modules` in that rule,** for a mirror. A project that uses one sets it wherever `add`, `install` or `update` runs. Unset, or set to the empty string, the address is `ghcr.io/listen-fire/modules`. Trailing `/` characters on the value are dropped. A value that is not a registry address is `REGISTRY_ADDRESS_INVALID`.
 - **A registry address is `<registry>/<repository>`.**
   - The registry is a lower case DNS name or an IPv4 address, or exactly `[::1]`, each with an optional `:<port>`. It holds a dot or a port, or is `localhost` or `[::1]`.
+  - A port is one or more digits, with no upper limit. The registry's labels have no length limit, and the whole name has none either. An IPv4 address is read as a name of digit labels.
   - The repository is one or more parts joined by `/`. Each part is lower case letters, digits, `.`, `_` and `-`, and starts and ends with a letter or a digit.
   - A registry is spoken to over plain HTTP only when it is `localhost`, `127.0.0.1` or `[::1]`. Every other registry is spoken to over HTTPS.
 - **An `@lf/` name comes only from where `@lf/` maps.** `add`, `install` and `update` refuse a lock entry, or a fetched module, whose name is under `@lf/` and whose source is any other address (`MODULE_NAME_RESERVED`), before any file is fetched. `check` and `run` do not ask where `@lf/` maps. They trust a folder that matches the lock.
@@ -129,12 +134,18 @@ interface LockedModule {
   - it has a `checksum` when its manifest says `runs: component`.
 - **A reader refuses a lock file that is not valid,** by naming the entry and the field (`LOCK_UNREADABLE`). That covers a file that cannot be read, is not JSON, or is not an object. Every command that reads the lock checks every entry, so `check` and `install` agree on what a valid lock is. A lock entry for a module that `runs: remote` or `runs: mcp` is valid. A command that would use it refuses it with `MODULE_KIND_NOT_INSTALLABLE`.
 - **The order of the reader's checks** is: `lockVersion` is a whole number (`LOCK_UNREADABLE` when it is not), and it is 1 (`LOCK_FORMAT_UNKNOWN` when it is not); no field is unknown (`LOCK_FIELD_UNKNOWN`); `modules` is an object; then each entry in turn.
+  - Fields and entries are checked in byte order of their names' UTF-8 text, whatever order the file holds them in. The first unknown field named is the first in that order.
+  - Inside an entry, an entry's key is checked to be a module name before anything inside the entry. An unknown field is then checked before the entry's other fields.
+- **`lf.lock` is read as UTF-8 text, and never through a link.**
+  - A byte order mark, or a `\u` escape that is half of a surrogate pair, makes the file not JSON.
+  - When a key appears twice in one object, the last one counts.
+  - A lock that is not such text, or is a link, is `LOCK_UNREADABLE`.
 - **The written form** is this, byte for byte. Another writer that produces these bytes is accepted by `install --frozen`.
   - Keys are sorted at every level, inside `manifest` too, in byte order of their UTF-8 text. An array keeps its order.
   - Each member and each array element is on its own line, indented two spaces for each level of depth. There is one space after a `:`, none before it. There is no trailing space and no tab.
   - An empty object is `{}` and an empty array is `[]`.
   - A string is in double quotes. `"` and `\` are written `\"` and `\\`. Newline, carriage return, tab, backspace and form feed are written `\n`, `\r`, `\t`, `\b` and `\f`. Every other character below U+0020 is written `\u00xx` with lower case hex. Every other character, `/` and non ASCII characters among them, is written as itself in UTF-8.
-  - A whole number is written in decimal digits. Any other number is written as the shortest text that reads back as the same 64 bit float. The lock's own numbers are whole. Other numbers can appear only in a `manifest` field this release does not know.
+  - A number is written in decimal digits.
   - The text ends with one `\n` after the closing `}`.
   - A file that differs only by `\r\n` line endings counts as the same text. `install --frozen` refuses a lock file whose text differs in any other way (`LOCK_WOULD_CHANGE`). `install` without `--frozen` rewrites it.
 - **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So any new field there ships with a new `lockVersion`.
@@ -149,8 +160,10 @@ interface LockedModule {
   - `0.14.2` means exactly that version.
   - Tags that are not versions are ignored.
   - A prerelease is taken only when named exactly.
+  - A range of one or two numbers holds versions with any build metadata, and never a prerelease. A full version holds only a version equal to it, build metadata included.
+  - Each number of a version or a range fits in 64 bits.
   - When `add` is given no range, the lock records the picked version's compatibility key: `0.14` under 0.x, `1` from 1.0. So an update never crosses a breaking change.
-- **A write is atomic.** The lock is written to `lf.lock.partial` beside it and renamed into place. A reader reads only `lf.lock`. The writer removes any `lf.lock.partial` first, even a link, and creates the new one only if no file is there, so it never writes through a link. A rename over a link at `lf.lock` replaces the link. A `lf.lock.partial` left by an interrupted write is replaced by the next write. A write that fails is `LOCK_NOT_WRITTEN`.
+- **A write is atomic.** The lock is written to `lf.lock.partial` beside it and renamed into place. A reader reads only `lf.lock`. The writer removes any `lf.lock.partial` first, even a link, and creates the new one only if no file is there, so it never writes through a link. A writer (`add`, `install`, `update`, `remove`) reads `lf.lock` before it writes, so it refuses a link at `lf.lock` too, and writes nothing. A `lf.lock.partial` left by an interrupted write is replaced by the next write. A write that fails is `LOCK_NOT_WRITTEN`.
 
 ## The installed folder
 
@@ -175,7 +188,10 @@ lf-modules/
   - An interrupted `add`, `install` or `update` can leave a folder that holds other than what the lock pins: a version the lock does not yet name, or a folder for a module it does not name.
   - An interrupted `remove` leaves a folder the lock no longer names.
   - `listen-fire install` repairs each. It fetches what the lock pins and removes what it does not name.
-- **Text from a registry is escaped before a command prints it.**
+- **`lf-module.json` is read as UTF-8 text.** A byte order mark, or a `\u` escape that is half of a surrogate pair, makes the file not JSON. A file that is not such text is `MODULE_MANIFEST_MISMATCH`. When a key appears twice in one object, the last one counts.
+- **Text from a registry is escaped before a command prints it.** This includes text from `lf.lock` and `lf-module.json`, which arrive in pull requests.
+  - These characters are written `\u{<hex>}`, with lower case hex and no leading zeros (U+0007 is `\u{7}`): every character of Unicode category Cc (U+0000 to U+001F and U+007F to U+009F), U+061C, U+200B to U+200F, U+2028, U+2029, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069 and U+FEFF.
+  - Text is counted in Unicode characters (code points), before escaping. Text of more than 120 is cut to its first 120, followed by `…`. Text of exactly 120 is not cut.
 
 ## The download cache
 
@@ -191,11 +207,14 @@ lf-modules/
 
 For each module the lock names, a host checks, in this order:
 
-1. Nothing on the way is a link: `lf-modules`, the scope folder, the module's folder, `lf-module.json` (`MODULE_FOLDER_LINKED`).
-2. The folder exists and holds `lf-module.json` (`MODULE_NOT_INSTALLED`). A file that exists but cannot be read is `MODULE_NOT_READABLE`.
-3. `lf-module.json` parses to the lock's `manifest`: the same JSON value, whatever its key order (`MODULE_MANIFEST_MISMATCH`).
+1. Nothing on the way is a link: `lf-modules`, the scope folder, the module's folder, `lf-module.json` (`MODULE_FOLDER_LINKED`). A path that cannot be looked at ends the link checks. The read that follows says why.
+2. The folder exists and holds `lf-module.json` (`MODULE_NOT_INSTALLED`). A path that does not exist is `MODULE_NOT_INSTALLED`. A path that exists but cannot be read is `MODULE_NOT_READABLE`. A scope or module "folder" that is a file is one of those. An `lf-module.json` that is not JSON is `MODULE_MANIFEST_MISMATCH`.
+3. `lf-module.json` parses to the lock's `manifest`: the same JSON value, whatever its key order (`MODULE_MANIFEST_MISMATCH`). The same JSON value means the same keys, the same strings, booleans and nulls, and the same digits.
 4. The module's kind is one this release installs. Only `component` is (`MODULE_KIND_NOT_INSTALLABLE`).
-5. For a component, `module.wasm` exists (`MODULE_NOT_INSTALLED`) and its SHA-256 is the lock's `checksum` (`MODULE_CHECKSUM_MISMATCH`).
+5. For a component, `module.wasm` is not a link (`MODULE_FOLDER_LINKED`), it exists (`MODULE_NOT_INSTALLED`) and its SHA-256 is the lock's `checksum` (`MODULE_CHECKSUM_MISMATCH`).
+6. The module's `protocol` is one the host speaks, and its `protocolMinor` is at most the minor the host speaks (`MODULE_PROTOCOL_UNSPOKEN`). An `mcp` entry has no protocol, so this step passes it.
+
+Steps 1 to 5 ask whether the folder matches the lock. Step 6 asks whether this host can run what the lock pins. `install` asks step 6 of every entry before it fetches anything, and asks steps 1 to 5 only to decide what to fetch.
 
 Any difference refuses that module, by name. A host reaches no registry to do this.
 
@@ -210,3 +229,4 @@ A module's allowed hosts are its manifest's `reaches`, plus whatever the host's 
 ## Changes
 
 - **Version 1:** first version (0.16.x, the release that ships `listen-fire add`).
+- **Version 1, next release:** the rules a second reader needs, written down; no lock file changes meaning.

@@ -125,7 +125,7 @@ To point a module at a fake or a proxy instead of the real provider, add `--base
 
 ### Modules from a registry
 
-No module is published to the registry yet, and the modules that come with listen-fire need no `add`. This section describes the commands as they work for a published module. In this release only the `listen-fire` command reads `lf.lock`; the Node engine package does not.
+No module is published to the registry yet, and the modules that come with listen-fire need no `add`. This section describes the commands as they work for a published module.
 
 A module that is not bundled with listen-fire comes from a container registry. `listen-fire add` fetches it into the project and pins it. `@0.14` takes the newest 0.14 release; with no version, `add` takes the newest release.
 
