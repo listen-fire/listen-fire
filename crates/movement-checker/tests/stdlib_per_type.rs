@@ -1049,3 +1049,29 @@ fn a_named_key_remedy_checks_clean() {
     );
 }
 
+
+/// What a sort inside a walk's brackets gets at this release, pinned for
+/// the task that retires the old `sort` (each is that task's to change):
+/// the old plain sort reads; its settings record is read as a key; a typed
+/// sort by a named key is refused under the tree's name; a closure key is
+/// refused as any closure there.
+#[test]
+fn a_sort_inside_walk_brackets_today() {
+    let told_in_brackets = |call: &str| {
+        let body = format!("  key = (v: <number>) => v * 2\n  s = count(co-[o:Orders WHERE (first({call}) ?? 0) > 3]->)");
+        told(&body).into_iter().map(|d| (leak(d.code), d.message, (d.span.start.col, d.span.end.col))).collect::<Vec<_>>()
+    };
+    assert_eq!(told_in_brackets("sort(o.Scores)"), vec![]);
+    assert_eq!(
+        told_in_brackets("sort(o.Scores, { order: \"desc\" })"),
+        vec![("MOV_SORT_KEY_ON_SCALAR", "sort reads this key off each member, and these members are plain values — there is nothing to read it from. Order them by themselves: sort(…) or sort(…, DESC).".to_string(), (7, 87))]
+    );
+    assert_eq!(
+        told_in_brackets("Number.sort(o.Scores, key)"),
+        vec![("MOV_CALL_NESTED", "'SORTBY_NUMBER(…)' runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing — bind it first, then use the name: `answer = SORTBY_NUMBER(…)`".to_string(), (39, 80))]
+    );
+    assert_eq!(
+        told_in_brackets("Number.sort(o.Scores, (v) => v * 2)"),
+        vec![("MOV_EXPR_CLOSURE_POSITION", "a closure cannot be written here — bind it to a name first and pass the name".to_string(), (7, 89))]
+    );
+}
