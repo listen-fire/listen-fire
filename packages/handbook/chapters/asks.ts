@@ -350,7 +350,6 @@ function Ask(m: <inbox-[:Emails]->>) {
 - A line the run has already passed is not held against it. If the question's message could no longer be written today, the run still resumes.
 - A plain value the run holds (\`subject\`) keeps the type it had when the run waited, whatever the system's fields became since.
 - Code still ahead must check against the systems as they are now. A write after the wait that the system no longer takes refuses the resume, and the refusal names the line.
-- A run saved before this check existed is checked as a whole text, as it always was.
 
 ### hand-off-to-a-new-run
 

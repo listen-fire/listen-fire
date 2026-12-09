@@ -127,6 +127,7 @@ test('a held value keeps the type it had when the run waited', () => {
 test('a run is refused over a broken line still ahead', () => {
   const dir = staged('resume_ahead', ['a', 'b']);
   const runId = parked(dir, 'resume_ahead');
+  savedWithTypes(dir, runId);
   restage(dir, ['b', 'c']);
 
   const refused = lf(dir, 'resume', runId);
@@ -149,10 +150,22 @@ test('a run parked by the release before resumes under the whole text check', ()
   assert.deepEqual(companies(dir), ['Before'], 'the line passed is held against a run that did not save where it stands');
 });
 
+test('a refusal says which held value had no saved type', () => {
+  const dir = staged('resume_unsaved', ['a', 'b']);
+  const runId = parked(dir, 'resume_unsaved');
+  restage(dir, ['b', 'c']);
+
+  const refused = lf(dir, 'resume', runId);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /MOV_ENUM_UNKNOWN_VALUE \(line 10\)/);
+  assert.match(refused.out, /the whole text was checked, because the run holds `d` and its type could not be saved/);
+  assert.deepEqual(companies(dir), ['Before'], 'the line ahead never ran');
+});
+
 // A node's field typed as the CRM's field is checked against the CRM as it is
 // now, and a held stage keeps the type it had: the two do not agree here. The
 // whole text check reads the held stage afresh and accepts the same run.
-test('a held stage that no longer fits a node field borrowing the CRM stage is refused by the relaxed check, though the whole text check takes it', () => {
+test('a held stage no longer fits a node field that borrows the CRM stage', () => {
   const dir = staged('resume_borrowed', ['a', 'b']);
   const runId = parked(dir, 'resume_borrowed');
   restage(dir, ['b', 'c']);

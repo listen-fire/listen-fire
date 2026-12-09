@@ -1,0 +1,16 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+# Run by hand: the first write names a stage the CRM later stops taking, and
+# `d` holds a value whose type a park cannot save, which the code after the
+# wait names.
+function main(go: <manual-[:Invocations]->>) {
+  write crm-[:Company]-> { Name: "Before", Stage: "a" }
+  d = { a: go, b: 1 }
+  await sleep(1s)
+  write crm-[:Company]-> { Name: "After ${d.b}" }
+}
+
+listen to manual-[:Invocations]-> fire main
