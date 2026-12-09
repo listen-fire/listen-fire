@@ -2950,6 +2950,24 @@ pub(crate) mod tests {
         });
     }
 
+    /// A worker that claims the row in the gap between the fire's two writes
+    /// releases it for later; the fire, having made the run, makes the row
+    /// due again at once rather than leave it to wait out that release.
+    #[test]
+    fn a_row_released_in_the_gap_before_its_run_was_made_is_due_once_the_run_is() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            crate::runs::FIRE_GAP_RELEASE.with(|gap| gap.set(true));
+            let run = go(&session).await;
+            assert_eq!(run.status, "completed", "{:?}", run.error);
+            let db = rusqlite::Connection::open(project.root.join(".lf/state.db")).unwrap();
+            let due: String = db.query_row("select due_at from work where kind = ?", params![crate::store::FIRED_RUN_WORK_KIND], |r| r.get(0)).unwrap();
+            let waits = due.parse::<jiff::Timestamp>().unwrap().as_millisecond() - jiff::Timestamp::now().as_millisecond();
+            assert!(waits <= 0, "the row is due in {waits} ms");
+        });
+    }
+
     /// A fired run that lacks its row (its fire's process died before it
     /// was queued) is given one by the retry that finds it.
     #[test]

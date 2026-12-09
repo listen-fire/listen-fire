@@ -2478,6 +2478,14 @@ impl FireRuns for Firing<'_> {
             crate::segment::DIES_BEFORE_COMMIT.with(|dies| dies.set(true));
             return Ok(FireAnswer::Started(started));
         }
+        #[cfg(test)]
+        if FIRE_GAP_RELEASE.with(|gap| gap.replace(false)) {
+            let kinds = vec![FIRED_RUN_WORK_KIND.to_string()];
+            let claim = crate::store::ClaimDue { limit: 10, lease_ms: 60_000, due_by: None, kinds: Some(&kinds) };
+            for row in store.claim_due(&claim).map_err(|e| e.to_string())? {
+                store.release_work(&row.id, &row.claim, Some(&iso(unmade_run_retry_ms(&firing.started_at) + 4 * 60_000)), Release::Rescheduled).map_err(|e| e.to_string())?;
+            }
+        }
         let fire = format!("fire:{}", self.run_id);
         // A false start is a race with another attempt of the same fire,
         // which made the run.
@@ -2487,6 +2495,10 @@ impl FireRuns for Firing<'_> {
         {
             return Err(format!("the fire at {} started run {started} before, which is no longer there", request.key));
         }
+        // A worker that claimed the row before the run existed released it
+        // for later, and nothing else queues it again; the earlier due time
+        // wins, so this brings it forward.
+        work.queue(store)?;
         crate::wake::queued(FIRED_RUN_WORK_KIND, None);
         Ok(FireAnswer::Started(started))
     }
@@ -2534,6 +2546,9 @@ thread_local! {
     /// there would: the second is never made, and the stretch that fired
     /// dies before its commit.
     pub(crate) static FIRE_DIES_BETWEEN_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A worker claims the next fire's row between its two store writes, sees
+    /// no run, and releases it for later.
+    pub(crate) static FIRE_GAP_RELEASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The run a `fire` at `key` in attempt `attempt` of `run_id` starts: the
