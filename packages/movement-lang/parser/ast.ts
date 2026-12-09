@@ -1233,7 +1233,7 @@ export interface CallStatement {
 
 /**
  * `fire Name(args)` — starts a new run of a function and carries on. The call
- * inside is read like any other call; `fire` is not a reserved word.
+ * inside is read like any other call; `fire` is a reserved word, never a name.
  */
 export interface FireStatement {
   kind: 'fire';
