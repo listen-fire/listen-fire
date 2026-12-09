@@ -298,14 +298,14 @@ mod tests {
 
     #[test]
     fn the_text_has_one_line_per_section_and_the_failure_count() {
-        let text = report(vec!["no list needed a second page: seed more records than one page holds".into()], vec!["the run says it wrote, but no write reached the vendor".into()]).to_text();
+        let text = report(vec!["no list needed a second page: seed more records than one page holds, or have the fake give small pages".into()], vec!["the run says it wrote, but no write reached the vendor".into()]).to_text();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[2..].to_vec(),
             vec![
                 "the fake rests on           the vendor's description (openapi.yaml, sha256 6150b9751ebd)",
                 "covered                     2 of 2 collections, 1 of 1 links, 1 of 1 creates",
-                "  FAIL  no list needed a second page: seed more records than one page holds",
+                "  FAIL  no list needed a second page: seed more records than one page holds, or have the fake give small pages",
                 "messages                    4 checked against the vendor's description",
                 "  could not check pattern (2 places)",
                 "clean run                   1 of 2 programs pass",

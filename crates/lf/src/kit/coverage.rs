@@ -87,7 +87,7 @@ impl Coverage {
 
         let second_page = std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads));
         if !second_page {
-            failures.push("no list needed a second page: seed more records than one page holds".into());
+            failures.push("no list needed a second page: seed more records than one page holds, or have the fake give small pages".into());
         }
 
         Coverage {
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn no_second_page_fails_by_name() {
         let failures = failures(&clean(ALL_READ, vec![exchange("GET", "/v1/things", "", passed(200))], vec![created_thing()]));
-        assert!(failures.contains(&"no list needed a second page: seed more records than one page holds".to_string()), "{failures:?}");
+        assert!(failures.contains(&"no list needed a second page: seed more records than one page holds, or have the fake give small pages".to_string()), "{failures:?}");
     }
 
     #[test]

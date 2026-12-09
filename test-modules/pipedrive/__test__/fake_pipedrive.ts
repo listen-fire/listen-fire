@@ -41,7 +41,7 @@ function isKind(value: string | undefined): value is Kind {
   return (KINDS as readonly string[]).includes(value ?? '');
 }
 
-const MAX_LIMIT = 500;
+const DEFAULT_PAGE_LIMIT = 500;
 
 /** A person as Pipedrive stores one from an add request. */
 function personFrom(id: number, body: Json, now: string): Json {
@@ -64,10 +64,12 @@ function personFrom(id: number, body: Json, now: string): Json {
   };
 }
 
-export async function startFakePipedrive(options: { apiToken: string; port?: number }): Promise<FakePipedrive> {
+export async function startFakePipedrive(options: { apiToken: string; port?: number; pageLimit?: number }): Promise<FakePipedrive> {
   const store: Record<Kind, Json[]> = { deals: [], persons: [], organizations: [] };
   const requests: FakePipedriveRequest[] = [];
   let nextPersonId = 1000;
+  // A vendor with a page limit of its own answers fewer records than asked for.
+  const pageLimit = options.pageLimit ?? DEFAULT_PAGE_LIMIT;
 
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -114,7 +116,7 @@ export async function startFakePipedrive(options: { apiToken: string; port?: num
       }
       const all = [...store[kind]].sort((a, b) => Number(a['id']) - Number(b['id']));
       const requested = Number(url.searchParams.get('limit') ?? '100');
-      const limit = Math.min(Number.isInteger(requested) && requested > 0 ? requested : 100, MAX_LIMIT);
+      const limit = Math.min(Number.isInteger(requested) && requested > 0 ? requested : 100, pageLimit);
       // The cursor is opaque to a client; here it is the offset, in base64.
       const cursor = url.searchParams.get('cursor');
       const start = cursor === null ? 0 : Number(Buffer.from(cursor, 'base64').toString('utf8'));
