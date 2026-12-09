@@ -1183,7 +1183,7 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
     let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
     user.sort();
     user.dedup();
-    let key = format!("{}\0{}\0{}\0{:?}", declared.path.display(), config.base_url_override.unwrap_or_default(), user.join(","), config.call_deadline);
+    let key = LoadKey { external, path: &declared.path, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
@@ -1196,6 +1196,30 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
     let module = Rc::new(ComponentModule::load(&declared.path, loading).map_err(|error| format!("external \"{name}\": {error}"))?);
     LOADED.with_borrow_mut(|loaded| loaded.insert(key, module.clone()));
     Ok(Reach::Component(module))
+}
+
+/// What a loaded component is shared under: one load per file, hosts, base
+/// URL and deadline.
+#[cfg(feature = "wasm")]
+struct LoadKey<'k> {
+    external: &'k External,
+    path: &'k Path,
+    base_url_override: Option<&'k str>,
+    user: &'k [String],
+    call_deadline: std::time::Duration,
+}
+
+#[cfg(feature = "wasm")]
+impl LoadKey<'_> {
+    fn text(&self) -> String {
+        let shared = format!("{}\0{}\0{}\0{:?}", self.path.display(), self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
+        // `install` and `update` replace an installed file at the same path,
+        // so the pinned checksum tells the new file from the loaded one.
+        match self.external.installed.as_ref().and_then(|installed| installed.locked.checksum.as_deref()) {
+            Some(pinned) => format!("{shared}\0{pinned}"),
+            None => shared,
+        }
+    }
 }
 
 /// Whether `module` (`@lf/airtable`) is a built-in module whose package
@@ -1698,6 +1722,26 @@ mod tests {
                 Ok(_) => panic!("expected a refusal"),
                 Err(refusal) => refusal,
             }
+        }
+
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn a_replaced_installed_module_is_not_served_from_the_first_load() {
+            let root = temp_root();
+            let project = test_project(&root);
+            let key_now = || {
+                let found = scan_externals(&project).unwrap();
+                let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
+                LoadKey { external: &found[0], path: &ready.wasm, base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+            };
+            let first = lock_airtable(&root, b"the first file");
+            place_airtable(&root, &first, b"the first file");
+            let before = key_now();
+            let second = lock_airtable(&root, b"the second file");
+            place_airtable(&root, &second, b"the second file");
+            let after = key_now();
+            assert_ne!(before, after, "the same path, another pinned file");
+            std::fs::remove_dir_all(&root).ok();
         }
 
         #[cfg(feature = "wasm")]
