@@ -335,7 +335,7 @@ where
     }
     if crate::stdlib::FLAT.contains(&id) {
         crate::stdlib::apply_flat(id, &values)
-    } else if crate::stdlib::NAMESPACED.contains(&id) {
+    } else if crate::stdlib::is_namespaced(id) {
         crate::stdlib::apply_namespaced(id, &values, crate::stdlib::Surroundings { services: crate::env_services::current(), now: None })
     } else {
         Err(EvalError::Fallback(format!("{id} is a built-in only a run evaluates")))

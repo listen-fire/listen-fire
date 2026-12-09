@@ -766,7 +766,7 @@ impl<'a> Evaluator<'a> {
             };
             return Err(EvalError::engine("MOVENG_ERROR", crate::run::failure_message(&message)));
         }
-        if stdlib::NAMESPACED.contains(&id) {
+        if stdlib::is_namespaced(id) {
             let mut values = Vec::new();
             let mut provs = Vec::new();
             for (index, a) in args.iter().enumerate() {

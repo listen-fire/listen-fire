@@ -43,49 +43,16 @@ pub fn is_flat_builtin(name: &str) -> bool {
 /// so the judge tells a host call from a built-in by this alone.
 pub fn is_builtin(name: &str) -> bool {
     let folded = crate::js::to_lower_case(name);
-    is_flat_builtin(name) || NAMESPACED.contains(&folded.as_str()) || folded == "error"
+    is_flat_builtin(name) || is_namespaced(&folded) || folded == "error"
 }
 
-pub const NAMESPACED: [&str; 38] = [
-    "currency.get_number_from_figure",
-    "currency.get_code_from_figure",
-    "currency.format_figure",
-    "date.parse",
-    "date.add_days",
-    "date.days_between",
-    "date.format",
-    "date.format_iso",
-    "date.today",
-    "date.earliest",
-    "date.latest",
-    "date.sort",
-    "datetime.at",
-    "datetime.earliest",
-    "datetime.latest",
-    "datetime.sort",
-    "datetime.parse",
-    "datetime.to_date",
-    "datetime.format",
-    "text.regex_extract",
-    "text.slug",
-    "text.pairs",
-    "text.serialise",
-    "text.sort",
-    "url.host",
-    "number.format",
-    "number.sum",
-    "number.average",
-    "number.smallest",
-    "number.largest",
-    "number.to_precision",
-    "number.sort",
-    "number.to_text",
-    "boolean.to_text",
-    "list.distinct",
-    "dict.keys",
-    "dict.values",
-    "dict.entries",
-];
+/// Whether `id` is a namespaced member's: the lowered id of a function of
+/// one of the vocabulary's families, the list the lowering reads to accept
+/// the call, so a function added there is a built-in here with no second
+/// list to keep. Each has an arm in `apply_namespaced` (held there by a test).
+pub fn is_namespaced(id: &str) -> bool {
+    movement_parser::lowering::vocabulary::vocabulary().families.iter().any(|family| family.functions.iter().any(|f| f.id == id))
+}
 
 /// Which argument a member reads specially: `TEXT.PAIRS`'s record, and
 /// `TEXT.SERIALISE`'s whole value.
@@ -1131,6 +1098,35 @@ mod tests {
     fn call(id: &str, args: Vec<Js>) -> Js {
         let result = if FLAT.contains(&id) { apply_flat(id, &args) } else { apply_namespaced(id, &args, around()) };
         result.unwrap_or_else(|e| panic!("{id}: {e:?}"))
+    }
+
+    /// The namespaced built-ins are the vocabulary's family functions
+    /// (`is_namespaced` reads them), and `apply_namespaced` has an arm for
+    /// each and for nothing else, so a function added to the vocabulary
+    /// cannot check clean and then fail the run as an unknown built-in, and
+    /// an arm cannot outlive the function it evaluated. No exceptions: every
+    /// id the lowering writes for a family call is evaluated here.
+    #[test]
+    fn every_family_function_of_the_vocabulary_has_an_arm_and_every_arm_a_function() {
+        let ids: Vec<&str> = movement_parser::lowering::vocabulary::vocabulary().families.iter().flat_map(|f| f.functions.iter().map(|g| g.id)).collect();
+        for id in &ids {
+            assert!(is_namespaced(id) && is_builtin(id), "{id}");
+            if let Err(EvalError::Thrown { message, .. }) = apply_namespaced(id, &[], around()) {
+                assert!(!message.starts_with("unknown built-in function"), "{id} has no arm in apply_namespaced");
+            }
+        }
+        let source = include_str!("stdlib.rs");
+        let start = source.find("pub fn apply_namespaced(").unwrap();
+        let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
+        let arms: Vec<&str> = body
+            .lines()
+            .filter(|line| line.trim_start().starts_with('"') && line.contains("=>"))
+            .flat_map(|line| line.split("=>").next().unwrap().split('|').map(|id| id.trim().trim_matches('"')))
+            .collect();
+        assert_eq!(arms.len(), ids.len(), "arms {arms:?}");
+        for arm in arms {
+            assert!(ids.contains(&arm), "the arm {arm} evaluates no function of the vocabulary");
+        }
     }
 
     /// `Text.serialise` of a value as deep as a loop makes one writes text
