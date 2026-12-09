@@ -45,8 +45,8 @@ fn orders() -> Data {
 }
 
 #[derive(Default)]
-struct Shop {
-    calls: Vec<(String, Data)>,
+pub(super) struct Shop {
+    pub(super) calls: Vec<(String, Data)>,
 }
 
 impl Adapters for Shop {
@@ -100,6 +100,19 @@ fn noted(lines: &str, note: &str, nums: Option<Data>) -> String {
 /// run holds it), evaluated as the engine evaluates any expression: the
 /// checker, which now refuses it, never sees it.
 fn old(text: &str, bindings: Json) -> String {
+    match evaluated(text, bindings) {
+        Json::String(text) => text,
+        other => panic!("{text}: {other}"),
+    }
+}
+
+/// What `text` answers over `bindings`, as the run would hold it.
+pub(super) fn evaluated(text: &str, bindings: Json) -> Json {
+    crate::env::encode_plain(&held_answer(text, bindings))
+}
+
+/// What `text` answers over `bindings`: the value the run holds.
+pub(super) fn held_answer(text: &str, bindings: Json) -> crate::js::Js {
     use movement_parser::lowering::{Mode, lower_json_bytes};
     let tree = movement_parser::parse_expression(text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
     let lowered = lower_json_bytes(&tree.to_string(), text, Mode::Expression).unwrap_or_else(|e| panic!("{}", String::from_utf8_lossy(&e)));
@@ -115,11 +128,7 @@ fn old(text: &str, bindings: Json) -> String {
     let envelope = crate::env::read_envelope(&json!({ "bindings": bindings }).to_string()).unwrap();
     let around = crate::stdlib::Surroundings { services: crate::env_services::current(), now: envelope.now };
     let evaluator = crate::eval::Evaluator::new(&envelope.env, around, envelope.origins);
-    let answer = evaluator.eval_pure(&expr).unwrap_or_else(|e| panic!("{text}: {e:?}"));
-    match crate::env::encode_plain(&answer.value) {
-        Json::String(text) => text,
-        other => panic!("{text}: {other}"),
-    }
+    evaluator.eval_pure(&expr).unwrap_or_else(|e| panic!("{text}: {e:?}")).value
 }
 
 const WALK: &str = "c-[o:Orders ORDER BY o.Amount]->";

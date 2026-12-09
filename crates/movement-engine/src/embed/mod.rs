@@ -40,6 +40,8 @@ mod serve;
 mod test_time;
 #[cfg(test)]
 mod text_joined;
+#[cfg(test)]
+mod to_iso_value;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;
