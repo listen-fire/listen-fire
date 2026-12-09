@@ -589,6 +589,27 @@ mod tests {
     }
 
     #[test]
+    fn a_trace_stored_at_version_1_is_still_shown() {
+        // A run recorded before the `fired` kind existed keeps the version it
+        // was written at; no reader refuses it, and a run that fired shows the
+        // new kind beside it.
+        let trace = Js::parse(
+            br#"[{"kind":"recording","traceVersion":1,"level":"places","files":[{"file":"sha256:aa","path":null}]},
+             {"kind":"statement","address":"s0","place":{"file":"sha256:aa","line":3,"col":3}},
+             {"kind":"write","outcome":"landed","address":"s1","place":{"file":"sha256:aa","line":4,"col":3}},
+             {"kind":"failure","code":"MOVENG_RUNTIME","address":"s2","place":{"file":"sha256:aa","line":5,"col":3}}]"#,
+        )
+        .unwrap();
+        let mut run = run();
+        if let Js::Obj(fields) = &mut run {
+            fields.insert("file".into(), Js::str("main"));
+            fields.insert("trace".into(), trace);
+        }
+        let shown = text(&run, &typed());
+        assert!(shown.contains("trace (4):\n  recording: places\n  main:3  statement\n  main:4  write landed"), "{shown}");
+    }
+
+    #[test]
     fn a_cut_value_says_where_and_from_how_long() {
         let value = Js::parse(br#"{"value":["xx"],"cuts":[{"at":"","items":500},{"at":"/0","chars":3000}]}"#).unwrap();
         assert_eq!(recorded(&value, &mut false), r#"["xx"] (cut from 500 items) (/0 cut from 3000 characters)"#);
