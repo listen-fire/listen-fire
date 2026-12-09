@@ -1,7 +1,8 @@
 //! A module's place in a container registry: the address a name maps to, the
 //! version range a person asks for, which tag that range picks
 //! (docs/contracts/module-lock.md, "Names"), and a small client for the
-//! registry's read endpoints, with a download cache checked by checksum.
+//! registry's read endpoints, with a download cache checked by checksum, and
+//! the three writes `modules publish` makes.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -426,6 +427,38 @@ fn refused(at: &Address, status: u16) -> Refusal {
     }
 }
 
+fn push_refused(at: &Address, status: u16) -> Refusal {
+    Refusal {
+        code: "REGISTRY_PUSH_REFUSED",
+        message: format!(
+            "the registry at {} refused to let listen-fire publish to {} (HTTP {status}). Set {} to a token that can write there.",
+            at.registry,
+            at.repository,
+            token_variable(&at.registry)
+        ),
+    }
+}
+
+/// An answer a write or a check does not expect.
+struct PushFailure<'a> {
+    at: &'a Address,
+    status: u16,
+    /// What was asked, as the message names it: `the check for 0.14.0`, `the upload of sha256:<12>`.
+    what: &'a str,
+    body: &'a [u8],
+}
+
+/// The body is the registry's own text, so it is shown escaped and cut.
+fn push_failed(failure: PushFailure<'_>) -> Refusal {
+    let PushFailure { at, status, what, body } = failure;
+    let text = String::from_utf8_lossy(body);
+    let said = match text.trim() {
+        "" => String::new(),
+        text => format!(": {}", shown(text)),
+    };
+    Refusal { code: "REGISTRY_PUSH_FAILED", message: format!("the registry at {} answered HTTP {status} to {what}{said}. Nothing was tagged; publish again once it is fixed.", at.registry) }
+}
+
 /// A 404: the list of versions names no reference; one entry or file names its tag or digest.
 fn not_found(at: &Address, reference: Option<&str>) -> Refusal {
     let what = match reference {
@@ -461,7 +494,31 @@ impl Deadline {
     }
 }
 
-/// One GET to make, and what bounds it.
+/// What a request may do to the repository. Each has its own token, so one that can only
+/// read is never offered for a write, and one that can write never rides along on a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Access {
+    Pull,
+    Push,
+}
+
+impl Access {
+    fn scope(self, repository: &str) -> String {
+        match self {
+            Access::Pull => format!("repository:{repository}:pull"),
+            Access::Push => format!("repository:{repository}:pull,push"),
+        }
+    }
+
+    fn refused(self, at: &Address, status: u16) -> Refusal {
+        match self {
+            Access::Pull => refused(at, status),
+            Access::Push => push_refused(at, status),
+        }
+    }
+}
+
+/// One request to make, and what bounds it.
 #[derive(Debug, Clone)]
 struct Ask<'a> {
     at: &'a Address,
@@ -469,18 +526,35 @@ struct Ask<'a> {
     /// What a 404 names: the tag or digest asked for, or nothing for the list of tags.
     reference: Option<&'a str>,
     accept: Option<&'a str>,
+    access: Access,
     most_answer_bytes: usize,
     deadline: Deadline,
 }
 
-/// One GET, before the call's deadline; a connection that fails or stalls is `REGISTRY_UNREACHABLE`.
-async fn fetched(ask: &Ask<'_>, authorization: Option<&str>) -> Result<Answer, Refusal> {
-    let headers: Vec<(String, String)> = [ask.accept.map(|a| ("accept", a)), authorization.map(|a| ("authorization", a))]
-        .into_iter()
-        .flatten()
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect();
-    let sending = send(Outgoing { method: "GET", url: ask.url.as_str(), headers: &headers, body: Vec::new(), most_answer_bytes: ask.most_answer_bytes });
+/// What one request carries besides its address.
+#[derive(Debug, Clone, Copy)]
+struct Sending<'a> {
+    method: &'static str,
+    authorization: Option<&'a str>,
+    content_type: Option<&'a str>,
+    body: &'a [u8],
+}
+
+impl<'a> Sending<'a> {
+    fn get(authorization: Option<&'a str>) -> Sending<'a> {
+        Sending { method: "GET", authorization, content_type: None, body: &[] }
+    }
+}
+
+/// One request, before the call's deadline; a connection that fails or stalls is `REGISTRY_UNREACHABLE`.
+async fn fetched(ask: &Ask<'_>, sending: Sending<'_>) -> Result<Answer, Refusal> {
+    let headers: Vec<(String, String)> =
+        [ask.accept.map(|a| ("accept", a)), sending.authorization.map(|a| ("authorization", a)), sending.content_type.map(|c| ("content-type", c))]
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+    let sending = send(Outgoing { method: sending.method, url: ask.url.as_str(), headers: &headers, body: sending.body.to_vec(), most_answer_bytes: ask.most_answer_bytes });
     tokio::time::timeout_at(ask.deadline.at, sending)
         .await
         .map_err(|_| unreachable(ask.at, format!("it did not finish answering within {} s", ask.deadline.within.as_secs())))?
@@ -493,7 +567,7 @@ async fn followed(ask: &Ask<'_>, authorization: Option<String>) -> Result<(Answe
     let mut hop = ask.clone();
     let mut authorization = authorization;
     for _ in 0..=REDIRECTS {
-        let answer = fetched(&hop, authorization.as_deref()).await?;
+        let answer = fetched(&hop, Sending::get(authorization.as_deref())).await?;
         if !matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
             return Ok((answer, hop.url));
         }
@@ -517,7 +591,7 @@ async fn authorization(asked: Challenge, ask: &Ask<'_>) -> Result<String, Refusa
         .filter(|token| !token.is_empty())
         .map(|token| format!("Basic {}", base64(format!("listen-fire:{token}").as_bytes())));
     match asked {
-        Challenge::Basic => basic.ok_or_else(|| refused(at, 401)),
+        Challenge::Basic => basic.ok_or_else(|| ask.access.refused(at, 401)),
         Challenge::Bearer { realm, service, scope: _ } => {
             let address = Url::parse(&realm).map_err(|_| unreachable(at, format!("its token address \"{}\" is not an address", shown(&realm))))?;
             // Held to what a redirect is held to: plain HTTP is for this machine only.
@@ -527,12 +601,12 @@ async fn authorization(asked: Challenge, ask: &Ask<'_>) -> Result<String, Refusa
                 if let Some(service) = &service {
                     query.append_pair("service", service);
                 }
-                query.append_pair("scope", &format!("repository:{}:pull", at.repository));
+                query.append_pair("scope", &ask.access.scope(&at.repository));
             }
-            let token_ask = Ask { at, url: address, reference: None, accept: None, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: ask.deadline };
-            let answer = fetched(&token_ask, basic.as_deref()).await?;
+            let token_ask = Ask { at, url: address, reference: None, accept: None, access: ask.access, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: ask.deadline };
+            let answer = fetched(&token_ask, Sending::get(basic.as_deref())).await?;
             if !(200..=299).contains(&answer.status) {
-                return Err(refused(at, answer.status));
+                return Err(ask.access.refused(at, answer.status));
             }
             let token = token_of(&answer.body).ok_or_else(|| unreachable(at, "its token address answered with no token"))?;
             Ok(format!("Bearer {token}"))
@@ -540,10 +614,67 @@ async fn authorization(asked: Challenge, ask: &Ask<'_>) -> Result<String, Refusa
     }
 }
 
-/// Reads a registry's tags, entries and files. It keeps, for its life, the `Authorization`
-/// each registry and repository accepted, and sends it to nowhere but that registry's origin.
+/// Where an upload's bytes go: the `Location` a registry answered, on its own origin only,
+/// with the digest added to its query.
+struct UploadAt<'a> {
+    at: &'a Address,
+    location: &'a str,
+    digest: &'a str,
+}
+
+fn upload_url(upload: UploadAt<'_>) -> Result<Url, Refusal> {
+    let UploadAt { at, location, digest } = upload;
+    let registry = Url::parse(&at.base_url()).map_err(|e| unreachable(at, e))?;
+    let mut url = registry.join(location).map_err(|e| unreachable(at, format!("its upload address \"{location}\" is not an address ({e})")))?;
+    if !on_registry(at, &url) {
+        return Err(off_registry(at, &url));
+    }
+    url.query_pairs_mut().append_pair("digest", digest);
+    Ok(url)
+}
+
+/// A token that can write must not leave the registry, so neither may the request that carries it.
+fn off_registry(at: &Address, url: &Url) -> Refusal {
+    unreachable(at, format!("its upload address is on another host ({url})"))
+}
+
+/// One write: its ask's `access` is `Push` and its `reference` none.
+struct Write<'a> {
+    ask: Ask<'a>,
+    sending: Sending<'a>,
+}
+
+/// A blob to upload: the config, or the module file.
+pub struct Blob<'a> {
+    pub at: &'a Address,
+    pub digest: &'a str,
+    pub bytes: &'a [u8],
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Uploaded {
+    Sent,
+    AlreadyThere,
+}
+
+/// The image manifest to put under a tag.
+pub struct Tagged<'a> {
+    pub at: &'a Address,
+    pub tag: &'a str,
+    pub image_manifest: &'a [u8],
+}
+
+/// `sha256:` and the first 12 hex characters, as a message names a blob.
+fn short(digest: &str) -> String {
+    let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+    format!("sha256:{}", hex.chars().take(12).collect::<String>())
+}
+
+/// Reads a registry's tags, entries and files, and writes a module's blobs and manifest. It
+/// keeps, for its life, the `Authorization` each registry and repository accepted for reading
+/// and for writing, apart, and sends each to nowhere but that registry's origin.
 pub struct Client {
-    authorizations: HashMap<(String, String), String>,
+    authorizations: HashMap<(String, String, Access), String>,
     cache: Option<PathBuf>,
 }
 
@@ -560,28 +691,119 @@ impl Client {
     /// A challenge from any other origin is refused, so no other host can draw out a credential.
     async fn get(&mut self, ask: &Ask<'_>) -> Result<Answer, Refusal> {
         let at = ask.at;
-        let key = (at.registry.clone(), at.repository.clone());
+        let key = (at.registry.clone(), at.repository.clone(), ask.access);
         let mut challenged = false;
         loop {
-            let stored = self.authorizations.get(&key).filter(|_| on_registry(at, &ask.url)).cloned();
-            let (answer, answered_at) = followed(ask, stored).await?;
+            let (answer, answered_at) = followed(ask, self.stored(ask)).await?;
             match answer.status {
                 200..=299 => return Ok(answer),
                 401 if !challenged && on_registry(at, &answered_at) => {
                     challenged = true;
                     let asked = answer.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("www-authenticate")).find_map(|(_, value)| challenge(value));
-                    let authorization = authorization(asked.ok_or_else(|| refused(at, 401))?, ask).await?;
+                    let authorization = authorization(asked.ok_or_else(|| ask.access.refused(at, 401))?, ask).await?;
                     self.authorizations.insert(key.clone(), authorization);
                 }
                 404 => return Err(not_found(at, ask.reference)),
-                status => return Err(refused(at, status)),
+                status => return Err(ask.access.refused(at, status)),
             }
+        }
+    }
+
+    /// The `Authorization` this registry and repository accepted for the ask's access, and only
+    /// while the ask is on the registry's own origin.
+    fn stored(&self, ask: &Ask<'_>) -> Option<String> {
+        let key = (ask.at.registry.clone(), ask.at.repository.clone(), ask.access);
+        self.authorizations.get(&key).filter(|_| on_registry(ask.at, &ask.url)).cloned()
+    }
+
+    /// One write, sent only to the registry's own origin and never redirected: a 3xx is returned
+    /// as any other answer. A 401 is answered once through the registry's challenge and the
+    /// request sent again; a 401 after that, or a 403, is `REGISTRY_PUSH_REFUSED`.
+    async fn write(&mut self, write: Write<'_>) -> Result<Answer, Refusal> {
+        let Write { ask, sending } = write;
+        let at = ask.at;
+        if !on_registry(at, &ask.url) {
+            return Err(off_registry(at, &ask.url));
+        }
+        let key = (at.registry.clone(), at.repository.clone(), ask.access);
+        let mut challenged = false;
+        loop {
+            let stored = self.stored(&ask);
+            let answer = fetched(&ask, Sending { authorization: stored.as_deref(), ..sending }).await?;
+            match answer.status {
+                401 if !challenged => {
+                    challenged = true;
+                    let asked = answer.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("www-authenticate")).find_map(|(_, value)| challenge(value));
+                    let authorization = authorization(asked.ok_or_else(|| push_refused(at, 401))?, &ask).await?;
+                    self.authorizations.insert(key.clone(), authorization);
+                }
+                401 | 403 => return Err(push_refused(at, answer.status)),
+                _ => return Ok(answer),
+            }
+        }
+    }
+
+    /// Whether the repository has a tag, asked with push access so the token is ready for the writes after it.
+    #[allow(dead_code)] // used by modules publish (Task A5)
+    pub async fn has_tag(&mut self, of: Reference<'_>) -> Result<bool, Refusal> {
+        let Reference { at, reference: tag } = of;
+        let url = Client::v2(at, &format!("manifests/{tag}"))?;
+        let ask = Ask { at, url, reference: None, accept: Some(IMAGE_MANIFEST), access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
+        let sending = Sending { method: "HEAD", authorization: None, content_type: None, body: &[] };
+        let answer = self.write(Write { ask, sending }).await?;
+        match answer.status {
+            200 => Ok(true),
+            404 => Ok(false),
+            status => Err(push_failed(PushFailure { at, status, what: &format!("the check for {tag}"), body: &answer.body })),
+        }
+    }
+
+    /// A blob, unless the repository already has it: a check, then an upload begun and finished in one request each.
+    #[allow(dead_code)] // used by modules publish (Task A5)
+    pub async fn upload(&mut self, blob: Blob<'_>) -> Result<Uploaded, Refusal> {
+        let Blob { at, digest, bytes } = blob;
+        let deadline = Deadline::after(FILE_WITHIN);
+        let ask = |url| Ask { at, url, reference: None, accept: None, access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline };
+        let failed = |status, what: &str, body: &[u8]| push_failed(PushFailure { at, status, what: &format!("{what} {}", short(digest)), body });
+
+        let check = Sending { method: "HEAD", authorization: None, content_type: None, body: &[] };
+        let answer = self.write(Write { ask: ask(Client::v2(at, &format!("blobs/{digest}"))?), sending: check }).await?;
+        match answer.status {
+            200 => return Ok(Uploaded::AlreadyThere),
+            404 => {}
+            status => return Err(failed(status, "the check for", &answer.body)),
+        }
+
+        let begin = Sending { method: "POST", authorization: None, content_type: None, body: &[] };
+        let answer = self.write(Write { ask: ask(Client::v2(at, "blobs/uploads/")?), sending: begin }).await?;
+        let location = header(&answer, "location").filter(|_| answer.status == 202).ok_or_else(|| failed(answer.status, "the upload of", &answer.body))?;
+        let url = upload_url(UploadAt { at, location, digest })?;
+
+        let put = Sending { method: "PUT", authorization: None, content_type: Some("application/octet-stream"), body: bytes };
+        let answer = self.write(Write { ask: ask(url), sending: put }).await?;
+        match answer.status {
+            201 => Ok(Uploaded::Sent),
+            status => Err(failed(status, "the upload of", &answer.body)),
+        }
+    }
+
+    /// The image manifest under its tag: the step that makes a version exist, so it comes last.
+    #[allow(dead_code)] // used by modules publish (Task A5)
+    pub async fn put_manifest(&mut self, tagged: Tagged<'_>) -> Result<(), Refusal> {
+        let Tagged { at, tag, image_manifest } = tagged;
+        let url = Client::v2(at, &format!("manifests/{tag}"))?;
+        let ask = Ask { at, url, reference: None, accept: None, access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
+        let sending = Sending { method: "PUT", authorization: None, content_type: Some(IMAGE_MANIFEST), body: image_manifest };
+        let answer = self.write(Write { ask, sending }).await?;
+        match answer.status {
+            201 => Ok(()),
+            status => Err(push_failed(PushFailure { at, status, what: &format!("the manifest for {tag}"), body: &answer.body })),
         }
     }
 
     /// Every tag the repository holds, following the `Link` header's next page on the registry's own origin.
     pub async fn tags(&mut self, at: &Address) -> Result<Vec<String>, Refusal> {
-        let mut ask = Ask { at, url: Client::v2(at, "tags/list")?, reference: None, accept: Some("application/json"), most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(LIST_WITHIN) };
+        let mut ask = Ask { at, url: Client::v2(at, "tags/list")?, reference: None, accept: Some("application/json"), access: Access::Pull, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(LIST_WITHIN) };
         let mut seen = HashSet::from([ask.url.to_string()]);
         let mut tags = Vec::new();
         for _ in 0..MOST_TAG_PAGES {
@@ -619,7 +841,7 @@ impl Client {
             return Entry::of_image_manifest(&bytes).map_err(|why| entry_unreadable(of, why).into());
         }
         let url = Client::v2(at, &format!("manifests/{reference}"))?;
-        let ask = Ask { at, url, reference: Some(reference), accept: Some(IMAGE_MANIFEST), most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
+        let ask = Ask { at, url, reference: Some(reference), accept: Some(IMAGE_MANIFEST), access: Access::Pull, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
         let answer = self.get(&ask).await?;
         let received = sha256_of(&answer.body);
         if by_digest && received != reference {
@@ -644,7 +866,7 @@ impl Client {
             return Ok(bytes);
         }
         let url = Client::v2(at, &format!("blobs/{reference}"))?;
-        let ask = Ask { at, url, reference: Some(reference), accept: None, most_answer_bytes: MOST_COMPONENT_BYTES, deadline: Deadline::after(FILE_WITHIN) };
+        let ask = Ask { at, url, reference: Some(reference), accept: None, access: Access::Pull, most_answer_bytes: MOST_COMPONENT_BYTES, deadline: Deadline::after(FILE_WITHIN) };
         let answer = self.get(&ask).await?;
         let received = sha256_of(&answer.body);
         if received != reference {
@@ -1078,7 +1300,7 @@ mod tests {
     #[test]
     fn a_token_address_a_host_chose_is_escaped_in_the_refusal() {
         let at = Address { registry: "ghcr.io".into(), repository: "a/b".into() };
-        let ask = Ask { at: &at, url: Url::parse("https://ghcr.io/v2/a/b/tags/list").unwrap(), reference: None, accept: None, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) };
+        let ask = Ask { at: &at, url: Url::parse("https://ghcr.io/v2/a/b/tags/list").unwrap(), reference: None, accept: None, access: Access::Pull, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         for realm in [HOSTILE.to_string(), format!("ftp://h/{HOSTILE}")] {
             let refused = runtime.block_on(authorization(Challenge::Bearer { realm, service: None, scope: None }, &ask)).unwrap_err();
@@ -1140,7 +1362,7 @@ mod tests {
     #[test]
     fn a_token_address_over_plain_http_on_another_machine_is_refused_as_a_redirect_there_is() {
         let at = Address { registry: "ghcr.io".into(), repository: "a/b".into() };
-        let ask = Ask { at: &at, url: Url::parse("https://ghcr.io/v2/a/b/tags/list").unwrap(), reference: None, accept: None, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) };
+        let ask = Ask { at: &at, url: Url::parse("https://ghcr.io/v2/a/b/tags/list").unwrap(), reference: None, accept: None, access: Access::Pull, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let refused = runtime.block_on(authorization(Challenge::Bearer { realm: "http://auth.example/token".into(), service: None, scope: None }, &ask)).unwrap_err();
         assert_eq!(refused, unreachable(&at, next_hop(&ask.url, "http://auth.example/token").unwrap_err()));
@@ -1158,5 +1380,207 @@ mod tests {
         assert_escaped(&refused.message);
         assert!(refused.message.contains("\\u{200b}"), "{}", refused.message);
         assert!(refused.message.ends_with("y….") , "{}", refused.message);
+    }
+
+    #[test]
+    fn a_push_asks_for_pull_and_push() {
+        assert_eq!(Access::Pull.scope("listen-fire/modules/airtable"), "repository:listen-fire/modules/airtable:pull");
+        assert_eq!(Access::Push.scope("listen-fire/modules/airtable"), "repository:listen-fire/modules/airtable:pull,push");
+    }
+
+    #[test]
+    fn a_refusal_while_pushing_is_a_push_refusal() {
+        let at = Address::parse("127.0.0.1:5000/acme/crm").unwrap();
+        assert_eq!(Access::Pull.refused(&at, 401).code, "REGISTRY_REFUSED");
+        let refusal = Access::Push.refused(&at, 403);
+        assert_eq!(refusal.code, "REGISTRY_PUSH_REFUSED");
+        assert_eq!(refusal.message, "the registry at 127.0.0.1:5000 refused to let listen-fire publish to acme/crm (HTTP 403). Set LF_REGISTRY_TOKEN_127_0_0_1___5000 to a token that can write there.");
+    }
+
+    #[test]
+    fn an_upload_address_stays_on_the_registry_and_carries_the_digest() {
+        let at = Address::parse("ghcr.io/a/b").unwrap();
+        let digest = format!("sha256:{}", "1".repeat(64));
+        let pair = |url: &Url, key: &str| url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned());
+        let plain = upload_url(UploadAt { at: &at, location: "/v2/a/b/blobs/uploads/x", digest: &digest }).unwrap();
+        assert_eq!(plain.origin(), Url::parse("https://ghcr.io").unwrap().origin());
+        assert_eq!(plain.path(), "/v2/a/b/blobs/uploads/x");
+        assert_eq!(pair(&plain, "digest"), Some(digest.clone()));
+        let kept = upload_url(UploadAt { at: &at, location: "https://ghcr.io/v2/a/b/blobs/uploads/x?_state=s", digest: &digest }).unwrap();
+        assert_eq!((pair(&kept, "_state"), pair(&kept, "digest")), (Some("s".into()), Some(digest.clone())));
+        for elsewhere in ["https://storage.example/x", "http://ghcr.io/x", "https://ghcr.io:444/x", "https://storage.example/\u{1b}[2K"] {
+            let refusal = upload_url(UploadAt { at: &at, location: elsewhere, digest: &digest }).unwrap_err();
+            assert_eq!(refusal.code, "REGISTRY_UNREACHABLE");
+            assert!(refusal.message.starts_with("listen-fire could not reach the registry at ghcr.io: its upload address is on another host ("), "{}", refusal.message);
+            assert!(!refusal.message.contains('\u{1b}'), "{}", refusal.message);
+        }
+    }
+
+    #[test]
+    fn a_failed_write_shows_the_registry_s_text_escaped() {
+        let at = Address::parse("ghcr.io/a/b").unwrap();
+        let refusal = push_failed(PushFailure { at: &at, status: 400, what: "the manifest for 0.14.0", body: b"{\"errors\":[{\"code\":\"MANIFEST_BLOB_UNKNOWN\"}]}\n\x1b[2K" });
+        assert_eq!(refusal.code, "REGISTRY_PUSH_FAILED");
+        assert!(refusal.message.starts_with("the registry at ghcr.io answered HTTP 400 to the manifest for 0.14.0: {\"errors\""), "{}", refusal.message);
+        assert!(refusal.message.ends_with(". Nothing was tagged; publish again once it is fixed."));
+        assert!(!refusal.message.contains('\u{1b}'));
+        let empty = push_failed(PushFailure { at: &at, status: 500, what: "the check for 0.14.0", body: b"" });
+        assert_eq!(empty.message, "the registry at ghcr.io answered HTTP 500 to the check for 0.14.0. Nothing was tagged; publish again once it is fixed.");
+    }
+
+    /// A server on this machine that gives each connection the next of `answers` (the last one
+    /// again once they run out) and keeps the head of every request it was sent.
+    fn server_that_answers(answers: impl FnOnce(u16) -> Vec<String> + Send + 'static) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answers = answers(port);
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = requests.clone();
+        std::thread::spawn(move || {
+            for (count, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                kept.lock().unwrap().push(String::from_utf8_lossy(&request[..read]).into_owned());
+                let answer = answers.get(count).or(answers.last()).cloned().unwrap_or_default();
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (port, requests)
+    }
+
+    fn answer(status: &str, headers: &str) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}content-length: 0\r\nconnection: close\r\n\r\n")
+    }
+
+    #[test]
+    fn a_write_goes_nowhere_but_the_registry() {
+        let (port, requests) = server_that_answers(|_| vec![answer("201 Created", "")]);
+        let at = Address::parse("ghcr.io/a/b").unwrap();
+        let ask = Ask {
+            at: &at,
+            url: Url::parse(&format!("http://127.0.0.1:{port}/v2/a/b/blobs/uploads/x")).unwrap(),
+            reference: None,
+            accept: None,
+            access: Access::Push,
+            most_answer_bytes: 1024,
+            deadline: Deadline::after(Duration::from_secs(5)),
+        };
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        client.authorizations.insert((at.registry.clone(), at.repository.clone(), Access::Push), "Bearer secret".into());
+        let sending = Sending { method: "PUT", authorization: None, content_type: Some("application/octet-stream"), body: b"bytes" };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let Err(refused) = runtime.block_on(client.write(Write { ask, sending })) else { panic!("a write off the registry was sent") };
+        assert_eq!(refused.code, "REGISTRY_UNREACHABLE");
+        assert!(refused.message.contains("its upload address is on another host"), "{}", refused.message);
+        assert!(requests.lock().unwrap().is_empty(), "nothing was sent to an address off the registry");
+    }
+
+    #[test]
+    fn a_read_token_is_never_used_for_a_write_nor_a_write_token_for_a_read() {
+        let at = Address::parse("ghcr.io/a/b").unwrap();
+        let ask = |access| Ask { at: &at, url: Url::parse("https://ghcr.io/v2/a/b/manifests/0.14.0").unwrap(), reference: None, accept: None, access, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) };
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        client.authorizations.insert((at.registry.clone(), at.repository.clone(), Access::Pull), "Bearer read".into());
+        assert_eq!(client.stored(&ask(Access::Pull)).as_deref(), Some("Bearer read"));
+        assert_eq!(client.stored(&ask(Access::Push)), None);
+        client.authorizations.insert((at.registry.clone(), at.repository.clone(), Access::Push), "Bearer write".into());
+        assert_eq!(client.stored(&ask(Access::Pull)).as_deref(), Some("Bearer read"));
+        assert_eq!(client.stored(&ask(Access::Push)).as_deref(), Some("Bearer write"));
+        let off = Ask { url: Url::parse("https://pkg-containers.githubusercontent.com/x").unwrap(), ..ask(Access::Push) };
+        assert_eq!(client.stored(&off), None, "a stored token goes only to the registry's own origin");
+    }
+
+    #[test]
+    fn a_write_is_never_redirected() {
+        let (elsewhere, sent_elsewhere) = server_that_answers(|_| vec![answer("200 OK", "")]);
+        let (port, requests) = server_that_answers(move |_| vec![answer("307 Temporary Redirect", &format!("location: http://127.0.0.1:{elsewhere}/x\r\n"))]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap_err();
+        assert_eq!(refused.code, "REGISTRY_PUSH_FAILED");
+        assert_eq!(refused.message, format!("the registry at 127.0.0.1:{port} answered HTTP 307 to the check for 0.14.0. Nothing was tagged; publish again once it is fixed."));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "sent once, not again: {requests:?}");
+        assert!(requests[0].starts_with("HEAD /v2/acme/crm/manifests/0.14.0 "), "{}", requests[0]);
+        assert!(sent_elsewhere.lock().unwrap().is_empty(), "the redirect was not followed");
+    }
+
+    #[test]
+    fn a_push_token_request_asks_to_write_and_a_refusal_of_it_is_a_push_refusal() {
+        let (port, requests) = server_that_answers(|port| vec![answer("401 Unauthorized", &format!("www-authenticate: Bearer realm=\"http://127.0.0.1:{port}/token\",service=\"local\"\r\n")), answer("401 Unauthorized", "")]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap_err();
+        assert_eq!(refused, push_refused(&at, 401));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the check, then the token request, and nothing again: {requests:?}");
+        assert!(requests[1].starts_with("GET /token?service=local&scope=repository%3Aacme%2Fcrm%3Apull%2Cpush "), "{}", requests[1]);
+    }
+
+    #[test]
+    fn a_write_answers_one_challenge_once_and_is_refused_after_it() {
+        let token = "{\"token\":\"t\"}";
+        let (port, requests) = server_that_answers(move |port| {
+            vec![
+                answer("401 Unauthorized", &format!("www-authenticate: Bearer realm=\"http://127.0.0.1:{port}/token\"\r\n")),
+                format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{token}", token.len()),
+                answer("401 Unauthorized", &format!("www-authenticate: Bearer realm=\"http://127.0.0.1:{port}/token\"\r\n")),
+            ]
+        });
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let tagged = Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" };
+        assert_eq!(runtime.block_on(client.put_manifest(tagged)).unwrap_err(), push_refused(&at, 401));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "the put, the token request, the put again with the token: {requests:?}");
+        assert!(requests[0].starts_with("PUT /v2/acme/crm/manifests/0.14.0 "), "{}", requests[0]);
+        let sent_again = requests[2].to_ascii_lowercase();
+        assert!(sent_again.starts_with("put /v2/acme/crm/manifests/0.14.0 ") && sent_again.contains("authorization: bearer t\r\n"), "{}", requests[2]);
+        assert!(sent_again.contains("content-type: application/vnd.oci.image.manifest.v1+json\r\n"), "{}", requests[2]);
+        assert_eq!(client.stored(&Ask { at: &at, url: Url::parse(&format!("http://127.0.0.1:{port}/v2/acme/crm/tags/list")).unwrap(), reference: None, accept: None, access: Access::Pull, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) }), None, "the write token is not kept for reads");
+
+        let (port, requests) = server_that_answers(|_| vec![answer("403 Forbidden", "")]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap_err();
+        assert_eq!(refused, push_refused(&at, 403));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_upload_sends_its_bytes_to_the_address_the_registry_gave_and_skips_a_blob_already_there() {
+        let digest = format!("sha256:{}", "1".repeat(64));
+        let (port, requests) = server_that_answers(|_| vec![answer("404 Not Found", ""), answer("202 Accepted", "location: /v2/acme/crm/blobs/uploads/u?_state=s\r\n"), answer("201 Created", "")]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(runtime.block_on(client.upload(Blob { at: &at, digest: &digest, bytes: b"bytes" })).unwrap(), Uploaded::Sent);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert!(requests[0].starts_with(&format!("HEAD /v2/acme/crm/blobs/{digest} ")), "{}", requests[0]);
+        assert!(requests[1].starts_with("POST /v2/acme/crm/blobs/uploads/ "), "{}", requests[1]);
+        assert!(requests[2].starts_with(&format!("PUT /v2/acme/crm/blobs/uploads/u?_state=s&digest=sha256%3A{} ", "1".repeat(64))), "{}", requests[2]);
+        assert!(requests[2].to_ascii_lowercase().contains("content-type: application/octet-stream\r\n"), "{}", requests[2]);
+
+        let (port, requests) = server_that_answers(|_| vec![answer("200 OK", "")]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        assert_eq!(runtime.block_on(client.upload(Blob { at: &at, digest: &digest, bytes: b"bytes" })).unwrap(), Uploaded::AlreadyThere);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        let (elsewhere, sent_elsewhere) = server_that_answers(|_| vec![answer("201 Created", "")]);
+        let (port, _) = server_that_answers(move |_| vec![answer("404 Not Found", ""), answer("202 Accepted", &format!("location: http://127.0.0.1:{elsewhere}/u\r\n"))]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let refused = runtime.block_on(client.upload(Blob { at: &at, digest: &digest, bytes: b"bytes" })).unwrap_err();
+        assert_eq!(refused.code, "REGISTRY_UNREACHABLE");
+        assert!(sent_elsewhere.lock().unwrap().is_empty(), "nothing went to an upload address on another origin");
+
+        let (port, _) = server_that_answers(|_| vec![answer("404 Not Found", ""), answer("202 Accepted", "")]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let refused = runtime.block_on(client.upload(Blob { at: &at, digest: &digest, bytes: b"bytes" })).unwrap_err();
+        assert_eq!(refused.message, format!("the registry at 127.0.0.1:{port} answered HTTP 202 to the upload of sha256:111111111111. Nothing was tagged; publish again once it is fixed."));
     }
 }
