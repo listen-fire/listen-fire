@@ -353,6 +353,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();
     let deadline = loaded.deadline;
     let (turns, stopped, lent) = (store.data().turns.clone(), store.data().stopped.clone(), store.data().hooks.lent.clone());
+    let ever_lent = store.data().hooks.ever_lent.clone();
     let base_url_override = loaded.base_url_override.as_deref();
     let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
         true => ComponentError::TimedOut(deadline),
@@ -371,8 +372,10 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     owed.borrow_mut().insert(id, job.answer);
                     let owed = owed.clone();
                     let lent = lent.clone();
+                    let ever_lent = ever_lent.clone();
                     let envelope = match job.header {
                         Some(header) => {
+                            ever_lent.store(true, Ordering::Relaxed);
                             lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), header);
                             with_host_part(&job.envelope, &id.to_string(), base_url_override)
                         }
@@ -431,7 +434,7 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, TypedFunc<(String
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
         http: WasiHttpCtx::new(),
-        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default() },
+        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default() },
         logs: loaded.logs.clone(),
         base_url_override: loaded.base_url_override.clone(),
         turns: Turns::now(),
@@ -497,6 +500,24 @@ impl WasiHttpView for Guest {
 struct Hooks {
     reaches: Arc<Reaches>,
     lent: Lent,
+    /// Set when this instance first lends an id and never cleared: from then on
+    /// `lf-call` is the host's own header, so it never leaves, even naming an id
+    /// that has since left `lent` (a call past its deadline keeps running).
+    ever_lent: Arc<AtomicBool>,
+}
+
+/// Swaps the `lf-call` header of a request for the header its call was lent,
+/// and drops it when this instance has lent ids but that one is no longer lent.
+/// An instance that never lent an id sends every request as it always did.
+fn swap_call_header(headers: &mut http::HeaderMap, lent: &Lent, ever_lent: &AtomicBool) {
+    if !ever_lent.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(id) = headers.remove(CALL_HEADER) else { return };
+    let lent = lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((name, value)) = id.to_str().ok().and_then(|id| lent.get(id)).cloned() {
+        headers.insert(name, value);
+    }
 }
 
 /// `envelope` (a JSON object) with the host part lending the call `id`, and
@@ -538,21 +559,50 @@ impl WasiHttpHooks for Hooks {
         if !self.reaches.allow(request.uri()) {
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
-        // A call this host lent no id is sent as it always was.
-        let lent = self.lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let named = request.headers().get(CALL_HEADER).and_then(|id| id.to_str().ok()).and_then(|id| lent.get(id)).cloned();
-        drop(lent);
-        if let Some((name, value)) = named {
-            request.headers_mut().remove(CALL_HEADER);
-            request.headers_mut().insert(name, value);
-        }
+        swap_call_header(request.headers_mut(), &self.lent, &self.ever_lent);
         wasmtime_wasi_http::default_hooks().send_request(request, options, processed)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Reaches, with_host_part};
+    use super::{Lent, Reaches, swap_call_header, with_host_part};
+    use std::sync::atomic::AtomicBool;
+
+    fn headers(call: &str) -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("lf-call", call.parse().unwrap());
+        headers
+    }
+
+    fn lent_one() -> Lent {
+        let lent = Lent::default();
+        lent.lock().unwrap().insert("7".to_owned(), (http::HeaderName::from_static("x-listen-fire-kit-call"), "7 describe".parse().unwrap()));
+        lent
+    }
+
+    #[test]
+    fn a_request_naming_a_lent_id_goes_out_with_the_kits_header_alone() {
+        let mut sent = headers("7");
+        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true));
+        assert!(sent.get("lf-call").is_none());
+        assert_eq!(sent.get("x-listen-fire-kit-call").unwrap(), "7 describe");
+    }
+
+    #[test]
+    fn a_request_naming_an_id_no_longer_lent_goes_out_with_neither_header() {
+        let mut sent = headers("8");
+        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true));
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn an_instance_that_never_lent_an_id_sends_a_modules_own_lf_call_untouched() {
+        let mut sent = headers("7");
+        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(false));
+        assert_eq!(sent.get("lf-call").unwrap(), "7");
+        assert!(sent.get("x-listen-fire-kit-call").is_none());
+    }
 
     #[test]
     fn the_host_part_is_lent_first_with_the_users_base_url_quoted() {
