@@ -565,7 +565,9 @@ fn member_read_calls(tree: &MExpr, into: &mut Vec<At>) {
 }
 
 /// `headHopsExtent`: an extent of a head's probe, placed in the file when it
-/// lies within the hops, which the probe carries verbatim.
+/// lies within the hops, which the probe carries verbatim. Nothing in the
+/// root is placed: the probe's root is a name, or a stand-in for an
+/// expression root, which is checked as its own slot (and placed there).
 fn head_hops_extent(head: &movement_parser::ast::PathHead, probe_len: usize, at: At) -> Option<Span> {
     let hops_len = head.hops_raw.encode_utf16().count();
     // The probe is the root, the hops, then the probe's own field read.

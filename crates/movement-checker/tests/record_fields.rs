@@ -507,3 +507,18 @@ fn a_row_compared_whole_is_told_to_read_its_fields() {
     assert_eq!(codes(&found), ["MOV_JSON_OPAQUE"]);
     assert!(found[0].1.contains("is a record held as a value, and it can't be compared as a whole — read the fields you mean off it (`c.Current.Stage`)"), "{found:?}");
 }
+
+/// A head written at column 1 is read as one indented: a refused read in its
+/// WHERE carries the safe fix at its own place. A ROOTLESS head at column 1
+/// (its hops at column 1, with no column before them for the stand-in root
+/// `absent_head_read_fixes` reads them off) is never walked: it is refused
+/// for having no root, and nothing is read through its WHERE until one is
+/// named, which moves its hops off column 1.
+#[test]
+fn a_head_at_column_one_reads_its_where_as_one_indented() {
+    let (refused, after) = absent_fixed(&format!("function g() {{\nat{NARROWED}-[c:Changes WHERE c.Previous.Stage != \"Interview\"]-> {{\n  x = 1\n}}\n  return 1\n}}\n"));
+    assert_eq!(refused, 1);
+    assert!(after.contains("WHERE c.Previous?.Stage != \"Interview\"]->"), "{after}");
+    let rootless = errors_of("function g() {\n-[c:Changes WHERE c.Previous.Stage != \"Interview\"]-> {\n  x = 1\n}\n  return 1\n}\n");
+    assert_eq!(rootless.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_WALK_ROOTLESS"], "{rootless:?}");
+}
