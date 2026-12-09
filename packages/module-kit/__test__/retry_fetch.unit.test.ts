@@ -200,6 +200,23 @@ test('a write carrying the declared repeat header is sent again after a 500', as
   expect(sent).toHaveLength(2);
 });
 
+test('a component has no Headers global: a request is still sent, and the repeat header still found', async () => {
+  const held = globalThis.Headers;
+  Reflect.deleteProperty(globalThis, 'Headers');
+  try {
+    const declared = { repeatHeader: 'Idempotency-Key' };
+    const read = script([{ status: 200 }]);
+    expect((await retryingFetch(read.impl, { ...clock(), declared })(URL_)).status).toBe(200);
+    for (const headers of [{ 'idempotency-key': 'k1' }, [['Idempotency-Key', 'k1']] satisfies Array<[string, string]>, new held({ 'Idempotency-Key': 'k1' })]) {
+      const write = script([{ status: 500 }, { status: 201 }]);
+      expect((await retryingFetch(write.impl, { ...clock(), declared })(URL_, { method: 'POST', headers })).status).toBe(201);
+      expect(write.sent).toHaveLength(2);
+    }
+  } finally {
+    globalThis.Headers = held;
+  }
+});
+
 test('a write without the declared repeat header is not sent again after a 500', async () => {
   const { impl, sent } = script([{ status: 500 }, { status: 201 }]);
   await expect(retryingFetch(impl, { ...clock(), declared: { repeatHeader: 'Idempotency-Key' } })(URL_, { method: 'POST' })).rejects.toBeInstanceOf(WriteMayHaveAppliedError);

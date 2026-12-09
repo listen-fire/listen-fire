@@ -182,13 +182,27 @@ function describeRequest(input: Parameters<typeof fetch>[0], init: RequestInit |
   // Duck-typed like `networkErrorCode`: a Request or URL from a test sandbox's realm is not `instanceof` ours.
   const url = typeof input === 'string' ? input : 'url' in input ? input.url : input.href;
   const method = (init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')).toUpperCase();
-  const headers = new Headers(init?.headers ?? (typeof input === 'object' && 'headers' in input ? input.headers : undefined));
+  const headers = init?.headers ?? (typeof input === 'object' && 'headers' in input ? input.headers : undefined);
   return {
     method,
     path: pathOf(url),
     read: isRead(method, url, declared),
-    repeatable: declared.repeatHeader !== undefined && headers.has(declared.repeatHeader),
+    repeatable: declared.repeatHeader !== undefined && carries(headers, declared.repeatHeader),
   };
+}
+
+function isHeadersLike(headers: HeadersInit): headers is Headers {
+  return typeof Reflect.get(headers, 'forEach') === 'function';
+}
+
+/** Read without `Headers`: a module built as a WebAssembly component runs where there is none. */
+function carries(headers: HeadersInit | undefined, name: string): boolean {
+  if (headers === undefined) return false;
+  const names: string[] = [];
+  if (Array.isArray(headers)) names.push(...headers.map(([key]) => key));
+  else if (isHeadersLike(headers)) headers.forEach((_value, key) => names.push(key));
+  else names.push(...Object.keys(headers));
+  return names.some((key) => key.toLowerCase() === name.toLowerCase());
 }
 
 function transient(status: number): boolean {
