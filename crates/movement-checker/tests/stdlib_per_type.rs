@@ -126,6 +126,22 @@ fn the_member_rule_accepts_empty_options_and_walks_and_refuses_a_mix() {
 fn a_walk_argument_is_summed_and_runs() {
     assert_eq!(errors("  s = Number.sum(co-[o:Orders]->.Amount)"), vec![]);
     assert_eq!(type_of("  s = Number.sum(co-[o:Orders]->.Amount)", "s"), "number");
+    // A name bound to a walk read for a field is that walk's values.
+    assert_eq!(errors("  amounts = co-[o:Orders]->.Amount\n  s = Number.sum(amounts)"), vec![]);
+    assert_eq!(
+        errors("  notes = co-[o:Orders]->.Note\n  s = Number.sum(notes)"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sum takes a list of numbers, and this list's members are text: convert them first — `map(notes, (x) => Number.parse(x))`".into())]
+    );
+    let d = refused("  amounts = co-[o:Orders]->.Amount\n  m = List.min(amounts)");
+    assert_eq!(applied("  amounts = co-[o:Orders]->.Amount\n  m = List.min(amounts)", &d), "  amounts = co-[o:Orders]->.Amount\n  m = Number.smallest(amounts)");
+}
+
+#[test]
+fn the_canonical_spelling_of_an_old_fold_is_rewritten_alike() {
+    let d = refused("  s = SUM([1, 2])");
+    assert_eq!(d.message, "the retired spelling `SUM` of a list of numbers is written `Number.sum`");
+    assert_eq!(applied("  s = SUM([1, 2])", &d), "  s = Number.sum([1, 2])");
+    assert_eq!(applied("  s = List.sum([])", &refused("  s = List.sum([])")), "  s = Number.sum([])");
 }
 
 #[test]
