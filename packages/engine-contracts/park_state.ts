@@ -166,6 +166,7 @@ export type BindingDescriptor<C extends ParkedCode = CodeAsTree> = DescriptorOfK
  * run), the line and column of its name — and its written type when the
  * run parked (absent: the checker wrote none). A name a resumed run still
  * holds keeps the type its first park saved.
+ * A type this release cannot read counts as not saved.
  */
 export interface HeldDeclaration {
   file?: string;

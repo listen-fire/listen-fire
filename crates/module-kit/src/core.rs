@@ -653,6 +653,8 @@ slot! {
         /// Every leaf still `parked` of a run whose status is `parked`, with
         /// its saved state as `parks.claimLeaf` hands it back, by run id then
         /// address, strictly after `after`, at most `limit`. Claims nothing.
+        /// A store may answer `method_not_implemented`: listen-fire then reads
+        /// it as unable to list its waiting runs and does not compare them.
         "parks.states" => fn parked_states(ParksStates { after: Option<StatesCursor>, limit: i64 }) -> Vec<ParkedState>;
         "parks.deleteLeaves" => fn delete_leaves(ParksDeleteLeaves { run_id: String, addresses: Vec<String> }) -> ();
         /// One fenced write: the leaf, its kind's row, the run marked parked.
