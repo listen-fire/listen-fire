@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -20,8 +20,8 @@ const OTHER_WASM = Buffer.from('\0asm other bytes, pushed under the same tag lat
 
 const sha = (bytes: Buffer): string => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
-function component(wasm: Buffer = WASM): PushedEntry {
-  return { manifest: { name: '@lf/airtable', version: '0.14.1', protocol: 2, protocolMinor: 0, runs: 'component', reaches: ['api.airtable.com'] }, wasm };
+function component(wasm: Buffer = WASM, name = '@lf/airtable'): PushedEntry {
+  return { manifest: { name, version: '0.14.1', protocol: 2, protocolMinor: 0, runs: 'component', reaches: ['api.airtable.com'] }, wasm };
 }
 
 const opened: FakeRegistry[] = [];
@@ -183,11 +183,13 @@ test('install refuses an entry by digest whose bytes differ, naming lf.lock', as
   const made = await added(fake);
   const clean = checkout(made, join(made.dir, '..', 'fresh-cache'));
   fake.serveInstead(digest, component(OTHER_WASM));
+  const files = fileRequests(fake).length;
   const run = await install(clean);
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /REGISTRY_CHECKSUM_MISMATCH/);
   assert.match(run.out, /but lf\.lock names sha256:/);
   assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+  assert.equal(fileRequests(fake).length, files, 'no file was requested once the entry was known to differ');
 });
 
 test('install --frozen refuses a lock file it would rewrite', async () => {
@@ -312,3 +314,202 @@ for (const [why, source] of [
     assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
   });
 }
+
+const HOSTILE = 'x\n\u001b[2Kinstalled @lf/airtable 9.9.9';
+const HOSTILE_SHOWN = 'x\\u{a}\\u{1b}[2Kinstalled @lf/airtable 9.9.9';
+
+for (const field of ['version', 'digest', 'checksum']) {
+  test(`install refuses a lock whose ${field} is not one, prints it escaped, and makes no request`, async () => {
+    const fake = await registry();
+    fake.push(REPOSITORY, '0.14.1', component());
+    const made = await added(fake);
+    const clean = checkout(made);
+    editLock(clean.dir, (lock) => {
+      const pinned = lock.modules['@lf/airtable'];
+      assert.ok(pinned !== undefined);
+      pinned[field] = HOSTILE;
+    });
+    const before = fake.requests.length;
+    const run = await install(clean);
+    assert.equal(run.code, 1, run.out);
+    assert.match(run.out, /LOCK_UNREADABLE/);
+    assert.ok(run.out.includes(HOSTILE_SHOWN), run.out);
+    assert.ok(!run.out.includes(HOSTILE) && !run.out.includes('\u001b'), run.out);
+    assert.equal(fake.requests.length, before);
+    assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+  });
+}
+
+test('install refuses a lock whose manifest is not the one its registry entry holds, and installs nothing', async () => {
+  const fake = await registry();
+  const digest = fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const clean = checkout(made, join(made.dir, '..', 'fresh-cache'));
+  editLock(clean.dir, (lock) => {
+    const pinned = lock.modules['@lf/airtable'];
+    assert.ok(pinned !== undefined);
+    pinned.manifest = { ...(typeof pinned.manifest === 'object' ? pinned.manifest : {}), tested: true };
+  });
+  const run = await install(clean);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      `lf.lock cannot be read: lf.lock's manifest for @lf/airtable is not the one ${fake.address}/${REPOSITORY} holds at ${digest}. Restore it from version control, or remove it and add the modules again. (LOCK_UNREADABLE)`,
+    ),
+    run.out,
+  );
+  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});
+
+for (const [why, edit, said] of [
+  ['a component with no checksum', (pinned: Record<string, unknown>) => delete pinned.checksum, '@lf/airtable runs as a component but has no "checksum"'],
+  ['a manifest that names another module', (pinned: Record<string, unknown>) => (pinned.manifest = { ...component().manifest, name: '@lf/other' }), 'the manifest for @lf/airtable names @lf/other'],
+  ['a manifest of another version', (pinned: Record<string, unknown>) => (pinned.manifest = { ...component().manifest, version: '0.14.2' }), 'the manifest for @lf/airtable says version 0.14.2, not 0.14.1'],
+  ['a manifest that is not a module manifest', (pinned: Record<string, unknown>) => (pinned.manifest = { ...component().manifest, runs: 'process' }), 'the manifest for @lf/airtable is not a module manifest'],
+] as const) {
+  test(`install refuses a lock entry with ${why} before any request`, async () => {
+    const fake = await registry();
+    fake.push(REPOSITORY, '0.14.1', component());
+    const made = await added(fake);
+    const clean = checkout(made);
+    editLock(clean.dir, (lock) => {
+      const pinned = lock.modules['@lf/airtable'];
+      assert.ok(pinned !== undefined);
+      edit(pinned);
+    });
+    const before = fake.requests.length;
+    const run = await install(clean);
+    assert.equal(run.code, 1, run.out);
+    assert.ok(run.out.includes(`lf.lock cannot be read: ${said}`), run.out);
+    assert.match(run.out, /\(LOCK_UNREADABLE\)$/m);
+    assert.equal(fake.requests.length, before);
+  });
+}
+
+test('install checks a lock entry whose folder already verifies', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const edited = { ...component().manifest, version: '0.14.2' };
+  editLock(made.dir, (lock) => {
+    const pinned = lock.modules['@lf/airtable'];
+    assert.ok(pinned !== undefined);
+    pinned.manifest = edited;
+  });
+  writeFileSync(join(made.dir, 'lf-modules/@lf/airtable/lf-module.json'), JSON.stringify(edited));
+  const run = await install(made);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('lf.lock cannot be read: the manifest for @lf/airtable says version 0.14.2, not 0.14.1'), run.out);
+});
+
+test('install refuses a lock that points an @lf/ name at another repository, and makes no request', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  fake.push('acme/airtable', '0.14.1', component());
+  const made = await added(fake);
+  const clean = checkout(made, join(made.dir, '..', 'fresh-cache'));
+  editLock(clean.dir, (lock) => {
+    const pinned = lock.modules['@lf/airtable'];
+    assert.ok(pinned !== undefined);
+    pinned.source = `${fake.address}/acme/airtable`;
+  });
+  const before = fake.requests.length;
+  const run = await install(clean);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      `${fake.address}/acme/airtable holds a module that calls itself @lf/airtable. Names under @lf/ come only from ${fake.address}/${REPOSITORY}, so it was not added. (MODULE_NAME_RESERVED)`,
+    ),
+    run.out,
+  );
+  assert.equal(fake.requests.length, before);
+  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});
+
+test('a lock written under LF_REGISTRY_BASE installs only while the variable says so', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const unset = checkout(made);
+  const before = fake.requests.length;
+  const refused = await install({ ...unset, env: { ...unset.env, LF_REGISTRY_BASE: '' } });
+  assert.equal(refused.code, 1, refused.out);
+  assert.ok(refused.out.includes('Names under @lf/ come only from ghcr.io/listen-fire/modules/airtable, so it was not added. (MODULE_NAME_RESERVED)'), refused.out);
+  assert.equal(fake.requests.length, before);
+  const set = await install(checkout(made));
+  assert.equal(set.code, 0, set.out);
+});
+
+test('install refuses a module folder reached through a link, and leaves what the link points at alone', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const clean = checkout(made);
+  const outside = mkdtempSync(join(tmpdir(), 'lf-registry-outside-'));
+  mkdirSync(join(outside, 'airtable'));
+  writeFileSync(join(outside, 'airtable/keep.txt'), 'mine');
+  mkdirSync(join(clean.dir, 'lf-modules'));
+  symlinkSync(outside, join(clean.dir, 'lf-modules/@lf'));
+  const run = await install(clean);
+  assert.notEqual(run.code, 0, run.out);
+  assert.ok(
+    run.out.includes('lf-modules/@lf is a link. listen-fire reads and writes modules only in real folders under lf-modules/. Remove the link, then run listen-fire install. (MODULE_FOLDER_LINKED)'),
+    run.out,
+  );
+  assert.deepEqual(readdirSync(outside), ['airtable']);
+  assert.deepEqual(readdirSync(join(outside, 'airtable')), ['keep.txt']);
+  assert.equal(readFileSync(join(outside, 'airtable/keep.txt'), 'utf8'), 'mine');
+  assert.match(lfNow(clean.dir, 'check').out, /\(MODULE_FOLDER_LINKED\)$/m);
+});
+
+test('install --frozen leaves .gitignore as it was', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const clean = checkout(made);
+  writeFileSync(join(clean.dir, '.gitignore'), 'node_modules/');
+  const run = await install(clean, '--frozen');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(readFileSync(join(clean.dir, '.gitignore'), 'utf8'), 'node_modules/');
+});
+
+test('install with other arguments prints its usage', async () => {
+  const fake = await registry();
+  const run = await install({ dir: mkdtempSync(join(tmpdir(), 'lf-registry-install-')), fake, env: {} }, '@lf/airtable');
+  assert.equal(run.code, 2, run.out);
+  assert.match(run.out, /^usage: listen-fire install \[--frozen\]$/m);
+});
+
+test('install --frozen removes a folder lf.lock does not name', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  mkdirSync(join(made.dir, 'lf-modules/@acme/stray'), { recursive: true });
+  const run = await install(made, '--frozen');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^removed lf-modules\/@acme\/stray$/m);
+  assert.equal(existsSync(join(made.dir, 'lf-modules/@acme')), false);
+});
+
+test('a failure partway removes nothing', async () => {
+  const fake = await registry();
+  const digests = new Map<string, string>();
+  for (const name of ['airtable', 'bravo', 'charlie']) {
+    digests.set(name, fake.push(`listen-fire/modules/${name}`, '0.14.1', component(Buffer.from(`\0asm ${name}`), `@lf/${name}`)));
+  }
+  const made = await added(fake);
+  for (const name of ['bravo', 'charlie']) {
+    const run = await lf(made.dir, ['add', `@lf/${name}`, '--yes'], { env: made.env }).done;
+    assert.equal(run.code, 0, run.out);
+  }
+  const clean = checkout(made, join(made.dir, '..', 'fresh-cache'));
+  mkdirSync(join(clean.dir, 'lf-modules/@acme/stray'), { recursive: true });
+  const bravo = digests.get('bravo');
+  assert.ok(bravo !== undefined);
+  fake.serveInstead(bravo, component(OTHER_WASM, '@lf/bravo'));
+  const run = await install(clean);
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable 0\.14\.1: installed$/m);
+  assert.doesNotMatch(run.out, /@lf\/charlie 0\.14\.1/);
+  assert.ok(existsSync(join(clean.dir, 'lf-modules/@acme/stray')), 'nothing is removed unless every module succeeded');
+});

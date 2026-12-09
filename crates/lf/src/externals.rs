@@ -1624,7 +1624,7 @@ mod tests {
 
         fn place_airtable(root: &Path, locked: &Locked, wasm: &[u8]) {
             let manifest_text = serde_json::to_vec(&locked.manifest).unwrap();
-            place_module(root, Placing { name: AIRTABLE, manifest_text: &manifest_text, wasm: Some(wasm) }).unwrap();
+            place_module(root, Placing { name: AIRTABLE, manifest_text: &manifest_text, wasm: Some(wasm), edits_gitignore: true }).unwrap();
         }
 
         fn settings_file(root: &Path, folder: &str, yaml: &str) {

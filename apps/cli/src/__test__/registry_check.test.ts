@@ -129,6 +129,21 @@ test('a lock file that is not JSON is refused by name', () => {
   assert.deepEqual(diagnostics(dir).found.map((d) => d.code), ['LOCK_UNREADABLE']);
 });
 
+test('a lock field this listen-fire does not know is refused by name', () => {
+  const unknown = (field: string) =>
+    new RegExp(`^lf\\.lock: lf\\.lock has a field this listen-fire does not know: ${field}\\. A newer listen-fire wrote it\\. Upgrade listen-fire, then run the command again\\. \\(LOCK_FIELD_UNKNOWN\\)$`, 'm');
+  const dir = newProject();
+  writeFileSync(join(dir, 'lf.lock'), `${JSON.stringify({ lockVersion: 1, modules: {}, signedBy: 'x' }, null, 2)}\n`);
+  const top = lf(dir, 'check');
+  assert.equal(top.code, 1, top.out);
+  assert.match(top.out, unknown('signedBy'));
+  assert.deepEqual(diagnostics(dir).found.map((d) => [d.code, d.file.endsWith('lf.lock')]), [['LOCK_FIELD_UNKNOWN', true]]);
+  writeLock(dir, { '@lf/airtable': { ...locked('@lf/airtable', BYTES_A), 'integrity\n': 'x' } });
+  const entry = lf(dir, 'check');
+  assert.equal(entry.code, 1, entry.out);
+  assert.match(entry.out, unknown('modules\\.@lf/airtable\\.integrity\\\\u\\{a\\}'));
+});
+
 test('two modules that would be connected under one name are refused', () => {
   const dir = newProject();
   writeLock(dir, { '@lf/airtable': locked('@lf/airtable', BYTES_A), '@other/airtable': locked('@other/airtable', BYTES_A) });

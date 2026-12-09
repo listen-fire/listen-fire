@@ -10,7 +10,7 @@ use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{installed_modules, place_module, remove_partials, remove_unlocked, Installed, Lock, Locked, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{installed_modules, place_module, remove_partials, remove_unlocked, Installed, Lock, Locked, ModuleManifest, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::protocol::SPEAKS_MINOR;
@@ -36,10 +36,15 @@ fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
     writeln!(out, "{text}").map_err(|e| e.to_string())
 }
 
+/// `LF_REGISTRY_BASE`, where `@lf/` names map; empty is unset.
+fn registry_base() -> Option<String> {
+    std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty())
+}
+
 pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let Adding { asked, yes, prompter, out } = adding;
     let asked = Asked::parse(asked)?;
-    let base = std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty());
+    let base = registry_base();
     let (at, asked_name) = match asked.wanted {
         Wanted::Lf { name } => (lf_address(&name, base.as_deref())?, Some(name)),
         Wanted::At { address } => (address, None),
@@ -79,14 +84,17 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         source: at.to_string(),
         digest: entry.digest.clone(),
         checksum: entry.component.clone(),
-        manifest: serde_json::from_str(&entry.manifest_text).map_err(|e| e.to_string())?,
+        manifest: serde_json::from_str(&entry.manifest_text).map_err(|_| Refusal {
+            code: "MODULE_ENTRY_UNREADABLE",
+            message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
+        })?,
     };
     if lock.modules.get(&name) == Some(&locked) {
         let intact = installed_modules(&project.root)?.into_iter().find(|installed| installed.name == name).is_some_and(|installed| installed.verify().is_ok());
         if intact {
             line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
         } else {
-            fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry }).await?;
+            fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
             line(out, &format!("{name} {version}: installed"))?;
         }
         return Ok(0);
@@ -99,7 +107,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         line(out, "Nothing was added.")?;
         return Ok(1);
     }
-    fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry }).await?;
+    fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
     lock.modules.insert(name.clone(), locked);
     lock.write(&project.root)?;
     line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
@@ -135,10 +143,17 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         }
         .into());
     }
-    // Everything the lock supplies is checked before the first request: its text becomes URLs, paths and output.
+    // Everything the lock supplies is checked before the first request: its text becomes URLs, paths and output,
+    // and it arrives in pull requests.
+    let base = registry_base();
     let pinned = installed_modules(&project.root)?
         .into_iter()
-        .map(|module| pinned_source(&module).map(|at| (module, at)))
+        .map(|module| {
+            let at = pinned_source(&module)?;
+            check_name_is_not_reserved(&module.name, &at, base.as_deref())?;
+            check_lock_entry(&module)?;
+            Ok((module, at))
+        })
         .collect::<Result<Vec<_>, Refusal>>()?;
     let mut client = Client::new();
     for (module, at) in &pinned {
@@ -151,8 +166,8 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
             FetchFailure::Refused(refusal) => refusal,
             FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile }),
         })?;
-        check_entry_is_the_lock_s(module, &entry, at)?;
-        fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile }).await?;
+        entry_matches_lock(module, &entry, at)?;
+        fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile, edits_gitignore: !frozen }).await?;
         line(out, &format!("{name} {}: installed", locked.version))?;
     }
     let keep: BTreeSet<String> = lock.modules.keys().cloned().collect();
@@ -185,18 +200,52 @@ fn pinned_source(module: &Installed) -> Result<Address, Refusal> {
     Ok(at)
 }
 
-/// The entry the lock's digest names must be the module the lock records, down to its file.
-fn check_entry_is_the_lock_s(module: &Installed, entry: &Entry, at: &Address) -> Result<(), Refusal> {
+fn no_checksum(name: &str) -> Refusal {
+    lock_unreadable(format!("{name} runs as a component but has no \"checksum\""))
+}
+
+/// A lock entry agrees with itself: its manifest is a module manifest of the entry's own name and version,
+/// and a component has a checksum to hold its file to. Run after `pinned_source`, so the version is proven.
+fn check_lock_entry(module: &Installed) -> Result<(), Refusal> {
     let Installed { name, locked, .. } = module;
-    let held: serde_json::Value = serde_json::from_str(&entry.manifest_text).map_err(|e| lock_unreadable(format!("{at} holds a manifest for {name} that is not JSON ({e})")))?;
+    let manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| lock_unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+    if manifest.name != *name {
+        return Err(lock_unreadable(format!("the manifest for {name} names {}", manifest.name)));
+    }
+    if manifest.version != locked.version {
+        return Err(lock_unreadable(format!("the manifest for {name} says version {}, not {}", shown(&manifest.version), locked.version)));
+    }
+    let has_file = match manifest.runs {
+        Runs::Component { .. } => true,
+        Runs::Remote { .. } | Runs::Mcp { .. } => false,
+    };
+    if has_file && locked.checksum.is_none() {
+        return Err(no_checksum(name));
+    }
+    Ok(())
+}
+
+/// The entry the lock's digest names must be the module the lock records, down to its file.
+fn entry_matches_lock(module: &Installed, entry: &Entry, at: &Address) -> Result<(), Refusal> {
+    let Installed { name, locked, .. } = module;
+    let held: serde_json::Value = serde_json::from_str(&entry.manifest_text).map_err(|_| lock_unreadable(format!("{at} holds a manifest for {name} that is not JSON")))?;
     if held != locked.manifest {
-        return Err(lock_unreadable(format!("the manifest it holds for {name} is not the one {at} holds at {}", locked.digest)));
+        return Err(lock_unreadable(format!("{LOCK_FILE}'s manifest for {name} is not the one {at} holds at {}", locked.digest)));
     }
     check_entry(entry, EntryCheck { at, name: Some(name), version: &locked.version })?;
-    if entry.component != locked.checksum {
-        let none = || "none".to_string();
+    // `check_entry` lets only a component through: `check_lock_entry` gave it a checksum, and an entry that runs as one names its file.
+    let Some(pinned) = locked.checksum.as_deref() else {
+        return Err(no_checksum(name));
+    };
+    let Some(received) = entry.component.as_deref() else {
+        return Err(Refusal {
+            code: "MODULE_ENTRY_UNREADABLE",
+            message: format!("{at} {} is not a listen-fire module: its module manifest says runs: component, but it holds no WebAssembly file.", locked.version),
+        });
+    };
+    if pinned != received {
         return Err(checksum_refusal(
-            &Mismatch { expected: locked.checksum.clone().unwrap_or_else(none), received: entry.component.clone().unwrap_or_else(none) },
+            &Mismatch { expected: pinned.to_string(), received: received.to_string() },
             ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile },
         ));
     }
@@ -332,12 +381,14 @@ pub(crate) struct Fetching<'a> {
     pub at: &'a Address,
     pub entry: &'a Entry,
     pub named_by: NamedBy,
+    /// `Placing::edits_gitignore`.
+    pub edits_gitignore: bool,
 }
 
 /// Fetches the entry's file, checked against its digest, and writes the module's folder whole.
 /// The lock is the caller's to write, after this.
 pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -> Result<(), Refusal> {
-    let Fetching { client, at, entry, named_by } = fetching;
+    let Fetching { client, at, entry, named_by, edits_gitignore } = fetching;
     let manifest = &entry.manifest;
     let wasm = match &entry.component {
         Some(digest) => Some(client.file(Reference { at, reference: digest }).await.map_err(|failure| match failure {
@@ -346,8 +397,7 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
         })?),
         None => None,
     };
-    let not_written = |error: String| Refusal { code: "MODULE_NOT_WRITTEN", message: format!("{} could not be written to {MODULES_DIR}/: {error}.", manifest.name) };
-    place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref() }).map_err(not_written)?;
+    place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
     // The module is whole by now; a leftover partial folder is only clutter, so failing to sweep it must not fail the add.
     let _ = remove_partials(&project.root);
     Ok(())
@@ -405,6 +455,79 @@ mod tests {
             "the registry sent @lf/airtable 0.14.1 with checksum sha256:bbbbbbbbbbbb, but lf.lock names sha256:aaaaaaaaaaaa. Nothing was installed. Find out why the registry's copy changed before you trust it."
         );
         assert!(checksum_refusal(&mismatch, about(NamedBy::RegistryEntry)).message.contains("but its registry entry names sha256:aaaaaaaaaaaa"));
+    }
+
+    fn airtable_manifest() -> serde_json::Value {
+        serde_json::json!({"name": "@lf/airtable", "version": "0.14.1", "protocol": 2, "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]})
+    }
+
+    /// The one entry of a lock holding `@lf/airtable`, changed by `edit`, as `install` reads it.
+    fn lock_entry(edit: impl FnOnce(&mut Locked)) -> Installed {
+        let root = std::env::temp_dir().join(format!("lf-install-cmd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut locked = Locked {
+            version: "0.14.1".into(),
+            range: "0.14".into(),
+            source: "ghcr.io/listen-fire/modules/airtable".into(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            checksum: Some(format!("sha256:{}", "b".repeat(64))),
+            manifest: airtable_manifest(),
+        };
+        edit(&mut locked);
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/airtable".into(), locked);
+        lock.write(&root).unwrap();
+        installed_modules(&root).unwrap().remove(0)
+    }
+
+    fn unreadable_because(edit: impl FnOnce(&mut Locked)) -> String {
+        let refused = check_lock_entry(&lock_entry(edit)).unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        let what = refused.message.strip_prefix("lf.lock cannot be read: ").unwrap();
+        what.strip_suffix(". Restore it from version control, or remove it and add the modules again.").unwrap().to_string()
+    }
+
+    #[test]
+    fn a_lock_entry_must_agree_with_itself() {
+        assert!(check_lock_entry(&lock_entry(|_| {})).is_ok());
+        assert_eq!(unreadable_because(|locked| locked.checksum = None), "@lf/airtable runs as a component but has no \"checksum\"");
+        assert_eq!(unreadable_because(|locked| locked.manifest["name"] = "@lf/other".into()), "the manifest for @lf/airtable names @lf/other");
+        assert_eq!(unreadable_because(|locked| locked.manifest["version"] = "0.14.2".into()), "the manifest for @lf/airtable says version 0.14.2, not 0.14.1");
+        assert_eq!(
+            unreadable_because(|locked| locked.manifest["version"] = "x\n\u{1b}[2K".into()),
+            "the manifest for @lf/airtable says version x\\u{a}\\u{1b}[2K, not 0.14.1"
+        );
+        assert!(unreadable_because(|locked| locked.manifest["runs"] = "process".into()).starts_with("the manifest for @lf/airtable is not a module manifest: "));
+        let mcp = serde_json::json!({"name": "@lf/airtable", "version": "0.14.1", "runs": "mcp", "url": "https://x.example/mcp"});
+        assert!(check_lock_entry(&lock_entry(|locked| {
+            locked.manifest = mcp;
+            locked.checksum = None;
+        }))
+        .is_ok());
+    }
+
+    #[test]
+    fn an_entry_holding_another_manifest_is_named_with_the_lock_as_its_subject() {
+        let module = lock_entry(|_| {});
+        let mut held = airtable_manifest();
+        held["tested"] = true.into();
+        let entry = Entry {
+            digest: module.locked.digest.clone(),
+            manifest: ModuleManifest::parse(&held).unwrap(),
+            manifest_text: held.to_string(),
+            component: module.locked.checksum.clone(),
+        };
+        let at = Address::parse(&module.locked.source).unwrap();
+        let refused = entry_matches_lock(&module, &entry, &at).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "lf.lock cannot be read: lf.lock's manifest for @lf/airtable is not the one ghcr.io/listen-fire/modules/airtable holds at sha256:{}. Restore it from version control, or remove it and add the modules again. (LOCK_UNREADABLE)",
+                "a".repeat(64)
+            )
+        );
+        let same = Entry { manifest: ModuleManifest::parse(&airtable_manifest()).unwrap(), manifest_text: airtable_manifest().to_string(), ..entry };
+        assert!(entry_matches_lock(&module, &same, &at).is_ok());
     }
 
     #[test]

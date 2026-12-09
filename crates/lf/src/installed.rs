@@ -196,6 +196,21 @@ fn unreadable(what: impl fmt::Display) -> Refusal {
     }
 }
 
+/// A field this release does not know is refused rather than ignored: the next write would drop it.
+/// So a new field ships with a new `lockVersion`. Fields inside `manifest` are kept whole instead.
+const LOCK_FIELDS: &[&str] = &["lockVersion", "modules"];
+const ENTRY_FIELDS: &[&str] = &["checksum", "digest", "manifest", "range", "source", "version"];
+
+fn unknown_field(field: &str) -> Refusal {
+    Refusal {
+        code: "LOCK_FIELD_UNKNOWN",
+        message: format!(
+            "{LOCK_FILE} has a field this listen-fire does not know: {}. A newer listen-fire wrote it. Upgrade listen-fire, then run the command again.",
+            shown(field)
+        ),
+    }
+}
+
 fn locked_string(entry: &Map<String, Value>, name: &str, key: &str) -> Result<String, Refusal> {
     match entry.get(key) {
         Some(Value::String(s)) => Ok(s.clone()),
@@ -209,6 +224,9 @@ impl Locked {
         let entry = raw
             .as_object()
             .ok_or_else(|| unreadable(format!("{name} is not an object")))?;
+        if let Some(key) = entry.keys().find(|key| !ENTRY_FIELDS.contains(&key.as_str())) {
+            return Err(unknown_field(&format!("modules.{name}.{key}")));
+        }
         let range = locked_string(entry, name, "range")?;
         if range.is_empty() {
             return Err(unreadable(format!("{name} has an empty \"range\"")));
@@ -276,6 +294,9 @@ impl Lock {
                 ),
             });
         }
+        if let Some(key) = top.keys().find(|key| !LOCK_FIELDS.contains(&key.as_str())) {
+            return Err(unknown_field(key));
+        }
         let entries = top
             .get("modules")
             .and_then(Value::as_object)
@@ -317,15 +338,15 @@ impl Lock {
         std::fs::rename(&partial, &target).map_err(|e| format!("cannot write {}: {e}", target.display()))
     }
 
-    /// Whether the file's bytes are what this program would write for it.
-    /// A project with no lock file is not canonical.
+    /// Whether the file's bytes are what this program would write for it, line endings aside:
+    /// a checkout on Windows may hold `\r\n`. A project with no lock file is not canonical.
     #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn is_canonical(root: &Path) -> Result<bool, Refusal> {
         let Some(lock) = Lock::read(root)? else {
             return Ok(false);
         };
         let on_disk = std::fs::read_to_string(root.join(LOCK_FILE)).map_err(unreadable)?;
-        Ok(on_disk == lock.to_text())
+        Ok(on_disk.replace("\r\n", "\n") == lock.to_text())
     }
 }
 
@@ -336,6 +357,7 @@ pub struct Installed {
     pub external_name: String,
     pub dir: PathBuf,
     pub locked: Locked,
+    root: PathBuf,
 }
 
 /// What a module needs to start, once its folder matches the lock.
@@ -362,12 +384,41 @@ pub fn installed_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
             dir: module_dir(root, &name),
             name,
             locked,
+            root: root.to_path_buf(),
         })
         .collect())
 }
 
 fn not_readable(path: &str, e: impl fmt::Display) -> Refusal {
     Refusal { code: "MODULE_NOT_READABLE", message: format!("{path} cannot be read: {e}.") }
+}
+
+fn linked(path: &str) -> Refusal {
+    Refusal {
+        code: "MODULE_FOLDER_LINKED",
+        message: format!("{path} is a link. listen-fire reads and writes modules only in real folders under {MODULES_DIR}/. Remove the link, then run listen-fire install."),
+    }
+}
+
+/// What a module's folder is reached through, relative to the project, outermost first.
+fn folder_chain(name: &str) -> Vec<String> {
+    let scope = name.split_once('/').map_or(name, |(scope, _)| scope);
+    vec![MODULES_DIR.to_string(), format!("{MODULES_DIR}/{scope}"), format!("{MODULES_DIR}/{name}")]
+}
+
+/// Refuses a link at any of `relative` (paths under the project, outermost first). Through one, a
+/// project cloned from a stranger could have listen-fire read, replace or delete a folder anywhere.
+fn refuse_links(root: &Path, relative: &[String]) -> Result<(), Refusal> {
+    for path in relative {
+        match std::fs::symlink_metadata(root.join(path)) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(linked(path)),
+            Ok(_) => {}
+            // Nothing below a path that is not there (or cannot be looked at) can be reached either;
+            // whatever reads or writes it next says why it cannot.
+            Err(_) => return Ok(()),
+        }
+    }
+    Ok(())
 }
 
 fn checksum_of(bytes: &[u8]) -> String {
@@ -390,11 +441,15 @@ impl Installed {
                 self.name
             ),
         };
+        let manifest_shown = format!("{MODULES_DIR}/{}/{MANIFEST_FILE}", self.name);
+        let mut through = folder_chain(&self.name);
+        through.push(manifest_shown.clone());
+        refuse_links(&self.root, &through)?;
         let manifest_path = self.dir.join(MANIFEST_FILE);
         let on_disk = match std::fs::read(&manifest_path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(not_installed()),
-            Err(e) => return Err(not_readable(&format!("{MODULES_DIR}/{}/{MANIFEST_FILE}", self.name), e)),
+            Err(e) => return Err(not_readable(&manifest_shown, e)),
         };
         let manifest_mismatch = || Refusal {
             code: "MODULE_MANIFEST_MISMATCH",
@@ -420,11 +475,13 @@ impl Installed {
             .checksum
             .as_deref()
             .ok_or_else(|| unreadable_entry(format!("{LOCK_FILE} holds no checksum for its file")))?;
+        let wasm_shown = format!("{MODULES_DIR}/{}/{COMPONENT_FILE}", self.name);
+        refuse_links(&self.root, std::slice::from_ref(&wasm_shown))?;
         let wasm = self.dir.join(COMPONENT_FILE);
         let bytes = match std::fs::read(&wasm) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(not_installed()),
-            Err(e) => return Err(not_readable(&format!("{MODULES_DIR}/{}/{COMPONENT_FILE}", self.name), e)),
+            Err(e) => return Err(not_readable(&wasm_shown, e)),
         };
         let found = checksum_of(&bytes);
         if found != pinned {
@@ -459,9 +516,11 @@ fn is_partial(name: &str) -> bool {
 }
 
 /// The `<scope>/<name>` of every folder under `lf-modules/`, `.partial-*`
-/// ignored. A symbolic link is never a module folder, so nothing that walks
-/// this list can reach outside the project through one.
+/// ignored. A symbolic link is never a module folder, and `lf-modules` itself
+/// being one is refused, so nothing that walks this list can reach outside the
+/// project through one.
 fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
+    refuse_links(root, &[MODULES_DIR.to_string()])?;
     let base = root.join(MODULES_DIR);
     let mut found = Vec::new();
     for scope in real_folders(&base, &format!("{MODULES_DIR}/"))? {
@@ -562,6 +621,9 @@ pub struct Placing<'a> {
     pub name: &'a str,
     pub manifest_text: &'a [u8],
     pub wasm: Option<&'a [u8]>,
+    /// Whether `.gitignore` is made to list `lf-modules/`: only a command that may change the
+    /// project's files does it, so `install --frozen` leaves `.gitignore` alone.
+    pub edits_gitignore: bool,
 }
 
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
@@ -572,7 +634,7 @@ fn io_error(what: &str, path: &Path, e: std::io::Error) -> String {
 /// Writes the module's folder beside its place as `.partial-<random>`, then
 /// swaps it in, so a reader never sees half a module.
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
-pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String> {
+pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, Refusal> {
     if !is_module_name(placing.name) {
         return Err(Refusal {
             code: "MODULE_NAME_INVALID",
@@ -580,12 +642,16 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String
                 "\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".",
                 placing.name
             ),
-        }
-        .to_string());
+        });
     }
+    refuse_links(root, &folder_chain(placing.name))?;
+    let not_written = |error: String| Refusal {
+        code: "MODULE_NOT_WRITTEN",
+        message: format!("{} could not be written to {MODULES_DIR}/: {error}.", placing.name),
+    };
     let base = root.join(MODULES_DIR);
     let partial = base.join(format!(".partial-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&partial).map_err(|e| io_error("create", &partial, e))?;
+    std::fs::create_dir_all(&partial).map_err(|e| not_written(io_error("create", &partial, e)))?;
     let written = (|| {
         let manifest = partial.join(MANIFEST_FILE);
         std::fs::write(&manifest, placing.manifest_text).map_err(|e| io_error("write", &manifest, e))?;
@@ -608,16 +674,19 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String
     if written.is_err() {
         let _ = std::fs::remove_dir_all(&partial);
     }
-    let target = written?;
-    crate::init::ensure_ignored(root, &[&format!("{MODULES_DIR}/")])?;
+    let target = written.map_err(not_written)?;
+    if placing.edits_gitignore {
+        crate::init::ensure_ignored(root, &[&format!("{MODULES_DIR}/")]).map_err(not_written)?;
+    }
     Ok(target)
 }
 
 /// Removes every `lf-modules/.partial-*` folder and nothing else.
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn remove_partials(root: &Path) -> Result<(), String> {
+    refuse_links(root, &[MODULES_DIR.to_string()]).map_err(|r| r.to_string())?;
     let base = root.join(MODULES_DIR);
-    for (name, kind) in entries(&base, &format!("{MODULES_DIR}/")).map_err(|r| r.message)? {
+    for (name, kind) in entries(&base, &format!("{MODULES_DIR}/")).map_err(|r| r.to_string())? {
         if is_partial(&name) {
             let path = base.join(&name);
             let removed = if kind.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
@@ -633,7 +702,7 @@ pub fn remove_partials(root: &Path) -> Result<(), String> {
 pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<String>, String> {
     remove_partials(root)?;
     let mut removed = Vec::new();
-    for name in folders_on_disk(root).map_err(|r| r.message)? {
+    for name in folders_on_disk(root).map_err(|r| r.to_string())? {
         if keep.contains(&name) {
             continue;
         }
@@ -665,6 +734,7 @@ pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     let Some(removed) = lock.modules.remove(name) else {
         return Err(Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{name} is not in {LOCK_FILE}.") });
     };
+    refuse_links(root, &folder_chain(name))?;
     let failed = |e: String| Refusal { code: "MODULE_NOT_REMOVED", message: format!("{name} could not be removed: {e}.") };
     // The lock goes first: a crash after it leaves an unlocked folder, which
     // `check` warns about and `install` removes.
@@ -820,6 +890,46 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_field_at_the_top_is_refused_by_name() {
+        let root = temp_project();
+        std::fs::write(root.join(LOCK_FILE), r#"{"lockVersion": 1, "modules": {}, "signedBy": "x"}"#).unwrap();
+        assert_eq!(
+            refused(&root).to_string(),
+            "lf.lock has a field this listen-fire does not know: signedBy. A newer listen-fire wrote it. Upgrade listen-fire, then run the command again. (LOCK_FIELD_UNKNOWN)"
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_in_an_entry_is_refused_by_name_and_escaped() {
+        let root = temp_project();
+        let mut value: serde_json::Value = serde_json::from_str(&two_modules().to_text()).unwrap();
+        value["modules"]["@lf/slack"]["integrity\n"] = json!("x");
+        std::fs::write(root.join(LOCK_FILE), value.to_string()).unwrap();
+        let r = refused(&root);
+        assert_eq!(r.code, "LOCK_FIELD_UNKNOWN");
+        assert!(r.message.contains("does not know: modules.@lf/slack.integrity\\u{a}. A newer"), "{}", r.message);
+    }
+
+    #[test]
+    fn an_unknown_field_inside_a_manifest_survives_a_read_and_a_write() {
+        let root = temp_project();
+        let mut lock = two_modules();
+        lock.modules.get_mut("@lf/airtable").unwrap().manifest["tested"] = json!(true);
+        lock.write(&root).unwrap();
+        let read = Lock::read(&root).unwrap().unwrap();
+        assert_eq!(read, lock);
+        assert_eq!(read.modules["@lf/airtable"].manifest["tested"], json!(true));
+        assert_eq!(read.to_text(), std::fs::read_to_string(root.join(LOCK_FILE)).unwrap());
+    }
+
+    #[test]
+    fn a_lock_file_with_windows_line_endings_is_canonical() {
+        let root = temp_project();
+        std::fs::write(root.join(LOCK_FILE), two_modules().to_text().replace('\n', "\r\n")).unwrap();
+        assert!(Lock::is_canonical(&root).unwrap());
+    }
+
+    #[test]
     fn no_lock_file_reads_as_none() {
         let root = temp_project();
         assert_eq!(Lock::read(&root).unwrap(), None);
@@ -952,7 +1062,7 @@ mod tests {
     fn place_airtable(root: &Path) -> PathBuf {
         place_module(
             root,
-            Placing { name: "@lf/airtable", manifest_text: &manifest_bytes(), wasm: Some(WASM) },
+            Placing { name: "@lf/airtable", manifest_text: &manifest_bytes(), wasm: Some(WASM), edits_gitignore: true },
         )
         .unwrap()
     }
@@ -1031,7 +1141,7 @@ mod tests {
         let root = project_with_airtable();
         place_module(
             &root,
-            Placing { name: "@lf/stray", manifest_text: b"{}", wasm: None },
+            Placing { name: "@lf/stray", manifest_text: b"{}", wasm: None, edits_gitignore: true },
         )
         .unwrap();
         let findings = check_installed(&root);
@@ -1051,7 +1161,7 @@ mod tests {
     fn remove_partials_leaves_modules_alone() {
         let root = project_with_airtable();
         std::fs::create_dir_all(root.join("lf-modules/.partial-x")).unwrap();
-        place_module(&root, Placing { name: "@lf/stray", manifest_text: b"{}", wasm: None }).unwrap();
+        place_module(&root, Placing { name: "@lf/stray", manifest_text: b"{}", wasm: None, edits_gitignore: true }).unwrap();
         remove_partials(&root).unwrap();
         assert!(!root.join("lf-modules/.partial-x").exists());
         assert!(root.join("lf-modules/@lf/stray/lf-module.json").exists());
@@ -1061,7 +1171,7 @@ mod tests {
     #[test]
     fn remove_unlocked_removes_every_folder_the_lock_does_not_name() {
         let root = project_with_airtable();
-        place_module(&root, Placing { name: "@acme/stray", manifest_text: b"{}", wasm: None }).unwrap();
+        place_module(&root, Placing { name: "@acme/stray", manifest_text: b"{}", wasm: None, edits_gitignore: true }).unwrap();
         std::fs::create_dir_all(root.join("lf-modules/.partial-x")).unwrap();
         let keep = BTreeSet::from(["@lf/airtable".to_string()]);
         let removed = remove_unlocked(&root, &keep).unwrap();
@@ -1096,6 +1206,13 @@ mod tests {
     }
 
     #[test]
+    fn placing_without_editing_gitignore_leaves_it_alone() {
+        let root = temp_project();
+        place_module(&root, Placing { name: "@lf/airtable", manifest_text: &manifest_bytes(), wasm: Some(WASM), edits_gitignore: false }).unwrap();
+        assert!(!root.join(".gitignore").exists());
+    }
+
+    #[test]
     fn removing_a_module_takes_its_folder_and_its_lock_entry() {
         let root = project_with_airtable();
         let removed = remove_module(&root, "@lf/airtable").unwrap();
@@ -1117,7 +1234,7 @@ mod tests {
     fn a_name_that_is_not_a_module_name_is_refused_before_the_disk_is_touched() {
         let root = temp_project();
         for name in ["@lf/../../x", "../x", "@lf/a/b", "x"] {
-            let err = place_module(&root, Placing { name, manifest_text: b"{}", wasm: None }).unwrap_err();
+            let err = place_module(&root, Placing { name, manifest_text: b"{}", wasm: None, edits_gitignore: true }).unwrap_err().to_string();
             assert!(err.contains("MODULE_NAME_INVALID"), "{err}");
             assert!(err.contains(&format!("\"{name}\" is not a module name. A module name is @scope/name")), "{err}");
         }
@@ -1182,10 +1299,99 @@ mod tests {
         assert!(root.join("lf-modules/@lf/airtable/module.wasm").exists());
     }
 
+    #[cfg(unix)]
+    const FOLDER_LEVELS: [&str; 3] = ["lf-modules", "lf-modules/@lf", "lf-modules/@lf/airtable"];
+
+    /// Moves the project's `relative` outside it and leaves a link to it in its place.
+    #[cfg(unix)]
+    fn linked(root: &Path, relative: &str) -> PathBuf {
+        let outside = temp_project().join("moved");
+        std::fs::rename(root.join(relative), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(relative)).unwrap();
+        outside
+    }
+
+    /// Every file under `path` (or `path` itself) with its bytes, sorted.
+    #[cfg(unix)]
+    fn files_under(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        if path.is_file() {
+            return vec![(path.to_path_buf(), std::fs::read(path).unwrap())];
+        }
+        let mut found: Vec<_> = std::fs::read_dir(path).unwrap().flat_map(|e| files_under(&e.unwrap().path())).collect();
+        found.sort();
+        found
+    }
+
+    #[cfg(unix)]
+    fn linked_message(level: &str) -> String {
+        format!("{level} is a link. listen-fire reads and writes modules only in real folders under lf-modules/. Remove the link, then run listen-fire install.")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn placing_through_a_link_touches_nothing_behind_it() {
+        for level in FOLDER_LEVELS {
+            let root = project_with_airtable();
+            let ignore = std::fs::read(root.join(".gitignore")).unwrap();
+            let outside = linked(&root, level);
+            let before = files_under(&outside);
+            assert!(!before.is_empty());
+            let err = place_module(&root, Placing { name: "@lf/airtable", manifest_text: b"{}", wasm: Some(b"other"), edits_gitignore: true }).unwrap_err().to_string();
+            assert_eq!(err, format!("{} (MODULE_FOLDER_LINKED)", linked_message(level)));
+            assert_eq!(files_under(&outside), before, "{level}");
+            assert_eq!(std::fs::read(root.join(".gitignore")).unwrap(), ignore);
+            let partials = std::fs::read_dir(root.join("lf-modules")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".partial-")).count();
+            assert_eq!(partials, 0, "{level}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_through_a_link_touches_nothing_behind_it() {
+        for level in FOLDER_LEVELS {
+            let root = project_with_airtable();
+            let outside = linked(&root, level);
+            let before = files_under(&outside);
+            let r = remove_module(&root, "@lf/airtable").unwrap_err();
+            assert_eq!(r.code, "MODULE_FOLDER_LINKED");
+            assert_eq!(r.message, linked_message(level));
+            assert_eq!(files_under(&outside), before, "{level}");
+            assert!(Lock::read(&root).unwrap().unwrap().modules.contains_key("@lf/airtable"), "the lock is not written");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_refuses_a_link_at_any_level_of_a_module() {
+        for level in FOLDER_LEVELS.into_iter().chain(["lf-modules/@lf/airtable/lf-module.json", "lf-modules/@lf/airtable/module.wasm"]) {
+            let root = project_with_airtable();
+            linked(&root, level);
+            let r = verify_refusal(&root);
+            assert_eq!(r.code, "MODULE_FOLDER_LINKED", "{level}");
+            assert_eq!(r.message, linked_message(level));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_lf_modules_is_neither_listed_nor_swept() {
+        let root = project_with_airtable();
+        let outside = linked(&root, "lf-modules");
+        std::fs::create_dir_all(outside.join("@acme/stray")).unwrap();
+        std::fs::create_dir_all(outside.join(".partial-x")).unwrap();
+        let before = files_under(&outside);
+        let err = remove_unlocked(&root, &BTreeSet::new()).unwrap_err();
+        assert!(err.contains("(MODULE_FOLDER_LINKED)"), "{err}");
+        assert!(outside.join("@acme/stray").exists() && outside.join(".partial-x").exists());
+        assert_eq!(files_under(&outside), before);
+        let codes: Vec<_> = check_installed(&root).iter().map(|f| f.refusal.code).collect();
+        assert!(codes.contains(&"MODULE_FOLDER_LINKED"), "{codes:?}");
+    }
+
     #[test]
     fn removing_a_module_leaves_a_sibling_in_the_same_scope() {
         let root = project_with_airtable();
-        place_module(&root, Placing { name: "@lf/slack", manifest_text: b"{}", wasm: None }).unwrap();
+        place_module(&root, Placing { name: "@lf/slack", manifest_text: b"{}", wasm: None, edits_gitignore: true }).unwrap();
         let mut lock = Lock::read(&root).unwrap().unwrap();
         lock.modules.insert("@lf/slack".into(), slack());
         lock.write(&root).unwrap();

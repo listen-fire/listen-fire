@@ -58,6 +58,7 @@ A module version is one entry in a container registry. The entry follows the Web
 - **A module's name is `@scope/name`.** Each of the scope and the name uses lower case letters, digits, `-`, `_` and `.`, and starts and ends with a letter or a digit.
 - **`@lf/<name>` maps to the address `ghcr.io/listen-fire/modules/<name>`, by rule.** No list of modules is held anywhere to do it.
 - **The lock file records the address actually used**, so nothing maps a name again after the module is added.
+- **An `@lf/` name comes only from where `@lf/` maps.** An installer refuses a lock entry whose name is under `@lf/` and whose `source` is any other address (`MODULE_NAME_RESERVED`), before any request.
 
 ## The lock file
 
@@ -102,7 +103,9 @@ interface LockedModule {
 }
 ```
 
-- **The form:** keys sorted at every level, two space indent, a final newline.
+- **The form:** keys sorted at every level, two space indent, a final newline. A file that differs only by `\r\n` line endings is in this form.
+- **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So any new field there ships with a new `lockVersion`.
+- **Fields inside `manifest` are kept whole.** A reader ignores those it does not know, and a rewrite keeps them.
 - **`digest`** lets an install fetch exactly what was locked, even if a tag has since moved.
 - **`manifest`** is the annotation as the registry holds it. A module that states no `protocolMinor` has none here either.
 - **`range`** is always a non-empty string. It is what an update stays within. The rules below say how a range is read, and what the lock records when `add` is given none.
@@ -128,7 +131,8 @@ lf-modules/
 - **A module's folder** is `lf-modules/<scope>/<name>/`, as `node_modules` scopes packages.
 - **A folder without `lf-module.json` is not installed.** It is the same as a missing one.
 - **A `.partial-*` folder is never an installed module.** The installer writes a module beside its final place as `lf-modules/.partial-<random>/` and renames it into place. A reader ignores every `.partial-*` folder.
-- **The code that writes a module's folder makes sure the project's `.gitignore` lists `lf-modules/`.**
+- **A link is never followed.** `lf-modules`, a scope folder, a module's folder and its files are each real, or absent. A reader and a writer refuse a link at any of them by name, and touch nothing through it.
+- **A command that may change the project's files makes sure the project's `.gitignore` lists `lf-modules/`.** `install --frozen` changes nothing it does not have to, so it leaves `.gitignore` alone.
 
 ## How a host verifies, with no network
 
