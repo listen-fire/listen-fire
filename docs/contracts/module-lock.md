@@ -73,7 +73,7 @@ interface LockedModule {
   checksum?: string;       // "sha256:<hex of module.wasm>"; absent for a kind with no file
   digest: string;          // "sha256:<hex of the image manifest>"
   manifest: ModuleManifest; // the annotation's JSON as the registry holds it
-  range: string;           // what an update stays within; "" means any version
+  range: string;           // never empty; what an update stays within
   source: string;          // the registry address the module was fetched from
   version: string;         // the exact version
 }
@@ -105,14 +105,14 @@ interface LockedModule {
 - **The form:** keys sorted at every level, two space indent, a final newline.
 - **`digest`** lets an install fetch exactly what was locked, even if a tag has since moved.
 - **`manifest`** is the annotation as the registry holds it. A module that states no `protocolMinor` has none here either.
-- **`range`** is what an update stays within.
-  - None means the newest release.
+- **`range`** is always a non-empty string. It is what an update stays within. The rules below say how a range is read, and what the lock records when `add` is given none.
+  - Giving `add` no range means it picks the newest release. That is about the command's argument only. The lock never records an empty range.
   - `0.14` means the newest `0.14.x`.
   - `1` means the newest `1.x.y`.
   - `0.14.2` means exactly that version.
   - Tags that are not versions are ignored.
   - A prerelease is taken only when named exactly.
-  - When no range is given, the lock records the picked version's compatibility key: `0.14` under 0.x, `1` from 1.0. So an update never crosses a breaking change.
+  - When `add` is given no range, the lock records the picked version's compatibility key: `0.14` under 0.x, `1` from 1.0. So an update never crosses a breaking change.
 - **A write is atomic.** The lock is written to `lf.lock.partial` beside it and renamed into place. A reader reads only `lf.lock`. A `lf.lock.partial` left by an interrupted write is replaced by the next write.
 
 ## The installed folder
@@ -128,6 +128,7 @@ lf-modules/
 - **A module's folder** is `lf-modules/<scope>/<name>/`, as `node_modules` scopes packages.
 - **A folder without `lf-module.json` is not installed.** It is the same as a missing one.
 - **A `.partial-*` folder is never an installed module.** The installer writes a module beside its final place as `lf-modules/.partial-<random>/` and renames it into place. A reader ignores every `.partial-*` folder.
+- **The code that writes a module's folder makes sure the project's `.gitignore` lists `lf-modules/`.**
 
 ## How a host verifies, with no network
 
