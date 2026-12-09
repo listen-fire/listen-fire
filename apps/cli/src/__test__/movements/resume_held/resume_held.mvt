@@ -1,0 +1,22 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+type Old = <"a" | "b">
+
+function pick(x: <Old>) {
+  return x
+}
+
+# The stage read before the wait is handed on after it, to a function that
+# takes the stages the CRM had then.
+function main(go: <manual-[:Invocations]->>) {
+  co = write crm-[:Company]-> { Name: "Held", Stage: "a" }
+  s = co.Stage
+  await sleep(1s)
+  p = pick(s)
+  write crm-[:Company]-> { Name: "After ${p}" }
+}
+
+listen to manual-[:Invocations]-> fire main
