@@ -4,6 +4,7 @@
 // would hold them, and installs there.
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { after, test } from 'node:test';
 
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
-import { lf as lfNow } from './example';
+import { lf as lfNow, lfCommand } from './example';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -63,6 +64,16 @@ function checkout(from: Project, cache = join(from.dir, '..', 'cache')): Project
 
 async function install(at: Project, ...args: string[]): Promise<{ code: number; out: string }> {
   return lf(at.dir, ['install', ...args], { env: at.env }).done;
+}
+
+/** Not `spawnSync`: the fake registry answers from this process, which a blocked loop cannot do. */
+function apart(args: string[], at: { dir: string; env: Record<string, string> }): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = spawn(...lfCommand(args), { cwd: at.dir, env: { ...process.env, NODE_NO_WARNINGS: '1', ...at.env } });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => (stdout += chunk));
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  return new Promise((resolve) => child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr })));
 }
 
 function fileRequests(fake: FakeRegistry): string[] {
@@ -158,10 +169,12 @@ test('install works with no cache folder', async () => {
   const cached = (): string[] => readdirSync(cache, { recursive: true, encoding: 'utf8' }).sort();
   const cachedBefore = cached();
   const filesBefore = fileRequests(fake).length;
-  const run = await install({ ...clean, env: { ...clean.env, LF_CACHE_DIR: '', HOME: '', XDG_CACHE_HOME: '' } }, '--frozen');
-  assert.equal(run.code, 0, run.out);
+  // Standard output and standard error apart: the line is for the person, so it must not be where a program reads the answer.
+  const run = await apart(['install', '--frozen'], { dir: clean.dir, env: { ...clean.env, LF_CACHE_DIR: '', HOME: '', XDG_CACHE_HOME: '' } });
+  assert.equal(run.code, 0, `${run.stdout}${run.stderr}`);
   const unlocked = "listen-fire cannot keep other commands out of this project's modules while this one runs, because no cache folder is set to keep its lock in (LF_CACHE_DIR, XDG_CACHE_HOME and HOME are all unset).";
-  assert.equal(run.out.split('\n').filter((line) => line === unlocked).length, 1, run.out);
+  assert.equal(run.stderr.split('\n').filter((line) => line === unlocked).length, 1, run.stderr);
+  assert.ok(!run.stdout.includes('cannot keep other commands'), run.stdout);
   assert.deepEqual(readFileSync(join(clean.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
   assert.ok(fileRequests(fake).length > filesBefore, 'the file came from the registry, though the earlier add had cached it');
   assert.deepEqual(cached(), cachedBefore, 'nothing was written to the cache folder');

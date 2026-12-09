@@ -17,7 +17,7 @@ use crate::secrets::Secrets;
 const SUBCOMMANDS: &str = "init check example lsp upgrade run resume serve runs call cancel modules connect credential completion catalog add install remove update";
 const CREDENTIAL_ACTIONS: &str = "add update delete list";
 const MODULES_ACTIONS: &str = "show test";
-const FLAGS: &str = "--dir --ephemeral --dry-run --text --event --poll --webhook --body --install --header --port --reason --module --credential --url --redirect-port --no-browser --headless --public --no-reauthorize --frozen --yes --setting --server-secret --webhook-secret --client-id --client-secret --json --live --vendor-url --connect-with --help --version";
+const FLAGS: &str = "--dir --ephemeral --dry-run --text --event --poll --webhook --body --install --header --port --reason --module --credential --url --redirect-port --no-browser --headless --public --no-reauthorize --force --fired --frozen --yes --setting --server-secret --webhook-secret --client-id --client-secret --json --live --vendor-url --connect-with --help --version";
 const SHELLS: &str = "bash zsh fish";
 
 pub fn run(shell: Option<&str>, list: Option<&str>, dir: Option<&Path>) -> Result<i32, String> {

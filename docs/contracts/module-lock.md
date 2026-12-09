@@ -168,7 +168,7 @@ interface LockedModule {
   - nesting more than 127 levels deep, counting each array and object, the outermost as level 1;
   - a `\u` escape that is a surrogate without its pair, in any string or key (a surrogate pair written as two escapes is one legal character);
   - a number too large to hold as a 64 bit float, such as `1e400`.
-- **A fault of the text refuses the whole file.**
+- **Where the refusal lands.**
   - A value that a repeated key later replaces is still part of the text. A fault inside it still refuses the file.
   - For `lf.lock` the refusal is `LOCK_UNREADABLE`, at the first step, before `lockVersion` is looked at. So `"zz": 1e400` beside `lockVersion` 2 is `LOCK_UNREADABLE`.
   - For `lf-module.json` the refusal is `MODULE_MANIFEST_MISMATCH`.

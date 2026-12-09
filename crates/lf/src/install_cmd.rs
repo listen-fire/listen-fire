@@ -186,7 +186,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         }
         .into());
     }
-    let pinned = pinned_modules(&project.root)?;
+    let pinned = pinned_modules(&lock, &project.root)?;
     // A lock this host cannot run is refused whole, before any request, whatever is on disk.
     for module in &pinned {
         module.check_protocol()?;
@@ -252,7 +252,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
         return Err(not_in_lock(name).into());
     }
     // Each entry is checked before the first request.
-    let pinned: Vec<Installed> = pinned_modules(&project.root)?.into_iter().filter(|module| only.is_none_or(|name| module.name == name)).collect();
+    let pinned: Vec<Installed> = pinned_modules(&lock, &project.root)?.into_iter().filter(|module| only.is_none_or(|name| module.name == name)).collect();
     let mut client = Client::new();
     let mut moved = false;
     let mut stopped = false;
@@ -393,9 +393,9 @@ fn locked_from(entry: &Entry, pinning: Pinning<'_>) -> Result<Locked, Refusal> {
 
 /// Every lock entry, refused before the first request when an `@lf/` name comes from elsewhere than the
 /// address `@lf/` maps to here. `Lock::read` has proved the rest.
-fn pinned_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
+fn pinned_modules(lock: &Lock, root: &Path) -> Result<Vec<Installed>, Refusal> {
     let base = registry_base();
-    installed_modules(root)?
+    lock.installed(root)
         .into_iter()
         .map(|module| match mapped_elsewhere(NamedFrom { name: &module.name, at: &module.locked.source, base: base.as_deref() })? {
             Some(mapped) => Err(Refusal {

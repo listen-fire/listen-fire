@@ -1530,7 +1530,7 @@
       "files": {
         "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:nope\",\n      \"digest\": \"sha256:nope\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\"\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "digest"}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"digest\""}
     },
     {
       "case": "a reaches host name whose label is 63 characters is a host name",

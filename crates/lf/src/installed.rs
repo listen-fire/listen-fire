@@ -487,20 +487,23 @@ fn module_dir(root: &Path, name: &str) -> PathBuf {
 
 /// One per lock entry, not verified; empty when the project has no lock.
 pub fn installed_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
-    let Some(lock) = Lock::read(root)? else {
-        return Ok(Vec::new());
-    };
-    Ok(lock
-        .modules
-        .into_iter()
-        .map(|(name, locked)| Installed {
-            external_name: crate::connect::external_name_of(&name),
-            dir: module_dir(root, &name),
-            name,
-            locked,
-            root: root.to_path_buf(),
-        })
-        .collect())
+    Ok(Lock::read(root)?.map(|lock| lock.installed(root)).unwrap_or_default())
+}
+
+impl Lock {
+    /// One per entry of a lock already read, so a command that holds the lock need not read the file again.
+    pub fn installed(&self, root: &Path) -> Vec<Installed> {
+        self.modules
+            .iter()
+            .map(|(name, locked)| Installed {
+                external_name: crate::connect::external_name_of(name),
+                dir: module_dir(root, name),
+                name: name.clone(),
+                locked: locked.clone(),
+                root: root.to_path_buf(),
+            })
+            .collect()
+    }
 }
 
 fn not_readable(path: &str, e: impl fmt::Display) -> Refusal {
@@ -785,14 +788,8 @@ fn no_lock_line(why: &str) -> String {
     format!("listen-fire cannot keep other commands out of this project's modules while this one runs, because {why}.")
 }
 
-#[cfg(any(feature = "wasm", feature = "kit", feature = "registry"))]
 fn cache_folder() -> Result<PathBuf, String> {
     crate::externals::cache_dir().ok_or_else(|| "no cache folder is set to keep its lock in (LF_CACHE_DIR, XDG_CACHE_HOME and HOME are all unset)".to_string())
-}
-
-#[cfg(not(any(feature = "wasm", feature = "kit", feature = "registry")))]
-fn cache_folder() -> Result<PathBuf, String> {
-    Err("this build of listen-fire has no cache folder to keep its lock in".to_string())
 }
 
 /// Kept in the cache, not in the project, so nothing new appears in a project. Named by the

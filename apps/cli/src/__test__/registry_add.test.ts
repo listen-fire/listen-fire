@@ -138,8 +138,8 @@ test('a command that finds the project\'s modules being changed says it waits, t
   fake.push('listen-fire/modules/affinity', '0.9.0', { manifest: manifest({ name: '@lf/affinity', version: '0.9.0' }), wasm: WASM });
   const at = setup(fake);
   const first = lf(at.dir, ['add', '@lf/airtable'], { env: at.env });
-  // `add` asks the registry first and takes the lock after. The second command starts one answer behind the
-  // first and asks as many, each as slow, so the first holds the lock by the time the second asks for it.
+  // `add` asks the registry first and takes the lock after. The second command starts a moment later and asks
+  // the registry the same questions, each as slow, so it reaches the lock after the first has taken it.
   await until(() => fake.requests.length > 0, 'the first command asked the registry');
   const second = lf(at.dir, ['add', '@lf/affinity'], { env: at.env });
   await second.line(/^Another listen-fire command is changing this project's modules\. Waiting for it to finish\.$/);
@@ -158,13 +158,23 @@ for (const args of [['install'], ['update'], ['remove', '@lf/airtable']]) {
     fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
     const at = setup(fake);
     const first = lf(at.dir, ['add', '@lf/airtable'], { env: at.env });
-    // `add` takes the lock after the registry's entry is read, and before it asks for the file.
-    await until(() => fileRequests(fake).some((path) => path.includes('/blobs/')), 'the add asked for the file');
-    const second = lf(at.dir, args, { env: at.env });
-    await second.line(/^Another listen-fire command is changing this project's modules\. Waiting for it to finish\.$/);
-    const [one, two] = await Promise.all([first.done, second.done]);
-    assert.equal(one.code, 0, one.out);
-    assert.equal(two.code, 0, two.out);
+    try {
+      // `add` takes the lock after the registry's entry is read, and before it asks for the file.
+      await until(() => fileRequests(fake).some((path) => path.includes('/blobs/')), 'the add asked for the file');
+      const second = lf(at.dir, args, { env: at.env });
+      const late = setTimeout(() => second.stop(), ADD_LIMIT_MS);
+      try {
+        await second.line(/^Another listen-fire command is changing this project's modules\. Waiting for it to finish\.$/);
+        const [one, two] = await Promise.all([first.done, second.done]);
+        assert.equal(one.code, 0, one.out);
+        assert.equal(two.code, 0, two.out);
+      } finally {
+        clearTimeout(late);
+        second.stop();
+      }
+    } finally {
+      first.stop();
+    }
   });
 }
 
