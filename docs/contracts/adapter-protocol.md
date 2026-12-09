@@ -2355,6 +2355,7 @@ Without the fault, every line says `pass` and the last line reads `no failures.`
 - Coverage counts only the kinds of record a program created. It does not count updates or deletes.
 - A wrong field or link in a record after the third of a list, when the count holds. A trouble pass compares only the count and the first three records.
 - A retry that returns the first page again in place of the second, when both pages hold the same number of records.
+- A program that makes two identical writes on purpose, when the module derives its repeat header from the write's content. Both writes carry the same value, so the kit counts one write, and the module fails though it is right. Make the value random for each write, or make the two writes differ.
 - A write sent twice in a program that makes other writes too. A program that creates a record and then updates it names two writes; a module that sends the create twice also passes, and every pass with trouble compares with that run. Give each write program one write, as the test module does.
 
 A person reviewing the module still reads what a program cannot check.

@@ -12,6 +12,8 @@ export interface Running {
   /** Answer the next question(s). */
   answer(...lines: string[]): void;
   done: Promise<{ code: number; out: string }>;
+  /** Stops it with SIGTERM, so it cleans up as it would in CI; nothing when it has already exited. */
+  stop(): void;
 }
 
 export function lf(dir: string, args: string[], options: { answers?: string[]; env?: Record<string, string> } = {}): Running {
@@ -41,6 +43,9 @@ export function lf(dir: string, args: string[], options: { answers?: string[]; e
       }),
     answer,
     done,
+    stop: () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    },
   };
 }
 

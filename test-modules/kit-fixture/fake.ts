@@ -6,6 +6,7 @@
 // give its records words for ids (`ada`, `anvil`), as a real account's names can be.
 // Set KIT_FIXTURE_FAKE_THINGS=<n> to add n more things, owned by nobody, after the
 // five, and KIT_FIXTURE_FAKE_PAGE_SIZE=<n> to answer up to n things a page.
+// Set KIT_FIXTURE_FAKE_REPEAT_HEADER=<header> to honour a create's repeat header.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
@@ -21,6 +22,9 @@ interface Thing {
 }
 
 const words = process.env['KIT_FIXTURE_FAKE_IDS'] === 'words';
+// The header whose key makes a create safe to send again: a create with a key the fake has seen answers the thing that key made.
+const REPEAT_HEADER = process.env['KIT_FIXTURE_FAKE_REPEAT_HEADER'] || undefined;
+const madeBy = new Map<string, Thing>();
 const ada = words ? 'ada' : '1';
 const grace = words ? 'grace' : '2';
 
@@ -71,12 +75,16 @@ const server = createServer(async (req, res) => {
       return answer(res, 200, { data: page.map(shown), next_cursor: next });
     }
     if (method === 'POST' && path === '/v1/things') {
+      const key = REPEAT_HEADER === undefined ? undefined : req.headers[REPEAT_HEADER.toLowerCase()];
+      const made = typeof key === 'string' ? madeBy.get(key) : undefined;
+      if (made !== undefined) return answer(res, 201, { data: shown(made) });
       const body = await bodyOf(req);
       const name: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'name') : undefined;
       const size: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'size') : undefined;
       if (typeof name !== 'string' || name === '') return answer(res, 422, { error: 'name is required' });
       const thing: Thing = { id: String(nextId++), name, size: typeof size === 'number' ? size : 0, status: 'active', owner_id: null };
       things.push(thing);
+      if (typeof key === 'string') madeBy.set(key, thing);
       return answer(res, 201, { data: shown(thing) });
     }
     const thing = /^\/v1\/things\/([^/]+)$/.exec(path);

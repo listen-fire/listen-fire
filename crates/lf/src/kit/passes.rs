@@ -863,6 +863,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn not_signed_in_read_with_oauth_that_refreshes_twice_fails() {
+        let token = |at: u64| Exchange { sent_at: ms(at), write: false, ..exchange("POST", "/oauth/token", "", passed(200)) };
+        let mut twice = reads(read_all(), vec![sent("GET", 0, refused(401, 1)), token(10), token(20), sent("GET", 30, passed(200))]);
+        twice.refresh_path = Some("/oauth/token");
+        assert_eq!(twice.judged(Pass::NotSignedIn), fails(&[r#"refreshed the sign in 2 times after "not signed in", 1 expected"#]));
+    }
+
+    #[test]
     fn a_token_path_matches_only_whole_segments() {
         let mytoken = |at: u64| Exchange { sent_at: ms(at), write: false, ..exchange("POST", "/v1/mytoken", "", passed(200)) };
         let mut case = reads(read_all(), vec![sent("GET", 0, refused(401, 1)), mytoken(10), sent("GET", 20, passed(200))]);

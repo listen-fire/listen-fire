@@ -198,12 +198,13 @@ function personPosition(o: Record<string, unknown>): RelatedResult {
 /** The client the context's credential reaches the vendor with. */
 export function kitFixtureClientFrom(ctx: ModuleContext): ClientSource {
   const fault = faultOf(ctx.config.constructionArgs['fault']);
+  const repeatHeader = ctx.config.constructionArgs['repeatHeader'] || undefined;
   return async () => {
     const fields = await ctx.credential.fields();
     const token = fields['token'];
     if (token === undefined || token === '') throw new Error('Kit fixture: the connected credential holds no token. Add one: listen-fire credential add --module @lf/kit-fixture <name>.');
     const baseUrl = ctx.config.baseUrlOverride;
-    return new KitFixtureClient({ token, ...(baseUrl !== undefined ? { baseUrl } : {}), fetch: ctx.fetch, log: ctx.log, ...(fault !== undefined ? { fault } : {}) });
+    return new KitFixtureClient({ token, ...(baseUrl !== undefined ? { baseUrl } : {}), fetch: ctx.fetch, log: ctx.log, ...(fault !== undefined ? { fault } : {}), ...(repeatHeader !== undefined ? { repeatHeader } : {}) });
   };
 }
 
@@ -212,7 +213,10 @@ export const kitFixtureModule = defineModule({
   name: '@lf/kit-fixture',
   manifest: KIT_FIXTURE_MANIFEST,
   credentials: [{ name: 'kit_fixture', kind: 'static', fields: [{ name: 'token', label: 'Token (any text the fake accepts)' }] }],
-  settings: [{ name: 'fault', label: 'A deliberate mistake to switch on, for the module test kit to catch (resend-write, phantom-write, ignore-wait, first-page-only, unknown-field)', optional: true }],
+  settings: [
+    { name: 'fault', label: 'A deliberate mistake to switch on, for the module test kit to catch (resend-write, phantom-write, ignore-wait, first-page-only, unknown-field)', optional: true },
+    { name: 'repeatHeader', label: 'A header to send with each create, holding a key that makes it safe to send again; the fake honours it when KIT_FIXTURE_FAKE_REPEAT_HEADER names it', optional: true },
+  ],
   create: (ctx) => new KitFixtureAdapter(kitFixtureClientFrom(ctx)),
 });
 

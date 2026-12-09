@@ -48,8 +48,9 @@ async function fixtureProject(fake: RunningFake): Promise<string> {
 
 test('the fixture connects, checks and runs against its fake', async () => {
   const fake = await startFake();
+  let dir: string | undefined;
   try {
-    const dir = await fixtureProject(fake);
+    dir = await fixtureProject(fake);
     const checked = lfSync(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
     const ran = lfSync(dir, 'run', 'create_thing', '--json');
@@ -58,6 +59,7 @@ test('the fixture connects, checks and runs against its fake', async () => {
     assert.equal(runs[0]!.writeRecords[0]!.recordType, 'Thing');
   } finally {
     fake.stop();
+    if (dir !== undefined) rmSync(join(dir, '..'), { recursive: true, force: true });
   }
 });
 
@@ -65,8 +67,9 @@ test("the first three records the read program keeps are the first three the mod
   // The kit's read program (the idiom of crates/lf/src/kit/programs.rs: `sort` with one key for all, then keep three) written by hand for the fixture's things;
   // the fixture's fake lists Anvil, Bellows, Chisel, Drill, Ember, in that order.
   const fake = await startFake();
+  let dir: string | undefined;
   try {
-    const dir = await fixtureProject(fake);
+    dir = await fixtureProject(fake);
     writeFileSync(
       join(dir, 'movements/kit_reads.mvt'),
       `fx = connect \`@lf/kit-fixture\` using kit_test
@@ -93,6 +96,7 @@ listen to manual-[:Invocations]-> fire kit_reads
     assert.deepEqual(runs[0]!.returned, { value: { Things: { records: 5, first: [{ Name: 'Anvil' }, { Name: 'Bellows' }, { Name: 'Chisel' }] } } });
   } finally {
     fake.stop();
+    if (dir !== undefined) rmSync(join(dir, '..'), { recursive: true, force: true });
   }
 });
 
@@ -219,6 +223,25 @@ function fixtureCopy(): { modules: string; folder: string } {
   return { modules, folder };
 }
 
+test('a module whose creates carry the repeat header it declares passes every pass', (t) => {
+  const { modules, folder } = fixtureCopy();
+  t.after(() => rmSync(modules, { recursive: true, force: true }));
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  manifest.lf.kit.repeatHeader = 'Idempotency-Key';
+  writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
+  const ran = kit(['--setting', 'repeatHeader=Idempotency-Key'], { modules, env: { KIT_FIXTURE_FAKE_REPEAT_HEADER: 'Idempotency-Key' } });
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /server error on writes\s+pass/);
+  assert.match(ran.out, /lost answer on writes\s+pass/);
+  assert.match(ran.out, /no failures\./);
+});
+
+test('a module that resends a write after a lost answer, with no repeat header, fails by name', () => {
+  const ran = kit(['--setting', 'fault=resend-write']);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /lost answer on writes\s+\d+ of \d+ programs pass[\s\S]*FAIL  create_thing: /);
+});
+
 test('live shapes are recorded from a stand-in vendor and then hold the fake to them', async () => {
   const { modules, folder } = fixtureCopy();
   const shapes = join(folder, 'kit-shapes.json');
@@ -231,9 +254,11 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
   const ownSecrets = join(home, '.config/lf/secrets.yaml');
   writeFileSync(ownSecrets, '{}\n');
   chmodSync(ownSecrets, 0o600);
+  const cache = mkdtempSync(join(tmpdir(), 'lf-kit-cache-'));
+  let live: ReturnType<typeof lf> | undefined;
   try {
-    const env = { LF_MODULES_DIR: modules, LF_CACHE_DIR: mkdtempSync(join(tmpdir(), 'lf-kit-cache-')), HOME: home };
-    const live = lf(FIXTURE, ['modules', 'test', '@lf/kit-fixture', '--live', '--vendor-url', standIn.url], { env });
+    const env = { LF_MODULES_DIR: modules, LF_CACHE_DIR: cache, HOME: home };
+    live = lf(FIXTURE, ['modules', 'test', '@lf/kit-fixture', '--live', '--vendor-url', standIn.url], { env });
     await live.line(/fault/i);
     live.answer('');
     await live.line(/token/i);
@@ -278,9 +303,11 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
     assert.equal(unmatched.code, 1, unmatched.out);
     assert.match(unmatched.out, /none of the fake's answers matches an answer recorded from the real system \(kit-shapes\.json\); record them again with --live/);
   } finally {
+    live?.stop();
     standIn.stop();
     rmSync(modules, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
+    rmSync(cache, { recursive: true, force: true });
   }
 });
 

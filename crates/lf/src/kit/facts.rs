@@ -219,11 +219,27 @@ fn strings(value: Option<&Value>, at: &str) -> Result<Option<Vec<String>>, Strin
 mod tests {
     use super::*;
 
-    fn folder_with(manifest: &str) -> PathBuf {
+    /// A module folder that is removed when the test is done with it.
+    struct Folder(PathBuf);
+
+    impl std::ops::Deref for Folder {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder_with(manifest: &str) -> Folder {
         let dir = std::env::temp_dir().join(format!("lf-kit-facts-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("package.json"), manifest).unwrap();
-        dir
+        Folder(dir)
     }
 
     const FULL: &str = r#"{ "name": "@lf/kit-fixture", "lf": {
@@ -246,7 +262,7 @@ mod tests {
         let dir = folder_with(FULL);
         let facts = facts_in("@lf/kit-fixture", &dir).unwrap();
         assert_eq!(facts.module, "@lf/kit-fixture");
-        assert_eq!(facts.folder, dir);
+        assert_eq!(facts.folder, *dir);
         assert_eq!(facts.reaches, vec!["api.example.com"]);
         assert_eq!(facts.fake, vec!["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"]);
         assert_eq!(facts.credential, CredentialFacts { answers: vec!["test-token".into()], declared: Some("oauth_name".into()) });

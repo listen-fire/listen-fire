@@ -2,6 +2,7 @@
 // its host hands the module. `fault` switches on one deliberate mistake, for the
 // module test kit's tests to catch.
 
+import { randomUUID } from 'node:crypto';
 import { CredentialRefusedError, WriteNotAppliedError, retryingFetch } from 'module-kit';
 import type { ModuleLog } from 'module-kit/define';
 
@@ -66,6 +67,8 @@ export interface KitFixtureClientOptions {
   fetch: typeof fetch;
   log: ModuleLog;
   fault?: Fault;
+  /** A header to send with each create, holding a key of its own, which makes the create safe to send again. Off by default. */
+  repeatHeader?: string;
 }
 
 export class KitFixtureClient {
@@ -77,6 +80,7 @@ export class KitFixtureClient {
     this.fetchImpl = retryingFetch(options.fetch, {
       ...(options.fault === 'resend-write' ? { mayRetry: () => true } : {}),
       ...(options.fault === 'ignore-wait' ? { sleep: async () => undefined } : {}),
+      ...(options.repeatHeader !== undefined ? { declared: { repeatHeader: options.repeatHeader } } : {}),
       onRetry: (note) => options.log.warn(`[kit-fixture] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
     });
   }
@@ -84,6 +88,7 @@ export class KitFixtureClient {
   private async send(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<unknown> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.options.token}`, Accept: 'application/json' };
     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (init.method === 'POST' && this.options.repeatHeader !== undefined) headers[this.options.repeatHeader] = randomUUID();
     const res = await this.fetchImpl(`${this.base}${path}`, { method: init.method, headers, ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}) });
     const body = await res.text();
     if (res.status === 401) throw new CredentialRefusedError('Kit fixture refused the token (401): check the credential.');
