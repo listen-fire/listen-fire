@@ -2379,14 +2379,17 @@ A fake is only as true as its author's reading of the vendor. Some vendors publi
 listen-fire modules test @lf/airtable --live
 ```
 
-First it runs the kit's read program against the module's own fake, as a normal run does, and notes the paths the fake was asked for. Then it connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. It ends with two lines:
+First it runs the kit's read program against the module's own fake, as a normal run does, and notes the paths the fake was asked for and the shape of each answer it gave. Then it connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. It ends with these lines:
 
 ```
 shapes of 8 answers written to modules/airtable/kit-shapes.json
-Read the file before you commit it: its field names and path words come from your account.
+the real account answered 14 fields your fake does not; they are not recorded
+Read the file before you commit it: it holds only the field names and path words your fake already uses, with their types.
 ```
 
-The file holds the shape of each answer: field names and types, and no values. Each answer is filed under its path. A word of that path is kept only when the fake was asked for the same word in the same place; every other word is written `{}`. So a table name, a handle or an id that appears as a word of a path does not reach the file. Field names do. An answer keyed by ids puts those ids in the file as field names. Read the file before you commit it.
+The file holds the shape of each answer: field names and types, and no values. Each answer is filed under its path. A word of that path is kept only when the fake was asked for the same word in the same place; every other word is written `{}`. A field name is kept only when the fake's own answer at the same address, in the same place in the answer, has a field of that name. This holds at every depth. So a table name, a handle, an id or a column of your own does not reach the file. Where the fake gave no answer at an address, the file keeps no field names for it.
+
+The second line counts the fields your account answered that the fake does not. It is not printed when the count is 0. It never shows a name, an address or a value. A high count says the fake is thin: it answers less than the real system does. Read the file before you commit it.
 
 Later runs of `modules test` hold the fake to those shapes whenever the file exists. With a declared description, the shapes are checked on top of it: they check that the description is itself true. Each of the fake's answers takes the shape of the recorded path it fits, `{}` fitting any one word. When several fit, the one with the most kept words wins. When none of the fake's answers fits any recorded path, the run fails: `none of the fake's answers matches an answer recorded from the real system (kit-shapes.json); record them again with --live`. The report says what the fake rests on: the description first, then the shapes.
 

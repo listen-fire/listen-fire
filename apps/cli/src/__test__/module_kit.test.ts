@@ -248,8 +248,8 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
   const { modules, folder } = fixtureCopy();
   const shapes = join(folder, 'kit-shapes.json');
   const report = join(folder, 'kit-report.json');
-  // The stand-in's records have words for ids, which the fixture's own fake never uses: no such word may reach the shape file.
-  const standIn = await startFake({ KIT_FIXTURE_FAKE_IDS: 'words' });
+  // The stand-in's records have words for ids, which the fixture's own fake never uses, and a field of the account's own that the fake never answers: neither may reach the shape file.
+  const standIn = await startFake({ KIT_FIXTURE_FAKE_IDS: 'words', KIT_FIXTURE_FAKE_ACCOUNT_FIELD: 'Salary expectation' });
   // A secrets file of the person's own, which the credential added for the live run must never reach.
   const home = mkdtempSync(join(tmpdir(), 'lf-kit-home-'));
   mkdirSync(join(home, '.config/lf'), { recursive: true });
@@ -270,7 +270,9 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
     const { code, out } = await live.done;
     assert.equal(code, 0, out);
     assert.match(out, /shapes of \d+ answers written to .*kit-shapes\.json\n/);
-    assert.match(out, /Read the file before you commit it: its field names and path words come from your account\./);
+    assert.match(out, /Read the file before you commit it: it holds only the field names and path words your fake already uses, with their types\./);
+    assert.match(out, /the real account answered \d+ fields? your fake does not; they are not recorded\n/);
+    assert.doesNotMatch(out, /Salary/);
     assert.doesNotMatch(out, /no value was kept/);
     assert.ok(existsSync(shapes), 'no kit-shapes.json was written');
     const recorded = readFileSync(shapes, 'utf8');
@@ -278,6 +280,8 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
     assert.match(recorded, /"GET \/things"/);
     assert.match(recorded, /"GET \/people\/\{\}"/);
     assert.doesNotMatch(recorded, /ada|grace|anvil/);
+    assert.doesNotMatch(recorded, /Salary/);
+    assert.match(recorded, /"owner_id"/);
     assert.ok(!out.includes(TOKEN) && !recorded.includes(TOKEN), 'the credential was printed or recorded');
     assert.equal(readFileSync(ownSecrets, 'utf8'), '{}\n', "the live run wrote to the person's own secrets file");
     assert.ok(!existsSync(report), 'a live run wrote kit-report.json');

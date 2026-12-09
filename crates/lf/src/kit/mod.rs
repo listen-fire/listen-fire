@@ -379,9 +379,9 @@ fn connect_argument(declared: Option<&str>, options: &KitOptions) -> Result<Opti
     }
 }
 
-/// The paths the read program asks of the module's own fake, the fake's printed path prefix taken off: the only path words a live recording keeps.
+/// What the module's own fake answers to the read program: the only path words and field names a live recording keeps.
 /// It runs as a normal clean run does, with the module's declared answers and none of the person's.
-async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, Stop> {
+async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers, Stop> {
     let fake = start_fake(facts, FAKE_STARTS_WITHIN).await?;
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project()?;
@@ -395,7 +395,7 @@ async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, Stop> {
     if let Err(no_run) = &run.result {
         return Err(Stop::Module(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why())));
     }
-    Ok(run.exchanges.iter().map(|e| paths::segment_prefix_removed(&e.path, &fake_path).unwrap_or(&e.path).to_string()).collect())
+    Ok(shapes::fake_answers(&run.exchanges, &fake_path))
 }
 
 /// `--live`: one read of the person's real account, through a proxy that passes no write on. Only the shapes of the answers are kept.
@@ -410,25 +410,33 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     let tool = Tool::in_temp_project()?.withholding_output();
     let account = Account { module, facts: &facts, options, proxy: &proxy, origin: &origin, tool: &tool, connect_with: connect_with.as_deref() };
     let recording = async {
-        let known = fake_paths(module, &facts).await?;
-        record_shapes(&account, &known).await
+        let fake = fake_answers(module, &facts).await?;
+        record_shapes(&account, &fake).await
     };
-    let (answers, count) = tokio::select! {
+    let shapes::Recording { answers, count, unrecorded_fields } = tokio::select! {
         recorded = recording => recorded?,
         () = interrupted() => return Err(Stop::Kit("stopped; the temporary project that held your credential was removed".into())),
     };
     drop(tool);
     let written_to = facts.folder.join(shapes::FILE_NAME);
     Shapes { recorded_at: jiff::Timestamp::now().to_string(), answers }.write(&facts.folder).map_err(Stop::Kit)?;
-    let reminder = "Read the file before you commit it: its field names and path words come from your account.";
+    let reminder = "Read the file before you commit it: it holds only the field names and path words your fake already uses, with their types.";
+    let thin_fake = unrecorded_text(unrecorded_fields);
     if options.json {
-        println!("{}", crate::json::Js::Obj(crate::obj! { "module" => Js::str(module), "answers" => Js::Num(count.into()), "writtenTo" => Js::str(&written_to.display().to_string()) }).to_json());
+        println!("{}", crate::json::Js::Obj(crate::obj! { "module" => Js::str(module), "answers" => Js::Num(count.into()), "unrecordedFields" => Js::Num(unrecorded_fields.into()), "writtenTo" => Js::str(&written_to.display().to_string()) }).to_json());
+        thin_fake.iter().for_each(|said| eprintln!("{said}"));
         eprintln!("{reminder}");
     } else {
         println!("shapes of {count} {} written to {}", if count == 1 { "answer" } else { "answers" }, written_to.display());
+        thin_fake.iter().for_each(|said| println!("{said}"));
         println!("{reminder}");
     }
     Ok(0)
+}
+
+/// A count and never a name: the names are the person's own, and a fake that lacks them is what the author needs to learn.
+fn unrecorded_text(fields: usize) -> Option<String> {
+    (fields > 0).then(|| format!("the real account answered {fields} {} your fake does not; they are not recorded", if fields == 1 { "field" } else { "fields" }))
 }
 
 /// The person's account, as live mode reaches it.
@@ -442,7 +450,7 @@ struct Account<'a> {
     connect_with: Option<&'a str>,
 }
 
-async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(std::collections::BTreeMap<String, shapes::Shape>, usize), Stop> {
+async fn record_shapes(account: &Account<'_>, fake: &shapes::FakeAnswers) -> Result<shapes::Recording, Stop> {
     let Account { module, facts, options, proxy, origin, tool, connect_with } = *account;
     tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
     let plan = read_plan(tool, &ConnectLine { module, with: connect_with }).await?;
@@ -458,7 +466,8 @@ async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(
         NoRun::Kit(why) => Stop::Kit(why),
         NoRun::BeforeStart { .. } | NoRun::Unreadable(_) => Stop::Module(no_run.why().to_string()),
     })?;
-    let (answers, count) = shapes::recorded(&exchanges, fake_paths);
+    let recording = shapes::recorded(&exchanges, fake);
+    let count = recording.count;
     // An address the kit cannot reach is where the person pointed it, not the module's doing.
     if count == 0 && exchanges.iter().any(|e| matches!(e.answer, proxy::Answered::Unreachable { .. })) {
         return Err(Stop::Kit(format!("could not reach the vendor at {}", shown_address(origin))));
@@ -468,7 +477,7 @@ async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(
         return Err(Stop::Module(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status)));
     }
     completed_against_the_real_system(&result, tool)?;
-    Ok((answers, count))
+    Ok(recording)
 }
 
 /// Shapes are kept only from a read that completed: a failed one may hold answers the module could not read.
@@ -523,6 +532,13 @@ fn counted_requests(methods: impl Iterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_closing_text_counts_the_fields_the_fake_lacks_and_says_nothing_for_none() {
+        assert_eq!(unrecorded_text(14).as_deref(), Some("the real account answered 14 fields your fake does not; they are not recorded"));
+        assert_eq!(unrecorded_text(1).as_deref(), Some("the real account answered 1 field your fake does not; they are not recorded"));
+        assert_eq!(unrecorded_text(0), None);
+    }
 
     #[test]
     fn the_live_refusal_names_how_many_requests_and_never_a_path() {

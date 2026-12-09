@@ -6,6 +6,8 @@
 // give its records words for ids (`ada`, `anvil`), as a real account's names can be.
 // Set KIT_FIXTURE_FAKE_THINGS=<n> to add n more things, owned by nobody, after the
 // five, and KIT_FIXTURE_FAKE_PAGE_SIZE=<n> to answer up to n things a page.
+// Set KIT_FIXTURE_FAKE_ACCOUNT_FIELD=<name> to give every thing a field of that name, as a real
+// account's own column would be.
 // Set KIT_FIXTURE_FAKE_REPEAT_HEADER=<header> to honour a create's repeat header.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -46,7 +48,12 @@ for (let n = 0; n < (Number(process.env['KIT_FIXTURE_FAKE_THINGS'] ?? '0') || 0)
 
 let nextId = 1000;
 
-const shown = (thing: Thing): Record<string, unknown> => (process.env['KIT_FIXTURE_FAKE_FAULT'] === 'extra-field' ? { ...thing, internal_score: 0.5 } : { ...thing });
+const ACCOUNT_FIELD = process.env['KIT_FIXTURE_FAKE_ACCOUNT_FIELD'] || undefined;
+const shown = (thing: Thing): Record<string, unknown> => ({
+  ...thing,
+  ...(process.env['KIT_FIXTURE_FAKE_FAULT'] === 'extra-field' ? { internal_score: 0.5 } : {}),
+  ...(ACCOUNT_FIELD === undefined ? {} : { [ACCOUNT_FIELD]: 'x' }),
+});
 
 function answer(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });

@@ -204,9 +204,99 @@ fn json_answer(exchange: &Exchange) -> Option<Value> {
     }
 }
 
+/// What the module's own fake answered to the read program: the paths it was asked for, and the shape of each JSON answer.
+pub struct FakeAnswers {
+    pub paths: Vec<String>,
+    /// By method and path, the fake's printed path prefix already taken off.
+    shapes: Vec<(String, String, Shape)>,
+}
+
+pub fn fake_answers(exchanges: &[Exchange], fake_path: &str) -> FakeAnswers {
+    let at = |exchange: &Exchange| segment_prefix_removed(&exchange.path, fake_path).unwrap_or(&exchange.path).to_string();
+    let shapes = exchanges.iter().filter_map(|exchange| Some((exchange.method.to_ascii_uppercase(), at(exchange), shape_of(&json_answer(exchange)?)))).collect();
+    FakeAnswers { paths: exchanges.iter().map(at).collect(), shapes }
+}
+
+impl FakeAnswers {
+    /// What the fake answered at any address the template fits, merged; `None` when it answered none.
+    fn shape_at(&self, method: &str, template: &str) -> Option<Shape> {
+        let parts: Vec<&str> = template.split('/').collect();
+        let fits = |path: &str| {
+            let segments: Vec<&str> = path.split('/').collect();
+            segments.len() == parts.len() && parts.iter().zip(&segments).all(|(part, segment)| *part == SLOT || part == segment)
+        };
+        let mut found = self.shapes.iter().filter(|(fake_method, path, _)| fake_method == method && fits(path)).map(|(_, _, shape)| shape.clone());
+        let first = found.next()?;
+        Some(found.fold(first, merged))
+    }
+}
+
+fn field_count(shape: &Shape) -> usize {
+    match shape {
+        Shape::List(element) => field_count(element),
+        Shape::Fields(members) => members.len() + members.values().map(field_count).sum::<usize>(),
+        Shape::OneOf(members) => members.iter().map(field_count).sum(),
+        Shape::Text | Shape::Number | Shape::Boolean | Shape::Null | Shape::Unknown => 0,
+    }
+}
+
+/// The real shape with every field the fake's shape lacks taken out, at every depth, and how many fields that was.
+/// With no fake shape to compare with, no field name stays.
+fn restricted_to(real: Shape, fake: Option<&Shape>) -> (Shape, usize) {
+    let forms = fake;
+    // The fake's answer in the same form as the real one, when the fake's place is one of several forms.
+    let fake = match fake {
+        Some(Shape::OneOf(forms)) => forms.iter().find(|form| std::mem::discriminant(*form) == std::mem::discriminant(&real)),
+        other => other,
+    };
+    match (real, fake) {
+        (Shape::List(element), Some(Shape::List(fake_element))) => {
+            let (kept, dropped) = restricted_to(*element, Some(fake_element));
+            (Shape::List(Box::new(kept)), dropped)
+        }
+        (Shape::List(element), _) => {
+            let (kept, dropped) = restricted_to(*element, None);
+            (Shape::List(Box::new(kept)), dropped)
+        }
+        (Shape::Fields(members), fake) => {
+            let fake_members = match fake {
+                Some(Shape::Fields(fake_members)) => Some(fake_members),
+                _ => None,
+            };
+            let mut kept = BTreeMap::new();
+            let mut dropped = 0;
+            for (name, member) in members {
+                match fake_members.and_then(|known| known.get(&name)) {
+                    Some(fake_member) => {
+                        let (member, lost) = restricted_to(member, Some(fake_member));
+                        kept.insert(name, member);
+                        dropped += lost;
+                    }
+                    None => dropped += 1 + field_count(&member),
+                }
+            }
+            (Shape::Fields(kept), dropped)
+        }
+        (Shape::OneOf(members), _) => {
+            let (kept, dropped): (Vec<Shape>, Vec<usize>) = members.into_iter().map(|member| restricted_to(member, forms)).unzip();
+            (Shape::OneOf(kept), dropped.into_iter().sum())
+        }
+        (scalar @ (Shape::Text | Shape::Number | Shape::Boolean | Shape::Null | Shape::Unknown), _) => (scalar, 0),
+    }
+}
+
+pub struct Recording {
+    pub answers: BTreeMap<String, Shape>,
+    pub count: usize,
+    /// Fields the real system answered that the fake's answers do not have, so none was recorded.
+    pub unrecorded_fields: usize,
+}
+
 /// What the real system answered: each answer's shape merged into the others of its `<METHOD> <template>`, and how many answers there were.
+/// A field name stays only where the fake's own answer at the same address and place has it: the others may be the person's own (a column, a custom field) and check nothing.
 /// An answer to a write (in live mode only the sign in's token exchange could pass) is not a read of the account, so it is not recorded.
-pub fn recorded<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>, fake_paths: &[String]) -> (BTreeMap<String, Shape>, usize) {
+pub fn recorded<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>, fake: &FakeAnswers) -> Recording {
+    let fake_paths = &fake.paths;
     let mut answers: BTreeMap<String, Shape> = BTreeMap::new();
     let mut count = 0;
     for exchange in exchanges {
@@ -223,7 +313,17 @@ pub fn recorded<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>, fake_path
         };
         answers.insert(key, combined);
     }
-    (answers, count)
+    let mut unrecorded_fields = 0;
+    let answers = answers
+        .into_iter()
+        .map(|(key, shape)| {
+            let (method, template) = key.split_once(' ').unwrap_or_default();
+            let (kept, dropped) = restricted_to(shape, fake.shape_at(method, template).as_ref());
+            unrecorded_fields += dropped;
+            (key, kept)
+        })
+        .collect();
+    Recording { answers, count, unrecorded_fields }
 }
 
 /// Each answer the fake gave held to the recorded shape of its template.
@@ -432,11 +532,49 @@ mod tests {
             answered("GET", "/v0/appReal/Hiring", false, r#"{"records":[],"offset":"x"}"#),
             answered("POST", "/oauth/token", true, r#"{"access_token":"t","refresh_token":"r"}"#),
         ];
-        let (answers, count) = recorded(&exchanges, &paths(&["/v0/appFake/Things"]));
+        let fake = fake_answers(&[answered("GET", "/v0/appFake/Things", false, r#"{"records":[{"id":"rec1","fields":{}}],"offset":"x"}"#)], "");
+        let Recording { answers, count, .. } = recorded(&exchanges, &fake);
         assert_eq!(count, 2);
         assert_eq!(answers.keys().collect::<Vec<_>>(), vec!["GET /v0/{}/{}"]);
         let Some(Shape::Fields(fields)) = answers.get("GET /v0/{}/{}") else { panic!("{answers:?}") };
         assert_eq!(fields.keys().collect::<Vec<_>>(), vec!["offset", "records"]);
+    }
+
+    #[test]
+    fn a_recording_keeps_a_field_name_only_where_the_fakes_answer_has_it_too() {
+        let fake = fake_answers(&[answered("GET", "/things", false, r#"{"data":[{"id":"1","owner":{"id":"2"}}],"next":null}"#)], "");
+        let exchanges = [answered(
+            "GET",
+            "/things",
+            false,
+            r#"{"data":[{"id":"rec1","Salary expectation":5,"owner":{"id":"2","Home address":"x"}}],"next":null,"Secret column":true}"#,
+        )];
+        let Recording { answers, count, unrecorded_fields } = recorded(&exchanges, &fake);
+        assert_eq!(count, 1);
+        let owner = fields(&[("id", Shape::Text)]);
+        let thing = fields(&[("id", Shape::Text), ("owner", owner)]);
+        assert_eq!(answers.get("GET /things"), Some(&fields(&[("data", Shape::List(Box::new(thing))), ("next", Shape::Null)])));
+        assert_eq!(unrecorded_fields, 3);
+        let written = serde_json::to_string(&encoded(&answers["GET /things"])).unwrap();
+        assert!(!written.contains("Salary") && !written.contains("Home address") && !written.contains("Secret"), "{written}");
+    }
+
+    #[test]
+    fn an_address_the_fake_has_no_answer_for_keeps_no_field_names() {
+        let fake = fake_answers(&[answered("GET", "/things", false, r#"{"data":[]}"#)], "");
+        let exchanges = [answered("GET", "/other/ada", false, r#"{"data":[{"id":"1"}],"count":2}"#)];
+        let Recording { answers, unrecorded_fields, .. } = recorded(&exchanges, &fake);
+        assert_eq!(answers.get("GET /{}/{}"), Some(&fields(&[])));
+        assert_eq!(unrecorded_fields, 3);
+    }
+
+    #[test]
+    fn a_field_the_fake_answers_in_one_form_of_a_mixed_answer_is_kept_there() {
+        let fake = shape_of(&json!({ "owner": { "id": "1" } }));
+        let real = merged(shape_of(&json!({ "owner": { "id": "1", "secret": 1 } })), shape_of(&json!({ "owner": null })));
+        let (kept, dropped) = restricted_to(real, Some(&fake));
+        assert_eq!(kept, fields(&[("owner", Shape::OneOf(vec![Shape::Null, fields(&[("id", Shape::Text)])]))]));
+        assert_eq!(dropped, 1);
     }
 
     #[test]
