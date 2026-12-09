@@ -4,6 +4,9 @@
 // header), an image manifest by tag or digest, and a file by digest. A file request
 // is redirected to a second server on another port, as GitHub's registry sends
 // files from another host. Entries are put in with `push`; nothing is downloaded.
+// It also takes pushes as the OCI distribution specification's "Pushing" section
+// describes (a push token, a blob check, an upload in two requests, a manifest put),
+// for the publish command's proof.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -33,6 +36,7 @@ export interface FakeRequest {
   method: string;
   path: string;
   authorization?: string;
+  accept?: string;
   port: number;
 }
 
@@ -93,18 +97,37 @@ export async function startFakeRegistry(
     pageSize?: number;
     /** Each answer of the registry waits this long, so a command is still running while a test starts another. */
     delayMs?: number;
+    /** What `listen-fire:<password>` must be to get a token that can write. Without it, every write is refused. */
+    pushPassword?: string;
+    /** Where an upload goes on (its `Location`), when a test wants it elsewhere than this registry. */
+    uploadLocation?: (repository: string, id: string) => string;
+    /** That many manifest puts answer 500 before one is taken. */
+    failManifestPuts?: number;
+    /** A blob check answers a redirect instead of 200 or 404, as a registry that serves blobs from another host may. */
+    redirectBlobChecks?: boolean;
   } = {},
 ): Promise<FakeRegistry> {
   const tags = new Map<string, Map<string, string>>();
   const manifests = new Map<string, Buffer>();
   const files = new Map<string, Buffer>();
-  const tokens = new Set<string>();
+  const tokens = new Map<string, 'pull' | 'push'>();
+  // Blobs are held per repository, as a real registry holds them; `files` is the bytes by digest.
+  const held = new Map<string, Set<string>>();
+  const uploads = new Map<string, string>();
+  let manifestPutsToFail = options.failManifestPuts ?? 0;
   const requests: FakeRequest[] = [];
 
   const record = (request: IncomingMessage, port: number): URL => {
     const url = new URL(request.url ?? '/', 'http://fake');
     const authorization = request.headers.authorization;
-    requests.push({ method: request.method ?? 'GET', path: `${url.pathname}${url.search}`, ...(authorization === undefined ? {} : { authorization }), port });
+    const accept = request.headers.accept;
+    requests.push({
+      method: request.method ?? 'GET',
+      path: `${url.pathname}${url.search}`,
+      ...(authorization === undefined ? {} : { authorization }),
+      ...(accept === undefined ? {} : { accept }),
+      port,
+    });
     return url;
   };
 
@@ -130,6 +153,7 @@ export async function startFakeRegistry(
       const digest = sha(bytes);
       manifests.set(digest, bytes);
       if (entry.wasm !== undefined) files.set(sha(entry.wasm), entry.served ?? entry.wasm);
+      if (entry.wasm !== undefined) holds(repository, [sha(entry.wasm)]);
       const repo = tags.get(repository) ?? new Map<string, string>();
       repo.set(tag, digest);
       tags.set(repository, repo);
@@ -147,26 +171,39 @@ export async function startFakeRegistry(
     },
   };
 
-  const authorized = (request: IncomingMessage): boolean => {
-    const given = request.headers.authorization ?? '';
-    return given.startsWith('Bearer ') && tokens.has(given.slice('Bearer '.length));
+  const holds = (repository: string, digests: string[]): void => {
+    const set = held.get(repository) ?? new Set<string>();
+    for (const digest of digests) set.add(digest);
+    held.set(repository, set);
   };
 
-  const challenge = (response: ServerResponse, repository: string): void => {
+  const kindOf = (request: IncomingMessage): 'pull' | 'push' | undefined => {
+    const given = request.headers.authorization ?? '';
+    return given.startsWith('Bearer ') ? tokens.get(given.slice('Bearer '.length)) : undefined;
+  };
+  const authorized = (request: IncomingMessage): boolean => kindOf(request) !== undefined;
+  const mayPush = (request: IncomingMessage): boolean => kindOf(request) === 'push';
+
+  const challenge = (response: ServerResponse, repository: string, rights: 'pull' | 'pull,push' = 'pull'): void => {
     response.writeHead(401, {
       'content-type': 'application/json',
-      'www-authenticate': `Bearer realm="http://${registry.address}/token",service="${registry.address}",scope="repository:${repository}:pull"`,
+      'www-authenticate': `Bearer realm="http://${registry.address}/token",service="${registry.address}",scope="repository:${repository}:${rights}"`,
     });
     response.end(JSON.stringify({ errors: [{ code: 'UNAUTHORIZED' }] }));
   };
 
-  const token = (request: IncomingMessage, response: ServerResponse): void => {
-    if (options.private !== undefined) {
-      const expected = `Basic ${Buffer.from(`listen-fire:${options.private.password}`).toString('base64')}`;
-      if (request.headers.authorization !== expected) return answer(response, 401, { errors: [{ code: 'DENIED' }] });
+  const token = (request: IncomingMessage, url: URL, response: ServerResponse): void => {
+    const wantsPush = url.searchParams.getAll('scope').some((scope) => scope.split(':').at(-1)?.split(',').includes('push') === true);
+    const basic = (password: string): string => `Basic ${Buffer.from(`listen-fire:${password}`).toString('base64')}`;
+    if (wantsPush) {
+      if (options.pushPassword === undefined || request.headers.authorization !== basic(options.pushPassword)) {
+        return answer(response, 401, { errors: [{ code: 'DENIED' }] });
+      }
+    } else if (options.private !== undefined && request.headers.authorization !== basic(options.private.password)) {
+      return answer(response, 401, { errors: [{ code: 'DENIED' }] });
     }
     const issued = randomBytes(12).toString('hex');
-    tokens.add(issued);
+    tokens.set(issued, wantsPush ? 'push' : 'pull');
     answer(response, 200, { token: issued });
   };
 
@@ -186,15 +223,93 @@ export async function startFakeRegistry(
     response.end(JSON.stringify({ name: repository, tags: page }));
   };
 
+  const readBody = async (request: IncomingMessage): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    return Buffer.concat(chunks);
+  };
+
+  const startUpload = (response: ServerResponse, repository: string): void => {
+    const id = randomBytes(12).toString('hex');
+    uploads.set(id, repository);
+    response.writeHead(202, { location: options.uploadLocation?.(repository, id) ?? `/v2/${repository}/blobs/uploads/${id}`, 'content-length': 0 });
+    response.end();
+  };
+
+  const finishUpload = async (request: IncomingMessage, response: ServerResponse, input: { url: URL; repository: string; id: string }): Promise<void> => {
+    const bytes = await readBody(request);
+    if (uploads.get(input.id) !== input.repository) return answer(response, 404, { errors: [{ code: 'BLOB_UPLOAD_UNKNOWN' }] });
+    const digest = input.url.searchParams.get('digest') ?? '';
+    if (!/^sha256:[0-9a-f]{64}$/.test(digest) || sha(bytes) !== digest) return answer(response, 400, { errors: [{ code: 'DIGEST_INVALID' }] });
+    uploads.delete(input.id);
+    files.set(digest, bytes);
+    holds(input.repository, [digest]);
+    response.writeHead(201, { location: `/v2/${input.repository}/blobs/${digest}`, 'docker-content-digest': digest, 'content-length': 0 });
+    response.end();
+  };
+
+  const putManifest = async (request: IncomingMessage, response: ServerResponse, input: { repository: string; reference: string }): Promise<void> => {
+    const bytes = await readBody(request);
+    if (manifestPutsToFail > 0) {
+      manifestPutsToFail -= 1;
+      return answer(response, 500, { errors: [{ code: 'UNKNOWN' }] });
+    }
+    const invalid = (): void => answer(response, 400, { errors: [{ code: 'MANIFEST_INVALID' }] });
+    if (request.headers['content-type']?.split(';')[0]?.trim() !== IMAGE_MANIFEST) return invalid();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bytes.toString('utf8'));
+    } catch {
+      return invalid();
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return invalid();
+    const wanted: unknown[] = [];
+    if ('config' in parsed) wanted.push(parsed.config);
+    if ('layers' in parsed && Array.isArray(parsed.layers)) wanted.push(...parsed.layers);
+    const digests: string[] = [];
+    for (const descriptor of wanted) {
+      if (typeof descriptor !== 'object' || descriptor === null || !('digest' in descriptor) || typeof descriptor.digest !== 'string') return invalid();
+      digests.push(descriptor.digest);
+    }
+    if (digests.some((digest) => held.get(input.repository)?.has(digest) !== true)) {
+      return answer(response, 400, { errors: [{ code: 'MANIFEST_BLOB_UNKNOWN' }] });
+    }
+    const digest = sha(bytes);
+    if (input.reference.startsWith('sha256:') && input.reference !== digest) return answer(response, 400, { errors: [{ code: 'DIGEST_INVALID' }] });
+    manifests.set(digest, bytes);
+    if (!input.reference.startsWith('sha256:')) {
+      const repo = tags.get(input.repository) ?? new Map<string, string>();
+      repo.set(input.reference, digest);
+      tags.set(input.repository, repo);
+    }
+    response.writeHead(201, { location: `/v2/${input.repository}/manifests/${digest}`, 'docker-content-digest': digest, 'content-length': 0 });
+    response.end();
+  };
+
   const server = createServer(async (request, response) => {
     const url = record(request, registryPort);
     if (options.delayMs !== undefined) await new Promise((later) => setTimeout(later, options.delayMs));
-    if (url.pathname === '/token') return token(request, response);
+    if (url.pathname === '/token') return token(request, url, response);
     if (url.pathname === '/v2/' || url.pathname === '/v2') return authorized(request) ? answer(response, 200, {}) : challenge(response, '');
+
+    const upload = /^\/v2\/(.+)\/blobs\/uploads\/([^/]*)$/.exec(url.pathname);
+    if (upload !== null) {
+      const repository = upload[1] ?? '';
+      const id = upload[2] ?? '';
+      if (!mayPush(request)) return challenge(response, repository, 'pull,push');
+      if (request.method === 'POST' && id === '') return startUpload(response, repository);
+      if (request.method === 'PUT' && id !== '') return finishUpload(request, response, { url, repository, id });
+      return answer(response, 405, { errors: [{ code: 'UNSUPPORTED' }] });
+    }
+
     const route = /^\/v2\/(.+)\/(tags\/list|manifests\/[^/]+|blobs\/[^/]+)$/.exec(url.pathname);
     if (route === null) return answer(response, 404, {});
     const repository = route[1] ?? '';
     const what = route[2] ?? '';
+    if (request.method === 'PUT' && what.startsWith('manifests/')) {
+      if (!mayPush(request)) return challenge(response, repository, 'pull,push');
+      return putManifest(request, response, { repository, reference: what.slice('manifests/'.length) });
+    }
     if (!authorized(request)) return challenge(response, repository);
     if (what === 'tags/list') return tagList(response, url, repository);
     if (what.startsWith('manifests/')) {
@@ -206,6 +321,13 @@ export async function startFakeRegistry(
       return response.end(request.method === 'HEAD' ? undefined : bytes);
     }
     const digest = what.slice('blobs/'.length);
+    if (request.method === 'HEAD') {
+      const bytes = files.get(digest);
+      if (held.get(repository)?.has(digest) !== true || bytes === undefined) return answer(response, 404, { errors: [{ code: 'BLOB_UNKNOWN' }] });
+      if (options.redirectBlobChecks === true) return redirect(response, `http://127.0.0.1:${filePort}/hop/0/${digest}`);
+      response.writeHead(200, { 'content-length': bytes.length, 'docker-content-digest': digest });
+      return response.end();
+    }
     if (!files.has(digest)) return answer(response, 404, { errors: [{ code: 'BLOB_UNKNOWN' }] });
     redirect(response, `http://127.0.0.1:${filePort}/hop/${registry.fileRedirects - 1}/${digest}`);
   });
