@@ -192,6 +192,7 @@ When a run fails, fix the program and run `listen-fire runs rerun <run-id>`. The
 
 - A run that succeeded is refused: `run <id> succeeded on attempt 2; nothing to rerun`.
 - If the failed attempt already wrote something, such as an email or a new record, a rerun would write it again. listen-fire lists those writes and stops. `--force` reruns it anyway.
+- If the failed attempt failed on a write that may have been applied, a rerun may make that write again. listen-fire says so and stops. `--force` reruns it anyway.
 
 ## 6. Serve
 

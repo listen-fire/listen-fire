@@ -82,3 +82,19 @@ test('a run that failed elsewhere has no write failure', () => {
   assert.equal(shown.run.attempts[0]!.writeFailed, null);
   assert.equal(ran.runs[0]!.writeFailed, null);
 });
+
+test('a run whose write may have been applied is not rerun unless forced', () => {
+  const dir = failingProject(writing('maybe'));
+  const run = lf(dir, 'run', 'note', '--json');
+  const runId = (JSON.parse(run.out) as Ran).runs[0]!.runId;
+  const refused = lf(dir, 'runs', 'rerun', runId, '--json');
+  assert.equal(refused.code, 1, refused.out);
+  const doc = JSON.parse(refused.out) as { ok: boolean; refused: string; status: string; attempt: number; committedWrites: unknown; error: string };
+  assert.deepEqual([doc.ok, doc.refused, doc.status, doc.attempt, doc.committedWrites], [false, 'writeMayHaveApplied', 'failed', 1, null]);
+  assert.match(doc.error, new RegExp(`run ${runId}: attempt 1 failed on a write that may have been applied`));
+  const text = lf(dir, 'runs', 'rerun', runId);
+  assert.equal(text.code, 1);
+  assert.match(text.out, new RegExp(`rerun it anyway with listen-fire runs rerun ${runId} --force`));
+  const forced = lf(dir, 'runs', 'rerun', runId, '--force', '--json');
+  assert.equal((JSON.parse(forced.out) as { attempt: number }).attempt, 2, forced.out);
+});

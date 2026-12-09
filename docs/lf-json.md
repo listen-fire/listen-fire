@@ -103,6 +103,7 @@ When the rerun is refused, it prints `{ "ok": false, "runId", "refused", "error"
 - `notFailed`: the latest attempt did not fail. `status` says what it is, and `attempt` which attempt it is. For a completed run, `error` is `run <id> succeeded on attempt <n>; nothing to rerun`.
 - `busy`: another listen-fire process holds the run. `status` and `attempt` are `null`.
 - `committedWrites`: the failed attempt committed writes before it failed. `committedWrites` lists them in the same form as `writeRecords`. `--force` reruns it anyway.
+- `writeMayHaveApplied`: the failed attempt failed on a write that may have been applied (its `writeFailed` is `mayHaveApplied`). A rerun from the start may make that write again. `committedWrites` is `null`. `--force` reruns it anyway.
 
 An unknown run prints an `{"error"}` and exits 1. So does a run whose program no listen fires now, or whose program does not check.
 

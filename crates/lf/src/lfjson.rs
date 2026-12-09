@@ -125,13 +125,14 @@ pub fn rerun_doc(attempt: i64, outcome: &RunOutcome) -> Js {
     Js::Obj(doc)
 }
 
-/// `runs rerun` refused: why (`notFailed`, `busy` or `committedWrites`),
+/// `runs rerun` refused: why (`notFailed`, `busy`, `committedWrites` or `writeMayHaveApplied`),
 /// the latest attempt's status and number, and the writes it committed.
 pub fn rerun_refused_doc(run_id: &str, refused: &RerunRefused) -> Js {
     let (status, attempt, writes) = match refused {
         RerunRefused::NotFailed { status, attempt } => (Js::str(status), num(*attempt), Js::Null),
         RerunRefused::Busy => (Js::Null, Js::Null, Js::Null),
         RerunRefused::CommittedWrites { attempt, writes } => (Js::str("failed"), num(*attempt), Js::Arr(writes.clone())),
+        RerunRefused::WriteMayHaveApplied { attempt } => (Js::str("failed"), num(*attempt), Js::Null),
     };
     Js::Obj(obj! {
         "ok" => Js::Bool(false),

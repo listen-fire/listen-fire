@@ -1980,7 +1980,8 @@ impl Session {
     /// at once run once. Refused when the run's latest attempt did not fail
     /// (a rerun after a rerun that succeeded runs nothing), when another listen-fire
     /// holds the run, and, unless `force`, when the failed attempt already
-    /// committed writes (a rerun from the start makes them again).
+    /// committed writes (a rerun from the start makes them again) or failed on
+    /// a write that may have been applied.
     pub async fn rerun(&self, run_id: &str, force: bool) -> Result<Rerun, String> {
         let set = self.file_set();
         let row = self.store.run(run_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no run {run_id}"))?;
@@ -1999,6 +2000,9 @@ impl Session {
             let committed = committed_writes(row.outcome.as_deref());
             if !committed.is_empty() && !force {
                 return Ok(Err(RerunRefused::CommittedWrites { attempt: row.attempt, writes: committed }));
+            }
+            if write_failed_of(row.outcome.as_deref()) == Some(WriteOutcome::MayHaveApplied) && !force {
+                return Ok(Err(RerunRefused::WriteMayHaveApplied { attempt: row.attempt }));
             }
             let facts = self.rerun_facts(&set, &row)?;
             let input = facts.to_js().to_json();
@@ -2687,6 +2691,8 @@ pub enum RerunRefused {
     Busy,
     /// The failed attempt committed these writes before it failed.
     CommittedWrites { attempt: i64, writes: Vec<Js> },
+    /// The failed attempt failed on a write its module says may have been applied.
+    WriteMayHaveApplied { attempt: i64 },
 }
 
 impl RerunRefused {
@@ -2696,6 +2702,7 @@ impl RerunRefused {
             RerunRefused::NotFailed { .. } => "notFailed",
             RerunRefused::Busy => "busy",
             RerunRefused::CommittedWrites { .. } => "committedWrites",
+            RerunRefused::WriteMayHaveApplied { .. } => "writeMayHaveApplied",
         }
     }
 
@@ -2714,6 +2721,9 @@ impl RerunRefused {
                 message.push_str(&format!("\nrerun it anyway with listen-fire runs rerun {run_id} --force"));
                 message
             }
+            RerunRefused::WriteMayHaveApplied { attempt } => format!(
+                "run {run_id}: attempt {attempt} failed on a write that may have been applied, which a rerun from the start may make again\nrerun it anyway with listen-fire runs rerun {run_id} --force"
+            ),
         }
     }
 }
