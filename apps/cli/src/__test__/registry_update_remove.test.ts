@@ -109,7 +109,27 @@ test('update with nothing newer says so', async () => {
   const run = await update(at);
   assert.equal(run.code, 0, run.out);
   assert.match(run.out, /^@lf\/airtable: 0\.14\.3, the newest in 0\.14$/m);
+  assert.doesNotMatch(run.out, /Left as it is/);
   assert.equal(lockText(at.dir), before);
+});
+
+test('update of a version the registry no longer lists says what it holds and leaves the module', async () => {
+  const fake = await registry();
+  const at = await added(fake, '0.14.3');
+  const lock = lockOf(at.dir);
+  const entry = lock.modules['@lf/airtable'];
+  assert.ok(entry !== undefined);
+  entry.version = '0.14.5';
+  entry.manifest = { ...(typeof entry.manifest === 'object' ? entry.manifest : {}), version: '0.14.5' };
+  writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify(lock, null, 2)}\n`);
+  const before = lockText(at.dir);
+  const files = fileRequests(fake).length;
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable: 0\.14\.5, and the registry's newest in 0\.14 is 0\.14\.3\. Left as it is\.$/m);
+  assert.doesNotMatch(run.out, /the newest in 0\.14$/m);
+  assert.equal(lockText(at.dir), before);
+  assert.equal(fileRequests(fake).length, files);
 });
 
 test('update --dry-run changes nothing', async () => {
@@ -190,7 +210,12 @@ test('update of a lock whose @lf/ entry names another source is refused before a
   const requests = fake.requests.length;
   const run = await update(at);
   assert.equal(run.code, 1, run.out);
-  assert.ok(run.out.includes('(MODULE_NAME_RESERVED)'), run.out);
+  assert.ok(
+    run.out.includes(
+      `lf.lock names ${fake.address}/acme/airtable for @lf/airtable, but names under @lf/ come only from ${fake.address}/${REPOSITORY}. If ${fake.address}/acme/airtable is your mirror, set LF_REGISTRY_BASE to the mirror's address. (MODULE_NAME_RESERVED)`,
+    ),
+    run.out,
+  );
   assert.equal(fake.requests.length, requests);
 });
 

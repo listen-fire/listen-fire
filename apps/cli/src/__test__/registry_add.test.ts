@@ -619,3 +619,16 @@ test('add refuses a module of a pinned name from another source, before asking o
   assert.equal(lockOf(at.dir).modules['@acme/crm']?.version, '1.3.0');
   assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@acme/crm/module.wasm')), newer);
 });
+
+test('add of a bare word says how a module is named, and asks no registry', async () => {
+  const fake = await registry();
+  const at = setup(fake);
+  const run = await add(at, 'airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes('"airtable" is not a module name or a registry address. A module is named @scope/name, such as @lf/airtable, or by its address, such as ghcr.io/acme/crm. (REGISTRY_ADDRESS_INVALID)'),
+    run.out,
+  );
+  assert.deepEqual(fake.requests, []);
+  nothingAdded(at.dir);
+});

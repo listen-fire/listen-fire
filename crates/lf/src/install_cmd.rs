@@ -229,6 +229,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
         let range = module.locked.range.text();
         match update_one(project, &mut client, UpdateOne { module, dry_run }).await {
             Ok(Updated::Newest) => line(out, &format!("{}: {}, the newest in {range}", module.name, module.locked.version))?,
+            Ok(Updated::Withdrawn { newest }) => line(out, &format!("{}: {}, and the registry's newest in {range} is {newest}. Left as it is.", module.name, module.locked.version))?,
             Ok(Updated::Moved { to, locked, note }) => {
                 notes.extend(note);
                 let from = &module.locked.version;
@@ -258,7 +259,10 @@ fn not_in_lock(name: &str) -> Refusal {
 }
 
 enum Updated {
+    /// The registry's newest in the range is the version held.
     Newest,
+    /// The registry's newest in the range is older than the version held: the held one was withdrawn.
+    Withdrawn { newest: Version },
     /// `locked` is the entry to keep once the module's folder holds the new version;
     /// `note` the line saying `.gitignore` was left alone, when it was.
     Moved { to: String, locked: Locked, note: Option<String> },
@@ -280,9 +284,11 @@ async fn update_one(project: &Project, client: &mut Client, one: UpdateOne<'_>) 
     };
     // `Lock::read` proved it a version.
     let held = Version::parse(&locked.version).map_err(|_| lock_unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))))?;
-    // The registry withdrawing the locked version's successors is no reason to go back.
-    if picked <= held {
-        return Ok(Updated::Newest);
+    // The registry withdrawing the locked version, or its successors, is no reason to go back.
+    match picked.cmp(&held) {
+        std::cmp::Ordering::Less => return Ok(Updated::Withdrawn { newest: picked }),
+        std::cmp::Ordering::Equal => return Ok(Updated::Newest),
+        std::cmp::Ordering::Greater => {}
     }
     let version = picked.to_string();
     let entry = client.entry(Reference { at, reference: &version }).await.map_err(|failure| match failure {
@@ -324,7 +330,11 @@ fn pinned_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
         .map(|module| match mapped_elsewhere(&module.name, &module.locked.source, base.as_deref())? {
             Some(mapped) => Err(Refusal {
                 code: "MODULE_NAME_RESERVED",
-                message: format!("{} holds a module that calls itself {}. Names under @lf/ come only from {mapped}, so it was not added.", module.locked.source, module.name),
+                message: format!(
+                    "{LOCK_FILE} names {source} for {name}, but names under @lf/ come only from {mapped}. If {source} is your mirror, set LF_REGISTRY_BASE to the mirror's address.",
+                    source = module.locked.source,
+                    name = module.name
+                ),
             }),
             None => Ok(module),
         })
@@ -438,19 +448,21 @@ pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Re
         Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
         Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
     }
-    if manifest.protocol != Some(SPEAKS_MAJOR) || manifest.protocol_minor > SPEAKS_MINOR {
-        return Err(Refusal {
-            code: "MODULE_PROTOCOL_UNSPOKEN",
-            message: format!(
-                "{name} {version} needs adapter protocol {major}.{minor}. This listen-fire speaks {SPEAKS_MAJOR}.0 to {SPEAKS_MAJOR}.{SPEAKS_MINOR}. Upgrade listen-fire, or add an earlier version of {name}.",
-                name = manifest.name,
-                version = manifest.version,
-                major = manifest.protocol.unwrap_or(0),
-                minor = manifest.protocol_minor,
-            ),
-        });
-    }
-    Ok(())
+    let major = manifest.protocol.unwrap_or(0);
+    let remedy = match major.cmp(&SPEAKS_MAJOR) {
+        std::cmp::Ordering::Less => format!("Add a later version of {}.", manifest.name),
+        std::cmp::Ordering::Equal if manifest.protocol_minor <= SPEAKS_MINOR => return Ok(()),
+        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => format!("Upgrade listen-fire, or add an earlier version of {}.", manifest.name),
+    };
+    Err(Refusal {
+        code: "MODULE_PROTOCOL_UNSPOKEN",
+        message: format!(
+            "{name} {version} needs adapter protocol {major}.{minor}. This listen-fire speaks {SPEAKS_MAJOR}.0 to {SPEAKS_MAJOR}.{SPEAKS_MINOR}. {remedy}",
+            name = manifest.name,
+            version = manifest.version,
+            minor = manifest.protocol_minor,
+        ),
+    })
 }
 
 /// Who named the checksum the fetched bytes failed to match.
@@ -550,6 +562,26 @@ mod tests {
         assert_eq!(mapped_elsewhere("@lf/airtable", &mapped, base).unwrap(), None);
         assert_eq!(mapped_elsewhere("@acme/crm", &address(), None).unwrap(), None);
         assert_eq!(mapped_elsewhere("@lf/airtable", &address(), base).unwrap(), Some(mapped));
+    }
+
+    fn protocol_refusal(protocol: u64, minor: u64) -> Option<Refusal> {
+        let manifest = ModuleManifest::parse(&serde_json::json!({"name": "@acme/crm", "version": "1.0.0", "protocol": protocol, "protocolMinor": minor, "runs": "component"})).unwrap();
+        let entry = Entry { digest: format!("sha256:{}", "a".repeat(64)), manifest, manifest_text: String::new(), component: None };
+        check_entry(&entry, EntryCheck { at: &address(), name: None, version: "1.0.0" }).err()
+    }
+
+    #[test]
+    fn a_protocol_this_listen_fire_does_not_speak_says_which_way_to_go() {
+        assert_eq!(protocol_refusal(SPEAKS_MAJOR, SPEAKS_MINOR), None);
+        let older = protocol_refusal(1, 4).unwrap();
+        assert_eq!(older.code, "MODULE_PROTOCOL_UNSPOKEN");
+        assert_eq!(older.message, format!("@acme/crm 1.0.0 needs adapter protocol 1.4. This listen-fire speaks 2.0 to 2.{SPEAKS_MINOR}. Add a later version of @acme/crm."));
+        let newer_minor = protocol_refusal(SPEAKS_MAJOR, SPEAKS_MINOR + 1).unwrap();
+        assert_eq!(
+            newer_minor.message,
+            format!("@acme/crm 1.0.0 needs adapter protocol 2.{}. This listen-fire speaks 2.0 to 2.{SPEAKS_MINOR}. Upgrade listen-fire, or add an earlier version of @acme/crm.", SPEAKS_MINOR + 1)
+        );
+        assert!(protocol_refusal(3, 0).unwrap().message.ends_with("Upgrade listen-fire, or add an earlier version of @acme/crm."));
     }
 
     #[test]

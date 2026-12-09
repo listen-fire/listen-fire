@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::http_out::{base64, hex, random_bytes, send, Answer, Outgoing};
-use crate::installed::{is_module_name, ModuleManifest, Refusal, Runs, shown};
+use crate::installed::{is_module_name, is_name_part, ModuleManifest, Refusal, Runs, shown};
 use crate::module_source::{digest_hex, is_this_machine, Address, Range};
 #[cfg(test)]
 use crate::module_source::{lf_address, pick, range_of};
@@ -56,6 +56,12 @@ impl Asked {
                 });
             }
             Wanted::Lf { name: subject.to_string() }
+        } else if is_name_part(subject) {
+            // `add airtable`: most likely `@lf/airtable` was meant.
+            return Err(Refusal {
+                code: "REGISTRY_ADDRESS_INVALID",
+                message: format!("\"{subject}\" is not a module name or a registry address. A module is named @scope/name, such as @lf/{subject}, or by its address, such as ghcr.io/acme/crm."),
+            });
         } else {
             Wanted::At { address: Address::parse(subject).map_err(|message| Refusal { code: "REGISTRY_ADDRESS_INVALID", message })? }
         };
@@ -730,7 +736,12 @@ mod tests {
             assert_eq!(err.code, "REGISTRY_ADDRESS_INVALID", "{text}");
         }
         let err = Asked::parse("crm").unwrap_err();
-        assert_eq!(err.message, "\"crm\" is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm.");
+        assert_eq!(err.message, "\"crm\" is not a module name or a registry address. A module is named @scope/name, such as @lf/crm, or by its address, such as ghcr.io/acme/crm.");
+        let err = Asked::parse("airtable@0.14").unwrap_err();
+        assert_eq!(err.code, "REGISTRY_ADDRESS_INVALID");
+        assert!(err.message.starts_with("\"airtable\" is not a module name or a registry address. A module is named @scope/name, such as @lf/airtable,"), "{}", err.message);
+        let err = Asked::parse("Crm").unwrap_err();
+        assert_eq!(err.message, "\"Crm\" is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm.");
         assert!(Address::parse("ghcr.io/a/b.c-d_e").is_ok());
     }
 

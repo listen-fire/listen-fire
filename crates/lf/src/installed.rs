@@ -164,14 +164,15 @@ pub fn is_module_name(name: &str) -> bool {
     let Some((scope, short)) = rest.split_once('/') else {
         return false;
     };
-    let part = |p: &str| {
-        let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        edge(p.chars().next())
-            && edge(p.chars().last())
-            && p.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
-    };
-    part(scope) && part(short)
+    is_name_part(scope) && is_name_part(short)
+}
+
+/// One part of a module name, the scope or the name after it.
+pub fn is_name_part(part: &str) -> bool {
+    let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    edge(part.chars().next())
+        && edge(part.chars().last())
+        && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
 /// One `lf.lock` entry, every field proven what it claims when read (`Lock::read`).
@@ -506,19 +507,18 @@ impl Installed {
         if parsed != self.locked.manifest {
             return Err(manifest_mismatch());
         }
-        let unreadable_entry = |what: String| Refusal {
-            code: "MODULE_ENTRY_UNREADABLE",
-            message: format!("{} {} is not a listen-fire module: {what}.", self.locked.source, self.locked.version),
+        // `Lock::read` proved the entry agrees with itself; what is left is a kind this release does not install.
+        let manifest = ModuleManifest::parse(&self.locked.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
+        let not_installable = |kind: &str| Refusal {
+            code: "MODULE_KIND_NOT_INSTALLABLE",
+            message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", self.name, self.locked.version),
         };
-        let manifest = ModuleManifest::parse(&self.locked.manifest).map_err(&unreadable_entry)?;
-        let Runs::Component { reaches } = manifest.runs else {
-            return Err(unreadable_entry("it is not a component, so there is no file to install".into()));
+        let reaches = match manifest.runs {
+            Runs::Component { reaches } => reaches,
+            Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
+            Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
         };
-        let pinned = self
-            .locked
-            .checksum
-            .as_deref()
-            .ok_or_else(|| unreadable_entry(format!("{LOCK_FILE} holds no checksum for its file")))?;
+        let pinned = self.locked.checksum.as_deref().ok_or_else(|| no_checksum(&self.name))?;
         let wasm_shown = format!("{MODULES_DIR}/{}/{COMPONENT_FILE}", self.name);
         refuse_links(&self.root, std::slice::from_ref(&wasm_shown))?;
         let wasm = self.dir.join(COMPONENT_FILE);
@@ -728,16 +728,20 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<Option<String>,
     }
 }
 
+fn not_removed(what: &str, e: std::io::Error) -> Refusal {
+    Refusal { code: "MODULE_NOT_REMOVED", message: format!("{what} could not be removed: {e}.") }
+}
+
 /// Removes every `lf-modules/.partial-*` folder and nothing else.
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
-pub fn remove_partials(root: &Path) -> Result<(), String> {
-    refuse_links(root, &[MODULES_DIR.to_string()]).map_err(|r| r.to_string())?;
+pub fn remove_partials(root: &Path) -> Result<(), Refusal> {
+    refuse_links(root, &[MODULES_DIR.to_string()])?;
     let base = root.join(MODULES_DIR);
-    for (name, kind) in entries(&base, &format!("{MODULES_DIR}/")).map_err(|r| r.to_string())? {
+    for (name, kind) in entries(&base, &format!("{MODULES_DIR}/"))? {
         if is_partial(&name) {
             let path = base.join(&name);
             let removed = if kind.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-            removed.map_err(|e| io_error("remove", &path, e))?;
+            removed.map_err(|e| not_removed(&format!("{MODULES_DIR}/{}", shown(&name)), e))?;
         }
     }
     Ok(())
@@ -746,14 +750,14 @@ pub fn remove_partials(root: &Path) -> Result<(), String> {
 /// Removes every module folder `keep` does not name, and every `.partial-*`
 /// folder. Returns the module names removed.
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
-pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<String>, String> {
+pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<String>, Refusal> {
     remove_partials(root)?;
     let mut removed = Vec::new();
-    for name in folders_on_disk(root).map_err(|r| r.to_string())? {
+    for name in folders_on_disk(root)? {
         if keep.contains(&name) {
             continue;
         }
-        remove_module_folder(root, &name).map_err(|e| io_error("remove", &module_dir(root, &name), e))?;
+        remove_module_folder(root, &name).map_err(|e| not_removed(&format!("{MODULES_DIR}/{}", shown(&name)), e))?;
         removed.push(name);
     }
     Ok(removed)
@@ -799,7 +803,15 @@ pub fn remove_command(project: &crate::project::Project, removing: Removing<'_>)
     let removed = remove_module(&project.root, name)?;
     let mut say = |text: String| writeln!(out, "{text}").map_err(|e| e.to_string());
     say(format!("removed {name} {} from {MODULES_DIR}/ and {LOCK_FILE}", removed.version))?;
-    for external in crate::externals::scan_externals(project)?.iter().filter(|external| external.points_at(name)) {
+    // The module is gone by now, so not knowing what used it is said rather than failing the command.
+    let externals = match crate::externals::scan_externals(project) {
+        Ok(externals) => externals,
+        Err(e) => {
+            say(format!("The project's settings files could not be read, so listen-fire cannot say what used {name}: {e}."))?;
+            return Ok(0);
+        }
+    };
+    for external in externals.iter().filter(|external| external.points_at(name)) {
         let folder = shown(&external.folder());
         say(if crate::externals::ships_component(name) {
             format!("externals/{folder} still names {name}, so it runs the version bundled with this listen-fire")
@@ -1362,6 +1374,28 @@ mod tests {
     }
 
     #[test]
+    fn remove_says_when_the_settings_files_cannot_be_read_and_still_succeeds() {
+        let root = temp_project();
+        crate::init::run(&root, &mut Vec::new()).unwrap();
+        place_airtable(&root);
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/airtable".into(), locked_airtable());
+        lock.write(&root).unwrap();
+        let project = crate::project::load_project(&root).unwrap();
+        let broken = project.externals_dir.join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("lf-external.yaml"), "name: [not closed\n").unwrap();
+        let mut out = Vec::new();
+        assert_eq!(remove_command(&project, Removing { name: "@lf/airtable", out: &mut out }).unwrap(), 0);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.starts_with("removed @lf/airtable 0.14.0 from lf-modules/ and lf.lock\nThe project's settings files could not be read, so listen-fire cannot say what used @lf/airtable: "),
+            "{out}"
+        );
+        assert!(!root.join("lf-modules/@lf/airtable").exists());
+    }
+
+    #[test]
     fn removing_a_module_not_in_the_lock_is_refused_by_name() {
         let root = project_with_airtable();
         let r = remove_module(&root, "@lf/slack").unwrap_err();
@@ -1520,7 +1554,7 @@ mod tests {
         std::fs::create_dir_all(outside.join(".partial-x")).unwrap();
         let before = files_under(&outside);
         let err = remove_unlocked(&root, &BTreeSet::new()).unwrap_err();
-        assert!(err.contains("(MODULE_FOLDER_LINKED)"), "{err}");
+        assert_eq!(err.code, "MODULE_FOLDER_LINKED", "{err}");
         assert!(outside.join("@acme/stray").exists() && outside.join(".partial-x").exists());
         assert_eq!(files_under(&outside), before);
         let codes: Vec<_> = check_installed(&root).iter().map(|f| f.refusal.code).collect();

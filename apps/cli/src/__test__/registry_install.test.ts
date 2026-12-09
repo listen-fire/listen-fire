@@ -418,7 +418,7 @@ test('install refuses a lock that points an @lf/ name at another repository, and
   assert.equal(run.code, 1, run.out);
   assert.ok(
     run.out.includes(
-      `${fake.address}/acme/airtable holds a module that calls itself @lf/airtable. Names under @lf/ come only from ${fake.address}/${REPOSITORY}, so it was not added. (MODULE_NAME_RESERVED)`,
+      `lf.lock names ${fake.address}/acme/airtable for @lf/airtable, but names under @lf/ come only from ${fake.address}/${REPOSITORY}. If ${fake.address}/acme/airtable is your mirror, set LF_REGISTRY_BASE to the mirror's address. (MODULE_NAME_RESERVED)`,
     ),
     run.out,
   );
@@ -434,7 +434,12 @@ test('a lock written under LF_REGISTRY_BASE installs only while the variable say
   const before = fake.requests.length;
   const refused = await install({ ...unset, env: { ...unset.env, LF_REGISTRY_BASE: '' } });
   assert.equal(refused.code, 1, refused.out);
-  assert.ok(refused.out.includes('Names under @lf/ come only from ghcr.io/listen-fire/modules/airtable, so it was not added. (MODULE_NAME_RESERVED)'), refused.out);
+  assert.ok(
+    refused.out.includes(
+      `but names under @lf/ come only from ghcr.io/listen-fire/modules/airtable. If ${fake.address}/${REPOSITORY} is your mirror, set LF_REGISTRY_BASE to the mirror's address. (MODULE_NAME_RESERVED)`,
+    ),
+    refused.out,
+  );
   assert.equal(fake.requests.length, before);
   const set = await install(checkout(made));
   assert.equal(set.code, 0, set.out);
