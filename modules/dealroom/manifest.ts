@@ -29,7 +29,7 @@ An \`ORDER BY\` on \`Name\`, \`Total Funding\`, \`Last Updated\` or \`Created At
 \`\`\`
 company-[r:\`Funding Rounds\`]-> { … }
 company-[i:Investors]-> { … }
-company-[t:Team WHERE t.\`Is Founder\` == TRUE]-> { … }
+company-[t:Team WHERE t.\`Is Founder\` == true]-> { … }
 \`\`\`
 
 Each of these is the FULL list from its own endpoint, not the five that ride the company record. \`Similar Companies\` is Dealroom's own "companies like this one".
