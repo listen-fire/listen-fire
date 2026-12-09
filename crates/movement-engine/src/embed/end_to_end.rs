@@ -3530,6 +3530,16 @@ mod relaxed {
         assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
     }
 
+    /// A backtick quoted name is one name: the call after the wait keeps the
+    /// function able to run, so its broken line refuses.
+    #[test]
+    fn a_broken_backtick_named_helper_called_after_the_wait_refuses() {
+        let helper = "function `Log Lead`() {\n  write game-[:notes]-> { Title: \"helped\", Stage: \"a\" }\n}\n";
+        let source = movement_with(helper, "  a = 1\n  await sleep(1h)\n  `Log Lead`()\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+    }
+
     /// `f` parks in its first call; its second call reads the stage afresh,
     /// so `v` may be `c` there, which `pick` does not take.
     #[test]
@@ -3586,6 +3596,15 @@ mod relaxed {
         let refused = refusal(&resumed(&source).outcome);
         assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
         assert!(refused.contains("\n  the whole text was checked, because the run holds `d` and its type could not be saved"), "{refused}");
+    }
+
+    #[test]
+    fn a_backtick_named_held_value_with_no_saved_type_named_ahead_gets_the_whole_text_check() {
+        let passed = PASSED.replace("  d = ", "  `the deal` = ");
+        let source = movement("", &format!("{passed}  write game-[:notes]-> {{ Title: \"${{`the deal`.b}}\" }}\n"));
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(refused.contains("\n  the whole text was checked, because the run holds `the deal` and its type could not be saved"), "{refused}");
     }
 
     #[test]
@@ -3731,6 +3750,18 @@ mod waiting_fires {
         let answer = ask(vec![entry("r1", &saved, &state, Some(&gone))]);
         let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
         assert_eq!(at, vec![&place(&saved, "fire Decide(\"loop\")")], "{answer}");
+    }
+
+    #[test]
+    fn a_fire_inside_a_backtick_named_function_called_after_the_wait_is_reported() {
+        let functions = format!("{DECIDE_FN}function `Hand On`(n: <text>) {{\n  fire Decide(n)\n}}\n");
+        let body = "  a = 1\n  await sleep(1h)\n  `Hand On`(monster.Name)\n";
+        let source = movement_with(&functions, body);
+        let state = waiting(&source);
+        let gone = movement_with("function `Hand On`(n: <text>) {\n  fire Decide(n)\n}\n", body);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&source, "fire Decide(n)")], "{answer}");
     }
 
     #[test]

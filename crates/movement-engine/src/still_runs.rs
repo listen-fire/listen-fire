@@ -17,7 +17,9 @@
 //!
 //! Names are read as words: every word written in code that can still run,
 //! wherever it stands (a call, an argument, a field, a string's text), counts
-//! as naming it. That reads more names than the code has, never fewer.
+//! as naming it, and so does every whole string of the tree and every
+//! backtick quoted span (a quoted name holds characters a word cannot). That
+//! reads more names than the code has, never fewer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -483,9 +485,24 @@ fn walk(node: &Json, path: &str, file: &FileKey, closure: bool, skip: &BTreeSet<
     }
 }
 
+/// Every word `written` may name something by: its pieces between
+/// characters a plain name cannot hold, the whole string (the tree keeps a
+/// backtick quoted name whole, as its declaration stores it), and each
+/// backtick quoted span in raw text, read from every backtick as if it opened
+/// one, so a backtick inside a string literal cannot hide the span after it.
+/// A name written twice gives its word twice (the call in progress is told
+/// apart from another call of its function by being the only one).
 fn words(written: &str, closure: bool, found: &mut Found) {
-    let words = written.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| word.chars().next().is_some_and(|c| !c.is_ascii_digit()));
-    found.words.extend(words.map(|word| (word.to_string(), closure)));
+    let pieces = written.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| word.chars().next().is_some_and(|c| !c.is_ascii_digit()));
+    let mut words: Vec<String> = pieces.map(String::from).collect();
+    if !written.is_empty() && words != [written] {
+        words.push(written.to_string());
+    }
+    let units: Vec<u16> = written.encode_utf16().collect();
+    for (at, _) in units.iter().enumerate().filter(|(_, unit)| **unit == u16::from(b'`')) {
+        words.extend(movement_parser::scan::scan_backtick_name_within(&units, at, units.len()).map(|(name, _)| name));
+    }
+    found.words.extend(words.into_iter().map(|word| (word, closure)));
 }
 
 /// `path` is `region`, or inside it.
@@ -1001,6 +1018,53 @@ mod tests {
         let still = written(&source, state).still_runs();
         assert_eq!(still.past, vec![]);
         assert!(still.names.contains("a") && still.names.contains("b"), "{:?}", still.names);
+    }
+
+    const LOG_LEAD: &str = "function `Log Lead`(x: <number>) {\n  return x\n}\n";
+
+    #[test]
+    fn a_backtick_named_function_called_after_the_wait_is_not_past() {
+        let as_statement = parked(&program(&format!("{LOG_LEAD}function m(msg: <inbox-[:message]->>) {{\n  a = 1\n  await sleep(1h)\n  `Log Lead`(a)\n}}\n")), &[]);
+        assert_eq!(as_statement.still_runs().past, vec![root(7, 3)]);
+        let as_value = parked(&program(&format!("{LOG_LEAD}function m(msg: <inbox-[:message]->>) {{\n  a = 1\n  await sleep(1h)\n  c = `Log Lead`(a) + 1\n}}\n")), &[]);
+        let still = as_value.still_runs();
+        assert_eq!(still.past, vec![root(7, 3)]);
+        assert!(still.names.contains("Log Lead"), "{:?}", still.names);
+    }
+
+    #[test]
+    fn a_backtick_named_function_called_only_before_the_wait_is_past() {
+        let run = parked(&program(&format!("{LOG_LEAD}function m(msg: <inbox-[:message]->>) {{\n  a = `Log Lead`(1)\n  await sleep(1h)\n  c = a\n}}\n")), &[]);
+        assert_eq!(run.still_runs().past, vec![root(3, 1), root(7, 3)]);
+    }
+
+    #[test]
+    fn a_backtick_name_with_an_escape_reads_as_the_declaration_stores_it() {
+        let declared = "function `Log \\`Lead\\``(x: <number>) {\n  return x\n}\n";
+        let run = parked(&program(&format!("{declared}function m(msg: <inbox-[:message]->>) {{\n  a = 1\n  await sleep(1h)\n  c = `Log \\`Lead\\``(a) + 1\n}}\n")), &[]);
+        let still = run.still_runs();
+        assert_eq!(still.past, vec![root(7, 3)]);
+        assert!(still.names.contains("Log `Lead`"), "{:?}", still.names);
+    }
+
+    #[test]
+    fn a_backtick_named_value_named_ahead_is_a_name() {
+        let run = parked(&program("function m(msg: <inbox-[:message]->>) {\n  `my value` = 1\n  await sleep(1h)\n  c = `my value` + 1\n}\n"), &[]);
+        assert!(run.still_runs().names.contains("my value"), "{:?}", run.still_runs().names);
+    }
+
+    #[test]
+    fn fires_in_and_of_a_backtick_named_function_are_listed() {
+        // As `fires_lists_only_fires_that_can_still_run`: a real park, read
+        // against a text with the fires.
+        let source = |after: &str| program(&format!("function other(msg: <inbox-[:message]->>) {{\n  z = 1\n}}\nfunction `Fire On`(msg: <inbox-[:message]->>) {{\n  fire other(msg)\n}}\nfunction m(msg: <inbox-[:message]->>) {{\n  a = 1\n  await sleep(1h)\n  {after}\n}}\n"));
+        let mut run = parked(&source("c = a"), &[]);
+        run.root = crate::program::parse(&source("c = `Fire On`(msg)")).unwrap().program;
+        let still = run.still_runs();
+        assert!(still.fires.contains(&root(7, 3)), "{:?}", still.fires);
+        assert!(!still.past.contains(&root(6, 1)), "{:?}", still.past);
+        run.root = crate::program::parse(&source("fire `Fire On`(msg)")).unwrap().program;
+        assert!(run.still_runs().fires.contains(&root(12, 3)), "{:?}", run.still_runs().fires);
     }
 
     #[test]
