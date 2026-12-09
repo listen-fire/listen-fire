@@ -116,7 +116,7 @@ test('a fire starts the function on the text the project holds now', async () =>
     await rewrite(serving, dir, MAIN, (text) => text.replace('"v1 ${company.Name}: ${answer}"', '"v2 ${company.Name}: ${answer}"'));
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
     await serving.waitFor(/^resumed .* fire_handoff:ask completed/);
-    const decideId = runIdIn(await serving.waitFor(/ fire_handoff:decide completed/));
+    const decideId = runIdIn(await serving.waitFor(/ fire_handoff:decide \(fired by \S+\) completed/));
     assert.deepEqual(companies(dir), ['Osprey', 'Ask Osprey', 'v2 Osprey: yes']);
     assert.equal(shown(dir, decideId).run.firedBy?.run, askId);
     assert.deepEqual(shown(dir, askId).run.fired, [{ run: decideId, function: 'decide' }]);
@@ -133,7 +133,7 @@ test('a record handed to a fire is read live', async () => {
     osprey.fields.Name = 'Heron';
     writeFileSync(state, JSON.stringify(crm, null, 2));
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
-    await serving.waitFor(/ fire_handoff:decide completed/);
+    await serving.waitFor(/ fire_handoff:decide \(fired by \S+\) completed/);
     assert.deepEqual(companies(dir), ['Heron', 'Ask Osprey', 'v1 Heron: yes']);
   });
 });
@@ -147,9 +147,8 @@ test('a fire of a function that is gone fails the firing run', async () => {
     );
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
     await serving.waitFor(/^resumed .* fire_handoff:ask failed/);
-    const ask = JSON.stringify(shown(dir, askId));
-    assert.match(ask, /MOVENG_FIRE_MISSING/);
-    assert.match(ask, /decide/);
+    const { error } = shown(dir, askId).run;
+    assert.match(error ?? '', /MOVENG_FIRE_MISSING: there is no function decide in its file/);
     assert.equal(count(serving, /fire_handoff:decide/), 0, serving.lines.join('\n'));
     assert.equal(runCount(dir), 1);
   });
@@ -160,9 +159,8 @@ test('arguments that no longer fit fail the fire', async () => {
     await rewrite(serving, dir, MAIN, (text) => text.replace('answer: <text>', 'answer: <number>').replace('fire decide(company, c.Text)', 'fire decide(company, 1)'));
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
     await serving.waitFor(/^resumed .* fire_handoff:ask failed/);
-    const ask = JSON.stringify(shown(dir, askId));
-    assert.match(ask, /MOVENG_FIRE_MISFIT/);
-    assert.match(ask, /answer/);
+    const { error } = shown(dir, askId).run;
+    assert.match(error ?? '', /MOVENG_FIRE_MISFIT: decide's parameter `answer` takes a number/);
     assert.equal(runCount(dir), 1);
   });
 });
@@ -182,7 +180,7 @@ test('a fire at the limit fails', async () => {
     const secondAsk = runIdIn(serving.lines.filter((line) => /^run .* fire_limit:ask parked/.test(line))[1] ?? '');
 
     await post('/dev/comments', { company: 'company-2', text: 'yes' });
-    await serving.waitFor(/ fire_limit:decide parked/);
+    await serving.waitFor(/ fire_limit:decide \(fired by \S+\) parked/);
     await post('/dev/comments', { company: 'company-4', text: 'no' });
     await serving.waitFor(/^resumed .* fire_limit:ask failed/);
     assert.match(JSON.stringify(shown(dir, secondAsk)), /MOVENG_FIRE_CAP/);
@@ -196,7 +194,7 @@ test('a fire starts a run in a library file', async () => {
   await withParkedAsk('fire_library', async ({ dir, serving, post }) => {
     await rewrite(serving, dir, 'lib/decide.mvt', (text) => text.replace('"v1 ${company.Name}: ${answer}"', '"v2 ${company.Name}: ${answer}"'));
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
-    await serving.waitFor(/ lib\/decide:decide completed/);
+    await serving.waitFor(/ lib\/decide:decide \(fired by \S+\) completed/);
     assert.deepEqual(companies(dir), ['Osprey', 'Ask Osprey', 'v2 Osprey: yes']);
   });
 });
@@ -221,8 +219,24 @@ test('a file handed to a fire is read by the fired run', async () => {
   const serving = await served(dir);
   try {
     await crmOf(dir)('/dev/companies', { Name: 'Osprey' });
-    await serving.waitFor(/ fire_file:decide completed/);
+    await serving.waitFor(/ fire_file:decide \(fired by \S+\) completed/);
     assert.deepEqual(companies(dir), ['Osprey', 'read notes on Osprey']);
+  } finally {
+    await serving.stop();
+  }
+});
+
+test('a fired function waits on the record it was handed', async () => {
+  const dir = project('fire_await_argument');
+  const serving = await served(dir);
+  try {
+    const post = crmOf(dir);
+    await post('/dev/companies', { Name: 'Osprey' });
+    await serving.waitFor(/ fire_await_argument:hear \(fired by \S+\) parked/);
+    assert.deepEqual(companies(dir), ['Osprey']);
+    await post('/dev/comments', { company: 'company-1', text: 'yes' });
+    await serving.waitFor(/^resumed .* fire_await_argument:hear \(fired by \S+\) completed/);
+    assert.deepEqual(companies(dir), ['Osprey', 'Heard yes on Osprey']);
   } finally {
     await serving.stop();
   }
@@ -233,7 +247,7 @@ test('cancel --fired stops a waiting run and the run it fired', async () => {
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
     // `ask` fired `decide` and waits again for a follow up; `decide` waits too.
     await serving.waitFor(/^resumed .* fire_limit:ask parked/);
-    const decideId = runIdIn(await serving.waitFor(/ fire_limit:decide parked/));
+    const decideId = runIdIn(await serving.waitFor(/ fire_limit:decide \(fired by \S+\) parked/));
     const cancelled = lf(dir, 'cancel', askId, '--fired');
     assert.equal(cancelled.code, 0, cancelled.out);
     assert.match(cancelled.out, new RegExp(`^run ${askId} cancelled$`, 'm'));
