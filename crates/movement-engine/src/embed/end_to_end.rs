@@ -1044,6 +1044,31 @@ fn await_new_never_lists_and_binds_a_logged_arrival() {
     assert!(parks.wait_parks.is_empty());
 }
 
+/// Each of 0.17's conversions in a wait's WHERE: the run evaluates it on
+/// each arrival it judges and binds the first it holds for (the second
+/// reply, a date and time written with a space; the first is no date).
+#[test]
+fn a_wait_s_where_evaluates_each_conversion_on_each_arrival() {
+    for filter in [
+        "Number.toText(Text.length(r.Body)) == \"16\"",
+        "Boolean.toText(Text.length(r.Body) > 4) == \"true\"",
+        "DateTime.parse(r.Body) != null",
+        "DateTime.toDate(DateTime.parse(r.Body)) == Date.parse(\"2026-03-12\")",
+        "DateTime.format(DateTime.parse(r.Body), \"HH:mm\") == \"10:00\"",
+    ] {
+        let body = format!("  t = write game-[:tickets]-> {{ Subject: monster.Name }}\n  r = await new t-[r:Reply WHERE {filter}]->\n  write game-[:notes]-> {{ Title: r.Body }}\n");
+        let source = movement("", &body);
+        assert_eq!(errors(&source), vec![], "{filter}");
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        parks.landing_as_it_opens.push(("reply-1".into(), "soon".into()));
+        parks.landing_as_it_opens.push(("reply-2".into(), "2026-03-12 10:00".into()));
+        let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source))));
+        assert_eq!(ran.parked_address, None, "{filter}");
+        assert_eq!(titles(&world), vec!["2026-03-12 10:00"], "{filter}");
+        assert_eq!(parks.waits[0].noted, vec![("reply-1".to_string(), false), ("reply-2".to_string(), true)], "{filter}");
+    }
+}
+
 /// A plugin that answers whether `q` is on the guild's roll of slayers.
 struct Roll {
     slayers: Vec<&'static str>,
