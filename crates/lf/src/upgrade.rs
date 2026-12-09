@@ -704,74 +704,20 @@ mod tests {
         assert_eq!(left, ["inside walk brackets `LENGTH` of a list is written `count(xs)`, as it is outside them"]);
     }
 
-    const NOTHING: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
-
-    /// `fire` is reserved from 0.17: a binding called `fire` is renamed to
-    /// `fired` with every read of it, unasked; the comment, the string and the
-    /// word of the `fire` statement are left as written.
+    /// `fire` is reserved from 0.17, and a name called `fire` is renamed by
+    /// hand: even `--all` rewrites nothing, and the refusal holds the pin.
     #[test]
-    fn a_binding_called_fire_is_renamed_unasked() {
-        let catalog = CatalogSnapshot::load(NOTHING).unwrap();
-        let source = "# fire the log\nfunction go(t: <text>) {\n  fire = t\n  a = Text.upper(fire)\n  b = Text.lower(fire)\n  fire Log(fire)\n  return \"fire\"\n}\n\nfunction Log(t: <text>) {\n  return 1\n}\n";
-        let upgraded = upgrade_source(source, &catalog, false, "0.16.0");
-        assert_eq!(
-            upgraded.source,
-            "# fire the log\nfunction go(t: <text>) {\n  fired = t\n  a = Text.upper(fired)\n  b = Text.lower(fired)\n  fire Log(fired)\n  return \"fire\"\n}\n\nfunction Log(t: <text>) {\n  return 1\n}\n"
-        );
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
-    }
-
-    /// A function called `fire` may be named outside its file, so it is
-    /// renamed only with `--all`; until then it stands, holding the pin.
-    #[test]
-    fn a_function_called_fire_is_renamed_only_with_all() {
-        let catalog = CatalogSnapshot::load(NOTHING).unwrap();
-        let source = "function fire(t: <text>) {\n  return 1\n}\n\nfunction go(t: <text>) {\n  fire fire(t)\n  return fire(t)\n}\n";
-        let left = upgrade_source(source, &catalog, false, "0.16.0");
-        assert_eq!(left.source, source);
-        assert_eq!(left.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_HIDES_BUILTIN"]);
-        let all = upgrade_source(source, &catalog, true, "0.16.0");
-        assert_eq!(all.source, "function fired(t: <text>) {\n  return 1\n}\n\nfunction go(t: <text>) {\n  fire fired(t)\n  return fired(t)\n}\n");
-        assert!(all.remaining.is_empty(), "{:?}", all.remaining);
-    }
-
-    /// A library's function called `fire` and its importer are each renamed
-    /// in their own file with `--all`, and the project settles: each round
-    /// checks the importer against the library's text of the round before,
-    /// as `run` does.
-    #[test]
-    fn an_importer_of_a_function_called_fire_converges_with_its_library() {
-        let mut texts = vec![
-            ("lib/a".to_string(), "export function fire(t: <text>) {\n  return 1\n}\n".to_string()),
-            ("main".to_string(), "import { fire } from \"lib/a\"\n\nfunction go(t: <text>) {\n  return fire(t)\n}\n".to_string()),
-        ];
-        for _ in 0..4 {
-            let files: serde_json::Map<String, serde_json::Value> = texts.iter().map(|(path, text)| (path.clone(), serde_json::json!({ "source": text }))).collect();
-            let catalog = CatalogSnapshot::load(&serde_json::json!({ "adapters": {}, "credentials": {}, "plugins": {}, "files": files }).to_string()).unwrap();
-            let round: Vec<(String, String)> = texts.iter().map(|(path, text)| (path.clone(), upgrade_source(text, &catalog, true, "0.16.0").source)).collect();
-            if round == texts {
-                break;
-            }
-            texts = round;
+    fn a_binding_called_fire_is_left_for_the_author_and_holds_the_pin() {
+        let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+        let source = "function go(t: <text>) {\n  fire = t\n  fire Log(fire)\n  return fire\n}\n\nfunction Log(t: <text>) {\n  return 1\n}\n";
+        for all in [false, true] {
+            let upgraded = upgrade_source(source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.code.as_str()).collect();
+            assert_eq!(left, ["MOV_V5_HIDES_BUILTIN"], "all: {all}: {:?}", upgraded.remaining);
+            assert!(upgraded.remaining[0].fix.is_none());
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
         }
-        assert_eq!(texts[0].1, "export function fired(t: <text>) {\n  return 1\n}\n");
-        assert_eq!(texts[1].1, "import { fired } from \"lib/a\"\n\nfunction go(t: <text>) {\n  return fired(t)\n}\n");
-        let files: serde_json::Map<String, serde_json::Value> = texts.iter().map(|(path, text)| (path.clone(), serde_json::json!({ "source": text }))).collect();
-        let catalog = CatalogSnapshot::load(&serde_json::json!({ "adapters": {}, "credentials": {}, "plugins": {}, "files": files }).to_string()).unwrap();
-        assert!(upgrade_source(&texts[1].1, &catalog, true, "0.16.0").remaining.is_empty());
-    }
-
-    /// Where the file already names something `fired`, nothing is renamed and
-    /// the refusal says to rename by hand.
-    #[test]
-    fn a_name_called_fire_beside_one_called_fired_is_left_for_the_author() {
-        let catalog = CatalogSnapshot::load(NOTHING).unwrap();
-        let source = "function go(fire: <text>) {\n  fired = 1\n  return fire\n}\n";
-        let upgraded = upgrade_source(source, &catalog, true, "0.16.0");
-        assert_eq!(upgraded.source, source);
-        let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(left.len(), 1, "{left:?}");
-        assert!(left[0].ends_with("so rename this one by hand."), "{left:?}");
     }
 
     const NO_SYSTEMS: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
