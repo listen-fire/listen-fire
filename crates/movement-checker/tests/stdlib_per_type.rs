@@ -937,3 +937,30 @@ fn every_sort_key_remedy_checks_clean() {
     assert_eq!(tried, 2 * (18 + 3));
 }
 
+
+/// What a sort's settings are, as every settings mistake says it.
+fn settings_rule(sort: &str) -> String {
+    format!("`{sort}`'s settings are `{{ order: \"asc\" }}` or `{{ order: \"desc\" }}`, written in place")
+}
+
+/// A settings mistake draws one finding, at the settings record, saying
+/// the rule: plain, keyed, with the old `sort`, and inside walk brackets.
+#[test]
+fn a_sort_settings_mistake_is_one_finding_at_the_record() {
+    let plain = [("Number.sort", "xs"), ("Text.sort", "ys"), ("Date.sort", "ds"), ("DateTime.sort", "dts"), ("sort", "xs")];
+    let keys = ["(r) => r.score", "(r) => r.Name", "(r) => r.Close", "(r) => r.At", "(r) => r.score"];
+    let mistakes = ["{ order: n }", "{ order: \"DESC\" }", "{ limit: 3 }", "{ ordr: \"desc\" }", "{ order: \"desc\", limit: 3 }", "{ order: \"desc\", order: \"asc\" }", "{ ...j }"];
+    for ((sort, list), key) in plain.into_iter().zip(keys) {
+        for settings in mistakes {
+            for call in [format!("{sort}({list}, {settings})"), format!("{sort}({list}, (x) => x, {settings})"), format!("{sort}(rows, {key}, {settings})")] {
+                let body = format!("  s = {call}");
+                let found = told(&body);
+                assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.clone())).collect::<Vec<_>>(), vec![("MOV_COLLECTION_OP_CONFIG", settings_rule(sort))], "{body}");
+                let col = body.find(settings).unwrap() + 1;
+                assert_eq!((found[0].span.start.line, found[0].span.start.col, found[0].span.end.col), (4, col, col + settings.len()), "{body}");
+            }
+        }
+    }
+    let bracket = "  s = count(co-[o:Orders WHERE (first(Number.sort(o.Scores, { order: \"DESC\" })) ?? 0) > 3]->)";
+    assert_eq!(errors(bracket), vec![("MOV_COLLECTION_OP_CONFIG", settings_rule("Number.sort"))], "{bracket}");
+}

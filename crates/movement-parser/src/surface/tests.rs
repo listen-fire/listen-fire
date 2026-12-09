@@ -126,8 +126,10 @@ fn typed_sorts_read_as_family_functions_or_keyed_ops() {
         }
         // Keyed by the member itself: the plain sort.
         assert_eq!(lowered(&format!("{sort}(xs, (x) => x, {{ order: \"desc\" }})")), lowered(&format!("{sort}(xs, {{ order: \"desc\" }})")));
-        // Settings other than an order written in place wait.
-        assert_eq!(findings(&format!("{sort}(xs, {{ order: o }})"))[0].code, super::NOT_YET_CODE);
+        // Settings other than an order written in place are refused, and the
+        // sort is read without them.
+        assert_eq!(findings(&format!("{sort}(xs, {{ order: o }})"))[0].code, super::SETTINGS_CODE);
+        assert_eq!(lowered(&format!("{sort}(xs, (x) => x, {{ order: o }})")), lowered(&format!("{sort}(xs)")));
     }
     for (new, canonical) in [
         ("Number.sort(rows, (r) => r.score, { order: \"desc\" })", "SORTBY_NUMBER(rows, { order: \"desc\" }, (r) => r.score)"),

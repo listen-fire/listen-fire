@@ -17,7 +17,7 @@ use crate::tree::{
 use crate::util::utf16::Utf16;
 
 use super::table::{self, Shape, Spelling};
-use super::{Edit, Finding, NOT_YET_CODE, SPELLING_CODE, UNKNOWN_MEMBER_CODE};
+use super::{Edit, Finding, NOT_YET_CODE, SETTINGS_CODE, SPELLING_CODE, UNKNOWN_MEMBER_CODE};
 
 pub struct Canon<'s> {
     src: &'s Utf16,
@@ -128,8 +128,10 @@ enum SortReading {
     Plain,
     /// `SORTBY(xs, settings, f)`: by a function key.
     ByFunction,
-    /// A keyless sort whose order is not written in place.
-    NotYet,
+    /// A keyless sort whose settings are not `{ order: "asc" }` or `{
+    /// order: "desc" }` written in place: read as the sort with no settings,
+    /// the record at `at` refused.
+    SettingsRefused { at: At },
 }
 
 /// `(x) => x`: the member itself.
@@ -708,10 +710,9 @@ impl<'s> Canon<'s> {
                     **callee = canonical_callee(table::keyed_callee(row.canonical), callee_at);
                     return;
                 }
-                SortReading::NotYet => {
-                    let sort = row.current;
-                    self.not_yet(at, format!("for now `{sort}` with no key takes its order written in place: `{sort}(xs, {{ order: \"asc\" | \"desc\" }})`"));
-                    return;
+                SortReading::SettingsRefused { at } => {
+                    let message = table::sort_settings_rule(row.current);
+                    self.findings.push(Finding { code: SETTINGS_CODE, message, at, edits: None, unless_bound: None, safe: false, unsafe_if_bound: Vec::new() });
                 }
             },
             Shape::AiTier if args.len() == 2 => {
@@ -780,14 +781,26 @@ impl<'s> Canon<'s> {
             return SortReading::ByFunction;
         }
         let order = if settings_last {
-            let Some(MExpr::Map { entries, .. }) = args.last().map(|a| &a.value) else { return SortReading::NotYet };
-            match entries.as_slice() {
-                [MapMember::Entry { key: MapKey::Name(k), value: MExpr::String { parts, at, .. } }] if k.text == "order" => match parts.as_slice() {
-                    [StringPart::Text(t)] if t == "asc" || t == "desc" => Some((t.to_ascii_uppercase(), *at)),
-                    _ => return SortReading::NotYet,
+            let settings = &args[args.len() - 1].value;
+            let written = match settings {
+                MExpr::Map { entries, .. } => match entries.as_slice() {
+                    [MapMember::Entry { key: MapKey::Name(k), value: MExpr::String { parts, at, .. } }] if k.text == "order" => match parts.as_slice() {
+                        [StringPart::Text(t)] if t == "asc" || t == "desc" => Some((t.to_ascii_uppercase(), *at)),
+                        _ => None,
+                    },
+                    _ => None,
                 },
-                _ => return SortReading::NotYet,
+                _ => None,
+            };
+            if written.is_none() {
+                let at = settings.at();
+                args.pop();
+                if keyed {
+                    args.remove(1);
+                }
+                return SortReading::SettingsRefused { at };
             }
+            written
         } else {
             None
         };

@@ -320,6 +320,13 @@ pub fn is_typed_sort(name: &str) -> bool {
     TYPED_SORTS.iter().any(|s| s.plain.eq_ignore_ascii_case(name))
 }
 
+/// What every sort's settings are, as a settings mistake says it: the
+/// parser's for a sort with no key, the checker's for one by a function.
+/// `sort` is the function as the author wrote it (`Number.sort`).
+pub fn sort_settings_rule(sort: &str) -> String {
+    format!("`{sort}`'s settings are `{{ order: \"asc\" }}` or `{{ order: \"desc\" }}`, written in place")
+}
+
 /// The tree's name for the sort by a function key of the sort row
 /// `canonical` (`SORT`, `NUMBER.SORT`).
 pub fn keyed_callee(canonical: &str) -> &'static str {

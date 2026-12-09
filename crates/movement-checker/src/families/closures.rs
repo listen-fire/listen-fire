@@ -556,7 +556,7 @@ impl Checker<'_> {
         let init = op.init.as_ref().map(|init| self.check_expr_slot_with(init, scope, crate::checker::SlotOptions::default()));
         if let Some(config) = &op.config {
             if op.op == CollectionOp::Sort {
-                self.check_sort_settings(config);
+                self.check_sort_settings(config, spelling);
             } else {
                 self.check_collection_config(config, spelling, None);
             }

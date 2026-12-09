@@ -1031,7 +1031,7 @@ fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
         match value_slot(&args[1]) {
             Ok(slot) if slot.raw.trim_start().starts_with('{') => config = Some(slot.clone()),
             _ if op == CollectionOp::Sort => {
-                return refused(format!("'{spelling}' takes its settings as a record written in place, after the function — `{spelling}(xs, (x) => x.key, {{ order: \"desc\" }})`"));
+                return refused(movement_parser::surface::table::sort_settings_rule(spelling));
             }
             _ => {
                 return refused(format!(

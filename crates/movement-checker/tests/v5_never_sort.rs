@@ -137,7 +137,7 @@ fn sort_refuses_a_key_with_no_order() {
     refused(&format!("{ROWS}\n  x = sort(rows, (r) => r)\n  y = 1"), "MOV_SORT_NEEDS_KEY");
     refused(&format!("{ROWS}\n  x = sort(rows, (r) => co)"), "MOV_SORT_NEEDS_KEY");
     refused("  x = sort(xs, (s) => Text.split(s, \",\"))", "MOV_ORDER_KEY_MULTI");
-    refused("  x = sort(xs, (s) => s, { order: \"down\" })", "MOV_V5_NOT_YET");
+    refused("  x = sort(xs, (s) => s, { order: \"down\" })", "MOV_COLLECTION_OP_CONFIG");
     refused("  x = sort(xs, (s) => Text.length(s), { order: \"down\" })", "MOV_COLLECTION_OP_CONFIG");
     refused("  x = sort(xs, (s) => Text.length(s), { by: \"desc\" })", "MOV_COLLECTION_OP_CONFIG");
     refused("  x = sort(xs, (s) => Text.length(s), 3)", "MOV_BUILTIN_ARGS");
