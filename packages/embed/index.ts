@@ -105,6 +105,9 @@ type CatalogSnapshot = RunInput['catalog'];
 /** What a module reports arrived on a listenable edge (adapter protocol 2.6). */
 export type { Arrival } from 'engine-contracts';
 
+/** The modules `listen-fire install` placed, checked against `lf.lock` (docs/contracts/module-lock.md). */
+export { InstalledModuleRefused, verifyInstalled, type InstalledRefusalCode, type ModuleVerdict, type VerifiedModule } from './installed';
+
 /** A program a tenant saved: its source, the release it was checked under,
  *  and the check's plan of each of its listens, read once on save. */
 export interface SavedProgram {

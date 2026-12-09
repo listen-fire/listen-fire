@@ -1,0 +1,466 @@
+// Reading a project's `lf.lock` by docs/contracts/module-lock.md, the second
+// reader beside listen-fire's own. What this reader decides is pinned by the
+// shared cases in `@listen-fire/engine-contracts` (conformance/module-lock.json),
+// which both readers run. Numbers are kept as the text they were written in:
+// the contract judges and compares them by their digits, and a whole number
+// may be above what a JavaScript number holds exactly.
+
+import { MODULE_LOCK_VERSION } from 'engine-contracts';
+
+export type InstalledRefusalCode =
+  | 'MODULES_FOLDER_INVALID'
+  | 'LOCK_MISSING'
+  | 'LOCK_UNREADABLE'
+  | 'LOCK_FORMAT_UNKNOWN'
+  | 'LOCK_FIELD_UNKNOWN'
+  | 'MODULE_FOLDER_LINKED'
+  | 'MODULE_NOT_INSTALLED'
+  | 'MODULE_NOT_READABLE'
+  | 'MODULE_MANIFEST_MISMATCH'
+  | 'MODULE_KIND_NOT_INSTALLABLE'
+  | 'MODULE_PROTOCOL_UNSPOKEN'
+  | 'MODULE_CHECKSUM_MISMATCH';
+
+export class InstalledModuleRefused extends Error {
+  readonly code: InstalledRefusalCode;
+
+  constructor(refusal: { code: InstalledRefusalCode; text: string }) {
+    super(`${refusal.text} (${refusal.code})`);
+    this.name = 'InstalledModuleRefused';
+    this.code = refusal.code;
+  }
+}
+
+export type JsonValue =
+  | { kind: 'null' }
+  | { kind: 'boolean'; value: boolean }
+  | { kind: 'number'; text: string }
+  | { kind: 'string'; value: string }
+  | { kind: 'array'; items: readonly JsonValue[] }
+  | { kind: 'object'; fields: ReadonlyMap<string, JsonValue> };
+
+export type ModuleKind = 'component' | 'remote' | 'mcp';
+
+export interface LockedManifest {
+  /** The manifest whole, unknown fields kept, to compare with `lf-module.json`. */
+  value: JsonValue;
+  runs: ModuleKind;
+  /** The digits of `protocol`; absent for an `mcp` manifest that states none. */
+  protocol?: string;
+  /** The digits of `protocolMinor`, `0` when absent. */
+  protocolMinor: string;
+  reaches: readonly string[];
+}
+
+export interface LockedModule {
+  name: string;
+  version: string;
+  source: string;
+  digest: string;
+  checksum?: string;
+  range: string;
+  manifest: LockedManifest;
+}
+
+export interface Lock {
+  /** In byte order of names. */
+  modules: readonly LockedModule[];
+}
+
+const DEEPEST = 127;
+const LARGEST_WHOLE = '18446744073709551615';
+const CUT_AFTER = 120;
+
+export class NotJson extends Error {}
+
+/** UTF-8 text to JSON by the contract: a byte order mark, a lone surrogate
+ *  escape or nesting deeper than 127 is not JSON; the last of a repeated key
+ *  counts, and only it is judged. */
+export function parseJson(text: string): JsonValue {
+  // Measured before parsing, so text nested 10,000 deep never reaches a parser
+  // that could exhaust the stack.
+  if (deepestNesting(text) > DEEPEST) throw new NotJson(`it is nested more than ${DEEPEST} levels deep`);
+  const revived = new WeakSet<object>();
+  const node = (value: JsonValue): JsonValue => {
+    revived.add(value);
+    return value;
+  };
+  const child = (value: unknown): JsonValue => {
+    if (typeof value === 'object' && value !== null && isRevived(revived, value)) return value;
+    throw new Error('JSON.parse handed the reviver a value it had not revived');
+  };
+  const reviver = (_key: string, value: unknown, context?: unknown): JsonValue => {
+    if (value === null) return node({ kind: 'null' });
+    if (typeof value === 'boolean') return node({ kind: 'boolean', value });
+    if (typeof value === 'number') {
+      if (!hasSource(context)) throw new Error('JSON.parse gave no source for a number');
+      return node({ kind: 'number', text: context.source });
+    }
+    if (typeof value === 'string') return node({ kind: 'string', value: wellFormed(value) });
+    if (Array.isArray(value)) return node({ kind: 'array', items: value.map(child) });
+    if (typeof value === 'object') {
+      const fields = new Map<string, JsonValue>();
+      for (const [key, field] of Object.entries(value)) fields.set(wellFormed(key), child(field));
+      return node({ kind: 'object', fields });
+    }
+    throw new Error(`JSON.parse handed the reviver a ${typeof value}`);
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text, reviver);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new NotJson(error.message);
+    throw error;
+  }
+  return child(parsed);
+}
+
+function isRevived(revived: WeakSet<object>, value: object): value is JsonValue {
+  return revived.has(value);
+}
+
+function hasSource(context: unknown): context is { source: string } {
+  return typeof context === 'object' && context !== null && 'source' in context && typeof context.source === 'string';
+}
+
+// JSON.parse accepts `\ud800` alone; the contract does not. The text itself was
+// decoded strictly, so a lone surrogate here came from an escape.
+function wellFormed(text: string): string {
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)) {
+    throw new NotJson('it holds a \\u escape that is a surrogate without its pair');
+  }
+  return text;
+}
+
+function deepestNesting(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  let inString = false;
+  for (let at = 0; at < text.length; at++) {
+    const character = text[at];
+    if (inString) {
+      if (character === '\\') at++;
+      else if (character === '"') inString = false;
+    } else if (character === '"') inString = true;
+    else if (character === '[' || character === '{') deepest = Math.max(deepest, ++depth);
+    else if (character === ']' || character === '}') depth--;
+  }
+  return deepest;
+}
+
+/** Numbers compare by their digits, so `2.0` is not `2`. */
+export function sameJson(a: JsonValue, b: JsonValue): boolean {
+  switch (a.kind) {
+    case 'null':
+      return b.kind === 'null';
+    case 'boolean':
+      return b.kind === 'boolean' && a.value === b.value;
+    case 'number':
+      return b.kind === 'number' && a.text === b.text;
+    case 'string':
+      return b.kind === 'string' && a.value === b.value;
+    case 'array':
+      return b.kind === 'array' && a.items.length === b.items.length && a.items.every((item, at) => sameJson(item, b.items[at]));
+    case 'object': {
+      if (b.kind !== 'object' || a.fields.size !== b.fields.size) return false;
+      for (const [key, value] of a.fields) {
+        const other = b.fields.get(key);
+        if (other === undefined || !sameJson(value, other)) return false;
+      }
+      return true;
+    }
+    default:
+      return unreachable(a);
+  }
+}
+
+/** Byte order of the UTF-8 text, never the order of UTF-16 units or a locale. */
+export function byteOrder(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
+/** The contract's escape rule: text a host does not control, as a person may see it. */
+export function shown(text: string): string {
+  const characters = Array.from(text);
+  const kept = characters.length > CUT_AFTER ? characters.slice(0, CUT_AFTER) : characters;
+  return kept.map(escaped).join('') + (characters.length > CUT_AFTER ? '…' : '');
+}
+
+function escaped(character: string): string {
+  const point = character.codePointAt(0) ?? 0;
+  return hidden(point) ? `\\u{${point.toString(16)}}` : character;
+}
+
+function hidden(point: number): boolean {
+  return (
+    point <= 0x1f ||
+    (point >= 0x7f && point <= 0x9f) ||
+    point === 0x61c ||
+    (point >= 0x200b && point <= 0x200f) ||
+    point === 0x2028 ||
+    point === 0x2029 ||
+    (point >= 0x202a && point <= 0x202e) ||
+    (point >= 0x2060 && point <= 0x2064) ||
+    (point >= 0x2066 && point <= 0x2069) ||
+    point === 0xfeff
+  );
+}
+
+export function isWholeNumber(text: string): boolean {
+  return /^(0|[1-9][0-9]*)$/.test(text) && fitsIn64Bits(text);
+}
+
+function fitsIn64Bits(digits: string): boolean {
+  return digits.length < LARGEST_WHOLE.length || (digits.length === LARGEST_WHOLE.length && digits <= LARGEST_WHOLE);
+}
+
+export function isModuleName(text: string): boolean {
+  return /^@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(text);
+}
+
+const SEMVER =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+
+interface Version {
+  major: string;
+  minor: string;
+  patch: string;
+  prerelease: boolean;
+}
+
+function versionOf(text: string): Version | undefined {
+  const match = SEMVER.exec(text);
+  if (match === null) return undefined;
+  const [, major, minor, patch, prerelease] = match;
+  if (![major, minor, patch].every(fitsIn64Bits)) return undefined;
+  return { major, minor, patch, prerelease: prerelease !== undefined };
+}
+
+type Range = { exactly: string } | { major: string; minor?: string };
+
+function rangeOf(text: string): Range | undefined {
+  if (versionOf(text) !== undefined) return { exactly: text };
+  const match = /^(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?$/.exec(text);
+  if (match === null) return undefined;
+  const [, major, minor] = match;
+  if (!fitsIn64Bits(major) || (minor !== undefined && !fitsIn64Bits(minor))) return undefined;
+  return minor === undefined ? { major } : { major, minor };
+}
+
+// Neither a version nor a range number has a leading zero, so equal digits are
+// equal numbers.
+function rangeHolds(range: Range, version: string): boolean {
+  if ('exactly' in range) return range.exactly === version;
+  const held = versionOf(version);
+  if (held === undefined || held.prerelease) return false;
+  return held.major === range.major && (range.minor === undefined || held.minor === range.minor);
+}
+
+export function isRegistryAddress(text: string): boolean {
+  const slash = text.indexOf('/');
+  if (slash < 0) return false;
+  const registry = text.slice(0, slash);
+  const repository = text.slice(slash + 1);
+  if (!repository.split('/').every((part) => /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(part))) return false;
+  const loopback = registry.startsWith('[::1]');
+  const host = loopback ? '[::1]' : registry.split(':')[0];
+  const rest = registry.slice(host.length);
+  if (rest !== '' && !/^:[0-9]+$/.test(rest)) return false;
+  if (loopback) return true;
+  const labels = host.split('.');
+  if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) return false;
+  return labels.length > 1 || rest !== '' || host === 'localhost';
+}
+
+function isSha256(text: string): boolean {
+  return /^sha256:[0-9a-f]{64}$/.test(text);
+}
+
+function isHostName(text: string): boolean {
+  if (text.length > 253) return false;
+  return text.split('.').every((label) => label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+}
+
+function kindOf(runs: string): ModuleKind | undefined {
+  switch (runs) {
+    case 'component':
+    case 'remote':
+    case 'mcp':
+      return runs;
+    default:
+      return undefined;
+  }
+}
+
+function unreachable(value: never): never {
+  throw new Error(`unreachable: ${JSON.stringify(value)}`);
+}
+
+/** `what` already shown: each quoted value is escaped on its own. */
+export function lockUnreadable(what: string): InstalledModuleRefused {
+  return new InstalledModuleRefused({
+    code: 'LOCK_UNREADABLE',
+    text: `lf.lock cannot be read: ${what}. Restore it from version control, then load the modules again.`,
+  });
+}
+
+function fieldUnknown(field: string): InstalledModuleRefused {
+  return new InstalledModuleRefused({
+    code: 'LOCK_FIELD_UNKNOWN',
+    text: `lf.lock has a field @listen-fire/embed does not know: ${field}. A newer listen-fire wrote it. Upgrade @listen-fire/embed, then load the modules again.`,
+  });
+}
+
+function sortedFields(fields: ReadonlyMap<string, JsonValue>): [string, JsonValue][] {
+  return [...fields].sort(([a], [b]) => byteOrder(a, b));
+}
+
+const TOP_FIELDS: ReadonlySet<string> = new Set(['lockVersion', 'modules']);
+const ENTRY_FIELDS: ReadonlySet<string> = new Set(['checksum', 'digest', 'manifest', 'range', 'source', 'version']);
+
+/** Strict UTF-8, with a byte order mark kept in the text so that the JSON
+ *  reader refuses it; undefined for bytes that are not UTF-8. */
+export function utf8Text(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The order of checks is the contract's "The order of the reader's checks". */
+export function readLock(bytes: Uint8Array): Lock {
+  const text = utf8Text(bytes);
+  if (text === undefined) throw lockUnreadable('it is not UTF-8 text');
+  let root: JsonValue;
+  try {
+    root = parseJson(text);
+  } catch (error) {
+    if (error instanceof NotJson) throw lockUnreadable(`it is not JSON (${shown(error.message)})`);
+    throw error;
+  }
+  if (root.kind !== 'object') throw lockUnreadable('it is not a JSON object');
+  const lockVersion = root.fields.get('lockVersion');
+  if (lockVersion?.kind !== 'number' || !isWholeNumber(lockVersion.text)) throw lockUnreadable('it has no whole number "lockVersion"');
+  if (lockVersion.text !== String(MODULE_LOCK_VERSION)) {
+    throw new InstalledModuleRefused({
+      code: 'LOCK_FORMAT_UNKNOWN',
+      text: `lf.lock is lock format ${lockVersion.text}, which @listen-fire/embed cannot read (it reads format ${MODULE_LOCK_VERSION}). Upgrade @listen-fire/embed.`,
+    });
+  }
+  for (const [field] of sortedFields(root.fields)) {
+    if (!TOP_FIELDS.has(field)) throw fieldUnknown(shown(field));
+  }
+  const modules = root.fields.get('modules');
+  if (modules?.kind !== 'object') throw lockUnreadable('it has no "modules" object');
+  return { modules: sortedFields(modules.fields).map(([name, entry]) => readEntry(name, entry)) };
+}
+
+function readEntry(name: string, entry: JsonValue): LockedModule {
+  if (!isModuleName(name)) throw lockUnreadable(`"${shown(name)}" is not a module name`);
+  if (entry.kind !== 'object') throw lockUnreadable(`${name} is not an object`);
+  for (const [field] of sortedFields(entry.fields)) {
+    if (!ENTRY_FIELDS.has(field)) throw fieldUnknown(`modules.${name}.${shown(field)}`);
+  }
+  const text = (key: string, options: { optional: boolean }): string | undefined => {
+    const value = entry.fields.get(key);
+    if (value === undefined) {
+      if (options.optional) return undefined;
+      throw lockUnreadable(`${name} has no "${key}"`);
+    }
+    if (value.kind !== 'string') throw lockUnreadable(`${name} has a "${key}" that is not text`);
+    return value.value;
+  };
+  const checked = (key: string, options: { optional: boolean; is: (text: string) => boolean; what: string }): string | undefined => {
+    const value = text(key, options);
+    if (value !== undefined && !options.is(value)) throw lockUnreadable(`${name} has a "${key}" that is not ${options.what} (${shown(value)})`);
+    return value;
+  };
+  const required = (value: string | undefined): string => {
+    if (value === undefined) throw new Error('a required field read as absent');
+    return value;
+  };
+  const version = required(checked('version', { optional: false, is: (value) => versionOf(value) !== undefined, what: 'a version' }));
+  const source = required(checked('source', { optional: false, is: isRegistryAddress, what: 'a registry address' }));
+  const digest = required(checked('digest', { optional: false, is: isSha256, what: 'a sha256 digest' }));
+  const checksum = checked('checksum', { optional: true, is: isSha256, what: 'a sha256 digest' });
+  const rangeText = required(checked('range', { optional: false, is: (value) => rangeOf(value) !== undefined, what: 'a version range' }));
+  const range = rangeOf(rangeText);
+  if (range === undefined || !rangeHolds(range, version)) {
+    throw lockUnreadable(`${name} has the "range" ${rangeText}, which does not hold its "version" ${version}`);
+  }
+  const manifestValue = entry.fields.get('manifest');
+  if (manifestValue === undefined) throw lockUnreadable(`${name} has no "manifest"`);
+  if (manifestValue.kind !== 'object') throw lockUnreadable(`${name} has a "manifest" that is not an object`);
+  const manifest = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue });
+  if (manifest.runs === 'component' && checksum === undefined) throw lockUnreadable(`${name} runs as a component but has no "checksum"`);
+  return { name, version, source, digest, ...(checksum === undefined ? {} : { checksum }), range: rangeText, manifest };
+}
+
+function readManifest(entry: { name: string; version: string; fields: ReadonlyMap<string, JsonValue>; value: JsonValue }): LockedManifest {
+  const { name, version, fields } = entry;
+  const notManifest = (why: string) => lockUnreadable(`the manifest for ${name} is not a module manifest: ${why}`);
+  for (const [key, value] of sortedFields(fields)) {
+    if (!holdsOnlyWholeNumbers(value)) throw notManifest(`the manifest's "${shown(key)}" holds a number that is not a whole number`);
+  }
+  const text = (key: string): string => {
+    const value = fields.get(key);
+    if (value === undefined) throw notManifest(`the manifest has no "${key}"`);
+    if (value.kind !== 'string') throw notManifest(`the manifest's "${key}" must be a string`);
+    return value.value;
+  };
+  const whole = (key: string): string | undefined => {
+    const value = fields.get(key);
+    if (value === undefined) return undefined;
+    // Step 2 has refused every number that is not whole, so only another type is left here.
+    if (value.kind !== 'number') throw notManifest(`the manifest's "${key}" must be a whole number`);
+    return value.text;
+  };
+  const manifestName = text('name');
+  if (!isModuleName(manifestName)) {
+    throw notManifest(`the manifest's "name" is "${shown(manifestName)}", which is not a module name (@scope/name, in lower case letters, digits, "-", "_" and ".")`);
+  }
+  const manifestVersion = text('version');
+  const protocol = whole('protocol');
+  const protocolMinor = whole('protocolMinor') ?? '0';
+  const runsText = text('runs');
+  const runs = kindOf(runsText);
+  if (runs === undefined) {
+    throw notManifest(`the manifest says it runs as "${shown(runsText)}", which @listen-fire/embed does not know (component, remote or mcp)`);
+  }
+  if (runs !== 'component') text('url');
+  const reaches = runs === 'mcp' ? [] : readReaches(fields.get('reaches'), notManifest);
+  if (runs !== 'mcp' && protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
+  if (manifestName !== name) throw lockUnreadable(`the manifest for ${name} names ${manifestName}`);
+  if (manifestVersion !== version) throw lockUnreadable(`the manifest for ${name} says version ${shown(manifestVersion)}, not ${version}`);
+  return { value: entry.value, runs, ...(protocol === undefined ? {} : { protocol }), protocolMinor, reaches };
+}
+
+function readReaches(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string[] {
+  if (value === undefined) return [];
+  if (value.kind !== 'array') throw notManifest(`the manifest's "reaches" must be a list of host names`);
+  return value.items.map((item) => {
+    if (item.kind !== 'string') throw notManifest(`the manifest's "reaches" must list host names`);
+    if (!isHostName(item.value)) {
+      throw notManifest(`the manifest's "reaches" lists "${shown(item.value)}", which is not a host name (lower case letters, digits, "-", dots)`);
+    }
+    return item.value;
+  });
+}
+
+function holdsOnlyWholeNumbers(value: JsonValue): boolean {
+  switch (value.kind) {
+    case 'null':
+    case 'boolean':
+    case 'string':
+      return true;
+    case 'number':
+      return isWholeNumber(value.text);
+    case 'array':
+      return value.items.every(holdsOnlyWholeNumbers);
+    case 'object':
+      return [...value.fields.values()].every(holdsOnlyWholeNumbers);
+    default:
+      return unreachable(value);
+  }
+}

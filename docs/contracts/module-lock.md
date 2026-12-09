@@ -221,6 +221,7 @@ lf-modules/
 - **The rules of `lf-module.json` hold for what a registry sends:** a byte order mark makes it not JSON, a `\u` escape that is a surrogate without its pair makes it not JSON, and the last of a repeated key counts. The image manifest's bytes, and the text of the annotation `io.github.listen-fire.module`, are each read as UTF-8 JSON by these rules. `add`, `install` and `update` refuse one that is not JSON (`MODULE_ENTRY_UNREADABLE`).
 - **Text a host does not control is escaped before a person sees it.** Some of it arrives in pull requests.
   - A host shows a person text from four places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, and the command line.
+  - A host that is a library has no command line. What its caller passes, such as the path of the `lf-modules` folder, counts as the command line.
   - Before showing any such text, the host escapes it and cuts it by the escape rule below.
   - One exception: text the host has already checked against a rule of this contract that admits none of the escaped characters may be shown as it is. Those rules are the module name rule, the version rule, the range rule, the registry address rule and the checksum form.
   - Text that is only required to be text has not passed such a rule. An example is a manifest's own `version` before it is compared with the entry's.

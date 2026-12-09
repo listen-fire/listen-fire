@@ -1,0 +1,258 @@
+// The Node reader of `lf.lock` and `lf-modules/`, held to the cases both hosts
+// run (engine-contracts conformance/module-lock.json) and to Node's own texts.
+
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
+
+import { MODULE_LOCK_VERSION, PROTOCOL_MINOR } from 'engine-contracts';
+
+import { verifyInstalled } from '..';
+import { verifyProject, type ModuleVerdict } from '../installed';
+import { parseJson, sameJson, shown } from '../installed_lock';
+
+type CaseFile = { text: string } | { base64: string } | { json: unknown };
+
+interface ModuleLockCase {
+  case: string;
+  files?: Record<string, CaseFile>;
+  folders?: string[];
+  links?: Record<string, string>;
+  expect: { lock: string; naming?: string } | { modules: Record<string, string>; reaches?: Record<string, string[]> };
+}
+
+interface ModuleLockCases {
+  shown: { input: string; output: string }[];
+  cases: ModuleLockCase[];
+}
+
+const CASES: ModuleLockCases = JSON.parse(readFileSync(join(__dirname, '../../engine-contracts/conformance/module-lock.json'), 'utf8'));
+
+const made: string[] = [];
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+
+function freshFolder(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'lf-embed-installed-'));
+  made.push(dir);
+  return dir;
+}
+
+function caseBytes(file: CaseFile): Buffer {
+  if ('text' in file) return Buffer.from(file.text, 'utf8');
+  if ('base64' in file) return Buffer.from(file.base64, 'base64');
+  return Buffer.from(JSON.stringify(file.json, null, 2), 'utf8');
+}
+
+function writeCase(shared: ModuleLockCase): string {
+  const dir = freshFolder();
+  for (const [path, file] of Object.entries(shared.files ?? {})) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), caseBytes(file));
+  }
+  for (const path of shared.folders ?? []) mkdirSync(join(dir, path), { recursive: true });
+  for (const [path, target] of Object.entries(shared.links ?? {})) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    symlinkSync(join(dir, target), join(dir, path));
+  }
+  return dir;
+}
+
+function verdictName(verdict: ModuleVerdict): string {
+  return 'ready' in verdict ? 'ready' : verdict.refused.code;
+}
+
+describe('the shared lock cases', () => {
+  it.each(CASES.cases)('$case', async (shared) => {
+    const dir = writeCase(shared);
+    const expected = shared.expect;
+    if ('lock' in expected) {
+      const refusal = await verifyProject(dir).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(refusal).toMatchObject({ code: expected.lock });
+      if (expected.naming !== undefined) expect(refusal).toHaveProperty('message', expect.stringContaining(expected.naming));
+      return;
+    }
+    const verdicts = await verifyProject(dir);
+    expect(Object.fromEntries([...verdicts].map(([name, verdict]) => [name, verdictName(verdict)]))).toEqual(expected.modules);
+    if (expected.reaches !== undefined) {
+      const reaches = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, [...verdict.ready.reaches]]] : [])));
+      expect(reaches).toEqual(expected.reaches);
+    }
+  });
+
+  it.each(CASES.shown)('shown $input', ({ input, output }) => {
+    expect(shown(input)).toBe(output);
+  });
+});
+
+const HELLO = Buffer.from('\0asm hello', 'utf8');
+const sha256 = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const HELLO_MANIFEST = { name: '@lf/hello', protocol: 2, runs: 'component', version: '0.1.0' };
+const HELLO_ENTRY = {
+  checksum: sha256(HELLO),
+  digest: `sha256:${'a'.repeat(64)}`,
+  manifest: HELLO_MANIFEST,
+  range: '0.1',
+  source: 'ghcr.io/listen-fire/modules/hello',
+  version: '0.1.0',
+};
+const READY_LOCK = { lockVersion: 1, modules: { '@lf/hello': HELLO_ENTRY } };
+
+function project(options: { lock?: unknown; without?: 'lf.lock'; manifest?: unknown; wasm?: Uint8Array } = {}): string {
+  const dir = freshFolder();
+  if (options.without !== 'lf.lock') writeFileSync(join(dir, 'lf.lock'), JSON.stringify(options.lock ?? READY_LOCK, null, 2));
+  const folder = join(dir, 'lf-modules/@lf/hello');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(options.manifest ?? HELLO_MANIFEST, null, 2));
+  writeFileSync(join(folder, 'module.wasm'), options.wasm ?? HELLO);
+  return dir;
+}
+
+function withEntry(entry: Record<string, unknown>): unknown {
+  return { lockVersion: 1, modules: { '@lf/hello': { ...HELLO_ENTRY, ...entry } } };
+}
+
+async function refusalOf(dir: string): Promise<unknown> {
+  const verdict = (await verifyInstalled(join(dir, 'lf-modules'))).get('@lf/hello');
+  return verdict !== undefined && 'refused' in verdict ? verdict.refused : verdict;
+}
+
+describe('verifyInstalled', () => {
+  it('the project folder is refused, naming the folder to pass', async () => {
+    const dir = project();
+    await expect(verifyInstalled(dir)).rejects.toMatchObject({
+      code: 'MODULES_FOLDER_INVALID',
+      message: `${dir} is not an lf-modules folder. Pass the lf-modules folder that listen-fire install wrote, such as ./lf-modules. (MODULES_FOLDER_INVALID)`,
+    });
+  });
+
+  it('a relative folder is shown as the absolute folder it was read from', async () => {
+    const folder = join(project({ without: 'lf.lock' }), 'lf-modules');
+    await expect(verifyInstalled(relative(process.cwd(), folder))).rejects.toThrow(`there is no lf.lock beside ${folder}.`);
+  });
+
+  it('lf-modules copied without lf.lock says to copy lf.lock beside it', async () => {
+    const folder = join(project({ without: 'lf.lock' }), 'lf-modules');
+    await expect(verifyInstalled(folder)).rejects.toMatchObject({
+      code: 'LOCK_MISSING',
+      message: `there is no lf.lock beside ${folder}. Copy lf.lock with lf-modules, or run listen-fire install where lf.lock is. (LOCK_MISSING)`,
+    });
+  });
+
+  it('a lock from a newer listen-fire says to upgrade @listen-fire/embed', async () => {
+    const newer = project({ lock: { lockVersion: 2, modules: {} } });
+    await expect(verifyInstalled(join(newer, 'lf-modules'))).rejects.toMatchObject({
+      code: 'LOCK_FORMAT_UNKNOWN',
+      message: `lf.lock is lock format 2, which @listen-fire/embed cannot read (it reads format ${MODULE_LOCK_VERSION}). Upgrade @listen-fire/embed. (LOCK_FORMAT_UNKNOWN)`,
+    });
+    const signed = project({ lock: { ...READY_LOCK, modules: { '@lf/hello': { ...HELLO_ENTRY, signature: 'x' } } } });
+    await expect(verifyInstalled(join(signed, 'lf-modules'))).rejects.toMatchObject({
+      code: 'LOCK_FIELD_UNKNOWN',
+      message:
+        'lf.lock has a field @listen-fire/embed does not know: modules.@lf/hello.signature. A newer listen-fire wrote it. Upgrade @listen-fire/embed, then load the modules again. (LOCK_FIELD_UNKNOWN)',
+    });
+  });
+
+  it('a lock that cannot be read says to restore it, then load the modules again', async () => {
+    const latin = project();
+    writeFileSync(join(latin, 'lf.lock'), Buffer.from([0x7b, 0xff, 0x7d]));
+    await expect(verifyInstalled(join(latin, 'lf-modules'))).rejects.toMatchObject({
+      code: 'LOCK_UNREADABLE',
+      message: 'lf.lock cannot be read: it is not UTF-8 text. Restore it from version control, then load the modules again. (LOCK_UNREADABLE)',
+    });
+    const linked = project({ without: 'lf.lock' });
+    writeFileSync(join(linked, 'real.lock'), JSON.stringify(READY_LOCK));
+    symlinkSync(join(linked, 'real.lock'), join(linked, 'lf.lock'));
+    await expect(verifyInstalled(join(linked, 'lf-modules'))).rejects.toMatchObject({
+      code: 'LOCK_UNREADABLE',
+      message:
+        'lf.lock cannot be read: it is a link, and @listen-fire/embed reads lf.lock only as a real file. Restore it from version control, then load the modules again. (LOCK_UNREADABLE)',
+    });
+  });
+
+  it('a link under lf-modules is refused by its path', async () => {
+    const dir = project();
+    const wasm = join(dir, 'lf-modules/@lf/hello/module.wasm');
+    rmSync(wasm);
+    writeFileSync(join(dir, 'elsewhere.wasm'), HELLO);
+    symlinkSync(join(dir, 'elsewhere.wasm'), wasm);
+    expect(await refusalOf(dir)).toMatchObject({
+      code: 'MODULE_FOLDER_LINKED',
+      message: `${wasm} is a link. @listen-fire/embed reads modules only in real folders under lf-modules/. Remove the link, then run listen-fire install. (MODULE_FOLDER_LINKED)`,
+    });
+  });
+
+  it('a remote or mcp module is a kind this release cannot load', async () => {
+    const remote = { ...HELLO_MANIFEST, runs: 'remote', url: 'https://hello.example.com' };
+    expect(await refusalOf(project({ lock: withEntry({ manifest: remote }), manifest: remote }))).toMatchObject({
+      code: 'MODULE_KIND_NOT_INSTALLABLE',
+      message:
+        '@lf/hello 0.1.0 runs on a remote server (runs: remote). This release of @listen-fire/embed cannot load that kind of module yet. (MODULE_KIND_NOT_INSTALLABLE)',
+    });
+    const mcp = { name: '@lf/hello', runs: 'mcp', url: 'https://hello.example.com', version: '0.1.0' };
+    expect(await refusalOf(project({ lock: withEntry({ manifest: mcp }), manifest: mcp }))).toMatchObject({
+      code: 'MODULE_KIND_NOT_INSTALLABLE',
+      message:
+        '@lf/hello 0.1.0 is settings for an MCP server (runs: mcp). This release of @listen-fire/embed cannot load that kind of module yet. (MODULE_KIND_NOT_INSTALLABLE)',
+    });
+  });
+
+  it('a protocol this package does not speak names the remedy for its direction', async () => {
+    const newer = { ...HELLO_MANIFEST, protocolMinor: 1000 };
+    expect(await refusalOf(project({ lock: withEntry({ manifest: newer }), manifest: newer }))).toMatchObject({
+      code: 'MODULE_PROTOCOL_UNSPOKEN',
+      message: `@lf/hello 0.1.0 needs adapter protocol 2.1000. @listen-fire/embed speaks 2.0 to 2.${PROTOCOL_MINOR}. Upgrade @listen-fire/embed, or add an earlier version of @lf/hello. (MODULE_PROTOCOL_UNSPOKEN)`,
+    });
+    const older = { ...HELLO_MANIFEST, protocol: 1 };
+    expect(await refusalOf(project({ lock: withEntry({ manifest: older }), manifest: older }))).toMatchObject({
+      code: 'MODULE_PROTOCOL_UNSPOKEN',
+      message: `@lf/hello 0.1.0 needs adapter protocol 1.0. @listen-fire/embed speaks 2.0 to 2.${PROTOCOL_MINOR}. Add a later version of @lf/hello. (MODULE_PROTOCOL_UNSPOKEN)`,
+    });
+  });
+
+  it('a changed module.wasm shows both checksums by their first 12 characters', async () => {
+    const changed = Buffer.from('\0asm hellO', 'utf8');
+    expect(await refusalOf(project({ wasm: changed }))).toMatchObject({
+      code: 'MODULE_CHECKSUM_MISMATCH',
+      message: `lf-modules/@lf/hello/module.wasm is not the file lf.lock pins (lf.lock: ${sha256(HELLO).slice(0, 19)}, the file: ${sha256(changed).slice(0, 19)}). Run listen-fire install to fetch it again. (MODULE_CHECKSUM_MISMATCH)`,
+    });
+  });
+
+  it('a module that cannot be read gives the system error', async () => {
+    const dir = project();
+    const manifest = join(dir, 'lf-modules/@lf/hello/lf-module.json');
+    rmSync(manifest);
+    mkdirSync(manifest);
+    expect(await refusalOf(dir)).toMatchObject({
+      code: 'MODULE_NOT_READABLE',
+      message: `${manifest} cannot be read: EISDIR: illegal operation on a directory. (MODULE_NOT_READABLE)`,
+    });
+  });
+
+  it('an lf-module.json 10,000 arrays deep does not match the lock, and exhausts no stack', async () => {
+    const deep = { ...HELLO_MANIFEST, zq: 1 };
+    const dir = project({ lock: withEntry({ manifest: deep }) });
+    writeFileSync(join(dir, 'lf-modules/@lf/hello/lf-module.json'), `{"name": "@lf/hello", "protocol": 2, "runs": "component", "version": "0.1.0", "zq": ${'['.repeat(10_000)}${']'.repeat(10_000)}}`);
+    expect(await refusalOf(dir)).toMatchObject({ code: 'MODULE_MANIFEST_MISMATCH' });
+  });
+
+  it('a ready module carries the bytes that were hashed', async () => {
+    const verdict = (await verifyInstalled(join(project(), 'lf-modules'))).get('@lf/hello');
+    expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], bytes: new Uint8Array(HELLO) } });
+  });
+
+  it('text from the lock is escaped', async () => {
+    const odd = project({ lock: { ...READY_LOCK, modules: { '@lf/hello': { ...HELLO_ENTRY, 'a‮b': 1 } } } });
+    await expect(verifyInstalled(join(odd, 'lf-modules'))).rejects.toThrow('modules.@lf/hello.a\\u{202e}b');
+  });
+
+  it('numbers keep the text they were written as', () => {
+    expect(sameJson(parseJson('{"x": 2.0}'), parseJson('{"x": 2}'))).toBe(false);
+    expect(sameJson(parseJson('{"x": 2}'), parseJson('{"x": 2}'))).toBe(true);
+  });
+});
