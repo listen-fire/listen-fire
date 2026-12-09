@@ -64,7 +64,7 @@ export async function loadInstalledModules(folder: string): Promise<PackagedModu
   return Promise.all(
     ready.map(async ({ name, bytes, reaches }) => {
       const bare = name.slice(name.lastIndexOf('/') + 1);
-      const module = await loadComponentBytes(bytes, { name: bare, shown: `lf-modules/${bare}/module.wasm`, reaches });
+      const module = await loadComponentBytes(bytes, { name: bare, shown: `lf-modules/${name}/module.wasm`, reaches });
       return { module, package: name };
     }),
   );

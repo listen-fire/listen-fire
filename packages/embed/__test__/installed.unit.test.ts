@@ -261,6 +261,7 @@ describe('verifyInstalled', () => {
 
 const AIRTABLE_WASM = readFileSync(join(__dirname, '../../../modules/airtable/dist/airtable.wasm'));
 const AIRTABLE_CHECKSUM = sha256(AIRTABLE_WASM);
+const AIRTABLE_REACHES = ['api.airtable.com'];
 
 function lockedModule(name: string, wasm: Uint8Array, written: Uint8Array = wasm) {
   const manifest = { name, protocol: 2, runs: 'component', version: '0.1.0' };
@@ -268,7 +269,7 @@ function lockedModule(name: string, wasm: Uint8Array, written: Uint8Array = wasm
     entry: {
       checksum: sha256(wasm),
       digest: `sha256:${'a'.repeat(64)}`,
-      manifest: name === '@lf/airtable' ? { ...manifest, reaches: ['api.airtable.com'] } : manifest,
+      manifest: name === '@lf/airtable' ? { ...manifest, reaches: AIRTABLE_REACHES } : manifest,
       range: '0.1',
       source: `ghcr.io/listen-fire/modules/${name.slice(4)}`,
       version: '0.1.0',
@@ -309,7 +310,24 @@ describe('loadInstalledModules', () => {
     await loadInstalledModules(join(airtableProject(), 'lf-modules'));
     expect(fromBytes).toHaveBeenCalledTimes(1);
     expect(sha256(fromBytes.mock.calls[0]?.[0] ?? new Uint8Array())).toBe(AIRTABLE_CHECKSUM);
+    expect(fromBytes.mock.calls[0]?.[1]).toEqual({
+      name: 'airtable',
+      shown: 'lf-modules/@lf/airtable/module.wasm',
+      reaches: AIRTABLE_REACHES,
+    });
     expect(fromPath).not.toHaveBeenCalled();
+  });
+
+  it('a remote or mcp module refuses the load and loads nothing', async () => {
+    const remote = { ...HELLO_MANIFEST, runs: 'remote', url: 'https://hello.example.com' };
+    const mcp = { name: '@lf/hello', runs: 'mcp', url: 'https://hello.example.com', version: '0.1.0' };
+    for (const manifest of [remote, mcp]) {
+      const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
+      const dir = project({ lock: withEntry({ manifest }), manifest });
+      await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({ code: 'MODULE_KIND_NOT_INSTALLABLE' });
+      expect(fromBytes).not.toHaveBeenCalled();
+      fromBytes.mockRestore();
+    }
   });
 
   it('one changed byte refuses the load and loads nothing', async () => {
