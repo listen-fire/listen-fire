@@ -284,7 +284,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     }
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
-    let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string() };
+    let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
     let every_program = || std::iter::once(&clean.reads).chain(&clean.writes);
     let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| program_report(&facts, Pass::Clean, run, run)).collect() }];
     for pass in TROUBLE_PASSES {

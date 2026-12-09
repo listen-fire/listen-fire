@@ -2277,7 +2277,7 @@ The program must pass `listen-fire check`. Do not name a program `kit_reads`: th
 - So a link counts as followed only when one of the first three records of a list carries it. Seed your fake so that one of them does.
 - It returns the count and those first three records, never every record. A trouble pass compares that with the clean run.
 
-The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read.
+The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read.
 
 A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not exercise listening.
 
