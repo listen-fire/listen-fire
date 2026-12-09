@@ -21,7 +21,9 @@ import { startFakeRegistry } from './fake_registry';
 import { freePort, lf, ok as okUntimed, type Running } from './interactive';
 
 const WASM_PATH = resolve(__dirname, '../../../../modules/airtable/dist/airtable.wasm');
-const NO_MODULE_OUTPUT = /lf\.json connects @lf\/airtable, and no module of that name is installed or built into this listen-fire\. Run listen-fire add @lf\/airtable\. \(MODULE_NOT_ADDED\)/;
+// The program names the adapter by its import name, not as @lf/airtable.
+const NO_MODULE_OUTPUT = /MOV_IMPORT_UNKNOWN .*Unknown adapter 'airtable'/;
+const NO_MODULE_HINT = 'If airtable is a module from the registry, run listen-fire add @lf/airtable.';
 const REPOSITORY = 'listen-fire/modules/airtable';
 
 interface Fake {
@@ -169,6 +171,7 @@ test('airtable from the registry: add, install --frozen in a clean copy, then a 
     const noModule = await refused('run with no installed module', lf(bare, ['run', 'tag', '--text', 'Initech'], { env: elsewhere }));
     assert.notEqual(noModule.code, 0, noModule.out);
     assert.match(noModule.out, NO_MODULE_OUTPUT);
+    assert.match(noModule.out, new RegExp(`^ *${NO_MODULE_HINT.replaceAll('.', '\\.')}$`, 'm'));
     assert.equal((await companies(fake)).length, 0, 'the refused run wrote no record');
 
     const before = registry.requests.length;

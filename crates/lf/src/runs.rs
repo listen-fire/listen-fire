@@ -362,12 +362,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         return Err(missing.iter().map(|m| format!("{}:{}:{} {}", m.file.display(), m.line, m.column, m.message)).collect::<Vec<_>>().join("\n"));
     }
     let registered = |e: &crate::externals::External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
-    let found = scan_externals(&project)?;
-    let not_added = crate::externals::modules_not_added(&found, &parsed);
-    if !not_added.is_empty() {
-        return Err(not_added.iter().map(|refusal| refusal.to_string()).collect::<Vec<_>>().join("\n"));
-    }
-    let externals = needed_externals(found, &parsed, registered);
+    let externals = needed_externals(scan_externals(&project)?, &parsed, registered);
     // A run's segment starts from a copy of its file's parse, kept for the process.
     movement_engine::program::keep_parses(KEPT_PARSES);
     crate::wake::install(crate::wake::of_project(&project, credentials)?);
@@ -1946,6 +1941,23 @@ impl Session {
         }
     }
 
+    /// A failed run's error, with a hint under each line of the engine's own check that names an
+    /// adapter nothing supplies, as `check` prints it. The stored error is not changed.
+    fn with_add_hints(&self, error: String) -> String {
+        let set = self.file_set.borrow().clone();
+        let addable: Vec<crate::externals::Addable> = set.parsed.iter().filter_map(|file| file.program.as_ref().ok()).flat_map(crate::externals::addable_adapters).collect();
+        let mut lines = Vec::new();
+        for line in error.lines() {
+            lines.push(line.to_string());
+            let unknown = line.trim_start().starts_with("MOV_IMPORT_UNKNOWN (line ");
+            if let Some(adapter) = addable.iter().find(|a| unknown && line.ends_with(&format!(": {}", a.unknown_message()))) {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                lines.push(format!("{indent}{}", adapter.hint()));
+            }
+        }
+        lines.join("\n")
+    }
+
     /// Where a run stands once an entry into it is over, as its row says. A
     /// run still parked re-arms its timer row at its earliest parked timer.
     fn settled_outcome(&self, run_id: &str, entry: &'static str, tally: Tally, lease_lost: bool) -> Result<RunOutcome, String> {
@@ -1977,7 +1989,7 @@ impl Session {
             "failed" => {
                 outcome.status = "failed".into();
                 let error = row.outcome.as_deref().and_then(|o| Js::parse(o.as_bytes()).ok()).and_then(|o| o.get("error").and_then(Js::as_str).map(str::to_string));
-                outcome.error = Some(error.unwrap_or_else(|| "failed".into()));
+                outcome.error = Some(self.with_add_hints(error.unwrap_or_else(|| "failed".into())));
                 outcome.write_failed = write_failed_of(row.outcome.as_deref());
             }
             "parked" | "running" => {
@@ -2902,12 +2914,7 @@ impl Session {
         }
         let credentials = secrets.credentials();
         let registered = |e: &External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
-        let found = scan_externals(&self.project)?;
-        let not_added = crate::externals::modules_not_added(&found, &parsed);
-        if !not_added.is_empty() {
-            return self.refuse(log, pairs, not_added.iter().map(|refusal| refusal.to_string()).collect());
-        }
-        let needed = needed_externals(found, &parsed, registered);
+        let needed = needed_externals(scan_externals(&self.project)?, &parsed, registered);
         let is_needed = |name: &str| needed.iter().any(|e| e.manifest.name == name);
         let new_externals: Vec<&External> = needed.iter().filter(|e| !set.running.iter().any(|r| r.external.manifest.name == e.manifest.name)).collect();
         // An external no file imports now leaves the set; its process stops

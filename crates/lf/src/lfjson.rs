@@ -36,14 +36,18 @@ fn opt(text: Option<&str>) -> Js {
 
 fn diagnostic(file: &str, d: &FileDiagnostic) -> Js {
     let span = obj! { "line" => num(d.line as u64), "column" => num(d.column as u64), "endLine" => num(d.end_line as u64), "endColumn" => num(d.end_column as u64) };
-    Js::Obj(obj! {
+    let mut found = obj! {
         "code" => Js::str(&d.code),
         "severity" => Js::str(d.severity),
         "file" => Js::str(file),
         "span" => Js::Obj(span),
         "message" => Js::str(&d.message),
         "fixes" => Js::Arr(d.fix.iter().cloned().collect()),
-    })
+    };
+    if let Some(hint) = &d.hint {
+        found.insert("hint".to_string(), Js::str(hint));
+    }
+    Js::Obj(found)
 }
 
 fn missing_diagnostic(m: &MissingCredential) -> Js {

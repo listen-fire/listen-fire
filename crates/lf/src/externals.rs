@@ -18,7 +18,7 @@ use std::rc::Rc;
 #[cfg(feature = "wasm")]
 use module_component::ComponentModule;
 
-use movement_parser::ast::{ImportSource, Statement};
+use movement_parser::ast::{ImportSource, Program, Statement};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -693,38 +693,52 @@ async fn call_reaching(target: &Target<'_>, call: ModuleCall<'_>) -> Result<Js, 
     send(target, credentials, credential, signer, Sending { tenant, method, cache_scope_id: "<none>", params, settings, kit_label: crate::protocol::kit_call_label(method) }).await.map_err(Unanswered::of)
 }
 
-/// Each name the files import or connect, with whether it is a plugin's.
-fn imported_names(files: &[std::rc::Rc<Parsed>]) -> Vec<(bool, String)> {
+/// Each name the program imports or connects, with whether it is a plugin's.
+fn imported_names(program: &Program) -> Vec<(bool, String)> {
     let mut imported = Vec::new();
-    for file in files {
-        let Ok(program) = &file.program else { continue };
-        for statement in &program.statements {
-            let Statement::Import(import) = statement else { continue };
-            if let ImportSource::Builtin { namespace } = &import.source
-                && (namespace == "adapters" || namespace == "plugins")
-            {
-                imported.extend(import.names.iter().map(|n| (namespace == "plugins", n.name.clone())));
-            }
+    for statement in &program.statements {
+        let Statement::Import(import) = statement else { continue };
+        if let ImportSource::Builtin { namespace } = &import.source
+            && (namespace == "adapters" || namespace == "plugins")
+        {
+            imported.extend(import.names.iter().map(|n| (namespace == "plugins", n.name.clone())));
         }
-        imported.extend(crate::secrets::Named::of(program).adapters().map(|adapter| (false, adapter)));
     }
+    imported.extend(crate::secrets::Named::of(program).adapters().map(|adapter| (false, adapter)));
     imported
 }
 
-/// A refusal for each adapter the files name that is a module (`@scope/name`) and that nothing
-/// supplies: no external, no lock entry and no module built into this listen-fire. The parser
-/// reads `@lf/airtable` as `airtable`, so a bare name is a module of the `@lf` scope.
-pub fn modules_not_added(externals: &[External], files: &[std::rc::Rc<Parsed>]) -> Vec<Refusal> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut refusals = Vec::new();
-    for (_, name) in imported_names(files).into_iter().filter(|(plugin, _)| !plugin) {
-        let module = if name.starts_with('@') { name.clone() } else { format!("@lf/{name}") };
-        let supplied = externals.iter().any(|e| e.manifest.name == name || e.manifest.module_name().is_some_and(|m| m == name || m == module));
-        if crate::installed::is_module_name(&module) && !supplied && bundled_module(&module).is_none() && seen.insert(module.clone()) {
-            refusals.push(crate::installed::not_added(&module));
+/// An adapter a program names that might be a module from the registry: the name as the
+/// checker prints it, and the module `listen-fire add` would be given for it.
+pub struct Addable {
+    pub adapter: String,
+    pub module: String,
+}
+
+impl Addable {
+    /// The checker's message for this adapter when the catalog lacks it.
+    pub fn unknown_message(&self) -> String {
+        format!("Unknown adapter '{}' in 'adapters'", self.adapter)
+    }
+
+    pub fn hint(&self) -> String {
+        crate::installed::add_hint(&self.adapter, &self.module)
+    }
+}
+
+/// The adapters the program names whose name could be a module's and that this listen-fire
+/// does not carry. The parser reads `@lf/airtable` as `airtable`, so a bare name is read as a
+/// module of the `@lf` scope. Whether anything else supplies the adapter is the catalog's to
+/// say: the checker only reports an adapter the catalog lacks.
+pub fn addable_adapters(program: &Program) -> Vec<Addable> {
+    let mut found: Vec<Addable> = Vec::new();
+    for (_, adapter) in imported_names(program).into_iter().filter(|(plugin, _)| !plugin) {
+        let module = if adapter.starts_with('@') { adapter.clone() } else { format!("@lf/{adapter}") };
+        if crate::installed::is_module_name(&module) && bundled_module(&module).is_none() && !found.iter().any(|a| a.adapter == adapter) {
+            found.push(Addable { adapter, module });
         }
     }
-    refusals
+    found
 }
 
 /// The externals the files connect or import (`from adapters`, `from
@@ -734,7 +748,7 @@ pub fn modules_not_added(externals: &[External], files: &[std::rc::Rc<Parsed>]) 
 /// manifest, so then every plugin external is needed. `also`: any other
 /// external the caller needs.
 pub fn needed_externals(externals: Vec<External>, files: &[std::rc::Rc<Parsed>], also: impl Fn(&External) -> bool) -> Vec<External> {
-    let imported = imported_names(files);
+    let imported: Vec<(bool, String)> = files.iter().filter_map(|file| file.program.as_ref().ok()).flat_map(imported_names).collect();
     let names = |e: &External, name: &str| e.manifest.name == name || e.manifest.module_name() == Some(name);
     let unnamed_plugin = imported.iter().any(|(plugin, name)| *plugin && !externals.iter().any(|e| names(e, name)));
     externals

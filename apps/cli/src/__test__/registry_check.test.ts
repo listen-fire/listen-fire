@@ -162,18 +162,67 @@ test('a project without lf.lock checks as before', () => {
   assert.deepEqual(JSON.parse(lf(dir, 'check', '--json').out), { ok: true, files: 1, errors: 0, diagnostics: [] });
 });
 
-test('check says to run add for a module a program connects that was never added', () => {
-  const dir = newProject();
+function withAdapter(dir: string, name: string): void {
   mkdirSync(join(dir, 'movements'), { recursive: true });
-  writeFileSync(join(dir, 'movements/uses.mvt'), 'import { `@acme/crm` as crm } from adapters\n');
-  const said = 'lf.json connects @acme/crm, and no module of that name is installed or built into this listen-fire. Run listen-fire add @acme/crm.';
+  writeFileSync(join(dir, 'movements/uses.mvt'), `import { \`${name}\` as thing } from adapters\n`);
+}
+
+const unknown = (name: string) => new RegExp(`^.*uses\\.mvt:1:1 error MOV_IMPORT_UNKNOWN Unknown adapter '${name.replace('/', '\\/')}' in 'adapters'$`, 'm');
+const hintFor = (name: string, module: string) => `If ${name} is a module from the registry, run listen-fire add ${module}.`;
+
+test('an adapter nothing supplies keeps its diagnostic and gains a hint to run add', () => {
+  const dir = newProject();
+  withAdapter(dir, '@acme/crm');
   const run = lf(dir, 'check');
   assert.equal(run.code, 1, run.out);
-  assert.match(run.out, new RegExp(`^lf\\.lock: ${said.replaceAll('.', '\\.')} \\(MODULE_NOT_ADDED\\)$`, 'm'));
-  assert.ok(!run.out.includes('MOV_IMPORT_UNKNOWN'), run.out);
-  const json = diagnostics(dir);
+  assert.match(run.out, unknown('@acme/crm'));
+  const lines = run.out.split('\n');
+  const at = lines.findIndex((line) => line.includes('MOV_IMPORT_UNKNOWN'));
+  assert.equal(lines[at + 1], hintFor('@acme/crm', '@acme/crm'), 'the hint is the line under the diagnostic');
+  assert.match(run.out, /^\d+ file\(s\), 1 error\(s\)$/m);
+  const json = lf(dir, 'check', '--json');
   assert.equal(json.code, 1);
-  assert.deepEqual(json.found.map((d) => [d.code, d.severity, d.message]), [['MODULE_NOT_ADDED', 'error', said]]);
+  const doc: { errors: number; diagnostics: (Diagnostic & { hint?: string })[] } = JSON.parse(json.out);
+  assert.equal(doc.errors, 1);
+  assert.deepEqual(doc.diagnostics.map((d) => [d.code, d.severity, d.hint]), [['MOV_IMPORT_UNKNOWN', 'error', hintFor('@acme/crm', '@acme/crm')]]);
+  assert.match(doc.diagnostics[0]?.message ?? '', /^Unknown adapter '@acme\/crm' in 'adapters'$/);
+});
+
+test('a bare adapter name is a module of the lf scope in the hint, a misspelling included', () => {
+  const dir = newProject();
+  withAdapter(dir, '@lf/airtabel');
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, unknown('airtabel'));
+  assert.ok(run.out.includes(`\n${hintFor('airtabel', '@lf/airtabel')}\n`), run.out);
+});
+
+test('a program with no unknown adapter prints no hint', () => {
+  const dir = newProject();
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 0, run.out);
+  assert.ok(!run.out.includes('listen-fire add'), run.out);
+});
+
+test('a name that cannot be a module name gets its diagnostic and no hint', () => {
+  const dir = newProject();
+  withAdapter(dir, 'Not A Module');
+  const run = lf(dir, 'check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /MOV_IMPORT_UNKNOWN Unknown adapter 'Not A Module' in 'adapters'/);
+  assert.ok(!run.out.includes('listen-fire add'), run.out);
+  const doc: { diagnostics: Record<string, unknown>[] } = JSON.parse(lf(dir, 'check', '--json').out);
+  assert.ok(doc.diagnostics.every((d) => !('hint' in d)));
+});
+
+test('a connection to the project\'s own module with no settings file gets no hint', () => {
+  const dir = newProject();
+  mkdirSync(join(dir, 'movements'), { recursive: true });
+  writeFileSync(join(dir, 'movements/uses.mvt'), 'crm = connect #acme_crm\n');
+  const run = lf(dir, 'check');
+  assert.ok(!run.out.includes('listen-fire add'), run.out);
+  const doc: { diagnostics: Record<string, unknown>[] } = JSON.parse(lf(dir, 'check', '--json').out);
+  assert.ok(doc.diagnostics.every((d) => !('hint' in d)));
 });
 
 const HOSTILE = 'x\n\u001b[2Kadded @lf/airtable 9.9.9';

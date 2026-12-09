@@ -17,8 +17,9 @@ When an agent drives `listen-fire`, it adds `--json` to a command and reads one 
 
 - `severity` is `error`, `warning` or `info`. `ok` is true when no diagnostic is an error.
 - `fixes` holds the checker's exact rewrite, as `listen-fire upgrade` applies it. There is at most one, and the list is empty when the checker offers none.
+- A diagnostic may carry `hint`, a sentence to try. When a program names an adapter that nothing supplies and the name could be a registry module, `MOV_IMPORT_UNKNOWN` carries `If <name> is a module from the registry, run listen-fire add <module name>.` The hint is not an error and changes no count.
 - A credential a program uses that is not in your secrets is a diagnostic with code `MISSING_CREDENTIAL`.
-- A problem with the installed modules is a diagnostic whose `file` is the project's `lf.lock` and whose span is `1:1`. Its code is `LOCK_FORMAT_UNKNOWN`, `LOCK_FIELD_UNKNOWN`, `LOCK_UNREADABLE`, `MODULE_NOT_INSTALLED`, `MODULE_MANIFEST_MISMATCH`, `MODULE_CHECKSUM_MISMATCH`, `MODULE_NOT_READABLE`, `MODULE_FOLDER_LINKED`, `MODULE_KIND_NOT_INSTALLABLE`, `MODULE_NAME_TAKEN` or `MODULE_NOT_ADDED` (an error; the last means a program connects a module that nothing supplies, and the message says to run `listen-fire add`), or `MODULE_NOT_LOCKED` (a warning). `check` reads these first, with no network, and stops after them when any is an error.
+- A problem with the installed modules is a diagnostic whose `file` is the project's `lf.lock` and whose span is `1:1`. Its code is `LOCK_FORMAT_UNKNOWN`, `LOCK_FIELD_UNKNOWN`, `LOCK_UNREADABLE`, `MODULE_NOT_INSTALLED`, `MODULE_MANIFEST_MISMATCH`, `MODULE_CHECKSUM_MISMATCH`, `MODULE_NOT_READABLE`, `MODULE_FOLDER_LINKED`, `MODULE_KIND_NOT_INSTALLABLE` or `MODULE_NAME_TAKEN` (an error), or `MODULE_NOT_LOCKED` (a warning). `check` reads these first, with no network, and stops after them when any is an error.
 
 ## `listen-fire catalog --json`
 

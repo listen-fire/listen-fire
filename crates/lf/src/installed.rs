@@ -717,10 +717,10 @@ fn lock_modules_in(cache: &Path, root: &Path) -> ModulesLock {
     }
 }
 
-/// A module a program connects that was never added.
-pub fn not_added(name: &str) -> Refusal {
-    let name = shown(name);
-    Refusal { code: "MODULE_NOT_ADDED", message: format!("lf.json connects {name}, and no module of that name is installed or built into this listen-fire. Run listen-fire add {name}.") }
+/// What follows the checker's own "unknown adapter" diagnostic when the name could be a
+/// module from the registry. A hint, not a finding: it is true whether or not the name is.
+pub fn add_hint(adapter: &str, module: &str) -> String {
+    format!("If {} is a module from the registry, run listen-fire add {}.", shown(adapter), shown(module))
 }
 
 /// Every lock entry verified, plus a warning for each folder the lock does not name.
@@ -1788,11 +1788,9 @@ mod tests {
     }
 
     #[test]
-    fn a_module_never_added_says_to_run_add_and_prints_its_name_escaped() {
-        let refusal = not_added("@acme/crm");
-        assert_eq!(refusal.code, "MODULE_NOT_ADDED");
-        assert_eq!(refusal.message, "lf.json connects @acme/crm, and no module of that name is installed or built into this listen-fire. Run listen-fire add @acme/crm.");
-        assert!(!not_added("x\ny").message.contains('\n'));
+    fn the_add_hint_says_if_and_prints_its_names_escaped() {
+        assert_eq!(add_hint("airtable", "@lf/airtable"), "If airtable is a module from the registry, run listen-fire add @lf/airtable.");
+        assert!(!add_hint("x\ny", "@lf/x\ny").contains('\n'));
     }
 
     #[test]

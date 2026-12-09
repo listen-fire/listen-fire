@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 use movement_checker::host::native::NativeZones;
+use movement_checker::codes::IMPORT_UNKNOWN;
 use movement_checker::{CheckOptions, Severity};
 use movement_parser::ast::Program;
 use movement_parser::catalog::helpers::position_key;
@@ -61,6 +62,9 @@ pub struct FileDiagnostic {
     pub severity: &'static str,
     /// The exact rewrite that resolves it, when the checker offers one.
     pub fix: Option<Js>,
+    /// What to try when the diagnostic may mean a module was never added; not part of the
+    /// diagnostic's own text.
+    pub hint: Option<String>,
 }
 
 /// Every diagnostic one file has. A file that does not parse has one, its parse refusal.
@@ -80,14 +84,20 @@ pub fn check_parsed(file: &MovementFile, parsed: &Result<Program, ParseError>, c
             message: refused.message.clone(),
             severity: "error",
             fix: None,
+            hint: None,
         }]);
     }
+    let addable = parsed.as_ref().map(crate::externals::addable_adapters).unwrap_or_default();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
     let diagnostics = movement_checker::check_source(&file.source, catalog, options)
         .map_err(|refusal| format!("the Rust checker refused {}: {}", file.path.display(), refusal.message))?;
     Ok(diagnostics
         .into_iter()
         .map(|d| FileDiagnostic {
+            hint: (d.code == IMPORT_UNKNOWN)
+                .then(|| addable.iter().find(|a| d.message == a.unknown_message()))
+                .flatten()
+                .map(crate::externals::Addable::hint),
             line: d.span.start.line,
             column: d.span.start.col,
             end_line: d.span.end.line,
@@ -502,8 +512,13 @@ fn is_type_descriptor(descriptor: &Js) -> bool {
 }
 
 /// A diagnostic of the file at `path`, as `check` prints it.
+/// Its hint, when it has one, is the line under it.
 pub fn diagnostic_line(path: &std::path::Path, d: &FileDiagnostic) -> String {
-    format!("{}:{}:{} {} {} {}", path.display(), d.line, d.column, d.severity, d.code, d.message)
+    let line = format!("{}:{}:{} {} {} {}", path.display(), d.line, d.column, d.severity, d.code, d.message);
+    match &d.hint {
+        Some(hint) => format!("{line}\n{hint}"),
+        None => line,
+    }
 }
 
 /// A missing credential, as `check` words it.
@@ -520,23 +535,13 @@ fn installed_line(f: &Finding) -> String {
     format!("{}: {warning}{} ({})", LOCK_FILE, f.refusal.message, f.refusal.code)
 }
 
-/// The modules the project's programs connect that were never added. Whatever cannot be
-/// read here (a lock, a program) is left to the checks that follow, which name it.
-fn modules_never_added(project: &Project) -> Vec<crate::installed::Refusal> {
-    let (Ok(externals), Ok(files)) = (scan_externals(project), scan_movements(project)) else {
-        return Vec::new();
-    };
-    crate::externals::modules_not_added(&externals, &Parsed::each(&files, &[]))
-}
-
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
 /// Then the waiting runs whose `fire` would fail against these files, as
 /// warnings (never an error: the exit code is the files'). `store` is the
 /// project's store as the other commands name it; it is read, never created.
 pub async fn run(project: &Project, json: bool, store: Result<crate::backend::StoreSpec, String>, out: &mut impl Write) -> Result<i32, String> {
     // Read before anything scans the project's modules, which stops on a lock it cannot read.
-    let mut installed = check_installed(&project.root);
-    installed.extend(modules_never_added(project).into_iter().map(|refusal| Finding { refusal, severity: InstalledSeverity::Error }));
+    let installed = check_installed(&project.root);
     let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
     if json {
         if installed_errors > 0 {
