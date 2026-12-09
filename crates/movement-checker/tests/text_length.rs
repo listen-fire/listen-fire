@@ -3,88 +3,9 @@
 //! argument check leaves a list to it), with the author's own argument in
 //! the remedy and a fix that renames the callee alone.
 
-use movement_checker::{CheckOptions, Diagnostic, check_source};
-use movement_parser::catalog::types::CatalogSnapshot;
-
-const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
-  "Order":{"properties":{"Amount":"number","Note":"text","Data":"json","Scores":{"kind":"list","of":"number"},"Tags":{"kind":"list","of":"text"},
-    "MaybeTags":{"kind":"maybeAbsent","of":{"kind":"list","of":"text"}},"Status":{"kind":"enum","options":["open","paid"]}},"edges":{"Items":{"target":"Order"}}}},
-  "collections":{"Orders":{"target":"Order","listenable":true,"delivery":"connection"}},"writableRoots":{}}}}
-},"credentials":{},"plugins":{}}"#;
-
-const PRELUDE: &str = "import { shop } from adapters\nco = connect shop\n";
-const PARAMS: &str = "t: <text>, n: <number>, xs: <number[]>, ys: <text[]>, rs: <{ a: number }[]>, ls: <text[][]>, j: <json>";
-
-/// What a place that is not the one under test says of itself. `Orders`
-/// is listenable, so a listen's and a wait's rules on their WHERE are
-/// reached.
-const UNRELATED: [&str; 2] = ["MOV_LAZY_RETIRED", "MOV_WRITE_READ_ONLY_EDGE"];
-
-fn options() -> CheckOptions<'static> {
-    CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }
-}
-
-fn told(source: &str) -> Vec<Diagnostic> {
-    let found = check_source(source, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}"));
-    found.into_iter().filter(|d| !UNRELATED.contains(&d.code.as_str())).collect()
-}
-
-fn slot(body: &str) -> String {
-    format!("{PRELUDE}function go({PARAMS}) {{\n{body}\n  return 1\n}}\n")
-}
-
-/// Each place a walk is written: an ordinary slot, then every kind of block head.
-fn places(walk: &str) -> Vec<(&'static str, String)> {
-    let f = |body: String| format!("{PRELUDE}function go(n: <number>) {{\n{body}\n  return 1\n}}\n");
-    vec![
-        ("slot", f(format!("  x = {walk}"))),
-        ("listen", format!("{PRELUDE}listen to {walk} fire Took {{\n  return 1\n}}\n")),
-        ("await", f(format!("  r = await {walk}"))),
-        ("block statement", f(format!("  {walk} {{\n    x = 1\n  }}"))),
-        ("block value", f(format!("  b = {walk} {{\n    return 1\n  }}"))),
-        ("lazy", f(format!("  l = lazy {walk}\n  c = count(l)"))),
-        ("graph walk", f(format!("  g = graph {{ os: {walk} }}"))),
-        ("write target", f(format!("  v = write {walk} {{ Note: \"x\" }}"))),
-    ]
-}
-
-/// `source` with the diagnostic's fix made: lines and columns from 1,
-/// columns in UTF-16 units.
-fn applied(source: &str, d: &Diagnostic) -> String {
-    let fix = d.fix.as_ref().unwrap_or_else(|| panic!("no fix: {d:?}"));
-    let units: Vec<u16> = source.encode_utf16().collect();
-    let mut starts = vec![0usize];
-    starts.extend(units.iter().enumerate().filter(|(_, u)| **u == u16::from(b'\n')).map(|(i, _)| i + 1));
-    let offset = |at: &serde_json::Value| starts[at["line"].as_u64().unwrap() as usize - 1] + at["col"].as_u64().unwrap() as usize - 1;
-    let mut edits: Vec<(usize, usize, &str)> = fix["edits"].as_array().unwrap().iter().map(|e| (offset(&e["span"]["start"]), offset(&e["span"]["end"]), e["text"].as_str().unwrap())).collect();
-    edits.sort_by_key(|(from, _, _)| std::cmp::Reverse(*from));
-    let mut result = units;
-    for (from, to, text) in edits {
-        result.splice(from..to, text.encode_utf16());
-    }
-    String::from_utf16(&result).unwrap()
-}
-
-fn is_safe(d: &Diagnostic) -> bool {
-    d.fix.as_ref().is_some_and(|fix| fix.get("safe") == Some(&serde_json::Value::Bool(true)))
-}
-
-/// What the fix replaces: the callee, and only it.
-fn replaced(source: &str, d: &Diagnostic) -> Vec<String> {
-    let fix = d.fix.as_ref().unwrap_or_else(|| panic!("no fix: {d:?}"));
-    let lines: Vec<&str> = source.split('\n').collect();
-    fix["edits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            let (start, end) = (&e["span"]["start"], &e["span"]["end"]);
-            assert_eq!(start["line"], end["line"]);
-            let line: Vec<u16> = lines[start["line"].as_u64().unwrap() as usize - 1].encode_utf16().collect();
-            String::from_utf16(&line[start["col"].as_u64().unwrap() as usize - 1..end["col"].as_u64().unwrap() as usize - 1]).unwrap()
-        })
-        .collect()
-}
+#[path = "support/places.rs"]
+mod places;
+use places::*;
 
 const MESSAGE: &str = "`Text.length` takes text; a list's length is `count";
 const MESSAGE_UNQUOTED: &str = "`Text.length` takes text; a list is counted with `count`";
