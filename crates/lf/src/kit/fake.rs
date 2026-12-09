@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
@@ -17,6 +17,28 @@ use super::facts::Facts;
 
 /// The most lines of what a fake printed that the kit keeps to show.
 const KEPT_LINES: usize = 200;
+/// The longest line the kit reads from a fake at once; before `listening`, a longer one fails the start.
+const LONGEST_LINE: usize = 64 * 1024;
+/// How long a fake whose output ended before `listening` has to exit before the kit stops it.
+const EXITS_WITHIN: Duration = Duration::from_secs(1);
+
+/// One line a fake printed, decoded lossily: a fake may print bytes that are not UTF-8.
+enum Printed {
+    Line(String),
+    /// More than `LONGEST_LINE` bytes with no line end; the bytes read so far.
+    TooLong(String),
+    Ended,
+}
+
+async fn next_printed(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Printed {
+    let mut bytes = Vec::new();
+    match (&mut *reader).take(LONGEST_LINE as u64).read_until(b'\n', &mut bytes).await {
+        Ok(0) | Err(_) => Printed::Ended,
+        Ok(_) if bytes.ends_with(b"\n") => Printed::Line(String::from_utf8_lossy(&bytes).trim_end_matches(['\r', '\n']).to_string()),
+        Ok(_) if bytes.len() < LONGEST_LINE => Printed::Line(String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(_) => Printed::TooLong(String::from_utf8_lossy(&bytes).into_owned()),
+    }
+}
 
 pub struct Fake {
     /// `http://127.0.0.1:<port>`
@@ -57,10 +79,17 @@ impl Drop for Drain {
 }
 
 fn drained(output: impl AsyncRead + Unpin + Send + 'static, said: Said) -> Drain {
+    drained_from(BufReader::new(output), said)
+}
+
+/// Reads to the end whatever the fake prints, a line too long kept in pieces.
+fn drained_from(mut output: BufReader<impl AsyncRead + Unpin + Send + 'static>, said: Said) -> Drain {
     Drain(tokio::spawn(async move {
-        let mut lines = BufReader::new(output).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            said.push(line);
+        loop {
+            match next_printed(&mut output).await {
+                Printed::Line(line) | Printed::TooLong(line) => said.push(line),
+                Printed::Ended => break,
+            }
         }
     }))
 }
@@ -100,6 +129,12 @@ impl Fake {
     }
 }
 
+/// Why a fake printed no `listening <url>`.
+enum Before {
+    Ended,
+    TooLong,
+}
+
 pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> {
     let (program, args) = facts.fake.split_first().ok_or("the module's fake command is empty")?;
     let mut command = Command::new(program);
@@ -109,35 +144,48 @@ pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> 
     let mut child = command.spawn().map_err(|e| format!("cannot start the fake ({}): {e}", facts.fake.join(" ")))?;
     let said = Said::default();
     let stderr = drained(child.stderr.take().ok_or("the fake has no error output to read")?, said.clone());
-    let stdout = child.stdout.take().ok_or("the fake has no output to read")?;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("the fake has no output to read")?);
     let listening = async {
         loop {
-            match lines.next_line().await {
-                Ok(Some(line)) => match line.strip_prefix("listening ") {
+            match next_printed(&mut stdout).await {
+                Printed::Line(line) => match line.strip_prefix("listening ") {
                     Some(url) => return Ok(url.trim().to_string()),
                     None => said.push(line),
                 },
-                Ok(None) | Err(_) => return Err(()),
+                Printed::TooLong(start) => {
+                    said.push(start);
+                    return Err(Before::TooLong);
+                }
+                Printed::Ended => return Err(Before::Ended),
             }
         }
     };
+    let shown = |said: &Said| {
+        let text = said.text();
+        if text.is_empty() { String::new() } else { format!("; it said:\n{text}") }
+    };
     let url = match tokio::time::timeout(limit, listening).await {
         Ok(Ok(url)) => url,
-        Ok(Err(())) => {
-            let status = child.wait().await.ok().and_then(|s| s.code()).map_or("no status".to_string(), |code| format!("status {code}"));
+        Ok(Err(Before::Ended)) => {
+            // A fake whose output ended may still run (it sent its output elsewhere): it is given a moment to exit, then stopped.
+            let exited = tokio::time::timeout(EXITS_WITHIN, child.wait()).await;
+            kill_group(&child);
+            let Ok(status) = exited else {
+                return Err(format!("the fake's output ended before it printed \"listening <url>\"; the kit stopped it{}", shown(&said)));
+            };
+            let status = status.ok().and_then(|s| s.code()).map_or("no status".to_string(), |code| format!("status {code}"));
             // Its error output may still be arriving.
             let mut stderr = stderr;
             let _ = tokio::time::timeout(Duration::from_millis(200), &mut stderr.0).await;
-            let text = said.text();
-            let shown = if text.is_empty() { String::new() } else { format!("; it said:\n{text}") };
-            return Err(format!("the fake exited ({status}) before printing \"listening <url>\"{shown}"));
+            return Err(format!("the fake exited ({status}) before printing \"listening <url>\"{}", shown(&said)));
+        }
+        Ok(Err(Before::TooLong)) => {
+            kill_group(&child);
+            return Err(format!("the fake printed a line longer than 64 KiB before \"listening <url>\"; the kit stopped it{}", shown(&said)));
         }
         Err(_) => {
             kill_group(&child);
-            let text = said.text();
-            let shown = if text.is_empty() { String::new() } else { format!("; it said:\n{text}") };
-            return Err(format!("the fake did not print \"listening <url>\" within {} ms{shown}", limit.as_millis()));
+            return Err(format!("the fake did not print \"listening <url>\" within {} ms{}", limit.as_millis(), shown(&said)));
         }
     };
     let fails = |why: String| {
@@ -151,7 +199,7 @@ pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> 
         None => format!("{}://{host}", parsed.scheme()),
     };
     let path = parsed.path().trim_end_matches('/').to_string();
-    let stdout = drained(lines.into_inner().into_inner(), said.clone());
+    let stdout = drained_from(stdout, said.clone());
     Ok(Fake { origin, path, child, said, _drains: [stdout, stderr] })
 }
 
@@ -262,6 +310,38 @@ mod tests {
         let said = early.stopped().await.unwrap();
         assert!(said.starts_with("the fake exited (status 7) before the kit was done with it; it said:\n"), "{said}");
         assert!(said.contains("out of memory"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_fake_whose_output_ends_before_listening_fails_by_name_and_is_stopped() {
+        let file = std::env::temp_dir().join(format!("lf-kit-quiet-{}", uuid::Uuid::new_v4()));
+        let script = format!("echo $$ > {}; exec sleep 30 > /dev/null", file.display());
+        let started = std::time::Instant::now();
+        let error = start_fake(&facts_running(&["sh", "-c", &script]), Duration::from_secs(20)).await.err().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "the kit waited on a fake whose output had ended");
+        assert!(error.contains("the fake's output ended before it printed \"listening <url>\""), "{error}");
+        gone_within_a_second(std::fs::read_to_string(&file).unwrap().trim()).await;
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[tokio::test]
+    async fn a_fake_that_prints_a_line_that_is_not_utf8_before_listening_is_still_reached() {
+        let fake = start_fake(&facts_running(&["sh", "-c", "printf 'caf\\351 ready\\n'; echo listening http://127.0.0.1:4567; sleep 30"]), Duration::from_secs(10)).await.unwrap();
+        assert_eq!(fake.origin, "http://127.0.0.1:4567");
+        fake.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_fake_that_prints_a_line_that_is_not_utf8_after_listening_stays_alive() {
+        let fake = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:1; sleep 0.2; printf '\\351\\n'; sleep 0.2; echo more; echo more >&2; sleep 30"]), Duration::from_secs(10)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(fake.stopped().await, None, "the fake died after a line that is not UTF-8");
+    }
+
+    #[tokio::test]
+    async fn a_fake_that_prints_a_line_too_long_before_listening_fails_by_name() {
+        let error = start_fake(&facts_running(&["sh", "-c", "head -c 70000 /dev/zero | tr '\\0' a; echo; echo listening http://127.0.0.1:1; sleep 30"]), Duration::from_secs(10)).await.err().unwrap();
+        assert!(error.contains("the fake printed a line longer than 64 KiB before \"listening <url>\""), "{error}");
     }
 
     #[tokio::test]
