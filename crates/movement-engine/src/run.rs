@@ -1123,6 +1123,12 @@ impl Run<'_> {
         for (param, arg) in movement.params.iter().zip(args) {
             let descriptor = env::decode(arg)
                 .map_err(|e| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("the argument for '{}' of '{}' does not read: {e}", param.name, movement.name))))?;
+            if crate::park::text(crate::park::at(&descriptor, "kind")) == Some("event") {
+                return Err(Stop::Thrown(Failure::engine(
+                    "MOVENG_FIRE_MISFIT",
+                    format!("the argument for '{}' of '{}' is the event, and a run started from arguments has none", param.name, movement.name),
+                )));
+            }
             movement_scope.declare(param.name.clone(), self.rehydrate_alone(&descriptor).await?);
         }
         Ok(movement_scope)
@@ -2053,9 +2059,11 @@ impl Run<'_> {
             Ask::ScopedExists { expr } => {
                 let Expression::Exists { steps, where_ } = &expr else { unreachable!("the evaluator asks for EXISTS only") };
                 let subject = match subject.expect("a scoped read is asked only of a scoped evaluation") {
+                    // A run started from arguments has no source: the walk
+                    // goes through the graph the record was landed in.
                     Scoped::Landed(landed) => {
-                        let source = self.source.borrow().clone().expect("the event is seeded before the body runs");
-                        Binding::Landed(Rc::new(crate::bindings::Landed::new(landed.position().clone(), None, source.read.clone())))
+                        let read = self.source.borrow().as_ref().map_or_else(|| landed.read.clone(), |source| source.read.clone());
+                        Binding::Landed(Rc::new(crate::bindings::Landed::new(landed.position().clone(), None, read)))
                     }
                     Scoped::Emission(emission) => Binding::Extracted { emission: emission.clone(), root: false, id: crate::bindings::Identity::new() },
                     Scoped::Binding(binding) => binding.clone(),

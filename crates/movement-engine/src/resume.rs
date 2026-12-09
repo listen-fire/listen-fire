@@ -936,6 +936,9 @@ impl Run<'_> {
         Box::pin(async move {
             let malformed = |what: &str| runtime(format!("the parked state holds {what}"));
             Ok(match text(at(descriptor, "kind")) {
+                // Every read of the event goes through the run's source: one
+                // held where the run has none would be read off nothing.
+                Some("event") if self.source.borrow().is_none() => return Err(runtime("the run is handed a value that holds the event, and this run has none".into())),
                 Some("event") => Binding::Event,
                 Some("handle") => {
                     // A numbered one is the ONE handle every `handleRef` to it

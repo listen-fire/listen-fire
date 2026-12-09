@@ -92,6 +92,8 @@ struct World {
     lair: Vec<String>,
     /// Titles whose creation the world refuses.
     refused: Vec<String>,
+    /// The notes with a comment on them, by id.
+    commented: Vec<String>,
 }
 
 impl World {
@@ -161,6 +163,20 @@ impl Adapters for World {
                 ))
             }
             "describe" => AdapterReply::ok(Data::Null),
+            // A note's comments: one, on each note commented on.
+            "getRelated" if call.args.get("fieldId").and_then(Data::as_text) == Some("Comments") => {
+                let note = call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("recordId")).and_then(Data::as_text).unwrap_or_default().to_string();
+                let comments = self.commented.iter().filter(|commented| **commented == note).map(|_| {
+                    Data::map([(
+                        "position",
+                        Data::map([
+                            ("recordType", Data::text("Reply")),
+                            ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(format!("comment-on-{note}"))), ("data", Data::map([("Body", Data::text("hi"))]))])),
+                        ]),
+                    )])
+                });
+                AdapterReply::ok(Data::List(comments.collect()))
+            }
             // The monster's lair: its notes, their fields on the landing.
             "getRelated" => {
                 let lair = if self.lair.is_empty() { vec!["note-lair".to_string()] } else { self.lair.clone() };
@@ -2678,10 +2694,10 @@ fn a_fired_run_stands_on_the_arguments_it_was_sent() {
     assert_eq!(decided(&source, args), vec!["Dragon slain"]);
 }
 
-/// A run started from arguments has no trigger: an argument that says it
-/// is the trigger, fired on, fails the run rather than the engine.
+/// A run started from arguments has no event: an argument that says it is
+/// the event misfits as the run is entered, before the body runs.
 #[test]
-fn a_fire_of_the_trigger_in_a_run_with_no_event_fails_the_run() {
+fn an_argument_that_is_the_event_misfits_a_run_with_no_event() {
     let source = with_records("  fire decide(monster, \"slain\")\n");
     assert_eq!(errors(&source), vec![]);
     let mut asked = RunInput::new(&source, Event::new("world", Data::Null), NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap());
@@ -2691,7 +2707,49 @@ fn a_fire_of_the_trigger_in_a_run_with_no_event_fails_the_run() {
     serves.push("runs.fire");
     let outcome = wire.drive_serving(&asked, Entry::Run, &serves);
     let (code, message) = failed(&outcome);
-    assert_eq!(code.as_deref(), Some("MOVENG_RUNTIME"), "{message}");
-    assert!(message.contains("trigger"), "{message}");
+    assert_eq!(code.as_deref(), Some("MOVENG_FIRE_MISFIT"), "{message}");
+    assert!(message.contains("'monster' of 'm' is the event, and a run started from arguments has none"), "{message}");
     assert!(wire.args_of("runs.fire").is_empty());
+}
+
+/// The event held inside an argument (a record value) fails the run as it
+/// is read, rather than the engine when the body reads it.
+#[test]
+fn the_event_held_inside_an_argument_fails_a_run_with_no_event() {
+    let source = with_records("  name = monster.Name\n");
+    assert_eq!(errors(&source), vec![]);
+    let mut asked = RunInput::new(&source, Event::new("world", Data::Null), NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap());
+    let held = o(vec![("kind", json!("record")), ("binding", o(vec![("kind", json!("event"))]))]);
+    asked.args = Some(vec![o(vec![("kind", json!("recordValue")), ("value", held)])]);
+    let outcome = Wire::new(WireWorld::default(), |_, _| None).drive_serving(&asked, Entry::Run, &Hosts::new().serves());
+    let (code, message) = failed(&outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_RUNTIME"), "{message}");
+    assert!(message.contains("holds the event, and this run has none"), "{message}");
+}
+
+/// The monster, as a fire sends it: a record of `game`, which names its system.
+fn the_monster() -> Json {
+    o(vec![
+        ("kind", json!("sourcePosition")),
+        ("position", o(vec![("recordType", json!("Monster")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!("m1")), ("data", o(vec![("Name", json!("Dragon")), ("Slayer", json!("Ada"))]))]))])),
+        ("read", o(vec![("instanceName", json!("game")), ("instance", o(vec![("name", json!("game")), ("adapterSlug", json!("world"))]))])),
+    ])
+}
+
+/// A hop's WHERE walks a rootless EXISTS off each landing through the graph
+/// the landing came from: a run started from arguments has no event's graph
+/// to walk it through, and keeps the notes an event's run keeps.
+#[test]
+fn a_fired_run_walks_with_a_rootless_exists() {
+    let source = movement("", "  monster-[n:Lair WHERE exists(-[:Comments]->)]-> {\n    write game-[:notes]-> { Title: n.Title }\n  }\n");
+    assert_eq!(errors(&source), vec![]);
+    let world = || World { lair: vec!["note-1".into(), "note-2".into()], commented: vec!["note-2".into()], ..World::default() };
+    let mut by_event = world();
+    finished(block_on(run(&mut Hosts::new().adapters(&mut by_event), &input(&source))));
+    let mut fired = input(&source);
+    fired.args = Some(vec![the_monster()]);
+    let mut by_args = world();
+    finished(block_on(run(&mut Hosts::new().adapters(&mut by_args), &fired)));
+    assert_eq!(titles(&by_event), vec!["Cave"], "the event's run keeps the one note commented on");
+    assert_eq!(titles(&by_args), titles(&by_event));
 }
