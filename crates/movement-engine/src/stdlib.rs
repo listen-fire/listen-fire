@@ -309,6 +309,10 @@ fn date_extreme(list: &Js, latest: bool) -> Js {
     };
     let mut best: Option<(f64, Js)> = None;
     for member in members {
+        // A boolean is no date, though the epoch reading takes it for 0 or 1.
+        if matches!(member, Js::Bool(_)) {
+            continue;
+        }
         let Some(at) = crate::filter::to_epoch_ms(&member) else { continue };
         let better = best.as_ref().is_none_or(|(held, _)| if latest { at > *held } else { at < *held });
         if better {
@@ -1280,6 +1284,11 @@ mod tests {
         same(call("datetime.latest", vec![ties()]), s("2026-03-01T00:00:00Z"));
         // Anything not a list is one member.
         same(call("date.latest", vec![s("2026-05-05")]), s("2026-05-05"));
+        // A boolean is no date: the epoch reading would take it for 0 or 1.
+        for fold in ["date.earliest", "date.latest", "datetime.earliest", "datetime.latest"] {
+            same(call(fold, vec![list(vec![Js::Bool(true), Js::Bool(false)])]), Js::Null);
+            same(call(fold, vec![list(vec![Js::Bool(false), s("2026-03-13"), Js::Bool(true)])]), s("2026-03-13"));
+        }
     }
 
     /// Members are compared as instants, a date as midnight UTC: 23:30 at
