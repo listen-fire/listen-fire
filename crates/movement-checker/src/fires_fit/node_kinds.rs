@@ -41,6 +41,14 @@ impl Kind {
 
 #[derive(PartialEq)]
 pub(crate) struct NodeKinds {
+    /// The node's own name: a parameter retyped to another node is a change.
+    pub name: String,
+    /// Each field as written (name, type, may be missing), `extends` folded
+    /// in, exactly as parsed. None where any field (or nested node's field)
+    /// names a type declared elsewhere (a node, a `type`, an import, a brand,
+    /// a type borrowed from a system): such a node has no exact reading, for
+    /// a record of a system meets it by the declared types, not by kinds.
+    pub written: Option<Vec<(String, String, bool)>>,
     /// Each field: its name, its kind, and whether it may be missing or null.
     pub fields: Vec<(String, Kind, bool)>,
     /// Each nested node: a key that holds an object, or a list of them.
@@ -95,7 +103,16 @@ fn node(name: &str, scope: &Rc<Scope>, library: &dyn Fn(&str) -> Option<String>,
         Some(base) if depth < 16 => Some(node(&base.name, &owner, library, depth + 1)?),
         Some(_) => return None,
     };
-    Some(of(&shape.root, base, &owner.enums))
+    let mut kinds = of(&shape.root, base, &owner);
+    kinds.name = shape.name.clone();
+    Some(kinds)
+}
+
+/// The scalar types the language itself names; a field written as one of
+/// these refers to nothing declared elsewhere (unless the file redeclares
+/// the name, which is then a declaration).
+fn is_built_in(written: &str, scope: &Scope) -> bool {
+    matches!(written, "text" | "number" | "boolean" | "date" | "datetime" | "file" | "json") && !scope.shapes.contains_key(written) && !scope.enums.contains_key(written) && !scope.imports.contains_key(written)
 }
 
 /// `FileScope::shape`: the declaration and the file that declares it.
@@ -110,15 +127,26 @@ fn shape(scope: &Rc<Scope>, name: &str, library: &dyn Fn(&str) -> Option<String>
 
 /// `PayloadNode::of`: a field or nested node the base declares is replaced
 /// by one of the same name.
-fn of(node: &ShapeNode, base: Option<NodeKinds>, enums: &HashMap<String, Vec<String>>) -> NodeKinds {
-    let mut out = base.unwrap_or(NodeKinds { fields: Vec::new(), children: Vec::new() });
+fn of(node: &ShapeNode, base: Option<NodeKinds>, scope: &Scope) -> NodeKinds {
+    let enums = &scope.enums;
+    let mut out = base.unwrap_or(NodeKinds { name: node.name.clone(), written: Some(Vec::new()), fields: Vec::new(), children: Vec::new() });
     for field in &node.fields {
         out.fields.retain(|(name, ..)| *name != field.name);
         out.fields.push((field.name.clone(), Kind::of(&field.type_, enums), field.nullable == Some(true)));
+        let exact = is_built_in(&field.type_, scope).then(|| (field.name.clone(), field.type_.clone(), field.nullable == Some(true)));
+        out.written = out.written.take().and_then(|mut written| {
+            written.retain(|(name, ..)| *name != field.name);
+            written.push(exact?);
+            Some(written)
+        });
     }
     for child in &node.children {
         out.children.retain(|(name, _)| *name != child.name);
-        out.children.push((child.name.clone(), of(child, None, enums)));
+        let nested = of(child, None, scope);
+        if nested.written.is_none() {
+            out.written = None;
+        }
+        out.children.push((child.name.clone(), nested));
     }
     out
 }

@@ -528,8 +528,8 @@ enum Reading<'w> {
     /// A value's type (`Takes`): an option set by its options, whatever the
     /// `type` that declares them is called.
     Value(Takes),
-    /// A declared node, by its fields' kinds (its bases and its file's
-    /// imports read in).
+    /// A declared node whose fields are all plain built in types: its name,
+    /// its fields as written and its kinds (its bases read in).
     Node(&'w NodeKinds),
     /// A record of one system: its address as the engine compares two, and
     /// the record type (and the type it narrows) the checker gives it.
@@ -550,7 +550,7 @@ fn reading<'w>(written: &'w WrittenParam, typed: Option<&ClosureParam>, catalog:
     }
     let pos = param.plane.pos.as_deref()?;
     if a_declared_nodes_root(pos) {
-        return written.node.as_ref().map(Reading::Node);
+        return written.node.as_ref().filter(|node| node.written.is_some()).map(Reading::Node);
     }
     match as_the_engine_addresses(pos, catalog) {
         Position::Position(p) if p.instance.declared.is_none() => {

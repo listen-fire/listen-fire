@@ -808,7 +808,10 @@ pub(crate) fn as_the_engine_addresses(position: &Position, catalog: &CatalogSnap
             false => as_the_engine_reads(value).map(|value| (name.clone(), value)),
         });
         let args: Option<Vec<(String, String)>> = read.collect();
-        let credential = address.credential.clone().filter(|credential| !matches!(crate::slots::expression_of_text(credential), Ok(Expression::Static { .. })));
+        let credential = address.credential.clone().filter(|credential| {
+            // A name the engine reads (`unwrap_credential_arg`, so `true`, `false` and `null` among them) is kept; so is anything not plainly a literal, in doubt; a literal that names none is no credential.
+            movement_parser::catalog::helpers::unwrap_credential_arg(credential).is_some() || !matches!(crate::slots::expression_of_text(credential), Ok(Expression::Static { .. }))
+        });
         if args.as_ref() == Some(&address.args) && credential == address.credential {
             return instance.clone();
         }

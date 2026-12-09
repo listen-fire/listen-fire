@@ -15,13 +15,16 @@ const ADAPTERS: &str = r#"{"crm":{"canFire":false,"constructionArgs":[{"name":"r
     "Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["lead","won"],"open":{}}},"edges":{}},
     "Person":{"properties":{"Name":"text"},"edges":{}}},
     "collections":{"Companies":{"target":"Company"},"People":{"target":"Person"}},
-    "writableRoots":{}}}}}"#;
+    "writableRoots":{}}}},
+    "keyed":{"canFire":false,"constructionArgs":[{"name":"key","kind":"credential","required":false}],"schemas":{
+    "true":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{}},
+    "false":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{}}}}}"#;
 
 /// Two lines, so a test's own text starts on line 3.
-const HEAD: &str = "import { crm as crm_module } from adapters\nc = connect crm_module\n";
+const HEAD: &str = "import { crm as crm_module, keyed as keyed_module } from adapters\nc = connect crm_module\n";
 
 fn catalog(files: Json) -> Json {
-    json!({ "adapters": serde_json::from_str::<Json>(ADAPTERS).unwrap(), "credentials": {}, "plugins": {}, "files": files })
+    json!({ "adapters": serde_json::from_str::<Json>(ADAPTERS).unwrap(), "credentials": {"true": {"adapters": ["keyed"]}, "false": {"adapters": ["keyed"]}}, "plugins": {}, "files": files })
 }
 
 fn with_head(text: &str) -> String {
@@ -515,9 +518,10 @@ fn a_node_the_run_built_meets_a_node_whose_field_went_from_text_to_date() {
     // (With a field that may be missing added, so that the node changed.)
     let answer = a_built_node_meets("  Name: <date>\n  Note: <text | null>\n");
     assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 0), "{answer:#}");
-    // Alone, the engine reads it as it did: no change at all.
+    // Alone, the node still changed (a record of a system would be held to the
+    // exact field types), so it is judged, and the built node fits by kind.
     let answer = a_built_node_meets("  Name: <date>\n");
-    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 1), "{answer:#}");
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 0), "{answer:#}");
 }
 
 #[test]
@@ -825,4 +829,81 @@ fn a_landing_on_a_node_the_run_built_is_unjudged_against_a_node() {
         let answer = ask(waiting(old, vec![at(10, 3)]), Some(&now(body)), json!({}));
         assert_eq!(verdict(&answer), UNJUDGED, "{body}: {answer:#}");
     }
+}
+
+// ── fix round 4: a declared node is "the same" only where it is read exactly ──
+
+/// A run of `Go` reads a Company of `c` and fires `Decide(co)`, which takes a
+/// `<Deal>`; `extra` is declared in both texts, `was` and `is` are `Deal`'s body.
+fn a_company_meets_deal(extra: &str, was: &str, is: &str) -> Json {
+    let text = |deal: &str| format!("{extra}node Deal {{\n{deal}}}\nfunction Decide(d: <Deal>) {{ }}\nfunction Go() {{\n  e = connect crm_module {{ region: \"eu\" }}\n  e-[co:Companies]-> {{\n    fire Decide(co)\n  }}\n}}\n");
+    let line = extra.matches('\n').count() + was.matches('\n').count() + 9;
+    ask(waiting(&text(was), vec![at(line, 5)]), Some(&text(is)), json!({}))
+}
+
+#[test]
+fn a_node_field_that_went_from_text_to_date_is_a_change() {
+    let answer = a_company_meets_deal("", "  Name: <text>\n", "  Name: <date>\n");
+    // The engine holds a system's record to the exact field types: text into
+    // date is refused.
+    assert_eq!((verdict(&answer), unchanged(&answer)), (REFUSED, 0), "{answer:#}");
+}
+
+#[test]
+fn a_node_whose_field_names_another_node_is_never_unchanged() {
+    let both = "node Person {\n  Name: <text>\n}\n";
+    let deal = "  Name: <text>\n  Owner: <Person | null>\n";
+    let answer = a_company_meets_deal(both, deal, deal);
+    // Judged in full, which holds the record to the declared field types.
+    assert_eq!((verdict(&answer), unchanged(&answer)), (REFUSED, 0), "{answer:#}");
+}
+
+#[test]
+fn a_node_whose_field_names_a_type_alias_is_never_unchanged() {
+    let both = "type Stage = <\"lead\" | \"won\">\n";
+    let deal = "  Name: <text>\n  Stage: <Stage | null>\n";
+    let answer = a_company_meets_deal(both, deal, deal);
+    // Judged in full: the nullable field may be missing, so the record fits.
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 0), "{answer:#}");
+}
+
+#[test]
+fn a_node_with_only_plain_fields_written_identically_is_unchanged() {
+    let deal = "  Name: <text>\n  Amount: <number | null>\n";
+    let answer = a_company_meets_deal("", deal, deal);
+    assert_eq!(unchanged(&answer), 1, "{answer:#}");
+}
+
+#[test]
+fn a_node_that_became_nullable_in_one_field_is_a_change() {
+    let answer = a_company_meets_deal("", "  Name: <text>\n", "  Name: <text | null>\n");
+    assert_eq!(unchanged(&answer), 0, "{answer:#}");
+}
+
+#[test]
+fn a_node_renamed_with_the_same_fields_is_a_change() {
+    let old = "node Deal {\n  Name: <text>\n}\nfunction Decide(d: <Deal>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide(co)\n  }\n}\n";
+    let now = "node Offer {\n  Name: <text>\n}\nfunction Decide(d: <Offer>) { }\n";
+    let answer = ask(waiting(old, vec![at(9, 5)]), Some(now), json!({}));
+    assert_eq!(unchanged(&answer), 0, "{answer:#}");
+}
+
+#[test]
+fn credentials_true_and_false_are_two_systems() {
+    let text = |key: &str| format!("k = connect keyed_module {{ key: {key} }}\nfunction Decide(co: <k-[:Companies]->>) {{ }}\nfunction Go() {{\n  k-[co:Companies]-> {{\n    fire Decide(co)\n  }}\n}}\n");
+    let answer = ask(waiting(&text("true"), vec![at(7, 5)]), Some(&text("false")), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (REFUSED, 0), "{answer:#}");
+    // The same name is the same system.
+    let same = ask(waiting(&text("true"), vec![at(7, 5)]), Some(&text("true")), json!({}));
+    assert_eq!(unchanged(&same), 1, "{same:#}");
+}
+
+#[test]
+fn a_date_argument_meets_a_text_parameter_of_a_changed_function() {
+    // The second parameter changes, so the short cut does not apply and the
+    // fire is judged in full: text, date and datetime are one kind to the run time.
+    let old = "function Decide(d: <text>, n: <number>) { }\nfunction Go(v: <date>) {\n  fire Decide(v, 1)\n}\n";
+    let now = "function Decide(d: <text>, n: <json>) { }\n";
+    let answer = ask(waiting(old, vec![at(5, 3)]), Some(now), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 0), "{answer:#}");
 }
