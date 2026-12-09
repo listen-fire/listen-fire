@@ -14,7 +14,8 @@
 //!    per distinct question.
 //!
 //! A run it cannot read (a root text that does not parse, a state that does
-//! not decode, a library the host did not supply) adds one to `unjudged` and
+//! not decode or that a resume would refuse, a library the host did not
+//! supply) adds one to `unjudged` and
 //! to `skipped`; it never fails the call. Nothing here writes anything.
 
 use std::collections::BTreeMap;
@@ -99,6 +100,10 @@ struct Question {
 
 /// `None`: the run cannot be read, so cannot be judged.
 fn question_of(run: &Waiting, catalog: &mut CatalogSnapshot) -> Option<Question> {
+    // A state a resume refuses before anything runs never reaches a fire.
+    if crate::park::version_refusal(&run.state).is_some() || crate::park::resume_refusal(&run.state).is_some() {
+        return None;
+    }
     let decoded = crate::env::decode(&run.state).ok()?;
     let root = movement_parser::stmt::parse_program(&form_of_text(&run.source), false).ok()?;
     // The run's libraries are the texts it is pinned to, whatever the project
@@ -309,6 +314,17 @@ mod tests {
         assert_eq!(questions.len(), 1, "only the readable run asks: {questions:?}");
         assert_eq!((&answer["compared"], &answer["unjudged"], &answer["skipped"]), (&json!(1), &json!(4), &json!(4)), "{answer}");
         assert_eq!(answer["findings"][0]["runs"], json!(["r5"]));
+    }
+
+    #[test]
+    fn a_state_a_resume_would_refuse_is_not_compared() {
+        let mut old_version = run("r1", FIRING);
+        old_version["state"] = wire(json!({ "version": 1, "address": "s0", "bindingName": null, "scopeChain": [] }));
+        let mut not_suspended = run("r2", FIRING);
+        not_suspended["state"] = wire(json!({ "version": 4, "address": "s0", "bindingName": null, "scopeChain": [], "suspended": false }));
+        let (answer, questions) = asking(vec![old_version, not_suspended], &finding_answer());
+        assert_eq!(questions, Vec::<String>::new());
+        assert_eq!(answer, json!({ "findings": [], "compared": 0, "unjudged": 2, "skipped": 2 }));
     }
 
     #[test]

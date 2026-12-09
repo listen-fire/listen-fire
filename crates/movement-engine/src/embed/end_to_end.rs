@@ -3848,8 +3848,10 @@ mod waiting_fires {
     fn a_state_the_engine_cannot_follow_reports_every_fire_of_the_text() {
         let source = movement_with(DECIDE_FN, "  fire Decide(\"first\")\n  await sleep(1h)\n  fire Decide(\"second\")\n");
         let parked = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  fire Decide(\"second\")\n");
+        // A call the address names with no frame for it: the analysis cannot
+        // follow it, though nothing a resume refuses up front is wrong with
+        // the state (a frame of an unknown kind is, so it is not compared).
         let mut state = plain(&waiting(&parked));
-        state["frames"] = json!([{ "kind": "unknown", "index": 0 }]);
         state["address"] = json!("s1.c0.s0");
         let state = ParkedState(wire(state));
         let gone = movement_with("", "  fire Decide(\"first\")\n  await sleep(1h)\n  fire Decide(\"second\")\n");
