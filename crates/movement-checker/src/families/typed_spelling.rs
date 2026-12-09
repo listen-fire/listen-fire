@@ -155,6 +155,8 @@ type WalkTo = MExpr;
 struct WalkScope {
     aliases: Vec<(String, WalkTo)>,
     hop: Option<WalkTo>,
+    /// The WHERE these brackets hold, as written.
+    where_: Option<At>,
 }
 
 impl WalkScope {
@@ -199,6 +201,7 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
                 }
                 scope.hop = Some(to_here);
                 if let Some(w) = &hop.where_ {
+                    scope.where_ = Some(w.at());
                     visit(w, Some(&scope), read, kind_of, out);
                 }
                 if let Some(config) = &hop.config {
@@ -217,7 +220,8 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
         }
         MExpr::Where { source, predicate, .. } => {
             visit(source, walk, read, kind_of, out);
-            visit(predicate, Some(&walk.cloned().unwrap_or_default()), read, kind_of, out);
+            let scope = WalkScope { where_: Some(predicate.at()), ..walk.cloned().unwrap_or_default() };
+            visit(predicate, Some(&scope), read, kind_of, out);
             return;
         }
         _ => {}
@@ -525,10 +529,13 @@ pub fn calls_retired(e: &MExpr) -> bool {
     retired || expression_children(e).into_iter().any(calls_retired)
 }
 
-/// Whether `e` calls anything, or walks: what keeps a WHERE from being
-/// handed to a module (`walks::is_pure_predicate`).
-fn calls_anything(e: &MExpr) -> bool {
-    matches!(e, MExpr::Call { .. } | MExpr::Path { .. }) || expression_children(e).into_iter().any(calls_anything)
+/// Whether a WHERE written as `text` is handed to the module that lists
+/// the records, as the walk rule decides (`walks::is_pure_predicate`).
+fn pushed_down(text: &str) -> bool {
+    movement_parser::expr::parse_expression(text)
+        .ok()
+        .and_then(|tree| movement_parser::lowering::lower_expression(&tree, text).ok())
+        .is_some_and(|lowered| crate::families::walks::is_pure_predicate(&lowered))
 }
 
 /// An expression a call can be dropped from around and still read as it
@@ -603,16 +610,18 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         };
         let (mut message, fix) = not_text(&taken, &one, &whole);
         let fix = fix.and_then(|(before, after, mut safe)| {
+            let (b, a) = wrap(&before, &after)?;
             // A part of a text is the one argument a module can be handed
-            // inside walk brackets (`walks::is_pure_predicate` admits the
-            // tree it lowers to, where no argument calls anything), where it
-            // builds the text; the rewrite is a call, which is the run's.
-            let handed_to_module = walk.is_some() && matches!(p.respelled, Respelled::TextPart { .. }) && !args.iter().any(|a| calls_anything(&a.value));
-            if handed_to_module && safe {
+            // inside walk brackets, where it builds the text: asked where
+            // the fix stops the WHERE being handed to it.
+            let stops_pushdown = walk.and_then(|scope| scope.where_).is_some_and(|w| {
+                let edits = [(b.0, b.1.as_str()), (a.0, a.1.as_str())];
+                pushed_down(&src.text(w.start, w.end)) && !pushed_down(&edited(src, w, &edits))
+            });
+            if stops_pushdown && safe {
                 message.push_str("; inside walk brackets the old text could be built by the module itself, which may write it otherwise, so `listen-fire upgrade --all` applies it");
                 safe = false;
             }
-            let (b, a) = wrap(&before, &after)?;
             Some(TypedFix { at: b.0, text: b.1, also: vec![movement_parser::surface::Edit { at: a.0, text: a.1 }], safe })
         });
         found.push(TypedSpelling { found: Found::Misuse, at: *at, message, fix, replaces_arity_of: None });

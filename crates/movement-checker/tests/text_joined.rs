@@ -426,6 +426,19 @@ fn inside_walk_brackets() {
         );
         assert!(d.fix.is_none(), "{place}");
     }
+    // Asked exactly where the fix stops the WHERE being handed to the
+    // module (`walks::is_pure_predicate`): a nested concat is a concat, and
+    // handed; a call elsewhere in it keeps it from the module already.
+    for (filter, safe) in [("Text.concat(\"a\", o.Amount, Text.concat(\"b\")) == \"ab5\"", false), ("Text.concat(\"a\", o.Amount) == \"a5\" && Text.length(o.Note) > 0", true)] {
+        for (place, source) in places(&format!("co-[o:Orders WHERE {filter}]->")) {
+            let found = told(&source);
+            assert_eq!(found.len(), 1, "{place}: {found:#?}");
+            assert_eq!(is_safe(&found[0]), safe, "{filter} in a {place}: {}", found[0].message);
+            let after = applied(&source, &found[0]);
+            assert_eq!(after, source.replacen("o.Amount", "Number.toText(o.Amount)", 1), "{place}");
+            assert_eq!(told(&after), vec![], "{place}:\n{after}");
+        }
+    }
     // Text, and a list of text, check clean there.
     for walk in ["co-[o:Orders WHERE Text.concat(\"a\", o.Note) == \"a5\"]->", "co-[o:Orders WHERE Text.join(o.Tags, \",\") == \"x,y\"]->"] {
         for (place, source) in places(walk) {

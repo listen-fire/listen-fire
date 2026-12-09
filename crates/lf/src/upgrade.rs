@@ -872,6 +872,45 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    const ORDERS: &str = r#"{"adapters":{
+      "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+        "Order":{"properties":{"Amount":"number","Scores":{"kind":"maybeAbsent","of":{"kind":"list","of":"number"}}},"edges":{}}},
+        "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
+    },"credentials":{},"plugins":{}}"#;
+
+    fn orders(body: &str) -> String {
+        format!("import {{ shop }} from adapters\nco = connect shop\nfunction go(o: <co-[:Orders]->>) {{\n{body}\n  return 1\n}}\n")
+    }
+
+    /// Inside walk brackets a concat handed to the module waits for `--all`
+    /// (its fix is a call, which stops the pushdown): unasked, the source
+    /// and the pin are held; `--all` rewrites, and the pin moves.
+    #[test]
+    fn a_concat_handed_to_the_module_waits_for_all() {
+        let catalog = CatalogSnapshot::load(ORDERS).unwrap();
+        let source = orders("  x = co-[r:Orders WHERE Text.concat(\"a\", r.Amount) == \"a5\"]->");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, orders("  x = co-[r:Orders WHERE Text.concat(\"a\", Number.toText(r.Amount)) == \"a5\"]->"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// A list that may be absent is mapped as `xs ?? []`, unasked, and the
+    /// pin moves.
+    #[test]
+    fn a_join_of_a_list_that_may_be_absent_is_mapped_as_empty() {
+        let catalog = CatalogSnapshot::load(ORDERS).unwrap();
+        let source = orders("  s = Text.join(o.Scores, \", \")");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, orders("  s = Text.join(map(o.Scores ?? [], (x) => Number.toText(x)), \", \")"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", upgraded.source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
     const KEPT: &str = r#"{"adapters":{
       "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
         "Order":{"properties":{"Status":{"kind":"enum","options":["open","paid"]},"Note":"text",

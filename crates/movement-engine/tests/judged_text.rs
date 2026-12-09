@@ -90,6 +90,12 @@ fn a_concat_written_with_number_to_text_is_judged_as_the_old_concat_was() {
     assert!(!pushed(new));
     // Interpolation lowers to the same tree, and is unchanged.
     assert!(pushed("\"a${o.Amount}\" == \"a5\""));
+    // The checker asks for the fix exactly where it stops the pushdown: a
+    // nested concat is handed to the module, and its fix is not; a call
+    // elsewhere in the WHERE keeps it from the module either way.
+    assert!(pushed("Text.concat(\"a\", o.Amount, Text.concat(\"b\")) == \"ab5\""));
+    assert!(!pushed("Text.concat(\"a\", Number.toText(o.Amount), Text.concat(\"b\")) == \"ab5\""));
+    assert!(!pushed("Text.concat(\"a\", o.Amount) == \"a5\" && Text.length(o.Note) > 0"));
 }
 
 #[test]
