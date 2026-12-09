@@ -132,6 +132,8 @@ export async function startFakeRegistry(
     redirectBlobChecks?: boolean;
     /** A request with no token for a repository's tags, manifests or blobs answers 404, not a challenge, as a registry that hides its private repositories from strangers does. */
     hidesFromAnonymous?: boolean;
+    /** `/v2/` answers 200 to a request with no token, as a registry that guards only its private repositories may. */
+    opensBaseToAnonymous?: boolean;
   } = {},
 ): Promise<FakeRegistry> {
   const tags = new Map<string, Map<string, string>>();
@@ -347,7 +349,7 @@ export async function startFakeRegistry(
     const url = record(request, registryPort);
     if (options.delayMs !== undefined) await new Promise((later) => setTimeout(later, options.delayMs));
     if (url.pathname === '/token') return token(request, url, response);
-    if (url.pathname === '/v2/' || url.pathname === '/v2') return grantsOf(request) !== undefined ? answer(response, 200, {}) : challenge(response, '');
+    if (url.pathname === '/v2/' || url.pathname === '/v2') return grantsOf(request) !== undefined || options.opensBaseToAnonymous === true ? answer(response, 200, {}) : challenge(response, '');
 
     const upload = /^\/v2\/(.+)\/blobs\/uploads\/([^/]*)$/.exec(url.pathname);
     if (upload !== null) {

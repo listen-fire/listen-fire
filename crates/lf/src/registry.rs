@@ -681,6 +681,21 @@ pub struct Tagged<'a> {
     pub image_manifest: &'a [u8],
 }
 
+/// A write answered 401 once its challenge was answered, or 403 at all, is refused.
+fn not_refused(at: &Address, answer: Answer) -> Result<Answer, Refusal> {
+    match answer.status {
+        401 | 403 => Err(push_refused(at, answer.status)),
+        _ => Ok(answer),
+    }
+}
+
+/// What putting a version's manifest came to.
+#[derive(Debug, PartialEq)]
+pub enum ManifestPut {
+    Put,
+    VersionExists,
+}
+
 /// Reads a registry's tags, entries and files, and writes a module's blobs and manifest. It
 /// keeps, for its life, the `Authorization` each registry and repository accepted for reading
 /// and for writing, apart, and sends each to nowhere but that registry's origin.
@@ -730,26 +745,30 @@ impl Client {
     /// as any other answer. A 401 is answered once through the registry's challenge and the
     /// request sent again; a 401 after that, or a 403, is `REGISTRY_PUSH_REFUSED`.
     async fn write(&mut self, write: Write<'_>) -> Result<Answer, Refusal> {
+        let answer = self.sent(&write).await?;
+        if answer.status != 401 {
+            return not_refused(write.ask.at, answer);
+        }
+        self.answer_challenge(&write.ask, &answer).await?;
+        not_refused(write.ask.at, self.sent(&write).await?)
+    }
+
+    /// The write sent once, with the token stored for it, and only to the registry's own origin.
+    async fn sent(&self, write: &Write<'_>) -> Result<Answer, Refusal> {
         let Write { ask, sending } = write;
+        if !on_registry(ask.at, &ask.url) {
+            return Err(off_registry(ask.at, &ask.url));
+        }
+        let stored = self.stored(ask);
+        fetched(ask, Sending { authorization: stored.as_deref(), ..*sending }).await
+    }
+
+    /// Gets and stores the token a write's 401 asks for.
+    async fn answer_challenge(&mut self, ask: &Ask<'_>, answer: &Answer) -> Result<(), Refusal> {
         let at = ask.at;
-        if !on_registry(at, &ask.url) {
-            return Err(off_registry(at, &ask.url));
-        }
-        let key = (at.registry.clone(), at.repository.clone(), ask.access);
-        let mut challenged = false;
-        loop {
-            let stored = self.stored(&ask);
-            let answer = fetched(&ask, Sending { authorization: stored.as_deref(), ..sending }).await?;
-            match answer.status {
-                401 if !challenged => {
-                    challenged = true;
-                    let authorization = authorization(challenge_of(&answer).ok_or_else(|| push_refused(at, 401))?, &ask).await?;
-                    self.authorizations.insert(key.clone(), authorization);
-                }
-                401 | 403 => return Err(push_refused(at, answer.status)),
-                _ => return Ok(answer),
-            }
-        }
+        let authorization = authorization(challenge_of(answer).ok_or_else(|| push_refused(at, 401))?, ask).await?;
+        self.authorizations.insert((at.registry.clone(), at.repository.clone(), ask.access), authorization);
+        Ok(())
     }
 
     /// Whether the repository has a tag, asked with push access so the token is ready for the writes after it.
@@ -780,7 +799,7 @@ impl Client {
                     answer = self.write(Write { ask, sending: check }).await?;
                 }
                 403 => return Err(push_refused(at, 403)),
-                status => return Err(push_failed(PushFailure { at, status, what: &what, body: &drawn.body })),
+                status => return Err(push_failed(PushFailure { at, status, what: "the request for its sign-in challenge (/v2/)", body: &drawn.body })),
             }
         }
         match answer.status {
@@ -819,18 +838,30 @@ impl Client {
         }
     }
 
-    /// The image manifest under its tag: the step that makes a version exist, so it comes last.
-    pub async fn put_manifest(&mut self, tagged: Tagged<'_>) -> Result<(), Refusal> {
+    /// The image manifest under its tag, unless the tag exists: the step that makes a version exist, so it comes last.
+    /// "Absent" is believed only once a token the registry accepts for writing went with the check, or once the
+    /// registry took a write with none: a registry that hides a private repository may say "absent" to a stranger
+    /// even when its `/v2/` asks for no token. So a put answered 401 gets its token, then asks again before it is sent again.
+    pub async fn put_new_manifest(&mut self, tagged: Tagged<'_>) -> Result<ManifestPut, Refusal> {
         let Tagged { at, tag, image_manifest } = tagged;
-        if !is_tag(tag) {
-            return Err(not_a_tag(Reference { at, reference: tag }));
+        let of = Reference { at, reference: tag };
+        if self.has_tag(of).await? {
+            return Ok(ManifestPut::VersionExists);
         }
         let url = Client::v2(at, &format!("manifests/{tag}"))?;
         let ask = Ask { at, url, reference: None, accept: None, access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
-        let sending = Sending { method: "PUT", authorization: None, content_type: Some(IMAGE_MANIFEST), body: image_manifest };
-        let answer = self.write(Write { ask, sending }).await?;
+        let put = Write { ask, sending: Sending { method: "PUT", authorization: None, content_type: Some(IMAGE_MANIFEST), body: image_manifest } };
+        let mut answer = self.sent(&put).await?;
+        if answer.status == 401 {
+            self.answer_challenge(&put.ask, &answer).await?;
+            if self.has_tag(of).await? {
+                return Ok(ManifestPut::VersionExists);
+            }
+            answer = self.sent(&put).await?;
+        }
+        let answer = not_refused(at, answer)?;
         match answer.status {
-            201 => Ok(()),
+            201 => Ok(ManifestPut::Put),
             status => Err(push_failed(PushFailure { at, status, what: &format!("the manifest for {tag}"), body: &answer.body })),
         }
     }
@@ -1573,8 +1604,11 @@ mod tests {
         let token = "{\"token\":\"t\"}";
         let (port, requests) = server_that_answers(move |port| {
             vec![
+                answer("404 Not Found", ""),
+                answer("200 OK", ""),
                 answer("401 Unauthorized", &format!("www-authenticate: Bearer realm=\"http://127.0.0.1:{port}/token\"\r\n")),
                 format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{token}", token.len()),
+                answer("404 Not Found", ""),
                 answer("401 Unauthorized", &format!("www-authenticate: Bearer realm=\"http://127.0.0.1:{port}/token\"\r\n")),
             ]
         });
@@ -1582,14 +1616,14 @@ mod tests {
         let mut client = Client { authorizations: HashMap::new(), cache: None };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let tagged = Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" };
-        assert_eq!(runtime.block_on(client.put_manifest(tagged)).unwrap_err(), push_refused(&at, 401));
+        assert_eq!(runtime.block_on(client.put_new_manifest(tagged)).unwrap_err(), push_refused(&at, 401));
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 3, "the put, the token request, the put again with the token: {requests:?}");
-        assert!(requests[0].starts_with("PUT /v2/acme/crm/manifests/0.14.0 "), "{}", requests[0]);
-        let sent_again = requests[2].to_ascii_lowercase();
-        assert!(sent_again.starts_with("put /v2/acme/crm/manifests/0.14.0 ") && sent_again.contains("authorization: bearer t\r\n"), "{}", requests[2]);
-        assert!(sent_again.contains("content-type: application/vnd.oci.image.manifest.v1+json\r\n"), "{}", requests[2]);
-        assert!(requests[0].ends_with("\r\n\r\n{}") && requests[2].ends_with("\r\n\r\n{}"), "the same body both times: {requests:?}");
+        assert_eq!(requests.len(), 6, "the check, /v2/, the put, the token request, the check and the put again with the token: {requests:?}");
+        assert!(requests[2].starts_with("PUT /v2/acme/crm/manifests/0.14.0 "), "{}", requests[2]);
+        let sent_again = requests[5].to_ascii_lowercase();
+        assert!(sent_again.starts_with("put /v2/acme/crm/manifests/0.14.0 ") && sent_again.contains("authorization: bearer t\r\n"), "{}", requests[5]);
+        assert!(sent_again.contains("content-type: application/vnd.oci.image.manifest.v1+json\r\n"), "{}", requests[5]);
+        assert!(requests[2].ends_with("\r\n\r\n{}") && requests[5].ends_with("\r\n\r\n{}"), "the same body both times: {requests:?}");
         assert_eq!(client.stored(&Ask { at: &at, url: Url::parse(&format!("http://127.0.0.1:{port}/v2/acme/crm/tags/list")).unwrap(), reference: None, accept: None, access: Access::Pull, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) }), None, "the write token is not kept for reads");
 
         let (port, requests) = server_that_answers(|_| vec![answer("403 Forbidden", "")]);
@@ -1689,10 +1723,61 @@ mod tests {
             let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
             let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap_err();
             assert_eq!(refused.code, "REGISTRY_PUSH_FAILED", "{status}: no challenge is drawn, so the 404 is not believed");
-            assert!(refused.message.contains("to the check for 0.14.0"), "{}", refused.message);
+            assert!(refused.message.contains("to the request for its sign-in challenge (/v2/)"), "{}", refused.message);
             assert_eq!(requests.lock().unwrap().len(), 2, "{status}");
         }
         assert!(sent_elsewhere.lock().unwrap().is_empty(), "the check for a challenge is never redirected");
+    }
+
+    /// A registry whose `/v2/` is open to anyone and which hides a private repository's tag with 404
+    /// until a write is challenged: the check, the challenge check, the put, the token, then the check
+    /// again with the token, whose answer decides whether the put is sent again.
+    fn hides_until_a_write(check_with_token: &'static str, put_again: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let token = "{\"token\":\"t\"}";
+        server_that_answers(move |port| {
+            vec![
+                answer("404 Not Found", ""),
+                answer("200 OK", ""),
+                answer("401 Unauthorized", &format!("www-authenticate: Bearer realm=\"http://127.0.0.1:{port}/token\",service=\"local\"\r\n")),
+                format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{token}", token.len()),
+                answer(check_with_token, ""),
+                answer(put_again, ""),
+            ]
+        })
+    }
+
+    fn manifest_puts(requests: &[String]) -> usize {
+        requests.iter().filter(|request| request.starts_with("PUT /v2/acme/crm/manifests/0.14.0 ")).count()
+    }
+
+    #[test]
+    fn a_tag_found_once_the_token_is_drawn_by_the_put_is_not_put_again() {
+        let (port, requests) = hides_until_a_write("200 OK", "201 Created");
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let put = runtime.block_on(client.put_new_manifest(Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" })).unwrap();
+        assert_eq!(put, ManifestPut::VersionExists);
+        let requests = requests.lock().unwrap();
+        assert_eq!(manifest_puts(&requests), 1, "{requests:?}");
+        let asked_again = requests[4].to_ascii_lowercase();
+        assert!(asked_again.starts_with("head /v2/acme/crm/manifests/0.14.0 ") && asked_again.contains("authorization: bearer t\r\n"), "{}", requests[4]);
+        assert_eq!(requests.len(), 5, "{requests:?}");
+    }
+
+    #[test]
+    fn a_tag_still_absent_to_the_token_drawn_by_the_put_is_put_again() {
+        let (port, requests) = hides_until_a_write("404 Not Found", "201 Created");
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let put = runtime.block_on(client.put_new_manifest(Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" })).unwrap();
+        assert_eq!(put, ManifestPut::Put);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 6, "{requests:?}");
+        assert_eq!(manifest_puts(&requests), 2, "{requests:?}");
+        let sent_again = requests[5].to_ascii_lowercase();
+        assert!(sent_again.starts_with("put /v2/acme/crm/manifests/0.14.0 ") && sent_again.contains("authorization: bearer t\r\n"), "{}", requests[5]);
     }
 
     #[test]
@@ -1704,7 +1789,7 @@ mod tests {
         for tag in ["x/../../../other/manifests/y", ""] {
             let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: tag })).unwrap_err();
             assert_eq!(refused.code, "MODULE_ENTRY_UNREADABLE");
-            let refused = runtime.block_on(client.put_manifest(Tagged { at: &at, tag, image_manifest: b"{}" })).unwrap_err();
+            let refused = runtime.block_on(client.put_new_manifest(Tagged { at: &at, tag, image_manifest: b"{}" })).unwrap_err();
             assert_eq!(refused.code, "MODULE_ENTRY_UNREADABLE");
         }
         assert!(requests.lock().unwrap().is_empty(), "nothing was sent for a tag that is not one");
@@ -1734,12 +1819,12 @@ mod tests {
         let (elsewhere, sent_elsewhere) = server_that_answers(|_| vec![answer("201 Created", "")]);
         let statuses = [("500 Internal Server Error", String::new()), ("307 Temporary Redirect", format!("location: http://127.0.0.1:{elsewhere}/x\r\n"))];
         for (status, headers) in statuses {
-            let (port, requests) = server_that_answers(move |_| vec![answer(status, &headers)]);
+            let (port, requests) = server_that_answers(move |_| vec![answer("404 Not Found", ""), answer("200 OK", ""), answer(status, &headers)]);
             let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
             let mut client = Client { authorizations: HashMap::new(), cache: None };
-            let refused = runtime.block_on(client.put_manifest(Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" })).unwrap_err();
+            let refused = runtime.block_on(client.put_new_manifest(Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" })).unwrap_err();
             assert_eq!(refused.code, "REGISTRY_PUSH_FAILED", "{status}");
-            assert_eq!(requests.lock().unwrap().len(), 1, "{status}: sent once");
+            assert_eq!(manifest_puts(&requests.lock().unwrap()), 1, "{status}: sent once");
         }
         assert!(sent_elsewhere.lock().unwrap().is_empty(), "the redirect was not followed");
     }
@@ -1750,7 +1835,7 @@ mod tests {
         let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
         let mut client = Client { authorizations: HashMap::new(), cache: None };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let refused = runtime.block_on(client.put_manifest(Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" })).unwrap_err();
+        let refused = runtime.block_on(client.put_new_manifest(Tagged { at: &at, tag: "0.14.0", image_manifest: b"{}" })).unwrap_err();
         assert_eq!(refused.code, "REGISTRY_UNREACHABLE");
         assert!(refused.message.contains("pointed to plain HTTP on another machine"), "{}", refused.message);
         assert_eq!(requests.lock().unwrap().len(), 1, "nothing was asked of the plain HTTP token address");
@@ -1764,7 +1849,7 @@ mod tests {
         let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "1.0\u{1b}[31m" })).unwrap_err();
         assert!(!refused.message.contains('\u{1b}'), "{:?}", refused.message);
         assert!(refused.message.ends_with("it is not a tag."), "{}", refused.message);
-        let refused = runtime.block_on(client.put_manifest(Tagged { at: &at, tag: "bad tag", image_manifest: b"{}" })).unwrap_err();
+        let refused = runtime.block_on(client.put_new_manifest(Tagged { at: &at, tag: "bad tag", image_manifest: b"{}" })).unwrap_err();
         assert!(refused.message.contains("it is not a tag"), "{}", refused.message);
         let Err(FetchFailure::Refused(refused)) = runtime.block_on(client.entry(Reference { at: &at, reference: "bad tag" })) else { panic!("a bad reference is refused") };
         assert!(refused.message.contains("neither a tag nor a sha256 digest"), "{}", refused.message);

@@ -15,8 +15,8 @@ Gates everything accumulated on local main since the last gate.
    `corepack pnpm --filter @listen-fire/airtable build:component` (gives
    `modules/airtable/dist/airtable.wasm`), then
    `corepack pnpm --filter @listen-fire/pipedrive build:component` (gives
-   `test-modules/pipedrive/dist/pipedrive.wasm`). No CI step needs them, so
-   nothing else builds them before the gate.
+   `test-modules/pipedrive/dist/pipedrive.wasm`). CI builds them too. Locally
+   nothing builds them before the gate, so the gate builds them first.
 1. Run these in parallel, in the background (independent processes):
    - Typecheck: `NODE_OPTIONS=--max-old-space-size=8192 pnpm -r code:type-check`.
      NEVER `pnpm -r tsc --noEmit` — no package defines a `tsc` script, so it

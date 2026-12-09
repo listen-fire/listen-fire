@@ -15,7 +15,7 @@ use crate::installed::{escaped, is_module_name, short, shown, ModuleManifest, Re
 use crate::json::Js;
 use crate::module_source::{lf_address, registry_base, Address};
 use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, RpcError, Speaker};
-use crate::registry::{is_tag, sha256_of, token_variable, Blob, Client, Reference, Tagged, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
+use crate::registry::{is_tag, sha256_of, token_variable, Blob, Client, ManifestPut, Reference, Tagged, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
 
 /// A module's folder as its `package.json` states it.
 #[derive(Debug, Clone, PartialEq)]
@@ -537,18 +537,24 @@ pub async fn publish(publishing: Publishing<'_>) -> Result<i32, String> {
         )
         .into());
     }
-    let mut client = Client::new();
-    if client.has_tag(Reference { at: &at, reference: &version }).await? {
-        return Err(refusal(
+    let exists = || {
+        refusal(
             "PUBLISH_VERSION_EXISTS",
             format!("{at} already has {version}. A published version is never replaced. Raise the version in {}/package.json and publish again.", in_folder(folder)),
         )
-        .into());
+    };
+    let mut client = Client::new();
+    // Asked again before the tag is put; this early answer only spares the uploads for a version already there.
+    if client.has_tag(Reference { at: &at, reference: &version }).await? {
+        return Err(exists().into());
     }
     // The tag is put last: until it is, the registry has no version a reader could find half made.
     client.upload(Blob { at: &at, digest: &built.config_digest, bytes: &built.config }).await?;
     client.upload(Blob { at: &at, digest: &built.checksum, bytes: &wasm }).await?;
-    client.put_manifest(Tagged { at: &at, tag: &version, image_manifest: &built.image_manifest }).await?;
+    match client.put_new_manifest(Tagged { at: &at, tag: &version, image_manifest: &built.image_manifest }).await? {
+        ManifestPut::Put => {}
+        ManifestPut::VersionExists => return Err(exists().into()),
+    }
     line(out, &format!("published {name} {version} to {at}"))?;
     line(out, &format!("checksum {}", built.checksum))?;
     let next = if name.starts_with("@lf/") { name.clone() } else { at.to_string() };

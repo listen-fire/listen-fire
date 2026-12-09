@@ -125,6 +125,16 @@ async function tags(fake: FakeRegistry, repository = REPOSITORY): Promise<unknow
   return typeof list === 'object' && list !== null && 'tags' in list ? list.tags : undefined;
 }
 
+/** The digest a tag points at, read with a token of its own (these requests are recorded too). */
+async function heldDigest(fake: FakeRegistry, tag: string): Promise<string | null> {
+  const tokenAnswer = await fetch(`http://${fake.address}/token?service=${fake.address}&scope=${encodeURIComponent(`repository:${REPOSITORY}:pull`)}`);
+  const body: unknown = await tokenAnswer.json();
+  if (typeof body !== 'object' || body === null || !('token' in body) || typeof body.token !== 'string') throw new Error('no token');
+  const headers = { authorization: `Bearer ${body.token}`, accept: 'application/vnd.oci.image.manifest.v1+json' };
+  const held = await fetch(`http://${fake.address}/v2/${REPOSITORY}/manifests/${tag}`, { method: 'HEAD', headers });
+  return held.headers.get('docker-content-digest');
+}
+
 function project(): string {
   const parent = mkdtempSync(join(tmpdir(), 'lf-publish-project-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
@@ -157,7 +167,7 @@ test('publish sends the module and add reads it back', async () => {
       '',
     ].join('\n'),
   );
-  assert.deepEqual(kinds(fake, 0), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD blob', 'POST upload', 'PUT upload', 'PUT manifest']);
+  assert.deepEqual(kinds(fake, 0), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD manifest', 'PUT manifest']);
 
   const dir = project();
   const added = await add(dir, '@lf/pipedrive@0.14', env);
@@ -197,6 +207,21 @@ test('a version hidden from a request with no token is still found, and nothing 
     fake.requests.filter((request) => !request.path.startsWith('/token')).map((request) => `${request.method} ${request.path} ${request.authorization}`),
     [`HEAD /v2/${REPOSITORY}/manifests/0.14.0 none`, 'GET /v2/ none', `HEAD /v2/${REPOSITORY}/manifests/0.14.0 bearer:push`],
   );
+});
+
+test('a version hidden from a request with no token, where only a write is challenged, is not replaced', async () => {
+  const { fake, address, env } = await fresh({ hidesFromAnonymous: true, opensBaseToAnonymous: true });
+  const folder = pipedrive();
+  const digest = fake.push(REPOSITORY, '0.14.0', { manifest: { name: '@lf/pipedrive', version: '0.14.0' }, wasm: readFileSync(WASM) });
+  const again = await publish([folder], env);
+  assert.equal(again.code, 1, again.out);
+  assert.ok(
+    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. A published version is never replaced. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
+    again.out,
+  );
+  // The blobs went up: this registry told the push token's holder the truth only once a write had been challenged.
+  assert.ok(!kinds(fake, 0).includes('PUT manifest'), kinds(fake, 0).join(', '));
+  assert.equal(await heldDigest(fake, '0.14.0'), digest);
 });
 
 test('a tag that holds an image index is a version the registry already has', async () => {
@@ -331,7 +356,7 @@ test('an interrupted publish finishes on the next try', async () => {
   const between = fake.requests.length;
   const second = await publish([folder], env);
   assert.equal(second.code, 0, second.out);
-  assert.deepEqual(kinds(fake, between), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'HEAD blob', 'PUT manifest']);
+  assert.deepEqual(kinds(fake, between), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'HEAD blob', 'HEAD manifest', 'PUT manifest']);
 });
 
 test('a blob check answered with a redirect is uploaded, the redirect is not followed, and add installs the module', async () => {
@@ -346,7 +371,7 @@ test('a blob check answered with a redirect is uploaded, the redirect is not fol
     [],
     'nothing was asked of the address the redirect named',
   );
-  assert.deepEqual(kinds(fake, 0), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD blob', 'POST upload', 'PUT upload', 'PUT manifest']);
+  assert.deepEqual(kinds(fake, 0), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD manifest', 'PUT manifest']);
   const dir = project();
   const added = await add(dir, '@lf/pipedrive@0.14', env);
   assert.equal(added.code, 0, added.out);
