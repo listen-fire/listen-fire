@@ -314,8 +314,14 @@ impl Checker<'_> {
             holding.changed = true;
             return inferred;
         }
-        // An untyped side, saved or fresh, leaves the whole untyped.
-        let (Some(saved), Some(fresh)) = (saved, &inferred.field) else { return SymbolTypes::default() };
+        // An untyped side takes the typed one: untyped is never refused, so
+        // leaving the whole untyped would check the values the line makes
+        // now less than the whole text check does.
+        let (saved, fresh) = match (saved, &inferred.field) {
+            (Some(saved), Some(fresh)) => (saved, fresh),
+            (Some(only), None) | (None, Some(only)) => return SymbolTypes { field: Some(only.clone()), ..SymbolTypes::default() },
+            (None, None) => return SymbolTypes::default(),
+        };
         match value_union(&[saved.clone(), fresh.clone()]) {
             Some(ty) => SymbolTypes { field: Some(ty), ..SymbolTypes::default() },
             None => {
@@ -589,6 +595,14 @@ mod tests {
         let binding = live["bindings"].as_array().unwrap().iter().find(|b| b["name"] == "name").unwrap().clone();
         let ty = crate::written_type::read_field(&binding["type"]).flatten().expect("a typed field");
         assert!(matches!(&ty, crate::types::Ty::Union(members) if members.len() == 2), "{ty:?}");
+    }
+
+    /// Its line runs again and now types a number: the values it makes then
+    /// are checked as the whole text check would check them.
+    #[test]
+    fn a_held_binding_saved_untyped_whose_line_runs_again_takes_the_line_s_type() {
+        let found = answer(PASS_NAME, Some(json!({ "held": [held([7, 3], "name", json!([{ "field": null }]))] })));
+        assert_eq!(on_line(&found, 8), [false], "{found:#}");
     }
 
     #[test]
