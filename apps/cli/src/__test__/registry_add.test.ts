@@ -132,7 +132,7 @@ test('a command that finds the project\'s modules being changed says it waits, t
   const at = setup(fake);
   const first = lf(at.dir, ['add', '@lf/airtable'], { env: at.env });
   // The first command has asked the registry, so it holds the project's lock.
-  while (fake.requests.length === 0) await new Promise((later) => setTimeout(later, 20));
+  await until(() => fake.requests.length > 0, 'the first command asked the registry');
   const second = lf(at.dir, ['add', '@lf/affinity'], { env: at.env });
   await second.line(/^Another listen-fire command is changing this project's modules\. Waiting for it to finish\.$/);
   const [one, two] = await Promise.all([first.done, second.done]);
@@ -142,6 +142,14 @@ test('a command that finds the project\'s modules being changed says it waits, t
   assert.equal(two.out.split('Waiting for it to finish').length - 1, 1, 'the line is printed once');
   assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), ['@lf/affinity', '@lf/airtable']);
 });
+
+async function until(done: () => boolean, what: string, limitMs = 20_000): Promise<void> {
+  const stop = Date.now() + limitMs;
+  while (!done()) {
+    if (Date.now() > stop) assert.fail(`gave up waiting until ${what}`);
+    await new Promise((later) => setTimeout(later, 20));
+  }
+}
 
 /** A small runner on Python's standard pty module: a terminal for `listen-fire`, the input
  *  given up front. `pty.spawn` itself never returns on macOS once its child has exited. */
@@ -161,6 +169,49 @@ while True:
     os.write(1, data)
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
+
+/** Like `ON_A_TERMINAL`, but the input is passed on as it arrives, so a test answers when it chooses. */
+const ON_A_TERMINAL_ANSWERED_LATER = `
+import os, pty, sys, threading
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+
+def feed():
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            break
+        os.write(fd, data)
+
+threading.Thread(target=feed, daemon=True).start()
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    os.write(1, data)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
+
+/** `listen-fire add <module>` on a terminal, left at its question until `answer` is called. */
+function addOnATerminal(at: Setup, module: string) {
+  const child = spawn('python3', ['-c', ON_A_TERMINAL_ANSWERED_LATER, lfBinary(), 'add', module, '--dir', at.dir], { env: { ...process.env, ...at.env } });
+  const seen = { out: '' };
+  child.stdout.on('data', (c) => (seen.out += c));
+  child.stderr.on('data', (c) => (seen.out += c));
+  const closed = new Promise<number>((resolve) => child.on('close', (c) => resolve(c ?? -1)));
+  return {
+    seen,
+    asked: () => until(() => /Add it\? \[y\/N\]/.test(seen.out), 'the command asks its question'),
+    answer: async (text: string) => {
+      child.stdin.write(text);
+      return closed;
+    },
+  };
+}
 
 function hasPython(): boolean {
   return (process.env.PATH ?? '').split(':').some((dir) => dir !== '' && existsSync(join(dir, 'python3')));
@@ -189,6 +240,49 @@ test(
     assert.ok(fake.requests.some((r) => r.path.includes('/manifests/0.14.1')), JSON.stringify(fake.requests));
     assert.deepEqual(fileRequests(fake), []);
     nothingAdded(at.dir);
+  },
+);
+
+test(
+  'a terminal left at the question holds no lock: another add finishes, and the answer then keeps both pins',
+  { skip: SKIP_WITHOUT_PYTHON },
+  async () => {
+    const fake = await registry();
+    fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+    fake.push('listen-fire/modules/affinity', '0.9.0', { manifest: manifest({ name: '@lf/affinity', version: '0.9.0' }), wasm: WASM });
+    const at = setup(fake);
+    const waiting = addOnATerminal(at, '@lf/airtable');
+    await waiting.asked();
+    const other = await add(at, '@lf/affinity', '--yes');
+    assert.equal(other.code, 0, other.out);
+    assert.ok(!other.out.includes('Waiting for it to finish'), other.out);
+    const code = await waiting.answer('y\n');
+    assert.equal(code, 0, waiting.seen.out);
+    assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), ['@lf/affinity', '@lf/airtable']);
+    const checked = lfNow(at.dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+    assert.ok(!checked.out.includes('MODULE_'), checked.out);
+  },
+);
+
+test(
+  'the same module added from another terminal while the question is open is not added twice',
+  { skip: SKIP_WITHOUT_PYTHON },
+  async () => {
+    const fake = await registry();
+    fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+    const at = setup(fake);
+    const waiting = addOnATerminal(at, '@lf/airtable');
+    await waiting.asked();
+    const other = await add(at, '@lf/airtable', '--yes');
+    assert.equal(other.code, 0, other.out);
+    const lockBefore = readFileSync(join(at.dir, 'lf.lock'));
+    const filesBefore = fileRequests(fake).length;
+    const code = await waiting.answer('y\n');
+    assert.equal(code, 0, waiting.seen.out);
+    assert.match(waiting.seen.out, /@lf\/airtable 0\.14\.1 is already installed and pinned in lf\.lock\. Nothing changed\./);
+    assert.deepEqual(readFileSync(join(at.dir, 'lf.lock')), lockBefore, 'lf.lock is as the other command left it');
+    assert.equal(fileRequests(fake).length, filesBefore, 'no second file was fetched');
   },
 );
 

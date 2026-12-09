@@ -735,7 +735,6 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             [asked] => {
                 let mut prompter = prompt::Prompter::terminal();
                 let project = load()?;
-                let _modules = installed::lock_modules(&project.root);
                 install_cmd::add(&project, install_cmd::Adding { asked, yes: args.yes, prompter: &mut prompter, out: &mut out }).await
             }
             _ => {

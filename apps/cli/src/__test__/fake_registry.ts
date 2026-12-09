@@ -87,7 +87,14 @@ async function listen(server: Server): Promise<number> {
   return address.port;
 }
 
-export async function startFakeRegistry(options: { private?: { password: string }; pageSize?: number; /** Each answer of the registry waits this long, so a command is still running while a test starts another. */ delayMs?: number } = {}): Promise<FakeRegistry> {
+export async function startFakeRegistry(
+  options: {
+    private?: { password: string };
+    pageSize?: number;
+    /** Each answer of the registry waits this long, so a command is still running while a test starts another. */
+    delayMs?: number;
+  } = {},
+): Promise<FakeRegistry> {
   const tags = new Map<string, Map<string, string>>();
   const manifests = new Map<string, Buffer>();
   const files = new Map<string, Buffer>();

@@ -11,11 +11,11 @@ use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{self, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::module_source::{lf_address, pick, range_of, Address, Range};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::protocol::SPEAKS_MINOR;
-use crate::module_source::{lf_address, pick, range_of, Address, Range};
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
 
 /// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
@@ -78,52 +78,94 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         SettingsFile::PointsAt { folder } => Some(folder),
         SettingsFile::Absent => None,
     };
-    let mut lock = Lock::read(&project.root)?.unwrap_or_default();
+    let locked = locked_from(&entry, Pinning { at: &at, range: asked.range.clone().unwrap_or_else(|| range_of(&picked)) })?;
+    // Everything up to the question runs without the project lock, so a terminal left at the question blocks no other
+    // command. After a yes the lock is taken and `lf.lock` is read again: what another command did meanwhile decides.
+    let mut answered = false;
+    let mut locked_pass = false;
+    loop {
+        let held = locked_pass.then(|| installed::lock_modules(&project.root));
+        let decision = decide(project, Deciding { name: &name, external_name: &external_name, at: &at, locked: &locked })?;
+        match (decision, held) {
+            (Decision::Pinned { intact: true }, _) => {
+                line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
+                return Ok(0);
+            }
+            (Decision::Pinned { intact: false }, None) => locked_pass = true,
+            (Decision::Pinned { intact: false }, Some(_)) => {
+                let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
+                line(out, &format!("{name} {version}: installed"))?;
+                say_notes(out, note)?;
+                return Ok(0);
+            }
+            (Decision::Add { .. }, None) => {
+                for text in reach_lines(&entry, &at) {
+                    line(out, &text)?;
+                }
+                out.flush().map_err(|e| e.to_string())?;
+                if should_ask(prompter.is_terminal(), yes) && !prompter.confirm_no("Add it?").await? {
+                    line(out, "Nothing was added.")?;
+                    return Ok(1);
+                }
+                answered = true;
+                locked_pass = true;
+            }
+            // The module was pinned or its folder broken when first read, so nothing was shown or asked yet.
+            (Decision::Add { .. }, Some(_)) if !answered => locked_pass = false,
+            (Decision::Add { mut lock }, Some(_)) => {
+                let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
+                lock.modules.insert(name.clone(), locked);
+                if let Err(refusal) = lock.write(&project.root) {
+                    // The folder is in place by now, so a person still needs to know `.gitignore` was left alone.
+                    say_notes(out, note)?;
+                    return Err(refusal.into());
+                }
+                line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
+                match settings {
+                    Some(folder) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
+                    None => line(out, &format!("next: listen-fire connect {name}")),
+                }?;
+                say_notes(out, note)?;
+                return Ok(0);
+            }
+        }
+    }
+}
+
+enum Decision {
+    /// `lf.lock` already holds this entry; `intact` is whether its folder verifies.
+    Pinned { intact: bool },
+    /// The entry is to be added to `lock`, as read.
+    Add { lock: Lock },
+}
+
+struct Deciding<'a> {
+    name: &'a str,
+    external_name: &'a str,
+    at: &'a Address,
+    locked: &'a Locked,
+}
+
+/// What `lf.lock` as it stands now says about adding the module: the refusals that depend on it, or the entry already held.
+fn decide(project: &Project, deciding: Deciding<'_>) -> Result<Decision, String> {
+    let Deciding { name, external_name, at, locked } = deciding;
+    let lock = Lock::read(&project.root)?.unwrap_or_default();
     // Taking another source's module under a pinned name would swap what a settings file naming it runs.
-    if let Some(pinned) = lock.modules.get(&name).filter(|pinned| pinned.source != at) {
+    if let Some(pinned) = lock.modules.get(name).filter(|pinned| &pinned.source != at) {
         return Err(Refusal {
             code: "MODULE_SOURCE_DIFFERS",
             message: format!("{name} is already pinned from {}, and {at} holds a module of the same name. To replace it, run listen-fire remove {name} first.", pinned.source),
         }
         .into());
     }
-    if let Some(other) = lock.modules.keys().find(|other| **other != name && external_name_of(other) == external_name) {
-        return Err(name_taken(NameClash { name: &name, external_name: &external_name, other }).into());
+    if let Some(other) = lock.modules.keys().find(|other| other.as_str() != name && external_name_of(other) == external_name) {
+        return Err(name_taken(NameClash { name, external_name, other }).into());
     }
-    let locked = locked_from(&entry, Pinning { at: &at, range: asked.range.clone().unwrap_or_else(|| range_of(&picked)) })?;
-    if lock.modules.get(&name) == Some(&locked) {
+    if lock.modules.get(name) == Some(locked) {
         let intact = installed_modules(&project.root)?.into_iter().find(|installed| installed.name == name).is_some_and(|installed| installed.verify().is_ok());
-        if intact {
-            line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
-        } else {
-            let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
-            line(out, &format!("{name} {version}: installed"))?;
-            say_notes(out, note)?;
-        }
-        return Ok(0);
+        return Ok(Decision::Pinned { intact });
     }
-    for text in reach_lines(&entry, &at) {
-        line(out, &text)?;
-    }
-    out.flush().map_err(|e| e.to_string())?;
-    if should_ask(prompter.is_terminal(), yes) && !prompter.confirm_no("Add it?").await? {
-        line(out, "Nothing was added.")?;
-        return Ok(1);
-    }
-    let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
-    lock.modules.insert(name.clone(), locked);
-    if let Err(refusal) = lock.write(&project.root) {
-        // The folder is in place by now, so a person still needs to know `.gitignore` was left alone.
-        say_notes(out, note)?;
-        return Err(refusal.into());
-    }
-    line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
-    match settings {
-        Some(folder) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
-        None => line(out, &format!("next: listen-fire connect {name}")),
-    }?;
-    say_notes(out, note)?;
-    Ok(0)
+    Ok(Decision::Add { lock })
 }
 
 pub struct Installing<'a> {

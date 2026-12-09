@@ -706,8 +706,7 @@ fn lock_path(cache: &Path, root: &Path) -> PathBuf {
 }
 
 fn lock_modules_in(cache: &Path, root: &Path) -> ModulesLock {
-    use std::fs::{create_dir_all, OpenOptions};
-    use std::fs::TryLockError;
+    use std::fs::{create_dir_all, OpenOptions, TryLockError};
     let path = lock_path(cache, root);
     let opened = path
         .parent()
