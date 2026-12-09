@@ -628,7 +628,7 @@ pub(super) fn ends_at_segment(path: &str, suffix: &str) -> bool {
 }
 
 /// `path` without `prefix`, when the prefix ends where a segment ends; `/` when nothing is left.
-fn segment_prefix_removed<'p>(path: &'p str, prefix: &str) -> Option<&'p str> {
+pub(super) fn segment_prefix_removed<'p>(path: &'p str, prefix: &str) -> Option<&'p str> {
     let prefix = prefix.trim_end_matches('/');
     match path.strip_prefix(prefix)? {
         "" => Some("/"),

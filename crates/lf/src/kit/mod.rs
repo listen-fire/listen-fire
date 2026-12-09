@@ -11,6 +11,7 @@ pub mod programs;
 pub mod proxy;
 pub mod report;
 pub mod schema;
+pub mod shapes;
 pub mod tool;
 
 use std::time::Duration;
@@ -22,7 +23,8 @@ use programs::{ConnectLine, ReadPlan};
 use passes::{Observed, Pass, TROUBLE_PASSES};
 use proxy::{Classify, Proxy, Trouble, Upstream};
 use report::{Messages, PassReport, ProgramReport, Report, RestsOn};
-use tool::{Setup, Tool};
+use shapes::Shapes;
+use tool::{LiveSetup, Setup, Tool};
 
 use crate::json::Js;
 
@@ -82,24 +84,25 @@ impl Bench<'_> {
 
 async fn read_plan(tool: &Tool, module: &str) -> Result<ReadPlan, String> {
     let shown = tool.run(&["modules", "show", module, "--json"], &[], Duration::from_secs(120)).await?;
-    let show = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}{}", shown.out, shown.err))?;
+    let show = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", shown.out, shown.err))))?;
     if show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) != Some("account") {
         return programs::read_plan_of_module(&show);
     }
     let catalog = tool.run(&["catalog", "--json"], &[], Duration::from_secs(120)).await?;
-    let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}{}", catalog.out, catalog.err))?;
-    let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}{}", catalog.out, catalog.err)) };
+    let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", catalog.out, catalog.err))))?;
+    let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&format!("{}{}", catalog.out, catalog.err)))) };
     let adapter = adapters.iter().find(|(_, entry)| entry.get("package").and_then(Js::as_str) == Some(module)).map(|(name, _)| name.clone()).ok_or_else(|| format!("the catalog has no connection of {module}"))?;
     programs::read_plan_of_catalog(&snapshot, &adapter)
 }
 
-/// The read program and the author's write programs in the project, checked; the functions to run, reads first.
-async fn programs_in_place(tool: &Tool, facts: &Facts, plan: &ReadPlan) -> Result<Vec<String>, String> {
+/// The read program, and unless `only_reads` the author's write programs, in the project, checked; the functions to run, reads first.
+async fn programs_in_place(tool: &Tool, facts: &Facts, plan: &ReadPlan, only_reads: bool) -> Result<Vec<String>, String> {
     let movements = tool.dir().join("movements");
     let write = |name: &str, source: &str| std::fs::write(movements.join(format!("{name}.mvt")), source).map_err(|e| format!("cannot write the program {name}: {e}"));
     write(programs::READ_FUNCTION, &programs::read_program(plan, &ConnectLine { module: &facts.module, with: facts.connect_with.as_deref() }))?;
     let mut functions = vec![programs::READ_FUNCTION.to_string()];
-    for program in programs::write_programs(&facts.writes)? {
+    let writes = if only_reads { Vec::new() } else { programs::write_programs(&facts.writes)? };
+    for program in writes {
         write(&program.function, &program.source)?;
         functions.push(program.function);
     }
@@ -122,6 +125,14 @@ fn whose(program: &str, facts: &Facts) -> String {
 
 pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> {
     let mut facts = facts::facts_of(module)?;
+    if options.live {
+        return live(module, facts, options).await;
+    }
+    if options.vendor_url.is_some() {
+        return Err("--vendor-url goes with --live: it says where the real system is".into());
+    }
+    // A description the module declares stays what the fake rests on; the recorded shapes serve only where there is none.
+    let recorded = if facts.description.is_none() { Shapes::read(&facts.folder)? } else { None };
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
     let exempt = facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default();
     let classify = Classify { only_reads: std::mem::take(&mut facts.only_reads), exempt: exempt.clone() };
@@ -129,7 +140,7 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     let tool = Tool::in_temp_project()?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
     let plan = read_plan(&tool, module).await?;
-    let functions = programs_in_place(&tool, &facts, &plan).await?;
+    let functions = programs_in_place(&tool, &facts, &plan, false).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
     proxy.take();
@@ -158,9 +169,8 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
         passes.push(PassReport { pass, programs });
     }
 
-    let (rests_on, messages) = match &facts.description {
-        None => (RestsOn::Documentation, None),
-        Some(declared) => match description::load_description(declared).await {
+    let (rests_on, messages) = match (&facts.description, &recorded) {
+        (Some(declared), _) => match description::load_description(declared).await {
             Ok(description) => {
                 // The sign in requests go to the vendor's sign in server, which its API description does not cover.
                 let exchanges = every_program().flat_map(|run| &run.exchanges);
@@ -172,6 +182,11 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
                 Some(Messages { checked: 0, failures: Vec::new(), could_not_check: Vec::new(), error: Some(error) }),
             ),
         },
+        (None, Some(shapes)) => {
+            let exchanges = every_program().flat_map(|run| &run.exchanges);
+            (RestsOn::Shapes { file: shapes::FILE_NAME.into(), recorded_at: shapes.recorded_at.clone() }, Some(shapes::messages_of(shapes, exchanges, &fake_path, &exempt)))
+        }
+        (None, None) => (RestsOn::Documentation, None),
     };
 
     let written_to = facts.folder.join("kit-report.json");
@@ -190,4 +205,68 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
         print!("{}", report.to_text());
     }
     Ok(if report.ok() { 0 } else { 1 })
+}
+
+/// Where the real system is: `--vendor-url` (it may carry a path the vendor's root lives under), else the first host the module says it reaches.
+fn vendor_origin(facts: &Facts, options: &KitOptions) -> Result<String, String> {
+    if let Some(url) = &options.vendor_url {
+        return url::Url::parse(url).map(|_| url.trim_end_matches('/').to_string()).map_err(|e| format!("--vendor-url {url}: {e}"));
+    }
+    match facts.reaches.first() {
+        Some(host) if !host.contains('*') => Ok(format!("https://{host}")),
+        _ => Err(format!("{} does not name one host it reaches; say where the real system is with --vendor-url", facts.module)),
+    }
+}
+
+/// `--live`: one read of the person's real account, through a proxy that passes no write on. Only the shapes of the answers are kept.
+async fn live(module: &str, mut facts: Facts, options: &KitOptions) -> Result<i32, String> {
+    let origin = vendor_origin(&facts, options)?;
+    let exempt = facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default();
+    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, Classify { only_reads: std::mem::take(&mut facts.only_reads), exempt }).await?;
+    proxy.reads_only(true);
+    // The project holds the person's credential; it is removed when this ends, by an error and by Ctrl-C too.
+    let tool = Tool::in_temp_project()?.withholding_output();
+    let recording = record_shapes(module, &facts, options, &proxy, &origin, &tool);
+    let (answers, count) = tokio::select! {
+        recorded = recording => recorded?,
+        _ = tokio::signal::ctrl_c() => return Err("stopped; the temporary project that held your credential was removed".into()),
+    };
+    drop(tool);
+    let written_to = facts.folder.join(shapes::FILE_NAME);
+    Shapes { recorded_at: jiff::Timestamp::now().to_string(), answers }.write(&facts.folder)?;
+    if options.json {
+        println!("{}", crate::json::Js::Obj(crate::obj! { "module" => Js::str(module), "answers" => Js::Num(count.into()), "writtenTo" => Js::str(&written_to.display().to_string()) }).to_json());
+    } else {
+        println!("shapes of {count} {} written to {}; no value was kept", if count == 1 { "answer" } else { "answers" }, written_to.display());
+    }
+    Ok(0)
+}
+
+async fn record_shapes(module: &str, facts: &Facts, options: &KitOptions, proxy: &Proxy, origin: &str, tool: &Tool) -> Result<(std::collections::BTreeMap<String, shapes::Shape>, usize), String> {
+    tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
+    let plan = read_plan(tool, module).await?;
+    programs_in_place(tool, facts, &plan, true).await?;
+    proxy.take();
+    let ran = tool::run_program(tool, programs::READ_FUNCTION).await;
+    let exchanges = proxy.take();
+    if let Some(refused) = proxy.refused().first() {
+        return Err(format!("refused to send {refused} to the real system: --live only reads"));
+    }
+    let result = ran?;
+    let (answers, count) = shapes::recorded(&exchanges);
+    if count == 0 && exchanges.iter().any(|e| matches!(e.answer, proxy::Answered::Unreachable { .. })) {
+        return Err(format!("could not reach the vendor at {origin}"));
+    }
+    if count == 0 {
+        let seen: Vec<String> = exchanges
+            .iter()
+            .map(|e| match &e.answer {
+                proxy::Answered::Passed { status, .. } => format!("{} {} answered {status}", e.method, e.path),
+                proxy::Answered::Troubled { .. } | proxy::Answered::Dropped { .. } | proxy::Answered::Unreachable { .. } => format!("{} {}", e.method, e.path),
+            })
+            .collect();
+        let seen = if seen.is_empty() { "the program sent no request".to_string() } else { seen.join("; ") };
+        return Err(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status));
+    }
+    Ok((answers, count))
 }

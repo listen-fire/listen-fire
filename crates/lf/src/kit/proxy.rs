@@ -83,6 +83,10 @@ struct State {
     slow_downs_sent: usize,
     fixed_wait_sent: bool,
     refused_as_not_signed_in: bool,
+    /// Live mode: a write is answered by the proxy itself and never passed on.
+    reads_only: bool,
+    /// `METHOD path` of each write refused under `reads_only`; the query and the headers, which can hold the person's token, are not kept.
+    refused: Vec<String>,
     exchanges: Vec<Exchange>,
 }
 
@@ -111,6 +115,8 @@ impl Proxy {
             slow_downs_sent: 0,
             fixed_wait_sent: false,
             refused_as_not_signed_in: false,
+            reads_only: false,
+            refused: Vec::new(),
             exchanges: Vec::new(),
         }));
         let serving = state.clone();
@@ -142,6 +148,16 @@ impl Proxy {
         state.refused_as_not_signed_in = false;
     }
 
+    /// While on, a write (the sign in paths excepted) is answered 403 by the proxy and never reaches the upstream.
+    pub fn reads_only(&self, on: bool) {
+        self.state.borrow_mut().reads_only = on;
+    }
+
+    /// The writes refused so far, as `METHOD path`.
+    pub fn refused(&self) -> Vec<String> {
+        self.state.borrow().refused.clone()
+    }
+
     pub fn take(&self) -> Vec<Exchange> {
         std::mem::take(&mut self.state.borrow_mut().exchanges)
     }
@@ -161,10 +177,14 @@ fn server_error() -> Verdict {
     Verdict::Refuse { status: 500, headers: Vec::new(), body: r#"{"error":"server error"}"#.into(), asked_wait: None }
 }
 
+fn is_exempt(classify: &Classify, path: &str) -> bool {
+    // An empty entry would end every path, so it names nothing.
+    classify.exempt.iter().map(|exempt| exempt.trim_end_matches('/')).any(|exempt| !exempt.is_empty() && super::description::ends_at_segment(path, exempt))
+}
+
 fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict {
     let Some(trouble) = state.trouble.clone() else { return Verdict::Pass };
-    // An empty entry would end every path, so it names nothing.
-    if state.classify.exempt.iter().map(|exempt| exempt.trim_end_matches('/')).any(|exempt| !exempt.is_empty() && super::description::ends_at_segment(path, exempt)) {
+    if is_exempt(&state.classify, path) {
         return Verdict::Pass;
     }
     let on_side = |side: &Side| match side {
@@ -243,9 +263,13 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
     let headers: Vec<(String, String)> = parts.headers.iter().map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
     let sent_at = Instant::now();
 
-    let (write, verdict, target) = {
+    let (write, verdict, target, refused) = {
         let mut state = state.borrow_mut();
         let write = !matches!(method.as_str(), "GET" | "HEAD") && !state.classify.only_reads.iter().any(|pattern| pattern.matches(&method, &path));
+        let refused = write && state.reads_only && !is_exempt(&state.classify, &path);
+        if refused {
+            state.refused.push(format!("{method} {path}"));
+        }
         let verdict = verdict(&mut state, &method, &path, write);
         let forwarded = without_prefix(&path, &state.upstream.strip);
         let mut target = format!("{}{}{}", state.upstream.origin.trim_end_matches('/'), if forwarded.starts_with('/') { "" } else { "/" }, forwarded);
@@ -253,12 +277,17 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
             target.push('?');
             target.push_str(&query);
         }
-        (write, verdict, target)
+        (write, verdict, target, refused)
     };
     let record = |answer: Answered| {
         state.borrow_mut().exchanges.push(Exchange { method: method.clone(), path: path.clone(), query: query.clone(), headers: headers.clone(), body: body.clone(), write, sent_at, answer });
     };
 
+    if refused {
+        let (built, sent) = response(403, &[], br#"{"error":"the kit's --live run only reads"}"#.to_vec());
+        record(Answered::Troubled { status: sent, asked_wait: None, at: Instant::now() });
+        return Ok(built);
+    }
     if let Verdict::Refuse { status, headers: answer_headers, body: answer_body, asked_wait } = verdict {
         let (built, sent) = response(status, &answer_headers, answer_body.into_bytes());
         record(Answered::Troubled { status: sent, asked_wait, at: Instant::now() });
@@ -400,6 +429,27 @@ mod tests {
             let exchanges = proxy.take();
             assert!(exchanges[0].write);
             assert!(!exchanges[1].write);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reads_only_answers_a_write_itself_and_never_passes_it_on() {
+        locally(async {
+            let (origin, count) = upstream().await;
+            let exempt = vec!["/oauth/token".to_string()];
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt }).await;
+            proxy.reads_only(true);
+            let refused = call(&proxy, "POST", "/v1/things?secret=1").await.unwrap();
+            assert_eq!(refused.status, 403);
+            assert_eq!(call(&proxy, "DELETE", "/v1/things/1").await.unwrap().status, 403);
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            assert_eq!(proxy.refused(), vec!["POST /v1/things".to_string(), "DELETE /v1/things/1".to_string()]);
+            assert_eq!(call(&proxy, "GET", "/v1/things").await.unwrap().status, 200);
+            assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+            proxy.reads_only(false);
+            assert_eq!(call(&proxy, "POST", "/v1/things").await.unwrap().status, 200);
         })
         .await;
     }

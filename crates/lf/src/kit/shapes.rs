@@ -1,0 +1,373 @@
+//! The shapes of a real system's answers: field names and type names, never a value.
+//! `modules test --live` records them once from the person's own account; every later
+//! run holds the fake's answers to them, for a vendor that publishes no description.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{json, Map, Value};
+
+use super::description::segment_prefix_removed;
+use super::proxy::{Answered, Exchange};
+use super::report::{MessageFailure, Messages, Unchecked};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    Text,
+    Number,
+    Boolean,
+    Null,
+    List(Box<Shape>),
+    Fields(BTreeMap<String, Shape>),
+    OneOf(Vec<Shape>),
+    /// Nothing was seen to say: the element of a list that was always empty.
+    Unknown,
+}
+
+pub const FILE_NAME: &str = "kit-shapes.json";
+const VERSION: u64 = 1;
+
+pub fn shape_of(value: &Value) -> Shape {
+    match value {
+        Value::String(_) => Shape::Text,
+        Value::Number(_) => Shape::Number,
+        Value::Bool(_) => Shape::Boolean,
+        Value::Null => Shape::Null,
+        Value::Array(items) => Shape::List(Box::new(items.iter().map(shape_of).fold(Shape::Unknown, merged))),
+        Value::Object(members) => Shape::Fields(members.iter().map(|(name, member)| (name.clone(), shape_of(member))).collect()),
+    }
+}
+
+/// What both answers could have been.
+pub fn merged(a: Shape, b: Shape) -> Shape {
+    match (a, b) {
+        (Shape::Unknown, other) | (other, Shape::Unknown) => other,
+        (Shape::List(a), Shape::List(b)) => Shape::List(Box::new(merged(*a, *b))),
+        (Shape::Fields(mut a), Shape::Fields(b)) => {
+            for (name, shape) in b {
+                let combined = match a.remove(&name) {
+                    Some(seen) => merged(seen, shape),
+                    None => shape,
+                };
+                a.insert(name, combined);
+            }
+            Shape::Fields(a)
+        }
+        (a, b) if a == b => a,
+        (a, b) => {
+            let mut members: Vec<Shape> = Vec::new();
+            for shape in members_of(a).into_iter().chain(members_of(b)) {
+                match members.iter().position(|seen| std::mem::discriminant(seen) == std::mem::discriminant(&shape)) {
+                    Some(at) => {
+                        let seen = members.remove(at);
+                        members.insert(at, merged(seen, shape));
+                    }
+                    None => members.push(shape),
+                }
+            }
+            members.sort_by_key(rank);
+            if members.len() == 1 { members.remove(0) } else { Shape::OneOf(members) }
+        }
+    }
+}
+
+fn members_of(shape: Shape) -> Vec<Shape> {
+    match shape {
+        Shape::OneOf(members) => members,
+        Shape::Unknown => Vec::new(),
+        other => vec![other],
+    }
+}
+
+/// A fixed order, so the same answers always give the same file.
+fn rank(shape: &Shape) -> u8 {
+    match shape {
+        Shape::Null => 0,
+        Shape::Boolean => 1,
+        Shape::Number => 2,
+        Shape::Text => 3,
+        Shape::List(_) => 4,
+        Shape::Fields(_) => 5,
+        Shape::OneOf(_) | Shape::Unknown => 6,
+    }
+}
+
+fn is_of(shape: &Shape, value: &Value) -> bool {
+    matches!(
+        (shape, value),
+        (Shape::Text, Value::String(_)) | (Shape::Number, Value::Number(_)) | (Shape::Boolean, Value::Bool(_)) | (Shape::Null, Value::Null) | (Shape::List(_), Value::Array(_)) | (Shape::Fields(_), Value::Object(_)) | (Shape::Unknown, _)
+    )
+}
+
+fn named_value(value: &Value) -> &'static str {
+    match value {
+        Value::String(_) => "text",
+        Value::Number(_) => "a number",
+        Value::Bool(_) => "true or false",
+        Value::Null => "null",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+fn named_shape(shape: &Shape) -> String {
+    match shape {
+        Shape::Text => "text".into(),
+        Shape::Number => "a number".into(),
+        Shape::Boolean => "true or false".into(),
+        Shape::Null => "null".into(),
+        Shape::List(_) => "a list".into(),
+        Shape::Fields(_) => "an object".into(),
+        Shape::OneOf(members) => members.iter().map(named_shape).collect::<Vec<_>>().join(" or "),
+        Shape::Unknown => "anything".into(),
+    }
+}
+
+/// What in `value` the shape never saw: a field it lacks, or a type it has not met in that place. `at` is the name of the value's place.
+pub fn check_against(shape: &Shape, value: &Value, at: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    check(shape, value, at, &mut found);
+    found
+}
+
+fn check(shape: &Shape, value: &Value, at: &str, found: &mut Vec<String>) {
+    let shape = match shape {
+        Shape::OneOf(members) => match members.iter().find(|member| is_of(member, value)) {
+            Some(member) => member,
+            None => return found.push(mismatch(shape, value, at)),
+        },
+        other => other,
+    };
+    if !is_of(shape, value) {
+        return found.push(mismatch(shape, value, at));
+    }
+    match (shape, value) {
+        (Shape::List(element), Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                check(element, item, &place(at, &i.to_string()), found);
+            }
+        }
+        (Shape::Fields(known), Value::Object(members)) => {
+            for (name, member) in members {
+                match known.get(name) {
+                    Some(seen) => check(seen, member, &place(at, name), found),
+                    None => found.push(format!("{} is not in the answers recorded from the real system", place(at, name))),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn place(at: &str, name: &str) -> String {
+    if at.is_empty() { name.to_string() } else { format!("{at}.{name}") }
+}
+
+fn mismatch(shape: &Shape, value: &Value, at: &str) -> String {
+    format!("{} is {}, the real system answered {}", if at.is_empty() { "the answer" } else { at }, named_value(value), named_shape(shape))
+}
+
+/// The path with each segment that holds a digit (an id) as `{}`; a version such as `v0` is not an id.
+pub fn template_of(path: &str) -> String {
+    let is_version = |segment: &str| segment.strip_prefix('v').is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    path.split('/').map(|segment| if segment.chars().any(|c| c.is_ascii_digit()) && !is_version(segment) { "{}" } else { segment }).collect::<Vec<_>>().join("/")
+}
+
+/// A 2xx answer whose body is JSON; the only answers shapes are recorded from and held to.
+fn json_answer(exchange: &Exchange) -> Option<Value> {
+    match &exchange.answer {
+        Answered::Passed { status, body, .. } if (200..300).contains(status) => serde_json::from_slice(body).ok(),
+        Answered::Passed { .. } | Answered::Troubled { .. } | Answered::Dropped { .. } | Answered::Unreachable { .. } => None,
+    }
+}
+
+/// What the real system answered: each answer's shape merged into the others of its `<METHOD> <template>`, and how many answers there were.
+pub fn recorded<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>) -> (BTreeMap<String, Shape>, usize) {
+    let mut answers: BTreeMap<String, Shape> = BTreeMap::new();
+    let mut count = 0;
+    for exchange in exchanges {
+        let Some(value) = json_answer(exchange) else { continue };
+        count += 1;
+        let key = format!("{} {}", exchange.method.to_ascii_uppercase(), template_of(&exchange.path));
+        let shape = shape_of(&value);
+        let combined = match answers.remove(&key) {
+            Some(seen) => merged(seen, shape),
+            None => shape,
+        };
+        answers.insert(key, combined);
+    }
+    (answers, count)
+}
+
+/// Each answer the fake gave held to the recorded shape of its template. `fake_path` is what the fake printed; it is taken off the request's path first.
+pub fn messages_of<'e>(shapes: &Shapes, exchanges: impl IntoIterator<Item = &'e Exchange>, fake_path: &str, skip: &[String]) -> Messages {
+    let mut checked = 0;
+    let mut failures: Vec<MessageFailure> = Vec::new();
+    let mut unchecked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for exchange in exchanges {
+        if skip.iter().any(|path| !path.trim_end_matches('/').is_empty() && super::description::ends_at_segment(&exchange.path, path)) {
+            continue;
+        }
+        let Some(value) = json_answer(exchange) else { continue };
+        let method = exchange.method.to_ascii_uppercase();
+        let shown = segment_prefix_removed(&exchange.path, fake_path).unwrap_or(&exchange.path);
+        let key = format!("{method} {}", template_of(shown));
+        let Some(shape) = shapes.answers.get(&key) else {
+            unchecked.insert(key);
+            continue;
+        };
+        checked += 1;
+        for says in check_against(shape, &value, "") {
+            let failure = MessageFailure { message: format!("{method} {shown} answer"), says };
+            if !failures.contains(&failure) {
+                failures.push(failure);
+            }
+        }
+    }
+    Messages { checked, failures, could_not_check: unchecked.into_iter().map(|at| Unchecked { what: "an answer no recorded shape covers".into(), at }).collect(), error: None }
+}
+
+pub struct Shapes {
+    pub recorded_at: String,
+    /// By `<METHOD> <template>`.
+    pub answers: BTreeMap<String, Shape>,
+}
+
+fn encoded(shape: &Shape) -> Value {
+    match shape {
+        Shape::Text => json!("text"),
+        Shape::Number => json!("number"),
+        Shape::Boolean => json!("boolean"),
+        Shape::Null => json!("null"),
+        Shape::Unknown => json!("unknown"),
+        Shape::List(element) => json!({ "list": encoded(element) }),
+        Shape::Fields(members) => json!({ "fields": members.iter().map(|(name, member)| (name.clone(), encoded(member))).collect::<Map<String, Value>>() }),
+        Shape::OneOf(members) => json!({ "oneOf": members.iter().map(encoded).collect::<Vec<_>>() }),
+    }
+}
+
+fn decoded(value: &Value) -> Result<Shape, String> {
+    match value {
+        Value::String(name) => match name.as_str() {
+            "text" => Ok(Shape::Text),
+            "number" => Ok(Shape::Number),
+            "boolean" => Ok(Shape::Boolean),
+            "null" => Ok(Shape::Null),
+            "unknown" => Ok(Shape::Unknown),
+            other => Err(format!("\"{other}\" is not a type name")),
+        },
+        Value::Object(one) if one.len() == 1 => match one.iter().next() {
+            Some((key, inner)) if key == "list" => Ok(Shape::List(Box::new(decoded(inner)?))),
+            Some((key, Value::Object(members))) if key == "fields" => Ok(Shape::Fields(members.iter().map(|(name, member)| Ok((name.clone(), decoded(member)?))).collect::<Result<_, String>>()?)),
+            Some((key, Value::Array(members))) if key == "oneOf" => Ok(Shape::OneOf(members.iter().map(decoded).collect::<Result<_, String>>()?)),
+            _ => Err("a shape is list, fields or oneOf with its content".into()),
+        },
+        _ => Err("a shape is a type name or an object with one of list, fields, oneOf".into()),
+    }
+}
+
+impl Shapes {
+    /// `None` when the folder has no shape file; a file that cannot be read is an error, never taken as absent.
+    pub fn read(folder: &Path) -> Result<Option<Shapes>, String> {
+        let file = folder.join(FILE_NAME);
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+        };
+        let unreadable = |why: String| format!("{} cannot be used: {why}; record it again with `listen-fire modules test <module> --live`", file.display());
+        let document: Value = serde_json::from_str(&text).map_err(|e| unreadable(format!("it is not JSON ({e})")))?;
+        if document.get("version").and_then(Value::as_u64) != Some(VERSION) {
+            return Err(unreadable(format!("its version is not {VERSION}")));
+        }
+        let recorded_at = document.get("recordedAt").and_then(Value::as_str).ok_or_else(|| unreadable("it has no recordedAt".into()))?.to_string();
+        let answers = document.get("answers").and_then(Value::as_object).ok_or_else(|| unreadable("it has no answers".into()))?;
+        let answers = answers.iter().map(|(key, shape)| Ok((key.clone(), decoded(shape).map_err(|why| unreadable(format!("{key}: {why}")))?))).collect::<Result<_, String>>()?;
+        Ok(Some(Shapes { recorded_at, answers }))
+    }
+
+    pub fn write(&self, folder: &Path) -> Result<(), String> {
+        let file = folder.join(FILE_NAME);
+        let document = json!({
+            "version": VERSION,
+            "recordedAt": self.recorded_at,
+            "answers": self.answers.iter().map(|(key, shape)| (key.clone(), encoded(shape))).collect::<Map<String, Value>>(),
+        });
+        let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
+        std::fs::write(&file, format!("{text}\n")).map_err(|e| format!("cannot write {}: {e}", file.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(members: &[(&str, Shape)]) -> Shape {
+        Shape::Fields(members.iter().map(|(name, shape)| (name.to_string(), shape.clone())).collect())
+    }
+
+    #[test]
+    fn a_shape_keeps_names_and_types_never_values() {
+        let answer = json!({ "data": [{ "id": "rec123", "name": "Seeded thing", "size": 5, "done": true, "owner": null }], "next": null });
+        let shape = shape_of(&answer);
+        assert_eq!(
+            shape,
+            fields(&[
+                ("data", Shape::List(Box::new(fields(&[("done", Shape::Boolean), ("id", Shape::Text), ("name", Shape::Text), ("owner", Shape::Null), ("size", Shape::Number)])))),
+                ("next", Shape::Null),
+            ])
+        );
+        let mut shapes = Shapes { recorded_at: "2026-12-09T10:00:00Z".into(), answers: BTreeMap::new() };
+        shapes.answers.insert("GET /things".into(), shape);
+        let folder = std::env::temp_dir().join(format!("lf-shapes-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        shapes.write(&folder).unwrap();
+        let written = std::fs::read_to_string(folder.join(FILE_NAME)).unwrap();
+        assert!(!written.contains("Seeded") && !written.contains("rec123"), "{written}");
+        let back = Shapes::read(&folder).unwrap().unwrap();
+        assert_eq!(back.recorded_at, shapes.recorded_at);
+        assert_eq!(back.answers, shapes.answers);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(Shapes::read(&folder).unwrap().is_none());
+    }
+
+    #[test]
+    fn shapes_of_two_answers_merge() {
+        let a = shape_of(&json!({ "owner": null, "id": "1" }));
+        let b = shape_of(&json!({ "owner": "ada", "extra": 1 }));
+        assert_eq!(merged(a, b), fields(&[("extra", Shape::Number), ("id", Shape::Text), ("owner", Shape::OneOf(vec![Shape::Null, Shape::Text]))]));
+        assert_eq!(merged(Shape::List(Box::new(Shape::Unknown)), Shape::List(Box::new(Shape::Text))), Shape::List(Box::new(Shape::Text)));
+        assert_eq!(merged(Shape::Text, Shape::Text), Shape::Text);
+    }
+
+    #[test]
+    fn a_segment_with_a_digit_is_a_template_slot() {
+        assert_eq!(template_of("/v0/app1x/tbl9/rec"), "/v0/{}/{}/rec");
+        assert_eq!(template_of("/things"), "/things");
+        assert_eq!(template_of("/"), "/");
+    }
+
+    #[test]
+    fn a_field_the_shape_lacks_fails() {
+        let shape = shape_of(&json!({ "data": [{ "id": "1" }] }));
+        let found = check_against(&shape, &json!({ "data": [{ "id": "7" }, { "id": "8", "internal_score": 0.5 }] }), "");
+        assert_eq!(found, vec!["data.1.internal_score is not in the answers recorded from the real system"]);
+    }
+
+    #[test]
+    fn a_type_never_seen_fails() {
+        let shape = shape_of(&json!({ "name": "a", "tags": ["x"], "owner": { "id": "1" } }));
+        let found = check_against(&shape, &json!({ "name": null, "tags": "x", "owner": { "id": 1 } }), "");
+        assert_eq!(
+            found,
+            vec![
+                "name is null, the real system answered text",
+                "owner.id is a number, the real system answered text",
+                "tags is text, the real system answered a list",
+            ]
+        );
+        let seen_null = merged(shape_of(&json!({ "name": null })), shape_of(&json!({ "name": "a" })));
+        assert!(check_against(&seen_null, &json!({ "name": null }), "").is_empty());
+        assert!(check_against(&shape_of(&json!({ "xs": [] })), &json!({ "xs": [1, 2] }), "").is_empty());
+    }
+}

@@ -20,6 +20,8 @@ pub struct Report {
 /// What vouches for the fake.
 pub enum RestsOn {
     Description { url: String, file_name: String, sha256: String },
+    /// The answers of the real system, recorded once by `--live`.
+    Shapes { file: String, recorded_at: String },
     Documentation,
 }
 
@@ -110,6 +112,7 @@ impl Report {
         let mut out = format!("{} tested by listen-fire {}\n\n", self.module, env!("CARGO_PKG_VERSION"));
         let rests_on = match &self.rests_on {
             RestsOn::Description { file_name, sha256, .. } => format!("the vendor's description ({file_name}, sha256 {})", &sha256[..sha256.len().min(12)]),
+            RestsOn::Shapes { file, recorded_at } => format!("shapes recorded from the real system ({file}, recorded {})", recorded_at.get(..10).unwrap_or(recorded_at)),
             RestsOn::Documentation => "documentation only: nothing a program can check, so the review must check each field against the vendor's pages".into(),
         };
         out.push_str(&line("the fake rests on", &rests_on));
@@ -125,7 +128,11 @@ impl Report {
                 out.push_str(&format!("  FAIL  {error}\n"));
             }
             Some(messages) => {
-                out.push_str(&line("messages", &format!("{} checked against the vendor's description", messages.checked)));
+                let against = match &self.rests_on {
+                    RestsOn::Shapes { .. } => "the shapes recorded from the real system",
+                    RestsOn::Description { .. } | RestsOn::Documentation => "the vendor's description",
+                };
+                out.push_str(&line("messages", &format!("{} checked against {against}", messages.checked)));
                 for failure in &messages.failures {
                     out.push_str(&format!("  FAIL  {}: {}\n", failure.message, failure.says));
                 }
@@ -190,6 +197,7 @@ impl Report {
             "failureCount" => Js::Num(self.failure_count().into()),
             "restsOn" => match &self.rests_on {
                 RestsOn::Description { url, sha256, .. } => Js::Obj(obj! { "source" => Js::str("description"), "url" => Js::str(url), "sha256" => Js::str(sha256) }),
+                RestsOn::Shapes { file, recorded_at } => Js::Obj(obj! { "source" => Js::str("shapes"), "file" => Js::str(file), "recordedAt" => Js::str(recorded_at) }),
                 RestsOn::Documentation => Js::Obj(obj! { "source" => Js::str("documentation") }),
             },
             "coverage" => Js::Obj(obj! {
@@ -314,6 +322,17 @@ mod tests {
         assert!(documented.ok());
         assert_eq!(documented.to_json().get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"documentation"}"#));
         assert_eq!(documented.to_json().get("messages"), Some(&Js::Null));
+    }
+
+    #[test]
+    fn a_fake_resting_on_recorded_shapes_says_so() {
+        let mut shaped = report(vec![], vec![]);
+        shaped.rests_on = RestsOn::Shapes { file: "kit-shapes.json".into(), recorded_at: "2026-12-09T10:00:00Z".into() };
+        shaped.messages = Some(Messages { checked: 3, failures: vec![], could_not_check: vec![Unchecked { what: "an answer no recorded shape covers".into(), at: "GET /x".into() }], error: None });
+        let text = shaped.to_text();
+        assert!(text.contains("the fake rests on           shapes recorded from the real system (kit-shapes.json, recorded 2026-12-09)\n"), "{text}");
+        assert!(text.contains("messages                    3 checked against the shapes recorded from the real system\n  could not check an answer no recorded shape covers (1 place)\n"), "{text}");
+        assert_eq!(shaped.to_json().get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"shapes","file":"kit-shapes.json","recordedAt":"2026-12-09T10:00:00Z"}"#));
     }
 
     #[test]

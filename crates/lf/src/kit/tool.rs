@@ -21,6 +21,8 @@ const RUN_LIMIT: Duration = Duration::from_secs(300);
 pub struct Tool {
     exe: PathBuf,
     dir: PathBuf,
+    /// `--live`: what a command printed may hold a header or body of the person's real account, so no error text repeats it.
+    withholding: bool,
 }
 
 pub struct Ran {
@@ -33,6 +35,31 @@ impl Ran {
     fn said(&self) -> String {
         [self.out.trim(), self.err.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n")
     }
+}
+
+const WITHHELD: &str = "(not shown: with --live it could hold what the real account answered)";
+
+/// A command line as an error shows it: the client secret is not shown.
+fn shown<S: AsRef<str>>(args: &[S]) -> String {
+    let mut hide_next = false;
+    let words: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            let arg = arg.as_ref();
+            if std::mem::take(&mut hide_next) {
+                return "<hidden>".to_string();
+            }
+            match arg {
+                "--client-secret" => {
+                    hide_next = true;
+                    arg.to_string()
+                }
+                _ if arg.starts_with("--client-secret=") => "--client-secret=<hidden>".to_string(),
+                _ => arg.to_string(),
+            }
+        })
+        .collect();
+    words.join(" ")
 }
 
 impl Drop for Tool {
@@ -53,7 +80,25 @@ impl Tool {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let dir = std::env::temp_dir().join(format!("lf-kit-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-        Ok(Tool { exe, dir })
+        // The project will hold the person's credential in live mode: nobody else on the machine reads it.
+        #[cfg(unix)]
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| format!("cannot protect {}: {e}", dir.display()))?;
+        Ok(Tool { exe, dir, withholding: false })
+    }
+
+    /// For `--live`: no error text repeats what a command printed.
+    pub fn withholding_output(mut self) -> Tool {
+        self.withholding = true;
+        self
+    }
+
+    /// What a command printed, for an error text; withheld in live mode.
+    fn said(&self, ran: &Ran) -> String {
+        self.detail(&ran.said())
+    }
+
+    pub fn detail(&self, text: &str) -> String {
+        if self.withholding { WITHHELD.to_string() } else { text.to_string() }
     }
 
     pub fn dir(&self) -> &std::path::Path {
@@ -83,14 +128,22 @@ impl Tool {
             let status = child.wait().await.map_err(|e| e.to_string())?;
             Ok::<_, String>(Ran { code: status.code().unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err: String::from_utf8_lossy(&err).into_owned() })
         };
-        tokio::time::timeout(limit, finished).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish within {} s", args.join(" "), limit.as_secs())))
+        tokio::time::timeout(limit, finished).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish within {} s", shown(args), limit.as_secs())))
+    }
+
+    /// `listen-fire <args>` on the person's own terminal: it asks its questions and gets their answers, and the kit captures nothing it prints.
+    async fn attached(&self, args: &[&str]) -> Result<(), String> {
+        let mut command = Command::new(&self.exe);
+        command.args(args).current_dir(&self.dir).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        let status = spawned(&mut command)?.wait().await.map_err(|e| e.to_string())?;
+        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args), status.code().unwrap_or(-1))) }
     }
 
     /// `run` that must exit 0.
     async fn must(&self, args: &[&str], answers: &[String]) -> Result<Ran, String> {
         let ran = self.run(args, answers, SET_UP_LIMIT).await?;
         if ran.code != 0 {
-            return Err(format!("listen-fire {} failed (status {}):\n{}", args.join(" "), ran.code, ran.said()));
+            return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args), ran.code, self.said(&ran)));
         }
         Ok(ran)
     }
@@ -150,6 +203,32 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), String> {
     }
 }
 
+pub struct LiveSetup<'a> {
+    pub facts: &'a Facts,
+    /// The proxy's origin: the module is told the vendor's root is there.
+    pub base_url: String,
+    /// From the command line only; the module's declared settings are the fake's answers, not the person's.
+    pub settings: &'a [(String, String)],
+}
+
+/// A project with the module connected to `base_url` and the credential `kit_test` added, the person answering every question about their own account.
+pub async fn set_up_live(tool: &Tool, setup: &LiveSetup<'_>) -> Result<(), String> {
+    tool.must(&["init"], &[]).await?;
+    let _ = std::fs::remove_file(tool.dir.join("movements/hello.mvt"));
+
+    let mut connect: Vec<String> = vec!["connect".into(), setup.facts.module.clone(), "--base-url".into(), setup.base_url.clone()];
+    for (name, value) in setup.settings {
+        connect.extend(["--setting".into(), format!("{name}={value}")]);
+    }
+    tool.attached(&connect.iter().map(String::as_str).collect::<Vec<_>>()).await?;
+
+    let mut add: Vec<String> = vec!["credential".into(), "add".into(), "--module".into(), setup.facts.module.clone(), CREDENTIAL.into()];
+    if let Some(declared) = &setup.facts.credential.declared {
+        add.extend(["--credential".into(), declared.clone()]);
+    }
+    tool.attached(&add.iter().map(String::as_str).collect::<Vec<_>>()).await
+}
+
 /// The OAuth addresses are the proxy's, which the base URL begins with.
 fn origin_of(base_url: &str) -> Result<String, String> {
     let url = url::Url::parse(base_url).map_err(|e| format!("{base_url}: {e}"))?;
@@ -187,7 +266,7 @@ async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: 
     let flow = async {
         let mut said = Vec::new();
         let url = loop {
-            let line = rx.recv().await.ok_or_else(|| format!("credential add printed no authorize URL starting {authorize}?:\n{}", said.join("\n")))?;
+            let line = rx.recv().await.ok_or_else(|| format!("credential add printed no authorize URL starting {authorize}?:\n{}", tool.detail(&said.join("\n"))))?;
             let found = line.trim().starts_with(&format!("{authorize}?")).then(|| line.trim().to_string());
             said.push(line);
             if let Some(url) = found {
@@ -202,9 +281,9 @@ async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: 
             said.push(line);
         }
         let status = child.wait().await.map_err(|e| e.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed:\n{}", args.join(" "), said.join("\n"))) }
+        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed:\n{}", shown(args), tool.detail(&said.join("\n")))) }
     };
-    tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", args.join(" "), SET_UP_LIMIT.as_secs())))
+    tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", shown(args), SET_UP_LIMIT.as_secs())))
 }
 
 /// `run <function> --record values --json`, then `runs show <runId> --json`.
@@ -212,15 +291,15 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, Strin
     let started = Instant::now();
     let ran = tool.run(&["run", function, "--record", "values", "--json"], &[], RUN_LIMIT).await?;
     let took = started.elapsed();
-    let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run {function} printed no JSON ({e}):\n{}", ran.said()))?;
+    let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run {function} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
-        return Err(format!("listen-fire run {function}: {error}"));
+        return Err(format!("listen-fire run {function}: {}", tool.detail(error)));
     }
-    let run_id = document.get("runs").and_then(Js::as_array).and_then(|runs| runs.first()).and_then(|run| run.get("runId")).and_then(Js::as_str).ok_or_else(|| format!("listen-fire run {function} started no run:\n{}", ran.said()))?.to_string();
+    let run_id = document.get("runs").and_then(Js::as_array).and_then(|runs| runs.first()).and_then(|run| run.get("runId")).and_then(Js::as_str).ok_or_else(|| format!("listen-fire run {function} started no run:\n{}", tool.said(&ran)))?.to_string();
 
     let shown = tool.run(&["runs", "show", &run_id, "--json"], &[], SET_UP_LIMIT).await?;
-    let document = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire runs show {run_id} printed no JSON ({e}):\n{}", shown.said()))?;
-    let run = document.get("run").ok_or_else(|| format!("listen-fire runs show {run_id}: {}", shown.said()))?;
+    let document = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire runs show {run_id} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&shown)))?;
+    let run = document.get("run").ok_or_else(|| format!("listen-fire runs show {run_id}: {}", tool.said(&shown)))?;
     let text = |key: &str| run.get(key).and_then(Js::as_str).map(str::to_string);
     let returned = match run.get("returned") {
         Some(Js::Obj(returned)) if returned.len() == 1 && returned.contains_key("value") => returned["value"].clone(),
@@ -236,4 +315,19 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, Strin
         write_failed: text("writeFailed"),
         took,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_that_shows_the_command_line_hides_the_client_secret() {
+        let args = ["connect", "@lf/x", "--client-id", "the-id", "--client-secret", "sssh-value", "--redirect-port", "0"];
+        let said = shown(&args);
+        assert_eq!(said, "connect @lf/x --client-id the-id --client-secret <hidden> --redirect-port 0");
+        assert!(!said.contains("sssh-value"));
+        assert_eq!(shown(&["connect".to_string(), "--client-secret=abc".to_string()]), "connect --client-secret=<hidden>");
+        assert_eq!(shown(&["--client-secret"]), "--client-secret");
+    }
 }

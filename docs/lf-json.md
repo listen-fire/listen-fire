@@ -186,6 +186,10 @@ This runs the module test kit and prints its report, the same document it writes
   - `failures` says what went wrong, judged by what reached the fake: for example a failed clean run, a run that says it wrote when no write reached the vendor, a result that differs from the clean run, a write sent again after a server error, or a wait shorter than the vendor asked for. `ok` is true when it is empty, false when it is not, and `null` for a program that was skipped, because it was not judged.
   - `note` says what a passing program did under the trouble (`waited 1.0 s, as asked`, `gave up after 4 tries, 2.1 s`, `1 try, error names the connection kit_test`), or why it was skipped (`skipped: its clean run failed`). It is `null` otherwise.
 
+## `listen-fire modules test <module> --live --json`
+
+This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` rests on that file when the module declares no description of the vendor.
+
 ## `listen-fire credential list --json`
 
 `{ "credentials": [{ "name", "module", "binding", "declaredCredential", "kept", "expiresAt" }] }`. It never prints a secret value.

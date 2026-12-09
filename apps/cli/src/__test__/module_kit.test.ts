@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -158,4 +158,54 @@ test('a module that ignores the wait it was asked for fails by name', () => {
   const ran = kit(['--setting', 'fault=ignore-wait']);
   assert.equal(ran.code, 1, ran.out);
   assert.match(ran.out, /FAIL  kit_reads: waited 0\.\d s, the vendor asked for 1\.0 s/);
+});
+
+test('live shapes are recorded from a stand-in vendor and then hold the fake to them', async () => {
+  const shapes = join(FIXTURE, 'kit-shapes.json');
+  const standIn = await startFake();
+  try {
+    rmSync(REPORT, { force: true });
+    const env = { LF_MODULES_DIR: join(REPO, 'test-modules'), LF_CACHE_DIR: mkdtempSync(join(tmpdir(), 'lf-kit-cache-')) };
+    const live = lf(FIXTURE, ['modules', 'test', '@lf/kit-fixture', '--live', '--vendor-url', standIn.url], { env });
+    await live.line(/fault/i);
+    live.answer('');
+    await live.line(/token/i);
+    live.answer(TOKEN);
+    const { code, out } = await live.done;
+    assert.equal(code, 0, out);
+    assert.match(out, /shapes of \d+ answers written to .*kit-shapes\.json; no value was kept/);
+    assert.ok(existsSync(shapes), 'no kit-shapes.json was written');
+    const recorded = readFileSync(shapes, 'utf8');
+    assert.doesNotMatch(recorded, /Seeded thing/);
+    assert.match(recorded, /"GET \/things"/);
+    assert.ok(!out.includes(TOKEN) && !recorded.includes(TOKEN), 'the credential was printed or recorded');
+    assert.ok(!existsSync(REPORT), 'a live run wrote kit-report.json');
+
+    // The fixture declares a description, which stays what the fake rests on while it is declared; the shapes serve only without one.
+    const described = kit([], { env: { KIT_FIXTURE_FAKE_FAULT: 'extra-field' } });
+    assert.match(described.out, /the fake rests on\s+the vendor's description/);
+    assert.match(described.out, /data\.0\.internal_score is not in the vendor's description/);
+    assert.doesNotMatch(described.out, /recorded from the real system/);
+
+    const manifest = join(FIXTURE, 'package.json');
+    const original = readFileSync(manifest, 'utf8');
+    try {
+      const parsed: unknown = JSON.parse(original);
+      assert.ok(typeof parsed === 'object' && parsed !== null);
+      const lfKey = Reflect.get(parsed, 'lf');
+      Reflect.deleteProperty(Reflect.get(lfKey, 'kit'), 'description');
+      writeFileSync(manifest, `${JSON.stringify(parsed, null, 2)}\n`);
+      const clean = kit([]);
+      assert.equal(clean.code, 0, clean.out);
+      assert.match(clean.out, /the fake rests on\s+shapes recorded from the real system \(kit-shapes\.json, recorded \d{4}-\d\d-\d\d\)/);
+      const checked = kit([], { env: { KIT_FIXTURE_FAKE_FAULT: 'extra-field' } });
+      assert.equal(checked.code, 1, checked.out);
+      assert.match(checked.out, /FAIL  GET \/things answer: data\.0\.internal_score is not in the answers recorded from the real system/);
+    } finally {
+      writeFileSync(manifest, original);
+    }
+  } finally {
+    standIn.stop();
+    rmSync(shapes, { force: true });
+  }
 });
