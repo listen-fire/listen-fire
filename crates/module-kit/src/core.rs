@@ -104,6 +104,9 @@ pub struct RunRow {
     /// The delivery whose event started it (`runs.start`'s `deliveryId`).
     #[serde(default)]
     pub delivery_id: Option<String>,
+    /// The run whose `fire` statement started it (`runs.start`'s `firedBy`).
+    #[serde(default)]
+    pub fired_by: Option<String>,
     /// The latest attempt's number, from 1; left out by a store that keeps no
     /// attempts (one attempt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -580,7 +583,7 @@ slot! {
     pub trait Store served as StoreModule in slot "store" {
         /// Always the first request.
         "store.open" => fn open(StoreOpen { #[serde(default)] settings: BTreeMap<String, String> }) -> Opened;
-        "runs.start" => fn start_run(RunsStart { id: String, file: String, movement: String, started_at: String, input: String, #[serde(default)] delivery_id: Option<String> }) -> ();
+        "runs.start" => fn start_run(RunsStart { id: String, file: String, movement: String, started_at: String, input: String, #[serde(default)] delivery_id: Option<String>, #[serde(default)] fired_by: Option<String> }) -> ();
         /// `runs.start` and `events.claim` as one write: `false`, and no run,
         /// for an event the listen has run before.
         "events.startRun" => fn start_event_run(EventsStartRun {
@@ -593,11 +596,20 @@ slot! {
             input: String,
             #[serde(default)]
             delivery_id: Option<String>,
+            #[serde(default)]
+            fired_by: Option<String>,
         }) -> bool;
         /// Runs still `running` whose lease lapsed or was never taken,
-        /// started more than `stale_ms` ago, less the fired runs whose lease
-        /// was never taken; oldest first.
+        /// started more than `stale_ms` ago, oldest first. A fired run
+        /// (`fired_by`) whose lease was never taken is left out: it waits
+        /// for its `fired_run` work row, however long.
         "runs.lapsed" => fn lapsed_runs(RunsLapsed { stale_ms: i64, limit: i64 }) -> Vec<String>;
+        /// How many fired runs (`fired_by`) are still `running` or `parked`,
+        /// under the store's tenant: the host's cap on fired runs open at
+        /// once reads it, so a store must count them, never answer 0.
+        "runs.openFired" => fn open_fired_runs(RunsOpenFired {}) -> i64;
+        /// The ids of the runs `run_id` fired, oldest first (ties by id).
+        "runs.firedBy" => fn runs_fired_by(RunsFiredBy { run_id: String }) -> Vec<String>;
         /// `status`: `completed`, `parked`, `running` or `failed`.
         "runs.settle" => fn settle_run(RunsSettle { run_id: String, status: String, outcome: Js, at: String }) -> ();
         /// A failed run's next attempt, as one write fenced like `parks.commit`:
