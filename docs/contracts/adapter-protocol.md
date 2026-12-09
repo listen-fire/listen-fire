@@ -2190,6 +2190,154 @@ from `apps/cli`.
    Stop `listen-fire serve` when done. `listen-fire runs show <run-id>` shows the park and the
    wake that ended it.
 
+## Testing a module: `listen-fire modules test`
+
+`listen-fire modules test <module>` tells you whether a module is right, without a real account.
+
+```
+listen-fire modules test @lf/pipedrive
+```
+
+It starts your module's fake, the small server that stands in for the vendor. It runs the module against the fake through a proxy that records every message. Then it checks three things:
+
+- Every message the module sends, and every answer the fake gives, matches the vendor's description of its API.
+- The run reads every collection, follows every link and makes every kind of record the module can make.
+- The module behaves when the vendor's answers go wrong. The kit breaks the answers one way at a time, and judges the module by what reaches the vendor.
+
+It prints a short report, and writes the same report as `kit-report.json` in the module's folder ([the format](../lf-json.md#listen-fire-modules-test-module---json)). It exits 1 when anything failed. The command needs the full `listen-fire`: the light build refuses it by name.
+
+The module must be an `@lf/` module in the modules folder `listen-fire` ships with. Point `LF_MODULES_DIR` at another folder of modules to test your own. A module that is not in that folder has nothing for the kit to read.
+
+### What you declare: `lf.kit`
+
+The kit needs a few facts from you. Put them in your module's `package.json`, under `lf.kit`, beside `lf.reaches`. This is the whole of the kit's own test module:
+
+```json
+"lf": {
+  "reaches": ["api.kit-fixture.invalid"],
+  "kit": {
+    "fake": ["node", "--require", "tsx/cjs", "fake.ts"],
+    "credential": { "answers": ["kit-fixture-token"] },
+    "writes": "kit-writes",
+    "description": {
+      "url": "https://kit-fixture.invalid/openapi.yaml",
+      "sha256": "6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f"
+    }
+  }
+}
+```
+
+The kit refuses a key it does not know, and says which.
+
+- `fake` (required): the command line that starts your fake, run in the module's folder. The fake prints one line, `listening <address>` (the address includes any path prefix the vendor's API has), and keeps running. The kit starts a new fake for each run.
+- `credential` (required): `answers` lists what the kit types when `listen-fire connect` asks for the credential. `declared` names the credential's kind when the module has more than one.
+- `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks.
+- `writes`: the folder of write programs, relative to the module. The default is `kit-writes`.
+- `description`: where the vendor's own description of its API is (`url`) and its checksum (`sha256`, 64 hex characters). It must be an OpenAPI 3 file, in YAML or JSON. Without it, the kit cannot check your messages, and the report says the fake rests on documentation only.
+- `repeatHeader`: the header the vendor uses to apply the same write once when it is sent twice, such as `Idempotency-Key`. Declare it when the vendor has one. It changes what the kit expects (below).
+- `onlyReads`: requests that look like writes but only read, such as a search sent as POST. Each is `{ "method": "POST", "path": "/v2/objects/{object}/records/query" }`. `{name}` stands for any one path segment, and the path may be the end of the whole path.
+- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes), its `body`, and `waitSeconds` when the vendor names a wait. Airtable names none, so it declares no `waitSeconds`.
+- `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
+- `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
+
+### Write programs
+
+The kit cannot invent a believable person or deal. For each kind of record the module can make, you write one small program in the `writes` folder. Each file holds one function, named as the file, and connects with the name `kit_test`. This is `kit-writes/create_thing.mvt`:
+
+```
+fx = connect `@lf/kit-fixture` using kit_test
+
+function create_thing(run: <manual-[:Invocations]->>) {
+  write fx-[:Things]-> { Name: "Made by the kit", Size: 3 }
+}
+
+listen to manual-[:Invocations]-> fire create_thing
+```
+
+The program must pass `listen-fire check`. The kit writes the program that reads, itself, from the module's own description (`listen-fire modules show`): it reads every collection and follows every link.
+
+The kit fails by name when a collection read nothing, a link landed nothing, no program made a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does.
+
+### The passes
+
+First the clean run: every program runs once, with nothing broken. It must complete. Its messages are the ones checked against the vendor's description. Then each program runs again for each kind of trouble below, on a freshly started fake. A run that no trouble reached must give the clean result.
+
+| The kit does this | A read must | A write must, with no repeat header | A write must, with a repeat header |
+|---|---|---|---|
+| Slow down: answers "slow down" once, and does not pass the request on | give the clean result, after waiting as long as the vendor asked | give the clean result; the write reaches the fake once | the same |
+| Server error: answers with a server error once, and does not pass the request on | give the clean result | fail, saying the write may have been applied; the write reaches the fake zero times and is not sent again | give the clean result; the write is sent again with the same header value |
+| Lost answer: passes the request on, then drops the answer | give the clean result | fail, saying the write may have been applied; the write reaches the fake once and is not sent again | give the clean result; the fake sees the write twice, with the same header value |
+| Fails every time: answers with a server error every time | fail with a named error after at most 10 tries and 60 seconds | the same, saying the write may have been applied | the same |
+| Not signed in: answers "not signed in" | fail after one try, with an error that names the credential (or the module) | the same, saying the write was not applied | the same |
+
+Two more rules hold in every pass:
+
+- The run's own account must agree with the fake. A run that says it wrote must have written: if the write never reached the fake, the kit fails it.
+- A failed write says one of two things, in the run's JSON as `writeFailed`: `notApplied` or `mayHaveApplied`. A module says it with the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)). Your retry code does not need to; the shared retry helper in `module-kit` does it, and its default meets this table.
+
+A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it.
+
+When something fails, the report names it. This is the report of the kit's test module with a fault added, one that sends a write again after a server error:
+
+```
+@lf/kit-fixture tested by listen-fire <version>
+
+the fake rests on           the vendor's description (openapi.yaml, sha256 6150b9751ebd)
+covered                     2 of 2 collections, 1 of 1 links, 1 of 1 creates
+messages                    18 checked against the vendor's description
+clean run                   pass
+slow down                   pass (waited 1.0 s, as asked)
+server error on reads       pass
+server error on writes      0 of 1 programs pass
+  FAIL  create_thing: the write was sent again after a server error; the vendor has no repeat header, so it could be applied twice
+lost answer on reads        pass
+lost answer on writes       0 of 1 programs pass
+  FAIL  create_thing: the write reached the vendor 2 times, 1 expected
+  FAIL  create_thing: the run completed, though the vendor's answer to the write was lost
+fails every time on reads   pass (gave up after 4 tries, 0.5 s)
+fails every time on writes  0 of 1 programs pass
+  FAIL  create_thing: the run failed without saying whether the write was applied
+not signed in               pass (1 try, error names the connection kit_test)
+
+4 failures. Report written to test-modules/kit-fixture/kit-report.json
+```
+
+Without the fault, every line says `pass` and the last line reads `no failures.`
+
+`listen-fire runs show <run id>` shows any run in detail. Each program in the report names its run.
+
+### What the kit cannot see
+
+- A write sent twice with a different random id in its body each time. The kit sees two different writes.
+- Whether a module waits between tries when the vendor names no wait. The kit checks the wait only when the vendor asks for one.
+- Messages in the passes that break the vendor's answers. Only the clean run's messages are checked against the vendor's description.
+
+A review still reads what a program cannot check.
+
+### The vendor's description
+
+The kit reads the description from `lf.kit.description.url` once, checks it against the checksum, and keeps it in a cache folder named by the checksum. It does not touch the network again while the cached file matches. The cache is `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere. In CI, put the file at `$LF_CACHE_DIR/descriptions/<sha256>` first and the command needs no network.
+
+When the vendor changes its file, the checksum no longer matches, and the report says so. Read the change, update the fake and the module if they need it, and then update the checksum.
+
+Some things in a description the kit cannot check, such as a query parameter style it does not decode or a schema keyword it does not handle. The report lists each under the messages line as `could not check`, with how many places. These are never failures.
+
+### Against a real system: `--live`
+
+A fake is only as true as its author's reading of the vendor. Some vendors publish no description. Then the real system is the only source.
+
+```
+listen-fire modules test @lf/airtable --live
+```
+
+This connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. The file holds the shape of each answer: field names and types, never a value. Later runs of `modules test` hold the fake to those shapes when the module declares no description. The report says the fake rests on shapes recorded from the real system.
+
+- `--live` only reads. The proxy refuses any write, and the command fails by name.
+- It asks for the credential on your terminal, and keeps it in a temporary folder that is removed when the command ends. It keeps no value of an answer, and shows none of what the real system said.
+- `--vendor-url <url>` says where the real system is, when `lf.reaches` does not name one host.
+- It writes no `kit-report.json`.
+- Before you commit `kit-shapes.json`, read it. It holds field names and path words from your own account, such as the names of an Airtable base's columns.
+
 ## Changes
 
 - **Two kinds of failed write** (within version 2, no bump; next release; additive). A module answers a failed write with `write_not_applied` or `write_may_have_applied`, and listen-fire reports which in the run's JSON (`writeFailed`, [lf-json.md](../lf-json.md)). Why: a person deciding whether running again is safe needs to know. An older host fails the run with the message as before.
