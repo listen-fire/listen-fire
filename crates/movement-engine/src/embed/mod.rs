@@ -38,6 +38,8 @@ mod typed_sorts;
 mod serve;
 #[cfg(test)]
 mod test_time;
+#[cfg(test)]
+mod text_joined;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;
