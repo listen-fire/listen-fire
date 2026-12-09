@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value as Json, json};
 
 use crate::backend::{RunHostStore, StoreSpec, open_store_reading};
-use crate::store::{ParkedState, RunRow};
+use crate::store::{ParkedState, RunInput};
 use crate::check::FileDiagnostic;
 use crate::json::Js;
 use crate::project::Project;
@@ -55,7 +55,7 @@ impl Report {
 /// source store: what a fake can stand in for.
 trait WaitingStore {
     fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>, String>;
-    fn run(&self, id: &str) -> Result<Option<RunRow>, String>;
+    fn run(&self, id: &str) -> Result<Option<RunInput>, String>;
     /// The library text kept under `hash`; None when the store holds none or cannot say.
     fn source(&self, hash: &str) -> Option<String>;
 }
@@ -67,8 +67,8 @@ impl WaitingStore for Held<'_> {
         self.0.parked_states(after, limit).map_err(|e| e.to_string())
     }
 
-    fn run(&self, id: &str) -> Result<Option<RunRow>, String> {
-        self.0.run(id).map_err(|e| e.to_string())
+    fn run(&self, id: &str) -> Result<Option<RunInput>, String> {
+        self.0.run_input(id).map_err(|e| e.to_string())
     }
 
     fn source(&self, hash: &str) -> Option<String> {
@@ -110,7 +110,7 @@ fn report_of(spec: &StoreSpec, texts: (&Path, &[MovementFile], &Json), ask: &mut
     if let (StoreSpec::Sqlite(path), Some(why)) = (spec, &report.stopped) {
         if why.contains("no such table") || why.contains("no such column") {
             report.stopped = Some(format!(
-                "the state file {} is from another release of listen-fire (run any command that opens it, such as `listen-fire runs list`, to bring it up to date)",
+                "the state file {} is from another release of listen-fire: if it is older, any command that opens it (such as `listen-fire runs list`) brings it up to date; if it is newer, use the release that wrote it",
                 path.display()
             ));
         }
@@ -144,6 +144,11 @@ fn gather(store: &dyn WaitingStore, store_name: &str, texts: (&[MovementFile], &
         let mut files_of = HashMap::new();
         for parked in &page {
             let Some(run) = reading.run(&parked.run_id)? else { continue };
+            // A state that did not read cannot be compared; the page goes on.
+            if !matches!(parked.state, Js::Obj(_)) {
+                gathered.uncompared.insert(parked.run_id.clone());
+                continue;
+            }
             let own = files.iter().find(|f| f.name == run.file).map(|f| f.source.clone());
             asked.push(json!({
                 "id": parked.run_id,
@@ -415,21 +420,8 @@ mod tests {
         ParkedState { run_id: run.into(), address: address.into(), state: Js::parse(b"{}").unwrap() }
     }
 
-    fn row(id: &str, file: &str, input: &str) -> RunRow {
-        RunRow {
-            id: id.into(),
-            file: file.into(),
-            movement: "main".into(),
-            status: "parked".into(),
-            started_at: String::new(),
-            finished_at: None,
-            input: input.into(),
-            outcome: None,
-            delivery_id: None,
-            fired_by: None,
-            attempt: 1,
-            attempts: Vec::new(),
-        }
+    fn row(file: &str, input: &str) -> RunInput {
+        RunInput { file: file.into(), input: input.into() }
     }
 
     fn input_of(source: &str) -> String {
@@ -440,7 +432,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         states: Vec<ParkedState>,
-        rows: HashMap<String, RunRow>,
+        rows: HashMap<String, RunInput>,
         /// `parked_states` answers `None`: the store cannot list them.
         unlisted: bool,
         /// The call (from 0) of `parked_states` that errors.
@@ -450,7 +442,7 @@ mod tests {
 
     impl Fake {
         fn with_run(mut self, id: &str, file: &str, input: String, addresses: &[&str]) -> Fake {
-            self.rows.insert(id.into(), row(id, file, &input));
+            self.rows.insert(id.into(), row(file, &input));
             self.states.extend(addresses.iter().map(|a| parked(id, a)));
             self.states.sort_by(|a, b| (&a.run_id, &a.address).cmp(&(&b.run_id, &b.address)));
             self
@@ -481,8 +473,8 @@ mod tests {
             Ok(Some(page))
         }
 
-        fn run(&self, id: &str) -> Result<Option<RunRow>, String> {
-            Ok(self.rows.get(id).map(|r| row(&r.id, &r.file, &r.input)))
+        fn run(&self, id: &str) -> Result<Option<RunInput>, String> {
+            Ok(self.rows.get(id).map(|r| row(&r.file, &r.input)))
         }
 
         fn source(&self, _hash: &str) -> Option<String> {
@@ -757,11 +749,50 @@ mod tests {
         assert_eq!(
             report.stopped,
             Some(format!(
-                "the state file {} is from another release of listen-fire (run any command that opens it, such as `listen-fire runs list`, to bring it up to date)",
+                "the state file {} is from another release of listen-fire: if it is older, any command that opens it (such as `listen-fire runs list`) brings it up to date; if it is newer, use the release that wrote it",
                 path.display()
             ))
         );
         assert!(report.warnings.is_empty());
+    }
+
+    /// One parked run of `FIRING` in the state file, written as 0.16.5 did.
+    fn park_a_run_in(db: &rusqlite::Connection, id: &str, state: &str) {
+        db.execute(
+            "insert into run (id, file, movement, status, started_at, input) values (?, 'main', 'main', 'parked', '2026-01-01T00:00:00.000Z', ?)",
+            rusqlite::params![id, input_of(FIRING)],
+        )
+        .unwrap();
+        db.execute("insert into leaf (run_id, address, reason, status, state) values (?, 'a', 'limit', 'parked', ?)", rusqlite::params![id, state]).unwrap();
+    }
+
+    #[test]
+    fn a_state_file_from_before_runs_were_fired_is_compared_not_skipped() {
+        let (db, path) = state_file();
+        park_a_run_in(&db, "r1", "{}");
+        // The file as 0.16.5 left it: no `fired_by` column and no index on it.
+        db.execute_batch("drop index run_fired_by; alter table run drop column fired_by;").unwrap();
+        let files = only_file();
+        let engine = Engine::default();
+        let report = report_of(&StoreSpec::Sqlite(path.clone()), (Path::new("/p/movements"), &files, &json!({})), &mut |request| engine.answer(request));
+        assert_eq!(report.stopped, None);
+        assert_eq!(*engine.requests.borrow(), vec![vec![("r1".to_string(), Some("function Other() {}\n".to_string()))]]);
+        assert_eq!(report.warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_malformed_saved_state_leaves_that_run_uncompared_and_the_page_goes_on() {
+        let store = Fake { states: vec![parked("r1", "a"), ParkedState { run_id: "r2".into(), address: "a".into(), state: Js::Null }], ..Fake::default() }
+            .with_run("r1", "main", input_of(FIRING), &[])
+            .with_run("r2", "main", input_of(FIRING), &[]);
+        let engine = Engine::default();
+        let report = compared(&store, &engine, &only_file());
+        assert_eq!(report.stopped, None);
+        assert_eq!(*engine.requests.borrow(), vec![vec![("r1".to_string(), Some("function Other() {}\n".to_string()))]]);
+        let uncompared: Vec<_> = report.warnings.iter().filter(|w| w.diagnostic.code == WAITING_UNCOMPARED).collect();
+        assert_eq!(uncompared.len(), 1);
+        assert_eq!(uncompared[0].runs, vec!["r2".to_string()]);
+        assert!(report.warnings.iter().any(|w| w.diagnostic.code == WAITING_FIRE && w.runs == vec!["r1".to_string()]));
     }
 
     #[test]

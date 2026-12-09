@@ -318,6 +318,15 @@ pub struct RunRow {
     pub attempts: Vec<Js>,
 }
 
+/// What `listen-fire check` reads of a run: its file and its saved facts, as
+/// JSON. Only the columns every release since 0.16.0 wrote, so an older state
+/// file can be read without being upgraded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunInput {
+    pub file: String,
+    pub input: String,
+}
+
 pub(crate) const RUN_COLUMNS: &str = "id, file, movement, status, started_at, input, outcome, delivery_id, finished_at, attempt, attempts, fired_by";
 
 pub(crate) fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
@@ -361,7 +370,9 @@ pub struct LeafRow {
     pub wake_at: Option<String>,
 }
 
-/// A parked leaf of a parked run, with the state it was saved with.
+/// A parked leaf of a parked run, with the state it was saved with. A state
+/// that does not read as JSON is `null` here: one malformed row does not stop
+/// the listing of the others, and a reader that needs an object skips it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParkedState {
     pub run_id: String,
@@ -1105,6 +1116,12 @@ impl Store {
         Ok(self.db.query_row(&format!("select {RUN_COLUMNS} from run where id = ?"), params![id], run_row).optional()?)
     }
 
+    /// The run's file and saved facts, naming no column a later release added
+    /// (not `fired_by`): a state file an older release wrote reads as it is.
+    pub fn run_input(&self, id: &str) -> Result<Option<RunInput>> {
+        Ok(self.db.query_row("select file, input from run where id = ?", params![id], |r| Ok(RunInput { file: r.get(0)?, input: r.get(1)? })).optional()?)
+    }
+
     /// The most recent runs first.
     pub fn runs(&self, limit: i64) -> Result<Vec<RunRow>> {
         let mut statement = self.db.prepare(&format!("select {RUN_COLUMNS} from run order by started_at desc limit ?"))?;
@@ -1309,7 +1326,7 @@ impl Store {
         let rows = statement
             .query_map(params![after_run, after_address, limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(|(run_id, address, state)| Ok(ParkedState { run_id, address, state: parse_text(&state)? })).collect()
+        Ok(rows.into_iter().map(|(run_id, address, state)| ParkedState { run_id, address, state: Js::parse(state.as_bytes()).unwrap_or(Js::Null) }).collect())
     }
 
     pub fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
@@ -1868,6 +1885,15 @@ mod tests {
         // Nothing was claimed: the leaf is still parked, and claimable.
         assert_eq!(store.claim_leaf("r2", "a", None).unwrap(), Some(("limit".into(), Js::str("r2a"))));
         assert_eq!(store.parked_states(None, 10).unwrap(), [all[0].clone(), all[2].clone()], "a resuming leaf is not parked");
+    }
+
+    #[test]
+    fn a_saved_state_that_is_not_json_lists_as_null_and_the_others_still_list() {
+        let (store, path) = state_file();
+        parked_run(&store, "r1", &[("a", "r1a"), ("b", "r1b")]);
+        rusqlite::Connection::open(&path).unwrap().execute("update leaf set state = '{not json' where run_id = 'r1' and address = 'a'", []).unwrap();
+        let listed = store.parked_states(None, 10).unwrap();
+        assert_eq!(listed.iter().map(|p| (p.address.as_str(), p.state.clone())).collect::<Vec<_>>(), [("a", Js::Null), ("b", Js::str("r1b"))]);
     }
 
     #[test]

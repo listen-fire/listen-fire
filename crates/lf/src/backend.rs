@@ -28,7 +28,7 @@ use crate::core;
 use crate::project::Project;
 use crate::resolve::{ListenState, Resolution};
 use crate::store::{
-    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, ParkedState, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
+    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, ParkedState, Release, Rerun, Result, RunInput, RunRow, RunStart, SegmentCommit,
     Store,
 };
 use crate::waits::{DeliveryArrivals, DeliveryWait, KeptDelivery, Logged, Noted, OpenWait, Stranded, StrandedOf, WaitArrivals, WaitWake};
@@ -171,6 +171,12 @@ pub trait RunHostStore {
     /// An operator asks to cancel the run.
     fn request_cancel(&self, id: &str, reason: Option<&str>) -> Result<()>;
     fn run(&self, id: &str) -> Result<Option<RunRow>>;
+    /// The run's file and saved facts. A store that keeps its runs in a shape
+    /// of its own release answers from `run`; the state file overrides it to
+    /// read an older release's file as it is.
+    fn run_input(&self, id: &str) -> Result<Option<RunInput>> {
+        Ok(self.run(id)?.map(|run| RunInput { file: run.file, input: run.input }))
+    }
     /// The most recent runs first.
     fn runs(&self, limit: i64) -> Result<Vec<RunRow>>;
     /// The entries a segment appended to its run's trace (`segment_id`: the
@@ -472,6 +478,9 @@ impl RunHostStore for Store {
     }
     fn run(&self, id: &str) -> Result<Option<RunRow>> {
         Store::run(self, id)
+    }
+    fn run_input(&self, id: &str) -> Result<Option<RunInput>> {
+        Store::run_input(self, id)
     }
     fn runs(&self, limit: i64) -> Result<Vec<RunRow>> {
         Store::runs(self, limit)
