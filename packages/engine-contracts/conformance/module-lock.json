@@ -1365,6 +1365,112 @@
       },
       "links": {"lf-modules/@acme/crm/module.wasm": "elsewhere.wasm"},
       "expect": {"modules": {"@acme/crm": "MODULE_NOT_INSTALLED"}}
+    },
+    {
+      "case": "a lone surrogate escape in a manifest value that a repeated key replaces makes a lock not JSON: the whole text is judged",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": \"\\ud800\", \"zq\": 1\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a lone surrogate escape in a key inside a manifest value that a repeated key replaces makes a lock not JSON",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": {\"\\udc00\": 1}, \"zq\": 1\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "lf-module.json with a lone surrogate escape in a value that a repeated key replaces is not JSON, so does not match the lock's 1",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": 1}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": \"\\ud800\", \"zq\": 1\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
+    },
+    {
+      "case": "1e400 in an unknown top field makes a lock not JSON this contract reads, before the field is judged",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {},\n  \"zz\": 1e400\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "1e400 in an unknown top field makes a lock not JSON this contract reads, before lockVersion 2 is judged",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {},\n  \"zz\": 1e400\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "1e400 in an unknown manifest field makes a lock not JSON this contract reads",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 1e400\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a whole number of 400 digits in an unknown top field makes a lock not JSON this contract reads, before the field is judged",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {},\n  \"zz\": 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a whole number of 400 digits in an unknown top field makes a lock not JSON this contract reads, before lockVersion 2 is judged",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {},\n  \"zz\": 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a whole number of 400 digits in an unknown manifest field makes a lock not JSON this contract reads",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "1e400 in a manifest value that a repeated key replaces makes a lock not JSON this contract reads: the whole text is judged",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 1e400, \"zq\": 1\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "1e-400 in an unknown top field is refused as the unknown field",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {},\n  \"zz\": 1e-400\n}\n"}
+      },
+      "expect": {"lock": "LOCK_FIELD_UNKNOWN", "naming": "zz"}
+    },
+    {
+      "case": "1e-400 in an unknown top field is judged after lockVersion 2",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {},\n  \"zz\": 1e-400\n}\n"}
+      },
+      "expect": {"lock": "LOCK_FORMAT_UNKNOWN"}
+    },
+    {
+      "case": "1e-400 in an unknown manifest field is not a whole number",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 1e-400\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "zq"}
+    },
+    {
+      "case": "lf-module.json holding 1e400 or a whole number of 400 digits, even in a value a repeated key replaces, is not JSON this contract reads; 1e-400 is not the lock's 1",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/a": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/a", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": 1}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}, "@acme/b": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/b", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": 1}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}, "@acme/c": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/c", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": 1}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/a/lf-module.json": {"text": "{\n  \"name\": \"@acme/a\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 1e400, \"zq\": 1\n}\n"},
+        "lf-modules/@acme/a/module.wasm": {"text": "the bytes of @acme/crm's component"},
+        "lf-modules/@acme/b/lf-module.json": {"text": "{\n  \"name\": \"@acme/b\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000, \"zq\": 1\n}\n"},
+        "lf-modules/@acme/b/module.wasm": {"text": "the bytes of @acme/crm's component"},
+        "lf-modules/@acme/c/lf-module.json": {"text": "{\n  \"name\": \"@acme/c\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 1e-400\n}\n"},
+        "lf-modules/@acme/c/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/a": "MODULE_MANIFEST_MISMATCH", "@acme/b": "MODULE_MANIFEST_MISMATCH", "@acme/c": "MODULE_MANIFEST_MISMATCH"}}
     }
   ]
 }

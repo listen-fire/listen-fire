@@ -39,28 +39,37 @@ export type JsonValue =
   | { kind: 'array'; items: readonly JsonValue[] }
   | { kind: 'object'; fields: ReadonlyMap<string, JsonValue> };
 
-export type ModuleKind = 'component' | 'remote' | 'mcp';
+type ModuleKind = 'component' | 'remote' | 'mcp';
 
-export interface LockedManifest {
+interface ManifestRead {
   /** The manifest whole, unknown fields kept, to compare with `lf-module.json`. */
   value: JsonValue;
-  runs: ModuleKind;
-  /** The digits of `protocol`; absent for an `mcp` manifest that states none. */
-  protocol?: string;
   /** The digits of `protocolMinor`, `0` when absent. */
   protocolMinor: string;
   reaches: readonly string[];
 }
 
-export interface LockedModule {
+/** What `readManifest` has guaranteed, by kind: a component or remote manifest
+ *  states its protocol; an `mcp` one may not, and reaches no host. */
+type ManifestByKind =
+  | { runs: 'component' | 'remote'; manifest: ManifestRead & { protocol: string } }
+  | { runs: 'mcp'; manifest: ManifestRead & { protocol?: string } };
+
+interface LockedFields {
   name: string;
   version: string;
   source: string;
   digest: string;
-  checksum?: string;
   range: string;
-  manifest: LockedManifest;
 }
+
+/** Told apart by the module's kind: a component entry has its checksum. */
+export type LockedModule = LockedFields &
+  (
+    | { runs: 'component'; checksum: string; manifest: ManifestRead & { protocol: string } }
+    | { runs: 'remote'; checksum?: string; manifest: ManifestRead & { protocol: string } }
+    | { runs: 'mcp'; checksum?: string; manifest: ManifestRead & { protocol?: string } }
+  );
 
 export interface Lock {
   /** In byte order of names. */
@@ -73,13 +82,11 @@ const CUT_AFTER = 120;
 
 export class NotJson extends Error {}
 
-/** UTF-8 text to JSON by the contract: a byte order mark, a lone surrogate
- *  escape or nesting deeper than 127 is not JSON; the last of a repeated key
- *  counts, and only it is judged. */
+/** UTF-8 text to JSON by the contract: the text is judged whole first (see
+ *  `refuseFaultsOfTheText`); then the last of a repeated key counts, and only
+ *  it is judged. */
 export function parseJson(text: string): JsonValue {
-  // Measured before parsing, so text nested 10,000 deep never reaches a parser
-  // that could exhaust the stack.
-  if (deepestNesting(text) > DEEPEST) throw new NotJson(`it is nested more than ${DEEPEST} levels deep`);
+  refuseFaultsOfTheText(text);
   const revived = new WeakSet<object>();
   const node = (value: JsonValue): JsonValue => {
     revived.add(value);
@@ -96,11 +103,11 @@ export function parseJson(text: string): JsonValue {
       if (!hasSource(context)) throw new Error('JSON.parse gave no source for a number');
       return node({ kind: 'number', text: context.source });
     }
-    if (typeof value === 'string') return node({ kind: 'string', value: wellFormed(value) });
+    if (typeof value === 'string') return node({ kind: 'string', value });
     if (Array.isArray(value)) return node({ kind: 'array', items: value.map(child) });
     if (typeof value === 'object') {
       const fields = new Map<string, JsonValue>();
-      for (const [key, field] of Object.entries(value)) fields.set(wellFormed(key), child(field));
+      for (const [key, field] of Object.entries(value)) fields.set(key, child(field));
       return node({ kind: 'object', fields });
     }
     throw new Error(`JSON.parse handed the reviver a ${typeof value}`);
@@ -123,29 +130,47 @@ function hasSource(context: unknown): context is { source: string } {
   return typeof context === 'object' && context !== null && 'source' in context && typeof context.source === 'string';
 }
 
-// JSON.parse accepts `\ud800` alone; the contract does not. The text itself was
-// decoded strictly, so a lone surrogate here came from an escape.
-function wellFormed(text: string): string {
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)) {
-    throw new NotJson('it holds a \\u escape that is a surrogate without its pair');
-  }
-  return text;
-}
-
-function deepestNesting(text: string): number {
+// The contract's faults of the text, which refuse it whatever value counts.
+// They are found here, in the raw text, because JSON.parse accepts each of
+// them and its reviver never sees a value a repeated key replaces. Measured
+// before parsing, too, so text nested 10,000 deep never reaches a parser that
+// could exhaust the stack. The text was decoded strictly, so a lone surrogate
+// can only come from an escape.
+function refuseFaultsOfTheText(text: string): void {
   let depth = 0;
-  let deepest = 0;
   let inString = false;
+  let awaitingLow = false;
+  const lone = () => new NotJson('it holds a \\u escape that is a surrogate without its pair');
   for (let at = 0; at < text.length; at++) {
     const character = text[at];
     if (inString) {
-      if (character === '\\') at++;
-      else if (character === '"') inString = false;
+      if (character !== '\\') {
+        if (awaitingLow) throw lone();
+        if (character === '"') inString = false;
+        continue;
+      }
+      const unit = text[at + 1] === 'u' ? escapedUnit(text.slice(at + 2, at + 6)) : undefined;
+      const low = unit !== undefined && unit >= 0xdc00 && unit <= 0xdfff;
+      if (awaitingLow !== low) throw lone();
+      awaitingLow = !low && unit !== undefined && unit >= 0xd800 && unit <= 0xdbff;
+      at += unit === undefined ? 1 : 5;
     } else if (character === '"') inString = true;
-    else if (character === '[' || character === '{') deepest = Math.max(deepest, ++depth);
-    else if (character === ']' || character === '}') depth--;
+    else if (character === '[' || character === '{') {
+      if (++depth > DEEPEST) throw new NotJson(`it is nested more than ${DEEPEST} levels deep`);
+    } else if (character === ']' || character === '}') depth--;
+    else if (character === '-' || (character >= '0' && character <= '9')) {
+      let end = at + 1;
+      while (end < text.length && /[0-9eE.+-]/.test(text[end])) end++;
+      // A token that is not a number at all is JSON.parse's to refuse.
+      const value = Number(text.slice(at, end));
+      if (value === Infinity || value === -Infinity) throw new NotJson(`it holds ${shown(text.slice(at, end))}, a number too large to hold as a 64 bit float`);
+      at = end - 1;
+    }
   }
-  return deepest;
+}
+
+function escapedUnit(hex: string): number | undefined {
+  return /^[0-9a-fA-F]{4}$/.test(hex) ? Number.parseInt(hex, 16) : undefined;
 }
 
 /** Numbers compare by their digits, so `2.0` is not `2`. */
@@ -181,9 +206,14 @@ export function byteOrder(a: string, b: string): number {
 
 /** The contract's escape rule: text a host does not control, as a person may see it. */
 export function shown(text: string): string {
-  const characters = Array.from(text);
-  const kept = characters.length > CUT_AFTER ? characters.slice(0, CUT_AFTER) : characters;
-  return kept.map(escaped).join('') + (characters.length > CUT_AFTER ? '…' : '');
+  let kept = '';
+  let counted = 0;
+  for (const character of text) {
+    if (counted === CUT_AFTER) return `${kept}…`;
+    kept += escaped(character);
+    counted++;
+  }
+  return kept;
 }
 
 function escaped(character: string): string {
@@ -206,7 +236,7 @@ function hidden(point: number): boolean {
   );
 }
 
-export function isWholeNumber(text: string): boolean {
+function isWholeNumber(text: string): boolean {
   return /^(0|[1-9][0-9]*)$/.test(text) && fitsIn64Bits(text);
 }
 
@@ -214,7 +244,7 @@ function fitsIn64Bits(digits: string): boolean {
   return digits.length < LARGEST_WHOLE.length || (digits.length === LARGEST_WHOLE.length && digits <= LARGEST_WHOLE);
 }
 
-export function isModuleName(text: string): boolean {
+function isModuleName(text: string): boolean {
   return /^@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(text);
 }
 
@@ -256,7 +286,7 @@ function rangeHolds(range: Range, version: string): boolean {
   return held.major === range.major && (range.minor === undefined || held.minor === range.minor);
 }
 
-export function isRegistryAddress(text: string): boolean {
+function isRegistryAddress(text: string): boolean {
   const slash = text.indexOf('/');
   if (slash < 0) return false;
   const registry = text.slice(0, slash);
@@ -292,7 +322,7 @@ function kindOf(runs: string): ModuleKind | undefined {
   }
 }
 
-function unreachable(value: never): never {
+export function unreachable(value: never): never {
   throw new Error(`unreachable: ${JSON.stringify(value)}`);
 }
 
@@ -323,9 +353,17 @@ const ENTRY_FIELDS: ReadonlySet<string> = new Set(['checksum', 'digest', 'manife
 export function utf8Text(bytes: Uint8Array): string | undefined {
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return undefined;
+  } catch (error) {
+    // Only the decoder's refusal means "not UTF-8"; running out of memory, say, is not.
+    if (errorCode(error) === 'ERR_ENCODING_INVALID_ENCODED_DATA') return undefined;
+    throw error;
   }
+}
+
+/** Read by shape, not `instanceof`: Node's own errors may come from another
+ *  realm than this module's `Error`. */
+export function errorCode(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
 }
 
 /** The order of checks is the contract's "The order of the reader's checks". */
@@ -362,42 +400,54 @@ function readEntry(name: string, entry: JsonValue): LockedModule {
   for (const [field] of sortedFields(entry.fields)) {
     if (!ENTRY_FIELDS.has(field)) throw fieldUnknown(`modules.${name}.${shown(field)}`);
   }
-  const text = (key: string, options: { optional: boolean }): string | undefined => {
+  const optionalText = (key: string): string | undefined => {
     const value = entry.fields.get(key);
-    if (value === undefined) {
-      if (options.optional) return undefined;
-      throw lockUnreadable(`${name} has no "${key}"`);
-    }
+    if (value === undefined) return undefined;
     if (value.kind !== 'string') throw lockUnreadable(`${name} has a "${key}" that is not text`);
     return value.value;
   };
-  const checked = (key: string, options: { optional: boolean; is: (text: string) => boolean; what: string }): string | undefined => {
-    const value = text(key, options);
-    if (value !== undefined && !options.is(value)) throw lockUnreadable(`${name} has a "${key}" that is not ${options.what} (${shown(value)})`);
+  const text = (key: string): string => {
+    const value = optionalText(key);
+    if (value === undefined) throw lockUnreadable(`${name} has no "${key}"`);
     return value;
   };
-  const required = (value: string | undefined): string => {
-    if (value === undefined) throw new Error('a required field read as absent');
+  const notA = (key: string, what: string, value: string) => lockUnreadable(`${name} has a "${key}" that is not ${what} (${shown(value)})`);
+  const checked = (key: string, value: string, rule: { is: (text: string) => boolean; what: string }): string => {
+    if (!rule.is(value)) throw notA(key, rule.what, value);
     return value;
   };
-  const version = required(checked('version', { optional: false, is: (value) => versionOf(value) !== undefined, what: 'a version' }));
-  const source = required(checked('source', { optional: false, is: isRegistryAddress, what: 'a registry address' }));
-  const digest = required(checked('digest', { optional: false, is: isSha256, what: 'a sha256 digest' }));
-  const checksum = checked('checksum', { optional: true, is: isSha256, what: 'a sha256 digest' });
-  const rangeText = required(checked('range', { optional: false, is: (value) => rangeOf(value) !== undefined, what: 'a version range' }));
+  const sha256 = { is: isSha256, what: 'a sha256 digest' };
+  const version = checked('version', text('version'), { is: (value) => versionOf(value) !== undefined, what: 'a version' });
+  const source = checked('source', text('source'), { is: isRegistryAddress, what: 'a registry address' });
+  const digest = checked('digest', text('digest'), sha256);
+  const checksumText = optionalText('checksum');
+  const checksum = checksumText === undefined ? undefined : checked('checksum', checksumText, sha256);
+  const rangeText = text('range');
   const range = rangeOf(rangeText);
-  if (range === undefined || !rangeHolds(range, version)) {
+  if (range === undefined) throw notA('range', 'a version range', rangeText);
+  if (!rangeHolds(range, version)) {
     throw lockUnreadable(`${name} has the "range" ${rangeText}, which does not hold its "version" ${version}`);
   }
   const manifestValue = entry.fields.get('manifest');
   if (manifestValue === undefined) throw lockUnreadable(`${name} has no "manifest"`);
   if (manifestValue.kind !== 'object') throw lockUnreadable(`${name} has a "manifest" that is not an object`);
-  const manifest = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue });
-  if (manifest.runs === 'component' && checksum === undefined) throw lockUnreadable(`${name} runs as a component but has no "checksum"`);
-  return { name, version, source, digest, ...(checksum === undefined ? {} : { checksum }), range: rangeText, manifest };
+  const read = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue });
+  const fields = { name, version, source, digest, range: rangeText };
+  const kept = checksum === undefined ? {} : { checksum };
+  switch (read.runs) {
+    case 'component':
+      if (checksum === undefined) throw lockUnreadable(`${name} runs as a component but has no "checksum"`);
+      return { ...fields, runs: 'component', checksum, manifest: read.manifest };
+    case 'remote':
+      return { ...fields, runs: 'remote', ...kept, manifest: read.manifest };
+    case 'mcp':
+      return { ...fields, runs: 'mcp', ...kept, manifest: read.manifest };
+    default:
+      return unreachable(read);
+  }
 }
 
-function readManifest(entry: { name: string; version: string; fields: ReadonlyMap<string, JsonValue>; value: JsonValue }): LockedManifest {
+function readManifest(entry: { name: string; version: string; fields: ReadonlyMap<string, JsonValue>; value: JsonValue }): ManifestByKind {
   const { name, version, fields } = entry;
   const notManifest = (why: string) => lockUnreadable(`the manifest for ${name} is not a module manifest: ${why}`);
   for (const [key, value] of sortedFields(fields)) {
@@ -429,11 +479,18 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
     throw notManifest(`the manifest says it runs as "${shown(runsText)}", which @listen-fire/embed does not know (component, remote or mcp)`);
   }
   if (runs !== 'component') text('url');
-  const reaches = runs === 'mcp' ? [] : readReaches(fields.get('reaches'), notManifest);
-  if (runs !== 'mcp' && protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
+  const read = { value: entry.value, protocolMinor };
+  let locked: ManifestByKind;
+  if (runs === 'mcp') {
+    locked = { runs, manifest: { ...read, ...(protocol === undefined ? {} : { protocol }), reaches: [] } };
+  } else {
+    const reaches = readReaches(fields.get('reaches'), notManifest);
+    if (protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
+    locked = { runs, manifest: { ...read, protocol, reaches } };
+  }
   if (manifestName !== name) throw lockUnreadable(`the manifest for ${name} names ${manifestName}`);
   if (manifestVersion !== version) throw lockUnreadable(`the manifest for ${name} says version ${shown(manifestVersion)}, not ${version}`);
-  return { value: entry.value, runs, ...(protocol === undefined ? {} : { protocol }), protocolMinor, reaches };
+  return locked;
 }
 
 function readReaches(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string[] {

@@ -42,6 +42,7 @@ interface ModuleManifest {
 - **A reader refuses a manifest** whose `name` is not a module name (see Names), whose `version` is not text, whose `protocol` or `protocolMinor` is not a whole number, whose `protocol` is absent for `component` or `remote`, or whose `url` is absent or not text for `remote` or `mcp`.
 - **A reader ignores fields it does not know,** except that their numbers must be whole numbers (Numbers, below).
 - **Numbers:** every number in `lf.lock` and in a module manifest is a whole number, whether or not the field is known. It is digits only, with no sign, no fraction and no exponent, no leading zero except `0` itself, and at most 18446744073709551615. A field that needs a fraction is written as text. This binds every future manifest field.
+  - A number too large to hold as a 64 bit float is a fault of the text, judged before any of these (The text must be JSON this contract reads, below).
   - A lock that holds any other number is `LOCK_UNREADABLE`, except in an unknown top level field or an unknown field of an entry, which is `LOCK_FIELD_UNKNOWN`. The order of the reader's checks, under The lock file, gives each place.
   - An `lf-module.json` that holds one is `MODULE_MANIFEST_MISMATCH`, because it cannot match the lock.
   - `add`, `install` and `update` refuse the module manifest a registry entry carries (the annotation `io.github.listen-fire.module`) when it holds one (`MODULE_ENTRY_UNREADABLE`), before fetching the file. The rule does not reach the numbers of the image manifest around it, such as its `size` fields.
@@ -135,7 +136,7 @@ interface LockedModule {
   - its `manifest` is a module manifest whose `name` is the entry's key and whose `version` is the entry's `version`;
   - it has a `checksum` when its manifest says `runs: component`.
 - **A reader refuses a lock file that is not valid,** by naming the entry and the field (`LOCK_UNREADABLE`). That covers a file that cannot be read, is not JSON, or is not an object. Every command that reads the lock checks every entry, so `check` and `install` agree on what a valid lock is. A lock entry for a module that `runs: remote` or `runs: mcp` is valid. A command that would use it refuses it with `MODULE_KIND_NOT_INSTALLABLE`.
-- **The order of the reader's checks** is: the bytes are UTF-8 text that is JSON, and an object (`LOCK_UNREADABLE`); `lockVersion` is a whole number (`LOCK_UNREADABLE`; one above 18446744073709551615 is not whole); `lockVersion` is 1 (`LOCK_FORMAT_UNKNOWN`); only then every other rule. A later format may allow what this one refuses, so nothing but `lockVersion` is judged before the format is known. A lock with `lockVersion` 2 and a number that is not whole elsewhere is `LOCK_FORMAT_UNKNOWN`.
+- **The order of the reader's checks** is: the bytes are text that is JSON this contract reads (below), and an object (`LOCK_UNREADABLE`); `lockVersion` is a whole number (`LOCK_UNREADABLE`; one above 18446744073709551615 is not whole); `lockVersion` is 1 (`LOCK_FORMAT_UNKNOWN`); only then every other rule. A later format may allow what this one refuses, so nothing but `lockVersion` is judged before the format is known. A lock with `lockVersion` 2 and a number that is not whole elsewhere is `LOCK_FORMAT_UNKNOWN`.
   - After the format is known: no top level field is unknown (`LOCK_FIELD_UNKNOWN`); `modules` is an object; then each entry in turn. The first refusal is the answer, and it refuses the whole lock.
   - Fields and entries are checked in byte order of their names' UTF-8 text, whatever order the file holds them in. The first unknown field named is the first in that order. Entries are taken in that order too.
   - An entry is checked in this order:
@@ -161,12 +162,17 @@ interface LockedModule {
     11. `name` is the entry's key, then `version` is the entry's `version`.
   - A number that is not whole is refused in an unknown top level field or an unknown field of an entry as that unknown field (`LOCK_FIELD_UNKNOWN`), because the field itself is refused.
   - So `"x": 2.5` at the top level is `LOCK_FIELD_UNKNOWN`. In an entry it is `LOCK_FIELD_UNKNOWN`. As `manifest.x` it is `LOCK_UNREADABLE`. As `manifest.protocolMinor` it is `LOCK_UNREADABLE`.
-- **`lf.lock` is read as UTF-8 text, and never through a link.**
-  - A byte order mark, or a `\u` escape that is a surrogate without its pair, makes the file not JSON. A surrogate pair written as two escapes is one legal character.
-  - Bytes that are not valid UTF-8 are not text.
-  - When a key appears twice in one object, the last one counts. Only the value that counts is judged: `"zq": 2.5, "zq": 1` holds the whole number 1.
-  - Text nested more than 127 levels deep, counting each array and object from the outermost, is not JSON this contract reads.
-  - A lock that is not such text, or is a link, is `LOCK_UNREADABLE`.
+- **The text must be JSON this contract reads.** This is judged on the whole text, every part of it, before anything else. Each of these refuses it:
+  - bytes that are not valid UTF-8;
+  - a byte order mark;
+  - nesting more than 127 levels deep, counting each array and object from the outermost;
+  - a `\u` escape that is a surrogate without its pair, in any string or key (a surrogate pair written as two escapes is one legal character);
+  - a number too large to hold as a 64 bit float, such as `1e400`.
+  - A value that a repeated key later replaces is still part of the text. A fault of this kind inside it still refuses the file.
+  - For `lf.lock` the refusal is `LOCK_UNREADABLE`, at the first step, before `lockVersion` is looked at. So `"zz": 1e400` beside `lockVersion` 2 is `LOCK_UNREADABLE`.
+  - For `lf-module.json` the refusal is `MODULE_MANIFEST_MISMATCH`.
+- **Every other rule is about the values that count.** When a key appears twice in one object, the last one counts, and only it is judged: `"zq": 2.5, "zq": 1` holds the whole number 1. A number that is not too large, such as `1e-400` (which a 64 bit float holds as 0), is judged by the rules for numbers: it is not whole.
+- **`lf.lock` is never read through a link, and only as a regular file** (A link is never followed, under The installed folder).
 - **The written form** is this, byte for byte. Another writer that produces these bytes is accepted by `install --frozen`.
   - Keys are sorted at every level, inside `manifest` too, in byte order of their UTF-8 text. An array keeps its order.
   - Each member and each array element is on its own line, indented two spaces for each level of depth. There is one space after a `:`, none before it. There is no trailing space and no tab.
@@ -207,6 +213,9 @@ lf-modules/
 - **A folder without `lf-module.json` is not installed.** It is the same as a missing one.
 - **A `.partial-*` folder is never an installed module.** The installer writes a module beside its final place as `lf-modules/.partial-<random>/` and renames it into place. A reader ignores every `.partial-*` folder. `add`, `install` and `update` remove every `.partial-*` entry directly inside `lf-modules/` after they write a module.
 - **A link is never followed.** `lf.lock` is real, or absent. A reader and a writer refuse a link at `lf.lock` (`LOCK_UNREADABLE`), and a writer writes nothing.
+  - Each of `lf.lock`, `lf-module.json` and `module.wasm` must be a regular file. Each of `lf-modules`, the scope folder and the module's folder must be a folder.
+  - Anything else that exists there, such as a FIFO or a device, is refused without being read: `LOCK_UNREADABLE` for `lf.lock`, `MODULE_NOT_READABLE` for the rest. Opening one could wait forever, or read without end.
+  - The look that tells a link from the rest tells these apart too.
   - `lf-modules` itself, the scope folder, the module's folder and its two files are each real, or absent. A reader and a writer refuse a link at any of these by name (`MODULE_FOLDER_LINKED`), and touch nothing through it.
   - `check` reports a link at `lf-modules` itself, and a link on the path of a module the lock names.
   - A link at a scope folder or module folder the lock does not name is skipped. It is never followed and never removed.
@@ -217,8 +226,8 @@ lf-modules/
   - An interrupted `add`, `install` or `update` can leave a folder that holds other than what the lock pins: a version the lock does not yet name, or a folder for a module it does not name.
   - An interrupted `remove` leaves a folder the lock no longer names.
   - `listen-fire install` repairs each. It fetches what the lock pins and removes what it does not name.
-- **`lf-module.json` is read as UTF-8 text.** A byte order mark, or a `\u` escape that is a surrogate without its pair, makes the file not JSON. A file that is not such text is `MODULE_MANIFEST_MISMATCH`. When a key appears twice in one object, the last one counts. Text nested more than 127 levels deep, counting each array and object from the outermost, is not JSON this contract reads.
-- **The rules of `lf-module.json` hold for what a registry sends:** a byte order mark makes it not JSON, a `\u` escape that is a surrogate without its pair makes it not JSON, and the last of a repeated key counts. The image manifest's bytes, and the text of the annotation `io.github.listen-fire.module`, are each read as UTF-8 JSON by these rules. `add`, `install` and `update` refuse one that is not JSON (`MODULE_ENTRY_UNREADABLE`).
+- **`lf-module.json` is read by the rules for the text of `lf.lock`** (The text must be JSON this contract reads, under The lock file). A file that is not such text is `MODULE_MANIFEST_MISMATCH`. The last of a repeated key counts.
+- **The same rules hold for what a registry sends.** The image manifest's bytes, and the text of the annotation `io.github.listen-fire.module`, are each read by them. `add`, `install` and `update` refuse one that is not JSON this contract reads (`MODULE_ENTRY_UNREADABLE`).
 - **Text a host does not control is escaped before a person sees it.** Some of it arrives in pull requests.
   - A host shows a person text from four places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, and the command line.
   - A host that is a library has no command line. What its caller passes, such as the path of the `lf-modules` folder, counts as the command line.
@@ -247,11 +256,11 @@ The cases every reader must decide alike are `conformance/module-lock.json` in `
 
 For each module the lock names, a host checks, in this order:
 
-1. Nothing on the way is a link: `lf-modules`, the scope folder, the module's folder, `lf-module.json` (`MODULE_FOLDER_LINKED`), looked at in that order. A path that is not there, or cannot be looked at, ends this step with nothing refused, because nothing below it can be reached. The read in step 2 says why. Step 5 looks at `module.wasm` on its own.
-2. The folder exists and holds `lf-module.json` (`MODULE_NOT_INSTALLED`). A path that does not exist is `MODULE_NOT_INSTALLED`. Any other failure to read is `MODULE_NOT_READABLE`: a path that exists but cannot be read, `lf-modules`, a scope folder or a module folder that is a file, and an `lf-module.json` that is a folder. An `lf-module.json` that is not JSON is `MODULE_MANIFEST_MISMATCH`.
+1. Nothing on the way is a link: `lf-modules`, the scope folder, the module's folder, `lf-module.json` (`MODULE_FOLDER_LINKED`), looked at in that order. The same look refuses one that is not what it must be, a folder or a regular file (`MODULE_NOT_READABLE`). A path that is not there, or cannot be looked at, ends this step with nothing refused, because nothing below it can be reached. The read in step 2 says why. Step 5 looks at `module.wasm` on its own.
+2. The folder exists and holds `lf-module.json` (`MODULE_NOT_INSTALLED`). A path that does not exist is `MODULE_NOT_INSTALLED`. Any other failure to read is `MODULE_NOT_READABLE`. An `lf-module.json` that is not JSON this contract reads is `MODULE_MANIFEST_MISMATCH`.
 3. `lf-module.json` parses to the lock's `manifest`: the same JSON value, whatever its key order (`MODULE_MANIFEST_MISMATCH`). The same JSON value means: objects have the same keys with the same values, in any order; arrays have the same items in the same order; strings are the same sequence of Unicode characters once escapes are read, with no normalisation; `true`, `false` and `null` are themselves; numbers have the same digits.
 4. The module's kind is one this release installs. Only `component` is (`MODULE_KIND_NOT_INSTALLABLE`).
-5. For a component, `module.wasm` is not a link (`MODULE_FOLDER_LINKED`), it exists (`MODULE_NOT_INSTALLED`), it can be read (`MODULE_NOT_READABLE`) and its SHA-256 is the lock's `checksum` (`MODULE_CHECKSUM_MISMATCH`).
+5. For a component, `module.wasm` is not a link (`MODULE_FOLDER_LINKED`), it exists (`MODULE_NOT_INSTALLED`), it is a regular file and can be read (`MODULE_NOT_READABLE`) and its SHA-256 is the lock's `checksum` (`MODULE_CHECKSUM_MISMATCH`).
 6. The module's `protocol` is one the host speaks, and its `protocolMinor` is at most the minor the host speaks (`MODULE_PROTOCOL_UNSPOKEN`). A host speaks one major and the minors from 0 up to its highest ([Versioning](adapter-protocol.md#versioning), and the list of minors under [Minors of version 2](adapter-protocol.md#minors-of-version-2)). An `mcp` entry has no protocol, so this step passes it.
 
 Steps 1 to 5 ask whether the folder matches the lock. Step 6 asks whether this host can run what the lock pins.

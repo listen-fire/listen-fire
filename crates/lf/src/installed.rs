@@ -328,6 +328,8 @@ impl Lock {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(unreadable(format!("it is a link, and listen-fire reads {LOCK_FILE} only as a real file")));
             }
+            // A FIFO would wait forever for a writer, and a device could read without end.
+            Ok(meta) if !meta.is_file() => return Err(unreadable("it is not a regular file")),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(unreadable(e)),
@@ -508,13 +510,33 @@ fn folder_chain(name: &str) -> Vec<String> {
     vec![MODULES_DIR.to_string(), format!("{MODULES_DIR}/{scope}"), format!("{MODULES_DIR}/{name}")]
 }
 
+/// What a path on the way to a module's files must be before a reader opens it.
+#[derive(Clone, Copy)]
+enum MustBe {
+    Folder,
+    File,
+    /// A writer replaces or removes what is there; it opens no file through the path.
+    Anything,
+}
+
 /// Refuses a link at any of `relative` (paths under the project, outermost first). Through one, a
 /// project cloned from a stranger could have listen-fire read, replace or delete a folder anywhere.
 fn refuse_links(root: &Path, relative: &[String]) -> Result<(), Refusal> {
-    for path in relative {
+    let anything: Vec<_> = relative.iter().map(|path| (path.clone(), MustBe::Anything)).collect();
+    refuse_links_and_kinds(root, &anything)
+}
+
+/// Refuses a link, as `refuse_links` does, and anything that is not what it must be. A reader that
+/// opened a FIFO would wait forever for a writer, and one that opened a device could read without end.
+fn refuse_links_and_kinds(root: &Path, relative: &[(String, MustBe)]) -> Result<(), Refusal> {
+    for (path, must_be) in relative {
         match std::fs::symlink_metadata(root.join(path)) {
             Ok(meta) if meta.file_type().is_symlink() => return Err(linked(path)),
-            Ok(_) => {}
+            Ok(meta) => match must_be {
+                MustBe::Folder if !meta.is_dir() => return Err(not_readable(path, "it is not a folder")),
+                MustBe::File if !meta.is_file() => return Err(not_readable(path, "it is not a regular file")),
+                MustBe::Folder | MustBe::File | MustBe::Anything => {}
+            },
             // Nothing below a path that is not there (or cannot be looked at) can be reached either;
             // whatever reads or writes it next says why it cannot.
             Err(_) => return Ok(()),
@@ -574,9 +596,9 @@ impl Installed {
             ),
         };
         let manifest_shown = format!("{MODULES_DIR}/{}/{MANIFEST_FILE}", self.name);
-        let mut through = folder_chain(&self.name);
-        through.push(manifest_shown.clone());
-        refuse_links(&self.root, &through)?;
+        let mut through: Vec<_> = folder_chain(&self.name).into_iter().map(|path| (path, MustBe::Folder)).collect();
+        through.push((manifest_shown.clone(), MustBe::File));
+        refuse_links_and_kinds(&self.root, &through)?;
         let manifest_path = self.dir.join(MANIFEST_FILE);
         let on_disk = match std::fs::read(&manifest_path) {
             Ok(bytes) => bytes,
@@ -607,7 +629,7 @@ impl Installed {
         };
         let pinned = self.locked.checksum.as_deref().ok_or_else(|| no_checksum(&self.name))?;
         let wasm_shown = format!("{MODULES_DIR}/{}/{COMPONENT_FILE}", self.name);
-        refuse_links(&self.root, std::slice::from_ref(&wasm_shown))?;
+        refuse_links_and_kinds(&self.root, &[(wasm_shown.clone(), MustBe::File)])?;
         let wasm = self.dir.join(COMPONENT_FILE);
         let bytes = match std::fs::read(&wasm) {
             Ok(bytes) => bytes,
@@ -2099,5 +2121,44 @@ mod tests {
         assert_eq!(std::fs::read(&elsewhere).unwrap(), before);
         assert!(std::fs::symlink_metadata(root.join(LOCK_FILE)).unwrap().file_type().is_symlink());
         assert!(root.join("lf-modules/@lf/airtable/module.wasm").is_file(), "the folder is not removed");
+    }
+
+    /// Runs `read` on its own thread and fails, rather than hanging the run, when it does not return
+    /// in time. A reader stuck opening a FIFO is left behind; the test process ends without it.
+    #[cfg(unix)]
+    fn within_limit<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(read()));
+        receive.recv_timeout(std::time::Duration::from_secs(5)).expect("the reader hung on a path that is not a regular file")
+    }
+
+    #[cfg(unix)]
+    fn make_fifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(made.success(), "mkfifo failed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_module_wasm_is_refused_without_being_read() {
+        let root = project_with_airtable();
+        let wasm = root.join("lf-modules/@lf/airtable/module.wasm");
+        std::fs::remove_file(&wasm).unwrap();
+        make_fifo(&wasm);
+        let installed = installed_airtable(&root);
+        let r = within_limit(move || installed.verify().unwrap_err());
+        assert_eq!(r.code, "MODULE_NOT_READABLE");
+        assert_eq!(r.message, "lf-modules/@lf/airtable/module.wasm cannot be read: it is not a regular file.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_the_lock_file_is_refused_without_being_read() {
+        let root = project_with_airtable();
+        std::fs::remove_file(root.join(LOCK_FILE)).unwrap();
+        make_fifo(&root.join(LOCK_FILE));
+        let r = within_limit(move || Lock::read(&root).unwrap_err());
+        assert_eq!(r.code, "LOCK_UNREADABLE");
+        assert!(r.message.contains("it is not a regular file"), "{}", r.message);
     }
 }

@@ -1,8 +1,10 @@
 // The Node reader of `lf.lock` and `lf-modules/`, held to the cases both hosts
 // run (engine-contracts conformance/module-lock.json) and to Node's own texts.
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 
@@ -11,7 +13,14 @@ import * as componentHost from 'module-kit/component_host';
 
 import { loadInstalledModules } from '..';
 import { verifyInstalled, verifyProject, type ModuleVerdict } from '../installed';
-import { parseJson, sameJson, shown } from '../installed_lock';
+import { byteOrder, parseJson, sameJson, shown } from '../installed_lock';
+
+// Node's own fs/promises cannot be spied on in place, so reads pass through a
+// mock that only counts them.
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual, readFile: jest.fn(actual.readFile) };
+});
 
 type CaseFile = { text: string } | { base64: string } | { json: unknown };
 
@@ -36,8 +45,8 @@ afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
 
-function freshFolder(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'lf-embed-installed-'));
+function freshFolder(prefix = 'lf-embed-installed-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
   made.push(dir);
   return dir;
 }
@@ -80,6 +89,7 @@ describe('the shared lock cases', () => {
       return;
     }
     const verdicts = await verifyProject(dir);
+    expect([...verdicts.keys()]).toEqual(Object.keys(expected.modules).sort(byteOrder));
     expect(Object.fromEntries([...verdicts].map(([name, verdict]) => [name, verdictName(verdict)]))).toEqual(expected.modules);
     if (expected.reaches !== undefined) {
       const reaches = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, [...verdict.ready.reaches]]] : [])));
@@ -227,12 +237,22 @@ describe('verifyInstalled', () => {
 
   it('a module that cannot be read gives the system error', async () => {
     const dir = project();
+    const wasm = join(dir, 'lf-modules/@lf/hello/module.wasm');
+    chmodSync(wasm, 0);
+    expect(await refusalOf(dir)).toMatchObject({
+      code: 'MODULE_NOT_READABLE',
+      message: `${wasm} cannot be read: EACCES: permission denied. (MODULE_NOT_READABLE)`,
+    });
+  });
+
+  it('a folder at lf-module.json is refused without being read', async () => {
+    const dir = project();
     const manifest = join(dir, 'lf-modules/@lf/hello/lf-module.json');
     rmSync(manifest);
     mkdirSync(manifest);
     expect(await refusalOf(dir)).toMatchObject({
       code: 'MODULE_NOT_READABLE',
-      message: `${manifest} cannot be read: EISDIR: illegal operation on a directory. (MODULE_NOT_READABLE)`,
+      message: `${manifest} cannot be read: it is not a regular file. (MODULE_NOT_READABLE)`,
     });
   });
 
@@ -243,9 +263,25 @@ describe('verifyInstalled', () => {
     expect(await refusalOf(dir)).toMatchObject({ code: 'MODULE_MANIFEST_MISMATCH' });
   });
 
-  it('a ready module carries the bytes that were hashed', async () => {
-    const verdict = (await verifyInstalled(join(project(), 'lf-modules'))).get('@lf/hello');
+  it('a ready module carries the bytes that were hashed, read once', async () => {
+    const dir = project();
+    const reads = jest.mocked(fsPromises.readFile);
+    const verdict = (await verifyInstalled(join(dir, 'lf-modules'))).get('@lf/hello');
     expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], bytes: new Uint8Array(HELLO) } });
+    expect(reads.mock.calls.filter(([path]) => path === join(dir, 'lf-modules/@lf/hello/module.wasm'))).toHaveLength(1);
+  });
+
+  it('verdicts come in byte order of names, whatever order the lock holds them in', async () => {
+    const names = ['@lf/zz', '@lf/a-b', '@lf/a', '@lf/a0'];
+    const dir = project({ lock: { lockVersion: 1, modules: Object.fromEntries(names.map((name) => [name, lockedModule(name, HELLO).entry])) } });
+    for (const name of names) lockedModule(name, HELLO).write(dir);
+    expect([...(await verifyInstalled(join(dir, 'lf-modules'))).keys()]).toEqual(['@lf/a', '@lf/a-b', '@lf/a0', '@lf/zz']);
+  });
+
+  it("the caller's folder is escaped in a message", async () => {
+    const folder = join(freshFolder('lf-embed-a\u202eb-'), 'lf-modules');
+    mkdirSync(folder);
+    await expect(verifyInstalled(folder)).rejects.toThrow(`there is no lf.lock beside ${folder.replace('\u202e', '\\u{202e}')}.`);
   });
 
   it('text from the lock is escaped', async () => {
@@ -335,5 +371,47 @@ describe('loadInstalledModules', () => {
     const dir = airtableProject({ also: '@lf/notes', changed: '@lf/notes' });
     await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({ code: 'MODULE_CHECKSUM_MISMATCH' });
     expect(fromBytes).not.toHaveBeenCalled();
+  });
+});
+
+// A FIFO cannot be written by the shared cases. Opening one for reading waits
+// for a writer, so a reader that opened it would hang: the race fails the test
+// instead, and opening the FIFO for writing then releases the stuck read.
+const unixOnly = process.platform === 'win32' ? describe.skip : describe;
+unixOnly('a path that is not a regular file', () => {
+  async function withinLimit<T>(fifo: string, verdict: Promise<T>): Promise<T | 'hung'> {
+    let timer: NodeJS.Timeout | undefined;
+    const hung = new Promise<'hung'>((settle) => {
+      timer = setTimeout(() => settle('hung'), 2000);
+    });
+    const first = await Promise.race([verdict, hung]);
+    clearTimeout(timer);
+    if (first === 'hung') closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+    return first;
+  }
+
+  it('a FIFO at module.wasm is refused without being read', async () => {
+    const dir = project();
+    const wasm = join(dir, 'lf-modules/@lf/hello/module.wasm');
+    rmSync(wasm);
+    execFileSync('mkfifo', [wasm]);
+    expect(await withinLimit(wasm, refusalOf(dir))).toMatchObject({
+      code: 'MODULE_NOT_READABLE',
+      message: `${wasm} cannot be read: it is not a regular file. (MODULE_NOT_READABLE)`,
+    });
+  });
+
+  it('a FIFO at lf.lock is refused without being read', async () => {
+    const dir = project({ without: 'lf.lock' });
+    const lock = join(dir, 'lf.lock');
+    execFileSync('mkfifo', [lock]);
+    const refusal = verifyInstalled(join(dir, 'lf-modules')).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(await withinLimit(lock, refusal)).toMatchObject({
+      code: 'LOCK_UNREADABLE',
+      message: 'lf.lock cannot be read: it is not a regular file. Restore it from version control, then load the modules again. (LOCK_UNREADABLE)',
+    });
   });
 });
