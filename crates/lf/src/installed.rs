@@ -416,8 +416,17 @@ pub struct Installed {
 /// What a module needs to start, once its folder matches the lock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ready {
+    /// Where the file was read from. Loading it again from here would run bytes nobody checked.
     pub wasm: PathBuf,
     pub reaches: Vec<String>,
+    pub checked: Checked,
+}
+
+/// A module's file as `verify` read it: the bytes it hashed, and their checksum.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    pub bytes: Vec<u8>,
+    pub checksum: String,
 }
 
 fn module_dir(root: &Path, name: &str) -> PathBuf {
@@ -547,7 +556,7 @@ impl Installed {
                 ),
             });
         }
-        Ok(Ready { wasm, reaches })
+        Ok(Ready { wasm, reaches, checked: Checked { bytes, checksum: found } })
     }
 }
 
@@ -1255,6 +1264,7 @@ mod tests {
         let ready = installed.verify().unwrap();
         assert_eq!(ready.wasm, root.join("lf-modules/@lf/airtable/module.wasm"));
         assert_eq!(ready.reaches, vec!["api.airtable.com".to_string()]);
+        assert_eq!(ready.checked, Checked { bytes: WASM.to_vec(), checksum: checksum_of(WASM) });
     }
 
     #[test]

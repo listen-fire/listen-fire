@@ -36,6 +36,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::component::{Component, Linker, ResourceTable, TypedFunc};
+use wasmtime::error::Context as _;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
@@ -156,6 +157,13 @@ pub struct ComponentModule {
     driver: RefCell<Option<mpsc::UnboundedSender<Job>>>,
 }
 
+/// One component to compile, and what its errors say was being done.
+struct Compiling<'a> {
+    bytes: &'a [u8],
+    doing: &'a str,
+    loading: Loading,
+}
+
 /// One call of `handle`.
 pub struct Calling<'a> {
     pub tenant: &'a str,
@@ -212,10 +220,24 @@ impl ComponentModule {
     /// cache); its outbound requests may reach `loading.reaches` and no
     /// other host.
     pub fn load(path: &Path, loading: Loading) -> Result<Self, ComponentError> {
+        let compiling = format!("compiling {}", path.display());
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("failed to read input file: {}", path.display()))
+            .map_err(|e| ComponentError::load(&compiling, e))?;
+        Self::compile(Compiling { bytes: &bytes, doing: &compiling, loading })
+    }
+
+    /// `load`, from a component's bytes already in memory: a host that
+    /// checked the bytes it read loads those, never the file again.
+    pub fn load_bytes(bytes: &[u8], loading: Loading) -> Result<Self, ComponentError> {
+        Self::compile(Compiling { bytes, doing: "compiling the component", loading })
+    }
+
+    fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
+        let Compiling { bytes, doing, loading } = compiling;
         let Loading { reaches, base_url_override, call_deadline, cache_dir } = loading;
         let engine = engine(cache_dir.as_deref())?;
-        let component =
-            Component::from_file(&engine, path).map_err(|e| ComponentError::load(&format!("compiling {}", path.display()), e))?;
+        let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
         let mut linker = Linker::new(&engine);
         // QuickJS itself is built against WASI 0.2; the module's own imports are 0.3.
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|e| ComponentError::load("linking WASI 0.2", e))?;

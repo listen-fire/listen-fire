@@ -199,6 +199,8 @@ For each module the lock names, a host checks, in this order:
 
 Any difference refuses that module, by name. A host reaches no registry to do this.
 
+A host loads the bytes it hashed. It never reads `module.wasm` a second time to load it. The file could change between two reads. The hosts the module may reach come from the lock's `manifest`, the one the host checked. A host keeps the bytes only until the module is loaded.
+
 `check` and `run` trust a folder that matches the lock. Whether an `@lf/` name came from the address `@lf/` maps to is checked only by the commands that fetch (`add`, `install`, `update`).
 
 Two lock entries that would be connected under one name are an error `check` reports (`MODULE_NAME_TAKEN`). A module is connected under the part of its name after the last `/`, with every character that is not a letter, a digit or `_` written as `_`. `@lf/google-drive` is connected as `google_drive`. `add` refuses a module that would take a name another has.

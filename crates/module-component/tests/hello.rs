@@ -415,6 +415,22 @@ fn a_missing_component_is_a_load_error() {
     assert!(matches!(&error, ComponentError::Load(message) if message.contains("/nowhere/missing.wasm")), "{error:?}");
 }
 
+#[test]
+fn bytes_that_are_not_a_component_are_a_load_error_saying_why() {
+    let error = ComponentModule::load_bytes(b"not a module", Loading::new(the_users_host())).err().unwrap();
+    assert!(matches!(&error, ComponentError::Load(message) if message.starts_with("compiling the component: ") && message.contains("magic header")), "{error:?}");
+}
+
+#[test]
+fn a_component_in_memory_loads_and_answers() {
+    let bytes = std::fs::read(hello_wasm()).unwrap();
+    on_listen_fires_runtime(async {
+        let (address, _) = serve(hi, 1).await;
+        let module = ComponentModule::load_bytes(&bytes, Loading::new(the_users_host())).unwrap();
+        assert_eq!(call(&module, "t", &fetch(address)).await.unwrap(), "hi");
+    });
+}
+
 /// Step 5's numbers: `cargo test -p listen-fire-module-component --release -- --ignored --nocapture`.
 #[test]
 #[ignore = "prints timings; run by hand"]

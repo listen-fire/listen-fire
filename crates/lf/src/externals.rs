@@ -1165,15 +1165,29 @@ fn component_reach(external: &External, _component: &str, _config: ComponentConf
 /// instance, so its caches outlive a call as a served module's do.
 #[cfg(feature = "wasm")]
 fn component_reach(external: &External, component: &str, config: ComponentConfig<'_>) -> Result<Reach, String> {
+    let declared = match &external.installed {
+        Some(installed) => DeclaredComponent::installed(installed.verify()?),
+        None => DeclaredComponent::of(&external.manifest.name, component)?,
+    };
+    load_component(Declaring { external, declared, config })
+}
+
+/// One module's declared component, to be loaded for `external`.
+#[cfg(feature = "wasm")]
+struct Declaring<'d> {
+    external: &'d External,
+    declared: DeclaredComponent,
+    config: ComponentConfig<'d>,
+}
+
+#[cfg(feature = "wasm")]
+fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     use std::collections::HashMap;
     thread_local! {
         static LOADED: std::cell::RefCell<HashMap<String, Rc<ComponentModule>>> = std::cell::RefCell::default();
     }
+    let Declaring { external, declared, config } = declaring;
     let name = &external.manifest.name;
-    let declared = match &external.installed {
-        Some(installed) => DeclaredComponent::installed(installed.verify()?),
-        None => DeclaredComponent::of(name, component)?,
-    };
     let base_url_fields: Vec<&str> = CONFIGURATION_FIELDS.iter().filter(|(_, read_as)| *read_as == ReadAs::ReachableBaseUrl).map(|(field, _)| *field).collect();
     let own_base_urls = config.credentials.iter().filter(|credential| credential.external == *name).flat_map(|credential| {
         let mut fields = crate::secret_stores::current_fields(credential);
@@ -1182,17 +1196,23 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
     let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
     user.sort();
     user.dedup();
-    let key = LoadKey { external, path: &declared.path, declared: &declared.reaches, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
+    let DeclaredComponent { path, reaches, checked } = declared;
+    let checksum = checked.as_ref().map(|checked| checked.checksum.as_str());
+    let key = LoadKey { path: &path, declared: &reaches, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
     let loading = module_component::Loading {
-        reaches: module_component::Reaches { declared: declared.reaches, user },
+        reaches: module_component::Reaches { declared: reaches, user },
         base_url_override: config.base_url_override.map(str::to_string),
         call_deadline: config.call_deadline,
         cache_dir: cache_dir().map(|dir| dir.join("components")),
     };
-    let module = Rc::new(ComponentModule::load(&declared.path, loading).map_err(|error| format!("external \"{name}\": {error}"))?);
+    let loaded = match checked {
+        Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
+        None => ComponentModule::load(&path, loading),
+    };
+    let module = Rc::new(loaded.map_err(|error| format!("external \"{name}\": {error}"))?);
     LOADED.with_borrow_mut(|loaded| loaded.insert(key, module.clone()));
     Ok(Reach::Component(module))
 }
@@ -1201,10 +1221,11 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
 /// URL and deadline.
 #[cfg(feature = "wasm")]
 struct LoadKey<'k> {
-    external: &'k External,
     path: &'k Path,
     /// The hosts the module declares: an installed module's come from `lf.lock`, which can change while its file does not.
     declared: &'k [String],
+    /// An installed module's checksum, of the bytes that were checked and are loaded.
+    checksum: Option<&'k str>,
     base_url_override: Option<&'k str>,
     user: &'k [String],
     call_deadline: std::time::Duration,
@@ -1215,9 +1236,9 @@ impl LoadKey<'_> {
     fn text(&self) -> String {
         let shared = format!("{}\0{}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
         // `install` and `update` replace an installed file at the same path,
-        // so the pinned checksum tells the new file from the loaded one.
-        match self.external.installed.as_ref().and_then(|installed| installed.locked.checksum.as_deref()) {
-            Some(pinned) => format!("{shared}\0{pinned}"),
+        // so the checksum tells the new file from the loaded one.
+        match self.checksum {
+            Some(checksum) => format!("{shared}\0{checksum}"),
             None => shared,
         }
     }
@@ -1260,13 +1281,15 @@ pub fn cache_dir() -> Option<PathBuf> {
 struct DeclaredComponent {
     path: PathBuf,
     reaches: Vec<String>,
+    /// An installed module's file as it was checked, loaded in place of reading `path` again.
+    checked: Option<crate::installed::Checked>,
 }
 
 #[cfg(feature = "wasm")]
 impl DeclaredComponent {
     /// An installed module's file, once its folder matches `lf.lock`.
     fn installed(ready: crate::installed::Ready) -> DeclaredComponent {
-        DeclaredComponent { path: ready.wasm, reaches: ready.reaches }
+        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, checked: Some(ready.checked) }
     }
 
     /// `component` (`@lf/airtable`) in the release's modules: the file its
@@ -1300,7 +1323,7 @@ impl DeclaredComponent {
             let package = manifest.get("name").and_then(Js::as_str).unwrap_or(component);
             return Err(refuse(format!("its component {} is not built: build it with `pnpm --filter {package} build:component`", path.display())));
         }
-        Ok(DeclaredComponent { path, reaches })
+        Ok(DeclaredComponent { path, reaches, checked: None })
     }
 }
 
@@ -1733,7 +1756,7 @@ mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { external: &found[0], path: &ready.wasm, declared: &ready.reaches, base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
             place_airtable(&root, &first, b"the first file");
@@ -1753,7 +1776,7 @@ mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { external: &found[0], path: &ready.wasm, declared: &ready.reaches, base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, &locked, b"the file");
@@ -1765,6 +1788,30 @@ mod tests {
             place_airtable(&root, &locked, b"the file");
             let after = key_now();
             assert_ne!(before, after, "the same file, another list of hosts");
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        /// The smallest component wasmtime compiles: a component's header and nothing else.
+        #[cfg(feature = "wasm")]
+        const EMPTY_COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
+
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn an_installed_module_loads_the_bytes_that_were_checked_though_its_file_changed_since() {
+            let root = temp_root();
+            let project = test_project(&root);
+            let locked = lock_airtable(&root, EMPTY_COMPONENT);
+            place_airtable(&root, &locked, EMPTY_COMPONENT);
+            let found = scan_externals(&project).unwrap();
+            let declared = DeclaredComponent::installed(found[0].installed.as_ref().unwrap().verify().unwrap());
+            std::fs::write(root.join("lf-modules/@lf/airtable/module.wasm"), b"not the checked module").unwrap();
+            let credentials = Vec::new();
+            let config = ComponentConfig { base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1) };
+            match load_component(Declaring { external: &found[0], declared, config }) {
+                Ok(Reach::Component(_)) => {}
+                Ok(_) => panic!("expected a component"),
+                Err(refusal) => panic!("the checked bytes did not load: {refusal}"),
+            }
             std::fs::remove_dir_all(&root).ok();
         }
 
