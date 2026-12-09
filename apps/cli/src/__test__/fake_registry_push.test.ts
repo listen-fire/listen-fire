@@ -312,8 +312,131 @@ test('with no push password every write is refused', async () => {
   }
 });
 
+const INDEX = 'application/vnd.oci.image.index.v1+json';
+const ANY_MANIFEST = [IMAGE_MANIFEST, INDEX, 'application/vnd.docker.distribution.manifest.v2+json', 'application/vnd.docker.distribution.manifest.list.v2+json'].join(', ');
+
+test('a token is good for the repository its scope named and no other', async () => {
+  const registry = await startFakeRegistry({ pushPassword: 'pw' });
+  try {
+    const elsewhere = await tokenOf(registry, { scope: 'repository:acme/other:pull,push', password: 'pw' });
+    const post = await fetch(url(registry, `/v2/${REPOSITORY}/blobs/uploads/`), { method: 'POST', headers: bearer(elsewhere) });
+    assert.equal(post.status, 401);
+    assert.match(post.headers.get('www-authenticate') ?? '', /scope="repository:acme\/crm:pull,push"/);
+    const put = await putManifest(registry, { token: elsewhere, tag: '1.0.0', bytes: Buffer.from('{}') });
+    assert.equal(put.status, 401);
+    assert.match(put.headers.get('www-authenticate') ?? '', /scope="repository:acme\/crm:pull,push"/);
+
+    const pullElsewhere = await tokenOf(registry, { scope: 'repository:acme/other:pull' });
+    const read = await fetch(url(registry, `/v2/${REPOSITORY}/tags/list`), { headers: bearer(pullElsewhere) });
+    assert.equal(read.status, 401);
+    assert.match(read.headers.get('www-authenticate') ?? '', /scope="repository:acme\/crm:pull"/);
+  } finally {
+    await registry.close();
+  }
+});
+
+test('a tag check answers by Accept, as a real registry does', async () => {
+  const registry = await startFakeRegistry({ pushPassword: 'pw' });
+  try {
+    registry.push(REPOSITORY, '1.0.0', { manifest: {}, mediaType: INDEX });
+    registry.push(REPOSITORY, '2.0.0', { manifest: {} });
+    const pull = await tokenOf(registry, { scope: PULL_SCOPE });
+    const head = (tag: string, accept?: string): Promise<Response> =>
+      fetch(url(registry, `/v2/${REPOSITORY}/manifests/${tag}`), { method: 'HEAD', headers: { ...bearer(pull), ...(accept === undefined ? {} : { accept }) } });
+    assert.equal((await head('1.0.0', IMAGE_MANIFEST)).status, 404);
+    assert.equal((await head('1.0.0', ANY_MANIFEST)).status, 200);
+    assert.equal((await head('1.0.0')).status, 200);
+    assert.equal((await head('1.0.0', '*/*')).status, 200);
+    assert.equal((await head('2.0.0', IMAGE_MANIFEST)).status, 200);
+    assert.equal((await head('2.0.0', INDEX)).status, 404);
+    const get = await fetch(url(registry, `/v2/${REPOSITORY}/manifests/1.0.0`), { headers: { ...bearer(pull), accept: IMAGE_MANIFEST } });
+    assert.equal(get.status, 404);
+  } finally {
+    await registry.close();
+  }
+});
+
+test('a manifest is held by the repository it was pushed to', async () => {
+  const registry = await startFakeRegistry({ pushPassword: 'pw' });
+  try {
+    const digest = registry.push(REPOSITORY, '1.0.0', { manifest: {}, wasm: Buffer.from('\0asm held') });
+    const other = await tokenOf(registry, { scope: 'repository:acme/other:pull' });
+    const read = await fetch(url(registry, `/v2/acme/other/manifests/${digest}`), { headers: bearer(other) });
+    assert.equal(read.status, 404);
+    const blob = await fetch(url(registry, `/v2/acme/other/blobs/${sha(Buffer.from('\0asm held'))}`), { headers: bearer(other), redirect: 'manual' });
+    assert.equal(blob.status, 404);
+  } finally {
+    await registry.close();
+  }
+});
+
+test('a manifest whose own media type is not its content type is refused', async () => {
+  const registry = await startFakeRegistry({ pushPassword: 'pw' });
+  try {
+    const push = await pushToken(registry);
+    const config = Buffer.from('{}');
+    const wasm = Buffer.from('\0asm module');
+    for (const bytes of [config, wasm]) assert.equal((await upload(registry, { token: push, bytes })).status, 201);
+    const body = JSON.parse(manifestOf(config, wasm).toString('utf8'));
+    const mismatched = Buffer.from(JSON.stringify({ ...body, mediaType: INDEX }));
+    const refused = await putManifest(registry, { token: push, tag: '0.14.0', bytes: mismatched });
+    assert.equal(refused.status, 400);
+    assert.equal(await errorCode(refused), 'MANIFEST_INVALID');
+  } finally {
+    await registry.close();
+  }
+});
+
+test('an upload id works once, and only on the repository it was given for', async () => {
+  const registry = await startFakeRegistry({ pushPassword: 'pw' });
+  try {
+    const push = await pushToken(registry);
+    const elsewhere = await tokenOf(registry, { scope: 'repository:acme/other:pull,push', password: 'pw' });
+    const bytes = Buffer.from('a blob');
+    const started = await fetch(url(registry, `/v2/${REPOSITORY}/blobs/uploads/`), { method: 'POST', headers: bearer(push) });
+    const location = started.headers.get('location') ?? '';
+    const target = new URL(location, url(registry, '/'));
+    target.searchParams.set('digest', sha(bytes));
+    const id = target.pathname.split('/').at(-1) ?? '';
+
+    const crossed = new URL(`/v2/acme/other/blobs/uploads/${id}`, url(registry, '/'));
+    crossed.searchParams.set('digest', sha(bytes));
+    const wrong = await fetch(crossed, { method: 'PUT', headers: bearer(elsewhere), body: bytes });
+    assert.equal(wrong.status, 404);
+    assert.equal(await errorCode(wrong), 'BLOB_UPLOAD_UNKNOWN');
+
+    assert.equal((await fetch(target, { method: 'PUT', headers: bearer(push), body: bytes })).status, 201);
+    const again = await fetch(target, { method: 'PUT', headers: bearer(push), body: bytes });
+    assert.equal(again.status, 404);
+    assert.equal(await errorCode(again), 'BLOB_UPLOAD_UNKNOWN');
+  } finally {
+    await registry.close();
+  }
+});
+
+test('what the registry records of a request leaves out the secret', async () => {
+  const registry = await startFakeRegistry({ pushPassword: 'pw' });
+  try {
+    await tokenFor(registry, { scope: PUSH_SCOPE, password: 'pw' });
+    await tokenFor(registry, { scope: PUSH_SCOPE, password: 'wrong' });
+    const push = await pushToken(registry);
+    await fetch(url(registry, `/v2/${REPOSITORY}/tags/list`), { headers: bearer(push) });
+    await fetch(url(registry, '/v2/'));
+    assert.deepEqual(
+      registry.requests.map((r) => r.authorization),
+      ['basic:matched', 'basic:wrong', 'basic:matched', 'bearer:push', 'none'],
+    );
+    assert.doesNotMatch(JSON.stringify(registry.requests), new RegExp(`${push}|bGlzdGVuLWZpcmU`));
+  } finally {
+    await registry.close();
+  }
+});
+
 test('the fake as a process listens on this machine only, prints where, and ends when told to', async () => {
-  const child = spawn(process.execPath, ['--require', 'tsx/cjs', join(__dirname, 'fake_registry_serve.ts'), '--push-password', 'pw'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(process.execPath, ['--require', 'tsx/cjs', join(__dirname, 'fake_registry_serve.ts')], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, LF_FAKE_REGISTRY_PUSH_PASSWORD: 'pw' },
+  });
   try {
     let printed = '';
     for await (const chunk of child.stdout) {

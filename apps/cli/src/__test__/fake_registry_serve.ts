@@ -1,23 +1,15 @@
 // The fake registry as a process, for proofs that run the real binary against a
-// registry with no network of its own: `node --require tsx/cjs fake_registry_serve.ts
-// --push-password <p>`. It listens on this machine only, prints `listening <address>`
-// once it answers, and ends on SIGTERM or when its parent ends.
+// registry with no network of its own: `node --require tsx/cjs fake_registry_serve.ts`,
+// with the password a push must give in LF_FAKE_REGISTRY_PUSH_PASSWORD (an
+// environment variable, so no process list shows it). It listens on this machine
+// only, prints `listening <address>` once it answers, and ends on SIGTERM or when
+// its parent ends.
 
 import { startFakeRegistry } from './fake_registry';
 
-function pushPasswordOf(args: string[]): string | undefined {
-  const [flag, value, ...rest] = args;
-  if (flag === undefined) return undefined;
-  if (flag !== '--push-password' || value === undefined || rest.length > 0) {
-    process.stderr.write('usage: fake_registry_serve.ts [--push-password <password>]\n');
-    process.exit(2);
-  }
-  return value;
-}
-
 async function main(): Promise<void> {
-  const pushPassword = pushPasswordOf(process.argv.slice(2));
-  const registry = await startFakeRegistry(pushPassword === undefined ? {} : { pushPassword });
+  const pushPassword = process.env.LF_FAKE_REGISTRY_PUSH_PASSWORD;
+  const registry = await startFakeRegistry(pushPassword === undefined || pushPassword === '' ? {} : { pushPassword });
   const stop = (): void => {
     void registry.close().then(() => process.exit(0));
   };

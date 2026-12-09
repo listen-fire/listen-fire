@@ -359,10 +359,10 @@ test('add follows the registry\'s redirect for the file and sends no token to th
   const registryPort = Number(fake.address.split(':')[1]);
   const fileHost = fake.requests.filter((r) => r.port !== registryPort);
   assert.equal(fileHost.length, 1, JSON.stringify(fake.requests));
-  assert.equal(fileHost[0]?.authorization, undefined, 'the file host is sent no authorization');
+  assert.equal(fileHost[0]?.authorization, 'none', 'the file host is sent no authorization');
   const tokenRequests = fake.requests.filter((r) => r.path.startsWith('/token'));
   assert.ok(tokenRequests.length > 0);
-  for (const r of tokenRequests) assert.equal(r.authorization, `Basic ${Buffer.from(`listen-fire:${TOKEN}`).toString('base64')}`);
+  for (const r of tokenRequests) assert.equal(r.authorization, 'basic:matched');
 
   const refused = await add(at, '@lf/airtable@0.20');
   assert.equal(refused.code, 1, refused.out);
@@ -389,7 +389,7 @@ test('tags across pages are all seen', async () => {
   const run = await add(at, '@lf/airtable');
   assert.equal(run.code, 0, run.out);
   assert.equal(lockOf(at.dir).modules['@lf/airtable']?.version, '0.14.1');
-  assert.equal(fake.requests.filter((r) => r.path.includes('/tags/list') && r.authorization !== undefined).length, 3);
+  assert.equal(fake.requests.filter((r) => r.path.includes('/tags/list') && r.authorization !== 'none').length, 3);
 });
 
 test('a list of tags whose next page is on another host is refused, and that host is sent nothing', async () => {

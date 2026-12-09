@@ -24,6 +24,8 @@ export interface PushedEntry {
   manifest: Record<string, unknown>;
   /** The component's file: the WebAssembly layout. Without it, the layout other kinds take. */
   wasm?: Buffer;
+  /** The type the held manifest declares, when a test wants a tag held by something other than an image manifest (an image index, say). Its body then lists no entries. */
+  mediaType?: string;
   /** `false`: no module manifest annotation, so the entry is not a module. */
   annotation?: false;
   /** How many `application/wasm` layers the entry lists (one unless a test breaks it). */
@@ -32,10 +34,13 @@ export interface PushedEntry {
   served?: Buffer;
 }
 
+/** What a request's `Authorization` header was, never its value, so a failing test prints no secret. */
+export type RecordedAuthorization = 'none' | 'basic:matched' | 'basic:wrong' | 'bearer:pull' | 'bearer:push' | 'bearer:unknown' | 'other';
+
 export interface FakeRequest {
   method: string;
   path: string;
-  authorization?: string;
+  authorization: RecordedAuthorization;
   accept?: string;
   port: number;
 }
@@ -59,6 +64,9 @@ const sha = (bytes: Buffer): string => `sha256:${createHash('sha256').update(byt
 
 function imageManifest(entry: PushedEntry): Buffer {
   const annotations = entry.annotation === false ? {} : { [MODULE_ANNOTATION]: JSON.stringify(entry.manifest) };
+  if (entry.mediaType !== undefined && entry.mediaType !== IMAGE_MANIFEST) {
+    return Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: entry.mediaType, manifests: [], annotations }));
+  }
   const empty = { mediaType: EMPTY, digest: sha(EMPTY_BYTES), size: EMPTY_BYTES.length };
   if (entry.wasm !== undefined) {
     const layer = { mediaType: WASM_FILE, digest: sha(entry.wasm), size: entry.wasm.length };
@@ -82,6 +90,23 @@ function imageManifest(entry: PushedEntry): Buffer {
       annotations,
     }),
   );
+}
+
+interface StoredManifest {
+  bytes: Buffer;
+  mediaType: string;
+}
+
+interface Grant {
+  repository: string;
+  kind: 'pull' | 'push';
+}
+
+// A manifest is listed under `*/*` or its own type, as the distribution specification's Accept rule has it.
+function accepts(accept: string | undefined, mediaType: string): boolean {
+  if (accept === undefined) return true;
+  const types = accept.split(',').map((type) => type.split(';')[0]?.trim() ?? '');
+  return types.some((type) => type === mediaType || type === '*/*' || type === '');
 }
 
 async function listen(server: Server): Promise<number> {
@@ -108,23 +133,40 @@ export async function startFakeRegistry(
   } = {},
 ): Promise<FakeRegistry> {
   const tags = new Map<string, Map<string, string>>();
-  const manifests = new Map<string, Buffer>();
+  // Manifests are held per repository, as a real registry holds them; a digest pushed to one is unknown to another.
+  const manifests = new Map<string, Map<string, StoredManifest>>();
+  const substitutes = new Map<string, StoredManifest>();
   const files = new Map<string, Buffer>();
-  const tokens = new Map<string, 'pull' | 'push'>();
+  // A token is good for the repositories its scope named, with the rights it named.
+  const tokens = new Map<string, Grant[]>();
   // Blobs are held per repository, as a real registry holds them; `files` is the bytes by digest.
   const held = new Map<string, Set<string>>();
   const uploads = new Map<string, string>();
   let manifestPutsToFail = options.failManifestPuts ?? 0;
   const requests: FakeRequest[] = [];
 
+  const basic = (password: string): string => `Basic ${Buffer.from(`listen-fire:${password}`).toString('base64')}`;
+
+  const recordedAuthorization = (given: string | undefined): RecordedAuthorization => {
+    if (given === undefined) return 'none';
+    if (given.startsWith('Basic ')) {
+      const known = [options.pushPassword, options.private?.password].filter((password): password is string => password !== undefined);
+      return known.some((password) => basic(password) === given) ? 'basic:matched' : 'basic:wrong';
+    }
+    if (!given.startsWith('Bearer ')) return 'other';
+    const grants = tokens.get(given.slice('Bearer '.length));
+    if (grants === undefined) return 'bearer:unknown';
+    return grants.some((grant) => grant.kind === 'push') ? 'bearer:push' : 'bearer:pull';
+  };
+
   const record = (request: IncomingMessage, port: number): URL => {
     const url = new URL(request.url ?? '/', 'http://fake');
-    const authorization = request.headers.authorization;
+    const authorization = recordedAuthorization(request.headers.authorization);
     const accept = request.headers.accept;
     requests.push({
       method: request.method ?? 'GET',
       path: `${url.pathname}${url.search}`,
-      ...(authorization === undefined ? {} : { authorization }),
+      authorization,
       ...(accept === undefined ? {} : { accept }),
       port,
     });
@@ -151,7 +193,7 @@ export async function startFakeRegistry(
     push(repository, tag, entry) {
       const bytes = imageManifest(entry);
       const digest = sha(bytes);
-      manifests.set(digest, bytes);
+      holdsManifest(repository, digest, { bytes, mediaType: entry.mediaType ?? IMAGE_MANIFEST });
       if (entry.wasm !== undefined) files.set(sha(entry.wasm), entry.served ?? entry.wasm);
       if (entry.wasm !== undefined) holds(repository, [sha(entry.wasm)]);
       const repo = tags.get(repository) ?? new Map<string, string>();
@@ -160,7 +202,7 @@ export async function startFakeRegistry(
       return digest;
     },
     serveInstead(digest, entry) {
-      manifests.set(digest, imageManifest(entry));
+      substitutes.set(digest, { bytes: imageManifest(entry), mediaType: entry.mediaType ?? IMAGE_MANIFEST });
       if (entry.wasm !== undefined) files.set(sha(entry.wasm), entry.served ?? entry.wasm);
     },
     requests,
@@ -177,12 +219,20 @@ export async function startFakeRegistry(
     held.set(repository, set);
   };
 
-  const kindOf = (request: IncomingMessage): 'pull' | 'push' | undefined => {
+  const holdsManifest = (repository: string, digest: string, stored: StoredManifest): void => {
+    const set = manifests.get(repository) ?? new Map<string, StoredManifest>();
+    set.set(digest, stored);
+    manifests.set(repository, set);
+  };
+
+  const grantsOf = (request: IncomingMessage): Grant[] | undefined => {
     const given = request.headers.authorization ?? '';
     return given.startsWith('Bearer ') ? tokens.get(given.slice('Bearer '.length)) : undefined;
   };
-  const authorized = (request: IncomingMessage): boolean => kindOf(request) !== undefined;
-  const mayPush = (request: IncomingMessage): boolean => kindOf(request) === 'push';
+  // A token that names no repository (the one for the `/v2/` check) reads nothing.
+  const authorizedFor = (request: IncomingMessage, repository: string): boolean => grantsOf(request)?.some((grant) => grant.repository === repository) === true;
+  const mayPushTo = (request: IncomingMessage, repository: string): boolean =>
+    grantsOf(request)?.some((grant) => grant.repository === repository && grant.kind === 'push') === true;
 
   const challenge = (response: ServerResponse, repository: string, rights: 'pull' | 'pull,push' = 'pull'): void => {
     response.writeHead(401, {
@@ -193,8 +243,12 @@ export async function startFakeRegistry(
   };
 
   const token = (request: IncomingMessage, url: URL, response: ServerResponse): void => {
-    const wantsPush = url.searchParams.getAll('scope').some((scope) => scope.split(':').at(-1)?.split(',').includes('push') === true);
-    const basic = (password: string): string => `Basic ${Buffer.from(`listen-fire:${password}`).toString('base64')}`;
+    const grants: Grant[] = url.searchParams.getAll('scope').map((scope) => {
+      const cut = scope.lastIndexOf(':');
+      const repository = scope.slice(0, cut).replace(/^repository:/, '');
+      return { repository, kind: scope.slice(cut + 1).split(',').includes('push') ? 'push' : 'pull' };
+    });
+    const wantsPush = grants.some((grant) => grant.kind === 'push');
     if (wantsPush) {
       if (options.pushPassword === undefined || request.headers.authorization !== basic(options.pushPassword)) {
         return answer(response, 401, { errors: [{ code: 'DENIED' }] });
@@ -203,14 +257,14 @@ export async function startFakeRegistry(
       return answer(response, 401, { errors: [{ code: 'DENIED' }] });
     }
     const issued = randomBytes(12).toString('hex');
-    tokens.set(issued, wantsPush ? 'push' : 'pull');
+    tokens.set(issued, grants);
     answer(response, 200, { token: issued });
   };
 
   const tagList = (response: ServerResponse, url: URL, repository: string): void => {
-    const held = tags.get(repository);
-    if (held === undefined) return answer(response, 404, { errors: [{ code: 'NAME_UNKNOWN' }] });
-    const all = [...held.keys()].sort();
+    const versions = tags.get(repository);
+    if (versions === undefined) return answer(response, 404, { errors: [{ code: 'NAME_UNKNOWN' }] });
+    const all = [...versions.keys()].sort();
     const last = url.searchParams.get('last');
     const from = last === null ? 0 : all.indexOf(last) + 1;
     const size = options.pageSize ?? all.length;
@@ -263,6 +317,7 @@ export async function startFakeRegistry(
       return invalid();
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return invalid();
+    if ('mediaType' in parsed && parsed.mediaType !== IMAGE_MANIFEST) return invalid();
     const wanted: unknown[] = [];
     if ('config' in parsed) wanted.push(parsed.config);
     if ('layers' in parsed && Array.isArray(parsed.layers)) wanted.push(...parsed.layers);
@@ -276,7 +331,7 @@ export async function startFakeRegistry(
     }
     const digest = sha(bytes);
     if (input.reference.startsWith('sha256:') && input.reference !== digest) return answer(response, 400, { errors: [{ code: 'DIGEST_INVALID' }] });
-    manifests.set(digest, bytes);
+    holdsManifest(input.repository, digest, { bytes, mediaType: IMAGE_MANIFEST });
     if (!input.reference.startsWith('sha256:')) {
       const repo = tags.get(input.repository) ?? new Map<string, string>();
       repo.set(input.reference, digest);
@@ -290,13 +345,13 @@ export async function startFakeRegistry(
     const url = record(request, registryPort);
     if (options.delayMs !== undefined) await new Promise((later) => setTimeout(later, options.delayMs));
     if (url.pathname === '/token') return token(request, url, response);
-    if (url.pathname === '/v2/' || url.pathname === '/v2') return authorized(request) ? answer(response, 200, {}) : challenge(response, '');
+    if (url.pathname === '/v2/' || url.pathname === '/v2') return grantsOf(request) !== undefined ? answer(response, 200, {}) : challenge(response, '');
 
     const upload = /^\/v2\/(.+)\/blobs\/uploads\/([^/]*)$/.exec(url.pathname);
     if (upload !== null) {
       const repository = upload[1] ?? '';
       const id = upload[2] ?? '';
-      if (!mayPush(request)) return challenge(response, repository, 'pull,push');
+      if (!mayPushTo(request, repository)) return challenge(response, repository, 'pull,push');
       if (request.method === 'POST' && id === '') return startUpload(response, repository);
       if (request.method === 'PUT' && id !== '') return finishUpload(request, response, { url, repository, id });
       return answer(response, 405, { errors: [{ code: 'UNSUPPORTED' }] });
@@ -307,18 +362,20 @@ export async function startFakeRegistry(
     const repository = route[1] ?? '';
     const what = route[2] ?? '';
     if (request.method === 'PUT' && what.startsWith('manifests/')) {
-      if (!mayPush(request)) return challenge(response, repository, 'pull,push');
+      if (!mayPushTo(request, repository)) return challenge(response, repository, 'pull,push');
       return putManifest(request, response, { repository, reference: what.slice('manifests/'.length) });
     }
-    if (!authorized(request)) return challenge(response, repository);
+    if (!authorizedFor(request, repository)) return challenge(response, repository);
     if (what === 'tags/list') return tagList(response, url, repository);
     if (what.startsWith('manifests/')) {
       const reference = what.slice('manifests/'.length);
       const digest = reference.startsWith('sha256:') ? reference : tags.get(repository)?.get(reference);
-      const bytes = digest === undefined ? undefined : manifests.get(digest);
-      if (digest === undefined || bytes === undefined) return answer(response, 404, { errors: [{ code: 'MANIFEST_UNKNOWN' }] });
-      response.writeHead(200, { 'content-type': IMAGE_MANIFEST, 'docker-content-digest': digest, 'content-length': bytes.length });
-      return response.end(request.method === 'HEAD' ? undefined : bytes);
+      const stored = digest === undefined ? undefined : (substitutes.get(digest) ?? manifests.get(repository)?.get(digest));
+      if (digest === undefined || stored === undefined || !accepts(request.headers.accept, stored.mediaType)) {
+        return answer(response, 404, { errors: [{ code: 'MANIFEST_UNKNOWN' }] });
+      }
+      response.writeHead(200, { 'content-type': stored.mediaType, 'docker-content-digest': digest, 'content-length': stored.bytes.length });
+      return response.end(request.method === 'HEAD' ? undefined : stored.bytes);
     }
     const digest = what.slice('blobs/'.length);
     if (request.method === 'HEAD') {
@@ -328,7 +385,7 @@ export async function startFakeRegistry(
       response.writeHead(200, { 'content-length': bytes.length, 'docker-content-digest': digest });
       return response.end();
     }
-    if (!files.has(digest)) return answer(response, 404, { errors: [{ code: 'BLOB_UNKNOWN' }] });
+    if (!files.has(digest) || held.get(repository)?.has(digest) !== true) return answer(response, 404, { errors: [{ code: 'BLOB_UNKNOWN' }] });
     redirect(response, `http://127.0.0.1:${filePort}/hop/${registry.fileRedirects - 1}/${digest}`);
   });
 
