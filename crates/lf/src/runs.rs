@@ -39,7 +39,7 @@ use crate::movements_slot::{Change, ChangeKind, Listed, MovementsStore, Watched,
 use crate::sources::{MOVEMENT_EXTENSION, MovementFile, Parsed, scan_movements};
 use crate::backend::{RunHostStore, StoreSpec, open_store};
 use crate::edge_polls::EDGE_POLL_WORK_KIND;
-use crate::store::{ClaimDue, DeliverySource, EventReceipt, FIRED_RUN_WORK_KIND, NewDelivery, NewWork, Release, RunSettle, RunStart, SETTLE_RACE_WORK_KIND, fired_run_work_key, iso, iso_at};
+use crate::store::{ClaimDue, DeliverySource, EventReceipt, FIRED_RUN_WORK_KIND, NewDelivery, NewWork, Release, RunSettle, RunStart, SETTLE_RACE_WORK_KIND, StoreError, fired_run_work_key, iso, iso_at};
 use movement_engine::fire::{FireRefusal, FireTarget, fire_fits};
 use sha2::{Digest, Sha256};
 use module_wire::results as wire_results;
@@ -2406,7 +2406,14 @@ impl FireRuns for Firing<'_> {
             }
             return Ok(FireAnswer::Started(started));
         }
-        if let Some(message) = cap_refusal(store.open_fired_runs().map_err(|e| e.to_string()), self.session.project.fire_limit) {
+        // Only a store that cannot count refuses for good; a store that
+        // failed to count this time fails the stretch, as its other reads do.
+        let open = match open_fired_runs(store) {
+            Ok(open) => Ok(open),
+            Err(StoreError::Unsupported(reason)) => Err(reason),
+            Err(other) => return Err(other.to_string()),
+        };
+        if let Some(message) = cap_refusal(open, self.session.project.fire_limit) {
             return Ok(FireAnswer::Refused(FireRefused::Cap, message));
         }
         let name = request.file.unwrap_or(firing.file.as_str());
@@ -2484,8 +2491,18 @@ impl FiredRunWork<'_> {
     }
 }
 
+fn open_fired_runs(store: &dyn crate::backend::RunHostStore) -> Result<usize, StoreError> {
+    #[cfg(test)]
+    if let Some(error) = OPEN_FIRED_FAILS.with(|fails| fails.take()) {
+        return Err(error);
+    }
+    store.open_fired_runs()
+}
+
 #[cfg(test)]
 thread_local! {
+    /// The next count of open fired runs fails with this.
+    pub(crate) static OPEN_FIRED_FAILS: std::cell::Cell<Option<StoreError>> = const { std::cell::Cell::new(None) };
     /// The next fire dies between its two store writes, as a process killed
     /// there would: the second is never made, and the stretch that fired
     /// dies before its commit.

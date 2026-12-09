@@ -268,6 +268,9 @@ pub enum StoreError {
     Db(rusqlite::Error),
     /// Another backend's failure (crate::pg_store), in its own words.
     Backend(String),
+    /// A store module that does not serve the method asked: what that
+    /// keeps from working, in its words. Asking again never changes it.
+    Unsupported(String),
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -283,7 +286,7 @@ impl std::fmt::Display for StoreError {
             StoreError::LeaseLost { .. } => f.write_str("run lease lost; another instance may hold the run"),
             StoreError::Invalid(message) => f.write_str(message),
             StoreError::Db(error) => write!(f, "{error}"),
-            StoreError::Backend(message) => f.write_str(message),
+            StoreError::Backend(message) | StoreError::Unsupported(message) => f.write_str(message),
         }
     }
 }

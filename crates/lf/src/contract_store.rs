@@ -71,7 +71,7 @@ fn describe(error: &StoreError) -> String {
         StoreError::LeaseLost { run_id } => format!("run lease lost: {run_id}"),
         StoreError::Invalid(message) => message.clone(),
         StoreError::Db(error) => error.to_string(),
-        StoreError::Backend(message) => message.clone(),
+        StoreError::Backend(message) | StoreError::Unsupported(message) => message.clone(),
     }
 }
 

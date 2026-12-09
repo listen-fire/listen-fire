@@ -2764,6 +2764,38 @@ pub(crate) mod tests {
         assert!(at.contains("fireLimit") && at.contains("10"), "{at}");
     }
 
+    /// A store that lacks the count refuses every fire for good, at the cap,
+    /// naming the method it lacks.
+    #[test]
+    fn a_fire_against_a_store_that_lacks_the_count_fails_at_the_cap() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let lacks = "acme_store does not count fired runs (it lacks runs.openFired)";
+            crate::runs::OPEN_FIRED_FAILS.with(|fails| fails.set(Some(crate::store::StoreError::Unsupported(lacks.into()))));
+            let run = go(&session).await;
+            assert_eq!(run.status, "failed");
+            let error = run.error.unwrap_or_default();
+            assert!(error.starts_with("MOVENG_FIRE_CAP: ") && error.contains("runs.openFired"), "{error}");
+            assert!(fired_by(&session, &run.run_id).is_empty());
+        });
+    }
+
+    /// A count that fails this time (a dropped connection) is the store's
+    /// error, as its other reads' are: no cap refusal is answered.
+    #[test]
+    fn a_fire_whose_count_fails_this_time_is_not_refused_at_the_cap() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            crate::runs::OPEN_FIRED_FAILS.with(|fails| fails.set(Some(crate::store::StoreError::Backend("the connection to the store dropped".into()))));
+            let run = go(&session).await;
+            let error = run.error.unwrap_or_default();
+            assert!(!error.contains("MOVENG_FIRE_CAP") && error.contains("the connection to the store dropped"), "{error}");
+            assert!(fired_by(&session, &run.run_id).is_empty());
+        });
+    }
+
     /// A fired run waits in its row with no lease, however long: the lost
     /// run sweep leaves it to the row, which starts it.
     #[test]

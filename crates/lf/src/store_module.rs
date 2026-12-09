@@ -126,7 +126,7 @@ impl RunHostStore for ProcessStore {
         // The count is the cap on fired runs open at once: reading 0 from a module that cannot count would switch the cap off.
         match self.client.call(METHOD, Obj::new()) {
             Ok(answer) => int(&answer).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| self.malformed(METHOD, &answer)),
-            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Err(StoreError::Backend(format!(
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Err(StoreError::Unsupported(format!(
                 "{} does not count fired runs (it lacks {}), so no `fire` can start a run against it until the module is updated",
                 self.client.label,
                 crate::protocol::method_with_minor(METHOD)
@@ -678,7 +678,7 @@ mod tests {
     #[test]
     fn a_store_module_that_cannot_count_fired_runs_fails_the_count() {
         let store = store_module_that_predates_fire();
-        let error = store.open_fired_runs().unwrap_err().to_string();
+        let Err(StoreError::Unsupported(error)) = store.open_fired_runs() else { panic!("the count is not refused as unsupported") };
         assert!(error.contains("runs.openFired"), "the count names the missing method: {error}");
         assert!(store.runs_fired_by("run-1").unwrap().is_empty(), "no fire can start a run against it, so it has no children");
     }
