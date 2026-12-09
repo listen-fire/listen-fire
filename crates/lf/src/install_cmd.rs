@@ -15,7 +15,8 @@ use crate::installed::{installed_modules, place_module, remove_partials, remove_
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::protocol::SPEAKS_MINOR;
-use crate::registry::{is_digest, lf_address, pick, range_of, Address, Asked, Client, Entry, FetchFailure, Mismatch, Range, Reference, Wanted};
+use crate::module_source::{lf_address, pick, range_of, Address};
+use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
 
 /// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
 const SPEAKS_MAJOR: u64 = 2;
@@ -62,7 +63,13 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     })?;
     check_entry(&entry, EntryCheck { at: &at, name: asked_name.as_deref(), version: &version })?;
     if asked_name.is_none() {
-        check_name_is_not_reserved(&entry.manifest.name, &at, base.as_deref())?;
+        if let Some(mapped) = mapped_elsewhere(&entry.manifest.name, &at, base.as_deref())? {
+            return Err(Refusal {
+                code: "MODULE_NAME_RESERVED",
+                message: format!("{at} holds a module that calls itself {}. Names under @lf/ come only from {mapped}, so it was not added.", entry.manifest.name),
+            }
+            .into());
+        }
     }
     let name = entry.manifest.name.clone();
     let external_name = external_name_of(&name);
@@ -72,6 +79,14 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         SettingsFile::Absent => None,
     };
     let mut lock = Lock::read(&project.root)?.unwrap_or_default();
+    // Taking another source's module under a pinned name would swap what a settings file naming it runs.
+    if let Some(pinned) = lock.modules.get(&name).filter(|pinned| pinned.source != at) {
+        return Err(Refusal {
+            code: "MODULE_SOURCE_DIFFERS",
+            message: format!("{name} is already pinned from {}, and {at} holds a module of the same name. To replace it, run listen-fire remove {name} first.", pinned.source),
+        }
+        .into());
+    }
     if let Some(other) = lock.modules.keys().find(|other| **other != name && external_name_of(other) == external_name) {
         return Err(Refusal {
             code: "MODULE_NAME_TAKEN",
@@ -81,8 +96,8 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     }
     let locked = Locked {
         version: version.clone(),
-        range: asked.range.as_ref().map_or_else(|| range_of(&picked), |range| range.text().to_string()),
-        source: at.to_string(),
+        range: asked.range.clone().unwrap_or_else(|| range_of(&picked)),
+        source: at.clone(),
         digest: entry.digest.clone(),
         checksum: entry.component.clone(),
         manifest: serde_json::from_str(&entry.manifest_text).map_err(|_| Refusal {
@@ -95,8 +110,9 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         if intact {
             line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
         } else {
-            fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
+            let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
             line(out, &format!("{name} {version}: installed"))?;
+            say_notes(out, note)?;
         }
         return Ok(0);
     }
@@ -108,7 +124,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         line(out, "Nothing was added.")?;
         return Ok(1);
     }
-    fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
+    let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
     lock.modules.insert(name.clone(), locked);
     lock.write(&project.root)?;
     line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
@@ -116,6 +132,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         Some(folder) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
         None => line(out, &format!("next: listen-fire connect {name}")),
     }?;
+    say_notes(out, note)?;
     Ok(0)
 }
 
@@ -146,8 +163,10 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
     }
     let pinned = pinned_modules(&project.root)?;
     let mut client = Client::new();
-    for (module, at) in &pinned {
+    let mut notes = BTreeSet::new();
+    for module in &pinned {
         let Installed { name, locked, .. } = module;
+        let at = &locked.source;
         if module.verify().is_ok() {
             line(out, &format!("{name} {}: already installed", locked.version))?;
             continue;
@@ -157,17 +176,23 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
             FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile }),
         })?;
         entry_matches_lock(module, &entry, at)?;
-        fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile, edits_gitignore: !frozen }).await?;
+        notes.extend(fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile, edits_gitignore: !frozen }).await?);
         line(out, &format!("{name} {}: installed", locked.version))?;
     }
     let keep: BTreeSet<String> = lock.modules.keys().cloned().collect();
     for name in remove_unlocked(&project.root, &keep)? {
-        line(out, &format!("removed {MODULES_DIR}/{name}"))?;
+        line(out, &format!("removed {MODULES_DIR}/{}", shown(&name)))?;
     }
     if !canonical {
         lock.write(&project.root)?;
     }
+    say_notes(out, notes)?;
     Ok(0)
+}
+
+/// Each line saying `.gitignore` was left alone, once: every module placed in one command meets the same file.
+fn say_notes(out: &mut dyn Write, notes: impl IntoIterator<Item = String>) -> Result<(), String> {
+    notes.into_iter().collect::<BTreeSet<String>>().iter().try_for_each(|note| line(out, note))
 }
 
 pub struct Updating<'a> {
@@ -194,23 +219,18 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     if let Some(name) = only.filter(|name| !lock.modules.contains_key(*name)) {
         return Err(not_in_lock(name).into());
     }
-    // Each entry is checked, its range too, before the first request.
-    let pinned = pinned_modules(&project.root)?
-        .into_iter()
-        .filter(|(module, _)| only.is_none_or(|name| module.name == name))
-        .map(|(module, at)| {
-            let range = Range::parse(&module.locked.range)
-                .map_err(|_| lock_unreadable(format!("{} has a \"range\" that is not a version range ({})", module.name, shown(&module.locked.range))))?;
-            Ok((module, at, range))
-        })
-        .collect::<Result<Vec<_>, Refusal>>()?;
+    // Each entry is checked before the first request.
+    let pinned: Vec<Installed> = pinned_modules(&project.root)?.into_iter().filter(|module| only.is_none_or(|name| module.name == name)).collect();
     let mut client = Client::new();
     let mut moved = false;
     let mut stopped = false;
-    for (module, at, range) in &pinned {
-        match update_one(project, &mut client, UpdateOne { module, at, range, dry_run }).await {
-            Ok(Updated::Newest) => line(out, &format!("{}: {}, the newest in {}", module.name, module.locked.version, range.text()))?,
-            Ok(Updated::Moved { to, locked }) => {
+    let mut notes = BTreeSet::new();
+    for module in &pinned {
+        let range = module.locked.range.text();
+        match update_one(project, &mut client, UpdateOne { module, dry_run }).await {
+            Ok(Updated::Newest) => line(out, &format!("{}: {}, the newest in {range}", module.name, module.locked.version))?,
+            Ok(Updated::Moved { to, locked, note }) => {
+                notes.extend(note);
                 let from = &module.locked.version;
                 if dry_run {
                     line(out, &format!("{}: would go from {from} to {to}", module.name))?;
@@ -229,6 +249,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     if moved {
         lock.write(&project.root)?;
     }
+    say_notes(out, notes)?;
     Ok(i32::from(stopped))
 }
 
@@ -238,25 +259,26 @@ fn not_in_lock(name: &str) -> Refusal {
 
 enum Updated {
     Newest,
-    /// `locked` is the entry to keep once the module's folder holds the new version.
-    Moved { to: String, locked: Locked },
+    /// `locked` is the entry to keep once the module's folder holds the new version;
+    /// `note` the line saying `.gitignore` was left alone, when it was.
+    Moved { to: String, locked: Locked, note: Option<String> },
 }
 
 struct UpdateOne<'a> {
     module: &'a Installed,
-    at: &'a Address,
-    range: &'a Range,
     dry_run: bool,
 }
 
 async fn update_one(project: &Project, client: &mut Client, one: UpdateOne<'_>) -> Result<Updated, Refusal> {
-    let UpdateOne { module, at, range, dry_run } = one;
+    let UpdateOne { module, dry_run } = one;
     let Installed { name, locked, .. } = module;
+    let at = &locked.source;
+    let range = &locked.range;
     let tags = client.tags(at).await?;
     let Some(picked) = pick(&tags, Some(range)) else {
         return Err(no_such_version(at, Some(range.text()), &tags));
     };
-    // A version in `check_lock_entry`'s sense: proven by `pinned_source`.
+    // `Lock::read` proved it a version.
     let held = Version::parse(&locked.version).map_err(|_| lock_unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))))?;
     // The registry withdrawing the locked version's successors is no reason to go back.
     if picked <= held {
@@ -286,23 +308,25 @@ async fn update_one(project: &Project, client: &mut Client, one: UpdateOne<'_>) 
         message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
     })?;
     let updated = Locked { version: version.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), manifest, ..locked.clone() };
-    if !dry_run {
-        fetch_and_place(project, Fetching { client, at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
-    }
-    Ok(Updated::Moved { to: version, locked: updated })
+    let note = match dry_run {
+        true => None,
+        false => fetch_and_place(project, Fetching { client, at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?,
+    };
+    Ok(Updated::Moved { to: version, locked: updated, note })
 }
 
-/// Every lock entry with the address it names, all checked before the first request: the lock's text
-/// becomes URLs, paths and output, and it arrives in pull requests.
-fn pinned_modules(root: &Path) -> Result<Vec<(Installed, Address)>, Refusal> {
+/// Every lock entry, refused before the first request when an `@lf/` name comes from elsewhere than the
+/// address `@lf/` maps to here. `Lock::read` has proved the rest.
+fn pinned_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
     let base = registry_base();
     installed_modules(root)?
         .into_iter()
-        .map(|module| {
-            let at = pinned_source(&module)?;
-            check_name_is_not_reserved(&module.name, &at, base.as_deref())?;
-            check_lock_entry(&module)?;
-            Ok((module, at))
+        .map(|module| match mapped_elsewhere(&module.name, &module.locked.source, base.as_deref())? {
+            Some(mapped) => Err(Refusal {
+                code: "MODULE_NAME_RESERVED",
+                message: format!("{} holds a module that calls itself {}. Names under @lf/ come only from {mapped}, so it was not added.", module.locked.source, module.name),
+            }),
+            None => Ok(module),
         })
         .collect()
 }
@@ -311,45 +335,8 @@ fn lock_unreadable(what: String) -> Refusal {
     Refusal { code: "LOCK_UNREADABLE", message: format!("{LOCK_FILE} cannot be read: {what}. Restore it from version control, or remove it and add the modules again.") }
 }
 
-/// The registry address a lock entry names, once its source, version, digest and checksum are known to be what they claim.
-fn pinned_source(module: &Installed) -> Result<Address, Refusal> {
-    let Installed { name, locked, .. } = module;
-    let at = Address::parse(&locked.source).map_err(|_| lock_unreadable(format!("{name} has a \"source\" that is not a registry address ({})", shown(&locked.source))))?;
-    if Version::parse(&locked.version).is_err() {
-        return Err(lock_unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))));
-    }
-    if !is_digest(&locked.digest) {
-        return Err(lock_unreadable(format!("{name} has a \"digest\" that is not a sha256 digest ({})", shown(&locked.digest))));
-    }
-    if let Some(checksum) = locked.checksum.as_deref().filter(|checksum| !is_digest(checksum)) {
-        return Err(lock_unreadable(format!("{name} has a \"checksum\" that is not a sha256 digest ({})", shown(checksum))));
-    }
-    Ok(at)
-}
-
 fn no_checksum(name: &str) -> Refusal {
     lock_unreadable(format!("{name} runs as a component but has no \"checksum\""))
-}
-
-/// A lock entry agrees with itself: its manifest is a module manifest of the entry's own name and version,
-/// and a component has a checksum to hold its file to. Run after `pinned_source`, so the version is proven.
-fn check_lock_entry(module: &Installed) -> Result<(), Refusal> {
-    let Installed { name, locked, .. } = module;
-    let manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| lock_unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
-    if manifest.name != *name {
-        return Err(lock_unreadable(format!("the manifest for {name} names {}", manifest.name)));
-    }
-    if manifest.version != locked.version {
-        return Err(lock_unreadable(format!("the manifest for {name} says version {}, not {}", shown(&manifest.version), locked.version)));
-    }
-    let has_file = match manifest.runs {
-        Runs::Component { .. } => true,
-        Runs::Remote { .. } | Runs::Mcp { .. } => false,
-    };
-    if has_file && locked.checksum.is_none() {
-        return Err(no_checksum(name));
-    }
-    Ok(())
 }
 
 /// The entry the lock's digest names must be the module the lock records, down to its file.
@@ -360,7 +347,7 @@ fn entry_matches_lock(module: &Installed, entry: &Entry, at: &Address) -> Result
         return Err(lock_unreadable(format!("{LOCK_FILE}'s manifest for {name} is not the one {at} holds at {}", locked.digest)));
     }
     check_entry(entry, EntryCheck { at, name: Some(name), version: &locked.version })?;
-    // `check_entry` lets only a component through: `check_lock_entry` gave it a checksum, and an entry that runs as one names its file.
+    // `check_entry` lets only a component through: `Lock::read` gave it a checksum, and an entry that runs as one names its file.
     let Some(pinned) = locked.checksum.as_deref() else {
         return Err(no_checksum(name));
     };
@@ -399,20 +386,14 @@ fn reach_lines(entry: &Entry, at: &Address) -> Vec<String> {
     ]
 }
 
-/// A module added by its address may not call itself `@lf/<name>` unless that address is where `@lf/<name>` comes from:
-/// a settings file naming `@lf/<name>` would otherwise run whatever a stranger's registry sent.
-fn check_name_is_not_reserved(name: &str, at: &Address, base: Option<&str>) -> Result<(), Refusal> {
+/// The address `@lf/<name>` maps to, when `name` is under `@lf/` and `at` is not that address: a module may not call
+/// itself `@lf/<name>` from elsewhere, or a settings file naming `@lf/<name>` would run whatever a stranger's registry sent.
+fn mapped_elsewhere(name: &str, at: &Address, base: Option<&str>) -> Result<Option<Address>, Refusal> {
     if !name.starts_with("@lf/") {
-        return Ok(());
+        return Ok(None);
     }
     let mapped = lf_address(name, base)?;
-    if mapped == *at {
-        return Ok(());
-    }
-    Err(Refusal {
-        code: "MODULE_NAME_RESERVED",
-        message: format!("{at} holds a module that calls itself {name}. Names under @lf/ come only from {mapped}, so it was not added."),
-    })
+    Ok((mapped != *at).then_some(mapped))
 }
 
 fn no_such_version(at: &Address, range: Option<&str>, tags: &[String]) -> Refusal {
@@ -517,8 +498,8 @@ pub(crate) struct Fetching<'a> {
 }
 
 /// Fetches the entry's file, checked against its digest, and writes the module's folder whole.
-/// The lock is the caller's to write, after this.
-pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -> Result<(), Refusal> {
+/// The lock is the caller's to write, after this; so is printing the line `place_module` gives.
+pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -> Result<Option<String>, Refusal> {
     let Fetching { client, at, entry, named_by, edits_gitignore } = fetching;
     let manifest = &entry.manifest;
     let wasm = match &entry.component {
@@ -528,10 +509,10 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
         })?),
         None => None,
     };
-    place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
+    let note = place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
     // The module is whole by now; a leftover partial folder is only clutter, so failing to sweep it must not fail the add.
     let _ = remove_partials(&project.root);
-    Ok(())
+    Ok(note)
 }
 
 #[cfg(test)]
@@ -564,15 +545,11 @@ mod tests {
 
     #[test]
     fn a_name_under_lf_comes_only_from_where_lf_names_map_to() {
-        let mapped = lf_address("@lf/airtable", Some("ghcr.io/listen-fire/modules")).unwrap();
-        assert!(check_name_is_not_reserved("@lf/airtable", &mapped, Some("ghcr.io/listen-fire/modules")).is_ok());
-        assert!(check_name_is_not_reserved("@acme/crm", &address(), None).is_ok());
-        let refused = check_name_is_not_reserved("@lf/airtable", &address(), Some("ghcr.io/listen-fire/modules")).unwrap_err();
-        assert_eq!(refused.code, "MODULE_NAME_RESERVED");
-        assert_eq!(
-            refused.message,
-            "ghcr.io/acme/crm holds a module that calls itself @lf/airtable. Names under @lf/ come only from ghcr.io/listen-fire/modules/airtable, so it was not added."
-        );
+        let base = Some("ghcr.io/listen-fire/modules");
+        let mapped = lf_address("@lf/airtable", base).unwrap();
+        assert_eq!(mapped_elsewhere("@lf/airtable", &mapped, base).unwrap(), None);
+        assert_eq!(mapped_elsewhere("@acme/crm", &address(), None).unwrap(), None);
+        assert_eq!(mapped_elsewhere("@lf/airtable", &address(), base).unwrap(), Some(mapped));
     }
 
     #[test]
@@ -592,54 +569,27 @@ mod tests {
         serde_json::json!({"name": "@lf/airtable", "version": "0.14.1", "protocol": 2, "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]})
     }
 
-    /// The one entry of a lock holding `@lf/airtable`, changed by `edit`, as `install` reads it.
-    fn lock_entry(edit: impl FnOnce(&mut Locked)) -> Installed {
+    /// The one entry of a lock holding `@lf/airtable`, as `install` reads it.
+    fn lock_entry() -> Installed {
         let root = std::env::temp_dir().join(format!("lf-install-cmd-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let mut locked = Locked {
+        let locked = Locked {
             version: "0.14.1".into(),
-            range: "0.14".into(),
-            source: "ghcr.io/listen-fire/modules/airtable".into(),
+            range: crate::module_source::Range::parse("0.14").unwrap(),
+            source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
             digest: format!("sha256:{}", "a".repeat(64)),
             checksum: Some(format!("sha256:{}", "b".repeat(64))),
             manifest: airtable_manifest(),
         };
-        edit(&mut locked);
         let mut lock = Lock::default();
         lock.modules.insert("@lf/airtable".into(), locked);
         lock.write(&root).unwrap();
         installed_modules(&root).unwrap().remove(0)
     }
 
-    fn unreadable_because(edit: impl FnOnce(&mut Locked)) -> String {
-        let refused = check_lock_entry(&lock_entry(edit)).unwrap_err();
-        assert_eq!(refused.code, "LOCK_UNREADABLE");
-        let what = refused.message.strip_prefix("lf.lock cannot be read: ").unwrap();
-        what.strip_suffix(". Restore it from version control, or remove it and add the modules again.").unwrap().to_string()
-    }
-
-    #[test]
-    fn a_lock_entry_must_agree_with_itself() {
-        assert!(check_lock_entry(&lock_entry(|_| {})).is_ok());
-        assert_eq!(unreadable_because(|locked| locked.checksum = None), "@lf/airtable runs as a component but has no \"checksum\"");
-        assert_eq!(unreadable_because(|locked| locked.manifest["name"] = "@lf/other".into()), "the manifest for @lf/airtable names @lf/other");
-        assert_eq!(unreadable_because(|locked| locked.manifest["version"] = "0.14.2".into()), "the manifest for @lf/airtable says version 0.14.2, not 0.14.1");
-        assert_eq!(
-            unreadable_because(|locked| locked.manifest["version"] = "x\n\u{1b}[2K".into()),
-            "the manifest for @lf/airtable says version x\\u{a}\\u{1b}[2K, not 0.14.1"
-        );
-        assert!(unreadable_because(|locked| locked.manifest["runs"] = "process".into()).starts_with("the manifest for @lf/airtable is not a module manifest: "));
-        let mcp = serde_json::json!({"name": "@lf/airtable", "version": "0.14.1", "runs": "mcp", "url": "https://x.example/mcp"});
-        assert!(check_lock_entry(&lock_entry(|locked| {
-            locked.manifest = mcp;
-            locked.checksum = None;
-        }))
-        .is_ok());
-    }
-
     #[test]
     fn an_entry_holding_another_manifest_is_named_with_the_lock_as_its_subject() {
-        let module = lock_entry(|_| {});
+        let module = lock_entry();
         let mut held = airtable_manifest();
         held["tested"] = true.into();
         let entry = Entry {
@@ -648,7 +598,7 @@ mod tests {
             manifest_text: held.to_string(),
             component: module.locked.checksum.clone(),
         };
-        let at = Address::parse(&module.locked.source).unwrap();
+        let at = module.locked.source.clone();
         let refused = entry_matches_lock(&module, &entry, &at).unwrap_err();
         assert_eq!(
             refused.to_string(),

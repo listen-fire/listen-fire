@@ -513,3 +513,22 @@ test('a failure partway removes nothing', async () => {
   assert.doesNotMatch(run.out, /@lf\/charlie 0\.14\.1/);
   assert.ok(existsSync(join(clean.dir, 'lf-modules/@acme/stray')), 'nothing is removed unless every module succeeded');
 });
+
+test('install asks the registry lf.lock names for a manifest another registry put in the cache', async () => {
+  const a = await registry();
+  const b = await registry();
+  b.push(REPOSITORY, '0.14.1', component());
+  const fromB = await added(b);
+  const clean = checkout(fromB);
+  editLock(clean.dir, (lock) => {
+    const pinned = lock.modules['@lf/airtable'];
+    assert.ok(pinned !== undefined);
+    pinned.source = `${a.address}/${REPOSITORY}`;
+  });
+  const digest = JSON.parse(lockText(clean.dir)).modules['@lf/airtable'].digest;
+  const run = await install({ ...clean, fake: a, env: { ...clean.env, LF_REGISTRY_BASE: `${a.address}/listen-fire/modules` } });
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes(`the registry at ${a.address} has no ${REPOSITORY} at ${digest}. Check the module's name and version. (REGISTRY_NOT_FOUND)`), run.out);
+  assert.ok(a.requests.some((r) => r.path === `/v2/${REPOSITORY}/manifests/${digest}`), JSON.stringify(a.requests));
+  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});

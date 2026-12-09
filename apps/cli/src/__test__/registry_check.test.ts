@@ -24,7 +24,7 @@ function locked(name: string, pinned: Buffer): Record<string, unknown> {
   const short = name.split('/')[1];
   return {
     checksum: sha(pinned),
-    digest: 'sha256:aa',
+    digest: sha(Buffer.from(`the registry entry of ${name}`)),
     manifest: manifest(name),
     range: '0.14',
     source: `ghcr.io/listen-fire/modules/${short}`,
@@ -161,3 +161,45 @@ test('a project without lf.lock checks as before', () => {
   assert.equal(run.out, '1 file(s), 0 error(s)\n');
   assert.deepEqual(JSON.parse(lf(dir, 'check', '--json').out), { ok: true, files: 1, errors: 0, diagnostics: [] });
 });
+
+const HOSTILE = 'x\n\u001b[2Kadded @lf/airtable 9.9.9';
+const HOSTILE_SHOWN = 'x\\u{a}\\u{1b}[2Kadded @lf/airtable 9.9.9';
+
+type Entries = Record<string, Record<string, unknown>>;
+
+function airtableWith(edit: (entry: Record<string, unknown>) => void): Entries {
+  const entry = locked('@lf/airtable', BYTES_A);
+  edit(entry);
+  return { '@lf/airtable': entry };
+}
+
+const badLocks: [string, () => Entries, string][] = [
+  ['a key that is not a module name', () => ({ [HOSTILE]: locked('@lf/airtable', BYTES_A) }), `"${HOSTILE_SHOWN}" is not a module name`],
+  ['a version that is not one', () => airtableWith((e) => (e.version = HOSTILE)), `@lf/airtable has a "version" that is not a version (${HOSTILE_SHOWN})`],
+  ['a digest that is not one', () => airtableWith((e) => (e.digest = HOSTILE)), `@lf/airtable has a "digest" that is not a sha256 digest (${HOSTILE_SHOWN})`],
+  ['a checksum that is not one', () => airtableWith((e) => (e.checksum = HOSTILE)), `@lf/airtable has a "checksum" that is not a sha256 digest (${HOSTILE_SHOWN})`],
+  ['a source that is not an address', () => airtableWith((e) => (e.source = HOSTILE)), `@lf/airtable has a "source" that is not a registry address (${HOSTILE_SHOWN})`],
+  ['a range that is not one', () => airtableWith((e) => (e.range = HOSTILE)), `@lf/airtable has a "range" that is not a version range (${HOSTILE_SHOWN})`],
+  ['a range that does not hold its version', () => airtableWith((e) => (e.range = '0.15')), '@lf/airtable has the "range" 0.15, which does not hold its "version" 0.14.0'],
+  ['a manifest of another version', () => airtableWith((e) => (e.manifest = { ...manifest('@lf/airtable'), version: HOSTILE })), `the manifest for @lf/airtable says version ${HOSTILE_SHOWN}, not 0.14.0`],
+  ['a manifest of another module', () => airtableWith((e) => (e.manifest = manifest('@lf/other'))), 'the manifest for @lf/airtable names @lf/other'],
+  ['a manifest that is not a module manifest', () => airtableWith((e) => (e.manifest = { ...manifest('@lf/airtable'), runs: HOSTILE })), 'the manifest for @lf/airtable is not a module manifest: '],
+  ['a component with no checksum', () => airtableWith((e) => delete e.checksum), '@lf/airtable runs as a component but has no "checksum"'],
+];
+
+for (const [why, entries, said] of badLocks) {
+  test(`check reports a lock entry with ${why} as LOCK_UNREADABLE, escaped`, () => {
+    const dir = newProject();
+    writeLock(dir, entries());
+    writeFolder(dir, '@lf/airtable', BYTES_A);
+    const run = lf(dir, 'check');
+    assert.equal(run.code, 1, run.out);
+    assert.ok(run.out.includes(`lf.lock: lf.lock cannot be read: ${said}`), run.out);
+    assert.match(run.out, /^lf\.lock: lf\.lock cannot be read: .*\(LOCK_UNREADABLE\)$/m);
+    assert.ok(!run.out.includes('\u001b') && !run.out.includes(HOSTILE), `nothing printed raw: ${JSON.stringify(run.out)}`);
+    const json = diagnostics(dir);
+    assert.equal(json.code, 1);
+    assert.deepEqual(json.found.map((d) => [d.code, d.file.endsWith('lf.lock')]), [['LOCK_UNREADABLE', true]]);
+    assert.ok(!json.found.some((d) => d.message.includes('\u001b') || d.message.includes('\n')), JSON.stringify(json.found));
+  });
+}

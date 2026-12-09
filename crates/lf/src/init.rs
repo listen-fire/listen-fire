@@ -45,14 +45,15 @@ const IGNORED: &[&str] = &[".lf/", "secrets.yaml", ".env", ".env.*"];
 /// What `scaffold` did.
 #[derive(Debug)]
 enum Scaffolded {
-    Made(Vec<String>),
+    /// What it made, and the line saying `.gitignore` was left alone, when it was.
+    Made { made: Vec<String>, note: Option<String> },
     /// The movements module holds the files read-only: the refusal, with nothing else made.
     Refused(String),
 }
 
 pub fn run(dir: &Path, out: &mut impl Write) -> Result<i32, String> {
-    let made = match scaffold(dir)? {
-        Scaffolded::Made(made) => made,
+    let (made, note) = match scaffold(dir)? {
+        Scaffolded::Made { made, note } => (made, note),
         Scaffolded::Refused(refusal) => {
             eprintln!("listen-fire: {refusal}");
             return Ok(2);
@@ -60,23 +61,51 @@ pub fn run(dir: &Path, out: &mut impl Write) -> Result<i32, String> {
     };
     let line = if made.is_empty() { "already a project".to_string() } else { format!("made {}", made.join(", ")) };
     writeln!(out, "{line}").map_err(|e| e.to_string())?;
+    if let Some(note) = note {
+        writeln!(out, "{note}").map_err(|e| e.to_string())?;
+    }
     Ok(0)
 }
 
+/// What `ensure_ignored` did to `.gitignore`.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ignoring {
+    /// The entries it added; none when every one was there.
+    Added(Vec<String>),
+    /// It changed nothing: the line for the caller to print, saying why.
+    LeftAlone(String),
+}
+
 /// Appends each entry `.gitignore` lacks, creating the file when absent.
-/// Returns the entries it added.
-pub(crate) fn ensure_ignored(root: &Path, entries: &[&str]) -> Result<Vec<String>, String> {
+/// A `.gitignore` that is a link, or that cannot be read, is left as it is: a cloned
+/// project may link it to a file elsewhere, and writing back what could not be read loses it.
+pub(crate) fn ensure_ignored(root: &Path, entries: &[&str]) -> Result<Ignoring, String> {
     let gitignore = root.join(".gitignore");
-    let existing = fs::read_to_string(&gitignore).unwrap_or_default();
-    let present: Vec<&str> = existing.lines().map(str::trim).collect();
+    let left_alone = |why: String| Ignoring::LeftAlone(format!(".gitignore was not changed ({why}). Add {} to it yourself.", entries.join(", ")));
+    let existing = match fs::symlink_metadata(&gitignore) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(left_alone("it is a link".into())),
+        Ok(_) => match fs::read_to_string(&gitignore) {
+            Ok(text) => Some(text),
+            Err(e) => return Ok(left_alone(e.to_string())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Ok(left_alone(e.to_string())),
+    };
+    let text = existing.as_deref().unwrap_or_default();
+    let present: Vec<&str> = text.lines().map(str::trim).collect();
     let missing: Vec<&str> = entries.iter().copied().filter(|entry| !present.contains(entry) && !present.contains(&entry.trim_end_matches('/'))).collect();
     if missing.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Ignoring::Added(Vec::new()));
     }
-    let lead = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
-    let appended = format!("{existing}{lead}{}\n", missing.join("\n"));
-    fs::write(&gitignore, appended).map_err(|e| format!("{}: {e}", gitignore.display()))?;
-    Ok(missing.iter().map(|entry| entry.to_string()).collect())
+    let lead = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    let appended = format!("{text}{lead}{}\n", missing.join("\n"));
+    let written = match existing {
+        Some(_) => fs::write(&gitignore, appended),
+        // Created new, so a link put there since it was looked at is not followed.
+        None => fs::OpenOptions::new().write(true).create_new(true).open(&gitignore).and_then(|mut file| file.write_all(appended.as_bytes())),
+    };
+    written.map_err(|e| format!("{}: {e}", gitignore.display()))?;
+    Ok(Ignoring::Added(missing.iter().map(|entry| entry.to_string()).collect()))
 }
 
 fn scaffold(root: &Path) -> Result<Scaffolded, String> {
@@ -85,13 +114,19 @@ fn scaffold(root: &Path) -> Result<Scaffolded, String> {
     let had: Vec<bool> = FOLDERS.iter().map(|folder| root.join(folder).exists()).collect();
     let write = |relative: &str, content: &str, made: &mut Vec<String>| -> Result<(), String> {
         let path = root.join(relative);
-        if path.exists() {
+        // A link counts as there, dangling or not: writing through one would make or fill a file elsewhere.
+        if fs::symlink_metadata(&path).is_ok() {
             return Ok(());
         }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(content.as_bytes()))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         made.push(relative.to_string());
         Ok(())
     };
@@ -119,11 +154,16 @@ fn scaffold(root: &Path) -> Result<Scaffolded, String> {
             made.push(format!("{folder}/"));
         }
     }
-    let added = ensure_ignored(root, IGNORED)?;
-    if !added.is_empty() {
-        made.push(format!(".gitignore entries {}", added.join(" ")));
-    }
-    Ok(Scaffolded::Made(made))
+    let note = match ensure_ignored(root, IGNORED)? {
+        Ignoring::Added(added) => {
+            if !added.is_empty() {
+                made.push(format!(".gitignore entries {}", added.join(" ")));
+            }
+            None
+        }
+        Ignoring::LeftAlone(note) => Some(note),
+    };
+    Ok(Scaffolded::Made { made, note })
 }
 
 #[cfg(test)]
@@ -132,7 +172,7 @@ mod tests {
 
     fn made(root: &Path) -> Vec<String> {
         match scaffold(root).unwrap() {
-            Scaffolded::Made(made) => made,
+            Scaffolded::Made { made, .. } => made,
             Scaffolded::Refused(refusal) => panic!("{refusal}"),
         }
     }
@@ -147,5 +187,74 @@ mod tests {
         assert!(ignored.lines().any(|l| l == ".lf/") && ignored.lines().any(|l| l == "secrets.yaml"));
         assert!(made(&root).is_empty());
         fs::remove_dir_all(root.parent().unwrap()).ok();
+    }
+
+    #[cfg(unix)]
+    const LINKED_NOTE: &str = ".gitignore was not changed (it is a link). Add lf-modules/ to it yourself.";
+
+    #[cfg(unix)]
+    fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("lf-init-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_link_at_gitignore_to_a_file_that_is_not_text_leaves_it_byte_for_byte() {
+        let root = temp_dir();
+        let outside = temp_dir().join("photo.bin");
+        let bytes: &[u8] = &[0xff, 0xfe, 0x00, 0x9f, b'x', 0xc3];
+        fs::write(&outside, bytes).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".gitignore")).unwrap();
+        assert_eq!(ensure_ignored(&root, &["lf-modules/"]).unwrap(), Ignoring::LeftAlone(LINKED_NOTE.into()));
+        assert_eq!(fs::read(&outside).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_link_at_gitignore_to_a_text_file_leaves_it_alone() {
+        let root = temp_dir();
+        let outside = temp_dir().join("notes.txt");
+        fs::write(&outside, "mine\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".gitignore")).unwrap();
+        assert_eq!(ensure_ignored(&root, &["lf-modules/"]).unwrap(), Ignoring::LeftAlone(LINKED_NOTE.into()));
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_dangling_link_at_gitignore_creates_nothing_at_its_target() {
+        let root = temp_dir();
+        let outside = temp_dir().join("not-there");
+        std::os::unix::fs::symlink(&outside, root.join(".gitignore")).unwrap();
+        assert_eq!(ensure_ignored(&root, &["lf-modules/"]).unwrap(), Ignoring::LeftAlone(LINKED_NOTE.into()));
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn a_gitignore_that_is_not_text_is_left_alone_and_the_note_says_why() {
+        let root = std::env::temp_dir().join(format!("lf-init-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let bytes: &[u8] = &[0xff, 0xfe, b'\n'];
+        fs::write(root.join(".gitignore"), bytes).unwrap();
+        let Ignoring::LeftAlone(note) = ensure_ignored(&root, &["lf-modules/"]).unwrap() else { panic!("expected the file left alone") };
+        assert!(note.starts_with(".gitignore was not changed (") && note.ends_with("). Add lf-modules/ to it yourself."), "{note}");
+        assert_eq!(fs::read(root.join(".gitignore")).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_over_a_linked_gitignore_and_movement_prints_the_note_and_writes_nothing_through_them() {
+        let root = temp_dir();
+        let outside = temp_dir();
+        std::os::unix::fs::symlink(outside.join("ignore"), root.join(".gitignore")).unwrap();
+        fs::create_dir_all(root.join("movements")).unwrap();
+        std::os::unix::fs::symlink(outside.join("hello"), root.join("movements/hello.mvt")).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(run(&root, &mut out).unwrap(), 0);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("\n.gitignore was not changed (it is a link). Add .lf/, secrets.yaml, .env, .env.* to it yourself.\n"), "{out}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing made behind either link");
     }
 }

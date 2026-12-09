@@ -41,7 +41,7 @@ required-features = ["cli"]
 # `listen-fire check` and a manual run with. Each omitted piece refuses by name when a
 # project asks for it.
 default = ["cli", "anthropic", "oauth", "postgres", "serve", "pdf", "wasm", "kit", "registry"]
-cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify"]
+cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify", "dep:semver"]
 # HTTPS out, pure-Rust TLS: the pieces below that speak to a provider, a token
 # endpoint or a database over TLS need it; nothing else does.
 tls = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots"]
@@ -62,7 +62,7 @@ pdf = ["cli", "dep:lopdf", "dep:libc"]
 # that crate's.
 wasm = ["cli", "tls", "dep:module-component"]
 # `listen-fire add`, `install` and `update`: a module fetched from a container registry into lf-modules/ (src/registry.rs). The light build refuses them by name.
-registry = ["cli", "tls", "dep:semver"]
+registry = ["cli", "tls"]
 
 # `cargo binstall listen-fire` fetches the release tarball (lf-release.yml's
 # Archive step) instead of compiling; the tarball nests everything in one directory.

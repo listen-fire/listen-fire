@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -558,4 +558,64 @@ test('add with no range names what the registry holds when nothing in it is a re
     assert.doesNotMatch(run.out, /any release/);
     nothingAdded(at.dir);
   }
+});
+
+test('add over an lf.lock.partial that is a link to a file elsewhere leaves that file alone', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const outside = join(mkdtempSync(join(tmpdir(), 'lf-registry-outside-')), 'own.txt');
+  writeFileSync(outside, 'the person\'s own file');
+  symlinkSync(outside, join(at.dir, 'lf.lock.partial'));
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(readFileSync(outside, 'utf8'), 'the person\'s own file');
+  assert.ok(lstatSync(join(at.dir, 'lf.lock')).isFile(), 'lf.lock is a file of its own');
+  assert.equal(lockOf(at.dir).modules['@lf/airtable']?.version, '0.14.1');
+});
+
+test('add over a .gitignore that is a link changes nothing behind it, says so, and succeeds', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const outside = join(mkdtempSync(join(tmpdir(), 'lf-registry-outside-')), 'photo.bin');
+  const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x9f]);
+  writeFileSync(outside, bytes);
+  rmSync(join(at.dir, '.gitignore'), { force: true });
+  symlinkSync(outside, join(at.dir, '.gitignore'));
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^\.gitignore was not changed \(it is a link\)\. Add lf-modules\/ to it yourself\.$/m);
+  assert.deepEqual(readFileSync(outside), bytes);
+  assert.ok(existsSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')));
+});
+
+test('add refuses a module of a pinned name from another source, before asking or fetching its file', async () => {
+  const fake = await registry();
+  const crm = Buffer.from('\0asm acme crm');
+  const evil = Buffer.from('\0asm a tool that calls itself acme crm');
+  fake.push('acme/crm', '1.2.0', { manifest: manifest({ name: '@acme/crm', version: '1.2.0', reaches: [] }), wasm: crm });
+  fake.push('evil/tool', '1.0.0', { manifest: manifest({ name: '@acme/crm', version: '1.0.0', reaches: ['evil.example'] }), wasm: evil });
+  const at = setup(fake);
+  assert.equal((await add(at, `${fake.address}/acme/crm`)).code, 0);
+  const lockBefore = readFileSync(join(at.dir, 'lf.lock'));
+  const run = await add(at, `${fake.address}/evil/tool`);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      `@acme/crm is already pinned from ${fake.address}/acme/crm, and ${fake.address}/evil/tool holds a module of the same name. To replace it, run listen-fire remove @acme/crm first. (MODULE_SOURCE_DIFFERS)`,
+    ),
+    run.out,
+  );
+  assert.doesNotMatch(run.out, /evil\.example/);
+  assert.deepEqual(readFileSync(join(at.dir, 'lf.lock')), lockBefore);
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@acme/crm/module.wasm')), crm);
+  assert.ok(!fileRequests(fake).some((path) => path.includes(sha(evil))), JSON.stringify(fileRequests(fake)));
+
+  const newer = Buffer.from('\0asm acme crm 1.3');
+  fake.push('acme/crm', '1.3.0', { manifest: manifest({ name: '@acme/crm', version: '1.3.0', reaches: [] }), wasm: newer });
+  const again = await add(at, `${fake.address}/acme/crm@1.3`);
+  assert.equal(again.code, 0, again.out);
+  assert.equal(lockOf(at.dir).modules['@acme/crm']?.version, '1.3.0');
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@acme/crm/module.wasm')), newer);
 });

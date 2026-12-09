@@ -1183,7 +1183,7 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
     let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
     user.sort();
     user.dedup();
-    let key = LoadKey { external, path: &declared.path, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
+    let key = LoadKey { external, path: &declared.path, declared: &declared.reaches, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
@@ -1204,6 +1204,8 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
 struct LoadKey<'k> {
     external: &'k External,
     path: &'k Path,
+    /// The hosts the module declares: an installed module's come from `lf.lock`, which can change while its file does not.
+    declared: &'k [String],
     base_url_override: Option<&'k str>,
     user: &'k [String],
     call_deadline: std::time::Duration,
@@ -1212,7 +1214,7 @@ struct LoadKey<'k> {
 #[cfg(feature = "wasm")]
 impl LoadKey<'_> {
     fn text(&self) -> String {
-        let shared = format!("{}\0{}\0{}\0{:?}", self.path.display(), self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
+        let shared = format!("{}\0{}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
         // `install` and `update` replace an installed file at the same path,
         // so the pinned checksum tells the new file from the loaded one.
         match self.external.installed.as_ref().and_then(|installed| installed.locked.checksum.as_deref()) {
@@ -1607,9 +1609,9 @@ mod tests {
         fn lock_airtable(root: &Path, pinned: &[u8]) -> Locked {
             let locked = Locked {
                 version: "0.14.0".into(),
-                range: "0.14".into(),
-                source: "ghcr.io/listen-fire/modules/airtable".into(),
-                digest: "sha256:aa".into(),
+                range: crate::module_source::Range::parse("0.14").unwrap(),
+                source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+                digest: format!("sha256:{}", "a".repeat(64)),
                 checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(pinned)))),
                 manifest: serde_json::json!({
                     "name": AIRTABLE, "version": "0.14.0", "protocol": 2,
@@ -1732,7 +1734,7 @@ mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { external: &found[0], path: &ready.wasm, base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { external: &found[0], path: &ready.wasm, declared: &ready.reaches, base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
             place_airtable(&root, &first, b"the first file");
@@ -1741,6 +1743,29 @@ mod tests {
             place_airtable(&root, &second, b"the second file");
             let after = key_now();
             assert_ne!(before, after, "the same path, another pinned file");
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn an_installed_module_whose_hosts_change_in_the_lock_is_not_served_from_the_first_load() {
+            let root = temp_root();
+            let project = test_project(&root);
+            let key_now = || {
+                let found = scan_externals(&project).unwrap();
+                let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
+                LoadKey { external: &found[0], path: &ready.wasm, declared: &ready.reaches, base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+            };
+            let mut locked = lock_airtable(&root, b"the file");
+            place_airtable(&root, &locked, b"the file");
+            let before = key_now();
+            locked.manifest["reaches"] = serde_json::json!(["api.airtable.com", "other.example"]);
+            let mut lock = Lock::default();
+            lock.modules.insert(AIRTABLE.into(), locked.clone());
+            lock.write(&root).unwrap();
+            place_airtable(&root, &locked, b"the file");
+            let after = key_now();
+            assert_ne!(before, after, "the same file, another list of hosts");
             std::fs::remove_dir_all(&root).ok();
         }
 

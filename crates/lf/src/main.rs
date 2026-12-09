@@ -153,6 +153,7 @@ mod schema_view;
 mod lsp;
 mod member_walk;
 mod modules;
+mod module_source;
 mod models;
 mod module_hosts;
 mod module_transport;

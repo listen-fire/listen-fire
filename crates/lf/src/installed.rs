@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::http_out::hex;
+use crate::module_source::{is_digest, Address, Range};
 
 pub const LOCK_FILE: &str = "lf.lock";
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
@@ -32,8 +33,8 @@ impl fmt::Display for Refusal {
 }
 
 /// Text a registry chose, as it is safe to print: control characters, line and paragraph
-/// separators and bidirectional controls are escaped, so it cannot forge or hide a line of
-/// output. Cut at 120 characters because a refusal names a value, not the whole of it.
+/// separators, bidirectional controls and characters that print as nothing are escaped, so it
+/// cannot forge or hide a line of output. Cut at 120 characters because a refusal names a value, not the whole of it.
 pub fn shown(text: &str) -> String {
     const MOST: usize = 120;
     let mut out = String::new();
@@ -42,7 +43,9 @@ pub fn shown(text: &str) -> String {
             out.push('…');
             break;
         }
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+        if c.is_control()
+            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        {
             out.push_str(&format!("\\u{{{:x}}}", c as u32));
         } else {
             out.push(c);
@@ -171,11 +174,12 @@ pub fn is_module_name(name: &str) -> bool {
     part(scope) && part(short)
 }
 
+/// One `lf.lock` entry, every field proven what it claims when read (`Lock::read`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Locked {
     pub version: String,
-    pub range: String,
-    pub source: String,
+    pub range: Range,
+    pub source: Address,
     pub digest: String,
     pub checksum: Option<String>,
     /// Kept as the registry held it, so a field a later release adds survives a rewrite.
@@ -185,6 +189,10 @@ pub struct Locked {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Lock {
     pub modules: BTreeMap<String, Locked>,
+}
+
+fn no_checksum(name: &str) -> Refusal {
+    unreadable(format!("{name} runs as a component but has no \"checksum\""))
 }
 
 fn unreadable(what: impl fmt::Display) -> Refusal {
@@ -220,6 +228,8 @@ fn locked_string(entry: &Map<String, Value>, name: &str, key: &str) -> Result<St
 }
 
 impl Locked {
+    /// `name` is already known to be a module name. What is refused is named, and text from the file
+    /// goes through `shown`: a lock file arrives in pull requests, and every command reads it.
     fn parse(name: &str, raw: &Value) -> Result<Locked, Refusal> {
         let entry = raw
             .as_object()
@@ -227,28 +237,45 @@ impl Locked {
         if let Some(key) = entry.keys().find(|key| !ENTRY_FIELDS.contains(&key.as_str())) {
             return Err(unknown_field(&format!("modules.{name}.{key}")));
         }
-        let range = locked_string(entry, name, "range")?;
-        if range.is_empty() {
-            return Err(unreadable(format!("{name} has an empty \"range\"")));
+        let version = locked_string(entry, name, "version")?;
+        let held = semver::Version::parse(&version).map_err(|_| unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&version))))?;
+        let source = locked_string(entry, name, "source")?;
+        let source = Address::parse(&source).map_err(|_| unreadable(format!("{name} has a \"source\" that is not a registry address ({})", shown(&source))))?;
+        let digest = locked_string(entry, name, "digest")?;
+        if !is_digest(&digest) {
+            return Err(unreadable(format!("{name} has a \"digest\" that is not a sha256 digest ({})", shown(&digest))));
         }
         let checksum = match entry.get("checksum") {
             None => None,
-            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::String(s)) if is_digest(s) => Some(s.clone()),
+            Some(Value::String(s)) => return Err(unreadable(format!("{name} has a \"checksum\" that is not a sha256 digest ({})", shown(s)))),
             Some(_) => return Err(unreadable(format!("{name} has a \"checksum\" that is not text"))),
         };
+        let range = locked_string(entry, name, "range")?;
+        let range = Range::parse(&range).map_err(|_| unreadable(format!("{name} has a \"range\" that is not a version range ({})", shown(&range))))?;
+        if !range.holds(&held) {
+            return Err(unreadable(format!("{name} has the \"range\" {}, which does not hold its \"version\" {version}", range.text())));
+        }
         let manifest = match entry.get("manifest") {
             Some(m) if m.is_object() => m.clone(),
             Some(_) => return Err(unreadable(format!("{name} has a \"manifest\" that is not an object"))),
             None => return Err(unreadable(format!("{name} has no \"manifest\""))),
         };
-        Ok(Locked {
-            version: locked_string(entry, name, "version")?,
-            range,
-            source: locked_string(entry, name, "source")?,
-            digest: locked_string(entry, name, "digest")?,
-            checksum,
-            manifest,
-        })
+        let parsed = ModuleManifest::parse(&manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+        if parsed.name != name {
+            return Err(unreadable(format!("the manifest for {name} names {}", parsed.name)));
+        }
+        if parsed.version != version {
+            return Err(unreadable(format!("the manifest for {name} says version {}, not {version}", shown(&parsed.version))));
+        }
+        let has_file = match parsed.runs {
+            Runs::Component { .. } => true,
+            Runs::Remote { .. } | Runs::Mcp { .. } => false,
+        };
+        if has_file && checksum.is_none() {
+            return Err(no_checksum(name));
+        }
+        Ok(Locked { version, range, source, digest, checksum, manifest })
     }
 
     fn to_value(&self) -> Value {
@@ -258,8 +285,8 @@ impl Locked {
         }
         entry.insert("digest".into(), Value::String(self.digest.clone()));
         entry.insert("manifest".into(), self.manifest.clone());
-        entry.insert("range".into(), Value::String(self.range.clone()));
-        entry.insert("source".into(), Value::String(self.source.clone()));
+        entry.insert("range".into(), Value::String(self.range.text().to_string()));
+        entry.insert("source".into(), Value::String(self.source.to_string()));
         entry.insert("version".into(), Value::String(self.version.clone()));
         Value::Object(entry)
     }
@@ -303,7 +330,7 @@ impl Lock {
         let mut modules = BTreeMap::new();
         for (name, entry) in entries {
             if !is_module_name(name) {
-                return Err(unreadable(format!("\"{name}\" is not a module name")));
+                return Err(unreadable(format!("\"{}\" is not a module name", shown(name))));
             }
             modules.insert(name.clone(), Locked::parse(name, entry)?);
         }
@@ -328,11 +355,31 @@ impl Lock {
 
     /// A reader only ever sees a whole `lf.lock`: the text goes to a partial
     /// file beside it, which is renamed into place.
-    pub fn write(&self, root: &Path) -> Result<(), String> {
+    pub fn write(&self, root: &Path) -> Result<(), Refusal> {
+        use std::io::Write as _;
+        let not_written = |e: std::io::Error| Refusal { code: "LOCK_NOT_WRITTEN", message: format!("{LOCK_FILE} could not be written: {e}.") };
         let partial = root.join(LOCK_PARTIAL_FILE);
-        std::fs::write(&partial, self.to_text()).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
-        let target = root.join(LOCK_FILE);
-        std::fs::rename(&partial, &target).map_err(|e| format!("cannot write {}: {e}", target.display()))
+        // A cloned project may ship the partial file's name as a link to a file elsewhere. Removing
+        // takes the link itself, and creating only a new file never follows one.
+        match std::fs::remove_file(&partial) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(not_written(e)),
+        }
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+            .and_then(|mut file| {
+                file.write_all(self.to_text().as_bytes())?;
+                file.sync_all()
+            })
+            // Renaming over `lf.lock` replaces a link there rather than writing through it.
+            .and_then(|()| std::fs::rename(&partial, root.join(LOCK_FILE)));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        written.map_err(not_written)
     }
 
     /// Whether the file's bytes are what this program would write for it, line endings aside:
@@ -604,7 +651,7 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
             findings.push(Finding {
                 refusal: Refusal {
                     code: "MODULE_NOT_LOCKED",
-                    message: format!("{MODULES_DIR}/{name} is not in {LOCK_FILE}, so nothing uses it. listen-fire install removes it."),
+                    message: format!("{MODULES_DIR}/{} is not in {LOCK_FILE}, so nothing uses it. listen-fire install removes it.", shown(&name)),
                 },
                 severity: Severity::Warning,
             });
@@ -629,9 +676,10 @@ fn io_error(what: &str, path: &Path, e: std::io::Error) -> String {
 }
 
 /// Writes the module's folder beside its place as `.partial-<random>`, then
-/// swaps it in, so a reader never sees half a module.
+/// swaps it in, so a reader never sees half a module. Gives the line to print
+/// when `.gitignore` was left alone (`init::ensure_ignored`).
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
-pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, Refusal> {
+pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<Option<String>, Refusal> {
     if !is_module_name(placing.name) {
         return Err(Refusal {
             code: "MODULE_NAME_INVALID",
@@ -665,17 +713,19 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, Refusa
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io_error("replace", &target, e)),
         }
-        std::fs::rename(&partial, &target).map_err(|e| io_error("move into place", &target, e))?;
-        Ok(target)
+        std::fs::rename(&partial, &target).map_err(|e| io_error("move into place", &target, e))
     })();
     if written.is_err() {
         let _ = std::fs::remove_dir_all(&partial);
     }
-    let target = written.map_err(not_written)?;
-    if placing.edits_gitignore {
-        crate::init::ensure_ignored(root, &[&format!("{MODULES_DIR}/")]).map_err(not_written)?;
+    written.map_err(not_written)?;
+    if !placing.edits_gitignore {
+        return Ok(None);
     }
-    Ok(target)
+    match crate::init::ensure_ignored(root, &[&format!("{MODULES_DIR}/")]).map_err(not_written)? {
+        crate::init::Ignoring::Added(_) => Ok(None),
+        crate::init::Ignoring::LeftAlone(note) => Ok(Some(note)),
+    }
 }
 
 /// Removes every `lf-modules/.partial-*` folder and nothing else.
@@ -730,11 +780,10 @@ pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
         return Err(Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{name} is not in {LOCK_FILE}.") });
     };
     refuse_links(root, &folder_chain(name))?;
-    let failed = |e: String| Refusal { code: "MODULE_NOT_REMOVED", message: format!("{name} could not be removed: {e}.") };
     // The lock goes first: a crash after it leaves an unlocked folder, which
     // `check` warns about and `install` removes.
-    lock.write(root).map_err(failed)?;
-    remove_module_folder(root, name).map_err(|e| failed(e.to_string()))?;
+    lock.write(root)?;
+    remove_module_folder(root, name).map_err(|e| Refusal { code: "MODULE_NOT_REMOVED", message: format!("{name} could not be removed: {e}.") })?;
     Ok(removed)
 }
 
@@ -749,7 +798,7 @@ pub fn remove_command(project: &crate::project::Project, removing: Removing<'_>)
     let Removing { name, out } = removing;
     let removed = remove_module(&project.root, name)?;
     let mut say = |text: String| writeln!(out, "{text}").map_err(|e| e.to_string());
-    say(format!("removed {name} {} from {MODULES_DIR}/ and {LOCK_FILE}", shown(&removed.version)))?;
+    say(format!("removed {name} {} from {MODULES_DIR}/ and {LOCK_FILE}", removed.version))?;
     for external in crate::externals::scan_externals(project)?.iter().filter(|external| external.points_at(name)) {
         let folder = shown(&external.folder());
         say(if crate::externals::ships_component(name) {
@@ -772,13 +821,17 @@ mod tests {
         dir
     }
 
+    fn digest_of(c: char) -> String {
+        format!("sha256:{}", c.to_string().repeat(64))
+    }
+
     fn airtable() -> Locked {
         Locked {
             version: "0.14.0".into(),
-            range: "0.14".into(),
-            source: "ghcr.io/listen-fire/modules/airtable".into(),
-            digest: "sha256:aa".into(),
-            checksum: Some("sha256:bb".into()),
+            range: Range::parse("0.14").unwrap(),
+            source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+            digest: digest_of('a'),
+            checksum: Some(digest_of('b')),
             manifest: json!({
                 "name": "@lf/airtable", "version": "0.14.0", "protocol": 2,
                 "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]
@@ -789,9 +842,9 @@ mod tests {
     fn slack() -> Locked {
         Locked {
             version: "1.0.0".into(),
-            range: "1".into(),
-            source: "ghcr.io/listen-fire/modules/slack".into(),
-            digest: "sha256:cc".into(),
+            range: Range::parse("1").unwrap(),
+            source: Address::parse("ghcr.io/listen-fire/modules/slack").unwrap(),
+            digest: digest_of('c'),
             checksum: None,
             manifest: json!({"name": "@lf/slack", "version": "1.0.0", "runs": "mcp", "url": "https://x.example/mcp"}),
         }
@@ -817,8 +870,8 @@ mod tests {
   "lockVersion": 1,
   "modules": {
     "@lf/airtable": {
-      "checksum": "sha256:bb",
-      "digest": "sha256:aa",
+      "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "manifest": {
         "name": "@lf/airtable",
         "protocol": 2,
@@ -834,7 +887,7 @@ mod tests {
       "version": "0.14.0"
     },
     "@lf/slack": {
-      "digest": "sha256:cc",
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "manifest": {
         "name": "@lf/slack",
         "runs": "mcp",
@@ -869,6 +922,20 @@ mod tests {
         assert!(!root.join(LOCK_PARTIAL_FILE).exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_link_at_the_partial_lock_file_is_replaced_and_its_target_left_alone() {
+        let root = temp_project();
+        let outside = temp_project().join("victim.txt");
+        std::fs::write(&outside, "the person's own file").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(LOCK_PARTIAL_FILE)).unwrap();
+        two_modules().write(&root).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "the person's own file");
+        assert!(std::fs::symlink_metadata(root.join(LOCK_FILE)).unwrap().file_type().is_file());
+        assert_eq!(std::fs::read_to_string(root.join(LOCK_FILE)).unwrap(), two_modules().to_text());
+        assert!(std::fs::symlink_metadata(root.join(LOCK_PARTIAL_FILE)).is_err());
+    }
+
     #[test]
     fn an_unknown_lock_format_is_refused_by_name() {
         let root = temp_project();
@@ -898,13 +965,67 @@ mod tests {
         assert_eq!(refused(&root).code, "LOCK_UNREADABLE");
     }
 
+    /// What `Lock::read` says of the lock `two_modules` writes with its `@lf/airtable` entry changed by `edit`.
+    fn unreadable_because(edit: impl FnOnce(&mut Value)) -> String {
+        let root = temp_project();
+        let mut value: Value = serde_json::from_str(&two_modules().to_text()).unwrap();
+        edit(&mut value["modules"]["@lf/airtable"]);
+        std::fs::write(root.join(LOCK_FILE), value.to_string()).unwrap();
+        let refused = refused(&root);
+        assert_eq!(refused.code, "LOCK_UNREADABLE", "{}", refused.message);
+        assert!(!refused.message.chars().any(char::is_control), "raw control character in {:?}", refused.message);
+        let what = refused.message.strip_prefix("lf.lock cannot be read: ").unwrap();
+        what.strip_suffix(". Restore it from version control, or remove it and add the modules again.").unwrap().to_string()
+    }
+
     #[test]
-    fn an_empty_range_is_unreadable() {
+    fn every_field_of_a_lock_entry_is_checked_when_the_lock_is_read() {
+        fn field(key: &'static str, value: Value) -> impl FnOnce(&mut Value) {
+            move |entry| entry[key] = value
+        }
+        assert_eq!(unreadable_because(field("version", json!(HOSTILE))), "@lf/airtable has a \"version\" that is not a version (x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K)");
+        assert_eq!(unreadable_because(field("digest", json!("sha256:aa"))), "@lf/airtable has a \"digest\" that is not a sha256 digest (sha256:aa)");
+        assert_eq!(unreadable_because(field("digest", json!(format!("sha256:{}", "A".repeat(64))))), format!("@lf/airtable has a \"digest\" that is not a sha256 digest (sha256:{})", "A".repeat(64)));
+        assert_eq!(unreadable_because(field("checksum", json!(HOSTILE))), "@lf/airtable has a \"checksum\" that is not a sha256 digest (x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K)");
+        assert_eq!(unreadable_because(field("checksum", json!(1))), "@lf/airtable has a \"checksum\" that is not text");
+        assert_eq!(unreadable_because(field("source", json!("127.0.0.1:1@evil.example/x"))), "@lf/airtable has a \"source\" that is not a registry address (127.0.0.1:1@evil.example/x)");
+        assert_eq!(unreadable_because(field("source", json!(HOSTILE))), "@lf/airtable has a \"source\" that is not a registry address (x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K)");
+        assert_eq!(unreadable_because(field("range", json!(""))), "@lf/airtable has a \"range\" that is not a version range ()");
+        assert_eq!(unreadable_because(field("range", json!("^1\n"))), "@lf/airtable has a \"range\" that is not a version range (^1\\u{a})");
+        assert_eq!(unreadable_because(field("range", json!("0.15"))), "@lf/airtable has the \"range\" 0.15, which does not hold its \"version\" 0.14.0");
+        assert_eq!(unreadable_because(field("manifest", json!([]))), "@lf/airtable has a \"manifest\" that is not an object");
+        assert!(unreadable_because(|entry| entry["manifest"]["runs"] = json!("process")).starts_with("the manifest for @lf/airtable is not a module manifest: "));
+        assert_eq!(unreadable_because(|entry| entry["manifest"]["name"] = json!("@lf/other")), "the manifest for @lf/airtable names @lf/other");
+        assert_eq!(unreadable_because(|entry| entry["manifest"]["version"] = json!("0.14.2")), "the manifest for @lf/airtable says version 0.14.2, not 0.14.0");
+        assert_eq!(
+            unreadable_because(|entry| entry["manifest"]["version"] = json!(HOSTILE)),
+            "the manifest for @lf/airtable says version x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K, not 0.14.0"
+        );
+        assert_eq!(unreadable_because(|entry| drop(entry.as_object_mut().unwrap().remove("checksum"))), "@lf/airtable runs as a component but has no \"checksum\"");
+    }
+
+    #[test]
+    fn a_lock_key_that_is_not_a_module_name_is_named_escaped() {
+        let root = temp_project();
+        let mut value: Value = serde_json::from_str(&two_modules().to_text()).unwrap();
+        let entry = value["modules"].as_object_mut().unwrap().remove("@lf/airtable").unwrap();
+        value["modules"][HOSTILE] = entry;
+        std::fs::write(root.join(LOCK_FILE), value.to_string()).unwrap();
+        let refused = refused(&root);
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert_escaped(&refused.message);
+    }
+
+    #[test]
+    fn an_mcp_entry_needs_no_checksum_and_an_exact_range_holds_its_prerelease() {
         let root = temp_project();
         let mut lock = two_modules();
-        lock.modules.get_mut("@lf/slack").unwrap().range = String::new();
-        std::fs::write(root.join(LOCK_FILE), lock.to_text()).unwrap();
-        assert_eq!(refused(&root).code, "LOCK_UNREADABLE");
+        let airtable = lock.modules.get_mut("@lf/airtable").unwrap();
+        airtable.version = "0.15.0-rc.1".into();
+        airtable.range = Range::parse("0.15.0-rc.1").unwrap();
+        airtable.manifest["version"] = json!("0.15.0-rc.1");
+        lock.write(&root).unwrap();
+        assert_eq!(Lock::read(&root).unwrap(), Some(lock));
     }
 
     #[test]
@@ -1077,12 +1198,12 @@ mod tests {
         Locked { checksum: Some(checksum_of(WASM)), manifest: manifest_json(), ..airtable() }
     }
 
-    fn place_airtable(root: &Path) -> PathBuf {
+    fn place_airtable(root: &Path) {
         place_module(
             root,
             Placing { name: "@lf/airtable", manifest_text: &manifest_bytes(), wasm: Some(WASM), edits_gitignore: true },
         )
-        .unwrap()
+        .unwrap();
     }
 
     fn project_with_airtable() -> PathBuf {
@@ -1424,7 +1545,9 @@ mod tests {
     fn two_modules_with_one_connection_name_are_refused() {
         let root = project_with_airtable();
         let mut lock = Lock::read(&root).unwrap().unwrap();
-        lock.modules.insert("@other/airtable".into(), locked_airtable());
+        let mut other = locked_airtable();
+        other.manifest["name"] = json!("@other/airtable");
+        lock.modules.insert("@other/airtable".into(), other);
         lock.write(&root).unwrap();
         let taken: Vec<Finding> = check_installed(&root).into_iter().filter(|f| f.refusal.code == "MODULE_NAME_TAKEN").collect();
         assert_eq!(taken.len(), 1, "{taken:?}");
@@ -1443,6 +1566,9 @@ mod tests {
         assert_eq!(shown("a\tb"), "a\\u{9}b");
         assert_eq!(shown("a\u{202e}b\u{2028}\u{2029}\u{2066}"), "a\\u{202e}b\\u{2028}\\u{2029}\\u{2066}");
         assert_eq!(shown("@lf/airtable 0.14.0 (ünï)"), "@lf/airtable 0.14.0 (ünï)");
+        for c in ['\u{061C}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{FEFF}'] {
+            assert_eq!(shown(&format!("a{c}b")), format!("a\\u{{{:x}}}b", c as u32), "U+{:04X}", c as u32);
+        }
     }
 
     #[test]

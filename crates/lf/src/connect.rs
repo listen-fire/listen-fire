@@ -806,10 +806,10 @@ mod tests {
         let mut lock = crate::installed::Lock::default();
         let locked = crate::installed::Locked {
             version: "0.14.0".into(),
-            range: "0.14".into(),
-            source: "ghcr.io/listen-fire/modules/airtable".into(),
-            digest: "sha256:aa".into(),
-            checksum: Some("sha256:bb".into()),
+            range: crate::module_source::Range::parse("0.14").unwrap(),
+            source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            checksum: Some(format!("sha256:{}", "b".repeat(64))),
             manifest,
         };
         lock.modules.insert("@lf/airtable".into(), locked);
