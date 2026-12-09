@@ -4,11 +4,13 @@
 // KIT_FIXTURE_FAKE_FAULT=extra-field to make every thing it answers carry a
 // field the vendor's description does not list. Set KIT_FIXTURE_FAKE_IDS=words to
 // give its records words for ids (`ada`, `anvil`), as a real account's names can be.
+// Set KIT_FIXTURE_FAKE_THINGS=<n> to add n more things, owned by nobody, after the
+// five, and KIT_FIXTURE_FAKE_PAGE_SIZE=<n> to answer up to n things a page.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
 export const TOKEN = 'kit-fixture-token';
-const PAGE_SIZE = 2;
+const PAGE_SIZE = Number(process.env['KIT_FIXTURE_FAKE_PAGE_SIZE'] ?? '2') || 2;
 
 interface Thing {
   id: string;
@@ -34,6 +36,9 @@ const things: Thing[] = [
   { id: words ? 'drill' : '4', name: 'Drill', size: 2, status: 'active', owner_id: null },
   { id: words ? 'ember' : '5', name: 'Ember', size: 4, status: 'active', owner_id: grace },
 ];
+for (let n = 0; n < (Number(process.env['KIT_FIXTURE_FAKE_THINGS'] ?? '0') || 0); n++) {
+  things.push({ id: String(10_000 + n), name: `Extra thing ${n}`, size: n, status: 'active', owner_id: null });
+}
 
 let nextId = 1000;
 

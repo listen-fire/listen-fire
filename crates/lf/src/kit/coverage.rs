@@ -38,19 +38,23 @@ pub struct Count {
 impl Coverage {
     pub fn of(plan: &ReadPlan, clean: &CleanRun) -> Coverage {
         let mut failures = Vec::new();
-        let nothing = Js::Null;
-        let returned = clean.reads.result.as_ref().map_or(&nothing, |run| &run.returned);
-
         let mut collections_done = 0;
         let mut links = Links::default();
-        for collection in &plan.collections {
-            let records = returned.get(&collection.name).and_then(Js::as_array).unwrap_or_default();
-            if records.is_empty() {
-                failures.push(format!("collection {} read nothing: seed the fake with some", collection.name));
-            } else {
-                collections_done += 1;
+        match &clean.reads.result {
+            Ok(run) if run.status == "completed" => {
+                for collection in &plan.collections {
+                    let read = run.returned.get(&collection.name);
+                    if matches!(read.and_then(|read| read.get("records")), Some(Js::Num(records)) if records.as_f64().is_some_and(|n| n > 0.0)) {
+                        collections_done += 1;
+                    } else {
+                        failures.push(format!("collection {} read nothing: seed the fake with some", collection.name));
+                    }
+                    links.walk(&collection.record, read.and_then(|read| read.get("first")).and_then(Js::as_array).unwrap_or_default());
+                }
             }
-            links.walk(&collection.record, records);
+            // Advice to seed the fake would send the author the wrong way: the run says what went wrong.
+            Ok(run) => failures.push(read_program_failed(run.error.as_deref().unwrap_or("no error was given"))),
+            Err(no_run) => failures.push(read_program_failed(no_run.why())),
         }
         for (type_name, link) in &links.followed {
             if !links.landed.contains(&(type_name.clone(), link.clone())) {
@@ -93,6 +97,10 @@ impl Coverage {
     }
 }
 
+fn read_program_failed(why: &str) -> String {
+    format!("the read program failed, so nothing it would have read is counted: {why}")
+}
+
 /// Each link as (record type, link name).
 #[derive(Default)]
 struct Links {
@@ -129,6 +137,7 @@ fn paged(exchanges: &[Exchange]) -> bool {
 mod tests {
     use super::*;
     use crate::kit::compare::tests::run_returning;
+    use crate::kit::compare::NoRun;
     use crate::kit::passes::tests::{exchange, passed};
     use crate::kit::programs::read_plan_of_module;
 
@@ -140,7 +149,7 @@ mod tests {
           {"name":"Tag","fields":[],"edges":[{"name":"Things","target":"Thing","readable":true}]}],
         "writes":[{"along":"the connection's Things","target":"Thing","fields":[]}]}"#;
 
-    const ALL_READ: &str = r#"{"Things":[{"Name":"Anvil","Owner":[true]},{"Name":"Drill","Owner":[]}],"People":[{"Name":"Ada"}]}"#;
+    const ALL_READ: &str = r#"{"Things":{"records":2,"first":[{"Name":"Anvil","Owner":[true]},{"Name":"Drill","Owner":[]}]},"People":{"records":1,"first":[{"Name":"Ada"}]}}"#;
 
     fn plan() -> ReadPlan {
         read_plan_of_module(&Js::parse(THINGS.as_bytes()).unwrap()).unwrap()
@@ -181,14 +190,30 @@ mod tests {
 
     #[test]
     fn a_collection_that_read_nothing_fails_by_name() {
-        let failures = failures(&clean(r#"{"Things":[{"Name":"Anvil","Owner":[true]}],"People":[]}"#, paging(), vec![created_thing()]));
+        let failures = failures(&clean(r#"{"Things":{"records":1,"first":[{"Name":"Anvil","Owner":[true]}]},"People":{"records":0,"first":[]}}"#, paging(), vec![created_thing()]));
         assert!(failures.contains(&"collection People read nothing: seed the fake with some".to_string()), "{failures:?}");
     }
 
     #[test]
     fn a_link_that_landed_nothing_fails_by_name() {
-        let failures = failures(&clean(r#"{"Things":[{"Name":"Drill","Owner":[]}],"People":[{"Name":"Ada"}]}"#, paging(), vec![created_thing()]));
+        let failures = failures(&clean(r#"{"Things":{"records":1,"first":[{"Name":"Drill","Owner":[]}]},"People":{"records":1,"first":[{"Name":"Ada"}]}}"#, paging(), vec![created_thing()]));
         assert!(failures.contains(&"link Owner of Thing landed nothing: seed the fake so it does".to_string()), "{failures:?}");
+    }
+
+    #[test]
+    fn a_collection_counts_every_record_it_read_however_few_the_program_followed_links_from() {
+        let many = r#"{"Things":{"records":501,"first":[{"Name":"Anvil","Owner":[true]}]},"People":{"records":1,"first":[{"Name":"Ada"}]}}"#;
+        let coverage = Coverage::of(&plan(), &clean(many, paging(), vec![created_thing()]));
+        assert_eq!((coverage.collections.done, coverage.links.done), (2, 1));
+    }
+
+    #[test]
+    fn a_read_program_that_failed_is_reported_as_that_and_not_as_collections_that_read_nothing() {
+        let stopped = RunResult { status: "failed".into(), error: Some("Remote adapter call ceiling reached".into()), ..run_returning("null") };
+        let failures = Coverage::of(&plan(), &CleanRun { reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into() }).failures;
+        assert_eq!(failures, vec!["the read program failed, so nothing it would have read is counted: Remote adapter call ceiling reached".to_string(), UNREACHED_TAG.to_string()]);
+        let unread = CleanRun { reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into() };
+        assert_eq!(Coverage::of(&plan(), &unread).failures[0], "the read program failed, so nothing it would have read is counted: listen-fire run kit_reads printed no JSON");
     }
 
     #[test]

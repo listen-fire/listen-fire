@@ -71,10 +71,18 @@ impl ProgramReport {
 }
 
 impl PassReport {
+    /// Programs it had, none of which ran: nothing in it was judged, which the kit counts as a failure.
+    fn none_ran(&self) -> bool {
+        !self.programs.is_empty() && self.programs.iter().all(ProgramReport::skipped)
+    }
+
     /// `pass (what the programs noted)`, `<k> of <n> programs pass`, or `not run` when every program was skipped.
     fn summary(&self) -> String {
         let ran: Vec<&ProgramReport> = self.programs.iter().filter(|p| !p.skipped()).collect();
         let passed = ran.iter().filter(|p| p.failures.is_empty()).count();
+        if self.programs.is_empty() {
+            return "not run: it has no program to run".into();
+        }
         if ran.is_empty() {
             return "not run".into();
         }
@@ -102,7 +110,8 @@ fn text_or_null(text: Option<&String>) -> Js {
 impl Report {
     pub fn failure_count(&self) -> usize {
         let messages = self.messages.as_ref().map_or(0, |m| m.failures.len() + usize::from(m.error.is_some()));
-        self.coverage.failures.len() + messages + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
+        let none_ran = self.passes.iter().filter(|p| p.none_ran()).count();
+        self.coverage.failures.len() + messages + none_ran + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
     }
 
     pub fn ok(&self) -> bool {
@@ -152,6 +161,9 @@ impl Report {
         }
         for pass in &self.passes {
             out.push_str(&line(pass.pass.label(), &pass.summary()));
+            if pass.none_ran() {
+                out.push_str("  FAIL  none of its programs ran\n");
+            }
             for program in &pass.programs {
                 for failure in &program.failures {
                     out.push_str(&format!("  FAIL  {}: {failure}\n", program.program));
@@ -285,6 +297,7 @@ mod tests {
             text.contains(concat!(
                 "slow down                   pass (waited 1.0 s, as asked)\n",
                 "fails every time on writes  not run\n",
+                "  FAIL  none of its programs ran\n",
                 "  create_thing skipped: its clean run failed\n",
                 "not signed in               1 of 2 programs pass\n",
                 "  FAIL  kit_reads: listen-fire run kit_reads printed no JSON\n",
@@ -350,6 +363,19 @@ mod tests {
         assert_eq!(coverage.to_json(), r#"{"collections":{"done":2,"of":2},"links":{"done":1,"of":1},"writes":{"done":1,"of":1},"secondPage":false,"failures":["x"]}"#);
         let program = &json.get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap()[1];
         assert_eq!(program.to_json(), r#"{"program":"create_thing","runId":"r2","ok":true,"failures":[],"note":null}"#);
+    }
+
+    #[test]
+    fn a_pass_none_of_whose_programs_ran_is_a_failure_and_a_pass_with_no_programs_is_not() {
+        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()) };
+        let mut report = report(vec![], vec![]);
+        report.passes.push(PassReport { pass: Pass::ServerErrorWrites, programs: vec![skipped] });
+        report.passes.push(PassReport { pass: Pass::LostAnswerWrites, programs: vec![] });
+        assert_eq!(report.failure_count(), 1);
+        let text = report.to_text();
+        assert!(text.contains("server error on writes      not run\n  FAIL  none of its programs ran\n  create_thing skipped: its clean run failed\n"), "{text}");
+        assert!(text.contains("lost answer on writes       not run: it has no program to run\n"), "{text}");
+        assert!(text.ends_with("1 failure. Report written to test-modules/kit-fixture/kit-report.json\n"), "{text}");
     }
 
     #[test]

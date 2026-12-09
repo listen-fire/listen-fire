@@ -1,6 +1,15 @@
 //! The programs the kit runs: one it writes from the module's own description,
 //! reading every collection and following every link, and the author's write
 //! programs from the module's folder.
+//!
+//! The read program reads every record of each collection, every page of it,
+//! but reads fields and follows links only of the first few records of each
+//! list: a field read off a record can be a call to the module, and reading
+//! every field and link of every record would pass the engine's limit on
+//! module calls in a run. It returns, for each collection, how many records it
+//! read and those first few records, with their fields and links. That stays
+//! small, so the run's 64 KiB cut on a returned value never reaches it, and a
+//! run that read other records or other values differs from the clean run.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -13,6 +22,9 @@ pub const READ_FUNCTION: &str = "kit_reads";
 
 /// How many links the read program follows away from a collection's record.
 const MOST_HOPS: usize = 3;
+
+/// How many records of each list the read program follows links from.
+pub const LINKS_FOLLOWED_FROM: usize = 3;
 
 pub struct ReadPlan {
     pub collections: Vec<CollectionRead>,
@@ -238,11 +250,9 @@ pub fn read_program(plan: &ReadPlan, connect: &ConnectLine<'_>) -> String {
     let mut names = Names(0);
     let mut returned = Vec::new();
     for collection in &plan.collections {
-        let list = names.next("l");
-        let walk = format!("c-[{{r}}:{}]->", name(&collection.name));
-        out.push_str(&format!("  {list} = "));
-        walked(&mut out, &mut names, &walk, Some(&collection.record), 1);
-        returned.push(format!("{}: {list}", name(&collection.name)));
+        let records = walked_to_records(&mut out, &mut names, "c", &collection.name, 1);
+        let first = followed(&mut out, &mut names, &records, Some(&collection.record), 1);
+        returned.push(format!("{}: {{ records: count({records}), first: {first} }}", name(&collection.name)));
     }
     out.push_str(&format!("  return {{ {} }}\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", returned.join(", ")));
     out
@@ -263,23 +273,38 @@ impl Names {
     }
 }
 
-/// `<walk> { … return { … } }`, ending the line; `{r}` in `walk` is the record's name.
-fn walked(out: &mut String, names: &mut Names, walk: &str, record: Option<&RecordRead>, depth: usize) {
-    let r = names.next("r");
-    let indent = "  ".repeat(depth + 1);
-    out.push_str(&format!("{} {{\n", walk.replace("{r}", &r)));
-    let mut members = Vec::new();
-    if let Some(record) = record {
-        members.extend(record.fields.iter().map(|field| format!("{}: {r}.{}", name(field), name(field))));
-        for link in &record.links {
-            let list = names.next("l");
-            out.push_str(&format!("{indent}{list} = "));
-            walked(out, names, &format!("{r}-[{{r}}:{}]->", name(&link.name)), link.expanded.as_ref(), depth + 1);
-            members.push(format!("{}: {list}", name(&link.name)));
-        }
+/// `<list> = <from>-[r:<edge>]-> { return r }`: every record the walk lands on; the list's name.
+fn walked_to_records(out: &mut String, names: &mut Names, from: &str, edge: &str, depth: usize) -> String {
+    let (list, r) = (names.next("l"), names.next("r"));
+    let indent = "  ".repeat(depth);
+    out.push_str(&format!("{indent}{list} = {from}-[{r}:{}]-> {{\n{indent}  return {r}\n{indent}}}\n", name(edge)));
+    list
+}
+
+/// The first `LINKS_FOLLOWED_FROM` records of `list`, in the order they came, each with its fields and its links followed; the name of the list of their values.
+fn followed(out: &mut String, names: &mut Names, list: &str, record: Option<&RecordRead>, depth: usize) -> String {
+    let indent = "  ".repeat(depth);
+    let (kept, values, any, so_far, r) = (names.next("k"), names.next("v"), names.next("r"), names.next("k"), names.next("r"));
+    // A sort by one key for all keeps the order they came in, and gives the list the order `reduce` needs.
+    out.push_str(&format!("{indent}{kept} = reduce(sort({list}, ({any}) => 0), ({so_far}, {any}) => count({so_far}) < {LINKS_FOLLOWED_FROM} ? [...{so_far}, {any}] : {so_far}, [])\n"));
+    out.push_str(&format!("{indent}{values} = map({kept}, ({r}) => {{\n"));
+    let mut links = Vec::new();
+    for link in record.map(|record| record.links.as_slice()).unwrap_or_default() {
+        let landed = walked_to_records(out, names, &r, &link.name, depth + 1);
+        links.push((link.name.as_str(), followed(out, names, &landed, link.expanded.as_ref(), depth + 1)));
     }
-    let value = if members.is_empty() { "true".to_string() } else { format!("{{ {} }}", members.join(", ")) };
-    out.push_str(&format!("{indent}return {value}\n{}}}\n", "  ".repeat(depth)));
+    let value = match record {
+        Some(record) => value_of(&record.fields, &r, &links),
+        None => "true".to_string(),
+    };
+    out.push_str(&format!("{indent}  return {value}\n{indent}}})\n"));
+    values
+}
+
+/// `{ Field: r.Field, Link: <its list> }`, or `true` when there is nothing to name.
+fn value_of(fields: &[String], r: &str, links: &[(&str, String)]) -> String {
+    let members: Vec<String> = fields.iter().map(|field| format!("{}: {r}.{}", name(field), name(field))).chain(links.iter().map(|(link, list)| format!("{}: {list}", name(link)))).collect();
+    if members.is_empty() { "true".to_string() } else { format!("{{ {} }}", members.join(", ")) }
 }
 
 /// Each `<name>.mvt` in `folder`, in name order; its function is `<name>`. No folder is no programs.
@@ -348,7 +373,44 @@ mod tests {
         assert!(program.contains("`Full Name`: r"), "{program}");
         assert!(program.starts_with("c = connect `@lf/crm` using kit_test { base: \"Ops\" }\n"), "{program}");
         assert!(program.contains("function kit_reads(run: <manual-[:Invocations]->>)"), "{program}");
-        assert!(program.contains("return { Deals: l1 }"), "{program}");
+        assert!(program.contains("return { Deals: { records: count(l1), first: v4 } }"), "{program}");
+    }
+
+    #[test]
+    fn the_read_program_counts_every_record_and_reads_the_first_few_of_each_list() {
+        let plan = read_plan_of_module(&show(DEALS)).unwrap();
+        let program = read_program(&plan, &ConnectLine { module: "@lf/crm", with: None });
+        let expected = "  l1 = c-[r2:Deals]-> {
+    return r2
+  }
+  k3 = reduce(sort(l1, (r5) => 0), (k6, r5) => count(k6) < 3 ? [...k6, r5] : k6, [])
+  v4 = map(k3, (r7) => {
+    l8 = r7-[r9:Person]-> {
+      return r9
+    }
+    k10 = reduce(sort(l8, (r12) => 0), (k13, r12) => count(k13) < 3 ? [...k13, r12] : k13, [])
+    v11 = map(k10, (r14) => {
+      l15 = r14-[r16:Organization]-> {
+        return r16
+      }
+      k17 = reduce(sort(l15, (r19) => 0), (k20, r19) => count(k20) < 3 ? [...k20, r19] : k20, [])
+      v18 = map(k17, (r21) => {
+        return true
+      })
+      return { `Full Name`: r14.`Full Name`, Organization: v18 }
+    })
+    l22 = r7-[r23:Organization]-> {
+      return r23
+    }
+    k24 = reduce(sort(l22, (r26) => 0), (k27, r26) => count(k27) < 3 ? [...k27, r26] : k27, [])
+    v25 = map(k24, (r28) => {
+      return { Name: r28.Name }
+    })
+    return { Title: r7.Title, Person: v11, Organization: v25 }
+  })
+  return { Deals: { records: count(l1), first: v4 } }
+";
+        assert!(program.contains(expected), "{program}");
     }
 
     #[test]

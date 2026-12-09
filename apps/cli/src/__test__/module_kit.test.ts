@@ -113,6 +113,15 @@ test('a run that reports a write it never sent fails by name', () => {
   assert.match(ran.out, /FAIL  create_thing: the run says it wrote, but no write reached the vendor/);
 });
 
+test('more records than the engine could follow every link of are covered, and their second page seen', () => {
+  // 2,100 things, 500 a page: following every thing's owner would pass the engine's 2,000 module calls a run, and their fields pass the 64 KiB a run keeps of what it returned.
+  const ran = kit([], { env: { KIT_FIXTURE_FAKE_THINGS: '2095', KIT_FIXTURE_FAKE_PAGE_SIZE: '500' } });
+  assert.match(ran.out, /covered\s+2 of 2 collections, 1 of 1 links, 1 of 1 creates\n(?!  FAIL)/, ran.out);
+  assert.doesNotMatch(ran.out, /read nothing|no list needed a second page|the read program failed/, ran.out);
+  assert.match(ran.out, /clean run\s+pass/, ran.out);
+  assert.match(ran.out, /server error on reads\s+pass/, ran.out);
+});
+
 test("the fixture's messages all match the vendor's description", () => {
   const ran = kit([]);
   assert.equal(ran.code, 0, ran.out);
