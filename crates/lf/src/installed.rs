@@ -112,9 +112,24 @@ fn reaches_field(raw: &Map<String, Value>) -> Result<Vec<String>, String> {
     }
 }
 
+/// Whether every number in `value`, at any depth, is digits only and fits in 64 bits. serde_json reads
+/// every other number (a fraction, an exponent, a sign, one past 64 bits) as a float or a negative integer.
+fn holds_only_whole_numbers(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n.is_u64(),
+        Value::Array(items) => items.iter().all(holds_only_whole_numbers),
+        Value::Object(fields) => fields.values().all(holds_only_whole_numbers),
+        Value::Null | Value::Bool(_) | Value::String(_) => true,
+    }
+}
+
 impl ModuleManifest {
     pub fn parse(raw: &Value) -> Result<ModuleManifest, String> {
         let raw = raw.as_object().ok_or("the manifest must be a JSON object")?;
+        // Unknown fields too: a second reader that held such a number could read another value than this one.
+        if let Some(key) = raw.iter().find_map(|(key, value)| (!holds_only_whole_numbers(value)).then_some(key)) {
+            return Err(format!("the manifest's \"{}\" holds a number that is not a whole number", shown(key)));
+        }
         let name = string_field(raw, "name")?;
         if !is_module_name(&name) {
             return Err(format!("the manifest's \"name\" is \"{}\", which is not a module name (@scope/name, in lower case letters, digits, \"-\", \"_\" and \".\")", shown(&name)));
@@ -308,6 +323,15 @@ impl Locked {
 impl Lock {
     pub fn read(root: &Path) -> Result<Option<Lock>, Refusal> {
         let path = root.join(LOCK_FILE);
+        // Through a link, a project cloned from a stranger could have every writer read a lock from anywhere.
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(unreadable(format!("it is a link, and listen-fire reads {LOCK_FILE} only as a real file")));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(unreadable(e)),
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1814,28 +1838,16 @@ mod tests {
     }
 
     #[test]
-    fn a_number_that_is_not_whole_inside_a_manifest_is_written_as_the_shortest_text_that_reads_back_the_same() {
-        let root = temp_project();
-        let mut locked = locked_airtable();
-        let text_of = |number: &str| serde_json::from_str::<Value>(number).unwrap();
-        let numbers = ["0.1", "0.30000000000000004", "1.5e-7", "123456.789", "-2.5"];
-        for (position, number) in numbers.iter().enumerate() {
-            locked.manifest[format!("n{position}")] = text_of(number);
+    fn a_number_that_is_not_whole_anywhere_in_a_manifest_is_refused_by_its_field() {
+        for number in [json!(2.5), json!(-1), json!({"deep": [1, 1.5]})] {
+            let mut manifest = manifest_json();
+            manifest["x"] = number;
+            let err = ModuleManifest::parse(&manifest).unwrap_err();
+            assert_eq!(err, "the manifest's \"x\" holds a number that is not a whole number");
         }
-        locked.manifest["whole"] = json!(2);
-        let mut lock = Lock::default();
-        lock.modules.insert("@lf/airtable".into(), locked.clone());
-        lock.write(&root).unwrap();
-        let written = std::fs::read_to_string(root.join(LOCK_FILE)).unwrap();
-        for (position, number) in numbers.iter().enumerate() {
-            let line = written.lines().find(|line| line.trim_start().starts_with(&format!("\"n{position}\":"))).unwrap();
-            let text = line.trim().trim_start_matches(&format!("\"n{position}\": ")).trim_end_matches(',');
-            assert_eq!(text.parse::<f64>().unwrap(), number.parse::<f64>().unwrap(), "{line}");
-            assert!(text.len() <= number.len(), "{text} is not the shortest text for {number}");
-        }
-        assert!(written.contains("\"whole\": 2\n"), "{written}");
-        assert_eq!(Lock::read(&root).unwrap().unwrap().modules["@lf/airtable"], locked);
-        assert!(Lock::is_canonical(&root).unwrap());
+        let mut manifest = manifest_json();
+        manifest["x"] = json!(u64::MAX);
+        ModuleManifest::parse(&manifest).unwrap();
     }
 
     /// Makes `folder` read only, so nothing inside it can be removed; `false` when this process may remove anyway (it runs as root).
@@ -1971,5 +1983,107 @@ mod tests {
         let blocked = cache.join("not-a-folder");
         std::fs::write(&blocked, b"a file where the cache folder should be").unwrap();
         assert!(lock_modules_in(&blocked, &temp_project())._held.is_none());
+    }
+
+    /// A file the case writes, in one of the three forms the cases file states.
+    #[cfg(unix)]
+    fn case_bytes(file: &Value) -> Vec<u8> {
+        use base64::Engine as _;
+        match (file.get("text"), file.get("json"), file.get("base64")) {
+            (Some(Value::String(text)), None, None) => text.clone().into_bytes(),
+            (None, Some(value), None) => serde_json::to_string_pretty(value).unwrap().into_bytes(),
+            (None, None, Some(Value::String(b64))) => base64::engine::general_purpose::STANDARD.decode(b64).unwrap(),
+            _ => panic!("a case's file is one of text, json or base64: {file}"),
+        }
+    }
+
+    /// A module's verdict as the cases file writes it: the folder check, then the protocol check.
+    #[cfg(unix)]
+    fn verdict_of(module: &Installed) -> (String, Option<Vec<String>>) {
+        match module.verify().and_then(|ready| module.check_protocol().map(|()| ready)) {
+            Ok(ready) => ("ready".into(), Some(ready.reaches)),
+            Err(refusal) => (refusal.code.into(), None),
+        }
+    }
+
+    /// What this program decides for one case, or why it differs from what the case expects.
+    #[cfg(unix)]
+    fn run_lock_case(case: &Value) -> Result<(), String> {
+        let root = temp_project();
+        for (path, file) in case["files"].as_object().unwrap() {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, case_bytes(file)).unwrap();
+        }
+        for folder in case.get("folders").and_then(Value::as_array).into_iter().flatten() {
+            std::fs::create_dir_all(root.join(folder.as_str().unwrap())).unwrap();
+        }
+        for (path, target) in case.get("links").and_then(Value::as_object).into_iter().flatten() {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(root.join(target.as_str().unwrap()), &at).unwrap();
+        }
+        let expect = &case["expect"];
+        let found = match installed_modules(&root) {
+            Err(refusal) => {
+                if let Some(naming) = expect.get("naming").and_then(Value::as_str) {
+                    if !refusal.message.contains(naming) {
+                        return Err(format!("the refusal does not name {naming:?}: {refusal}"));
+                    }
+                }
+                json!({"lock": refusal.code})
+            }
+            Ok(modules) => {
+                let verdicts: Vec<_> = modules.iter().map(|module| (module.name.clone(), verdict_of(module))).collect();
+                let mut found = json!({"modules": verdicts.iter().map(|(name, (verdict, _))| (name.clone(), json!(verdict))).collect::<Map<_, _>>()});
+                if expect.get("reaches").is_some() {
+                    found["reaches"] = verdicts.iter().filter_map(|(name, (_, reaches))| Some((name.clone(), json!(reaches.as_ref()?)))).collect::<Map<_, _>>().into();
+                }
+                found
+            }
+        };
+        let mut expected = expect.clone();
+        if let Some(expected) = expected.as_object_mut() {
+            expected.remove("naming");
+        }
+        if found == expected { Ok(()) } else { Err(format!("expected {expected}, found {found}")) }
+    }
+
+    /// The cases every reader of `lf.lock` and `lf-modules/` is held to, in whatever language it is written.
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_lock_cases_hold() {
+        let table: Value = serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/module-lock.json")).unwrap();
+        let mut differs = Vec::new();
+        for shown_case in table["shown"].as_array().unwrap() {
+            let (input, output) = (shown_case["input"].as_str().unwrap(), shown_case["output"].as_str().unwrap());
+            if shown(input) != output {
+                differs.push(format!("shown({input:?}): expected {output:?}, found {:?}", shown(input)));
+            }
+        }
+        let cases = table["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            if let Err(why) = run_lock_case(case) {
+                differs.push(format!("{}: {why}", case["case"].as_str().unwrap()));
+            }
+        }
+        assert!(differs.is_empty(), "{} of the shared cases differ:\n{}", differs.len(), differs.join("\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_writer_refuses_a_link_at_the_lock_file_and_writes_nothing() {
+        let root = project_with_airtable();
+        let elsewhere = temp_project().join("lf.lock");
+        std::fs::rename(root.join(LOCK_FILE), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join(LOCK_FILE)).unwrap();
+        let before = std::fs::read(&elsewhere).unwrap();
+        let refused = remove_module(&root, "@lf/airtable").unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert!(refused.message.contains("it is a link, and listen-fire reads lf.lock only as a real file"), "{}", refused.message);
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), before);
+        assert!(std::fs::symlink_metadata(root.join(LOCK_FILE)).unwrap().file_type().is_symlink());
+        assert!(root.join("lf-modules/@lf/airtable/module.wasm").is_file(), "the folder is not removed");
     }
 }

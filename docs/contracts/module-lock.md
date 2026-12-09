@@ -213,6 +213,8 @@ lf-modules/
 
 ## How a host verifies, with no network
 
+The cases every reader must decide alike are `conformance/module-lock.json` in `@listen-fire/engine-contracts`, and both hosts run them: `listen-fire` and `@listen-fire/embed`.
+
 For each module the lock names, a host checks, in this order:
 
 1. Nothing on the way is a link: `lf-modules`, the scope folder, the module's folder, `lf-module.json` (`MODULE_FOLDER_LINKED`), looked at in that order. A path that is not there, or cannot be looked at, ends this step with nothing refused, because nothing below it can be reached. The read in step 2 says why. Step 5 looks at `module.wasm` on its own.

@@ -475,6 +475,17 @@ test('add accepts a minor equal to the one this listen-fire speaks', async () =>
   assert.equal(pinnedManifest.protocolMinor, PROTOCOL_MINOR);
 });
 
+test('add refuses a module whose manifest holds a number that is not whole, before fetching its file', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { x: 2.5 }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('its module manifest is not valid: the manifest\'s "x" holds a number that is not a whole number. (MODULE_ENTRY_UNREADABLE)'), run.out);
+  assert.deepEqual(fileRequests(fake), []);
+  nothingAdded(at.dir);
+});
+
 test('add refuses an entry that is not a module', async () => {
   const fake = await registry();
   fake.push(REPOSITORY, '0.14.1', { ...component('0.14.1'), annotation: false });
