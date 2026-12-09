@@ -1,0 +1,147 @@
+//! What a list's members are: the one answer a function of a list of one
+//! type (`Number.sum`'s member rule, families::calls) and a retired fold's
+//! rewrite (`List.sum`, families::typed_spelling) both read, so the two can
+//! never disagree about a list. What replaces a retired fold for each type of
+//! member is the parser's table (`movement_parser::surface::table::RETIREMENTS`);
+//! the remedy a message prints for members of another type is `explained`.
+
+use movement_parser::lowering::expression::Expression;
+use movement_parser::surface::table::MemberType;
+
+use crate::types::field::{Ty, collection_element_of, holds_one_value, spell_type, strip_absent, unbranded};
+use crate::types::infer::TypeEnv;
+use crate::types::narrowing::{bare_name, is_walk_projection};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberKind {
+    /// No present member can be there: `[]`, an empty tuple, `[null]`.
+    Nothing,
+    /// Every present member is of this type.
+    Of(MemberType),
+    /// Known, and no one type of the table's (a boolean, a record, a list, a
+    /// mixture): its type as a message spells it.
+    Other(String),
+    /// Typed, and anything at all: JSON.
+    Unknown,
+    /// The checker could not type the list.
+    Untyped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Members {
+    pub kind: MemberKind,
+    /// A member may be absent (an optional field read through a walk, a
+    /// `number | null` member). Every fold skips one.
+    pub may_be_absent: bool,
+    /// The list is a walk read for a field (or a name bound to one): no
+    /// `map` takes it, so no remedy that maps it can be written.
+    pub walk_read: bool,
+}
+
+/// What `arg`'s members are, `ty` its type; `None` where it is no list (a
+/// number, a text, a record). `walk_values`: a walk read for a field, or a
+/// name bound to one, is the list of what every record it lands on holds,
+/// as a fold's argument reads it outside walk brackets; inside them a field
+/// is one record's.
+pub fn members_of(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>, walk_values: bool) -> Option<Members> {
+    let many_valued = walk_values && (is_walk_projection(arg) || bare_name(arg).is_some_and(|n| env.is_many_valued_name(n)));
+    let of = |kind| Members { kind, may_be_absent: false, walk_read: false };
+    let Some(ty) = ty else {
+        // `[]` widens to nothing: no member says what its list holds.
+        let empty = matches!(arg, Expression::List { elements } if elements.is_empty());
+        return Some(of(if empty { MemberKind::Nothing } else { MemberKind::Untyped }));
+    };
+    if many_valued && holds_one_value(ty) {
+        return Some(Members { walk_read: true, ..of_member(ty) });
+    }
+    match strip_absent(ty) {
+        Ty::Tuple { of: slots, rest: None } if slots.is_empty() => Some(of(MemberKind::Nothing)),
+        Ty::List { .. } | Ty::Tuple { .. } => Some(collection_element_of(ty).map_or_else(|| of(MemberKind::Untyped), |e| of_member(&e))),
+        Ty::Union(_) => collection_element_of(ty).map(|e| of_member(&e)),
+        Ty::Json => Some(of(MemberKind::Unknown)),
+        _ => None,
+    }
+}
+
+/// One member's type, read for what the folds take.
+fn of_member(member: &Ty) -> Members {
+    let member = unbranded(member);
+    let may_be_absent = matches!(member, Ty::MaybeAbsent(_) | Ty::Absent);
+    let kind = match strip_absent(&member) {
+        Ty::Absent | Ty::Never => MemberKind::Nothing,
+        Ty::Number => MemberKind::Of(MemberType::Number),
+        Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => MemberKind::Of(MemberType::Text),
+        Ty::Date => MemberKind::Of(MemberType::Date),
+        Ty::Datetime => MemberKind::Of(MemberType::Datetime),
+        Ty::Union(each) => {
+            let kinds: Vec<Members> = each.iter().map(of_member).collect();
+            let present: Vec<&MemberKind> = kinds.iter().map(|m| &m.kind).filter(|k| **k != MemberKind::Nothing).collect();
+            let absent = may_be_absent || kinds.iter().any(|m| m.may_be_absent || m.kind == MemberKind::Nothing);
+            let kind = match present.first() {
+                None => MemberKind::Nothing,
+                Some(first @ MemberKind::Of(_)) if present.iter().all(|k| k == first) => (*first).clone(),
+                _ if present.contains(&&MemberKind::Unknown) => MemberKind::Unknown,
+                _ => MemberKind::Other(spell_type(strip_absent(&member))),
+            };
+            return Members { kind, may_be_absent: absent, walk_read: false };
+        }
+        Ty::Json => MemberKind::Unknown,
+        other @ (Ty::Boolean | Ty::File | Ty::List { .. } | Ty::Tuple { .. } | Ty::Dict { .. } | Ty::Record(_) | Ty::HeldRecord(_) | Ty::MaybeAbsent(_) | Ty::Branded { .. }) => {
+            MemberKind::Other(spell_type(other))
+        }
+    };
+    Members { kind, may_be_absent, walk_read: false }
+}
+
+impl Members {
+    /// The members fit a function that takes a list of `takes`: an absent
+    /// member is skipped, and a list with none is the empty list's answer.
+    pub fn fit(&self, takes: MemberType) -> bool {
+        match self.kind {
+            MemberKind::Nothing => true,
+            MemberKind::Of(of) => of == takes,
+            MemberKind::Other(_) | MemberKind::Unknown | MemberKind::Untyped => false,
+        }
+    }
+}
+
+/// What a message says of members that do not fit `takes`, and the remedy
+/// where one can be written: the one place each remedy's text is built.
+/// `xs` names the list in the remedy (the argument's name where it is a bare
+/// name), or is `None` where no remedy can be written there (inside walk
+/// brackets no closure is); `call` is the function the remedy hands the
+/// converted list to (`Number.sum`), or `None` where the remedy is the
+/// argument alone. `converts_text`: a list of text is read as numbers
+/// (`OverText::Converted`); otherwise its remedy is not this release's.
+pub fn explained(members: &Members, takes: MemberType, xs: Option<&str>, call: Option<&str>, converts_text: bool) -> String {
+    let what = match &members.kind {
+        MemberKind::Of(of) => format!("this list's members are {}", of.plural()),
+        MemberKind::Other(spelled) => format!("this list's members are {spelled}"),
+        MemberKind::Unknown | MemberKind::Untyped => "the checker does not know what this list's members are".to_string(),
+        MemberKind::Nothing => return String::new(),
+    };
+    let converts = match members.kind {
+        MemberKind::Of(MemberType::Text) => converts_text,
+        MemberKind::Unknown | MemberKind::Untyped => true,
+        _ => false,
+    };
+    let xs = xs.filter(|_| !members.walk_read);
+    match xs.filter(|_| converts).and_then(|xs| remedy(takes, xs, call)) {
+        Some(remedy) => format!("{what}: {remedy}"),
+        None => what,
+    }
+}
+
+/// The by hand conversion of each member to `takes`, the author choosing
+/// what a member that does not read as one counts as. `None` where this
+/// release has no conversion to offer.
+fn remedy(takes: MemberType, xs: &str, call: Option<&str>) -> Option<String> {
+    match takes {
+        MemberType::Number => {
+            let converted = format!("map({xs}, (x) => coalesce(Number.parse(x), 0))");
+            let written = call.map_or_else(|| converted.clone(), |call| format!("{call}({converted})"));
+            Some(format!("convert them first, choosing what a member that does not read as a number counts as (0 here) — `{written}`"))
+        }
+        MemberType::Text | MemberType::Date | MemberType::Datetime => None,
+    }
+}

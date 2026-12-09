@@ -133,20 +133,17 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
             check_fold_order(typing, Fold::Aggregate(*fn_), expression, position);
             let element = inner.map(unwrap_list);
             match fn_ {
+                // Retired (`List.sum` and the rest): refused by name, with
+                // the rewrite its members allow (families::typed_spelling).
+                // What replaces each skips an absent member.
                 AggregationFunction::Sum | AggregationFunction::Avg => {
-                    if !require_transparent(typing, element.as_ref(), "added up")
-                        && let Some(builtin) = aggregate_builtin(*fn_)
-                    {
-                        refuse_absent_members(typing, expression, inner, builtin);
-                    }
+                    require_transparent(typing, element.as_ref(), "added up");
                 }
                 AggregationFunction::Join => {
                     require_transparent(typing, element.as_ref(), "joined into text");
                 }
-                AggregationFunction::Min | AggregationFunction::Max if !require_transparent(typing, element.as_ref(), "ordered") => {
-                    if let Some(builtin) = aggregate_builtin(*fn_) {
-                        refuse_absent_members(typing, expression, inner, builtin);
-                    }
+                AggregationFunction::Min | AggregationFunction::Max => {
+                    require_transparent(typing, element.as_ref(), "ordered");
                 }
                 _ => {}
             }
@@ -381,8 +378,7 @@ fn operand_source(expr: &Expression) -> Option<String> {
     }
 }
 
-/// What reads a number, for `absent_number_message` (`NumberReader`; a fold's
-/// is `absent_members_message`).
+/// What reads a number, for `absent_number_message` (`NumberReader`).
 pub enum NumberReader<'a> {
     Operator(&'a str),
     Negate,
@@ -413,50 +409,12 @@ fn absent_number_message(ty: &Ty, source: Option<&str>, reader: &NumberReader) -
     format!("{subject} ({shown}), and {needs}. {remedy}.")
 }
 
-/// `absentNumberMessage` for a fold: its remedy drops the absent members
-/// (`List.compact`, or a `filter` whose test keeps only present members —
-/// each types as the list without them) or fills them.
-fn absent_members_message(element: &Ty, source: Option<&str>, builtin: &str) -> String {
-    let subject = match source {
-        Some(s) => format!("'{s}' may hold an absent member"),
-        None => "This list may hold an absent member".to_string(),
-    };
-    let xs = source.unwrap_or("…");
-    format!(
-        "{subject} ({}), and {builtin} reads an absent member as 0. Drop the absent members first ('{builtin}(MULTI({xs}))' or '{builtin}(filter({xs}, (x) => x != null))'), or fill them ('{builtin}(map({xs}, (x) => x ?? 0))').",
-        spell_type(element)
-    )
-}
-
 /// `refuseAbsentNumber`: a number computed from a value that
 /// may be absent is refused; the older language reads the absent value as 0, and a
 /// move up across 5 is warned of.
 pub fn refuse_absent_number(typing: &mut Typing, operand: &Expression, ty: Option<&Ty>, reader: &NumberReader) {
     let Some(ty @ (Ty::MaybeAbsent(_) | Ty::Absent)) = ty else { return };
     let message = absent_number_message(ty, operand_source(operand).as_deref(), reader);
-    report_absent_number(typing, message);
-}
-
-/// The function a retired fold is over numbers, by its canonical name: the
-/// remedy for its absent members names what to write now (the spelling's
-/// own refusal says the rest).
-fn aggregate_builtin(fn_: AggregationFunction) -> Option<&'static str> {
-    Some(match fn_ {
-        AggregationFunction::Sum => "NUMBER.SUM",
-        AggregationFunction::Avg => "NUMBER.AVERAGE",
-        AggregationFunction::Min => "NUMBER.SMALLEST",
-        AggregationFunction::Max => "NUMBER.LARGEST",
-        _ => return None,
-    })
-}
-
-/// `refuseAbsentMembers`: `refuse_absent_number` for a fold over a list that
-/// may hold an absent member. `builtin` is the fold's canonical name, which
-/// the message names in the program's spelling (`NUMBER.SUM` is `Number.sum`).
-pub(crate) fn refuse_absent_members(typing: &mut Typing, list: &Expression, ty: Option<&Ty>, builtin: &str) {
-    let Some(ty) = ty.filter(|ty| crate::types::infer::may_hold_empty_item(ty)) else { return };
-    let Some(element) = collection_element_of(ty) else { return };
-    let message = absent_members_message(&element, operand_source(list).as_deref(), builtin);
     report_absent_number(typing, message);
 }
 
@@ -1169,7 +1127,7 @@ pub fn ordering_key(typing: &mut Typing, key: &Expression, key_ty: Option<&Ty>, 
     if key_ty.is_some_and(|t| collection_element_of(t).is_some()) {
         typing.report(
             codes::ORDER_KEY_MULTI,
-            format!("{site} needs one value per record to rank it by, and this key answers with several. Fold it to one (MIN(…), MAX(…), FIRST(…)), or key on a single-valued field."),
+            format!("{site} needs one value per record to rank it by, and this key answers with several. Fold it to one (NUMBER.SMALLEST(…), NUMBER.LARGEST(…), FIRST(…)), or key on a single-valued field."),
         );
     }
 }

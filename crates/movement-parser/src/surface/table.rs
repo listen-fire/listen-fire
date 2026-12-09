@@ -81,20 +81,149 @@ const fn retired(canonical: &'static str, current: &'static str, shape: Shape) -
 
 /// What a retired spelling's refusal says where the checker cannot say more
 /// (it rewrites the message, with a fix, where the argument's type tells
-/// which function the call is now): `written` as the program wrote it.
+/// which function the call is now): `written` as the program wrote it. It
+/// says only what holds whatever the argument is: the name is retired, and
+/// what replaces it.
 pub fn retired_message(row: &Spelling, written: &str) -> String {
-    let fold = |now: &str| {
-        format!(
-            "the retired spelling `{written}` is written `{now}` over a list of numbers; the checker does not know this list's members, so convert them first — `map(xs, (x) => Number.parse(x))`"
-        )
-    };
-    match row.canonical {
-        "SUM" => fold("Number.sum"),
-        "AVG" => fold("Number.average"),
-        "MIN" => fold("Number.smallest"),
-        "MAX" => fold("Number.largest"),
-        _ => format!("the retired spelling `{written}` is no longer read"),
+    match retirement(row.canonical) {
+        Some(retirement) => format!("the retired spelling `{written}` is {}", retirement.replaced_by()),
+        None => format!("the retired spelling `{written}` is refused by name in this release"),
     }
+}
+
+// ── What a retired spelling is now ──
+//
+// One table: per retired spelling, the function that replaces it for each
+// type of member its list may hold. The parser's default refusal, the
+// checker's typed rewrite and its member rule all read it, so a successor is
+// added by adding a row (`Date.earliest` for `MIN` is one more `Successor`).
+
+/// What a list holds, as a function that takes a list of one type names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberType {
+    Number,
+    Text,
+    Date,
+    Datetime,
+}
+
+impl MemberType {
+    /// The members, as a message names them.
+    pub fn plural(self) -> &'static str {
+        match self {
+            MemberType::Number => "numbers",
+            MemberType::Text => "text",
+            MemberType::Date => "dates",
+            MemberType::Datetime => "date and times",
+        }
+    }
+
+    /// The list, as a message names it: "a list of numbers".
+    pub fn list(self) -> String {
+        format!("a list of {}", self.plural())
+    }
+}
+
+/// Whether a successor answers what the retired call answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keeps {
+    /// Over every list of its members' type: the rename is applied unasked.
+    Always,
+    /// Over a list whose members are never absent. A successor skips an
+    /// absent member, where the old call did what `did` says (one clause).
+    UnlessAbsent { did: &'static str },
+    /// Over no list of these members: the old call did what `did` says.
+    Never { did: &'static str },
+}
+
+impl Keeps {
+    /// What changes when the rename is made, in one clause, or `None` where
+    /// nothing does (the rename is safe). `written` is the old call's name.
+    pub fn change(self, written: &str, may_be_absent: bool) -> Option<String> {
+        match self {
+            Keeps::Always => None,
+            Keeps::UnlessAbsent { .. } if !may_be_absent => None,
+            Keeps::UnlessAbsent { did } => Some(format!("a member that is absent is now skipped, where `{written}` {did}")),
+            Keeps::Never { did } => Some(format!("`{written}` {did}")),
+        }
+    }
+}
+
+/// What the retired call over a list of text is now, where no successor
+/// takes text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverText {
+    /// The old call read each member as a number: the remedy converts them.
+    Converted,
+    /// An ordering of text, which no function here answers yet: the message
+    /// says so and offers no remedy.
+    Ordered,
+}
+
+#[derive(Debug)]
+pub struct Successor {
+    pub members: MemberType,
+    /// Its canonical name (`NUMBER.SUM`): `spell` gives the program's.
+    pub now: &'static str,
+    pub keeps: Keeps,
+}
+
+#[derive(Debug)]
+pub struct Retirement {
+    /// The retired row's canonical name (`SUM`).
+    pub canonical: &'static str,
+    pub successors: &'static [Successor],
+    pub over_text: OverText,
+}
+
+impl Retirement {
+    /// The successor for a list of `members`.
+    pub fn successor(&self, members: MemberType) -> Option<&'static Successor> {
+        self.successors.iter().find(|s| s.members == members)
+    }
+
+    /// "replaced by `Number.sum`, which takes a list of numbers".
+    pub fn replaced_by(&self) -> String {
+        let each: Vec<String> = self.successors.iter().map(|s| format!("`{}`, which takes {}", spell(s.now), s.members.list())).collect();
+        let named = match each.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        format!("replaced by {named}")
+    }
+}
+
+/// `List.avg`, `List.min` and `List.max` read an absent member as 0 (`AVG`
+/// counted it in its divisor too); `List.sum` did, which is what skipping it
+/// adds up to.
+pub const RETIREMENTS: &[Retirement] = &[
+    Retirement {
+        canonical: "SUM",
+        successors: &[Successor { members: MemberType::Number, now: "NUMBER.SUM", keeps: Keeps::Always }],
+        over_text: OverText::Converted,
+    },
+    Retirement {
+        canonical: "AVG",
+        successors: &[Successor { members: MemberType::Number, now: "NUMBER.AVERAGE", keeps: Keeps::UnlessAbsent { did: "counted it as 0, and in the divisor" } }],
+        over_text: OverText::Converted,
+    },
+    Retirement {
+        canonical: "MIN",
+        successors: &[Successor { members: MemberType::Number, now: "NUMBER.SMALLEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } }],
+        over_text: OverText::Ordered,
+    },
+    Retirement {
+        canonical: "MAX",
+        successors: &[Successor { members: MemberType::Number, now: "NUMBER.LARGEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } }],
+        over_text: OverText::Ordered,
+    },
+];
+
+/// What replaces the retired built-in the tree calls `canonical`, in any
+/// letter case.
+pub fn retirement(canonical: &str) -> Option<&'static Retirement> {
+    RETIREMENTS.iter().find(|r| r.canonical.eq_ignore_ascii_case(canonical))
 }
 
 use Shape::*;
@@ -404,7 +533,9 @@ pub fn spell_message(message: &str) -> String {
         }
         let respelled_here = walk_depth == 0 || WALK_CAPS.iter().any(|(caps, _)| *caps == word);
         match by_canonical(word) {
-            Some(s) if respelled_here && !next_is_word && s.canonical == word && !s.old_only && !s.new_only => out.push_str(s.current),
+            // A retired spelling is never offered: a message names what
+            // replaces it, in its own canonical word.
+            Some(s) if respelled_here && !next_is_word && s.canonical == word && !s.old_only && !s.new_only && !s.retired => out.push_str(s.current),
             _ => out.push_str(word),
         }
         out.push_str(trailing);
@@ -489,5 +620,31 @@ mod tests {
             spell_message("`COUNT(crm-[c:Companies WHERE LOWER(c.Name) == \"x\" AND NOT c.Done]->)` and LOWER"),
             "`count(crm-[c:Companies WHERE Text.lower(c.Name) == \"x\" AND NOT c.Done]->)` and Text.lower"
         );
+    }
+
+    #[test]
+    fn a_retired_spelling_is_never_offered_in_a_message() {
+        for row in SPELLINGS.iter().filter(|s| s.retired) {
+            let message = format!("fold it with {}(…) or '{}'", row.canonical, row.canonical);
+            assert_eq!(spell_message(&message), message, "{}", row.canonical);
+        }
+        assert_eq!(spell_message("fold it ('NUMBER.SUM', NUMBER.SMALLEST(…))"), "fold it ('Number.sum', Number.smallest(…))");
+    }
+
+    #[test]
+    fn every_retired_row_has_its_successors_and_they_are_current() {
+        for row in SPELLINGS.iter().filter(|s| s.retired) {
+            let retirement = retirement(row.canonical).unwrap_or_else(|| panic!("{} has no successors", row.canonical));
+            assert!(!retirement.successors.is_empty(), "{}", row.canonical);
+            for s in retirement.successors {
+                let now = by_canonical(s.now).unwrap_or_else(|| panic!("{} has no row", s.now));
+                assert!(!now.retired && !now.old_only, "{}", s.now);
+            }
+        }
+        for r in RETIREMENTS {
+            assert!(by_canonical(r.canonical).is_some_and(|s| s.retired), "{} is not a retired row", r.canonical);
+        }
+        let sum = by_canonical("SUM").unwrap();
+        assert_eq!(retired_message(sum, "List.sum"), "the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers");
     }
 }

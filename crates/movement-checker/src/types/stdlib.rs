@@ -321,6 +321,17 @@ pub fn stdlib_function_by_id(id: &str) -> Option<&'static Builtin> {
 }
 
 /// `readsAsValue`: whether a parameter reads its argument as a value.
+impl ParamType {
+    /// The one type each member of the list it takes must be (the member
+    /// rule, families::members), where it takes a list of one type.
+    pub fn members(self) -> Option<movement_parser::surface::table::MemberType> {
+        match self {
+            T::Numbers => Some(movement_parser::surface::table::MemberType::Number),
+            T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
+        }
+    }
+}
+
 pub fn reads_as_value(param: ParamType) -> bool {
     matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Numbers)
 }

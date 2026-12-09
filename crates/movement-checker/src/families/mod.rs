@@ -16,6 +16,7 @@ pub mod flow;
 pub mod imports;
 pub mod lazy_retired;
 pub mod listens;
+pub mod members;
 pub mod names;
 pub mod nodes;
 pub mod plugin_calls;

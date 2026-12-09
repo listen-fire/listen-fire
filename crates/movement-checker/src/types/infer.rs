@@ -1978,17 +1978,6 @@ pub fn holds_fields_in_hand(position: &Position) -> bool {
     }
 }
 
-/// `mayHoldEmptyItem`: a list (or tuple) one of whose items may be empty —
-/// what `COUNT` counts.
-pub(crate) fn may_hold_empty_item(ty: &Ty) -> bool {
-    let empty = |item: Option<&Ty>| matches!(item, Some(Ty::MaybeAbsent(_) | Ty::Absent));
-    match strip_absent(ty) {
-        Ty::List { of, .. } => empty(Some(of)),
-        Ty::Tuple { of, rest } => of.iter().any(|slot| empty(slot.as_ref())) || rest.as_ref().is_some_and(|r| empty(r.of.as_deref())),
-        _ => false,
-    }
-}
-
 /// A value with no fields to read: text (an enum's value is text), a number,
 /// or a true/false value (`FieldlessScalar`).
 #[derive(Clone, Copy)]

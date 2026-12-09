@@ -749,9 +749,45 @@ mod tests {
             let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
             assert_eq!(upgraded.source, source, "all: {all}");
             let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.message.as_str()).collect();
-            assert_eq!(left, ["the retired spelling `List.sum` adds up numbers, and this list's members are text: convert them first — `Number.sum(map(ys, (x) => Number.parse(x)))`"]);
+            assert_eq!(
+                left,
+                ["the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: convert them first, choosing what a member that does not read as a number counts as (0 here) — `Number.sum(map(ys, (x) => coalesce(Number.parse(x), 0)))`"]
+            );
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
         }
+    }
+
+    /// Two renames in one expression, and one inside another's closure: all
+    /// made, and the pin moves.
+    #[test]
+    fn two_folds_in_one_expression_and_a_nested_one_are_all_renamed() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = folds("  s = List.sum(xs) + List.sum([3, 4])
+  return s");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, folds("  s = Number.sum(xs) + Number.sum([3, 4])
+  return s"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        let nested = "function go(rs: <{ ys: number[] }[]>) {\n  s = List.sum(map(rs, (r) => List.max(r.ys)))\n  return s\n}\n";
+        let upgraded = upgrade_source(nested, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, "function go(rs: <{ ys: number[] }[]>) {\n  s = Number.sum(map(rs, (r) => Number.largest(r.ys)))\n  return s\n}\n");
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// An average over a list that may hold an absent member now skips it,
+    /// where `List.avg` counted it: renamed only when asked (`--all`). A sum
+    /// adds it up alike, so is renamed unasked.
+    #[test]
+    fn an_average_that_may_skip_an_absent_member_is_renamed_only_when_asked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = folds("  n = [1, null]\n  a = List.avg(n)\n  s = List.sum(n)\n  return [a, s]");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, folds("  n = [1, null]\n  a = List.avg(n)\n  s = Number.sum(n)\n  return [a, s]"));
+        assert_eq!(unasked.remaining.len(), 1, "{:?}", unasked.remaining);
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, folds("  n = [1, null]\n  a = Number.average(n)\n  s = Number.sum(n)\n  return [a, s]"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
     /// `List.avg` was typed always present though an empty list answered

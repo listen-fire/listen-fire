@@ -21,53 +21,15 @@ use crate::diagnostic::Diagnostic;
 use crate::families::calls::{expression_children, span_of_extent};
 use crate::scope::ScopeId;
 use crate::types::Typing;
-use crate::types::infer::TypeEnv;
+use crate::families::members::{MemberKind, Members};
 use crate::types::field::{Ty, strip_absent};
+use movement_parser::surface::table::{MemberType, OverText, Retirement};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ValueKind {
-    /// A list, and what the checker knows of its members.
-    List(Member),
+    /// A list, and what its members are (families::members).
+    List(Members),
     Text,
-}
-
-/// What a list's members are, as a retired fold's rewrite asks it: text
-/// counts an option and an owned text.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Member {
-    Number,
-    Text,
-    Date,
-    Datetime,
-    /// Known, and none of the above (a boolean, a record, a mixture).
-    Other,
-    /// Not known: no type, or JSON.
-    Unknown,
-}
-
-impl Member {
-    fn of(element: Option<&Ty>) -> Member {
-        let Some(element) = element else { return Member::Unknown };
-        match strip_absent(&crate::types::field::unbranded(element)) {
-            Ty::Number => Member::Number,
-            Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => Member::Text,
-            Ty::Date => Member::Date,
-            Ty::Datetime => Member::Datetime,
-            Ty::Json => Member::Unknown,
-            _ => Member::Other,
-        }
-    }
-
-    /// The members, as a message names them.
-    fn spelled(self) -> &'static str {
-        match self {
-            Member::Number => "numbers",
-            Member::Text => "text",
-            Member::Date => "dates",
-            Member::Datetime => "date and times",
-            Member::Other | Member::Unknown => "not numbers",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,12 +62,13 @@ pub struct TypedSpelling {
 }
 
 /// How an operand is read: as the one value it is (a length, a membership),
-/// or for its members, where a walk read for a field is the list of what
-/// every record it lands on holds (a fold).
+/// or for its members (a fold). `walk_values`: a walk read for a field is
+/// the list of what every record it lands on holds, as outside walk
+/// brackets; inside them a field is one record's.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
     Value,
-    Members,
+    Members { walk_values: bool },
 }
 
 /// What an operand is, where the checker can tell.
@@ -206,10 +169,14 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut KindOf<
 /// is a misuse, so the checker, which can see the field's type, names
 /// `count`. `count` lowers to a fold, not to the walk word's function, so its
 /// fix is the author's to take, not one `listen-fire upgrade` applies unasked.
+///
+/// A retired fold is judged as it is outside them, the field read off the
+/// hop's record typed as that record's own (`List.sum(o.Scores)`).
 fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let MExpr::Call { callee, args, at } = e else { return None };
     let (MExpr::Name { name, .. }, [arg]) = (callee.as_ref(), args.as_slice()) else { return None };
-    if !name.text.eq_ignore_ascii_case("LENGTH") {
+    let retirement = movement_parser::surface::table::retirement(&name.text);
+    if !name.text.eq_ignore_ascii_case("LENGTH") && retirement.is_none() {
         return None;
     }
     let arg = &arg.value;
@@ -224,6 +191,10 @@ fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut KindOf<'_>) 
         },
         _ => None,
     };
+    if let Some(retirement) = retirement {
+        let Some(ValueKind::List(members)) = kind_of(typed.as_ref().unwrap_or(arg), Reading::Members { walk_values: false }) else { return None };
+        return retired_fold(retirement, &members, &written, (*at, callee.at()), None);
+    }
     if !is_list(kind_of(typed.as_ref().unwrap_or(arg), Reading::Value)) {
         return None;
     }
@@ -261,9 +232,9 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
                     fix: Some(TypedFix { at: *at, text, safe: true }),
                 });
             }
-            if let Some(fold) = Fold::of(&canonical) {
-                let Some(ValueKind::List(member)) = kind_of(arg, Reading::Members) else { return None };
-                return retired_fold(fold, member, &written, (*at, callee.at()), arg);
+            if let Some(retirement) = movement_parser::surface::table::retirement(&canonical) {
+                let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
+                return retired_fold(retirement, &members, &written, (*at, callee.at()), Some(arg));
             }
             None
         }
@@ -283,67 +254,39 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
     }
 }
 
-/// The four folds 0.17 retired, each now a function of the members' type.
-#[derive(Clone, Copy)]
-enum Fold {
-    Sum,
-    Avg,
-    Min,
-    Max,
-}
-
-impl Fold {
-    fn of(canonical: &str) -> Option<Fold> {
-        Some(match canonical {
-            "SUM" => Fold::Sum,
-            "AVG" => Fold::Avg,
-            "MIN" => Fold::Min,
-            "MAX" => Fold::Max,
-            _ => return None,
-        })
-    }
-
-    /// Its name over a list of numbers.
-    fn of_numbers(self) -> &'static str {
-        match self {
-            Fold::Sum => "Number.sum",
-            Fold::Avg => "Number.average",
-            Fold::Min => "Number.smallest",
-            Fold::Max => "Number.largest",
-        }
-    }
-}
-
-/// A retired fold's refusal, from what its list's members are: over numbers
-/// the new name, a rename of the callee alone (it answers what the old call
-/// did); over anything else the remedy by hand. Unknown members leave the
-/// parser's own message. `at` is the call and its callee.
-fn retired_fold(fold: Fold, member: Member, written: &str, (at, callee): (At, At), arg: &MExpr) -> Option<TypedSpelling> {
-    let xs = match arg {
-        MExpr::Name { name, field: false, .. } => name.text.clone(),
-        _ => "xs".to_string(),
-    };
-    let now = fold.of_numbers();
+/// A retired fold's refusal, from what its list's members are: where a
+/// successor takes them (`RETIREMENTS`), a rename of the callee alone, safe
+/// where it answers what the old call did; otherwise what is true of them,
+/// with the remedy by hand where this release has one. A list the checker
+/// could not type keeps the parser's own message. `at` is the call and its
+/// callee.
+fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<&MExpr>) -> Option<TypedSpelling> {
     let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix });
-    match (member, fold) {
-        (Member::Unknown, _) => None,
-        (Member::Number, _) => respell(
-            format!("the retired spelling `{written}` of a list of numbers is written `{now}`"),
-            Some(TypedFix { at: callee, text: now.to_string(), safe: true }),
-        ),
-        (Member::Text, Fold::Min | Fold::Max) => {
-            let (most, settings) = if matches!(fold, Fold::Min) { ("smallest", "") } else { ("largest", ", { order: \"desc\" }") };
-            respell(format!("the retired spelling `{written}` has no {most} of text: sort the list and take the first — `first(Text.sort({xs}{settings}))`"), None)
-        }
-        (_, Fold::Sum | Fold::Avg) => respell(
-            format!("the retired spelling `{written}` adds up numbers, and this list's members are {}: convert them first — `{now}(map({xs}, (x) => Number.parse(x)))`", member.spelled()),
-            None,
-        ),
-        (_, Fold::Min | Fold::Max) => respell(
-            format!("the retired spelling `{written}` is written `{now}` over a list of numbers, and this list's members are {}: convert them first — `{now}(map({xs}, (x) => Number.parse(x)))`", member.spelled()),
-            None,
-        ),
+    let successor = match members.kind {
+        MemberKind::Untyped => return None,
+        // An empty list is every successor's empty answer.
+        MemberKind::Nothing => retirement.successors.first(),
+        MemberKind::Of(of) => retirement.successor(of),
+        MemberKind::Other(_) | MemberKind::Unknown => None,
+    };
+    if let Some(successor) = successor {
+        let now = movement_parser::surface::table::spell(successor.now);
+        let renamed = format!("the retired spelling `{written}` of {} is written `{now}`", successor.members.list());
+        let change = successor.keeps.change(written, members.may_be_absent);
+        let message = match &change {
+            Some(change) => format!("{renamed}; {change}"),
+            None => renamed,
+        };
+        return respell(message, Some(TypedFix { at: callee, text: now, safe: change.is_none() }));
     }
+    // `None` inside walk brackets, where no remedy's closure can be written.
+    let xs = arg.map(|arg| match arg {
+        MExpr::Name { name, field: false, .. } if !crate::families::calls::is_nested_call_name(&name.text) => name.text.as_str(),
+        _ => "xs",
+    });
+    let numbers = retirement.successor(MemberType::Number).map(|s| movement_parser::surface::table::spell(s.now));
+    let explained = crate::families::members::explained(members, MemberType::Number, xs, numbers.as_deref(), retirement.over_text == OverText::Converted);
+    respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None)
 }
 
 /// `at` is the whole text, or the whole of its sole parentheses (an `if`
@@ -371,24 +314,18 @@ impl Checker<'_> {
             let env = self.typing_env(scope);
             let mut kind_of = |e: &MExpr, reading: Reading| -> Option<ValueKind> {
                 let lowered = movement_parser::lowering::lower_expression(e, &slot.raw).ok()?;
-                let mut typing = Typing::new(&env, slot.span);
-                let Some(ty) = typing.infer(&lowered) else {
-                    // `[]` widens to nothing: a list with no member, which
-                    // every fold reads as a list of numbers does.
-                    return matches!(&lowered, movement_parser::lowering::expression::Expression::List { elements } if elements.is_empty()).then_some(ValueKind::List(Member::Number));
-                };
-                let ty = crate::types::field::unbranded(&ty);
-                // A walk read for a field is many values under one value's type.
-                let many_valued = crate::types::narrowing::is_walk_projection(&lowered)
-                    || crate::types::narrowing::bare_name(&lowered).is_some_and(|n| env.is_many_valued_name(n));
-                if reading == Reading::Members && many_valued && crate::types::field::holds_one_value(&ty) {
-                    return Some(ValueKind::List(Member::of(Some(&ty))));
-                }
-                match strip_absent(&ty) {
-                    Ty::Tuple { of, rest: None } if of.is_empty() => Some(ValueKind::List(Member::Number)),
-                    Ty::List { .. } | Ty::Tuple { .. } => Some(ValueKind::List(Member::of(crate::types::field::collection_element_of(&ty).as_ref()))),
-                    Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => Some(ValueKind::Text),
-                    _ => None,
+                let ty = Typing::new(&env, slot.span).infer(&lowered).map(|ty| crate::types::field::unbranded(&ty));
+                let members = |walk_values| crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values).map(ValueKind::List);
+                match reading {
+                    Reading::Members { walk_values } => members(walk_values),
+                    // A length or a membership reads a list as a list, text as
+                    // text, and nothing else.
+                    Reading::Value => match ty.as_ref().map(strip_absent) {
+                        Some(Ty::List { .. } | Ty::Tuple { .. }) => members(false),
+                        None if matches!(&lowered, movement_parser::lowering::expression::Expression::List { elements } if elements.is_empty()) => members(false),
+                        Some(Ty::Text | Ty::Owned(_) | Ty::Enum { .. }) => Some(ValueKind::Text),
+                        _ => None,
+                    },
                 }
             };
             typed_spellings(tree, self.written_text(slot), &mut kind_of)

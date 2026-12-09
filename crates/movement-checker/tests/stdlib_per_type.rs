@@ -11,11 +11,12 @@ use movement_parser::ast::Loc;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
-  "Order":{"properties":{"Amount":"number","Note":"text"},"edges":{}}},
+  "Order":{"properties":{"Amount":"number","Note":"text","Opt":{"kind":"maybeAbsent","of":"number"},
+    "Scores":{"kind":"list","of":"number"},"Tags":{"kind":"list","of":"text"},"Status":{"kind":"enum","options":["open","paid"]}},"edges":{}}},
   "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
 },"credentials":{},"plugins":{}}"#;
 
-const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, j: <json>, xs: <number[]>, ys: <text[]>) {\n";
+const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>) {\n";
 
 fn source(body: &str) -> String {
     format!("{HEAD}{body}\n  return 1\n}}\n")
@@ -83,22 +84,39 @@ fn applied(body: &str, d: &Diagnostic) -> String {
     whole.strip_prefix(HEAD).and_then(|rest| rest.strip_suffix("\n  return 1\n}\n")).unwrap_or_else(|| panic!("{whole}")).to_string()
 }
 
+/// What every remedy for members that are not numbers says before its code.
+const CONVERT: &str = "convert them first, choosing what a member that does not read as a number counts as (0 here)";
+
+/// The code a message ends with (`… — \`code\``), where it prints a remedy.
+fn remedy_of(message: &str) -> Option<String> {
+    message.rsplit_once(" — `").and_then(|(_, code)| code.strip_suffix('`')).map(str::to_string)
+}
+
+fn clean(body: &str) -> bool {
+    told(body).is_empty()
+}
+
+const FOLDS: [(&str, &str); 4] = [("List.sum", "Number.sum"), ("List.avg", "Number.average"), ("List.min", "Number.smallest"), ("List.max", "Number.largest")];
+
 #[test]
 fn number_folds_check_numbers_and_refuse_the_rest() {
     assert_eq!(errors("  s = Number.sum([1, 2])"), vec![]);
     assert_eq!(
         errors("  s = Number.sum([\"a\"])"),
-        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sum takes a list of numbers, and this list's members are text: convert them first — `map(xs, (x) => Number.parse(x))`".into())]
+        vec![("MOV_BUILTIN_ARG_TYPE", format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(xs, (x) => coalesce(Number.parse(x), 0))`"))]
     );
     assert_eq!(codes("  s = Number.sum(j.items)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
     assert_eq!(
         errors("  s = Number.sum(j.items)")[0].1,
-        "Number.sum takes a list of numbers, and the checker does not know what this list's members are: convert them first — `map(xs, (x) => Number.parse(x))`"
+        format!("Number.sum takes a list of numbers, and the checker does not know what this list's members are: {CONVERT} — `map(xs, (x) => coalesce(Number.parse(x), 0))`")
     );
     assert_eq!(type_of("  a = Number.average([1])", "a"), "number | null");
     assert_eq!(type_of("  s = Number.sum([1])", "s"), "number");
+    // `List.max(xs) + 1` held its pin after the rename: the smallest and the
+    // largest of an empty list are absent, so typed.
     for fold in ["Number.smallest", "Number.largest"] {
         assert_eq!(type_of(&format!("  m = {fold}(xs)"), "m"), "number | null", "{fold}");
+        assert_eq!(codes(&format!("  m = {fold}(xs) + 1")), vec!["MOV_ABSENT_REQUIRED"], "{fold}");
     }
 }
 
@@ -110,16 +128,52 @@ fn the_member_rule_accepts_empty_options_and_walks_and_refuses_a_mix() {
     let mixed = errors("  s = Number.sum([1, \"a\"])");
     assert_eq!(mixed.len(), 1, "{mixed:?}");
     assert_eq!(mixed[0].0, "MOV_BUILTIN_ARG_TYPE");
-    assert!(mixed[0].1.contains("number or text") || mixed[0].1.contains("number | text"), "{}", mixed[0].1);
+    assert!(mixed[0].1.contains("number | text"), "{}", mixed[0].1);
     // A name's own source stands in for `xs` in the remedy.
     assert_eq!(
         errors("  s = Number.sum(ys)"),
-        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sum takes a list of numbers, and this list's members are text: convert them first — `map(ys, (x) => Number.parse(x))`".into())]
+        vec![("MOV_BUILTIN_ARG_TYPE", format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(ys, (x) => coalesce(Number.parse(x), 0))`"))]
     );
-    let absent = errors("  s = Number.sum(map(ys, (y) => Number.parse(y)))");
-    assert_eq!(absent.len(), 1, "{absent:?}");
-    assert_eq!(absent[0].0, "MOV_ABSENT_REQUIRED");
-    assert!(absent[0].1.contains("'Number.sum(List.compact(…))'"), "{}", absent[0].1);
+    // An option is text: a list of a field's options, mapped off its records.
+    assert_eq!(
+        errors("  orders = co-[o:Orders]->\n  s = Number.sum(map(orders, (o) => o.Status))")[0].1,
+        format!("Number.sum takes a list of numbers, and this list's members are text: {CONVERT} — `map(xs, (x) => coalesce(Number.parse(x), 0))`")
+    );
+}
+
+/// The engine skips an absent member, so a list that may hold one is a
+/// list of numbers, however it was made.
+#[test]
+fn a_member_that_may_be_absent_is_accepted_by_every_route() {
+    for (_, fold) in FOLDS {
+        for arg in ["[1, null]", "map(ys, (y) => Number.parse(y))", "co-[o:Orders]->.Opt", "[null]"] {
+            assert_eq!(errors(&format!("  s = {fold}({arg})")), vec![], "{fold}({arg})");
+        }
+        assert_eq!(errors(&format!("  orders = co-[o:Orders]->\n  s = {fold}(map(orders, (o) => o.Opt))")), vec![], "{fold}");
+        assert_eq!(errors(&format!("  opts = co-[o:Orders]->.Opt\n  s = {fold}(opts)")), vec![], "{fold}");
+    }
+}
+
+#[test]
+fn every_fold_holds_its_members_to_numbers() {
+    for (_, fold) in FOLDS {
+        for (arg, members) in [("bs", "boolean"), ("ds", "dates"), ("ls", "number[]"), ("rs", "{ ys: number[] }"), ("co-[o:Orders]->.Note", "text"), ("co-[o:Orders]->.Status", "text")] {
+            // No remedy where converting is no answer, nor where `map` cannot
+            // take the list (a walk read for a field).
+            assert_eq!(
+                errors(&format!("  s = {fold}({arg})")),
+                vec![("MOV_BUILTIN_ARG_TYPE", format!("{fold} takes a list of numbers, and this list's members are {members}"))],
+                "{fold}({arg})"
+            );
+        }
+        assert_eq!(
+            errors(&format!("  s = {fold}(5)")),
+            vec![("MOV_BUILTIN_ARG_TYPE", format!("{fold}'s 'list' takes a list of numbers, and this is number — {fold}(list)"))],
+            "{fold}"
+        );
+        assert_eq!(codes(&format!("  s = {fold}(t)")), vec!["MOV_BUILTIN_ARG_TYPE"], "{fold}");
+        assert_eq!(codes(&format!("  s = {fold}(ys)")), vec!["MOV_BUILTIN_ARG_TYPE"], "{fold}");
+    }
 }
 
 #[test]
@@ -130,7 +184,7 @@ fn a_walk_argument_is_summed_and_runs() {
     assert_eq!(errors("  amounts = co-[o:Orders]->.Amount\n  s = Number.sum(amounts)"), vec![]);
     assert_eq!(
         errors("  notes = co-[o:Orders]->.Note\n  s = Number.sum(notes)"),
-        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sum takes a list of numbers, and this list's members are text: convert them first — `map(notes, (x) => Number.parse(x))`".into())]
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sum takes a list of numbers, and this list's members are text".into())]
     );
     let d = refused("  amounts = co-[o:Orders]->.Amount\n  m = List.min(amounts)");
     assert_eq!(applied("  amounts = co-[o:Orders]->.Amount\n  m = List.min(amounts)", &d), "  amounts = co-[o:Orders]->.Amount\n  m = Number.smallest(amounts)");
@@ -155,17 +209,257 @@ fn the_old_folds_are_refused_with_their_rewrite() {
     assert_eq!(applied("  m = List.max(co-[o:Orders]->.Amount)", &refused("  m = List.max(co-[o:Orders]->.Amount)")), "  m = Number.largest(co-[o:Orders]->.Amount)");
     let text = refused("  s = List.sum([\"a\"])");
     assert!(text.fix.is_none());
-    assert_eq!(text.message, "the retired spelling `List.sum` adds up numbers, and this list's members are text: convert them first — `Number.sum(map(xs, (x) => Number.parse(x)))`");
+    assert_eq!(
+        text.message,
+        format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: {CONVERT} — `Number.sum(map(xs, (x) => coalesce(Number.parse(x), 0)))`")
+    );
     assert_eq!(
         refused("  m = List.avg(ys)").message,
-        "the retired spelling `List.avg` adds up numbers, and this list's members are text: convert them first — `Number.average(map(ys, (x) => Number.parse(x)))`"
+        format!("the retired spelling `List.avg` is replaced by `Number.average`, which takes a list of numbers, and this list's members are text: {CONVERT} — `Number.average(map(ys, (x) => coalesce(Number.parse(x), 0)))`")
     );
-    assert_eq!(refused("  m = List.min([\"b\", \"a\"])").message, "the retired spelling `List.min` has no smallest of text: sort the list and take the first — `first(Text.sort(xs))`");
-    assert_eq!(refused("  m = List.max(ys)").message, "the retired spelling `List.max` has no largest of text: sort the list and take the first — `first(Text.sort(ys, { order: \"desc\" }))`");
+    // The smallest of text is a sort's, which this release does not have.
+    assert_eq!(refused("  m = List.min([\"b\", \"a\"])").message, "the retired spelling `List.min` is replaced by `Number.smallest`, which takes a list of numbers, and this list's members are text");
+    assert_eq!(refused("  m = List.max(ys)").message, "the retired spelling `List.max` is replaced by `Number.largest`, which takes a list of numbers, and this list's members are text");
+    assert_eq!(refused("  m = List.min(ds)").message, "the retired spelling `List.min` is replaced by `Number.smallest`, which takes a list of numbers, and this list's members are dates");
     let unknown = refused("  m = List.max(j.items)");
     assert!(unknown.fix.is_none());
+    assert_eq!(refused("  s = List.sum(j.items)").message, "the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers");
+}
+
+// ── Review fixes ──
+
+/// Every string a checker source writes, up to its tests: a message is
+/// one of them, or is built from them.
+fn literals(path: &std::path::Path, into: &mut Vec<(String, String)>) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).unwrap() {
+            literals(&entry.unwrap().path(), into);
+        }
+        return;
+    }
+    if path.extension().is_none_or(|e| e != "rs") || path.file_name().is_some_and(|n| n == "tests.rs") {
+        return;
+    }
+    let text = std::fs::read_to_string(path).unwrap();
+    let code: String = text.split("#[cfg(test)]").next().unwrap().lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    let chars: Vec<char> = code.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let raw = chars[i] == 'r' && chars.get(i + 1) == Some(&'#') && chars.get(i + 2) == Some(&'"');
+        if chars[i] == '\'' && chars.get(i + 2) == Some(&'\'') {
+            i += 3;
+            continue;
+        }
+        if chars[i] == '\'' && chars.get(i + 1) == Some(&'\\') {
+            i += 4;
+            continue;
+        }
+        if chars[i] != '"' && !raw {
+            i += 1;
+            continue;
+        }
+        let mut literal = String::new();
+        i += if raw { 3 } else { 1 };
+        while i < chars.len() {
+            if raw && chars[i] == '"' && chars.get(i + 1) == Some(&'#') {
+                i += 2;
+                break;
+            }
+            if !raw && chars[i] == '\\' {
+                literal.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if !raw && chars[i] == '"' {
+                i += 1;
+                break;
+            }
+            literal.push(chars[i]);
+            i += 1;
+        }
+        into.push((path.display().to_string(), literal));
+    }
+}
+
+fn names_word(message: &str, word: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    message.match_indices(word).any(|(at, _)| {
+        !message[..at].chars().last().is_some_and(is_word) && !message[at + word.len()..].chars().next().is_some_and(|c| is_word(c) && c != '.')
+    })
+}
+
+#[test]
+fn no_message_offers_a_retired_name() {
+    use movement_parser::surface::table::{SPELLINGS, spell_message};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    literals(&root.join("src"), &mut found);
+    literals(&root.join("../movement-parser/src/surface"), &mut found);
+    assert!(found.len() > 1000, "{} literals", found.len());
+    let retired: Vec<_> = SPELLINGS.iter().filter(|s| s.retired).collect();
+    for (file, literal) in found.iter().filter(|(_, l)| l.contains(' ')) {
+        let spelled = spell_message(literal);
+        for row in &retired {
+            assert!(!spelled.contains(row.current) && !names_word(&spelled, row.canonical), "{file}: {literal:?} names {}", row.current);
+        }
+    }
+    // The two messages that named them, as a program meets them.
+    let order = errors("  s = co-[o:Orders ORDER BY o.Scores]->");
+    assert!(order.iter().any(|(_, m)| m.contains("(Number.smallest(…), Number.largest(…), first(…))")), "{order:?}");
+    // `list.sum` is the retired name in the wrong letter case: its own
+    // refusal and fix, never "did you mean `List.sum`".
+    let d = refused("  s = list.sum(xs)");
+    assert_eq!(d.message, "the retired spelling `list.sum` of a list of numbers is written `Number.sum`");
+    assert_eq!(applied("  s = list.sum(xs)", &d), "  s = Number.sum(xs)");
+    assert_eq!(told("  s = list.sum(xs)").len(), 1);
+    assert!(!refused("  s = list.sum(ys)").message.contains("List.sum"));
+    for (old, _) in FOLDS {
+        for d in check(&format!("  s = {old}(xs, xs)")) {
+            assert!(!d.message.contains("'SUM'") && !d.message.contains("'List.sum'"), "{d:?}");
+        }
+    }
+}
+
+/// The lists every agreement and remedy test runs over.
+const LISTS: [&str; 17] = [
+    "xs",
+    "ys",
+    "[\"a\"]",
+    "bs",
+    "ds",
+    "ls",
+    "rs",
+    "j.items",
+    "[]",
+    "[null]",
+    "[1, null]",
+    "[1, \"a\"]",
+    "co-[o:Orders]->.Amount",
+    "co-[o:Orders]->.Opt",
+    "co-[o:Orders]->.Note",
+    "map(ys, (y) => Number.parse(y))",
+    "map(xs, (x) => x * 2)",
+];
+
+/// A new fold checks clean exactly where the retired one is renamed to it.
+#[test]
+fn the_new_folds_and_the_retired_rewrite_agree_on_every_list() {
+    for (old, new) in FOLDS {
+        for list in LISTS {
+            let renamed = refused(&format!("  s = {old}({list})")).fix.is_some();
+            assert_eq!(clean(&format!("  s = {new}({list})")), renamed, "{new}({list}) and {old}({list})");
+        }
+    }
+}
+
+/// Each remedy a message prints, put in the program, checks clean.
+#[test]
+fn every_remedy_printed_checks_clean() {
+    let mut tried = 0;
+    for (old, new) in FOLDS {
+        for list in LISTS {
+            let messages: Vec<String> = told(&format!("  s = {new}({list})")).into_iter().map(|d| d.message).chain([refused(&format!("  s = {old}({list})")).message]).collect();
+            for message in messages {
+                let Some(remedy) = remedy_of(&message) else { continue };
+                assert!(message.contains(CONVERT), "{message}");
+                // `xs` stands for an argument that is not a name.
+                let remedy = if list.chars().all(|c| c.is_ascii_alphanumeric()) { remedy } else { remedy.replace("map(xs,", &format!("map({list},")) };
+                let body = if remedy.starts_with("map(") { format!("  s = {new}({remedy})") } else { format!("  s = {remedy}") };
+                assert_eq!(errors(&body), vec![], "{message}\n{body}");
+                tried += 1;
+            }
+        }
+    }
+    assert_eq!(tried, 16, "every remedy of text and of unknown members");
+}
+
+#[test]
+fn a_retired_fold_inside_walk_brackets_is_judged_as_outside() {
+    let walk = |call: &str| format!("  s = co-[o:Orders WHERE {call} > 3]->");
+    for (old, new) in FOLDS {
+        let d = refused(&walk(&format!("{old}(o.Scores)")));
+        assert_eq!(d.message, format!("the retired spelling `{old}` of a list of numbers is written `{new}`"));
+        assert_eq!(d.fix.as_ref().unwrap()["safe"], true, "{old}");
+        let fixed = applied(&walk(&format!("{old}(o.Scores)")), &d);
+        assert_eq!(fixed, walk(&format!("{new}(o.Scores)")));
+        // The new name is evaluable there: no refusal but what its answer
+        // may be absent asks.
+        assert!(told(&fixed).iter().all(|d| d.code == "MOV_ABSENT_REQUIRED"), "{fixed}: {:?}", told(&fixed));
+        // Text members: what is true, and no remedy (no closure is written
+        // inside the brackets).
+        let text = refused(&walk(&format!("{old}(o.Tags)")));
+        assert!(text.fix.is_none());
+        assert!(text.message.ends_with("which takes a list of numbers, and this list's members are text"), "{}", text.message);
+        // What the rewrite cannot judge: only that the name is retired and
+        // what replaces it.
+        let default = format!("the retired spelling `{old}` is replaced by `{new}`, which takes a list of numbers");
+        assert_eq!(refused(&walk(&format!("{old}(o.Amount)"))).message, default);
+        assert_eq!(refused(&format!("  s = {old}(xs, xs)")).message, default);
+        assert_eq!(refused(&format!("  s = {old}(t)")).message, default);
+        assert!(refused(&format!("  s = {old}(t)")).fix.is_none());
+    }
+    // A union of lists is judged by its members.
     assert_eq!(
-        refused("  s = List.sum(j.items)").message,
-        "the retired spelling `List.sum` is written `Number.sum` over a list of numbers; the checker does not know this list's members, so convert them first — `map(xs, (x) => Number.parse(x))`"
+        refused("  u = t == \"a\" ? xs : ys\n  s = List.sum(u)").message,
+        "the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are number | text"
     );
+}
+
+#[test]
+fn the_canonical_spellings_are_refused_inside_and_outside_brackets() {
+    for (canonical, (_, new)) in ["SUM", "AVG", "MIN", "MAX"].into_iter().zip(FOLDS) {
+        let outside = format!("  s = {canonical}(xs)");
+        let d = refused(&outside);
+        assert_eq!(applied(&outside, &d), format!("  s = {new}(xs)"));
+        let inside = format!("  s = co-[o:Orders WHERE {canonical}(o.Scores) > 3]->");
+        let d = refused(&inside);
+        assert_eq!(d.message, format!("the retired spelling `{canonical}` of a list of numbers is written `{new}`"));
+        assert_eq!(applied(&inside, &d), format!("  s = co-[o:Orders WHERE {new}(o.Scores) > 3]->"));
+        let lower = canonical.to_ascii_lowercase();
+        assert!(refused(&format!("  s = co-[o:Orders WHERE {lower}(o.Scores) > 3]->")).fix.is_some(), "{lower}");
+    }
+}
+
+/// `List.avg`, `List.min` and `List.max` read an absent member as 0 (the
+/// average counted it in its divisor); their successors skip it. Over a list
+/// that may hold one the rename is asked, saying what changes; `List.sum`
+/// added it as 0, which skipping it adds up to.
+#[test]
+fn a_rename_that_changes_an_absent_member_is_asked() {
+    for list in ["[1, null]", "co-[o:Orders]->.Opt"] {
+        let sum = refused(&format!("  s = List.sum({list})"));
+        assert_eq!(sum.fix.as_ref().unwrap()["safe"], true, "{list}");
+        for (old, new, did) in [("List.avg", "Number.average", "counted it as 0, and in the divisor"), ("List.min", "Number.smallest", "read it as 0"), ("List.max", "Number.largest", "read it as 0")] {
+            let d = refused(&format!("  s = {old}({list})"));
+            assert_eq!(d.message, format!("the retired spelling `{old}` of a list of numbers is written `{new}`; a member that is absent is now skipped, where `{old}` {did}"));
+            let fix = d.fix.as_ref().unwrap();
+            assert!(fix.get("safe").is_none_or(|s| s == false), "{old}({list})");
+            assert_eq!(applied(&format!("  s = {old}({list})"), &d), format!("  s = {new}({list})"));
+        }
+    }
+    for (old, _) in FOLDS {
+        assert_eq!(refused(&format!("  s = {old}(xs)")).fix.as_ref().unwrap()["safe"], true, "{old}");
+    }
+}
+
+/// `e = []` is typed as nothing, as the literal is, which is also what a
+/// name the checker could not type has: passing it needs a case on the name.
+#[test]
+fn a_name_bound_to_an_empty_literal_is_not_known_to_be_empty() {
+    assert_eq!(errors("  s = Number.sum([])"), vec![]);
+    assert_eq!(codes("  e = []\n  s = Number.sum(e)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+}
+
+/// An old fold inside another's closure: the closure's parameter is typed
+/// from the list it maps, so both get their rename, and one upgrade pass
+/// makes both.
+#[test]
+fn nested_old_folds_each_get_their_rename() {
+    let body = "  s = List.sum(map(rs, (r) => List.max(r.ys)))";
+    let found: Vec<Diagnostic> = check(body).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|d| d.fix.as_ref().is_some_and(|f| f["safe"] == true)), "{found:?}");
+    let outer = applied(body, &found[1]);
+    let both = applied(&outer, &check(&outer).into_iter().find(|d| d.code == "MOV_V5_SPELLING").unwrap());
+    assert_eq!(both, "  s = Number.sum(map(rs, (r) => Number.largest(r.ys)))");
 }

@@ -310,6 +310,19 @@ impl<'s> Canon<'s> {
             }
             return;
         }
+        // `SUM(o.Scores)` (any letter case): a retired built-in's canonical
+        // name, refused here as outside the brackets.
+        if let MExpr::Name { name, .. } = callee.as_ref()
+            && !name.quoted
+            && let Some(row) = table::by_canonical(&name.text).filter(|row| row.retired)
+        {
+            let written = name.text.clone();
+            self.retired(row, &written, e.at());
+            if let Some(finding) = self.findings.last_mut() {
+                finding.unless_bound = Some(written);
+            }
+            return;
+        }
         let MExpr::Member { object, property, at, optional: false } = callee.as_ref() else { return };
         let MExpr::Name { name: ns, .. } = object.as_ref() else { return };
         let written = format!("{}.{}", ns.text, property.text);
@@ -489,6 +502,14 @@ impl<'s> Canon<'s> {
         }
         // A core word or a namespace in the wrong letter case.
         if let Some(row) = table::SPELLINGS.iter().find(|s| !s.old_only && s.current.eq_ignore_ascii_case(&written)) {
+            // `list.sum(xs)` is the retired `List.sum`: its own refusal, read
+            // into the tree that names it so the checker can type it, never
+            // a rename to the retired name.
+            if row.retired {
+                self.retired(row, &written, at);
+                self.rewrite(row, e);
+                return;
+            }
             let message = format!("`{written}` — did you mean `{}`?", row.current);
             self.old(callee_at, message, Some(Edit { at: callee_at, text: row.current.to_string() }));
         }

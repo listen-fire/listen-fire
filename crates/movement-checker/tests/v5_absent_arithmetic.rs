@@ -74,13 +74,12 @@ fn under_5_a_builtins_number_parameter_refuses_one() {
     );
 }
 
+/// A fold skips an absent member (0.17: the engine's `Number.sum` and its
+/// siblings do), so a list that may hold one is no refusal.
 #[test]
-fn under_5_a_fold_refuses_a_list_that_may_hold_an_absent_member() {
-    assert_eq!(
-        absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.sum(ys)"),
-        vec![("error", format!("'ys' may hold an absent member ({MAYBE}), and Number.sum reads an absent member as 0. Drop the absent members first ('Number.sum(List.compact(ys))' or 'Number.sum(filter(ys, (x) => x != null))'), or fill them ('Number.sum(map(ys, (x) => x ?? 0))').{SEE}"))]
-    );
-    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.largest(ys)").len(), 1);
+fn under_5_a_fold_skips_an_absent_member() {
+    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.sum(ys)"), none());
+    assert_eq!(absent("  ys = map(xs, (x) => Number.parse(t))\n  s = Number.largest(ys)"), none());
 }
 
 #[test]

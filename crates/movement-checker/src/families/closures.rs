@@ -532,7 +532,7 @@ impl Checker<'_> {
         if op.op == CollectionOp::Reduce && ordering == CollectionOrder::Unordered {
             self.report(
                 codes::FOLD_NEEDS_ORDER,
-                "'REDUCE' reads the members one after another, so the answer depends on the order they are in — and nothing has given this collection one. Order the traversal it came from ('ORDER BY'), or fold it with something that answers the same over any order ('COUNT', 'SUM', 'MIN', 'MAX', 'ONLY').",
+                "'REDUCE' reads the members one after another, so the answer depends on the order they are in — and nothing has given this collection one. Order the traversal it came from ('ORDER BY'), or fold it with something that answers the same over any order ('COUNT', 'NUMBER.SUM', 'NUMBER.SMALLEST', 'NUMBER.LARGEST', 'ONLY').",
                 op.source.span,
             );
         }
