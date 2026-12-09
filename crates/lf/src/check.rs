@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
-use movement_checker::host::native::NativeZones;
 use movement_checker::codes::IMPORT_UNKNOWN;
+use movement_checker::host::native::NativeZones;
 use movement_checker::{CheckOptions, Severity};
 use movement_parser::ast::Program;
 use movement_parser::catalog::helpers::position_key;

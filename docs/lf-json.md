@@ -41,6 +41,7 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
 
 - `entry` is `fired`, `resumed` or `rerun`. `status` is `completed`, `parked`, `failed` or `leaseLost`.
 - `ok` is false when any run failed. `dryRunWrites` is an array only under `--dry-run`.
+- When a run fails because the engine's check found an adapter that nothing supplies, and the name could be a registry module, the run's `error` text ends with the same hint `check` gives (`If <name> is a module from the registry, run listen-fire add <module name>.`), one line for each such adapter. This holds for `run`, `resume` and `rerun`. The hint is not stored with the run, so `runs show` does not print it.
 - `writeFailed` says whether the write the run failed on was applied:
   - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, or the vendor refused the credential on a write. A refused credential gives it only when no earlier request of the same call was applied. Saying so is the module's duty ([Errors](contracts/adapter-protocol.md#errors)).
   - `mayHaveApplied`: the write may have been applied. Its answer was lost, the vendor answered with a server error, or the call made one request the vendor took before it failed.

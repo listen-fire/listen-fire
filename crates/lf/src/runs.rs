@@ -1941,21 +1941,12 @@ impl Session {
         }
     }
 
-    /// A failed run's error, with a hint under each line of the engine's own check that names an
-    /// adapter nothing supplies, as `check` prints it. The stored error is not changed.
+    /// A failed run's error, with the hints `check` prints for the same files appended. The stored error is not changed.
     fn with_add_hints(&self, error: String) -> String {
         let set = self.file_set.borrow().clone();
-        let addable: Vec<crate::externals::Addable> = set.parsed.iter().filter_map(|file| file.program.as_ref().ok()).flat_map(crate::externals::addable_adapters).collect();
-        let mut lines = Vec::new();
-        for line in error.lines() {
-            lines.push(line.to_string());
-            let unknown = line.trim_start().starts_with("MOV_IMPORT_UNKNOWN (line ");
-            if let Some(adapter) = addable.iter().find(|a| unknown && line.ends_with(&format!(": {}", a.unknown_message()))) {
-                let indent = &line[..line.len() - line.trim_start().len()];
-                lines.push(format!("{indent}{}", adapter.hint()));
-            }
-        }
-        lines.join("\n")
+        // A hint is advice; a set the checker cannot read again leaves the engine's own error as it was.
+        let hints = add_hints(&set.files, &set.parsed, &set.catalog).unwrap_or_default();
+        std::iter::once(error).chain(hints).collect::<Vec<_>>().join("\n")
     }
 
     /// Where a run stands once an entry into it is over, as its row says. A
@@ -2709,6 +2700,12 @@ fn error_diagnostics(files: &[MovementFile], parsed: &[Rc<Parsed>], catalog: &Js
     use movement_parser::catalog::types::CatalogSnapshot;
     let catalog = CatalogSnapshot::load(&movement_parser::util::form::read_json_text(&catalog.to_json())).map_err(|e| format!("the catalog does not load: {e}"))?;
     files.iter().zip(parsed).map(|(file, parsed)| Ok(check_parsed(file, &parsed.program, &catalog)?.into_iter().filter(|d| d.severity == "error").collect())).collect()
+}
+
+/// The hints `check` gives its unknown adapter diagnostics, one per diagnostic, in the files' order.
+fn add_hints(files: &[MovementFile], parsed: &[Rc<Parsed>], catalog: &Js) -> Result<Vec<String>, String> {
+    let diagnostics = error_diagnostics(files, parsed, catalog)?;
+    Ok(diagnostics.into_iter().flatten().filter(|d| d.code == movement_checker::codes::IMPORT_UNKNOWN).filter_map(|d| d.hint).collect())
 }
 
 /// Why a set does not check: each of its files' check errors, as `listen-fire
@@ -3986,5 +3983,17 @@ mod tests {
             assert!(!named.is_empty() && named.iter().all(|l| l.contains("hello.mvt:")), "the importer it breaks is named: {log}");
             assert_eq!(returns(session, "hello").await, "Hello, v4!", "the set that checked runs on");
         });
+    }
+
+    /// The hint comes from the checker's diagnostic for the files held, whatever the engine's own error says,
+    /// so a reworded engine error cannot lose it. (`@acme/crm`, because a workspace build bundles `@lf/airtable`.)
+    #[test]
+    fn an_unknown_adapter_gets_its_hint_from_the_diagnostic_alone() {
+        let source = "import { `@acme/crm` as crm } from adapters\n";
+        let file = MovementFile { name: "hello".into(), path: "hello.mvt".into(), source: source.into(), version: None };
+        let parsed = vec![Rc::new(Parsed::of(&file))];
+        let catalog = crate::catalog::catalog_of(&[], &IndexMap::new(), &Vec::new(), std::slice::from_ref(&file));
+        let hints = super::add_hints(std::slice::from_ref(&file), &parsed, &catalog).unwrap();
+        assert_eq!(hints, vec!["If @acme/crm is a module from the registry, run listen-fire add @acme/crm.".to_string()]);
     }
 }
