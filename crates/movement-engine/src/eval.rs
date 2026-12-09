@@ -707,9 +707,8 @@ impl<'a> Evaluator<'a> {
         self.eval(expr).await
     }
 
-    /// `case 'aggregate'`: the folds, as the TG engine's `applyAggregation`
-    /// computes them, over what the inner expression evaluated to (nothing
-    /// is no members, a list its own, anything else one).
+    /// `case 'aggregate'`: the inner expression evaluated, then folded
+    /// (`fold`).
     async fn aggregate(
         &self,
         fn_: AggregationFunction,
@@ -718,44 +717,8 @@ impl<'a> Evaluator<'a> {
         written: Option<&str>,
     ) -> Eval {
         let evaluated = self.eval(inner).await?;
-        let values: Vec<Js> = match &evaluated.value {
-            Js::Undefined | Js::Null => Vec::new(),
-            Js::Array(list) => list.items().clone(),
-            other => vec![other.clone()],
-        };
         let prov = self.union(&[&evaluated.prov]);
-        let value = match fn_ {
-            AggregationFunction::First => values.first().cloned().unwrap_or(Js::Null),
-            AggregationFunction::Last => values.last().cloned().unwrap_or(Js::Null),
-            AggregationFunction::Only => {
-                let present: Vec<&Js> = values.iter().filter(|v| !v.is_nullish()).collect();
-                if present.len() > 1 {
-                    let only = written.map_or_else(|| "ONLY".to_string(), |text| format!("ONLY({text})"));
-                    return Err(EvalError::engine(
-                        "MOVENG_RUNTIME",
-                        format!(
-                            "{only} says there is exactly one, and there are {}. Narrow it until there is, or fold with something that takes many.",
-                            present.len()
-                        ),
-                    ));
-                }
-                present.first().map_or(Js::Null, |v| (*v).clone())
-            }
-            // A list's count is TypeScript's `.length`: every item, an empty
-            // one included.
-            AggregationFunction::Count => Js::Number(values.len() as f64),
-            // Retired in 0.17 (`Number.sum`, `Number.sort` and the rest
-            // answer them): the checker refuses every call that lowers here,
-            // and a program pinned before then is refused before it runs.
-            AggregationFunction::Sum | AggregationFunction::Avg | AggregationFunction::Min | AggregationFunction::Max | AggregationFunction::Sort => {
-                return Err(retired_fold(fn_));
-            }
-            AggregationFunction::Join => Js::str(
-                values.iter().filter(|v| !v.is_nullish()).map(Js::to_text).collect::<Result<Vec<_>, _>>().map_err(thrown)?.join(&separator.map_or(", ".into(), crate::js_string::of_program)),
-            ),
-            AggregationFunction::Collect => Js::array(values),
-            AggregationFunction::Llm => return Err(EvalError::unsupported_bare("the 'llm' aggregation")),
-        };
+        let value = fold(fn_, &evaluated.value, separator, written)?;
         Ok(Evaluated { value, prov })
     }
 
@@ -1062,6 +1025,47 @@ pub(crate) fn has_no_typescript_case(expr: &Expression) -> bool {
             | Expression::LinkedObject { .. }
             | Expression::ExtractValue { .. }
     )
+}
+
+/// The folds, as the TG engine's `applyAggregation` computes them, over
+/// what an aggregate's inner expression evaluated to (nothing is no members,
+/// a list its own, anything else one). A run folds through this, and so
+/// does a listen's judge (crate::filter), so the two cannot answer apart.
+pub fn fold(fn_: AggregationFunction, evaluated: &Js, separator: Option<&str>, written: Option<&str>) -> Result<Js, EvalError> {
+    let values: Vec<Js> = match evaluated {
+        Js::Undefined | Js::Null => Vec::new(),
+        Js::Array(list) => list.items().clone(),
+        other => vec![other.clone()],
+    };
+    Ok(match fn_ {
+        AggregationFunction::First => values.first().cloned().unwrap_or(Js::Null),
+        AggregationFunction::Last => values.last().cloned().unwrap_or(Js::Null),
+        AggregationFunction::Only => {
+            let present: Vec<&Js> = values.iter().filter(|v| !v.is_nullish()).collect();
+            if present.len() > 1 {
+                let only = written.map_or_else(|| "ONLY".to_string(), |text| format!("ONLY({text})"));
+                return Err(EvalError::engine(
+                    "MOVENG_RUNTIME",
+                    format!("{only} says there is exactly one, and there are {}. Narrow it until there is, or fold with something that takes many.", present.len()),
+                ));
+            }
+            present.first().map_or(Js::Null, |v| (*v).clone())
+        }
+        // A list's count is TypeScript's `.length`: every item, an empty
+        // one included.
+        AggregationFunction::Count => Js::Number(values.len() as f64),
+        // Retired in 0.17 (`Number.sum`, `Number.sort` and the rest
+        // answer them): the checker refuses every call that lowers here,
+        // and a program pinned before then is refused before it runs.
+        AggregationFunction::Sum | AggregationFunction::Avg | AggregationFunction::Min | AggregationFunction::Max | AggregationFunction::Sort => {
+            return Err(retired_fold(fn_));
+        }
+        AggregationFunction::Join => Js::str(
+            values.iter().filter(|v| !v.is_nullish()).map(Js::to_text).collect::<Result<Vec<_>, _>>().map_err(thrown)?.join(&separator.map_or(", ".into(), crate::js_string::of_program)),
+        ),
+        AggregationFunction::Collect => Js::array(values),
+        AggregationFunction::Llm => return Err(EvalError::unsupported_bare("the 'llm' aggregation")),
+    })
 }
 
 /// A retired fold reached at run time: the program was not checked under

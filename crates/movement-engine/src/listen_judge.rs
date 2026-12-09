@@ -735,7 +735,9 @@ pub fn host_calls(plan: &ListenPlan) -> usize {
                 ListElement::Expression(e) => e,
                 ListElement::Spread(spread) => &spread.expression,
             })),
-            Expression::Not { expression } | Expression::Negate { expression } | Expression::Traverse { expression, .. } | Expression::Field { expression, .. } => count(expression),
+            Expression::Not { expression } | Expression::Negate { expression } | Expression::Traverse { expression, .. } | Expression::Field { expression, .. } | Expression::Aggregate { expression, .. } => {
+                count(expression)
+            }
             _ => 0,
         }
     }
@@ -761,7 +763,9 @@ fn host_call_in(expr: &Expression) -> Option<&str> {
             ListElement::Expression(e) => e,
             ListElement::Spread(spread) => &spread.expression,
         })),
-        Expression::Not { expression } | Expression::Negate { expression } | Expression::Traverse { expression, .. } | Expression::Field { expression, .. } => host_call_in(expression),
+        Expression::Not { expression } | Expression::Negate { expression } | Expression::Traverse { expression, .. } | Expression::Field { expression, .. } | Expression::Aggregate { expression, .. } => {
+            host_call_in(expression)
+        }
         _ => None,
     }
 }

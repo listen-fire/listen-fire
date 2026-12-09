@@ -44,7 +44,7 @@
 use indexmap::IndexMap;
 use movement_parser::ast::{PathHead, PathRoot};
 use movement_parser::catalog::types::{CollectionSchema, EdgeCapability, EdgeSchema, PositionSchema, PushMode};
-use movement_parser::lowering::expression::{EdgeStep, Expression, FilterOperator, ListElement, OrderDirection, StaticValue, TraversalStep};
+use movement_parser::lowering::expression::{AggregationFunction, EdgeStep, Expression, FilterOperator, ListElement, OrderDirection, StaticValue, TraversalStep};
 
 use movement_parser::surface::phrase::spell_word;
 
@@ -1306,17 +1306,29 @@ pub type PluginPurity<'a> = &'a dyn Fn(&str) -> Option<bool>;
 
 /// Whether a listen's filter or a wait's WHERE can be judged on each
 /// arrival: `is_pure_predicate`, and a call too when what it calls gives the
-/// same answer for the same arguments and its arguments are judged alike. A
-/// call is never pushed down to a module, so pushdown keeps
-/// `is_pure_predicate`.
+/// same answer for the same arguments and its arguments are judged alike,
+/// and a fold over what is judged alike (`count(o.Tags)`), which fetches
+/// nothing. Neither is ever pushed down to a module, so pushdown keeps
+/// `is_pure_predicate`. The engine's judge evaluates exactly these
+/// (crates/movement-engine/tests/judged_folds.rs holds the two together).
 pub fn is_judgeable_predicate(expr: &Expression, purity: PluginPurity) -> bool {
     predicate_of(expr, &|call| match call {
         Expression::Function { fn_, args } => impurity_of(fn_, purity).is_none() && args.iter().all(|arg| is_judgeable_predicate(arg, purity)),
+        Expression::Aggregate { fn_, expression, .. } => folds_a_value(*fn_) && is_judgeable_predicate(expression, purity),
         _ => false,
     })
 }
 
-/// The pure-predicate shape, a call admitted as `call` says.
+/// A fold a run computes from the value alone: no model, and none retired
+/// in 0.17 (the run refuses those).
+fn folds_a_value(fn_: AggregationFunction) -> bool {
+    match fn_ {
+        AggregationFunction::First | AggregationFunction::Last | AggregationFunction::Only | AggregationFunction::Count | AggregationFunction::Join | AggregationFunction::Collect => true,
+        AggregationFunction::Sum | AggregationFunction::Avg | AggregationFunction::Min | AggregationFunction::Max | AggregationFunction::Sort | AggregationFunction::Llm => false,
+    }
+}
+
+/// The pure-predicate shape, a call or a fold admitted as `call` says.
 fn predicate_of(expr: &Expression, call: &dyn Fn(&Expression) -> bool) -> bool {
     let each = |e: &Expression| predicate_of(e, call);
     match expr {
@@ -1336,7 +1348,7 @@ fn predicate_of(expr: &Expression, call: &dyn Fn(&Expression) -> bool) -> bool {
         Expression::At { expression, index } => each(expression) && each(index),
         // A field of a call's answer is judged as the call is.
         Expression::Field { expression, .. } => each(expression),
-        Expression::Function { .. } => call(expr),
+        Expression::Function { .. } | Expression::Aggregate { .. } => call(expr),
         _ => false,
     }
 }

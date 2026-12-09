@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use movement_parser::lowering::expression::{ArithmeticOp, Expression, FilterOperator, ListElement, LogicalOp};
+use movement_parser::lowering::expression::{AggregationFunction, ArithmeticOp, Expression, FilterOperator, ListElement, LogicalOp};
 
 use crate::eval::{EvalError, static_value};
 use crate::executor::ready;
@@ -304,6 +304,11 @@ async fn predicate_in_place<'p>(expr: &'p Expression, read: &'p dyn Fn(&str) -> 
             }
             call(fn_, values).await?
         }
+        // A fold over a value the record in hand holds fetches nothing: it
+        // is folded as a run folds it. An AI fold is the run's.
+        Expression::Aggregate { fn_, expression, separator, written, .. } if *fn_ != AggregationFunction::Llm => {
+            crate::eval::fold(*fn_, &eval(expression).await?, separator.as_deref(), written.as_deref())?
+        }
         _ => return Err(EvalError::Fallback("not a pure predicate kind this unit evaluates".into())),
     })
 }
@@ -346,9 +351,9 @@ pub fn pure_leaf_reads(expr: &Expression) -> Option<Vec<&Expression>> {
 }
 
 /// `pure_leaf_reads`, the arguments of the calls a listen's filter may hold
-/// (a pure built-in's, a pure plugin's) read too: what the judge reads. A
-/// predicate holding a call is never one a module takes, so no other
-/// reader admits one.
+/// (a pure built-in's, a pure plugin's) and what its folds fold read too:
+/// what the judge reads. A predicate holding a call or a fold is never one
+/// a module takes, so no other reader admits one.
 pub fn judged_leaf_reads(expr: &Expression) -> Option<Vec<&Expression>> {
     let mut leaves = Vec::new();
     leaf_reads(expr, &mut leaves, true).then_some(leaves)
@@ -384,6 +389,7 @@ fn leaf_reads<'e>(expr: &'e Expression, into: &mut Vec<&'e Expression>, calls: b
         Expression::At { expression, index } => leaf_reads(expression, into) && leaf_reads(index, into),
         Expression::Function { args, .. } if calls => all(args, into),
         Expression::Field { expression, .. } if calls => leaf_reads(expression, into),
+        Expression::Aggregate { fn_, expression, .. } if calls && *fn_ != AggregationFunction::Llm => leaf_reads(expression, into),
         _ => false,
     }
 }
