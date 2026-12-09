@@ -3314,6 +3314,51 @@ fn a_fired_runs_arguments_carry_no_declaration_from_the_firing_text() {
     assert_eq!(state.get("heldTypes"), None, "{state}");
 }
 
+/// Two systems named `crm`, the root's through `world` and the library's
+/// through `other`: which instance each write went to.
+#[derive(Default)]
+struct TwoSystems {
+    world: World,
+    writes_on: Vec<String>,
+}
+
+impl Adapters for TwoSystems {
+    fn resolve(&mut self, request: AdapterRequest) -> HostFuture<AdapterInstance> {
+        let methods = ["createRecord", "updateRecord", "resolveEntity", "getFieldValue", "getRelated", "awaitKeys", "describe"].map(String::from).to_vec();
+        ready(Ok(AdapterInstance { id: request.adapter_type.clone(), methods }))
+    }
+
+    fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
+        if call.method == "createRecord" {
+            self.writes_on.push(call.instance.clone());
+        }
+        self.world.call(AdapterCall { instance: "w".into(), ..call })
+    }
+}
+
+/// A11 (verify only): a run parked inside a library function, resumed, still
+/// writes through the library's own `crm`, not the root's of that name.
+#[test]
+fn a_library_function_resumed_writes_through_its_own_system_not_the_roots_of_that_name() {
+    let source = "import { world } from adapters\nimport { slow } from \"lib/slow\"\ncrm = connect world\nfunction m(monster: <crm-[:Monster]->>) {\n  r = slow()\n}\nlisten to crm-[:Monster]-> fire m\n";
+    let library = "import { other } from adapters\ncrm = connect other\nexport function slow() {\n  write crm-[:notes]-> { Title: \"before\" }\n  await sleep(1h)\n  write crm-[:notes]-> { Title: \"after\" }\n  return \"done\"\n}\n";
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    catalog["adapters"]["other"] = catalog["adapters"]["world"].clone();
+    catalog["files"] = json!({ "lib/slow": { "source": library } });
+    let catalog = Catalog::from_json(&catalog.to_string()).unwrap();
+    let problems: Vec<Problem> = check(source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+    assert_eq!(problems, vec![]);
+    let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster.slain").about("Monster", "m1");
+    let input = RunInput::new(source, event, NOW).function("m").catalog(catalog);
+    let (mut systems, mut parks) = (TwoSystems::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut systems).store(&mut parks), &input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let state = parks.timers.remove(0).state;
+    let resumed = block_on(resume(&mut Hosts::new().adapters(&mut systems).store(&mut parks), &input, &state, Wake::Timer)).unwrap();
+    assert!(matches!(resumed, Outcome::Finished(_)), "{resumed:?}");
+    assert_eq!(systems.writes_on, vec!["other", "other"], "before the wait, then after the resume");
+}
+
 // ── a resume checks only the code that can still run ──
 
 /// Each run parks under a catalog in which a stage is `a` or `b`, and
