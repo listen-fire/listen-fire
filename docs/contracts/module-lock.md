@@ -42,7 +42,7 @@ interface ModuleManifest {
 - **A reader refuses a manifest** whose `name` is not a module name (see Names), whose `version` is not text, whose `protocol` or `protocolMinor` is not a whole number, whose `protocol` is absent for `component` or `remote`, or whose `url` is absent or not text for `remote` or `mcp`.
 - **A reader ignores fields it does not know,** except that their numbers must be whole numbers (Numbers, below).
 - **Numbers:** every number in `lf.lock` and in a module manifest is a whole number, whether or not the field is known. It is digits only, with no sign, no fraction and no exponent, no leading zero except `0` itself, and at most 18446744073709551615. A field that needs a fraction is written as text. This binds every future manifest field.
-  - A lock that holds any other number is `LOCK_UNREADABLE`.
+  - A lock that holds any other number is `LOCK_UNREADABLE`, except in an unknown top level field or an unknown field of an entry, which is `LOCK_FIELD_UNKNOWN`. The order of the reader's checks, under The lock file, gives each place.
   - An `lf-module.json` that holds one is `MODULE_MANIFEST_MISMATCH`, because it cannot match the lock.
   - `add`, `install` and `update` refuse the module manifest a registry entry carries (the annotation `io.github.listen-fire.module`) when it holds one (`MODULE_ENTRY_UNREADABLE`), before fetching the file. The rule does not reach the numbers of the image manifest around it, such as its `size` fields.
 - **A host refuses a `runs` it does not know, by name.** Inside a lock entry, a `runs` a reader does not know makes the lock `LOCK_UNREADABLE`.
@@ -146,7 +146,7 @@ interface LockedModule {
     5. `range`, including that it holds `version`.
     6. `manifest`, in the order below.
     7. A component has a `checksum`.
-  - Each of these is `LOCK_UNREADABLE` unless named. A field that is absent or of the wrong type is refused at its place in this order.
+  - Each of these is `LOCK_UNREADABLE` unless named. A field that is absent or of the wrong type is refused at its place in these orders.
   - `manifest` is checked in this order:
     1. It is an object.
     2. No number anywhere inside it is other than whole, in a field the reader knows or not.
@@ -160,7 +160,6 @@ interface LockedModule {
     10. `protocol` is present, for `component` and `remote`.
     11. `name` is the entry's key, then `version` is the entry's `version`.
   - A number that is not whole is refused in an unknown top level field or an unknown field of an entry as that unknown field (`LOCK_FIELD_UNKNOWN`), because the field itself is refused.
-  - A number that is not whole anywhere inside an entry's `manifest` is `LOCK_UNREADABLE`, at that entry's `manifest` step, whether or not the field is known.
   - So `"x": 2.5` at the top level is `LOCK_FIELD_UNKNOWN`. In an entry it is `LOCK_FIELD_UNKNOWN`. As `manifest.x` it is `LOCK_UNREADABLE`. As `manifest.protocolMinor` it is `LOCK_UNREADABLE`.
 - **`lf.lock` is read as UTF-8 text, and never through a link.**
   - A byte order mark, or a `\u` escape that is a surrogate without its pair, makes the file not JSON. A surrogate pair written as two escapes is one legal character.
@@ -219,12 +218,15 @@ lf-modules/
   - `listen-fire install` repairs each. It fetches what the lock pins and removes what it does not name.
 - **`lf-module.json` is read as UTF-8 text.** A byte order mark, or a `\u` escape that is a surrogate without its pair, makes the file not JSON. A file that is not such text is `MODULE_MANIFEST_MISMATCH`. When a key appears twice in one object, the last one counts.
 - **The rules of `lf-module.json` hold for what a registry sends:** a byte order mark makes it not JSON, a `\u` escape that is a surrogate without its pair makes it not JSON, and the last of a repeated key counts. The image manifest's bytes, and the text of the annotation `io.github.listen-fire.module`, are each read as UTF-8 JSON by these rules. `add`, `install` and `update` refuse one that is not JSON (`MODULE_ENTRY_UNREADABLE`).
-- **Text from a registry is escaped before a command prints it.** This includes text from `lf.lock` and `lf-module.json`, which arrive in pull requests.
-  - The escape and the cut apply to text taken from a file or a registry that has not passed a rule of this contract.
-  - A module name, a version or an address that has passed its rule is printed as it is. By that rule it holds no character the escape touches. A module name has no length limit, so it is not cut.
-  - These characters are written `\u{<hex>}`, with lower case hex and no leading zeros (U+0007 is `\u{7}`): every character of Unicode category Cc (U+0000 to U+001F and U+007F to U+009F), U+061C, U+200B to U+200F, U+2028, U+2029, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069 and U+FEFF.
+- **Text a host does not control is escaped before a person sees it.** Some of it arrives in pull requests.
+  - A host shows a person text from four places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, and the command line.
+  - Before showing any such text, the host escapes it and cuts it by the escape rule below.
+  - One exception: text the host has already checked against a rule of this contract that admits none of the escaped characters may be shown as it is. Those rules are the module name rule, the version rule, the range rule, the registry address rule and the checksum form.
+  - Text that is only required to be text has not passed such a rule. An example is a manifest's own `version` before it is compared with the entry's.
+  - Each quoted value is escaped and cut on its own.
+  - The wording of a message, beyond the refusal's name, is each host's own.
+  - The escape rule: these characters are written `\u{<hex>}`, with lower case hex and no leading zeros (U+0007 is `\u{7}`): every character of Unicode category Cc (U+0000 to U+001F and U+007F to U+009F), U+061C, U+200B to U+200F, U+2028, U+2029, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069 and U+FEFF.
   - Text is counted in Unicode characters (code points), before escaping. Text of more than 120 is cut to its first 120, followed by `…`. Text of exactly 120 is not cut. The `…` is not escaped and not counted.
-  - The limit counts each piece of text on its own. A piece is one value or name that a message quotes from a file or a registry, not the message around it. For an unknown field in a lock entry, the piece is `modules.<name>.<field>` as one.
 
 ## The download cache
 
@@ -253,7 +255,9 @@ Steps 1 to 5 ask whether the folder matches the lock. Step 6 asks whether this h
 
 - **`check` and `run`** reach step 6 only with an entry that step 4 has not refused. Step 4 refuses every `remote` and `mcp` entry, so only a `component` entry reaches step 6. `check` reports each module's own first refusal, modules taken in byte order of their names.
 - **`install`** asks step 6 of every entry in `lf.lock` before it makes any request.
-- **`install`** never fetches or places a `remote` or `mcp` entry. It refuses it (`MODULE_KIND_NOT_INSTALLABLE`) when it reaches that module, and modules before it in the order may already be placed.
+- **`install`** never fetches a file for, or places, a `remote` or `mcp` entry.
+  - It refuses the entry with `MODULE_KIND_NOT_INSTALLABLE`.
+  - Modules that come before it in the byte order of names may already be placed.
 
 Any difference refuses that module, by name. A host reaches no registry to do this.
 
