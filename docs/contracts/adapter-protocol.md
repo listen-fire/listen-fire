@@ -2214,7 +2214,7 @@ It prints a short report, and writes the same report as `kit-report.json` in the
 
 - 0: nothing failed.
 - 1: the module, its fake or its facts failed. This covers a failure in the report, and a stop before any report: the fake does not start, a write program does not check, `lf.kit` is not valid, or the module cannot sign in on its fake.
-- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`. The error starts `the kit's own error, not a verdict on the module`.
+- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`. Stopping the kit, with Ctrl-C or SIGTERM, exits 2 as well. The error starts `the kit's own error, not a verdict on the module`.
 
 The command needs the full `listen-fire`: the light build refuses it by name.
 

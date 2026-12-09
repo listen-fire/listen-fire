@@ -40,7 +40,7 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
 - `entry` is `fired`, `resumed` or `rerun`. `status` is `completed`, `parked`, `failed` or `leaseLost`.
 - `ok` is false when any run failed. `dryRunWrites` is an array only under `--dry-run`.
 - `writeFailed` says whether the write the run failed on was applied:
-  - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, or the vendor refused the credential on a write.
+  - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, or the vendor refused the credential on a write. A refused credential gives it only when no earlier request of the same call was applied. Saying so is the module's duty ([Errors](contracts/adapter-protocol.md#errors)).
   - `mayHaveApplied`: the write may have been applied. Its answer was lost, the vendor answered with a server error, or the call made one request the vendor took before it failed.
   - `null`: the run failed elsewhere, or the module said neither. A write the vendor turned down as wrong (400, 409, 422) is `null`: the module throws its own error for it.
 - `--record <none|places|values>` says what the run's trace records of each step ([run-trace.md](contracts/run-trace.md)). Without it nothing extra is recorded, and the stored trace is as before. The run keeps its level, so its resumes and reruns record the same. `runs show` prints a recorded step at its file and line.
@@ -90,7 +90,7 @@ It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `
   - The first 100 writes are listed. It is `null` for a run that settled before listen-fire kept writes.
   - A failed run lists the writes it made before it failed, including the failing step's.
 - `writeFailed` says whether the write the run failed on was applied:
-  - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, or the vendor refused the credential on a write.
+  - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, or the vendor refused the credential on a write. A refused credential gives it only when no earlier request of the same call was applied. Saying so is the module's duty ([Errors](contracts/adapter-protocol.md#errors)).
   - `mayHaveApplied`: the write may have been applied. Its answer was lost, the vendor answered with a server error, or the call made one request the vendor took before it failed.
   - `null`: the run failed elsewhere, or the module said neither. A write the vendor turned down as wrong (400, 409, 422) is `null`: the module throws its own error for it.
 - `returned` is what the program returned, in the forms listed under `listen-fire run` above. Every run records it, however it was started.
