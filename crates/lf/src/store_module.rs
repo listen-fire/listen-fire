@@ -668,7 +668,9 @@ mod tests {
             });
             tokio::task::LocalSet::new().block_on(&runtime, serving).ok();
         });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !socket.exists() {
+            assert!(std::time::Instant::now() < deadline, "the store module never listened on {}", socket.display());
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let process = ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None };
