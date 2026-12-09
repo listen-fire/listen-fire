@@ -1,0 +1,464 @@
+//! 0.17: `Text.concat` takes text in every argument and `Text.join` a list
+//! of text. A number, a boolean, a date or a date and time handed to either
+//! is written as text by its own type's function first (`table::as_text`):
+//! an argument of `Text.concat` is wrapped in it, a list given to
+//! `Text.join` is mapped through it. Each wrong argument draws one
+//! diagnostic, in every place a call can be written, and each fix is made of
+//! edits around the argument, never of its text.
+
+#[path = "support/places.rs"]
+mod places;
+use places::*;
+
+const P: &str = "t: <text>, n: <number>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ a: number }[]>, j: <json>, flag: <boolean>, day: <date>, stamp: <datetime>, rec: <{ a: number }>";
+
+fn src(body: &str) -> String {
+    format!("{PRELUDE}function go({P}) {{\n{body}\n  return 1\n}}\n")
+}
+
+/// The errors and warnings a body draws, information left out.
+fn said(body: &str) -> Vec<Diagnostic> {
+    told(&src(body)).into_iter().filter(|d| d.severity != Some(movement_checker::Severity::Info)).collect()
+}
+
+fn errors(body: &str) -> Vec<(String, String)> {
+    said(body).into_iter().map(|d| (d.code, d.message)).collect()
+}
+
+fn codes(body: &str) -> Vec<String> {
+    said(body).into_iter().map(|d| d.code).collect()
+}
+
+/// The one diagnostic `body` draws.
+fn refused(body: &str) -> Diagnostic {
+    let found = said(body);
+    assert_eq!(found.len(), 1, "{body}: {found:#?}");
+    found.into_iter().next().unwrap()
+}
+
+/// `body` with the fix made.
+fn fixed(body: &str, d: &Diagnostic) -> String {
+    let whole = applied(&src(body), d);
+    let head = src("");
+    let (start, end) = (head.find("{\n").unwrap() + 2, "\n  return 1\n}\n".len());
+    whole[start..whole.len() - end].to_string()
+}
+
+/// `body` with every diagnostic's fix made at once, as one upgrade pass
+/// makes them.
+fn fixed_all(body: &str) -> String {
+    let mut source = src(body);
+    let found = said(body);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for d in &found {
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let mut starts = vec![0usize];
+        starts.extend(units.iter().enumerate().filter(|(_, u)| **u == u16::from(b'\n')).map(|(i, _)| i + 1));
+        let offset = |at: &serde_json::Value| starts[at["line"].as_u64().unwrap() as usize - 1] + at["col"].as_u64().unwrap() as usize - 1;
+        for e in d.fix.as_ref().unwrap_or_else(|| panic!("no fix: {d:?}"))["edits"].as_array().unwrap() {
+            edits.push((offset(&e["span"]["start"]), offset(&e["span"]["end"]), e["text"].as_str().unwrap().to_string()));
+        }
+    }
+    edits.sort_by_key(|(from, _, _)| std::cmp::Reverse(*from));
+    let mut units: Vec<u16> = source.encode_utf16().collect();
+    for (from, to, text) in edits {
+        units.splice(from..to, text.encode_utf16());
+    }
+    source = String::from_utf16(&units).unwrap();
+    let head = src("");
+    let (start, end) = (head.find("{\n").unwrap() + 2, "\n  return 1\n}\n".len());
+    source[start..source.len() - end].to_string()
+}
+
+/// Each call a message prints between backticks, substituted into a slot
+/// after `before`: it checks clean. The number printed.
+fn printed_calls_check_clean(message: &str, before: &str) -> usize {
+    let Some((_, printed)) = message.split_once(" — ") else { return 0 };
+    let printed = printed.split("; the old call").next().unwrap();
+    let calls: Vec<&str> = printed.split('`').skip(1).step_by(2).collect();
+    for call in &calls {
+        let body = format!("{before}  s = {call}");
+        assert_eq!(errors(&body), vec![], "{message}\n{body}");
+    }
+    calls.len()
+}
+
+const UTC: &str = "; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it";
+
+#[test]
+fn text_concat_takes_text() {
+    assert_eq!(errors("  s = Text.concat(\"a\", \"b\")"), vec![]);
+    let d = refused("  s = Text.concat(\"Total: \", 2)");
+    assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE");
+    assert_eq!(d.message, "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"Total: \", Number.toText(2))`");
+    assert!(is_safe(&d));
+    assert_eq!(fixed("  s = Text.concat(\"Total: \", 2)", &d), "  s = Text.concat(\"Total: \", Number.toText(2))");
+    assert_eq!(codes("  s = Text.concat(2, true)"), vec!["MOV_BUILTIN_ARG_TYPE", "MOV_BUILTIN_ARG_TYPE"]);
+    assert!(!is_safe(&refused("  s = Text.concat(\"at \", @current_timestamp)")));
+    assert!(refused("  s = Text.concat(\"tags: \", ys)").fix.is_none());
+}
+
+/// Review 3: `Text.concat` and interpolation lower to one tree, and only the
+/// call is narrowed. A list in interpolation is a later task's.
+#[test]
+fn interpolation_still_writes_any_plain_value() {
+    assert_eq!(errors("  n2 = 2\n  s = \"${n2} ${true} ${@current_date}\""), vec![]);
+    assert_eq!(errors("  s = \"${n} ${flag} ${day} ${stamp}\""), vec![]);
+}
+
+/// Each type an argument can be: its message, its fix and whether unasked,
+/// and the text after it, which checks clean.
+#[test]
+fn a_concat_argument_is_written_as_text_by_its_type() {
+    for (before, after, message, safe) in [
+        ("  s = Text.concat(\"a\", n)", "  s = Text.concat(\"a\", Number.toText(n))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(n))`".to_string(), true),
+        ("  s = Text.concat(\"a\", flag)", "  s = Text.concat(\"a\", Boolean.toText(flag))", "Text.concat takes text in every argument, and argument 2 is a boolean: write it as text first — `Text.concat(\"a\", Boolean.toText(flag))`".into(), true),
+        ("  s = Text.concat(\"a\", day)", "  s = Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))", "Text.concat takes text in every argument, and argument 2 is a date: write it as text first — `Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))`".into(), true),
+        ("  s = Text.concat(\"a\", stamp)", "  s = Text.concat(\"a\", DateTime.toIso(stamp))", format!("Text.concat takes text in every argument, and argument 2 is a date and time: write it as text first — `Text.concat(\"a\", DateTime.toIso(stamp))`{UTC}"), false),
+        ("  s = Text.concat(\"at \", @current_timestamp)", "  s = Text.concat(\"at \", DateTime.toIso(@current_timestamp))", format!("Text.concat takes text in every argument, and argument 2 is a date and time: write it as text first — `Text.concat(\"at \", DateTime.toIso(@current_timestamp))`{UTC}"), false),
+        // A value that may be absent: absent adds nothing either way.
+        ("  s = Text.concat(\"a\", Number.smallest(xs))", "  s = Text.concat(\"a\", Number.toText(Number.smallest(xs)))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(Number.smallest(xs)))`".into(), true),
+        ("  s = Text.concat(n, \"a\")", "  s = Text.concat(Number.toText(n), \"a\")", "Text.concat takes text in every argument, and argument 1 is a number: write it as text first — `Text.concat(Number.toText(n), \"a\")`".into(), true),
+    ] {
+        let d = refused(before);
+        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message.as_str()), "{before}");
+        assert_eq!(is_safe(&d), safe, "{before}");
+        assert_eq!(fixed(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+        assert_eq!(printed_calls_check_clean(&d.message, ""), 1, "{before}");
+    }
+}
+
+/// What a concat takes as it is: text, an option, text that may be absent,
+/// a value the checker cannot type (as every function of a scalar takes
+/// one), a call of a conversion.
+#[test]
+fn a_concat_of_text_or_an_untyped_value_checks_clean() {
+    for body in [
+        "  s = Text.concat(t, \"a\", t)",
+        "  s = Text.concat(\"a\", only(co-[o:Orders]->.Status) ?? \"x\")",
+        "  s = Text.concat(\"a\", only(co-[o:Orders]->.Status))",
+        "  s = Text.concat(\"a\", Text.regexExtract(t, \"a\"))",
+        "  w = ai(\"a word\")\n  s = Text.concat(\"a\", w)",
+        "  s = Text.concat(\"a\", Number.toText(n), Boolean.toText(flag))",
+        "  s = Text.concat(\"a\", \"${n}\")",
+    ] {
+        assert_eq!(errors(body), vec![], "{body}");
+    }
+}
+
+/// What the text rule refuses already is refused once, by it: JSON, a
+/// record, a dict, a file. A list and a union are the typed rewrite's, with
+/// no fix: the old call wrote a list's members joined by a comma, an absent
+/// one as empty text.
+#[test]
+fn a_concat_of_what_is_not_one_plain_value() {
+    for (body, code) in [
+        ("  s = Text.concat(\"a\", j)", "MOV_JSON_OPAQUE"),
+        ("  s = Text.concat(\"a\", only(co-[o:Orders]->))", "MOV_RECORD_NOT_A_VALUE"),
+        ("  s = Text.concat(\"a\", { a: 1 })", "MOV_JSON_OPAQUE"),
+        ("  s = Text.concat(\"a\", rec)", "MOV_JSON_OPAQUE"),
+        ("  s = Text.concat(\"a\", rs)", "MOV_JSON_OPAQUE"),
+        ("  fl = File.from(\"a\", \"text\")\n  s = Text.concat(\"a\", fl)", "MOV_FILE_IN_TEXT"),
+    ] {
+        assert_eq!(codes(body), vec![code], "{body}");
+    }
+    for (body, message) in [
+        ("  s = Text.concat(\"tags: \", ys)", "Text.concat takes text in every argument, and argument 2 is a list: join it first — `Text.concat(\"tags: \", Text.join(ys, \",\"))`"),
+        ("  s = Text.concat(\"a\", xs)", "Text.concat takes text in every argument, and argument 2 is a list: join it first — `Text.concat(\"a\", Text.join(map(xs, (x) => Number.toText(x)), \",\"))`"),
+        ("  s = Text.concat(\"a\", ls)", "Text.concat takes text in every argument, and argument 2 is a list"),
+        ("  s = Text.concat(\"a\", n > 1 ? t : n)", "Text.concat takes text in every argument, and argument 2 is number | text"),
+    ] {
+        let d = refused(body);
+        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message), "{body}");
+        assert!(d.fix.is_none(), "{body}");
+        printed_calls_check_clean(message, "");
+    }
+}
+
+/// Several wrong arguments: one diagnostic and one fix each, made together
+/// in one pass.
+#[test]
+fn each_wrong_argument_of_a_concat_is_its_own_diagnostic() {
+    let body = "  s = Text.concat(n, \" and \", flag, \" on \", day)";
+    let found = said(body);
+    assert_eq!(found.len(), 3, "{found:#?}");
+    assert!(found.iter().all(|d| d.code == "MOV_BUILTIN_ARG_TYPE" && is_safe(d)));
+    let after = fixed_all(body);
+    assert_eq!(after, "  s = Text.concat(Number.toText(n), \" and \", Boolean.toText(flag), \" on \", Date.format(day, \"YYYY-MM-DD\"))");
+    assert_eq!(errors(&after), vec![]);
+    // Nested: each call judged on its own; the outer is given text.
+    let body = "  s = Text.concat(\"a\", Text.concat(\"b\", 2))";
+    let d = refused(body);
+    assert_eq!(fixed(body, &d), "  s = Text.concat(\"a\", Text.concat(\"b\", Number.toText(2)))");
+    // Two calls on one line.
+    let body = "  s = [Text.concat(\"a\", n), Text.concat(\"b\", flag)]";
+    assert_eq!(fixed_all(body), "  s = [Text.concat(\"a\", Number.toText(n)), Text.concat(\"b\", Boolean.toText(flag))]");
+}
+
+/// The fix is edits around the argument as written: a nested call, a call
+/// over lines, a wide character before it.
+#[test]
+fn a_concat_fix_leaves_the_argument_as_written() {
+    for (before, after) in [
+        ("  s = Text.concat(\"a\", Number.sum(xs))", "  s = Text.concat(\"a\", Number.toText(Number.sum(xs)))"),
+        ("  s = Text.concat(\n    \"a\",\n    n\n  )", "  s = Text.concat(\n    \"a\",\n    Number.toText(n)\n  )"),
+        ("  s = Text.concat(\n    \"a\",\n    day\n  )", "  s = Text.concat(\n    \"a\",\n    Date.format(day, \"YYYY-MM-DD\")\n  )"),
+        ("  s = [\"é😀\", Text.concat(\"é😀\", n)]", "  s = [\"é😀\", Text.concat(\"é😀\", Number.toText(n))]"),
+        ("  s = Text.concat(\"a\", n + 1)", "  s = Text.concat(\"a\", Number.toText(n + 1))"),
+    ] {
+        let d = refused(before);
+        assert_eq!(fixed(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+    }
+    // CRLF.
+    let body = "  s = Text.concat(\r\n    \"a\",\r\n    n\r\n  )";
+    let source = src(body);
+    let found = told(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let after = applied(&source, &found[0]);
+    assert_eq!(after, source.replace("    n\r\n", "    Number.toText(n)\r\n"));
+    assert_eq!(told(&after), vec![]);
+}
+
+#[test]
+fn text_join_takes_a_list_of_text() {
+    for body in [
+        "  s = Text.join([\"a\", \"b\"], \", \")",
+        "  s = Text.join(ys)",
+        "  s = Text.join(map(Text.sort(co-[o:Orders]->.Note), (p) => Text.trim(p)), \", \")",
+        "  s = Text.join(co-[o:Orders ORDER BY o.Note]->.Note, \", \")",
+        "  s = Text.join([], \", \")",
+        "  s = Text.join([t, null], \", \")",
+        "  s = Text.join([Text.regexExtract(t, \"a\"), t], \", \")",
+        "  s = Text.join(map(xs, (x) => Number.toText(x)), \", \")",
+    ] {
+        assert_eq!(errors(body), vec![], "{body}");
+    }
+    for (before, after, message, safe) in [
+        ("  s = Text.join(xs, \", \")", "  s = Text.join(map(xs, (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(xs, (x) => Number.toText(x)), \", \")`".to_string(), true),
+        ("  s = Text.join([1, 2], \", \")", "  s = Text.join(map([1, 2], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([1, 2], (x) => Number.toText(x)), \", \")`".into(), true),
+        ("  s = Text.join(xs)", "  s = Text.join(map(xs, (x) => Number.toText(x)))", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(xs, (x) => Number.toText(x)))`".into(), true),
+        ("  s = Text.join(bs, \"-\")", "  s = Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")", "Text.join takes a list of text, and this list's members are booleans: write them as text first — `Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")`".into(), true),
+        ("  s = Text.join(ds, \", \")", "  s = Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")", "Text.join takes a list of text, and this list's members are dates: write them as text first — `Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")`".into(), true),
+        ("  s = Text.join(dts, \", \")", "  s = Text.join(map(dts, (x) => DateTime.toIso(x)), \", \")", format!("Text.join takes a list of text, and this list's members are date and times: write them as text first — `Text.join(map(dts, (x) => DateTime.toIso(x)), \", \")`{UTC}"), false),
+        ("  s = Text.join([n, null], \", \")", "  s = Text.join(map([n, null], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([n, null], (x) => Number.toText(x)), \", \")`".into(), true),
+    ] {
+        let d = refused(before);
+        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message.as_str()), "{before}");
+        assert_eq!(is_safe(&d), safe, "{before}");
+        assert_eq!(fixed(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+        assert_eq!(printed_calls_check_clean(&d.message, ""), 1, "{before}");
+    }
+    // Options: a closed type's members.
+    let options = format!("{PRELUDE}type Thesis = <\"Consumer\" | \"Infra\">\nfunction go({P}) {{\n  s = Text.join(members(<Thesis>), \", \")\n  return 1\n}}\n");
+    assert_eq!(told(&options), vec![]);
+    // Lists, a mixture: no fix.
+    for (body, message) in [
+        ("  s = Text.join(ls, \", \")", "Text.join takes a list of text, and this list's members are number[]: write each as text first, or build the text with interpolation"),
+        ("  s = Text.join([t, n], \" \")", "Text.join takes a list of text, and this list's members are number | text: write each as text first, or build the text with interpolation"),
+    ] {
+        let d = refused(body);
+        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message), "{body}");
+        assert!(d.fix.is_none());
+    }
+    // What the join rule refuses already, once: JSON, records.
+    assert_eq!(codes("  s = Text.join(j, \", \")"), vec!["MOV_JSON_OPAQUE"]);
+    assert_eq!(codes("  s = Text.join(rs, \", \")"), vec!["MOV_JSON_OPAQUE"]);
+    // Members the checker cannot type: no fix, each written out by hand.
+    let d = refused("  w = ai(\"x\")\n  s = Text.join(w, \", \")");
+    assert_eq!(
+        d.message,
+        "Text.join takes a list of text, and the checker does not know what this list's members are: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text; it is not for records or lists — `Text.join(map(w, (x) => \"${x}\"), \", \")`"
+    );
+    assert!(d.fix.is_none());
+    assert_eq!(printed_calls_check_clean(&d.message, "  w = ai(\"x\")\n"), 1);
+}
+
+/// A list that may itself be absent is mapped as `xs ?? []`: `map` of
+/// nothing fails the run, where the old join answered empty text.
+#[test]
+fn a_list_that_may_be_absent_is_mapped_as_empty() {
+    for (before, after) in [
+        ("  ms = n > 1 ? xs : null\n  s = Text.join(ms, \", \")", "  ms = n > 1 ? xs : null\n  s = Text.join(map(ms ?? [], (x) => Number.toText(x)), \", \")"),
+        ("  s = Text.join(n > 1 ? xs : null, \", \")", "  s = Text.join(map((n > 1 ? xs : null) ?? [], (x) => Number.toText(x)), \", \")"),
+    ] {
+        let d = refused(before);
+        assert!(is_safe(&d), "{before}");
+        assert_eq!(fixed(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+        printed_calls_check_clean(&d.message, "  ms = n > 1 ? xs : null\n");
+    }
+}
+
+/// Review 1: the rewrite maps an ordered list, which keeps its order.
+#[test]
+fn a_join_of_sorted_numbers_is_rewritten_and_checks_clean() {
+    let body = "  s = Text.join(Number.sort(xs), \", \")";
+    let d = refused(body);
+    let after = fixed(body, &d);
+    assert_eq!(after, "  s = Text.join(map(Number.sort(xs), (x) => Number.toText(x)), \", \")");
+    assert_eq!(errors(&after), vec![]);
+    // A walk's records ordered and mapped: the order is kept.
+    assert_eq!(errors("  s = Text.join(map(co-[o:Orders ORDER BY o.Amount]->, (o) => Number.toText(o.Amount)), \", \")"), vec![]);
+}
+
+/// Review 2: `map` takes no walk read for a field, so a walk of numbers is
+/// mapped over its records by hand: no fix.
+#[test]
+fn a_join_of_a_walk_of_numbers_is_rewritten_and_checks_clean() {
+    let body = "  s = Text.join(co-[o:Orders ORDER BY o.Amount]->.Amount, \", \")";
+    let d = refused(body);
+    assert_eq!(
+        d.message,
+        "Text.join takes a list of text, and this list's members are numbers: write them as text first, over the walk's records — `Text.join(map(co-[o:Orders ORDER BY o.Amount]->, (o) => Number.toText(o.Amount)), \", \")`"
+    );
+    assert!(d.fix.is_none());
+    assert_eq!(printed_calls_check_clean(&d.message, ""), 1);
+    // A walk read bound to a name: no call printed.
+    let d = refused("  amounts = co-[o:Orders ORDER BY o.Amount]->.Amount\n  s = Text.join(amounts, \", \")");
+    assert_eq!(d.message, "Text.join takes a list of text, and this list's members are numbers: write them as text first, over the walk's records with `Number.toText`");
+    assert!(d.fix.is_none());
+}
+
+/// The closure's parameter is a name nothing else in the slot or the scope
+/// holds: a binding would be shadowed (MOV_SHADOWED_NAME), a closure's own
+/// parameter too.
+#[test]
+fn the_rewrite_s_parameter_is_a_free_name() {
+    assert_eq!(codes("  x = 1\n  s = map(xs, (x) => Number.toText(x))"), vec!["MOV_SHADOWED_NAME"]);
+    // The printed call is substituted after `bound`: the closure's own
+    // list stands in for its parameter.
+    for (before, after, bound, printed) in [
+        ("  x = 1\n  s = Text.join(xs, \", \")", "  x = 1\n  s = Text.join(map(xs, (y) => Number.toText(y)), \", \")", "  x = 1\n", 1),
+        ("  s = Text.join(map(ls, (x) => Number.sum(x)), \", \")", "  s = Text.join(map(map(ls, (x) => Number.sum(x)), (y) => Number.toText(y)), \", \")", "", 0),
+        ("  s = map(ls, (x) => Text.join(x, \"-\"))", "  s = map(ls, (x) => Text.join(map(x, (y) => Number.toText(y)), \"-\"))", "  x = [1]\n", 1),
+        ("  s = Text.concat(\"a\", Text.join(xs))", "  s = Text.concat(\"a\", Text.join(map(xs, (x) => Number.toText(x))))", "", 1),
+        ("  x = 1\n  y = 2\n  z = 3\n  s = Text.join(xs)", "  x = 1\n  y = 2\n  z = 3\n  s = Text.join(map(xs, (v) => Number.toText(v)))", "  x = 1\n  y = 2\n  z = 3\n", 1),
+    ] {
+        let d = refused(before);
+        assert_eq!(fixed(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+        // A `map` the check hoists out of the slot is not quoted.
+        assert_eq!(printed_calls_check_clean(&d.message, bound), printed, "{before}");
+    }
+    // A name bound further down counts as bound.
+    let before = "  s = Text.join(xs)\n  x = 1";
+    let d = refused(before);
+    assert_eq!(fixed(before, &d), "  s = Text.join(map(xs, (y) => Number.toText(y)))\n  x = 1");
+    // The printed list remedy of a concat takes the free name too.
+    let d = refused("  x = 1\n  s = Text.concat(\"a\", xs)");
+    assert!(d.message.ends_with("`Text.concat(\"a\", Text.join(map(xs, (y) => Number.toText(y)), \",\"))`"), "{}", d.message);
+    printed_calls_check_clean(&d.message, "  x = 1\n");
+}
+
+/// A nested join, a join over lines, a wide character, CRLF.
+#[test]
+fn a_join_fix_leaves_the_list_as_written() {
+    for (before, after) in [
+        ("  s = Text.join(\n    xs,\n    \", \"\n  )", "  s = Text.join(\n    map(xs, (x) => Number.toText(x)),\n    \", \"\n  )"),
+        ("  s = [\"é😀\", Text.join(xs)]", "  s = [\"é😀\", Text.join(map(xs, (x) => Number.toText(x)))]"),
+        ("  s = Text.join(map(ls, (l) => Text.join(l, \"-\")), \", \")", "  s = Text.join(map(ls, (l) => Text.join(map(l, (x) => Number.toText(x)), \"-\")), \", \")"),
+    ] {
+        let d = refused(before);
+        assert_eq!(fixed(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+    }
+    let body = "  s = [Text.join(xs), Text.join(bs)]";
+    assert_eq!(fixed_all(body), "  s = [Text.join(map(xs, (x) => Number.toText(x))), Text.join(map(bs, (x) => Boolean.toText(x)))]");
+    let source = src("  s = Text.join(\r\n    xs\r\n  )");
+    let found = told(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let after = applied(&source, &found[0]);
+    assert_eq!(after, source.replace("    xs\r\n", "    map(xs, (x) => Number.toText(x))\r\n"));
+    assert_eq!(told(&after), vec![]);
+}
+
+/// A list a hoisted call answers (a program's own function) is not quoted:
+/// the fix is still made around it, and no call is printed.
+#[test]
+fn a_hoisted_list_is_left_as_written() {
+    let with = |body: &str| format!("{PRELUDE}function f(n: <number>) {{\n  return [n]\n}}\nfunction g(n: <number>) {{\n  return n\n}}\nfunction go({P}) {{\n{body}\n  return 1\n}}\n");
+    for (body, after, message) in [
+        ("  s = Text.join(f(n), \", \")", "  s = Text.join(map(f(n), (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first, with `Number.toText`"),
+        ("  s = Text.concat(\"a\", g(n))", "  s = Text.concat(\"a\", Number.toText(g(n)))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first, with `Number.toText`"),
+    ] {
+        let source = with(body);
+        let found = told(&source);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(found[0].message, message, "{body}");
+        let fixed = applied(&source, &found[0]);
+        assert_eq!(fixed, with(after), "{body}");
+        assert_eq!(told(&fixed), vec![], "{body}");
+    }
+}
+
+/// In each place a walk is written, inside its brackets: a concat's fix is
+/// made, and asked, since the old text could be built by the module the
+/// walk is handed to. A join of numbers there has no fix: no closure can be
+/// written inside walk brackets.
+#[test]
+fn inside_walk_brackets() {
+    for (place, source) in places("co-[o:Orders WHERE Text.concat(\"a\", o.Amount) == \"a5\"]->") {
+        let found = told(&source);
+        assert_eq!(found.len(), 1, "{place}: {found:#?}");
+        let d = &found[0];
+        assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE", "{place}");
+        assert_eq!(
+            d.message,
+            "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(o.Amount))`; inside walk brackets the old text could be built by the module itself, which may write it otherwise, so `listen-fire upgrade --all` applies it",
+            "{place}"
+        );
+        assert!(!is_safe(d), "{place}");
+        let after = applied(&source, d);
+        assert_eq!(after, source.replacen("o.Amount)", "Number.toText(o.Amount))", 1), "{place}");
+        assert_eq!(told(&after), vec![], "{place}:\n{after}");
+    }
+    for (place, source) in places("co-[o:Orders WHERE Text.join(o.Scores, \",\") == \"1,2\"]->") {
+        let found = told(&source);
+        assert_eq!(found.len(), 1, "{place}: {found:#?}");
+        let d = &found[0];
+        assert_eq!(
+            d.message,
+            "Text.join takes a list of text, and this list's members are numbers: inside walk brackets no function can write them as text, so test the list after the walk instead",
+            "{place}"
+        );
+        assert!(d.fix.is_none(), "{place}");
+    }
+    // Text, and a list of text, check clean there.
+    for walk in ["co-[o:Orders WHERE Text.concat(\"a\", o.Note) == \"a5\"]->", "co-[o:Orders WHERE Text.join(o.Tags, \",\") == \"x,y\"]->"] {
+        for (place, source) in places(walk) {
+            assert_eq!(told(&source), vec![], "{place}: {walk}");
+        }
+    }
+}
+
+/// An argument of another call, inside `map`, a ternary arm, a `??` chain:
+/// one diagnostic each, the fix clean after.
+#[test]
+fn in_every_place_a_value_is_written() {
+    for (before, after) in [
+        ("  s = Text.upper(Text.concat(\"a\", n))", "  s = Text.upper(Text.concat(\"a\", Number.toText(n)))"),
+        ("  s = map(xs, (v) => Text.concat(\"#\", v))", "  s = map(xs, (v) => Text.concat(\"#\", Number.toText(v)))"),
+        ("  s = n > 1 ? Text.join(xs) : \"none\"", "  s = n > 1 ? Text.join(map(xs, (x) => Number.toText(x))) : \"none\""),
+        ("  s = Text.regexExtract(t, \"a\") ?? Text.concat(\"a\", n)", "  s = Text.regexExtract(t, \"a\") ?? Text.concat(\"a\", Number.toText(n))"),
+        ("  if (Text.join(xs) == \"1\") {\n    s = 1\n  }", "  if (Text.join(map(xs, (x) => Number.toText(x))) == \"1\") {\n    s = 1\n  }"),
+    ] {
+        let d = refused(before);
+        assert_eq!(fixed(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+    }
+}
+
+
+/// A type address's WHERE is not typed by any value rule (an unknown field,
+/// `Text.length` of a list, text added to a number all check clean there),
+/// so neither call is narrowed there either: pinned, as it stands.
+#[test]
+fn a_type_address_is_not_typed() {
+    for filter in ["o.Nope == 1", "Text.length(o.Tags) > 1", "Text.concat(\"a\", o.Amount) == \"a5\"", "Text.join(o.Scores, \",\") == \"5\""] {
+        let source = format!("{PRELUDE}function go(o: <co-[o:Orders WHERE {filter}]->>) {{\n  return 1\n}}\nlisten to co-[:Orders]-> fire go\n");
+        assert_eq!(told(&source), vec![], "{filter}");
+    }
+}

@@ -154,6 +154,27 @@ pub fn is_written_as_text(one: &OneValue) -> bool {
     }
 }
 
+/// Whether a parameter that takes a list of text (`Text.join`'s) leaves a
+/// list with these members to the typed rewrite, which maps each through
+/// its own type's text: any members the checker knows that are not text,
+/// and members it cannot type, short of JSON (the opaque value rule's).
+pub fn members_written_as_text(members: &Members) -> bool {
+    match members.kind {
+        MemberKind::Of(of) => of != MemberType::Text,
+        MemberKind::Other(_) | MemberKind::Untyped => true,
+        MemberKind::Unknown | MemberKind::Nothing => false,
+    }
+}
+
+/// A parameter for a remedy's closure (`map(xs, (x) => …)`): the first of a
+/// few short names that no binding in scope holds (a closure's parameter
+/// may not hide one, MOV_SHADOWED_NAME) and that `written`, the text around
+/// it, never names (a parameter of a closure the remedy sits inside).
+pub fn free_param(written: &str, bound: &dyn Fn(&str) -> bool) -> Option<&'static str> {
+    let named = |name: &str| written.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == name);
+    ["x", "y", "z", "v", "w", "each"].into_iter().find(|name| !bound(name) && !named(name))
+}
+
 /// What a message says of one value a function named for its type cannot
 /// take (the retired `Text.from` of it): what it is, and for a value the
 /// checker cannot type, the text of each type it may hold
@@ -239,13 +260,15 @@ pub struct Conversion {
     /// The arguments after the list, as `call` takes them (a sort's
     /// settings, `{ order: "desc" }`).
     pub then: Option<String>,
+    /// The conversion's closure parameter (`free_param`).
+    pub param: &'static str,
 }
 
 impl Conversion {
     /// To `takes`, handed to `call` (a function's spelling, which says
     /// whether it ranks the members).
     pub fn to(takes: MemberType, call: Option<String>) -> Self {
-        Conversion { takes, ranks: false, call, then: None }.ranked_if(None)
+        Conversion { takes, ranks: false, call, then: None, param: "x" }.ranked_if(None)
     }
 
     /// Ranked where `function` (or the call) is a typed sort.
@@ -312,9 +335,10 @@ fn parse_of(takes: MemberType) -> Option<&'static str> {
 /// conversion to offer.
 fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
     let written = |conversion: &Conversion| {
+        let x = conversion.param;
         let converted = match parse_of(conversion.takes) {
-            Some(parse) => format!("map({xs}, (x) => {parse}(x))"),
-            None => format!("map({xs}, (x) => \"${{x}}\")"),
+            Some(parse) => format!("map({xs}, ({x}) => {parse}({x}))"),
+            None => format!("map({xs}, ({x}) => \"${{{x}}}\")"),
         };
         let then = conversion.then.as_ref().map(|then| format!(", {then}")).unwrap_or_default();
         conversion.call.as_ref().map_or_else(|| converted.clone(), |call| format!("{call}({converted}{then})"))
@@ -322,7 +346,7 @@ fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
     let fate = |c: &Conversion| if c.ranks { "goes last" } else { "is skipped" };
     match each {
         [only] => Some(match only.takes {
-            MemberType::Text => format!("convert them first; {} — `{}`", written_as_text("member"), written(only)),
+            MemberType::Text => format!("convert them first; {} — `{}`", written_as_text("member", only.ranks), written(only)),
             takes => format!("convert them first; a member that does not read as {} {} — `{}`", takes.one(), fate(only), written(only)),
         }),
         many => {
@@ -337,8 +361,10 @@ fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
 /// What writing a value out as text (`"${x}"`) makes of it, for a remedy
 /// that converts each `what` (a member, a key) to text: the engine writes a
 /// record as `[object Object]` and a list as its members joined by commas.
-fn written_as_text(what: &str) -> String {
-    format!("this writes text, numbers, booleans and dates as their text, and an absent {what} as empty text, which sorts first; it is not for records or lists")
+/// `ranks`: the text is then sorted, where empty text goes first.
+fn written_as_text(what: &str, ranks: bool) -> String {
+    let sorted = if ranks { ", which sorts first" } else { "" };
+    format!("this writes text, numbers, booleans and dates as their text, and an absent {what} as empty text{sorted}; it is not for records or lists")
 }
 
 /// What one value is, read as a list's member is: what a typed sort's
@@ -415,7 +441,7 @@ impl WrittenSort<'_> {
 /// converted call.
 fn key_conversion(takes: MemberType) -> String {
     match takes {
-        MemberType::Text => written_as_text("key"),
+        MemberType::Text => written_as_text("key", true),
         takes => format!("a member whose key does not read as {} goes last", takes.one()),
     }
 }

@@ -875,6 +875,69 @@ mod tests {
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
+    /// `source` after one round of the fixes applied unasked.
+    fn one_pass(source: &str, catalog: &CatalogSnapshot) -> String {
+        apply(source, &fixes_to_apply(&check_text(source, catalog, Some("0.16.5")), false))
+    }
+
+    /// A join of numbers, booleans or dates maps each through its own
+    /// type's text, unasked, in one round; the pin moves.
+    #[test]
+    fn a_join_of_numbers_is_rewritten_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  xs = [n, 2]\n  s = [Text.join(xs, \", \"), Text.join([b], \"-\"), Text.join([d])]\n  return s");
+        let want = as_text("  xs = [n, 2]\n  s = [Text.join(map(xs, (x) => Number.toText(x)), \", \"), Text.join(map([b], (x) => Boolean.toText(x)), \"-\"), Text.join(map([d], (x) => Date.format(x, \"YYYY-MM-DD\")))]\n  return s");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, want);
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(one_pass(&source, &catalog), want, "one round");
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// Each argument of a concat that is not text is wrapped, all in one
+    /// round, across CRLF and wide characters; a nested concat and a join
+    /// inside one converge too.
+    #[test]
+    fn a_concat_of_a_number_is_rewritten_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let crlf = |s: String| s.replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let source = crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", n, \" \", b, Text.concat(\"b\", d))\n  u = Text.concat(\n    \"a\",\n    Text.join([n])\n  )\n  return [s, u]"));
+        let want = crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", Number.toText(n), \" \", Boolean.toText(b), Text.concat(\"b\", Date.format(d, \"YYYY-MM-DD\")))\n  u = Text.concat(\n    \"a\",\n    Text.join(map([n], (x) => Number.toText(x)))\n  )\n  return [s, u]"));
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, want);
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(one_pass(&source, &catalog), want, "one round");
+    }
+
+    /// A date and time written in UTC is not the text it was held as: the
+    /// rewrite waits for `--all`, and holds the pin until then.
+    #[test]
+    fn a_join_of_date_and_times_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = [Text.join([dt], \", \"), Text.concat(\"at \", dt)]\n  return s");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 2, .. }));
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, as_text("  s = [Text.join(map([dt], (x) => DateTime.toIso(x)), \", \"), Text.concat(\"at \", DateTime.toIso(dt))]\n  return s"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+    }
+
+    /// Members the checker cannot type, a mixture and a list handed to a
+    /// concat are left for the author: nothing is rewritten and the pin
+    /// holds.
+    #[test]
+    fn a_join_of_unknown_members_is_left_for_the_author() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  w = ai(\"x\")\n  s = [Text.join(w, \", \"), Text.join([t, n]), Text.concat(\"a\", ys)]\n  return s");
+        for all in [false, true] {
+            let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            assert_eq!(upgraded.remaining.len(), 3, "all: {all}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 3, .. }));
+        }
+    }
+
     fn folds(body: &str) -> String {
         format!("function go(t: <text>, ys: <text[]>) {{\n  xs = [1, 2]\n{body}\n}}\n")
     }

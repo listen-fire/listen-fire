@@ -596,7 +596,9 @@ impl<'c> Checker<'c> {
         // printed (it has its own refusal).
         let quoted = movement_parser::expr::parse_expression(raw).is_ok_and(|tree| !crate::families::typed_spelling::calls_retired(&tree));
         let whole = |before: &str, after: &str| quoted.then(|| format!("{callee}({before}{raw}{after})"));
-        let (said, fix) = crate::families::typed_spelling::not_text(&callee, &one, joined_by, &whole);
+        let param = crate::families::members::free_param(raw, &|name| self.binds(scope, name));
+        let taken = crate::families::typed_spelling::Taken { callee: &callee, argument: None, joined_by, param };
+        let (said, fix) = crate::families::typed_spelling::not_text(&taken, &one, &whole);
         let at = |loc: movement_parser::ast::Loc| Span { start: loc, end: loc };
         let fix = fix.map(|(before, after, safe)| {
             let edits = serde_json::json!([{ "span": at(message.span.start), "text": before }, { "span": at(message.span.end), "text": after }]);

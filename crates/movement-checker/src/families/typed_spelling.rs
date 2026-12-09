@@ -39,6 +39,10 @@ pub enum ValueKind {
     /// One value, as a function named for one type reads it
     /// (`Reading::One`).
     One(OneValue),
+    /// A list joined into text (`Reading::JoinedMembers`): its members, and
+    /// whether the list itself may be absent, which `map` refuses at run
+    /// time where a join answered empty text.
+    Joined { members: Members, may_be_absent: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,13 @@ pub enum Reading {
     /// One value, for its own type (`members::one_value`): what the retired
     /// `Text.from` and a parameter that takes text read.
     One,
+    /// One part of a text (`Respelled::TextPart`): as `One`, and `None`
+    /// where the text rule refuses it already (`values::refused_in_text`).
+    TextPart,
+    /// A list joined into text (`Respelled::TextMembers`): as `Members`, and
+    /// `None` where the join rule refuses its members already
+    /// (`values::refused_as_value`).
+    JoinedMembers { walk_values: bool },
 }
 
 /// What an operand is, where the checker can tell.
@@ -112,6 +123,16 @@ pub type KindOf<'k> = dyn FnMut(&MExpr, Reading) -> Option<ValueKind> + 'k;
 /// Whether a callee, as written, names the built-in (a program's own
 /// function called `round` is not `Number.round`).
 pub type IsBuiltin<'b> = dyn Fn(&str) -> bool + 'b;
+
+/// Whether a name is bound where the tree is written, so that a remedy's
+/// closure may not take it as its parameter (`members::free_param`).
+pub type IsBound<'b> = dyn Fn(&str) -> bool + 'b;
+
+/// What the names a tree is written with are.
+pub struct Names<'n> {
+    pub builtin: &'n IsBuiltin<'n>,
+    pub bound: &'n IsBound<'n>,
+}
 
 fn is_list(kind: Option<ValueKind>) -> bool {
     matches!(kind, Some(ValueKind::List(_)))
@@ -139,15 +160,15 @@ impl WalkScope {
 
 /// Every typed respelling in `tree`, `kind_of` giving what an operand is
 /// where the checker can tell.
-pub fn typed_spellings(tree: &MExpr, raw: &str, kind_of: &mut KindOf<'_>, builtin: &IsBuiltin<'_>) -> Vec<TypedSpelling> {
+pub fn typed_spellings(tree: &MExpr, raw: &str, kind_of: &mut KindOf<'_>, names: &Names<'_>) -> Vec<TypedSpelling> {
     let src = Utf16::new(raw);
     let mut out = Vec::new();
-    visit(tree, None, (&src, builtin), kind_of, &mut out);
+    visit(tree, None, (&src, names), kind_of, &mut out);
     out
 }
 
-/// The text the tree was parsed from, and which callees are built-ins.
-type Reader<'r> = (&'r Utf16, &'r IsBuiltin<'r>);
+/// The text the tree was parsed from, and what its names are.
+type Reader<'r> = (&'r Utf16, &'r Names<'r>);
 
 /// `walk` is `None` outside walk brackets.
 fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut KindOf<'_>, out: &mut Vec<TypedSpelling>) {
@@ -199,6 +220,11 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
     for child in expression_children(e) {
         visit(child, walk, read, kind_of, out);
     }
+    let written = as_text_calls(e, walk, read, kind_of);
+    if !written.is_empty() {
+        out.extend(written);
+        return;
+    }
     match walk {
         None => out.extend(here(e, read, kind_of)),
         Some(scope) => out.extend(in_walk(e, scope, read, kind_of)),
@@ -214,7 +240,8 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
 ///
 /// A retired fold is judged as it is outside them, the field read off the
 /// hop's record typed as that record's own (`List.sum(o.Scores)`).
-fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+    let builtin = names.builtin;
     let MExpr::Call { callee, args, at } = e else { return None };
     let MExpr::Name { name, .. } = callee.as_ref() else { return None };
     let text = |at: At| src.text(at.start, at.end);
@@ -239,9 +266,6 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &m
         }
         let Some(ValueKind::List(members)) = kind_of(list, Reading::Members { walk_values: false }) else { return None };
         return retired_fold(retirement, &members, &call, sort.as_ref());
-    }
-    if let Some(found) = as_text_calls(e, Some(scope), (src, builtin), kind_of) {
-        return Some(found);
     }
     let [arg] = args.as_slice() else { return None };
     if !name.text.eq_ignore_ascii_case("LENGTH") {
@@ -363,7 +387,8 @@ fn each_field(list: &MExpr, field: &movement_parser::tree::Name) -> MExpr {
     MExpr::Member { object: Box::new(list.clone()), property: field.clone(), optional: false, at: field.at }
 }
 
-fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+    let builtin = names.builtin;
     let text = |at: At| src.text(at.start, at.end);
     if let MExpr::Call { callee, args, at } = e
         && let MExpr::Name { name, .. } = callee.as_ref()
@@ -377,9 +402,6 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
         }
         let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
         return retired_fold(retirement, &members, &call, sort.as_ref());
-    }
-    if let Some(found) = as_text_calls(e, None, (src, builtin), kind_of) {
-        return Some(found);
     }
     match e {
         MExpr::Call { callee, args, at } if args.len() == 2 => {
@@ -480,63 +502,205 @@ pub fn calls_retired(e: &MExpr) -> bool {
     retired || expression_children(e).into_iter().any(calls_retired)
 }
 
+/// Whether `e` calls anything, or walks: what keeps a WHERE from being
+/// handed to a module (`walks::is_pure_predicate`).
+fn calls_anything(e: &MExpr) -> bool {
+    matches!(e, MExpr::Call { .. } | MExpr::Path { .. }) || expression_children(e).into_iter().any(calls_anything)
+}
+
 /// An expression a call can be dropped from around and still read as it
 /// did: one that binds tighter than any operator.
 fn is_primary(e: &MExpr) -> bool {
     matches!(e, MExpr::Literal { .. } | MExpr::String { .. } | MExpr::Name { .. } | MExpr::Special { .. } | MExpr::Paren { .. } | MExpr::List { .. } | MExpr::Map { .. } | MExpr::Member { .. } | MExpr::Index { .. } | MExpr::Call { .. } | MExpr::Path { .. })
 }
 
-/// The retired `Text.from(x)`, and a call whose parameter takes text given
-/// another value (`Param::respelled`): each judged by what the value is.
-/// `walk` is the scope inside walk brackets.
-fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
-    let MExpr::Call { callee, args, at } = e else { return None };
-    let MExpr::Name { name, .. } = callee.as_ref() else { return None };
-    let one_of = |arg: &MExpr, kind_of: &mut KindOf<'_>| {
+/// The retired `Text.from(x)`, and each argument of a call whose parameter
+/// takes text (`Param::respelled`) given another value: each judged by
+/// what the value is, one diagnostic per argument. `walk` is the scope
+/// inside walk brackets.
+fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Vec<TypedSpelling> {
+    use crate::types::stdlib::Respelled;
+    let MExpr::Call { callee, args, at } = e else { return Vec::new() };
+    let MExpr::Name { name, .. } = callee.as_ref() else { return Vec::new() };
+    let read = |arg: &MExpr, reading: Reading, kind_of: &mut KindOf<'_>| {
         let typed = walk.and_then(|scope| read_off_hop(arg, scope));
-        match kind_of(typed.as_ref().unwrap_or(arg), Reading::One) {
-            Some(ValueKind::One(one)) => one,
-            _ => OneValue::Untyped,
-        }
+        kind_of(typed.as_ref().unwrap_or(arg), reading)
+    };
+    let one_of = |arg: &MExpr, kind_of: &mut KindOf<'_>| match read(arg, Reading::One, kind_of) {
+        Some(ValueKind::One(one)) => one,
+        _ => OneValue::Untyped,
     };
     if let Some(retirement) = movement_parser::surface::table::retirement(&name.text).filter(|r| r.reads == Reads::Value && r.canonical.eq_ignore_ascii_case(&name.text))
         && let [arg] = args.as_slice()
     {
         let one = one_of(&arg.value, kind_of);
-        return retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some() });
+        return retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some() }).into_iter().collect();
     }
-    if movement_parser::surface::table::by_canonical(&name.text).is_some_and(|row| row.retired) || !builtin(&name.text) {
-        return None;
+    if movement_parser::surface::table::by_canonical(&name.text).is_some_and(|row| row.retired) || !(names.builtin)(&name.text) {
+        return Vec::new();
     }
-    let function = crate::types::stdlib::builtin_under(&name.text.to_ascii_uppercase()).or_else(|| crate::types::stdlib::builtin_under(&name.text))?;
-    let (index, joined_by) = function.params.iter().enumerate().find_map(|(i, p)| match p.respelled {
-        crate::types::stdlib::Respelled::NotText { joined_by } => Some((i, joined_by)),
-        _ => None,
-    })?;
-    let arg = &args.get(index)?.value;
-    let one = one_of(arg, kind_of);
-    if !crate::families::members::is_written_as_text(&one) {
-        return None;
-    }
-    let written = AsWritten { src, at: *at, callee: callee.at(), arg, in_brackets: walk.is_some() };
-    let start = if index == 0 { parentheses(src, callee.at(), *at).map(|(open, _)| open) } else { Some(arg.at().start).filter(|_| list_as_written(arg, src).is_some()) };
+    let Some(function) = crate::types::stdlib::builtin_under(&name.text.to_ascii_uppercase()).or_else(|| crate::types::stdlib::builtin_under(&name.text)) else { return Vec::new() };
     let callee_said = movement_parser::surface::table::spell(function.name);
-    let wrap = |before: &str, after: &str| {
-        let start = start?;
-        let end = arg.at().end;
-        Some(((At { start, end: start }, before.to_string()), (At { start: end, end }, after.to_string())))
+    // A remedy's closure takes a name nothing around it holds; inside walk
+    // brackets no closure can be written.
+    let param = walk.is_none().then(|| crate::families::members::free_param(&src.text(0, src.len()), names.bound)).flatten();
+    // The whole call is printed only where every argument can be quoted.
+    let quoted = args.iter().all(|a| quotable(&a.value, src).is_some());
+    let mut found = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        let Some(p) = function.param_at(index) else { continue };
+        let arg = &arg.value;
+        let (one, taken) = match p.respelled {
+            Respelled::No | Respelled::List => continue,
+            Respelled::TextMembers => {
+                if let Some(ValueKind::Joined { members, may_be_absent }) = read(arg, Reading::JoinedMembers { walk_values: walk.is_none() }, kind_of) {
+                    let call = JoinCall { src, at: *at, callee: callee.at(), list: arg, start: argument_start(src, (callee.at(), *at), args, index), may_be_absent, in_brackets: walk.is_some(), param, quoted };
+                    found.extend(joined_as_text(&callee_said, &members, &call));
+                }
+                continue;
+            }
+            Respelled::NotText { joined_by } => (one_of(arg, kind_of), Taken { callee: &callee_said, argument: None, joined_by, param }),
+            Respelled::TextPart { joined_by } => match read(arg, Reading::TextPart, kind_of) {
+                Some(ValueKind::One(one)) => (one, Taken { callee: &callee_said, argument: Some(index + 1), joined_by, param }),
+                _ => continue,
+            },
+        };
+        if !crate::families::members::is_written_as_text(&one) {
+            continue;
+        }
+        let start = argument_start(src, (callee.at(), *at), args, index);
+        let wrap = |before: &str, after: &str| {
+            let start = start?;
+            let end = arg.at().end;
+            Some(((At { start, end: start }, before.to_string()), (At { start: end, end }, after.to_string())))
+        };
+        let whole = |before: &str, after: &str| {
+            let (b, a) = wrap(before, after)?;
+            quoted.then(|| edited(src, *at, &[(b.0, &b.1), (a.0, &a.1)]))
+        };
+        let (mut message, fix) = not_text(&taken, &one, &whole);
+        let fix = fix.and_then(|(before, after, mut safe)| {
+            // A part of a text is the one argument a module can be handed
+            // inside walk brackets (`walks::is_pure_predicate` admits the
+            // tree it lowers to, where no argument calls anything), where it
+            // builds the text; the rewrite is a call, which is the run's.
+            let handed_to_module = walk.is_some() && matches!(p.respelled, Respelled::TextPart { .. }) && !args.iter().any(|a| calls_anything(&a.value));
+            if handed_to_module && safe {
+                message.push_str("; inside walk brackets the old text could be built by the module itself, which may write it otherwise, so `listen-fire upgrade --all` applies it");
+                safe = false;
+            }
+            let (b, a) = wrap(&before, &after)?;
+            Some(TypedFix { at: b.0, text: b.1, also: vec![movement_parser::surface::Edit { at: a.0, text: a.1 }], safe })
+        });
+        found.push(TypedSpelling { found: Found::Misuse, at: *at, message, fix, replaces_arity_of: None });
+    }
+    found
+}
+
+/// Where the argument at `index` of a call (its callee and the whole call)
+/// starts as written: its own start where it can be quoted; otherwise (a
+/// call the check hoisted out of the slot, whose place holds its name) the
+/// first character after the parenthesis or the comma before it.
+fn argument_start(src: &Utf16, (callee, at): (At, At), args: &[movement_parser::tree::CallArg], index: usize) -> Option<usize> {
+    let arg = &args.get(index)?.value;
+    if list_as_written(arg, src).is_some() {
+        return Some(arg.at().start);
+    }
+    let units = src.units();
+    let after = match index {
+        0 => parentheses(src, callee, at)?.0,
+        _ => (args[index - 1].value.at().end..arg.at().end).find(|&i| units[i] == u16::from(b','))? + 1,
     };
-    let quoted = quotable(arg, src).is_some();
-    let whole = |before: &str, after: &str| {
-        let (b, a) = wrap(before, after)?;
-        quoted.then(|| edited(src, written.at, &[(b.0, &b.1), (a.0, &a.1)]))
+    (after..arg.at().end).find(|&i| !char::from_u32(u32::from(units[i])).is_some_and(char::is_whitespace))
+}
+
+/// A `Text.join(xs, s)` call as written: the call, its callee, its list,
+/// whether it is inside walk brackets, the closure parameter a remedy may
+/// take (`None` where none can be written), and whether the whole call can
+/// be quoted.
+struct JoinCall<'c> {
+    src: &'c Utf16,
+    at: At,
+    callee: At,
+    list: &'c MExpr,
+    /// Where the list starts as written (`argument_start`).
+    start: Option<usize>,
+    /// The list itself may be absent: it is mapped as `xs ?? []`, since
+    /// `map` of nothing fails the run where the join answered empty text.
+    may_be_absent: bool,
+    in_brackets: bool,
+    param: Option<&'static str>,
+    quoted: bool,
+}
+
+/// A list handed to a function that takes a list of text, by what its
+/// members are: numbers, booleans, dates and date and times mapped through
+/// their own type's text (`table::as_text`), the list as written left
+/// inside `map(…)`; otherwise what is true of them, with no fix. Members
+/// that may be absent stay skipped: each text of an absent value is absent.
+fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Option<TypedSpelling> {
+    if !crate::families::members::members_written_as_text(members) {
+        return None;
+    }
+    let src = call.src;
+    let lead = format!("{callee} takes a list of text, and");
+    let refuse = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Misuse, at: call.at, message, fix, replaces_arity_of: None });
+    let MemberKind::Of(of) = members.kind else {
+        let xs = call.param.and_then(|_| quotable(call.list, src)).filter(|_| call.quoted);
+        let separator = parentheses(src, call.callee, call.at).map(|(_, close)| src.text(call.list.at().end, close)).and_then(|rest| rest.trim_start().strip_prefix(',').map(|s| s.trim().to_string()));
+        let conversion = Conversion { then: separator, param: call.param.unwrap_or("x"), ..Conversion::to(MemberType::Text, Some(callee.to_string())) };
+        let explained = crate::families::members::explained(members, &[conversion], xs.as_deref(), movement_parser::surface::table::OverText::Converted);
+        return match members.kind {
+            MemberKind::Untyped => refuse(format!("{lead} {explained}"), None),
+            _ => refuse(format!("{lead} {explained}: write each as text first, or build the text with interpolation"), None),
+        };
     };
-    let (message, fix) = not_text(&callee_said, &one, joined_by, &whole);
-    let fix = fix.and_then(|(before, after, safe)| {
-        let (b, a) = wrap(&before, &after)?;
-        Some(TypedFix { at: b.0, text: b.1, also: vec![movement_parser::surface::Edit { at: a.0, text: a.1 }], safe })
+    let what = crate::families::members::explained(members, &[], None, movement_parser::surface::table::OverText::Converted);
+    let successor = movement_parser::surface::table::as_text(of);
+    let change = |message: String| match successor.keeps.change(callee, false) {
+        Some(change) => (format!("{message}; {change}"), false),
+        None => (message, true),
+    };
+    if call.in_brackets {
+        return refuse(format!("{lead} {what}: inside walk brackets no function can write them as text, so test the list after the walk instead"), None);
+    }
+    // No `map` takes a walk read for a field: its records are mapped.
+    if members.walk_read {
+        let over_records = match call.list {
+            MExpr::Member { object, optional: false, .. } if call.quoted && !calls_retired(object) => match object.as_ref() {
+                MExpr::Path { hops, .. } => hops.last().and_then(|hop| hop.alias.as_ref()).map(|alias| {
+                    let read = format!("{}{}", alias.text, src.text(object.at().end, call.list.at().end));
+                    let each = format!(", ({}) => {})", alias.text, successor.now.over(&read));
+                    edited(src, call.at, &[(At { start: call.list.at().start, end: call.list.at().start }, "map("), (At { start: object.at().end, end: call.list.at().end }, &each)])
+                }),
+                _ => None,
+            },
+            _ => None,
+        };
+        let message = match over_records {
+            Some(printed) => format!("{lead} {what}: write them as text first, over the walk's records — `{printed}`"),
+            None => format!("{lead} {what}: write them as text first, over the walk's records with {}", successor.now.named()),
+        };
+        return refuse(change(message).0, None);
+    }
+    let Some(x) = call.param else {
+        return refuse(change(format!("{lead} {what}: write them as text first, with `map` and {}", successor.now.named())).0, None);
+    };
+    let start = call.start?;
+    let end = call.list.at().end;
+    let (open, close) = match (call.may_be_absent, is_primary(call.list)) {
+        (false, _) => ("", ""),
+        (true, true) => ("", " ?? []"),
+        (true, false) => ("(", ") ?? []"),
+    };
+    let before = format!("map({open}");
+    let after = format!("{close}, ({x}) => {})", successor.now.over(x));
+    let printed = (call.quoted && quotable(call.list, src).is_some()).then(|| edited(src, call.at, &[(At { start, end: start }, &before), (At { start: end, end }, &after)]));
+    let (message, safe) = change(match printed {
+        Some(printed) => format!("{lead} {what}: write them as text first — `{printed}`"),
+        None => format!("{lead} {what}: write them as text first, with {}", successor.now.named()),
     });
-    Some(TypedSpelling { found: Found::Misuse, at: *at, message, fix, replaces_arity_of: None })
+    refuse(message, Some(TypedFix { at: At { start, end: start }, text: before, also: vec![movement_parser::surface::Edit { at: At { start: end, end }, text: after }], safe }))
 }
 
 /// A call as written, and its one argument.
@@ -591,15 +755,31 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     respell(message, Some(TypedFix { at, text, also, safe }))
 }
 
-/// What a message says of a value handed to `callee` (as the table spells
-/// it) where it takes text, and the fix where its type has a text (what
-/// goes before and after the value, and whether unasked): the same text the
-/// retired `Text.from` of it is now (`table::as_text`). `whole` writes the
-/// call with the value between two texts, `None` where it cannot be quoted.
-/// A list is joined by `joined_by` (its members written as text first), a
-/// record written out with `Json.stringify`.
-pub fn not_text(callee: &str, one: &OneValue, joined_by: &str, whole: &dyn Fn(&str, &str) -> Option<String>) -> (String, Option<(String, String, bool)>) {
-    let refused = format!("{callee} takes text, and this is {}", one.described());
+/// A parameter that takes text, for what a message says of a value handed
+/// to it: the callee as the table spells it, the argument's position where
+/// it takes text in every argument (`Text.concat`), what a list is joined
+/// by, and the closure parameter a remedy that maps a list may take (`None`
+/// where none can be written).
+pub struct Taken<'t> {
+    pub callee: &'t str,
+    pub argument: Option<usize>,
+    pub joined_by: &'t str,
+    pub param: Option<&'static str>,
+}
+
+/// What a message says of a value handed to a parameter that takes text,
+/// and the fix where its type has a text (what goes before and after the
+/// value, and whether unasked): the same text the retired `Text.from` of it
+/// is now (`table::as_text`). `whole` writes the call with the value between
+/// two texts, `None` where it cannot be quoted. A list is joined by
+/// `taken.joined_by` (its members written as text first), a record written
+/// out with `Json.stringify`.
+pub fn not_text(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -> Option<String>) -> (String, Option<(String, String, bool)>) {
+    let (callee, joined_by) = (taken.callee, taken.joined_by);
+    let refused = match taken.argument {
+        None => format!("{callee} takes text, and this is {}", one.described()),
+        Some(n) => format!("{callee} takes text in every argument, and argument {n} is {}", one.described()),
+    };
     let remedy = |what: &str, around: Option<(String, String)>| match around.and_then(|(before, after)| whole(&before, &after)) {
         Some(call) => format!("{refused}: {what} — `{call}`"),
         None => refused.clone(),
@@ -622,12 +802,12 @@ pub fn not_text(callee: &str, one: &OneValue, joined_by: &str, whole: &dyn Fn(&s
             let join = movement_parser::surface::table::spell("JOIN");
             let each = match members.kind {
                 MemberKind::Of(MemberType::Text) => Some(String::new()),
-                MemberKind::Of(of) if !members.walk_read => Some(movement_parser::surface::table::as_text(of).now.over("x")),
+                MemberKind::Of(of) if !members.walk_read => taken.param.map(|x| movement_parser::surface::table::as_text(of).now.over(x)),
                 _ => None,
             };
-            let around = each.map(|each| match each.is_empty() {
-                true => (format!("{join}("), format!(", {joined_by})")),
-                false => (format!("{join}(map("), format!(", (x) => {each}), {joined_by})")),
+            let around = each.map(|each| match (each.is_empty(), taken.param) {
+                (false, Some(x)) => (format!("{join}(map("), format!(", ({x}) => {each}), {joined_by})")),
+                _ => (format!("{join}("), format!(", {joined_by})")),
             });
             (remedy("join it first", around), None)
         }
@@ -874,6 +1054,16 @@ impl Checker<'_> {
                     // Read above, off a field read.
                     Reading::KeyOfEach => None,
                     Reading::One => Some(ValueKind::One(crate::families::members::one_value(&env, &lowered, ty.as_ref()))),
+                    Reading::TextPart if crate::families::values::refused_in_text(ty.as_ref()) => None,
+                    Reading::TextPart => Some(ValueKind::One(crate::families::members::one_value(&env, &lowered, ty.as_ref()))),
+                    Reading::JoinedMembers { walk_values } => {
+                        let member = ty.as_ref().map(crate::types::field::unwrap_list);
+                        if crate::families::values::refused_as_value(member.as_ref()) {
+                            return None;
+                        }
+                        let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref());
+                        crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values).map(|members| ValueKind::Joined { members, may_be_absent })
+                    }
                     // A length or a membership reads a list as a list, text as
                     // text; a round's places, a number that is never absent.
                     Reading::Value if matches!(ty, Some(Ty::Number)) => Some(ValueKind::Number),
@@ -885,7 +1075,8 @@ impl Checker<'_> {
                 }
             };
             let builtin = |written: &str| matches!(self.resolve_callee(written, scope), Callee::Builtin { .. });
-            typed_spellings(tree, raw, &mut kind_of, &builtin)
+            let bound = |name: &str| self.binds(scope, name);
+            typed_spellings(tree, raw, &mut kind_of, &Names { builtin: &builtin, bound: &bound })
         };
         for f in found {
             let span = place.extent_of(f.at).unwrap_or_else(|| place.span_of(f.at));
@@ -908,6 +1099,11 @@ impl Checker<'_> {
                 Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
             }
         }
+    }
+
+    /// Whether `name` is bound in `scope`, here or further down.
+    pub fn binds(&self, scope: ScopeId, name: &str) -> bool {
+        matches!(self.scopes.resolve(scope, name), crate::scope::Resolution::Found(_) | crate::scope::Resolution::Pending)
     }
 
     /// A parser finding of the file at `path` (none for the root) as a
@@ -1093,10 +1289,7 @@ impl Checker<'_> {
             })
         };
         let found = {
-            let binds = |name: &str| {
-                matches!(self.scopes.resolve(scope, name), crate::scope::Resolution::Found(_) | crate::scope::Resolution::Pending)
-                    || unknown.get(name).copied() == Some(true)
-            };
+            let binds = |name: &str| self.binds(scope, name) || unknown.get(name).copied() == Some(true);
             walk_fields(tree, raw, &binds)
         };
         for f in found {

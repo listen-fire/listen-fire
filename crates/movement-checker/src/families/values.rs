@@ -259,6 +259,19 @@ pub fn record_as_value_message(ty: Option<&Ty>, operation: &str) -> Option<Strin
     ))
 }
 
+/// Whether `require_transparent` refuses a value of type `ty`.
+pub fn refused_as_value(ty: Option<&Ty>) -> bool {
+    may_be_closure(ty) || json_opaque_message(ty, "").is_some() || record_as_value_message(ty, "").is_some()
+}
+
+/// Whether the text rule (`observe`'s Concat arm) refuses a part of type
+/// `ty` already: what `require_transparent` refuses, and a file. The typed
+/// rewrite of a `Text.concat` argument (families::typed_spelling) leaves
+/// such a part to it, so the part draws one diagnostic.
+pub fn refused_in_text(ty: Option<&Ty>) -> bool {
+    refused_as_value(ty) || ty.is_some_and(|ty| base_kinds(ty).contains(&BaseKind::File))
+}
+
 /// `requireTransparent`: a value an operation reads must be one it can read —
 /// not a closure, not a structured value nothing describes, not a
 /// record. True when it was refused.

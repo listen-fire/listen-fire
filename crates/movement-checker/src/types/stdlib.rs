@@ -98,6 +98,16 @@ pub enum Respelled {
     /// rewrite writes it as text first (`fail(Number.toText(n))`), a list
     /// joined by `joined_by` as the call's remedy prints it.
     NotText { joined_by: &'static str },
+    /// Each part of a text (`Text.concat`'s, which lowers to the tree
+    /// interpolation does): as `NotText`, short of what the text rule
+    /// refuses in any part (`values::refused_in_text`). A module can be
+    /// handed the old call inside walk brackets, where it builds the text.
+    TextPart { joined_by: &'static str },
+    /// A list whose members are not text (`Text.join`'s): the rewrite maps
+    /// each through its own type's text first
+    /// (`map(xs, (x) => Number.toText(x))`), short of what the join rule
+    /// refuses in a member.
+    TextMembers,
 }
 
 /// What a built-in returns: a fixed type, or one derived from its arguments.
@@ -261,11 +271,11 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("AVG", [p("collection", T::Any)], R::Number, "RETIRED — the members averaged (a list of numbers is NUMBER.AVERAGE's)"),
     b!("MIN", [p("collection", T::Any)], R::Derived, "RETIRED — the smallest member (of a list of numbers, NUMBER.SMALLEST)"),
     b!("MAX", [p("collection", T::Any)], R::Derived, "RETIRED — the largest member (of a list of numbers, NUMBER.LARGEST)"),
-    b!("JOIN", [p("collection", T::Any), opt("separator", T::Text)], R::Text, "the members joined into text"),
+    b!("JOIN", [Param { respelled: Respelled::TextMembers, ..p("list", T::Texts) }, opt("separator", T::Text)], R::Text, "the members joined into text"),
     b!("COLLECT", [p("collection", T::Any)], R::Derived, "the members as a list"),
     b!("LLM_AGG", [p("collection", T::Any), opt("instruction", T::Text)], R::Derived, "the members summarised by a model", effects: AI_ROW),
     b!("AI", [p("prompt", T::Text), opt("tier", T::Text)], R::Derived, "a model's answer to a prompt", effects: AI_ROW),
-    b!("CONCAT", [rest("parts", T::Scalar)], R::Text, "the arguments joined into one text"),
+    b!("CONCAT", [Param { respelled: Respelled::TextPart { joined_by: "\",\"" }, ..rest("parts", T::Text) }], R::Text, "the arguments joined into one text"),
     b!("KG_EXISTS", [p("query", T::Text), rest("params", T::Any)], R::Boolean, "RETIRED — whether a knowledge-graph query finds anything", effects: reads(&["the knowledge graph"])),
     b!("KG_VALUE", [p("query", T::Text), rest("params", T::Any)], R::Derived, "RETIRED — a value a knowledge-graph query reads", effects: reads(&["the knowledge graph"])),
     b!("EXTRACT_VALUE", [rest("values", T::Any)], R::Derived, "RETIRED — a scalar extracted by a model", effects: AI_ROW),

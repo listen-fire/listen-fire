@@ -192,7 +192,8 @@ fn left_to_the_rewrite(typing: &Typing, respelled: crate::types::stdlib::Respell
     match respelled {
         Respelled::No => false,
         Respelled::List => crate::families::members::is_list_value(arg, ty),
-        Respelled::NotText { .. } => crate::families::members::is_written_as_text(&crate::families::members::one_value(typing.env, arg, ty)),
+        Respelled::NotText { .. } | Respelled::TextPart { .. } => crate::families::members::is_written_as_text(&crate::families::members::one_value(typing.env, arg, ty)),
+        Respelled::TextMembers => crate::families::members::members_of(typing.env, arg, ty, true).is_some_and(|m| crate::families::members::members_written_as_text(&m)),
     }
 }
 
@@ -1157,8 +1158,12 @@ impl Checker<'_> {
                 let (returned, arms_each_return) = self.check_collection_op_arms(&collection, scope, written_call(call).as_ref());
                 return crate::checker::Bound { returned: Some(returned), arms_each_return, ..Default::default() };
             }
+            // A closed set's values: a list of its options, in the order declared.
             CallReading::Members(members) => {
-                self.check_members(&members, scope);
+                if let Some(list) = self.check_members(&members, scope) {
+                    let plane = crate::types::position::PlaneType { field: Some(list), pos: None };
+                    return crate::checker::Bound { returned: Some(crate::types::position::ReturnShape { returns: true, plane, may_hold: None }), ..Default::default() };
+                }
             }
             CallReading::Refused { code, message, span } => self.report(code, message, span),
         }

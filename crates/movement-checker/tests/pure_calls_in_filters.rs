@@ -131,7 +131,7 @@ fn a_stdlib_function_checks_in_a_listen_filter() {
     let found = listen("m.Channel == \"C1\" AND Text.lower(m.Name) == \"deals\"");
     assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
     // A function with an effect stays refused: `Date.today` reads the clock.
-    let found = listen("Text.concat(m.Name, Date.today(\"UTC\")) == \"x\"");
+    let found = listen("Text.concat(m.Name, Date.format(Date.today(\"UTC\"), \"YYYY-MM-DD\")) == \"x\"");
     assert_eq!(codes(&found), ["MOV_LISTEN_IMPURE_WHERE"], "{found:#?}");
 }
 
@@ -143,7 +143,7 @@ fn a_pure_call_reads_only_what_the_filter_may() {
     assert_eq!(codes(&found), ["MOV_LISTEN_IMPURE_WHERE"], "{found:#?}");
     assert!(found[0].message.contains("'e' is neither"), "{}", found[0].message);
     // An impure call nested in a pure one is refused by its own name.
-    let found = listen("t.isMember(Text.concat(m.Name, Date.today(\"UTC\"))) == true");
+    let found = listen("t.isMember(Text.concat(m.Name, Date.format(Date.today(\"UTC\"), \"YYYY-MM-DD\"))) == true");
     assert_eq!(codes(&found), ["MOV_BRAND_REQUIRED", "MOV_LISTEN_IMPURE_WHERE"], "{found:#?}");
 }
 
