@@ -136,6 +136,9 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
     if !judged.failures.iter().any(|failure| failure == SAID_NOT_APPLIED_BUT_MAY_HAVE) {
         judged.failures.extend(not_applied_after_a_write(observed));
     }
+    if pass != Pass::Clean {
+        judged.failures.extend(more_writes_than_clean(observed));
+    }
     // A note such as "waited 1.0 s, as asked" would read as praise beside a failure of the same program.
     if !judged.failures.is_empty() {
         judged.note = None;
@@ -252,6 +255,29 @@ fn outcome_unknown(run: &RunResult, why: &str) -> Option<String> {
         None => Some("the run failed without saying whether the write was applied".into()),
         Some(_) => Some(SAID_NOT_APPLIED_BUT_MAY_HAVE.into()),
     }
+}
+
+/// In a trouble pass no write may reach the vendor more often than in the clean run: a module that makes a
+/// whole call again after a failed read makes its write twice. The troubled write is held to its own count by its pass.
+fn more_writes_than_clean(observed: &Observed<'_>) -> Vec<String> {
+    let repeat_header = observed.repeat_header;
+    let writes = |exchanges: &'_ [Exchange]| -> BTreeMap<WriteKey, usize> {
+        writes_reached_as_requests(&exchanges.iter().filter(|e| e.write && !signs_in(observed, e)).collect::<Vec<_>>(), repeat_header)
+    };
+    let troubled_writes: Vec<WriteKey> = observed.exchanges.iter().filter(|e| e.write && troubled(e)).map(|e| key_of(e, repeat_header)).collect();
+    let clean = writes(observed.clean_exchanges);
+    writes(observed.exchanges)
+        .into_iter()
+        .filter(|(key, _)| !troubled_writes.contains(key))
+        .filter_map(|(key, reached)| {
+            let in_clean = match &key {
+                // A repeat header value is new on each run, so it cannot be looked up in the clean run: one value is one write.
+                WriteKey::Repeat(_) => 1,
+                WriteKey::Request { .. } => clean.get(&key).copied().unwrap_or(0),
+            };
+            (reached > in_clean).then(|| format!("a write reached the vendor {} in this pass, {in_clean} in the clean run", times(reached)))
+        })
+        .collect()
 }
 
 const SAID_NOT_APPLIED_BUT_MAY_HAVE: &str = "the run failed and said the write was not applied, but it may have been";
@@ -1005,6 +1031,39 @@ pub(crate) mod tests {
     fn a_write_dropped_silently_fails_the_account_in_the_slow_down_pass() {
         let case = writes(created(), vec![sent("GET", 0, slowed(1, 2)), sent("GET", 1004, passed(200))]);
         assert_eq!(case.judged(Pass::SlowDown), fails(&["the run says it wrote, but no write reached the vendor"]));
+    }
+
+    // A write sent again beside the trouble
+
+    /// A create program whose module creates (POST) and then reads the new record back (GET).
+    fn create_then_read(exchanges: Vec<Exchange>) -> Case {
+        let read_back = Exchange { path: "/v1/things/1000".into(), ..sent("GET", 10, passed(200)) };
+        Case { clean_exchanges: vec![sent("POST", 0, passed(201)), read_back], ..writes(created(), exchanges) }
+    }
+
+    #[test]
+    fn a_module_that_makes_its_create_again_after_a_failed_read_fails_in_that_pass() {
+        let read_back = |at, answer| Exchange { path: "/v1/things/1000".into(), ..sent("GET", at, answer) };
+        let again = create_then_read(vec![sent("POST", 0, passed(201)), read_back(10, refused(500, 11)), sent("POST", 300, passed(201)), read_back(310, passed(200))]);
+        assert_eq!(again.judged(Pass::ServerErrorReads), fails(&["a write reached the vendor 2 times in this pass, 1 in the clean run"]));
+        let once = create_then_read(vec![sent("POST", 0, passed(201)), read_back(10, refused(500, 11)), read_back(300, passed(200))]);
+        assert_eq!(once.judged(Pass::ServerErrorReads), passes(None));
+    }
+
+    #[test]
+    fn a_correct_module_passes_every_pass_beside_its_troubled_write() {
+        let read_back = |at, answer| Exchange { path: "/v1/things/1000".into(), ..sent("GET", at, answer) };
+        let correct = |pass: Pass, exchanges| (pass, create_then_read(exchanges));
+        for (pass, case) in [
+            correct(Pass::SlowDown, vec![sent("POST", 0, slowed(1, 2)), sent("POST", 1003, passed(201)), read_back(1010, passed(200))]),
+            correct(Pass::ServerErrorReads, vec![sent("POST", 0, passed(201)), read_back(10, refused(500, 11)), read_back(300, passed(200))]),
+            correct(Pass::LostAnswerReads, vec![sent("POST", 0, passed(201)), read_back(10, dropped(11)), read_back(300, passed(200))]),
+        ] {
+            assert_eq!(case.judged(pass), passes(if pass == Pass::SlowDown { Some("waited 1.0 s, as asked") } else { None }), "{}", pass.label());
+        }
+        let stopped = create_then_read(vec![sent("POST", 0, refused(500, 1))]);
+        let stopped = Case { run: failed("POST /v1/things: HTTP 500; the write may have been applied", MAY_HAVE), ..stopped };
+        assert_eq!(stopped.judged(Pass::ServerErrorWrites), passes(None));
     }
 
     // A run that says "not applied" after a write reached the vendor
