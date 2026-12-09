@@ -1069,6 +1069,33 @@ fn a_wait_s_where_evaluates_each_conversion_on_each_arrival() {
     }
 }
 
+/// 0.17's concat takes text: in a wait's WHERE the rewritten concat
+/// (`Number.toText` around the number) is judged on each arrival as the old
+/// concat of the number was (evaluated here as the run evaluates a WHERE;
+/// this release's checker refuses the old program), and the wait binds the
+/// same arrival.
+#[test]
+fn a_wait_s_rewritten_concat_takes_the_arrival_the_old_one_took() {
+    let filter = "Text.concat(\"n\", Number.toText(Text.length(r.Body))) == \"n16\"";
+    let body = format!("  t = write game-[:tickets]-> {{ Subject: monster.Name }}\n  r = await new t-[r:Reply WHERE {filter}]->\n  write game-[:notes]-> {{ Title: r.Body }}\n");
+    let source = movement("", &body);
+    assert_eq!(errors(&source), vec![]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let arrivals = ["soon", "2026-03-12 10:00"];
+    for (n, text) in arrivals.iter().enumerate() {
+        parks.landing_as_it_opens.push((format!("reply-{}", n + 1), (*text).into()));
+    }
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source))));
+    assert_eq!(ran.parked_address, None);
+    assert_eq!(titles(&world), vec!["2026-03-12 10:00"]);
+    let old: Vec<(String, bool)> = arrivals
+        .iter()
+        .enumerate()
+        .map(|(n, text)| (format!("reply-{}", n + 1), super::text_joined::evaluated("Text.concat(\"n\", Text.length(body)) == \"n16\"", serde_json::json!({ "body": text })) == serde_json::json!(true)))
+        .collect();
+    assert_eq!(parks.waits[0].noted, old);
+}
+
 /// A plugin that answers whether `q` is on the guild's roll of slayers.
 struct Roll {
     slayers: Vec<&'static str>,

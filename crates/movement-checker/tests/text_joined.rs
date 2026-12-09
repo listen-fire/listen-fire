@@ -419,11 +419,14 @@ fn inside_walk_brackets() {
         let found = told(&source);
         assert_eq!(found.len(), 1, "{place}: {found:#?}");
         let d = &found[0];
-        assert_eq!(
-            d.message,
-            "Text.join takes a list of text, and this list's members are numbers: inside walk brackets no function can write them as text, so test the list after the walk instead",
-            "{place}"
-        );
+        // Where the host judges the WHERE, what testing the list elsewhere
+        // changes; no form written there writes the members as text.
+        let instead = match place {
+            "listen" => "; in a listen's head the test decides which arrivals start a run, and tested in the block instead every arrival starts one",
+            "await" => "; in a wait's head the test decides which arrival the wait takes, and tested after the wait it takes the first, whatever its list holds",
+            _ => ", so test the list after the walk instead",
+        };
+        assert_eq!(d.message, format!("Text.join takes a list of text, and this list's members are numbers: inside walk brackets no function can write them as text{instead}"), "{place}");
         assert!(d.fix.is_none(), "{place}");
     }
     // Asked exactly where the fix stops the WHERE being handed to the

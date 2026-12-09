@@ -137,6 +137,9 @@ pub type IsBound<'b> = dyn Fn(&str) -> bool + 'b;
 pub struct Names<'n> {
     pub builtin: &'n IsBuiltin<'n>,
     pub bound: &'n IsBound<'n>,
+    /// The walk a block head is, and which of its hops' WHEREs the host
+    /// judges on each arrival; `None` outside a head.
+    pub head: Option<(*const MExpr, crate::families::calls::JudgedHops)>,
 }
 
 fn is_list(kind: Option<ValueKind>) -> bool {
@@ -157,6 +160,9 @@ struct WalkScope {
     hop: Option<WalkTo>,
     /// The WHERE these brackets hold, as written.
     where_: Option<At>,
+    /// How the host judges that WHERE on each arrival: every hop's of a
+    /// listen's head (`All`), the last hop's of a wait's (`Last`).
+    judged: Option<crate::families::calls::JudgedHops>,
 }
 
 impl WalkScope {
@@ -193,7 +199,14 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
                 },
                 _ => (root.clone(), Vec::new()),
             };
-            for hop in hops {
+            let head = read.1.head.filter(|(walk, _)| std::ptr::eq(*walk, e)).map(|(_, judged)| judged);
+            for (index, hop) in hops.iter().enumerate() {
+                use crate::families::calls::JudgedHops;
+                scope.judged = match head {
+                    Some(JudgedHops::All) => Some(JudgedHops::All),
+                    Some(JudgedHops::Last) if index + 1 == hops.len() => Some(JudgedHops::Last),
+                    _ => None,
+                };
                 prefix.push(movement_parser::tree::Hop { where_: None, order_by: None, limit: None, ..hop.clone() });
                 let to_here = MExpr::Path { root: base_root.clone(), hops: prefix.clone(), at: *at };
                 if let Some(alias) = &hop.alias {
@@ -584,7 +597,7 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
             Respelled::No | Respelled::List => continue,
             Respelled::TextMembers => {
                 if let Some(ValueKind::Joined { members, may_be_absent }) = read(arg, Reading::JoinedMembers { walk_values: walk.is_none() }, kind_of) {
-                    let call = JoinCall { src, at: *at, callee: callee.at(), list: arg, start: argument_start(src, (callee.at(), *at), args, index), may_be_absent, in_brackets: walk.is_some(), param, quoted };
+                    let call = JoinCall { src, at: *at, callee: callee.at(), list: arg, start: argument_start(src, (callee.at(), *at), args, index), may_be_absent, in_brackets: walk.map(|scope| scope.judged), param, quoted };
                     found.extend(joined_as_text(&callee_said, &members, &call));
                 }
                 continue;
@@ -660,7 +673,9 @@ struct JoinCall<'c> {
     /// The list itself may be absent: it is mapped as `xs ?? []`, since
     /// `map` of nothing fails the run where the join answered empty text.
     may_be_absent: bool,
-    in_brackets: bool,
+    /// Inside walk brackets, and how the host judges their WHERE where it
+    /// is a block head's (`WalkScope::judged`).
+    in_brackets: Option<Option<crate::families::calls::JudgedHops>>,
     param: Option<&'static str>,
     quoted: bool,
 }
@@ -693,8 +708,16 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
         Some(change) => (format!("{message}; {change}"), false),
         None => (message, true),
     };
-    if call.in_brackets {
-        return refuse(format!("{lead} {what}: inside walk brackets no function can write them as text, so test the list after the walk instead"), None);
+    // No closure is written inside walk brackets. Where the host judges
+    // the WHERE, testing the list after it changes what the head decides.
+    if let Some(judged) = call.in_brackets {
+        use crate::families::calls::JudgedHops;
+        let instead = match judged {
+            Some(JudgedHops::All) => "; in a listen's head the test decides which arrivals start a run, and tested in the block instead every arrival starts one",
+            Some(JudgedHops::Last) => "; in a wait's head the test decides which arrival the wait takes, and tested after the wait it takes the first, whatever its list holds",
+            Some(JudgedHops::None) | None => ", so test the list after the walk instead",
+        };
+        return refuse(format!("{lead} {what}: inside walk brackets no function can write them as text{instead}"), None);
     }
     // No `map` takes a walk read for a field: its records are mapped.
     if members.walk_read {
@@ -1068,7 +1091,9 @@ impl Checker<'_> {
     /// current-spelling call given the wrong kind refused, in a slot or a
     /// block head (read through its probe, `raw`). `parsed` is the text
     /// `tree` was parsed from (what it lowers against).
-    pub fn check_typed_spelling(&mut self, tree: &MExpr, (raw, parsed): (&str, &str), place: TreeAt, scope: ScopeId) {
+    /// `head` is the walk a block head is and which of its WHEREs the host
+    /// judges (`Names::head`).
+    pub fn check_typed_spelling(&mut self, tree: &MExpr, (raw, parsed): (&str, &str), place: TreeAt, scope: ScopeId, head: Option<(*const MExpr, crate::families::calls::JudgedHops)>) {
         if self.type_only > 0 {
             return;
         }
@@ -1125,7 +1150,7 @@ impl Checker<'_> {
             };
             let builtin = |written: &str| matches!(self.resolve_callee(written, scope), Callee::Builtin { .. });
             let bound = |name: &str| self.binds(scope, name);
-            typed_spellings(tree, raw, &mut kind_of, &Names { builtin: &builtin, bound: &bound })
+            typed_spellings(tree, raw, &mut kind_of, &Names { builtin: &builtin, bound: &bound, head })
         };
         for f in found {
             let span = place.extent_of(f.at).unwrap_or_else(|| place.span_of(f.at));

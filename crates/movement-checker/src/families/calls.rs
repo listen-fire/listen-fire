@@ -1427,7 +1427,7 @@ impl Checker<'_> {
     pub fn check_slot_expression(&mut self, slot: &ExprSlot, scope: ScopeId, write_field: bool) {
         let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
         let written = self.written_text(slot).to_string();
-        self.check_typed_spelling(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope);
+        self.check_typed_spelling(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope, None);
         self.check_walk_fields(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope);
         self.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(slot), None), scope, write_field);
     }
@@ -1444,7 +1444,7 @@ impl Checker<'_> {
         let at_ = TreeAt::Head { head, probe_len: probe.encode_utf16().count() };
         // The head's hops are judged as a walk's in a slot: a field read off
         // a hop's record is typed as that record's.
-        self.check_typed_spelling(&tree, (probe, probe), at_, scope);
+        self.check_typed_spelling(&tree, (probe, probe), at_, scope, walk.map(|walk| (walk, judged)));
         self.check_walk_fields(&tree, (probe, probe), at_, scope);
         let walk = walk.map(|walk| HeadAt { walk, judged });
         self.visit_expression_tree(&tree, Within::default(), (at_, walk), scope, false);
