@@ -233,12 +233,12 @@ impl External {
         }
     }
 
-    fn points_at(&self, module: &str) -> bool {
+    pub fn points_at(&self, module: &str) -> bool {
         self.manifest.component.as_deref() == Some(module)
     }
 
     /// Its folder's name under the externals folder.
-    fn folder(&self) -> String {
+    pub fn folder(&self) -> String {
         self.dir.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }
 

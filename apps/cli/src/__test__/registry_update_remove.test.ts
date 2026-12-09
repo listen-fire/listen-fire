@@ -1,0 +1,294 @@
+// `listen-fire update` and `listen-fire remove` end to end: the real binary against a
+// container registry in memory (fake_registry.ts). Each test makes a project with `add`,
+// then moves the registry on and updates or removes.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+import { PROTOCOL_MINOR } from 'engine-contracts';
+
+import { lf as lfNow } from './example';
+import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
+import { lf } from './interactive';
+
+const REPOSITORY = 'listen-fire/modules/airtable';
+const OTHER_REPOSITORY = 'listen-fire/modules/other';
+
+const sha = (bytes: Buffer): string => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const wasmOf = (version: string): Buffer => Buffer.from(`\0asm airtable component bytes ${version}`);
+
+function component(version: string, fields: Record<string, unknown> = {}, name = '@lf/airtable'): PushedEntry {
+  return { manifest: { name, version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: ['api.airtable.com'], ...fields }, wasm: wasmOf(`${name} ${version}`) };
+}
+
+const opened: FakeRegistry[] = [];
+after(async () => {
+  await Promise.all(opened.map((r) => r.close()));
+});
+
+async function registry(): Promise<FakeRegistry> {
+  const started = await startFakeRegistry();
+  opened.push(started);
+  return started;
+}
+
+interface Project {
+  dir: string;
+  env: Record<string, string>;
+  fake: FakeRegistry;
+}
+
+function project(fake: FakeRegistry): Project {
+  const parent = mkdtempSync(join(tmpdir(), 'lf-registry-update-'));
+  assert.equal(lfNow(parent, 'init', 'proj').code, 0);
+  return { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') } };
+}
+
+async function add(at: Project, asked: string): Promise<void> {
+  const run = await lf(at.dir, ['add', asked, '--yes'], { env: at.env }).done;
+  assert.equal(run.code, 0, run.out);
+}
+
+/** A project that has run `add @lf/airtable` with no version, against a registry holding `version`. */
+async function added(fake: FakeRegistry, version = '0.14.0'): Promise<Project> {
+  fake.push(REPOSITORY, version, component(version));
+  const at = project(fake);
+  await add(at, '@lf/airtable');
+  return at;
+}
+
+async function update(at: Project, ...args: string[]): Promise<{ code: number; out: string }> {
+  return lf(at.dir, ['update', ...args], { env: at.env }).done;
+}
+
+async function remove(at: Project, ...args: string[]): Promise<{ code: number; out: string }> {
+  return lf(at.dir, ['remove', ...args], { env: at.env }).done;
+}
+
+function fileRequests(fake: FakeRegistry): string[] {
+  return fake.requests.filter((r) => r.path.includes('/blobs/') || r.path.startsWith('/hop/')).map((r) => r.path);
+}
+
+function lockText(dir: string): string {
+  return readFileSync(join(dir, 'lf.lock'), 'utf8');
+}
+
+function lockOf(dir: string): { modules: Record<string, Record<string, unknown>> } {
+  return JSON.parse(lockText(dir));
+}
+
+function lockedVersion(dir: string, name = '@lf/airtable'): unknown {
+  return lockOf(dir).modules[name]?.version;
+}
+
+test('update moves a module to the newest version in its range', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  assert.equal(lockOf(at.dir).modules['@lf/airtable']?.range, '0.14');
+  fake.push(REPOSITORY, '0.14.3', component('0.14.3'));
+  fake.push(REPOSITORY, '0.15.0', component('0.15.0'));
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable: 0\.14\.0 to 0\.14\.3$/m);
+  const pinned = lockOf(at.dir).modules['@lf/airtable'];
+  assert.equal(pinned?.version, '0.14.3');
+  assert.equal(pinned?.range, '0.14');
+  assert.equal(pinned?.checksum, sha(wasmOf('@lf/airtable 0.14.3')));
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')), wasmOf('@lf/airtable 0.14.3'));
+  assert.equal(JSON.parse(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/lf-module.json'), 'utf8')).version, '0.14.3');
+  assert.equal(lfNow(at.dir, 'check').code, 0);
+});
+
+test('update with nothing newer says so', async () => {
+  const fake = await registry();
+  const at = await added(fake, '0.14.3');
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable: 0\.14\.3, the newest in 0\.14$/m);
+  assert.equal(lockText(at.dir), before);
+});
+
+test('update --dry-run changes nothing', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  fake.push(REPOSITORY, '0.14.3', component('0.14.3'));
+  const before = lockText(at.dir);
+  const files = fileRequests(fake).length;
+  const run = await update(at, '--dry-run');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable: would go from 0\.14\.0 to 0\.14\.3$/m);
+  assert.equal(lockText(at.dir), before);
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')), wasmOf('@lf/airtable 0.14.0'));
+  assert.equal(fileRequests(fake).length, files, 'no file fetched');
+});
+
+test('update stops at a version that reaches a new host', async () => {
+  const fake = await registry();
+  const at = await added(fake, '0.14.3');
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { reaches: ['api.airtable.com', 'api2.airtable.com'] }));
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      '@lf/airtable 0.14.4 may send requests to hosts 0.14.3 could not: api2.airtable.com. It was not updated. To take it, run listen-fire add @lf/airtable@0.14.4, which shows what it may reach and asks. (UPDATE_NEW_HOSTS)',
+    ),
+    run.out,
+  );
+  assert.equal(lockText(at.dir), before);
+  assert.equal(lockedVersion(at.dir), '0.14.3');
+});
+
+test('update stops at a version whose protocol this listen-fire does not speak', async () => {
+  const fake = await registry();
+  const at = await added(fake, '0.14.3');
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { protocolMinor: PROTOCOL_MINOR + 1 }));
+  const files = fileRequests(fake).length;
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('(MODULE_PROTOCOL_UNSPOKEN)'), run.out);
+  assert.ok(run.out.includes(`speaks 2.0 to 2.${PROTOCOL_MINOR}`), run.out);
+  assert.equal(lockedVersion(at.dir), '0.14.3');
+  assert.equal(fileRequests(fake).length, files, 'no file request for 0.14.4');
+});
+
+test('update of an exact pin never moves it', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.0', component('0.14.0'));
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = project(fake);
+  await add(at, '@lf/airtable@0.14.0');
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable: 0\.14\.0, the newest in 0\.14\.0$/m);
+  assert.equal(lockText(at.dir), before);
+});
+
+test('update of a module not in lf.lock is refused', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  const before = lockText(at.dir);
+  const run = await update(at, '@acme/crm');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('@acme/crm is not in lf.lock. (MODULE_NOT_IN_LOCK)'), run.out);
+  assert.equal(lockText(at.dir), before);
+});
+
+test('update of a lock whose @lf/ entry names another source is refused before any request', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  const lock = lockOf(at.dir);
+  const entry = lock.modules['@lf/airtable'];
+  assert.ok(entry !== undefined);
+  entry.source = `${fake.address}/acme/airtable`;
+  writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify(lock, null, 2)}\n`);
+  const requests = fake.requests.length;
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('(MODULE_NAME_RESERVED)'), run.out);
+  assert.equal(fake.requests.length, requests);
+});
+
+test('update of two modules where one stops moves the other and exits 1', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.0', component('0.14.0'));
+  fake.push(OTHER_REPOSITORY, '0.3.0', component('0.3.0', {}, '@lf/other'));
+  const at = project(fake);
+  await add(at, '@lf/airtable');
+  await add(at, '@lf/other');
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  fake.push(OTHER_REPOSITORY, '0.3.1', component('0.3.1', { reaches: ['api.airtable.com', 'elsewhere.example.com'] }, '@lf/other'));
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /^@lf\/airtable: 0\.14\.0 to 0\.14\.1$/m);
+  assert.ok(run.out.includes('(UPDATE_NEW_HOSTS)'), run.out);
+  assert.equal(lockedVersion(at.dir), '0.14.1');
+  assert.equal(lockedVersion(at.dir, '@lf/other'), '0.3.0');
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')), wasmOf('@lf/airtable 0.14.1'));
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/other/module.wasm')), wasmOf('@lf/other 0.3.0'));
+});
+
+test('remove takes a module out of lf-modules and lf.lock', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  const run = await remove(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^removed @lf\/airtable 0\.14\.0 from lf-modules\/ and lf\.lock$/m);
+  assert.equal(existsSync(join(at.dir, 'lf-modules/@lf/airtable')), false);
+  assert.deepEqual(lockOf(at.dir).modules, {});
+});
+
+test('remove of a module not in lf.lock is refused', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  const run = await remove(at, '@acme/crm');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('@acme/crm is not in lf.lock. (MODULE_NOT_IN_LOCK)'), run.out);
+  assert.ok(existsSync(join(at.dir, 'lf-modules/@lf/airtable/lf-module.json')));
+});
+
+test('remove of a module whose folder is a link is refused, and the link target is left alone', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  const outside = mkdtempSync(join(tmpdir(), 'lf-registry-outside-'));
+  writeFileSync(join(outside, 'keep.txt'), 'mine');
+  const folder = join(at.dir, 'lf-modules/@lf/airtable');
+  rmSync(folder, { recursive: true });
+  symlinkSync(outside, folder);
+  const before = lockText(at.dir);
+  const run = await remove(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('lf-modules/@lf/airtable is a link.'), run.out);
+  assert.ok(run.out.includes('(MODULE_FOLDER_LINKED)'), run.out);
+  assert.deepEqual(readdirSync(outside), ['keep.txt']);
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'mine');
+  assert.equal(lockText(at.dir), before);
+});
+
+test('remove hands a settings file back to the bundled module', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  const settings = join(at.dir, 'externals/airtable/lf-external.yaml');
+  mkdirSync(dirname(settings), { recursive: true });
+  writeFileSync(settings, 'name: airtable\ncomponent: "@lf/airtable"\n');
+  const run = await remove(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^removed @lf\/airtable 0\.14\.0 from lf-modules\/ and lf\.lock$/m);
+  assert.match(run.out, /^externals\/airtable still names @lf\/airtable, so it runs the version bundled with this listen-fire$/m);
+  const modules = process.env.LF_MODULES_DIR;
+  if (modules === undefined || !existsSync(join(modules, 'airtable/dist/airtable.wasm'))) {
+    console.log('skipped: check of a program using the bundled module (modules/airtable/dist/airtable.wasm is not built)');
+    return;
+  }
+  assert.equal(lfNow(at.dir, 'check').code, 0);
+});
+
+test('remove of a module a settings file names, with nothing bundled, says to add it again', async () => {
+  const fake = await registry();
+  fake.push('listen-fire/modules/nonesuch', '0.1.0', component('0.1.0', {}, '@lf/nonesuch'));
+  const at = project(fake);
+  await add(at, '@lf/nonesuch');
+  const settings = join(at.dir, 'externals/nonesuch/lf-external.yaml');
+  mkdirSync(dirname(settings), { recursive: true });
+  writeFileSync(settings, 'name: nonesuch\ncomponent: "@lf/nonesuch"\n');
+  const run = await remove(at, '@lf/nonesuch');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^externals\/nonesuch still names @lf\/nonesuch, and this listen-fire bundles no such module: add it again, or delete externals\/nonesuch$/m);
+});
+
+test('update --json and remove --json are refused by name', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  const updated = await update(at, '--json');
+  assert.notEqual(updated.code, 0, updated.out);
+  assert.ok(updated.out.includes('listen-fire update has no --json form yet. Leave out --json; an agent reads lf.lock.'), updated.out);
+  const removed = await remove(at, '@lf/airtable', '--json');
+  assert.notEqual(removed.code, 0, removed.out);
+  assert.ok(removed.out.includes('listen-fire remove has no --json form yet. Leave out --json; an agent reads lf.lock.'), removed.out);
+  assert.ok(existsSync(join(at.dir, 'lf-modules/@lf/airtable')));
+});

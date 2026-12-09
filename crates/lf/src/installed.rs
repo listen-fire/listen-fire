@@ -251,7 +251,6 @@ impl Locked {
         })
     }
 
-    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     fn to_value(&self) -> Value {
         let mut entry = Map::new();
         if let Some(checksum) = &self.checksum {
@@ -312,7 +311,6 @@ impl Lock {
     }
 
     /// Keys sort because serde_json's maps do (its `preserve_order` is off).
-    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn to_text(&self) -> String {
         let modules: Map<String, Value> = self
             .modules
@@ -330,7 +328,6 @@ impl Lock {
 
     /// A reader only ever sees a whole `lf.lock`: the text goes to a partial
     /// file beside it, which is renamed into place.
-    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn write(&self, root: &Path) -> Result<(), String> {
         let partial = root.join(LOCK_PARTIAL_FILE);
         std::fs::write(&partial, self.to_text()).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
@@ -713,7 +710,6 @@ pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<Strin
 }
 
 /// Removes a module's folder, and its scope folder when that is left empty.
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 fn remove_module_folder(root: &Path, name: &str) -> std::io::Result<()> {
     let dir = module_dir(root, name);
     match std::fs::remove_dir_all(&dir) {
@@ -728,7 +724,6 @@ fn remove_module_folder(root: &Path, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     let mut lock = Lock::read(root)?.unwrap_or_default();
     let Some(removed) = lock.modules.remove(name) else {
@@ -741,6 +736,29 @@ pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     lock.write(root).map_err(failed)?;
     remove_module_folder(root, name).map_err(|e| failed(e.to_string()))?;
     Ok(removed)
+}
+
+pub struct Removing<'a> {
+    pub name: &'a str,
+    pub out: &'a mut dyn std::io::Write,
+}
+
+/// `listen-fire remove`: the module's folder and lock entry go; credentials are not touched.
+/// A settings file that still names the module is said so, since it now runs another file.
+pub fn remove_command(project: &crate::project::Project, removing: Removing<'_>) -> Result<i32, String> {
+    let Removing { name, out } = removing;
+    let removed = remove_module(&project.root, name)?;
+    let mut say = |text: String| writeln!(out, "{text}").map_err(|e| e.to_string());
+    say(format!("removed {name} {} from {MODULES_DIR}/ and {LOCK_FILE}", shown(&removed.version)))?;
+    for external in crate::externals::scan_externals(project)?.iter().filter(|external| external.points_at(name)) {
+        let folder = shown(&external.folder());
+        say(if crate::externals::ships_component(name) {
+            format!("externals/{folder} still names {name}, so it runs the version bundled with this listen-fire")
+        } else {
+            format!("externals/{folder} still names {name}, and this listen-fire bundles no such module: add it again, or delete externals/{folder}")
+        })?;
+    }
+    Ok(0)
 }
 
 #[cfg(test)]

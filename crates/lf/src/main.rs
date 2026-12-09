@@ -208,7 +208,6 @@ pub(crate) use module_wire::{json, obj};
 use std::path::PathBuf;
 
 /// `add`, `install`, `update` and `remove` are read by a person; an agent reads lf.lock.
-#[cfg(feature = "registry")]
 fn no_json_form(command: &str) -> String {
     format!("listen-fire {command} has no --json form yet. Leave out --json; an agent reads lf.lock.")
 }
@@ -471,6 +470,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             return Err(format!("unknown option \"{flag}\""));
         }
     }
+    // Only `update` and the commands that fire a program have a dry run; `remove` must not delete when asked for one.
+    if args.dry_run && matches!(args.command.as_deref(), Some("add" | "install" | "remove")) {
+        return Err("unknown option \"--dry-run\"".to_string());
+    }
     Ok(args)
 }
 
@@ -723,6 +726,23 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             }
             _ => {
                 eprintln!("usage: listen-fire add <module>[@<version>] [--yes]");
+                Ok(2)
+            }
+        },
+        #[cfg(feature = "registry")]
+        "update" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("update")),
+            [] | [_] => install_cmd::update(&load()?, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, out: &mut out }).await,
+            _ => {
+                eprintln!("usage: listen-fire update [<module>] [--dry-run]");
+                Ok(2)
+            }
+        },
+        "remove" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("remove")),
+            [name] => installed::remove_command(&load()?, installed::Removing { name, out: &mut out }),
+            _ => {
+                eprintln!("usage: listen-fire remove <module>");
                 Ok(2)
             }
         },

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::path::Path;
 
 use semver::Version;
 
@@ -14,7 +15,7 @@ use crate::installed::{installed_modules, place_module, remove_partials, remove_
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::protocol::SPEAKS_MINOR;
-use crate::registry::{is_digest, lf_address, pick, range_of, Address, Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
+use crate::registry::{is_digest, lf_address, pick, range_of, Address, Asked, Client, Entry, FetchFailure, Mismatch, Range, Reference, Wanted};
 
 /// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
 const SPEAKS_MAJOR: u64 = 2;
@@ -143,18 +144,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         }
         .into());
     }
-    // Everything the lock supplies is checked before the first request: its text becomes URLs, paths and output,
-    // and it arrives in pull requests.
-    let base = registry_base();
-    let pinned = installed_modules(&project.root)?
-        .into_iter()
-        .map(|module| {
-            let at = pinned_source(&module)?;
-            check_name_is_not_reserved(&module.name, &at, base.as_deref())?;
-            check_lock_entry(&module)?;
-            Ok((module, at))
-        })
-        .collect::<Result<Vec<_>, Refusal>>()?;
+    let pinned = pinned_modules(&project.root)?;
     let mut client = Client::new();
     for (module, at) in &pinned {
         let Installed { name, locked, .. } = module;
@@ -178,6 +168,143 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         lock.write(&project.root)?;
     }
     Ok(0)
+}
+
+pub struct Updating<'a> {
+    /// The one module to update; `None` is every module in the lock.
+    pub only: Option<&'a str>,
+    pub dry_run: bool,
+    pub out: &'a mut dyn Write,
+}
+
+/// Moves each module, or the one named, to the newest version inside the range its lock entry allows.
+/// A module that cannot move prints why and stays as it is; the others go on, and the exit is 1.
+pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, String> {
+    let Updating { only, dry_run, out } = updating;
+    let Some(mut lock) = Lock::read(&project.root)? else {
+        return Err(match only {
+            Some(name) => not_in_lock(name),
+            None => Refusal {
+                code: "LOCK_MISSING",
+                message: format!("there is no {LOCK_FILE} in {}. Add a module first: listen-fire add <module>", project.root.display()),
+            },
+        }
+        .into());
+    };
+    if let Some(name) = only.filter(|name| !lock.modules.contains_key(*name)) {
+        return Err(not_in_lock(name).into());
+    }
+    // Each entry is checked, its range too, before the first request.
+    let pinned = pinned_modules(&project.root)?
+        .into_iter()
+        .filter(|(module, _)| only.is_none_or(|name| module.name == name))
+        .map(|(module, at)| {
+            let range = Range::parse(&module.locked.range)
+                .map_err(|_| lock_unreadable(format!("{} has a \"range\" that is not a version range ({})", module.name, shown(&module.locked.range))))?;
+            Ok((module, at, range))
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let mut client = Client::new();
+    let mut moved = false;
+    let mut stopped = false;
+    for (module, at, range) in &pinned {
+        match update_one(project, &mut client, UpdateOne { module, at, range, dry_run }).await {
+            Ok(Updated::Newest) => line(out, &format!("{}: {}, the newest in {}", module.name, module.locked.version, range.text()))?,
+            Ok(Updated::Moved { to, locked }) => {
+                let from = &module.locked.version;
+                if dry_run {
+                    line(out, &format!("{}: would go from {from} to {to}", module.name))?;
+                } else {
+                    line(out, &format!("{}: {from} to {to}", module.name))?;
+                    lock.modules.insert(module.name.clone(), locked);
+                    moved = true;
+                }
+            }
+            Err(refusal) => {
+                line(out, &refusal.to_string())?;
+                stopped = true;
+            }
+        }
+    }
+    if moved {
+        lock.write(&project.root)?;
+    }
+    Ok(i32::from(stopped))
+}
+
+fn not_in_lock(name: &str) -> Refusal {
+    Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{} is not in {LOCK_FILE}.", shown(name)) }
+}
+
+enum Updated {
+    Newest,
+    /// `locked` is the entry to keep once the module's folder holds the new version.
+    Moved { to: String, locked: Locked },
+}
+
+struct UpdateOne<'a> {
+    module: &'a Installed,
+    at: &'a Address,
+    range: &'a Range,
+    dry_run: bool,
+}
+
+async fn update_one(project: &Project, client: &mut Client, one: UpdateOne<'_>) -> Result<Updated, Refusal> {
+    let UpdateOne { module, at, range, dry_run } = one;
+    let Installed { name, locked, .. } = module;
+    let tags = client.tags(at).await?;
+    let Some(picked) = pick(&tags, Some(range)) else {
+        return Err(no_such_version(at, Some(range.text()), &tags));
+    };
+    // A version in `check_lock_entry`'s sense: proven by `pinned_source`.
+    let held = Version::parse(&locked.version).map_err(|_| lock_unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))))?;
+    // The registry withdrawing the locked version's successors is no reason to go back.
+    if picked <= held {
+        return Ok(Updated::Newest);
+    }
+    let version = picked.to_string();
+    let entry = client.entry(Reference { at, reference: &version }).await.map_err(|failure| match failure {
+        FetchFailure::Refused(refusal) => refusal,
+        FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &version, named_by: NamedBy::RegistryEntry }),
+    })?;
+    check_entry(&entry, EntryCheck { at, name: Some(name), version: &version })?;
+    let held_manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| lock_unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+    let known = reaches_of(&held_manifest.runs);
+    let new_hosts: Vec<&str> = reaches_of(&entry.manifest.runs).iter().map(String::as_str).filter(|host| !known.iter().any(|k| k == host)).collect();
+    if !new_hosts.is_empty() {
+        return Err(Refusal {
+            code: "UPDATE_NEW_HOSTS",
+            message: format!(
+                "{name} {version} may send requests to hosts {} could not: {}. It was not updated. To take it, run listen-fire add {name}@{version}, which shows what it may reach and asks.",
+                locked.version,
+                new_hosts.join(", ")
+            ),
+        });
+    }
+    let manifest = serde_json::from_str(&entry.manifest_text).map_err(|_| Refusal {
+        code: "MODULE_ENTRY_UNREADABLE",
+        message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
+    })?;
+    let updated = Locked { version: version.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), manifest, ..locked.clone() };
+    if !dry_run {
+        fetch_and_place(project, Fetching { client, at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
+    }
+    Ok(Updated::Moved { to: version, locked: updated })
+}
+
+/// Every lock entry with the address it names, all checked before the first request: the lock's text
+/// becomes URLs, paths and output, and it arrives in pull requests.
+fn pinned_modules(root: &Path) -> Result<Vec<(Installed, Address)>, Refusal> {
+    let base = registry_base();
+    installed_modules(root)?
+        .into_iter()
+        .map(|module| {
+            let at = pinned_source(&module)?;
+            check_name_is_not_reserved(&module.name, &at, base.as_deref())?;
+            check_lock_entry(&module)?;
+            Ok((module, at))
+        })
+        .collect()
 }
 
 fn lock_unreadable(what: String) -> Refusal {
@@ -252,13 +379,17 @@ fn entry_matches_lock(module: &Installed, entry: &Entry, at: &Address) -> Result
     Ok(())
 }
 
+fn reaches_of(runs: &Runs) -> &[String] {
+    match runs {
+        Runs::Component { reaches } | Runs::Remote { reaches, .. } => reaches.as_slice(),
+        Runs::Mcp { .. } => &[],
+    }
+}
+
 /// What a person reads before anything is fetched: the module, where from, and every host it may reach.
 fn reach_lines(entry: &Entry, at: &Address) -> Vec<String> {
     let manifest = &entry.manifest;
-    let reaches = match &manifest.runs {
-        Runs::Component { reaches } | Runs::Remote { reaches, .. } => reaches.as_slice(),
-        Runs::Mcp { .. } => &[],
-    };
+    let reaches = reaches_of(&manifest.runs);
     let hosts = if reaches.is_empty() { "It may send requests to no host of its own.".to_string() } else { format!("It may send requests to: {}", reaches.join(", ")) };
     vec![
         format!("{} {}, from {at}", manifest.name, manifest.version),
