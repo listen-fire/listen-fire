@@ -182,6 +182,23 @@ test('publish refuses a version the registry already has, and sends nothing', as
   assert.deepEqual(kinds(fake, after), ['HEAD manifest', 'HEAD manifest']);
 });
 
+test('a version hidden from a request with no token is still found, and nothing is sent', async () => {
+  const { fake, address, env } = await fresh({ hidesFromAnonymous: true });
+  const folder = pipedrive();
+  fake.push(REPOSITORY, '0.14.0', { manifest: { name: '@lf/pipedrive', version: '0.14.0' }, wasm: readFileSync(WASM) });
+  const again = await publish([folder], env);
+  assert.equal(again.code, 1, again.out);
+  assert.ok(
+    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. A published version is never replaced. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
+    again.out,
+  );
+  sentNothingWrong(fake);
+  assert.deepEqual(
+    fake.requests.filter((request) => !request.path.startsWith('/token')).map((request) => `${request.method} ${request.path} ${request.authorization}`),
+    [`HEAD /v2/${REPOSITORY}/manifests/0.14.0 none`, 'GET /v2/ none', `HEAD /v2/${REPOSITORY}/manifests/0.14.0 bearer:push`],
+  );
+});
+
 test('a tag that holds an image index is a version the registry already has', async () => {
   const { fake, env } = await fresh();
   fake.push(REPOSITORY, '0.14.0', { manifest: { name: '@lf/pipedrive', version: '0.14.0' }, mediaType: 'application/vnd.oci.image.index.v1+json' });

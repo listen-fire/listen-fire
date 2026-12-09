@@ -489,6 +489,11 @@ fn entry_unreadable(of: Reference<'_>, why: impl fmt::Display) -> Refusal {
     Refusal { code: "MODULE_ENTRY_UNREADABLE", message: format!("{} {} is not a listen-fire module: {why}.", of.at, shown(of.reference)) }
 }
 
+/// The first challenge an answer's `WWW-Authenticate` headers name that this client can answer.
+fn challenge_of(answer: &Answer) -> Option<Challenge> {
+    answer.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("www-authenticate")).find_map(|(_, value)| challenge(value))
+}
+
 fn header<'a>(answer: &'a Answer, name: &str) -> Option<&'a str> {
     answer.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
 }
@@ -711,8 +716,7 @@ impl Client {
                 200..=299 => return Ok(answer),
                 401 if !challenged && on_registry(at, &answered_at) => {
                     challenged = true;
-                    let asked = answer.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("www-authenticate")).find_map(|(_, value)| challenge(value));
-                    let authorization = authorization(asked.ok_or_else(|| ask.access.refused(at, 401))?, ask).await?;
+                    let authorization = authorization(challenge_of(&answer).ok_or_else(|| ask.access.refused(at, 401))?, ask).await?;
                     self.authorizations.insert(key.clone(), authorization);
                 }
                 404 => return Err(not_found(at, ask.reference)),
@@ -745,8 +749,7 @@ impl Client {
             match answer.status {
                 401 if !challenged => {
                     challenged = true;
-                    let asked = answer.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("www-authenticate")).find_map(|(_, value)| challenge(value));
-                    let authorization = authorization(asked.ok_or_else(|| push_refused(at, 401))?, &ask).await?;
+                    let authorization = authorization(challenge_of(&answer).ok_or_else(|| push_refused(at, 401))?, &ask).await?;
                     self.authorizations.insert(key.clone(), authorization);
                 }
                 401 | 403 => return Err(push_refused(at, answer.status)),
@@ -756,6 +759,10 @@ impl Client {
     }
 
     /// Whether the repository has a tag, asked with push access so the token is ready for the writes after it.
+    /// A 404 is believed only when the push token went with it, or when the registry asks for no token at all:
+    /// a registry may answer 404 to a stranger to hide a private repository, and believing that would
+    /// replace a published version. So a 404 to a request without a token draws the registry's challenge
+    /// from `GET /v2/` (never redirected), answers it for push access, and asks again with the token.
     pub async fn has_tag(&mut self, of: Reference<'_>) -> Result<bool, Refusal> {
         let Reference { at, reference: tag } = of;
         if !is_tag(tag) {
@@ -763,12 +770,29 @@ impl Client {
         }
         let url = Client::v2(at, &format!("manifests/{tag}"))?;
         let ask = Ask { at, url, reference: None, accept: Some(ANY_MANIFEST), access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
-        let sending = Sending { method: "HEAD", authorization: None, content_type: None, body: &[] };
-        let answer = self.write(Write { ask, sending }).await?;
+        let check = Sending { method: "HEAD", authorization: None, content_type: None, body: &[] };
+        let what = format!("the check for {tag}");
+        let mut answer = self.write(Write { ask: ask.clone(), sending: check }).await?;
+        if answer.status == 404 && self.stored(&ask).is_none() {
+            let base = Url::parse(&format!("{}/v2/", at.base_url())).map_err(|e| unreachable(at, e))?;
+            let base_ask = Ask { url: base, accept: None, ..ask.clone() };
+            let drawn = fetched(&base_ask, Sending::get(None)).await?;
+            match drawn.status {
+                200..=299 => {}
+                401 => {
+                    let asked = challenge_of(&drawn).ok_or_else(|| push_refused(at, 401))?;
+                    let authorization = authorization(asked, &ask).await?;
+                    self.authorizations.insert((at.registry.clone(), at.repository.clone(), ask.access), authorization);
+                    answer = self.write(Write { ask, sending: check }).await?;
+                }
+                403 => return Err(push_refused(at, 403)),
+                status => return Err(push_failed(PushFailure { at, status, what: &what, body: &drawn.body })),
+            }
+        }
         match answer.status {
             200 => Ok(true),
             404 => Ok(false),
-            status => Err(push_failed(PushFailure { at, status, what: &format!("the check for {tag}"), body: &answer.body })),
+            status => Err(push_failed(PushFailure { at, status, what: &what, body: &answer.body })),
         }
     }
 
@@ -1624,6 +1648,57 @@ mod tests {
         let requests = requests.lock().unwrap();
         let accept = requests[0].lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("accept: ").map(str::to_string));
         assert_eq!(accept.as_deref(), Some("application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json"));
+    }
+
+    #[test]
+    fn a_tag_check_answered_404_without_a_token_asks_again_with_one() {
+        let token = "{\"token\":\"t\"}";
+        let (port, requests) = server_that_answers(move |port| {
+            vec![
+                answer("404 Not Found", ""),
+                answer("401 Unauthorized", &format!("www-authenticate: Bearer realm=\"http://127.0.0.1:{port}/token\",service=\"local\"\r\n")),
+                format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{token}", token.len()),
+                answer("200 OK", ""),
+            ]
+        });
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert!(runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap(), "a tag hidden from an anonymous request is found with the token");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4, "the check, the challenge, the token request, the check again with the token: {requests:?}");
+        assert!(requests[0].starts_with("HEAD /v2/acme/crm/manifests/0.14.0 ") && !requests[0].to_ascii_lowercase().contains("authorization:"), "{}", requests[0]);
+        assert!(requests[1].starts_with("GET /v2/ ") && !requests[1].to_ascii_lowercase().contains("authorization:"), "{}", requests[1]);
+        assert!(requests[2].starts_with("GET /token?service=local&scope=repository%3Aacme%2Fcrm%3Apull%2Cpush "), "{}", requests[2]);
+        let asked_again = requests[3].to_ascii_lowercase();
+        assert!(asked_again.starts_with("head /v2/acme/crm/manifests/0.14.0 ") && asked_again.contains("authorization: bearer t\r\n"), "{}", requests[3]);
+    }
+
+    #[test]
+    fn a_tag_check_answered_404_stands_only_where_the_registry_asks_for_no_token() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (port, requests) = server_that_answers(|_| vec![answer("404 Not Found", ""), answer("200 OK", "")]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let mut client = Client { authorizations: HashMap::new(), cache: None };
+        assert!(!runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap(), "an open registry's 404 stands");
+        assert_eq!(requests.lock().unwrap().len(), 2);
+
+        let (port, requests) = server_that_answers(|_| vec![answer("404 Not Found", ""), answer("401 Unauthorized", "")]);
+        let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+        let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap_err();
+        assert_eq!(refused, push_refused(&at, 401), "a registry that asks for a token but names no way to get one refuses the push");
+        assert_eq!(requests.lock().unwrap().len(), 2);
+
+        let (elsewhere, sent_elsewhere) = server_that_answers(|_| vec![answer("200 OK", "")]);
+        for (status, headers) in [("404 Not Found", String::new()), ("500 Internal Server Error", String::new()), ("307 Temporary Redirect", format!("location: http://127.0.0.1:{elsewhere}/v2/\r\n"))] {
+            let (port, requests) = server_that_answers(move |_| vec![answer("404 Not Found", ""), answer(status, &headers)]);
+            let at = Address::parse(&format!("127.0.0.1:{port}/acme/crm")).unwrap();
+            let refused = runtime.block_on(client.has_tag(Reference { at: &at, reference: "0.14.0" })).unwrap_err();
+            assert_eq!(refused.code, "REGISTRY_PUSH_FAILED", "{status}: no challenge is drawn, so the 404 is not believed");
+            assert!(refused.message.contains("to the check for 0.14.0"), "{}", refused.message);
+            assert_eq!(requests.lock().unwrap().len(), 2, "{status}");
+        }
+        assert!(sent_elsewhere.lock().unwrap().is_empty(), "the check for a challenge is never redirected");
     }
 
     #[test]

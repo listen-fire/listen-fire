@@ -130,6 +130,8 @@ export async function startFakeRegistry(
     failManifestPuts?: number;
     /** A blob check answers a redirect instead of 200 or 404, as a registry that serves blobs from another host may. */
     redirectBlobChecks?: boolean;
+    /** A request with no token for a repository's tags, manifests or blobs answers 404, not a challenge, as a registry that hides its private repositories from strangers does. */
+    hidesFromAnonymous?: boolean;
   } = {},
 ): Promise<FakeRegistry> {
   const tags = new Map<string, Map<string, string>>();
@@ -365,7 +367,10 @@ export async function startFakeRegistry(
       if (!mayPushTo(request, repository)) return challenge(response, repository, 'pull,push');
       return putManifest(request, response, { repository, reference: what.slice('manifests/'.length) });
     }
-    if (!authorizedFor(request, repository)) return challenge(response, repository);
+    if (!authorizedFor(request, repository)) {
+      if (options.hidesFromAnonymous === true && request.headers.authorization === undefined) return answer(response, 404, { errors: [{ code: 'NAME_UNKNOWN' }] });
+      return challenge(response, repository);
+    }
     if (what === 'tags/list') return tagList(response, url, repository);
     if (what.startsWith('manifests/')) {
       const reference = what.slice('manifests/'.length);
