@@ -361,6 +361,14 @@ pub struct LeafRow {
     pub wake_at: Option<String>,
 }
 
+/// A parked leaf of a parked run, with the state it was saved with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedState {
+    pub run_id: String,
+    pub address: String,
+    pub state: Js,
+}
+
 /// One claim of due work rows (`work.claimDue`).
 pub struct ClaimDue<'a> {
     pub limit: i64,
@@ -1278,6 +1286,21 @@ impl Store {
         Ok(rows)
     }
 
+    /// Every parked leaf of a parked run with its saved state, by run id then
+    /// address, strictly after `after`. Claims nothing.
+    pub fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Vec<ParkedState>> {
+        let (after_run, after_address) = after.unwrap_or(("", ""));
+        let mut statement = self.db.prepare(
+            "select l.run_id, l.address, l.state from leaf l join run r on r.id = l.run_id
+             where l.status = 'parked' and r.status = 'parked' and (l.run_id, l.address) > (?, ?)
+             order by l.run_id, l.address limit ?",
+        )?;
+        let rows = statement
+            .query_map(params![after_run, after_address, limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|(run_id, address, state)| Ok(ParkedState { run_id, address, state: parse_text(&state)? })).collect()
+    }
+
     pub fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
         self.transaction(|db| {
             let mut drop = db.prepare("delete from leaf where run_id = ? and address = ?")?;
@@ -1807,6 +1830,33 @@ mod tests {
         start_fired(&store, "child", Some("r1"), &iso(1));
         assert_eq!(store.run("child").unwrap().unwrap().fired_by.as_deref(), Some("r1"));
         assert_eq!(store.run("r1").unwrap().unwrap().fired_by, None);
+    }
+
+    fn parked_run(store: &Store, id: &str, leaves: &[(&str, &str)]) {
+        start_fired(store, id, None, &iso(0));
+        for (address, state) in leaves {
+            store.put_leaf(id, address, "limit", None, &Js::str(*state), None).unwrap();
+        }
+        store.mark_parked(id).unwrap();
+    }
+
+    #[test]
+    fn parked_states_lists_parked_leaves_of_parked_runs_in_order_and_pages() {
+        let (store, _) = state_file();
+        parked_run(&store, "r2", &[("b", "r2b"), ("a", "r2a")]);
+        parked_run(&store, "r1", &[("z", "r1z")]);
+        start_fired(&store, "r0", None, &iso(0));
+        store.put_leaf("r0", "a", "limit", None, &Js::str("running"), None).unwrap();
+        let state = |run: &str, address: &str, text: &str| ParkedState { run_id: run.into(), address: address.into(), state: Js::str(text) };
+        let all = [state("r1", "z", "r1z"), state("r2", "a", "r2a"), state("r2", "b", "r2b")];
+        assert_eq!(store.parked_states(None, 10).unwrap(), all);
+        assert_eq!(store.parked_states(None, 2).unwrap(), all[..2]);
+        assert_eq!(store.parked_states(Some(("r1", "z")), 1).unwrap(), all[1..2]);
+        assert_eq!(store.parked_states(Some(("r2", "a")), 10).unwrap(), all[2..]);
+        assert!(store.parked_states(Some(("r2", "b")), 10).unwrap().is_empty());
+        // Nothing was claimed: the leaf is still parked, and claimable.
+        assert_eq!(store.claim_leaf("r2", "a", None).unwrap(), Some(("limit".into(), Js::str("r2a"))));
+        assert_eq!(store.parked_states(None, 10).unwrap(), [all[0].clone(), all[2].clone()], "a resuming leaf is not parked");
     }
 
     #[test]

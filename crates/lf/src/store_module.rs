@@ -16,7 +16,7 @@ use crate::obj;
 use crate::slot_client::SlotClient;
 use module_wire::envelope::METHOD_NOT_IMPLEMENTED_CODE;
 use crate::store::{
-    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
+    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, ParkedState, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
     StoreError,
 };
 use crate::store_wire::{Wire, delivery_params, event_run_params, int, num, open_wait_params, opt, park_params, receipt_params, rows, run_start_params, segment_commit_params, stranded_params, to_rows};
@@ -218,6 +218,16 @@ impl RunHostStore for ProcessStore {
     }
     fn leaves(&self, run_id: &str, parked_only: bool, reason: Option<&str>, due_by: Option<&str>) -> Result<Vec<LeafRow>> {
         self.rows("parks.leaves", obj! { "runId" => s(run_id), "parkedOnly" => Js::Bool(parked_only), "reason" => opt(reason), "dueBy" => opt(due_by) })
+    }
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>> {
+        const METHOD: &str = "parks.states";
+        let after = after.map(|(run_id, address)| Js::from(obj! { "runId" => s(run_id), "address" => s(address) }));
+        match self.client.call(METHOD, obj! { "after" => after.unwrap_or(Js::Null), "limit" => Js::Num(limit.into()) }) {
+            Ok(answer) => rows(&answer).map(Some).ok_or_else(|| self.malformed(METHOD, &answer)),
+            // Not an error: a module that predates the read just cannot be compared against.
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Ok(None),
+            Err(error) => Err(self.refused(METHOD, error)),
+        }
     }
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
         self.unit("parks.deleteLeaves", obj! { "runId" => s(run_id), "addresses" => strings(addresses) })
@@ -675,6 +685,13 @@ mod tests {
         }
         let process = ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None };
         ProcessStore::start("acme_store", &process, &Default::default()).unwrap()
+    }
+
+    #[test]
+    fn a_store_module_without_parked_states_cannot_serve_them_and_that_is_not_an_error() {
+        let store = store_module_that_predates_fire();
+        assert!(store.parked_states(None, 10).unwrap().is_none());
+        assert!(store.parked_states(Some(("run-1", "a")), 10).unwrap().is_none());
     }
 
     #[test]

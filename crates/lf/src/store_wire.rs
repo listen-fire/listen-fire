@@ -7,7 +7,7 @@
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::store::{
-    BranchExport, ClaimedWork, DeliveryRow, DeliveryRun, DeliverySource, EventReceipt, LeafRow, NewDelivery, NewWork, Park, ParkKind, RunRow, RunStart, SegmentCommit,
+    BranchExport, ClaimedWork, DeliveryRow, DeliveryRun, DeliverySource, EventReceipt, LeafRow, NewDelivery, NewWork, Park, ParkKind, ParkedState, RunRow, RunStart, SegmentCommit,
 };
 use crate::waits::{DeliveryWait, Logged, LoggedArrival, NewArrival, OpenWait, PreNoted, Stranded, StrandedAfter, StrandedOf, WaitArrivals, WaitWake};
 
@@ -113,6 +113,16 @@ impl Wire for LeafRow {
 
     fn from_wire(v: &Js) -> Option<Self> {
         Some(LeafRow { address: text(v, "address")?, reason: text(v, "reason")?, status: text(v, "status")?, wake_at: opt_text(v, "wakeAt")? })
+    }
+}
+
+impl Wire for ParkedState {
+    fn to_wire(&self) -> Js {
+        Js::from(obj! { "runId" => Js::str(&self.run_id), "address" => Js::str(&self.address), "state" => self.state.clone() })
+    }
+
+    fn from_wire(v: &Js) -> Option<Self> {
+        Some(ParkedState { run_id: text(v, "runId")?, address: text(v, "address")?, state: v.get("state")?.clone() })
     }
 }
 

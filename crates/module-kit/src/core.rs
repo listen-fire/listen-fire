@@ -154,6 +154,23 @@ pub struct LeafRow {
     pub wake_at: Option<String>,
 }
 
+/// `parks.states`'s answer row: a parked leaf of a parked run, with its state.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParkedState {
+    pub run_id: String,
+    pub address: String,
+    pub state: Js,
+}
+
+/// `parks.states`'s cursor: the last row of the page before.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatesCursor {
+    pub run_id: String,
+    pub address: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct JoinClosed {
     pub closed: bool,
@@ -633,6 +650,10 @@ slot! {
         "parks.claimLeaf" => fn claim_leaf(ParksClaimLeaf { run_id: String, address: String, reason: Option<String> }) -> Option<ClaimedLeaf>;
         "parks.finishLeaf" => fn finish_leaf(ParksFinishLeaf { run_id: String, address: String, fence: Option<String> }) -> ();
         "parks.leaves" => fn leaves(ParksLeaves { run_id: String, parked_only: bool, reason: Option<String>, due_by: Option<String> }) -> Vec<LeafRow>;
+        /// Every leaf still `parked` of a run whose status is `parked`, with
+        /// its saved state as `parks.claimLeaf` hands it back, by run id then
+        /// address, strictly after `after`, at most `limit`. Claims nothing.
+        "parks.states" => fn parked_states(ParksStates { after: Option<StatesCursor>, limit: i64 }) -> Vec<ParkedState>;
         "parks.deleteLeaves" => fn delete_leaves(ParksDeleteLeaves { run_id: String, addresses: Vec<String> }) -> ();
         /// One fenced write: the leaf, its kind's row, the run marked parked.
         /// A `Wait` park on a record already gone (the newest arrival logged

@@ -28,7 +28,7 @@ use crate::core;
 use crate::project::Project;
 use crate::resolve::{ListenState, Resolution};
 use crate::store::{
-    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
+    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, ParkedState, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
     Store,
 };
 use crate::waits::{DeliveryArrivals, DeliveryWait, KeptDelivery, Logged, Noted, OpenWait, Stranded, StrandedOf, WaitArrivals, WaitWake};
@@ -185,6 +185,11 @@ pub trait RunHostStore {
     fn claim_leaf(&self, run_id: &str, address: &str, reason: Option<&str>) -> Result<Option<(String, Js)>>;
     fn finish_leaf(&self, run_id: &str, address: &str, fence: Option<&str>) -> Result<()>;
     fn leaves(&self, run_id: &str, parked_only: bool, reason: Option<&str>, due_by: Option<&str>) -> Result<Vec<LeafRow>>;
+    /// Every parked leaf of a `parked` run with its saved state as stored,
+    /// by run id then address, strictly after `after`, at most `limit`: a
+    /// read that claims nothing. None: this store cannot serve it (a store
+    /// module without `parks.states`).
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>>;
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()>;
     /// A park and what wakes it, as one fenced write: the leaf, its kind's
     /// row (a timer's `resume_timer` row, a wait's address), and the run
@@ -492,6 +497,9 @@ impl RunHostStore for Store {
     }
     fn leaves(&self, run_id: &str, parked_only: bool, reason: Option<&str>, due_by: Option<&str>) -> Result<Vec<LeafRow>> {
         Store::leaves(self, run_id, parked_only, reason, due_by)
+    }
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>> {
+        Store::parked_states(self, after, limit).map(Some)
     }
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
         Store::delete_leaves(self, run_id, addresses)

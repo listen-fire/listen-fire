@@ -55,7 +55,7 @@ use crate::obj;
 use crate::resolve::{ListenState, Resolution};
 use crate::store::{
     BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, DeliveryRun, DeliverySource, EventReceipt, LeafRow, NewDelivery, NewWork, Park, ParkKind,
-    HeldPark, OwedRace, Release, Rerun, Result, RunRow, RunSettle, RunStart, SETTLE_RACE_WORK_KIND, SegmentCommit, StoreError, WORK_KINDS, settle_race_work_key,
+    HeldPark, OwedRace, ParkedState, Release, Rerun, Result, RunRow, RunSettle, RunStart, SETTLE_RACE_WORK_KIND, SegmentCommit, StoreError, WORK_KINDS, settle_race_work_key,
     settle_race_work_payload, timer_work_key, timer_work_payload,
 };
 use crate::waits::{DeliveryArrivals, DeliveryWait, KeptDelivery, Logged, LoggedArrival, Noted, OpenWait, Stranded, StrandedAfter, StrandedOf, WaitArrivals, WaitWake, delivery_rows, landing_of};
@@ -939,6 +939,20 @@ impl RunHostStore for PgStore {
             &[&run_id, &parked_only, &reason, &due_by],
         )?;
         Ok(rows.iter().map(|r| LeafRow { address: r.get(0), reason: r.get(1), status: r.get(2), wake_at: r.get(3) }).collect())
+    }
+
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>> {
+        let (after_run, after_address) = after.unzip();
+        let rows = self.query(
+            "select p.run_id::text, p.address, coalesce(p.state, 'null'::jsonb)::text
+             from lf.parked_run p join lf.trigger_run r on r.id = p.run_id
+             where r.team_id = $1::text::uuid and r.status = 'parked' and p.status = 'parked'
+               and ($2::text is null or (p.run_id::text, p.address) > ($2::text, $3::text))
+             order by p.run_id::text, p.address
+             limit $4::int8",
+            &[&self.tenant, &after_run, &after_address, &limit],
+        )?;
+        rows.iter().map(|r| Ok(ParkedState { run_id: r.get(0), address: r.get(1), state: parse_text(r.get(2))? })).collect::<Result<Vec<_>>>().map(Some)
     }
 
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
@@ -1931,6 +1945,44 @@ mod tests {
         assert_eq!(store.run(&child).unwrap().unwrap().fired_by.as_deref(), Some(parent.as_str()));
         assert_eq!(store.run(&parent).unwrap().unwrap().fired_by, None);
         store.execute("delete from lf.trigger_run where team_id = $1::text::uuid", &[&team]).unwrap();
+    }
+
+    /// Needs LF_TEST_PG.
+    #[test]
+    fn parked_states_lists_this_tenants_parked_leaves_in_order_and_pages() {
+        let Some(url) = std::env::var("LF_TEST_PG").ok().filter(|u| !u.is_empty()) else { return };
+        PgStore::migrate(&url).unwrap();
+        let (team, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let store = PgStore::connect(&url, &team).unwrap();
+        let elsewhere = PgStore::connect(&url, &other).unwrap();
+        let mut ids: Vec<String> = (0..3).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        ids.sort();
+        let [first, second, running] = &ids[..] else { unreachable!() };
+        let start = |store: &PgStore, id: &str| {
+            store.start_run(&RunStart { id, file: "f", movement: "m", started_at: &crate::store::iso(0), input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap()
+        };
+        for id in [first, second, running] {
+            start(&store, id);
+        }
+        let foreign = uuid::Uuid::new_v4().to_string();
+        start(&elsewhere, &foreign);
+        for (id, address, state) in [(second, "b", "second-b"), (second, "a", "second-a"), (first, "z", "first-z"), (running, "a", "running"), (&foreign, "a", "foreign")] {
+            let owner = if id == &foreign { &elsewhere } else { &store };
+            owner.put_leaf(id, address, "limit", None, &Js::str(state), None).unwrap();
+        }
+        store.mark_parked(first).unwrap();
+        store.mark_parked(second).unwrap();
+        elsewhere.mark_parked(&foreign).unwrap();
+        let state = |run: &String, address: &str, text: &str| ParkedState { run_id: run.clone(), address: address.into(), state: Js::str(text) };
+        let all = [state(first, "z", "first-z"), state(second, "a", "second-a"), state(second, "b", "second-b")];
+        assert_eq!(store.parked_states(None, 10).unwrap().unwrap(), all);
+        assert_eq!(store.parked_states(Some((first, "z")), 1).unwrap().unwrap(), all[1..2]);
+        assert_eq!(store.parked_states(Some((second, "a")), 10).unwrap().unwrap(), all[2..]);
+        assert!(store.parked_states(Some((second, "b")), 10).unwrap().unwrap().is_empty());
+        assert!(store.claim_leaf(second, "a", None).unwrap().is_some(), "reading claimed nothing");
+        for team in [&team, &other] {
+            store.execute("delete from lf.trigger_run where team_id = $1::text::uuid", &[team]).unwrap();
+        }
     }
 
     /// Needs LF_TEST_PG.

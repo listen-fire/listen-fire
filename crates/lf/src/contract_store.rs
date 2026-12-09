@@ -37,7 +37,7 @@ pub const STORE_METHODS: &[&str] = &[
     "processes.swap", "events.claim", "events.startRun", "runs.lapsed", "parks.commit", "work.bury", "inbound.keepDelivery",
     "inbound.deliveries", "inbound.delivery", "inbound.sweepDeliveries", "inbound.forgetDeliveryId", "work.enqueueIfAbsent", "work.completeKey",
     "runs.rerun", "waits.mark", "waits.log", "waits.open", "waits.arrivals", "waits.note", "waits.sweep", "waits.stranded",
-    "runs.failed", "releases.note", "releases.list", "unjudged.note", "unjudged.list", "unjudged.judged", "runs.openFired", "runs.firedBy",
+    "runs.failed", "releases.note", "releases.list", "unjudged.note", "unjudged.list", "unjudged.judged", "runs.openFired", "runs.firedBy", "parks.states",
 ];
 
 pub async fn serve(spec: &StoreSpec, listen: Listen) -> Result<(), String> {
@@ -305,6 +305,19 @@ fn dispatch(store: &dyn RunHostStore, method: &str, p: &Params) -> Result<Js, Fa
             none
         }
         "parks.leaves" => Ok(to_rows(&store.leaves(p.str("runId")?, p.flag("parkedOnly"), p.opt_str("reason")?, p.opt_str("dueBy")?)?)),
+        "parks.states" => {
+            let after = match p.value("after") {
+                Js::Null => None,
+                after => Some((
+                    after.get("runId").and_then(Js::as_str).ok_or_else(|| Failure::Params("after.runId: expected a string".into()))?.to_string(),
+                    after.get("address").and_then(Js::as_str).ok_or_else(|| Failure::Params("after.address: expected a string".into()))?.to_string(),
+                )),
+            };
+            match store.parked_states(after.as_ref().map(|(run_id, address)| (run_id.as_str(), address.as_str())), p.int("limit")?)? {
+                Some(states) => Ok(to_rows(&states)),
+                None => Err(Failure::Unknown),
+            }
+        }
         "parks.deleteLeaves" => {
             store.delete_leaves(p.str("runId")?, &p.strings("addresses")?)?;
             none
@@ -732,6 +745,25 @@ mod tests {
         assert_eq!(row.get("attempts"), Some(&Js::Num(1.into())), "a busy release gave its attempt back");
         call(&store, "work.bury", obj! { "id" => id, "claim" => row.get("claim").unwrap().clone(), "reason" => Js::str("gave up") });
         assert_eq!(call(&store, "work.claimDue", obj! { "limit" => Js::Num(10.into()), "leaseMs" => Js::Num(60_000.into()) }), Js::Arr(vec![]));
+    }
+
+    /// `parks.states` answers a page of parked leaves with their states, after the cursor, and claims nothing.
+    #[test]
+    fn parked_states_cross_the_store_wire() {
+        let store = state_file();
+        for id in ["run-1", "run-2"] {
+            call(&store, "runs.start", obj! { "id" => Js::str(id), "file" => Js::str("f"), "movement" => Js::str("m"), "startedAt" => Js::str(iso(0)), "input" => Js::str("{}") });
+            call(&store, "parks.putLeaf", obj! { "runId" => Js::str(id), "address" => Js::str("a"), "reason" => Js::str("limit"), "state" => Js::str(format!("{id}-state")) });
+            call(&store, "runs.markParked", obj! { "runId" => Js::str(id) });
+        }
+        let page = call(&store, "parks.states", obj! { "limit" => Js::Num(1.into()) });
+        assert_eq!(page.as_array().map(<[Js]>::len), Some(1));
+        assert_eq!(page.as_array().unwrap()[0].get("runId"), Some(&Js::str("run-1")));
+        let rest = call(&store, "parks.states", obj! { "after" => Js::from(obj! { "runId" => Js::str("run-1"), "address" => Js::str("a") }), "limit" => Js::Num(10.into()) });
+        assert_eq!(rest.as_array().unwrap()[0].get("state"), Some(&Js::str("run-2-state")));
+        assert_eq!(rest.as_array().map(<[Js]>::len), Some(1));
+        let claimed = call(&store, "parks.claimLeaf", obj! { "runId" => Js::str("run-1"), "address" => Js::str("a") });
+        assert_eq!(claimed.get("state"), Some(&Js::str("run-1-state")));
     }
 
     /// A fired run crosses the wire with its firing run, and the two reads answer.
