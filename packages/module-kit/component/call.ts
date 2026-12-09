@@ -7,9 +7,10 @@
 // in a header the host strips before anything leaves. The id travels with
 // the request, so a request is never sent as another call's.
 //
-// listen-fire's host hands no id (each instance there has one base URL and
-// one set of allowed hosts, whoever calls it), so no header is ever added
-// there.
+// listen-fire's host lends an id only when the module test kit asks for call
+// labels (otherwise each instance there has one base URL and one set of
+// allowed hosts, whoever calls it, so no header is added), and then swaps the
+// header for the kit's own before the request leaves.
 
 import { headerEntries, type HeadersInput } from './web';
 
