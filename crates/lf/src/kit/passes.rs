@@ -863,6 +863,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_token_path_matches_only_whole_segments() {
+        let mytoken = |at: u64| Exchange { sent_at: ms(at), write: false, ..exchange("POST", "/v1/mytoken", "", passed(200)) };
+        let mut case = reads(read_all(), vec![sent("GET", 0, refused(401, 1)), mytoken(10), sent("GET", 20, passed(200))]);
+        case.refresh_path = Some("token");
+        assert_eq!(case.judged(Pass::NotSignedIn), fails(&[r#"refreshed the sign in 0 times after "not signed in", 1 expected"#]));
+    }
+
+    #[test]
     fn not_signed_in_write_passes() {
         let case = writes(failed(SAYS_REFUSED, NOT_APPLIED), vec![sent("POST", 0, refused(401, 1))]);
         assert_eq!(case.judged(Pass::NotSignedIn), passes(Some("1 try, error names the connection kit_test")));
