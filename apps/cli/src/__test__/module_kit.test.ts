@@ -253,11 +253,12 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
     assert.equal(readFileSync(ownSecrets, 'utf8'), '{}\n', "the live run wrote to the person's own secrets file");
     assert.ok(!existsSync(report), 'a live run wrote kit-report.json');
 
-    // The fixture declares a description, which stays what the fake rests on while it is declared; the shapes serve only without one.
+    // The fixture declares a description: the shapes are checked on top of it, and the report names the description first.
     const described = kit([], { modules, env: { KIT_FIXTURE_FAKE_FAULT: 'extra-field' } });
-    assert.match(described.out, /the fake rests on\s+the vendor's description/);
+    assert.equal(described.code, 1, described.out);
+    assert.match(described.out, /the fake rests on\s+the vendor's description \(openapi\.yaml, sha256 [0-9a-f]{12}\), and shapes recorded from the real system \(kit-shapes\.json, recorded \d{4}-\d\d-\d\d\)/);
     assert.match(described.out, /data\.0\.internal_score is not in the vendor's description/);
-    assert.doesNotMatch(described.out, /recorded from the real system/);
+    assert.match(described.out, /data\.0\.internal_score is not in the answers recorded from the real system/);
 
     const manifest = join(folder, 'package.json');
     const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'));

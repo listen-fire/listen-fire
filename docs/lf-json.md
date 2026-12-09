@@ -171,7 +171,7 @@ This runs the module test kit and prints its report, the same document it writes
 
 ```json
 { "module": "@lf/kit-fixture", "listenFire": "…", "ok": true, "failureCount": 0,
-  "restsOn": { "source": "description", "url": "https://kit-fixture.invalid/openapi.yaml", "sha256": "…" },
+  "restsOn": { "source": "description", "url": "https://kit-fixture.invalid/openapi.yaml", "sha256": "…", "shapes": null },
   "coverage": { "collections": { "done": 2, "of": 2 }, "links": { "done": 1, "of": 1 }, "writes": { "done": 1, "of": 1 },
     "secondPage": true, "failures": [] },
   "messages": { "checked": 18, "failures": [], "couldNotCheck": [], "error": null },
@@ -180,14 +180,14 @@ This runs the module test kit and prints its report, the same document it writes
 
 - `listenFire` is the version of the `listen-fire` that ran the kit.
 - `ok` is true when `failureCount` is 0. `failureCount` counts every failure in `coverage`, `messages` and `passes`, and one for each pass in which no program ran.
-- `restsOn` says what the fake was checked against: `{ "source": "description", "url", "sha256" }` for the vendor's description, `{ "source": "shapes", "file", "recordedAt" }` for recorded shapes, or `{ "source": "documentation" }`. It is `null` when the fake was checked against nothing.
+- `restsOn` says what the fake was checked against: `{ "source": "description", "url", "sha256", "shapes" }` for the vendor's description, `{ "source": "shapes", "file", "recordedAt" }` for recorded shapes alone, or `{ "source": "documentation" }`. With a description, `shapes` is `{ "file", "recordedAt" }` when shapes recorded from the real system were checked too, and `null` otherwise.
 - `coverage` is what the clean run reached:
   - `collections` counts the collections a program can read, and how many returned at least one record.
   - `links` counts the links of every record type, and how many landed on at least one record. The kit follows each link where its record type is first reached from a collection, up to three links away, from the first three records of each list. A record type that only a listen reaches is left out.
   - `writes` counts the record types a program can create, and how many a write program created.
   - `secondPage` is true when one run asked for the same list twice with different queries, or with different bodies for a request an `onlyReads` pattern matches.
   - `failures` names each one missed, with what to do about it.
-- `messages` counts the requests and answers checked against the vendor's description: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }], "error" }`. `checked` counts a request only when it matched an operation the description lists, and an answer only when it was examined. It is `null` when there was nothing to check them against.
+- `messages` counts the requests and answers checked against the vendor's description and any recorded shapes: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }], "error" }`. `checked` counts a request only when it matched an operation the description lists, and an answer only when it was examined. It is `null` when there was nothing to check them against.
   - `message` names one message, such as `GET /things answer`, and `says` what in it the description does not allow.
   - `couldNotCheck` lists what the kit cannot check, and where: a schema keyword it does not handle, a body that is not JSON, a parameter style it does not decode (such as a `deepObject` query parameter), a parameter or body with no schema, a reference it cannot follow, or a refusal's body the description declares no content for. These are never failures.
   - `error` says why the vendor's description could not be loaded: it could not be fetched, or its checksum is not the one the module declares. The messages then went unchecked, and that counts as one failure. It is `null` otherwise.
@@ -199,7 +199,7 @@ This runs the module test kit and prints its report, the same document it writes
 
 ## `listen-fire modules test <module> --live --json`
 
-This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` rests on that file when the module declares no description of the vendor. Its exit codes are those of `modules test`; a vendor address the kit cannot reach exits 2. Only the JSON goes to stdout: the questions about your account, and the reminder to read the file before you commit it, go to stderr.
+This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` checks the fake against that file: alone when the module declares no description of the vendor, and on top of the description when it declares one. Its exit codes are those of `modules test`; a vendor address the kit cannot reach exits 2. Only the JSON goes to stdout: the questions about your account, and the reminder to read the file before you commit it, go to stderr.
 
 ## `listen-fire credential list --json`
 

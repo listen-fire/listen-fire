@@ -23,7 +23,7 @@ use facts::Facts;
 use programs::{ConnectLine, ReadPlan};
 use passes::{Observed, Pass, TROUBLE_PASSES};
 use proxy::{Classify, Proxy, Trouble, Upstream};
-use report::{Messages, PassReport, ProgramReport, Report, RestsOn};
+use report::{Messages, PassReport, ProgramReport, Recorded, Report, RestsOn};
 use shapes::Shapes;
 use tool::{LiveSetup, Setup, Tool};
 
@@ -264,8 +264,8 @@ async fn interrupted() {
 }
 
 async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
-    // A description the module declares stays what the fake rests on; the recorded shapes serve only where there is none.
-    let recorded = if facts.description.is_none() { Shapes::read(&facts.folder)? } else { None };
+    // Recorded shapes are checked whenever they exist: on top of a declared description they check that the description is itself true.
+    let recorded = Shapes::read(&facts.folder)?;
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
     let classify = classify_of(&facts);
     let exempt = classify.exempt.clone();
@@ -302,24 +302,28 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
         passes.push(PassReport { pass, programs });
     }
 
-    let (rests_on, messages) = match (&facts.description, &recorded) {
-        (Some(declared), _) => match description::load_description(declared).await {
-            Ok(description) => {
-                // The sign in requests go to the vendor's sign in server, which its API description does not cover.
-                let exchanges = every_program().flat_map(|run| &run.exchanges);
-                let messages = description::messages_of(&description, exchanges, &fake_path, &exempt);
-                (RestsOn::Description { url: declared.url.clone(), file_name: description.file_name, sha256: description.sha256 }, Some(messages))
+    let recorded_as = |shapes: &Shapes| Recorded { file: shapes::FILE_NAME.into(), recorded_at: shapes.recorded_at.clone() };
+    let shape_messages = recorded.as_ref().map(|shapes| shapes::messages_of(shapes, every_program().flat_map(|run| &run.exchanges), &fake_path, &exempt));
+    let (rests_on, messages) = match &facts.description {
+        Some(declared) => {
+            let shapes = recorded.as_ref().map(recorded_as);
+            match description::load_description(declared).await {
+                Ok(description) => {
+                    // The sign in requests go to the vendor's sign in server, which its API description does not cover.
+                    let exchanges = every_program().flat_map(|run| &run.exchanges);
+                    let messages = description::messages_of(&description, exchanges, &fake_path, &exempt);
+                    (RestsOn::Description { url: declared.url.clone(), file_name: description.file_name, sha256: description.sha256, shapes }, Some(messages.and(shape_messages)))
+                }
+                Err(error) => (
+                    RestsOn::Description { url: declared.url.clone(), file_name: description::file_name_of(&declared.url), sha256: declared.sha256.clone(), shapes },
+                    Some(Messages { checked: 0, failures: Vec::new(), could_not_check: Vec::new(), error: Some(error) }.and(shape_messages)),
+                ),
             }
-            Err(error) => (
-                RestsOn::Description { url: declared.url.clone(), file_name: description::file_name_of(&declared.url), sha256: declared.sha256.clone() },
-                Some(Messages { checked: 0, failures: Vec::new(), could_not_check: Vec::new(), error: Some(error) }),
-            ),
-        },
-        (None, Some(shapes)) => {
-            let exchanges = every_program().flat_map(|run| &run.exchanges);
-            (RestsOn::Shapes { file: shapes::FILE_NAME.into(), recorded_at: shapes.recorded_at.clone() }, Some(shapes::messages_of(shapes, exchanges, &fake_path, &exempt)))
         }
-        (None, None) => (RestsOn::Documentation, None),
+        None => match &recorded {
+            Some(shapes) => (RestsOn::Shapes(recorded_as(shapes)), shape_messages),
+            None => (RestsOn::Documentation, None),
+        },
     };
 
     let written_to = facts.folder.join("kit-report.json");

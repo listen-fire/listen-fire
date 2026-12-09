@@ -19,10 +19,27 @@ pub struct Report {
 
 /// What vouches for the fake.
 pub enum RestsOn {
-    Description { url: String, file_name: String, sha256: String },
+    /// The vendor's description, and shapes recorded from the real system when there are any, which check that the description is itself true.
+    Description { url: String, file_name: String, sha256: String, shapes: Option<Recorded> },
     /// The answers of the real system, recorded once by `--live`.
-    Shapes { file: String, recorded_at: String },
+    Shapes(Recorded),
     Documentation,
+}
+
+/// The shapes `--live` recorded: their file and when.
+pub struct Recorded {
+    pub file: String,
+    pub recorded_at: String,
+}
+
+impl Recorded {
+    fn text(&self) -> String {
+        format!("shapes recorded from the real system ({}, recorded {})", self.file, self.recorded_at.get(..10).unwrap_or(&self.recorded_at))
+    }
+
+    fn to_json(&self) -> Js {
+        Js::Obj(obj! { "file" => Js::str(&self.file), "recordedAt" => Js::str(&self.recorded_at) })
+    }
 }
 
 pub struct Messages {
@@ -32,6 +49,19 @@ pub struct Messages {
     pub could_not_check: Vec<Unchecked>,
     /// Why the vendor's description could not be loaded; the messages then went unchecked, which fails the kit.
     pub error: Option<String>,
+}
+
+impl Messages {
+    /// These and the messages checked against something else, as one count.
+    pub fn and(mut self, other: Option<Messages>) -> Messages {
+        if let Some(other) = other {
+            self.checked += other.checked;
+            self.failures.extend(other.failures);
+            self.could_not_check.extend(other.could_not_check);
+            self.error = self.error.or(other.error);
+        }
+        self
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -124,8 +154,14 @@ impl Report {
         let line = |label: &str, value: &str| format!("{label:<LABEL_WIDTH$}{value}\n");
         let mut out = format!("{} tested by listen-fire {}\n\n", self.module, env!("CARGO_PKG_VERSION"));
         let rests_on = match &self.rests_on {
-            RestsOn::Description { file_name, sha256, .. } => format!("the vendor's description ({file_name}, sha256 {})", &sha256[..sha256.len().min(12)]),
-            RestsOn::Shapes { file, recorded_at } => format!("shapes recorded from the real system ({file}, recorded {})", recorded_at.get(..10).unwrap_or(recorded_at)),
+            RestsOn::Description { file_name, sha256, shapes, .. } => {
+                let description = format!("the vendor's description ({file_name}, sha256 {})", &sha256[..sha256.len().min(12)]);
+                match shapes {
+                    Some(shapes) => format!("{description}, and {}", shapes.text()),
+                    None => description,
+                }
+            }
+            RestsOn::Shapes(shapes) => shapes.text(),
             RestsOn::Documentation => "documentation only: nothing a program can check, so the review must check each field against the vendor's pages".into(),
         };
         out.push_str(&line("the fake rests on", &rests_on));
@@ -136,16 +172,19 @@ impl Report {
         }
         match &self.messages {
             None => out.push_str(&line("messages", "not checked: there is no description of the vendor to check them against")),
-            Some(Messages { error: Some(error), .. }) => {
-                out.push_str(&line("messages", "not checked"));
-                out.push_str(&format!("  FAIL  {error}\n"));
-            }
             Some(messages) => {
                 let against = match &self.rests_on {
-                    RestsOn::Shapes { .. } => "the shapes recorded from the real system",
-                    RestsOn::Description { .. } | RestsOn::Documentation => "the vendor's description",
+                    RestsOn::Shapes(_) => "the shapes recorded from the real system",
+                    RestsOn::Description { shapes: Some(_), .. } => "the vendor's description and the shapes recorded from the real system",
+                    RestsOn::Description { shapes: None, .. } | RestsOn::Documentation => "the vendor's description",
                 };
-                out.push_str(&line("messages", &format!("{} checked against {against}", messages.checked)));
+                match &messages.error {
+                    Some(error) => {
+                        out.push_str(&line("messages", "not checked"));
+                        out.push_str(&format!("  FAIL  {error}\n"));
+                    }
+                    None => out.push_str(&line("messages", &format!("{} checked against {against}", messages.checked))),
+                }
                 for failure in &messages.failures {
                     out.push_str(&format!("  FAIL  {}: {}\n", failure.message, failure.says));
                 }
@@ -213,8 +252,8 @@ impl Report {
             "ok" => Js::Bool(self.ok()),
             "failureCount" => Js::Num(self.failure_count().into()),
             "restsOn" => match &self.rests_on {
-                RestsOn::Description { url, sha256, .. } => Js::Obj(obj! { "source" => Js::str("description"), "url" => Js::str(url), "sha256" => Js::str(sha256) }),
-                RestsOn::Shapes { file, recorded_at } => Js::Obj(obj! { "source" => Js::str("shapes"), "file" => Js::str(file), "recordedAt" => Js::str(recorded_at) }),
+                RestsOn::Description { url, sha256, shapes, .. } => Js::Obj(obj! { "source" => Js::str("description"), "url" => Js::str(url), "sha256" => Js::str(sha256), "shapes" => shapes.as_ref().map_or(Js::Null, Recorded::to_json) }),
+                RestsOn::Shapes(shapes) => Js::Obj(obj! { "source" => Js::str("shapes"), "file" => Js::str(&shapes.file), "recordedAt" => Js::str(&shapes.recorded_at) }),
                 RestsOn::Documentation => Js::Obj(obj! { "source" => Js::str("documentation") }),
             },
             "coverage" => Js::Obj(obj! {
@@ -245,7 +284,7 @@ mod tests {
         Report {
             module: "@lf/kit-fixture".into(),
             written_to: "test-modules/kit-fixture/kit-report.json".into(),
-            rests_on: RestsOn::Description { url: "https://kit-fixture.invalid/openapi.yaml".into(), file_name: "openapi.yaml".into(), sha256: "6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f".into() },
+            rests_on: RestsOn::Description { url: "https://kit-fixture.invalid/openapi.yaml".into(), file_name: "openapi.yaml".into(), sha256: "6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f".into(), shapes: None },
             messages: Some(Messages {
                 checked: 4,
                 failures: vec![],
@@ -345,12 +384,41 @@ mod tests {
     #[test]
     fn a_fake_resting_on_recorded_shapes_says_so() {
         let mut shaped = report(vec![], vec![]);
-        shaped.rests_on = RestsOn::Shapes { file: "kit-shapes.json".into(), recorded_at: "2026-12-09T10:00:00Z".into() };
+        shaped.rests_on = RestsOn::Shapes(recorded());
         shaped.messages = Some(Messages { checked: 3, failures: vec![], could_not_check: vec![Unchecked { what: "an answer no recorded shape covers".into(), at: "GET /x".into() }], error: None });
         let text = shaped.to_text();
         assert!(text.contains("the fake rests on           shapes recorded from the real system (kit-shapes.json, recorded 2026-12-09)\n"), "{text}");
         assert!(text.contains("messages                    3 checked against the shapes recorded from the real system\n  could not check an answer no recorded shape covers (1 place)\n"), "{text}");
         assert_eq!(shaped.to_json().get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"shapes","file":"kit-shapes.json","recordedAt":"2026-12-09T10:00:00Z"}"#));
+    }
+
+    fn recorded() -> Recorded {
+        Recorded { file: "kit-shapes.json".into(), recorded_at: "2026-12-09T10:00:00Z".into() }
+    }
+
+    #[test]
+    fn a_fake_resting_on_a_description_and_recorded_shapes_names_the_description_first() {
+        let mut both = report(vec![], vec![]);
+        let RestsOn::Description { shapes, .. } = &mut both.rests_on else { panic!("a description") };
+        *shapes = Some(recorded());
+        let text = both.to_text();
+        assert!(text.contains("the fake rests on           the vendor's description (openapi.yaml, sha256 6150b9751ebd), and shapes recorded from the real system (kit-shapes.json, recorded 2026-12-09)\n"), "{text}");
+        assert!(text.contains("messages                    4 checked against the vendor's description and the shapes recorded from the real system\n"), "{text}");
+        assert_eq!(
+            both.to_json().get("restsOn").and_then(|r| r.get("shapes")).map(Js::to_json).as_deref(),
+            Some(r#"{"file":"kit-shapes.json","recordedAt":"2026-12-09T10:00:00Z"}"#)
+        );
+    }
+
+    #[test]
+    fn shape_failures_show_beside_a_description_that_could_not_be_loaded() {
+        let unloaded = Messages { checked: 0, failures: vec![], could_not_check: vec![], error: Some("the vendor's description changed".into()) };
+        let shapes = Messages { checked: 2, failures: vec![MessageFailure { message: "GET /things answer".into(), says: "data.0.x is not in the answers recorded from the real system".into() }], could_not_check: vec![], error: None };
+        let mut both = report(vec![], vec![]);
+        both.messages = Some(unloaded.and(Some(shapes)));
+        let text = both.to_text();
+        assert!(text.contains("messages                    not checked\n  FAIL  the vendor's description changed\n  FAIL  GET /things answer: data.0.x is not in the answers recorded from the real system\n"), "{text}");
+        assert_eq!(both.failure_count(), 2);
     }
 
     #[test]
@@ -361,7 +429,7 @@ mod tests {
         assert_eq!(json.get("listenFire").and_then(Js::as_str), Some(env!("CARGO_PKG_VERSION")));
         assert_eq!(json.get("ok"), Some(&Js::Bool(false)));
         assert_eq!(json.get("failureCount").map(Js::to_json).as_deref(), Some("1"));
-        assert_eq!(json.get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"description","url":"https://kit-fixture.invalid/openapi.yaml","sha256":"6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f"}"#));
+        assert_eq!(json.get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"description","url":"https://kit-fixture.invalid/openapi.yaml","sha256":"6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f","shapes":null}"#));
         let coverage = json.get("coverage").unwrap();
         assert_eq!(coverage.to_json(), r#"{"collections":{"done":2,"of":2},"links":{"done":1,"of":1},"writes":{"done":1,"of":1},"secondPage":false,"failures":["x"]}"#);
         let program = &json.get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap()[1];
