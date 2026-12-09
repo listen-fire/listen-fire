@@ -558,47 +558,6 @@ impl Checker<'_> {
         self.check_call_arg_fit(fit, arg, Some(param), span);
     }
 
-    /// Whether `handed`, typed by another check, stands where `fit`'s
-    /// parameter, typed by this one, asks for it: the call check's own
-    /// judgement of an argument of that type, with two exceptions. A record
-    /// against a record parameter is `record_arg_fit`, as the engine judges
-    /// a fire that arrives; whether its fields are in hand is a matter of
-    /// the callee's body, which a fire does not refuse on. A record handed
-    /// as a value where a record is asked for, which the call check leaves
-    /// alone, cannot be said.
-    pub(crate) fn judge_handed(&mut self, fit: &ArgFit, handed: &Handed, span: Span) -> HandedFit {
-        let before = self.diagnostics.len();
-        if let Some(param) = fit.field_type() {
-            if handed.record.is_none() {
-                self.refuse_maybe_record_for_value(fit, param, handed.value.as_ref(), handed.may_hold.as_ref(), span, "the value");
-            }
-            let value = handed.record.clone().map(record_of).or_else(|| handed.value.clone());
-            let parsed = handed.literal.clone().map(|text| Expression::Static { value: StaticValue::String(text) });
-            self.check_value_arg_fit(fit, param, value.as_ref(), ValueArg { span, literal: false, parsed: parsed.as_ref(), slot: None });
-            let refused = self.diagnostics.len() > before;
-            self.diagnostics.truncate(before);
-            return match refused {
-                false => HandedFit::Fits,
-                true if value.as_ref().is_some_and(ty_rests_on_identity) || ty_rests_on_identity(param) => HandedFit::CannotSay,
-                true => HandedFit::Misfit,
-            };
-        }
-        let Some(param) = fit.pos_type() else { return HandedFit::CannotSay };
-        if let Some(record) = &handed.record {
-            return match record_arg_fit(record, param) {
-                Some(Ok(())) => HandedFit::Fits,
-                Some(Err(RecordMisfit::Position)) if rests_on_identity(record) || rests_on_identity(param) => HandedFit::CannotSay,
-                Some(Err(_)) => HandedFit::Misfit,
-                None => HandedFit::CannotSay,
-            };
-        }
-        self.refuse_value_for_position(fit, handed.value.as_ref(), span);
-        self.refuse_maybe_record_for_position(fit, &[handed.may_hold.as_ref(), handed.value.as_ref()], span, "the value");
-        let refused = self.diagnostics.len() > before;
-        self.diagnostics.truncate(before);
-        if refused { HandedFit::Misfit } else { HandedFit::CannotSay }
-    }
-
     /// `checkValueArgFit`: a value argument against a value parameter.
     fn check_value_arg_fit(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, options: ValueArg) {
         let span = options.span;
@@ -781,18 +740,73 @@ pub fn record_arg_fit(arg: &Position, param: &Position) -> Option<Result<(), Rec
 /// declares, typed where it is declared, as a call's arguments are held to
 /// them; `None` when the program declares no such function.
 pub fn function_params(program: &Program, catalog: &CatalogSnapshot, options: crate::CheckOptions, function: &str) -> Option<Vec<ClosureParam>> {
-    checked_function(program, catalog, options, function).map(|(_, params)| params)
-}
-
-/// `function_params`, with the check that typed them.
-pub(crate) fn checked_function<'c>(program: &Program, catalog: &'c CatalogSnapshot, options: crate::CheckOptions<'c>, function: &str) -> Option<(Checker<'c>, Vec<ClosureParam>)> {
     let (_, checker) = crate::run_check(program, catalog, options);
     let Resolution::Found(id) = checker.scopes.resolve(ScopeId(0), function) else { return None };
     if checker.scopes.symbol(id).kind != crate::scope::SymbolKind::Movement || checker.movement_declaration(id).is_none_or(|(movement, _)| movement.listen_handler) {
         return None;
     }
-    let params = checker.movement_declared_params(id)?;
-    Some((checker, params))
+    checker.movement_declared_params(id)
+}
+
+/// Whether a record handed over by a fire, typed by the waiting text's
+/// check, stands where `param`, typed by the current text's, asks for one:
+/// `record_arg_fit`, as the engine judges a record that arrives
+/// (movement-engine `fire.rs`, `Wanted::misfit`), with what the engine
+/// decides otherwise. A node the run built arrives as data, and data never
+/// meets a parameter that takes only systems' records; a system is its
+/// address without a rehearsal's `dry_run`; and a misfit that rests on the
+/// identity of a system known only within one check cannot be said.
+pub(crate) fn judge_record_handed(record: &Position, param: &Position) -> HandedFit {
+    if matches!(record, Position::Local(_)) && takes_only_systems_records(param) {
+        return HandedFit::Misfit;
+    }
+    let (record, param) = (as_the_engine_addresses(record), as_the_engine_addresses(param));
+    match record_arg_fit(&record, &param) {
+        Some(Ok(())) => HandedFit::Fits,
+        Some(Err(RecordMisfit::Position)) if rests_on_identity(&record) || rests_on_identity(&param) => HandedFit::CannotSay,
+        Some(Err(_)) => HandedFit::Misfit,
+        None => HandedFit::CannotSay,
+    }
+}
+
+/// Whether every record `param` takes is a system's (the engine's
+/// `Wanted::Record`): no declared node among them, which a node's data
+/// may stand for.
+pub(crate) fn takes_only_systems_records(param: &Position) -> bool {
+    let of_a_system = |instance: &crate::types::position::InstanceRef| instance.declared.is_none();
+    match param {
+        Position::Meta { instance } => of_a_system(instance),
+        Position::Position(p) => of_a_system(&p.instance),
+        Position::Union(u) => of_a_system(&u.instance),
+        Position::Handle(h) => of_a_system(&h.instance),
+        Position::MaybeEmpty(of) => takes_only_systems_records(of),
+        Position::OneOf(members) => members.iter().all(takes_only_systems_records),
+        Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => false,
+    }
+}
+
+/// `position` with each system's address as the engine compares two
+/// (movement-engine `fire.rs`, `System::of`): a rehearsal's `dry_run`
+/// argument is no part of it. The call check keeps it, so this is the
+/// fire comparison's alone.
+fn as_the_engine_addresses(position: &Position) -> Position {
+    use crate::families::systems::DRY_RUN_ARG;
+    use crate::types::position::{Instance, InstanceRef};
+    let rebuilt = |instance: &InstanceRef| -> InstanceRef {
+        let Some(address) = instance.address.as_ref().filter(|a| a.args.iter().any(|(name, _)| name == DRY_RUN_ARG)) else { return instance.clone() };
+        let mut address = address.clone();
+        address.args.retain(|(name, _)| name != DRY_RUN_ARG);
+        std::rc::Rc::new(Instance { name: instance.name.clone(), schema: instance.schema.clone(), declared: instance.declared, adapter: instance.adapter.clone(), address: Some(address) })
+    };
+    match position {
+        Position::Meta { instance } => Position::Meta { instance: rebuilt(instance) },
+        Position::Position(p) => Position::Position(crate::types::position::RecordPosition { instance: rebuilt(&p.instance), ..p.clone() }),
+        Position::Union(u) => Position::Union(crate::types::position::UnionPosition { instance: rebuilt(&u.instance), ..u.clone() }),
+        Position::Handle(h) => Position::Handle(crate::types::position::HandlePosition { instance: rebuilt(&h.instance), ..h.clone() }),
+        Position::MaybeEmpty(of) => Position::MaybeEmpty(Box::new(as_the_engine_addresses(of))),
+        Position::OneOf(members) => Position::OneOf(members.iter().map(as_the_engine_addresses).collect()),
+        other => other.clone(),
+    }
 }
 
 /// Whether a record at `position` is of a system known only within one
@@ -809,19 +823,6 @@ fn rests_on_identity(position: &Position) -> bool {
         Position::MaybeEmpty(of) => rests_on_identity(of),
         Position::OneOf(members) => members.iter().any(rests_on_identity),
         Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => false,
-    }
-}
-
-/// `rests_on_identity` for any record a value type holds.
-fn ty_rests_on_identity(ty: &Ty) -> bool {
-    match ty {
-        Ty::List { of, .. } | Ty::MaybeAbsent(of) | Ty::Branded { of, .. } => ty_rests_on_identity(of),
-        Ty::Dict { of, shape } => ty_rests_on_identity(of) || shape.as_ref().is_some_and(|keys| keys.0.values().flatten().any(ty_rests_on_identity)),
-        Ty::Tuple { of, rest } => of.iter().flatten().any(ty_rests_on_identity) || rest.as_ref().and_then(|r| r.of.as_deref()).is_some_and(ty_rests_on_identity),
-        Ty::Union(members) => members.iter().any(ty_rests_on_identity),
-        Ty::Record(Some(position)) => rests_on_identity(position),
-        Ty::HeldRecord(held) => rests_on_identity(&held.position),
-        Ty::Text | Ty::Number | Ty::Boolean | Ty::Date | Ty::Datetime | Ty::File | Ty::Json | Ty::Absent | Ty::Never | Ty::Enum { .. } | Ty::Owned(_) | Ty::Record(None) => false,
     }
 }
 

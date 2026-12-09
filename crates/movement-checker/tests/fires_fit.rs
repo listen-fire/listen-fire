@@ -12,7 +12,7 @@ use movement_checker::fires_fit::fires_fit_json;
 use serde_json::{Value as Json, json};
 
 const ADAPTERS: &str = r#"{"crm":{"canFire":false,"constructionArgs":[{"name":"region","kind":"position","required":false}],"schemas":{"":{"positions":{
-    "Company":{"properties":{"Name":"text"},"edges":{}},
+    "Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["lead","won"],"open":{}}},"edges":{}},
     "Person":{"properties":{"Name":"text"},"edges":{}}},
     "collections":{"Companies":{"target":"Company"},"People":{"target":"Person"}},
     "writableRoots":{}}}}}"#;
@@ -100,8 +100,30 @@ fn a_fire_whose_arguments_still_fit_gives_no_finding() {
     assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
 }
 
+/// A run of `Go` holding `a` (typed `<A>` by the old text) fires
+/// `Decide(a)`; `now` is the current text.
+const FIRES_A: &str = "function Decide(x: <A>) { }\nfunction Go(a: <A>) {\n  fire Decide(a)\n}\n";
+
+fn fires_a(old_type: &str, now_type: &str) -> Json {
+    let old = format!("type A = <{old_type}>\n{FIRES_A}");
+    let now = format!("type A = <{now_type}>\nfunction Decide(x: <A>) {{ }}\n");
+    ask(waiting(&old, vec![at(6, 3)]), Some(&now), json!({}))
+}
+
 #[test]
-fn a_parameter_that_stopped_taking_a_value_is_a_misfit() {
+fn a_widened_parameter_still_fits() {
+    let answer = fires_a("\"a\" | \"b\"", "\"a\" | \"b\" | \"c\"");
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
+}
+
+#[test]
+fn reordered_options_still_fit() {
+    let answer = fires_a("\"a\" | \"b\"", "\"b\" | \"a\"");
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
+}
+
+#[test]
+fn a_narrowed_parameter_is_a_misfit_naming_the_value_no_longer_taken() {
     let old = "type A = <\"yes\" | \"no\" | \"maybe\">\nfunction Decide(deal: <text>, answer: <A>) { }\nfunction Go(a: <A>) {\n  fire Decide(\"d\", a)\n}\n";
     let now = "type A = <\"yes\" | \"no\">\nfunction Decide(deal: <text>, answer: <A>) { }\n";
     let answer = ask(waiting(old, vec![at(6, 3)]), Some(now), json!({}));
@@ -114,10 +136,63 @@ fn a_parameter_that_stopped_taking_a_value_is_a_misfit() {
         (&json!("MOVENG_FIRE_MISFIT"), &json!("Decide"), &json!("answer"), &json!(2), &json!({ "at": [4, 1] }), &json!([6, 3])),
         "{answer:#}"
     );
-    let said = message(finding);
-    assert!(said.contains("argument 2") && said.contains("`answer`") && said.contains("`Decide`"), "{said}");
-    assert!(said.contains("\"maybe\""), "the argument's type is named: {said}");
-    assert_eq!(said.matches("\"maybe\"").count(), 1, "only the argument's type has \"maybe\": {said}");
+    assert_eq!(message(finding), "argument 2 can be `\"maybe\"`, which the parameter `answer` of `Decide` no longer takes (it takes `\"yes\" | \"no\"`)");
+    // A literal is the one value it is: one still taken fits.
+    let literal = "type A = <\"yes\" | \"no\" | \"maybe\">\nfunction Decide(answer: <A>) { }\nfunction Go() {\n  fire Decide(\"yes\")\n}\n";
+    let answer = ask(waiting(literal, vec![at(6, 3)]), Some("type A = <\"yes\" | \"no\">\nfunction Decide(answer: <A>) { }\n"), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
+    // A kind the parameter no longer takes is named as a kind.
+    let answer = ask(waiting(GO_FIRES_DECIDE, vec![at(5, 3)]), Some("function Decide(d: <number>) { }\n"), json!({}));
+    assert_eq!(findings(&answer).len(), 1, "{answer:#}");
+    assert_eq!(message(&findings(&answer)[0]), "argument 1 can be `\"x\"`, which the parameter `d` of `Decide` no longer takes (it takes `number`)");
+}
+
+#[test]
+fn a_list_of_options_follows_the_same_rule() {
+    let old = "type A = <\"a\" | \"b\">\nfunction Decide(xs: <A[]>) { }\nfunction Go(xs: <A[]>) {\n  fire Decide(xs)\n}\n";
+    let now = |options: &str| format!("type A = <{options}>\nfunction Decide(xs: <A[]>) {{ }}\n");
+    let widened = ask(waiting(old, vec![at(6, 3)]), Some(&now("\"b\" | \"a\" | \"c\"")), json!({}));
+    assert_eq!((findings(&widened).len(), counts(&widened)), (0, (1, 0)), "{widened:#}");
+    let narrowed = ask(waiting(old, vec![at(6, 3)]), Some(&now("\"a\" | \"c\"")), json!({}));
+    let found = findings(&narrowed);
+    assert_eq!((found.len(), counts(&narrowed)), (1, (1, 0)), "{narrowed:#}");
+    assert!(message(&found[0]).contains("\"b\""), "{}", message(&found[0]));
+}
+
+#[test]
+fn text_and_date_are_one_kind_at_a_fire() {
+    for (was, is) in [("text", "date"), ("date", "text"), ("datetime", "date"), ("text", "datetime")] {
+        let old = format!("function Decide(d: <{was}>) {{ }}\nfunction Go(t: <{was}>) {{\n  fire Decide(t)\n}}\n");
+        let now = format!("function Decide(d: <{is}>) {{ }}\n");
+        let answer = ask(waiting(&old, vec![at(5, 3)]), Some(&now), json!({}));
+        assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{was} → {is}: {answer:#}");
+    }
+}
+
+#[test]
+fn a_brand_added_to_a_parameter_is_judged_by_its_base() {
+    let now = "function Decide(d: <text & Brand<\"claim:email/address\">>) { }\n";
+    let answer = ask(waiting(GO_FIRES_DECIDE, vec![at(5, 3)]), Some(now), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
+}
+
+#[test]
+fn a_warning_is_never_a_finding() {
+    // `Stage` is an open option set: a run may hold a value the list does
+    // not know, which the call check only warns of.
+    let old = "function Decide(s: <text>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide(co.Stage)\n  }\n}\n";
+    let answer = ask(waiting(old, vec![at(6, 5)]), Some("function Decide(s: <text>) { }\n"), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
+    // Every listed value still taken, and what else the run may hold not
+    // known: neither a finding nor a fit.
+    let listed = "type S = <\"won\" | \"lead\">\nfunction Decide(s: <S>) { }\n";
+    let answer = ask(waiting(old, vec![at(6, 5)]), Some(listed), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (0, 1)), "{answer:#}");
+    // A listed value no longer taken is a finding.
+    let narrowed = "type S = <\"lead\">\nfunction Decide(s: <S>) { }\n";
+    let answer = ask(waiting(old, vec![at(6, 5)]), Some(narrowed), json!({}));
+    assert_eq!(findings(&answer).len(), 1, "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("`\"won\"`"), "{answer:#}");
 }
 
 #[test]
@@ -218,6 +293,64 @@ fn a_held_value_is_compared_with_its_saved_type() {
 }
 
 #[test]
+fn a_narrower_held_value_still_fits() {
+    let text = "type A = <\"yes\" | \"no\" | \"maybe\">\nfunction Decide(answer: <A>) { }\nfunction Go(a: <A>) {\n  b = a\n  fire Decide(b)\n}\n";
+    let saved = json!({ "field": { "kind": "enum", "options": ["no", "yes"] } });
+    let held = Waiting {
+        resume: Some(json!({ "past": [{ "at": [6, 3] }], "held": [{ "at": [6, 3], "name": "b", "types": [saved] }] })),
+        ..waiting(text, vec![at(7, 3)])
+    };
+    let answer = ask(held, Some(text), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
+}
+
+const DECIDES_ON_A_COMPANY: &str = "function Decide(co: <c-[:Companies]->>) { }\n";
+
+#[test]
+fn a_node_the_run_built_handed_to_a_system_record_parameter_is_a_misfit() {
+    let old = "function Decide(co: <c-[:Companies]->>) { }\nfunction Go() {\n  fire Decide(node { Name: \"x\" })\n}\n";
+    let answer = ask(waiting(old, vec![at(5, 3)]), Some(DECIDES_ON_A_COMPANY), json!({}));
+    assert_eq!(counts(&answer), (1, 0), "{answer:#}");
+    let found = findings(&answer);
+    assert_eq!(found.len(), 1, "{answer:#}");
+    assert_eq!((&found[0]["fails"], &found[0]["parameter"]), (&json!("MOVENG_FIRE_MISFIT"), &json!("co")), "{answer:#}");
+    assert!(message(&found[0]).contains("node the run built"), "{answer:#}");
+}
+
+/// A `<Deal>` parameter may hold a system's record that stands for the
+/// node (the engine's own judgement of a fire into `Go`), and that record
+/// fits a record parameter of its system; or the node's own data, which
+/// does not. Which, the types do not say.
+#[test]
+fn a_declared_nodes_record_handed_to_a_system_record_parameter_is_unjudged() {
+    let old = "node Deal {\n  Name: <text>\n}\nfunction Decide(co: <c-[:Companies]->>) { }\nfunction Go(d: <Deal>) {\n  fire Decide(d)\n}\n";
+    let answer = ask(waiting(old, vec![at(8, 3)]), Some(DECIDES_ON_A_COMPANY), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (0, 1)), "{answer:#}");
+}
+
+#[test]
+fn a_dry_run_is_no_part_of_a_systems_address() {
+    let text = |connect: &str| format!("d = connect crm_module {connect}\nfunction Decide(co: <d-[:Companies]->>) {{ }}\nfunction Go() {{\n  d-[co:Companies]-> {{\n    fire Decide(co)\n  }}\n}}\n");
+    let old = text("{ region: \"eu\", dry_run: true }");
+    let now = "d = connect crm_module { region: \"eu\" }\nfunction Decide(co: <d-[:Companies]->>) { }\n".to_string();
+    let answer = ask(waiting(&old, vec![at(7, 5)]), Some(&now), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
+    // Another region is another system.
+    let elsewhere = now.replace("\"eu\"", "\"us\"");
+    let answer = ask(waiting(&old, vec![at(7, 5)]), Some(&elsewhere), json!({}));
+    assert_eq!(findings(&answer).len(), 1, "{answer:#}");
+}
+
+#[test]
+fn an_untyped_parameter_and_an_unresolved_one_are_told_apart() {
+    let untyped = ask(waiting(GO_FIRES_DECIDE, vec![at(5, 3)]), Some("function Decide(d) { }\n"), json!({}));
+    assert_eq!(findings(&untyped).len(), 1, "{untyped:#}");
+    assert!(message(&findings(&untyped)[0]).contains("has no type"), "{untyped:#}");
+    let unresolved = ask(waiting(GO_FIRES_DECIDE, vec![at(5, 3)]), Some("function Decide(d: <Nosuch>) { }\n"), json!({}));
+    assert_eq!((findings(&unresolved).len(), counts(&unresolved)), (0, (0, 1)), "{unresolved:#}");
+}
+
+#[test]
 fn a_record_of_a_system_with_no_address_is_unjudged_not_a_misfit() {
     let text = "region = \"eu\"\nd = connect crm_module { region: region }\nfunction Decide(co: <d-[:Companies]->>) { }\nfunction Go() {\n  d-[co:Companies]-> {\n    fire Decide(co)\n  }\n}\n";
     let answer = ask(waiting(text, vec![at(8, 5)]), Some(text), json!({}));
@@ -240,6 +373,14 @@ fn an_old_text_that_no_longer_checks_still_reports_its_fires() {
     // A function gone is gone whatever its arguments were.
     let gone = ask(waiting(old, vec![at(8, 3), at(9, 3)]), Some("function Go() { }\n"), json!({}));
     assert_eq!((findings(&gone).len(), counts(&gone)), (2, (2, 0)), "{gone:#}");
+}
+
+#[test]
+fn malformed_waiting_files_are_named_in_the_error() {
+    let request = json!({ "catalog": catalog(json!({})), "own": null, "waiting": { "source": "", "files": { "lib/x": 3 }, "fires": [] } });
+    let answer = fires_fit_json(&request.to_string());
+    let said = answer["error"]["message"].as_str().unwrap_or_else(|| panic!("{answer:#}"));
+    assert!(said.contains("waiting.files") && said.contains("lib/x"), "{said}");
 }
 
 #[test]

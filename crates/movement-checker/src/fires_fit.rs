@@ -6,30 +6,38 @@
 //! to them, the values it holds typed as they were saved), and each fire
 //! asked about notes the function it names and the type of each value it
 //! hands over. Each is then held to the function as the current text
-//! declares it, by the judgement a call written there would get.
+//! declares it, by the engine's own judgement of a value that arrives,
+//! lifted to types (`value_refused`), and `record_arg_fit` for a record.
+//! A call written today would be held to a stricter rule (an option set
+//! is matched whole, a brand must be vouched for), which a fire is not.
 //!
-//! A finding is a claim about a real run, so what the comparison cannot
-//! establish is counted `unjudged`, never guessed:
+//! A finding is a claim about a real run: it is made only where some value
+//! the argument's type admits is one the engine refuses. What the
+//! comparison cannot establish either way is counted `unjudged`, never
+//! guessed:
 //!
 //! - a fire the old check did not reach, or whose function it could not
 //!   resolve;
-//! - an argument it could not type;
+//! - an argument it could not type, or a parameter whose written type it
+//!   could not;
+//! - a type with no counterpart in the engine's judgement (an open option
+//!   set where every listed value is still taken, a value checked only by
+//!   its owner, a node's structure against data);
 //! - a record of a system known only within one check (one constructed with
 //!   an argument that is not a literal, or a node declaration's own), where
-//!   the misfit would rest on that identity;
-//! - a record handed as a value where a record parameter asks for one.
+//!   the misfit would rest on that identity.
 
 use indexmap::IndexMap;
 use movement_parser::ast::{Span, Statement};
-use movement_parser::catalog::types::CatalogSnapshot;
+use movement_parser::catalog::types::{CatalogSnapshot, SnapshotFile};
 use movement_parser::util::form::{form_of_text, read_json_text};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
-use crate::families::arg_fit::{ArgFit, Handed, HandedFit, checked_function};
+use crate::families::arg_fit::{Handed, HandedFit, function_params, judge_record_handed, takes_only_systems_records};
 use crate::resume_view::{ResumeView, TextPlace};
-use crate::types::field::spell_type;
-use crate::types::position::{ClosureParam, describe_position};
+use crate::types::field::{HeldWalk, Ty, handle_within, is_maybe_absent, spell_type, strip_absent};
+use crate::types::position::{ClosureParam, Position, describe_position};
 
 /// The request: the current catalog (its `files` the project's current
 /// library texts), the current text of the run's own file (`null` when the
@@ -50,11 +58,24 @@ struct Request {
 #[serde(deny_unknown_fields)]
 struct Waiting {
     source: String,
-    #[serde(default)]
-    files: serde_json::Map<String, Json>,
+    #[serde(default, deserialize_with = "waiting_files")]
+    files: IndexMap<String, SnapshotFile>,
     #[serde(default)]
     resume: Option<ResumeView>,
     fires: Vec<TextPlace>,
+}
+
+/// `waiting.files`, each text read as a catalog's file is, and one that
+/// does not read named by its path.
+fn waiting_files<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<IndexMap<String, SnapshotFile>, D::Error> {
+    let files = serde_json::Map::<String, Json>::deserialize(deserializer)?;
+    files
+        .into_iter()
+        .map(|(path, file)| match serde_json::from_value(file) {
+            Ok(file) => Ok((path, file)),
+            Err(e) => Err(serde::de::Error::custom(format!("waiting.files[\"{path}\"] is not a file ({{ \"source\": <text> }}): {e}"))),
+        })
+        .collect()
 }
 
 /// A fire's place: its file (`None`: the root text) and its start.
@@ -143,7 +164,7 @@ fn fires_fit(request: &Request) -> Result<Json, String> {
     let current = load(&request.catalog)?;
     let mut pinned = request.catalog.clone();
     let Some(fields) = pinned.as_object_mut() else { return Err("fires_fit: the catalog is not an object".to_string()) };
-    fields.insert("files".to_string(), Json::Object(request.waiting.files.clone()));
+    fields.insert("files".to_string(), json!(request.waiting.files));
     let pinned = load(&pinned)?;
     let asked = &request.waiting.fires;
     let Ok(program) = movement_parser::stmt::parse_program(&form_of_text(&request.waiting.source), false) else {
@@ -211,10 +232,12 @@ impl Finding {
 }
 
 /// The function a fire names, as the current text declares it.
-enum Current<'c> {
+enum Current {
     /// Not there to fire, said.
     Missing { at: Option<[usize; 2]>, message: String },
-    Declared { span: Span, exported: bool, params: usize, checked: Option<Box<(crate::checker::Checker<'c>, Vec<ClosureParam>)>> },
+    /// `written`: each parameter's name, and whether it has a written type;
+    /// `typed`, the parameters as the current text's check types them.
+    Declared { span: Span, exported: bool, written: Vec<(String, bool)>, typed: Option<Vec<ClosureParam>> },
 }
 
 struct Comparing<'r, 'c> {
@@ -222,7 +245,7 @@ struct Comparing<'r, 'c> {
     current: &'c CatalogSnapshot,
     /// Each function looked up, by its file and name: one check of a
     /// current text per function, however many fires name it.
-    targets: IndexMap<(Option<String>, String), Current<'c>>,
+    targets: IndexMap<(Option<String>, String), Current>,
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -234,17 +257,17 @@ fn in_file(file: &Option<String>) -> String {
     file.as_ref().map_or_else(|| "this file".to_string(), |path| format!("\"{path}\""))
 }
 
-impl<'c> Comparing<'_, 'c> {
-    fn look_up(&mut self, file: &Option<String>, function: &str) -> &mut Current<'c> {
+impl Comparing<'_, '_> {
+    fn look_up(&mut self, file: &Option<String>, function: &str) -> &Current {
         let key = (file.clone(), function.to_string());
         if !self.targets.contains_key(&key) {
             let found = self.current_of(file, function);
             self.targets.insert(key.clone(), found);
         }
-        &mut self.targets[&key]
+        &self.targets[&key]
     }
 
-    fn current_of(&self, file: &Option<String>, function: &str) -> Current<'c> {
+    fn current_of(&self, file: &Option<String>, function: &str) -> Current {
         let source = match file {
             None => self.request.own.clone(),
             Some(path) => self.current.files.as_ref().and_then(|files| files.get(path)).map(|file| file.source.clone()),
@@ -264,9 +287,10 @@ impl<'c> Comparing<'_, 'c> {
             return Current::Missing { at: None, message: format!("`{function}` is no longer declared in {}", in_file(file)) };
         };
         let span = declared.span;
-        let (exported, params) = (declared.exported == Some(true), declared.params.len());
-        let checked = checked_function(&program, self.current, options(), function).map(Box::new);
-        Current::Declared { span, exported, params, checked }
+        let exported = declared.exported == Some(true);
+        let written = declared.params.iter().map(|param| (param.name.clone(), param.type_.is_some())).collect();
+        let typed = function_params(&program, self.current, options(), function);
+        Current::Declared { span, exported, written, typed }
     }
 
     fn compare(&mut self, noted: &NotedFire) -> Compared {
@@ -285,46 +309,339 @@ impl<'c> Comparing<'_, 'c> {
         };
         let current = self.look_up(&target.file, &target.function);
         let start = |span: &Span| [span.start.line, span.start.col];
-        let (span, at, checked) = match current {
+        let (at, written, typed) = match current {
             Current::Missing { at, message } => return missing(*at, message.clone()),
             Current::Declared { span, exported, .. } if target.imported && !*exported => {
                 return missing(Some(start(span)), format!("`{function}` is no longer exported from {}", in_file(&file)));
             }
-            Current::Declared { span, params, checked, .. } => {
+            Current::Declared { span, written, typed, .. } => {
                 let at = start(span);
                 let Some(handed) = &noted.handed else { return Compared::Unjudged };
-                if *params != handed.len() {
-                    return Compared::Judged(vec![misfit(at, None, format!("`{function}` takes {}, and this fire passes {}", plural(*params, "argument"), handed.len()))]);
+                if written.len() != handed.len() {
+                    return Compared::Judged(vec![misfit(at, None, format!("`{function}` takes {}, and this fire passes {}", plural(written.len(), "argument"), handed.len()))]);
                 }
-                (*span, at, checked)
+                (at, written, typed)
             }
         };
-        let Some(checked) = checked.as_deref_mut() else { return Compared::Unjudged };
-        let (checker, params) = (&mut checked.0, &checked.1);
         let handed = noted.handed.as_deref().unwrap_or_default();
         let (mut found, mut cannot_say) = (Vec::new(), false);
-        for (index, (param, handed)) in params.iter().zip(handed).enumerate() {
-            let place = Some((param.name.clone(), index + 1));
-            if param.plane.pos.is_none() && param.plane.field.is_none() {
-                found.push(misfit(at, place, format!("the parameter `{}` of `{function}` has no type, and a fire hands only a parameter that has one", param.name)));
+        for (index, (handed, (name, has_type))) in handed.iter().zip(written).enumerate() {
+            let place = Some((name.clone(), index + 1));
+            // The engine refuses a parameter with no written type, whatever arrives.
+            if !has_type {
+                found.push(misfit(at, place, format!("the parameter `{name}` of `{function}` has no type, and a fire hands only a parameter that has one")));
                 continue;
             }
+            // A written type the check could not read: the engine's reading
+            // of it is not this one's to guess.
+            let param = typed.as_ref().and_then(|typed| typed.get(index));
+            let Some(param) = param.filter(|param| param.plane.pos.is_some() || param.plane.field.is_some()) else {
+                cannot_say = true;
+                continue;
+            };
             let Some(handed) = handed.as_ref().filter(|handed| handed.is_typed()) else {
                 cannot_say = true;
                 continue;
             };
-            let fit = ArgFit { callee: &function, param: Some(param), index, positional: true, plugin: None, caller: None };
-            match checker.judge_handed(&fit, handed, span) {
-                HandedFit::Fits => {}
-                HandedFit::CannotSay => cannot_say = true,
-                HandedFit::Misfit => {
-                    let given = handed.record.as_ref().map_or_else(|| handed.value.as_ref().map(spell_type).unwrap_or_default(), describe_position);
-                    let takes = param.plane.pos.as_deref().map_or_else(|| param.plane.field.as_ref().map(spell_type).unwrap_or_default(), describe_position);
-                    found.push(misfit(at, place, format!("argument {} is `{given}`, and the parameter `{}` of `{function}` takes `{takes}`", index + 1, param.name)));
-                }
+            match judge(handed, param, &Arguing { argument: index + 1, parameter: format!("the parameter `{name}` of `{function}`") }) {
+                Judged::Fits => {}
+                Judged::Unjudged => cannot_say = true,
+                Judged::Misfit(message) => found.push(misfit(at, place, message)),
             }
         }
         if found.is_empty() && cannot_say { Compared::Unjudged } else { Compared::Judged(found) }
+    }
+}
+
+enum Judged {
+    Fits,
+    Unjudged,
+    /// The sentence that says what is not taken.
+    Misfit(String),
+}
+
+/// An argument's place, and its parameter as a message names it.
+struct Arguing {
+    argument: usize,
+    parameter: String,
+}
+
+/// One argument against the parameter it binds, as the engine judges what
+/// arrives (movement-engine `fire.rs`, `judge_parameter`).
+fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
+    let Arguing { argument, parameter } = arguing;
+    let refused = |shown: String, takes: String| Judged::Misfit(format!("argument {argument} can be {shown}, which {parameter} no longer takes (it takes `{takes}`)"));
+    let by_value = |takes: &Takes, spelled: String| {
+        let arg = handed.record.clone().map(|record| Ty::record(Some(record))).or_else(|| handed.value.clone());
+        let Some(arg) = arg else { return Judged::Unjudged };
+        let exact = handed.record.is_none().then_some(handed.literal.as_deref()).flatten();
+        let mut verdict = value_refused(&arg, exact, takes);
+        // A record or a file the value may hold where its type cannot say
+        // arrives as one: no claim, only doubt.
+        if let (Verdict::Fits, Some(may_hold)) = (&verdict, &handed.may_hold)
+            && handle_within(Some(may_hold), &HeldWalk::taken_by(None)).is_some()
+        {
+            verdict = Verdict::Unjudged;
+        }
+        match verdict {
+            Verdict::Fits => Judged::Fits,
+            Verdict::Unjudged => Judged::Unjudged,
+            Verdict::Refuses(shown) => refused(shown, spelled),
+        }
+    };
+    if let Some(field) = &param.plane.field {
+        return match Takes::of(field) {
+            Takes::Nothing(why) => Judged::Misfit(format!("{parameter} {why}")),
+            takes => by_value(&takes, spell_type(field)),
+        };
+    }
+    let Some(pos) = param.plane.pos.as_deref() else { return Judged::Unjudged };
+    let Some(record) = &handed.record else {
+        return by_value(&Takes::Record { nodes: !takes_only_systems_records(pos) }, describe_position(pos));
+    };
+    match judge_record_handed(record, pos) {
+        HandedFit::Fits => Judged::Fits,
+        HandedFit::CannotSay => Judged::Unjudged,
+        HandedFit::Misfit if matches!(record, Position::Local(_)) && takes_only_systems_records(pos) => {
+            Judged::Misfit(format!("argument {argument} is a node the run built, which arrives as data, and {parameter} takes only a system's record (`{}`)", describe_position(pos)))
+        }
+        HandedFit::Misfit => Judged::Misfit(format!("argument {argument} is `{}`, and {parameter} takes `{}`", describe_position(record), describe_position(pos))),
+    }
+}
+
+/// What a parameter takes, as the engine reads its declared type when a
+/// fire arrives (movement-engine `fire.rs`, `DeclaringFile::wanted_value`
+/// and `wanted_name`; `listen_landing.rs`, `ValueKind::of`).
+enum Takes {
+    /// Any string: `text`, `date` and `datetime` alike.
+    Text,
+    Number,
+    Boolean,
+    /// `json`: any data, absent included; never a record or a file.
+    Any,
+    /// A `type`'s options: a string among them.
+    OneOf(Vec<String>),
+    File,
+    List(Box<Takes>),
+    /// Each key: its name, whether it may be left out, what it takes.
+    Object(Vec<(String, bool, Takes)>),
+    /// A record parameter, which data meets only as the structure of a
+    /// declared node among what it takes (`nodes`).
+    Record { nodes: bool },
+    /// Nothing arrives that it takes, and why (the engine's
+    /// `Wanted::Unjudged`, a refusal whatever arrives).
+    Nothing(String),
+    /// A type the engine's judgement has no clear counterpart for.
+    Unknown,
+}
+
+impl Takes {
+    fn of(param: &Ty) -> Takes {
+        match param {
+            Ty::Text | Ty::Date | Ty::Datetime => Takes::Text,
+            Ty::Number => Takes::Number,
+            Ty::Boolean => Takes::Boolean,
+            Ty::Json => Takes::Any,
+            Ty::File => Takes::File,
+            // Only a `type` declares a parameter's option set, and it is closed.
+            Ty::Enum { options, open: None } => Takes::OneOf(options.clone()),
+            Ty::List { of, .. } => Takes::List(Box::new(Takes::inner(of))),
+            Ty::Dict { shape: Some(keys), .. } => Takes::Object(
+                keys.0.iter().map(|(name, ty)| (name.clone(), ty.as_ref().is_some_and(|ty| is_maybe_absent(Some(ty))), ty.as_ref().map_or(Takes::Unknown, |ty| Takes::inner(strip_absent(ty))))).collect(),
+            ),
+            // A brand narrows the type for the checker; the value is its base's.
+            Ty::Branded { of, .. } => Takes::of(of),
+            Ty::Record(Some(position)) if position.is_closure() => Takes::Nothing("takes a function, which no fire can hand to a new run".into()),
+            _ => Takes::Unknown,
+        }
+    }
+
+    /// What a list's item or a key takes: a refusal whatever arrives there
+    /// still lets an empty list or a key left out through.
+    fn inner(ty: &Ty) -> Takes {
+        match Takes::of(ty) {
+            Takes::Nothing(_) => Takes::Unknown,
+            takes => takes,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    /// Every value the type admits is taken.
+    Fits,
+    /// One value or kind the type admits is refused, as a message shows it.
+    Refuses(String),
+    Unjudged,
+}
+
+/// Every one of `verdicts` must fit: the first refusal, else any doubt.
+fn all(verdicts: impl IntoIterator<Item = Verdict>) -> Verdict {
+    let mut doubt = false;
+    for verdict in verdicts {
+        match verdict {
+            Verdict::Refuses(shown) => return Verdict::Refuses(shown),
+            Verdict::Unjudged => doubt = true,
+            Verdict::Fits => {}
+        }
+    }
+    if doubt { Verdict::Unjudged } else { Verdict::Fits }
+}
+
+fn quoted(option: &str) -> String {
+    format!("`{}`", Json::String(option.to_string()))
+}
+
+/// A value of `ty` as a refusal names it: its kind, or a value it can be.
+fn shown(ty: &Ty) -> String {
+    match ty {
+        Ty::Text | Ty::Owned(_) => "text".into(),
+        Ty::Date => "a date".into(),
+        Ty::Datetime => "a datetime".into(),
+        Ty::Number => "a number".into(),
+        Ty::Boolean => "a boolean".into(),
+        Ty::Json => "any data (`json`)".into(),
+        Ty::Enum { options, .. } => options.first().map_or_else(|| "text".into(), |option| quoted(option)),
+        Ty::List { .. } | Ty::Tuple { .. } => "a list".into(),
+        Ty::Dict { .. } => "an object".into(),
+        Ty::File => "a file".into(),
+        Ty::Record(_) | Ty::HeldRecord(_) => "a record".into(),
+        Ty::Absent => "absent".into(),
+        Ty::Branded { of, .. } | Ty::MaybeAbsent(of) => shown(of),
+        Ty::Union(members) => members.first().map_or_else(|| "a value".into(), shown),
+        Ty::Never => "a value".into(),
+    }
+}
+
+/// A record that, held as a value, is surely a system's: one that arrives
+/// as a record, never as data.
+fn a_systems_record(ty: &Ty) -> bool {
+    match ty {
+        Ty::Record(Some(position)) => !position.is_closure() && takes_only_systems_records(position),
+        _ => false,
+    }
+}
+
+/// Whether some value `arg` admits is one the engine refuses where `takes`
+/// is asked for: the type level counterpart of the engine's judgement of a
+/// value that arrives at a fire, case by case (movement-engine `fire.rs`
+/// `Wanted::misfit` and `object_misfit`; `listen_landing.rs`
+/// `ValueKind::fits`). The two must change together. A value that holds a
+/// record or a file arrives as one, and is never data; one that holds
+/// neither arrives as its JSON. `exact`: the one string the argument is,
+/// where it is written in place.
+fn value_refused(arg: &Ty, exact: Option<&str>, takes: &Takes) -> Verdict {
+    let refuses = |ty: &Ty| Verdict::Refuses(exact.filter(|_| matches!(ty, Ty::Text)).map_or_else(|| shown(ty), quoted));
+    match (arg, takes) {
+        // A value that never arrives.
+        (Ty::Never, _) => Verdict::Fits,
+        (_, Takes::Unknown) => Verdict::Unjudged,
+        (_, Takes::Nothing(_)) => Verdict::Refuses(shown(arg)),
+        // A brand is the checker's: the value is its base's.
+        (Ty::Branded { of, .. }, _) => value_refused(of, exact, takes),
+        (Ty::Union(members), _) => all(members.iter().map(|member| value_refused(member, None, takes))),
+        (Ty::MaybeAbsent(of), _) => all([value_refused(&Ty::Absent, None, takes), value_refused(of, exact, takes)]),
+        // A closure is no value a run can be started on: the fire fails
+        // before it is judged.
+        (Ty::Record(Some(position)), _) if position.is_closure() => Verdict::Unjudged,
+        // Absent arrives as null, which only `json` takes.
+        (Ty::Absent, Takes::Any) => Verdict::Fits,
+        (Ty::Absent, _) => refuses(arg),
+
+        (Ty::Text | Ty::Date | Ty::Datetime | Ty::Owned(_) | Ty::Enum { .. }, Takes::Text) => Verdict::Fits,
+        (Ty::Number, Takes::Number) | (Ty::Boolean, Takes::Boolean) => Verdict::Fits,
+        (Ty::File, Takes::File) => Verdict::Fits,
+
+        // `json` takes any data, and no record or file.
+        (Ty::Text | Ty::Date | Ty::Datetime | Ty::Owned(_) | Ty::Enum { .. } | Ty::Number | Ty::Boolean | Ty::Json, Takes::Any) => Verdict::Fits,
+        (Ty::List { of, .. }, Takes::Any) => holding(value_refused(of, None, takes)),
+        (Ty::Tuple { of, rest }, Takes::Any) => holding(tuple_refused(of, rest.as_ref(), takes)),
+        (Ty::Dict { of, shape }, Takes::Any) => match shape {
+            Some(keys) => all(keys.0.iter().map(|(name, ty)| ty.as_ref().map_or(Verdict::Unjudged, |ty| key_refused(name, ty, false, takes)))),
+            None => match value_refused(of, None, takes) {
+                Verdict::Refuses(shown) => Verdict::Refuses(format!("an object holding {shown}")),
+                verdict => verdict,
+            },
+        },
+        (Ty::File, Takes::Any) => refuses(arg),
+        (Ty::Record(_), Takes::Any) if a_systems_record(arg) => refuses(arg),
+        (Ty::Record(_) | Ty::HeldRecord(_), Takes::Any) => Verdict::Unjudged,
+
+        // An option set takes a string among its options.
+        (Ty::Text, Takes::OneOf(options)) => match exact {
+            Some(value) if options.iter().any(|option| option == value) => Verdict::Fits,
+            _ => refuses(arg),
+        },
+        (Ty::Enum { options: admitted, open }, Takes::OneOf(options)) => match admitted.iter().find(|option| !options.contains(option)) {
+            Some(refused) => Verdict::Refuses(quoted(refused)),
+            // What else an open set may hold is not known.
+            None if open.is_some() => Verdict::Unjudged,
+            None => Verdict::Fits,
+        },
+        // Text only its owner reads: whether it is among the options, the
+        // types do not say.
+        (Ty::Owned(_), Takes::OneOf(_)) => Verdict::Unjudged,
+
+        (Ty::List { of, .. }, Takes::List(item)) => holding(value_refused(of, None, item)),
+        (Ty::Tuple { of, rest }, Takes::List(item)) => holding(tuple_refused(of, rest.as_ref(), item)),
+
+        (Ty::Dict { of, shape }, Takes::Object(keys)) => object_refused(of, shape.as_deref(), keys),
+        (Ty::Record(_), Takes::Object(_)) if a_systems_record(arg) => refuses(arg),
+        // A node's data, or a record that may be either: its structure is
+        // not judged here.
+        (Ty::Record(_) | Ty::HeldRecord(_), Takes::Object(_)) => Verdict::Unjudged,
+
+        // Data meets a record parameter only as a declared node's structure.
+        (Ty::Dict { .. } | Ty::HeldRecord(_), Takes::Record { nodes: true }) => Verdict::Unjudged,
+        (Ty::Record(_), Takes::Record { .. }) => Verdict::Unjudged,
+
+        // Every other pairing is another kind of value than the one taken.
+        _ => refuses(arg),
+    }
+}
+
+/// A list's item refused, said of the list.
+fn holding(item: Verdict) -> Verdict {
+    match item {
+        Verdict::Refuses(shown) => Verdict::Refuses(format!("a list holding {shown}")),
+        verdict => verdict,
+    }
+}
+
+fn tuple_refused(of: &[Option<Ty>], rest: Option<&crate::types::field::TupleRest>, takes: &Takes) -> Verdict {
+    let slots = of.iter().map(|slot| slot.as_ref().map_or(Verdict::Unjudged, |ty| value_refused(ty, None, takes)));
+    let rest = rest.map(|rest| rest.of.as_deref().map_or(Verdict::Unjudged, |ty| value_refused(ty, None, takes)));
+    all(slots.chain(rest))
+}
+
+/// An object against the keys a parameter declares: a key left out, or
+/// arriving absent, is taken where it may be left out (or where it takes
+/// `json`); keys it does not declare are not read.
+fn object_refused(of: &Ty, shape: Option<&movement_parser::catalog::types::JsMap<Option<Ty>>>, keys: &[(String, bool, Takes)]) -> Verdict {
+    let Some(shape) = shape else {
+        // A map's keys are data: whether a key the parameter needs is
+        // there, the type does not say.
+        if keys.iter().any(|(_, optional, _)| !optional) {
+            return Verdict::Unjudged;
+        }
+        return all(keys.iter().map(|(name, _, takes)| key_refused(name, strip_absent(of), true, takes)));
+    };
+    all(keys.iter().map(|(name, optional, takes)| match shape.0.get(name) {
+        None => key_refused(name, &Ty::Absent, *optional, takes),
+        Some(None) => Verdict::Unjudged,
+        Some(Some(ty)) => key_refused(name, ty, *optional, takes),
+    }))
+}
+
+fn key_refused(name: &str, ty: &Ty, optional: bool, takes: &Takes) -> Verdict {
+    let verdict = match (optional, ty) {
+        (true, Ty::Absent) => Verdict::Fits,
+        (true, Ty::MaybeAbsent(of)) => value_refused(of, None, takes),
+        _ => value_refused(ty, None, takes),
+    };
+    match verdict {
+        Verdict::Refuses(shown) => Verdict::Refuses(format!("an object whose `{name}` is {shown}")),
+        verdict => verdict,
     }
 }
 
