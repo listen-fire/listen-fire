@@ -82,6 +82,13 @@ pub enum TypeNameRefusal {
     Resolution(Resolution),
 }
 
+/// An annotation that is a path (`graph.root.field`) borrows the type of a
+/// field of another graph, which a system's catalog may define; a bare name
+/// is a primitive or a type the program declares.
+pub fn is_borrowed_type(written: &str) -> bool {
+    written.contains('.')
+}
+
 pub const PRIMITIVE_TYPE_NAMES: &[&str] = &["text", "number", "boolean", "date", "datetime", "file", "json"];
 
 impl Checker<'_> {
@@ -382,7 +389,7 @@ impl Checker<'_> {
     /// `resolveNamedType`'s reading, reporting nothing: `Ok(None)` for a graph
     /// in scope whose schema is not known (it stays silent).
     pub fn named_type(&self, written: &str, scope: ScopeId) -> Result<Option<SchemaFieldType>, TypeNameRefusal> {
-        if !written.contains('.') {
+        if !is_borrowed_type(written) {
             if let Some(primitive) = movement_parser::catalog::helpers::parse_field_type_name(Some(written)) {
                 return Ok(Some(primitive));
             }

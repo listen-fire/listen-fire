@@ -255,6 +255,9 @@ pub struct ExtractField {
     pub reads_as_present_text: bool,
     /// An annotation was written (`annotationRaw`), resolved or not.
     pub annotated: bool,
+    /// The annotation borrows another system's field type
+    /// (`<crm-[:companies]->.`stage`>`), which the catalog defines.
+    pub borrowed: bool,
     /// Where the field is declared: an annotation's nudges point here.
     pub span: movement_parser::ast::Span,
     /// The targets an annotation was already suggested for (`suggested`), so

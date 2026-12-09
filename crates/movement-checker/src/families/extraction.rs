@@ -340,9 +340,11 @@ fn extract_node_name_span(node: &ExtractNode) -> (&str, Span) {
 // ── The extract result graph: what an extraction hands back ──
 
 /// One extracted field as typing reads it.
-fn extract_field(explicit: Option<Ty>, annotated: bool, nullable: bool, span: Span) -> ExtractField {
+fn extract_field(explicit: Option<Ty>, annotation: Option<&str>, nullable: bool, span: Span) -> ExtractField {
+    let annotated = annotation.is_some();
     let reads_as_present_text = !nullable && (matches!(explicit, Some(Ty::Text)) || (explicit.is_none() && !annotated));
-    ExtractField { explicit, reads_as_present_text, annotated, span, suggested: Default::default() }
+    let borrowed = annotation.is_some_and(crate::families::nodes::is_borrowed_type);
+    ExtractField { explicit, reads_as_present_text, annotated, borrowed, span, suggested: Default::default() }
 }
 
 fn empty_extract_node(name: &str) -> ExtractNodeType {
@@ -361,7 +363,7 @@ fn shape_extract_graph(name: &str, shape: &ShapeNode, key: &str, schema: &Instan
     let properties = schema.positions.get(key).map(|p| &p.properties);
     for field in &shape.fields {
         let explicit = properties.and_then(|p| p.get(&field.name)).map(|t| strip_absent(&Ty::from_schema(t)).clone());
-        graph.properties.insert(field.name.clone(), extract_field(explicit, true, field.nullable == Some(true), field.span));
+        graph.properties.insert(field.name.clone(), extract_field(explicit, Some(field.type_.as_str()), field.nullable == Some(true), field.span));
     }
     graph
 }
@@ -387,7 +389,7 @@ impl Checker<'_> {
             }
             for field in &stage.fields {
                 let explicit = field.type_.as_deref().and_then(|t| self.annotation_type(t, scope));
-                node.properties.insert(field.name.clone(), extract_field(explicit, field.type_.is_some(), field.nullable == Some(true), field.span));
+                node.properties.insert(field.name.clone(), extract_field(explicit, field.type_.as_deref(), field.nullable == Some(true), field.span));
             }
         }
     }

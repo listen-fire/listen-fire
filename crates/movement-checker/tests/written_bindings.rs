@@ -52,7 +52,7 @@ fn written_field(written: &Json) -> Ty {
 
 fn round_trips(ty: Ty) {
     let types = movement_checker::types::scope_env::SymbolTypes { field: Some(ty.clone()), ..Default::default() };
-    let written = movement_checker::written_type::write_types(&types).unwrap_or_else(|| panic!("{ty:?} writes nothing"));
+    let written = movement_checker::written_type::write_types(&types, &|_| false).unwrap_or_else(|| panic!("{ty:?} writes nothing"));
     let Written::Field(_) = &written else { panic!("{ty:?} writes {written:?}") };
     let back = written_field(&written.to_json());
     assert_eq!(format!("{back:?}"), format!("{ty:?}"), "{ty:?} reads back as {back:?}");
@@ -77,7 +77,7 @@ fn written_field_round_trips_every_faithful_shape() {
 
 #[test]
 fn an_untyped_plain_binding_writes_field_null() {
-    let written = movement_checker::written_type::write_types(&Default::default()).unwrap();
+    let written = movement_checker::written_type::write_types(&Default::default(), &|_| false).unwrap();
     assert_eq!(written.to_json(), json!({ "field": null }));
     assert_eq!(read_field(&written.to_json()).map(|t| t.is_none()), Some(true));
 }
@@ -120,16 +120,51 @@ fn plain_data_beside_records_writes_nothing() {
     }
 }
 
-/// A record of a node the program declares is data the run holds: it is no
-/// record of a system, so it is not written `live`.
+/// A record of a node the program declares is typed by the program's text
+/// alone, and the run resumes on the text it parked on, so its type is
+/// worked out again (`live`): a parameter, a list of it, a write's record.
 #[test]
-fn a_record_of_a_declared_node_writes_nothing() {
-    let source = "node Note {\n  Body: <text>\n}\nfunction go(n: <Note>) {\n  nn = n\n  nl = [n]\n  return 1\n}\n";
+fn a_record_of_a_declared_node_writes_live() {
+    let source = "node Note {\n  Body: <text>\n}\nfunction go(n: <Note>, t: <text>) {\n  nn = n\n  nl = [n]\n  w = write Note-[:item]-> { Body: t }\n  return 1\n}\n";
     let bindings = bindings_of(source, "{}");
-    for (at, name) in [([4, 13], "n"), ([5, 3], "nn"), ([6, 3], "nl")] {
-        let b = entry(&bindings, None, at, name);
-        assert!(b.get("type").is_none(), "{name} holds a declared node's record: {b}");
+    for (at, name) in [([4, 13], "n"), ([5, 3], "nn"), ([6, 3], "nl"), ([7, 3], "w")] {
+        assert_eq!(entry(&bindings, None, at, name)["type"], json!({ "live": true }), "{name} holds a declared node's record");
     }
+}
+
+/// A declared node's field may borrow another system's field type
+/// (`<at-[:Table]->.`Name`>`), which the catalog defines: the catalog can change
+/// between the park and the resume, so such a record is not retyped.
+#[test]
+fn a_record_of_a_declared_node_with_a_catalog_field_type_writes_nothing() {
+    let source = format!("{HEADER}node Note {{\n  Body: <at-[:Table]->.`Name`>\n}}\nfunction go(n: <Note>) {{\n  nl = [n]\n  return 1\n}}\n");
+    let bindings = bindings_of(&source, "{}");
+    for (at, name) in [([6, 13], "n"), ([7, 3], "nl")] {
+        let b = entry(&bindings, None, at, name);
+        assert!(b.get("type").is_none(), "{name} holds a record whose field type the catalog defines: {b}");
+    }
+}
+
+/// An extraction's result is typed by the extraction as the program writes
+/// it, so it is typed again at the resume; an annotation that borrows a
+/// system's field type is the catalog's, so that result is not.
+#[test]
+fn an_extraction_result_writes_live() {
+    let source = format!("{HEADER}function go(t: <text>) {{\n  got = extract from [t] {{\n    name: <text> \"a name\"\n  }}\n  borrowed = extract from [t] {{\n    name: <at-[:Table]->.`Name`> \"a name\"\n  }}\n  return 1\n}}\n");
+    let bindings = bindings_of(&source, "{}");
+    assert_eq!(entry(&bindings, None, [4, 3], "got")["type"], json!({ "live": true }));
+    let borrowed = entry(&bindings, None, [7, 3], "borrowed");
+    assert!(borrowed.get("type").is_none(), "an annotation the catalog defines: {borrowed}");
+}
+
+/// A node the run built keeps its data and may take its field types from
+/// the catalog (a field read off a system's record), so it is not retyped.
+#[test]
+fn a_node_the_run_built_writes_nothing() {
+    let source = format!("{HEADER}function go(t: <at-[:Tables]->>) {{\n  built = node {{ name: t.Name }}\n  return 1\n}}\n");
+    let bindings = bindings_of(&source, "{}");
+    let built = entry(&bindings, None, [4, 3], "built");
+    assert!(built.get("type").is_none(), "a node the run built: {built}");
 }
 
 #[test]

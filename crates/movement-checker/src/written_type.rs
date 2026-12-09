@@ -6,19 +6,33 @@
 //!
 //! A type is written only where reading it back gives exactly the type the
 //! check held: a lossy written type would let a resume check less than the
-//! program says. A record, a connected system, a file and a closure keep
-//! their live type, taken from the program as it is now (`live`); a node
-//! the run built, an extraction's result and a plain type that does not
-//! survive the round trip are written as nothing.
+//! program says. A value keeps its live type (`live`: the resume works the
+//! type out again from the run's own saved copy of the program, and trusts
+//! it) in exactly two situations:
+//!
+//! - (a) its data is not saved but read from the system when used: a record
+//!   of a system, a file, a connected system, a closure;
+//! - (b) its type comes only from the program's text, never from the
+//!   catalog, because the run resumes on the text it parked on: a record of
+//!   a node the program declares and an extraction's result, unless one of
+//!   their annotations borrows a field type from a system (`is_borrowed_type`),
+//!   which the catalog defines and may change while the run waits.
+//!
+//! A node the run built (its field types may come from the catalog and its
+//! data is saved), a record found by an extraction call or a plugin, and a
+//! plain type that does not survive the round trip are written as nothing:
+//! the run keeps the stricter check when it names the value later.
 
 use serde_json::{Value as Json, json};
 
+use movement_parser::ast::ShapeNode;
 use movement_parser::catalog::types::FieldType as SchemaFieldType;
 
 use crate::checker::Checker;
+use crate::families::nodes::is_borrowed_type;
 use crate::scope::{Symbol, SymbolId, SymbolKind};
 use crate::types::field::{Ty, strip_absent, value_union};
-use crate::types::position::Position;
+use crate::types::position::{ExtractNode, Instance, Position};
 use crate::types::scope_env::SymbolTypes;
 
 /// A binding's type as a parked run saves it.
@@ -40,8 +54,12 @@ impl Written {
     }
 }
 
+/// Whether a node the program declares, by its symbol, is typed by the
+/// program's text alone: none of its fields borrows a type from a system.
+pub type TextOnly<'a> = &'a dyn Fn(SymbolId) -> bool;
+
 /// What `types`, a declaration's, writes as.
-pub fn write_types(types: &SymbolTypes) -> Option<Written> {
+pub fn write_types(types: &SymbolTypes, text_only: TextOnly) -> Option<Written> {
     // Facts beside the type that a written type cannot carry: a value
     // holding records its type does not show, functions in a list.
     if types.may_hold.is_some() || types.arm_returns.is_some() || types.arms_each_return.is_some() {
@@ -50,7 +68,7 @@ pub fn write_types(types: &SymbolTypes) -> Option<Written> {
     // A walk's records park as the records they are (`positions`), so they
     // are typed again as the record type is.
     if let Some(position) = &types.pos {
-        return live_position(position).then_some(Written::Live);
+        return live_position(position, text_only).then_some(Written::Live);
     }
     if types.is_record {
         return Some(Written::Live);
@@ -59,7 +77,7 @@ pub fn write_types(types: &SymbolTypes) -> Option<Written> {
     // Many values under one value's type: a written field would say one.
     // Only records and files keep no data of their own to type.
     if types.many_valued {
-        return only_records_and_files(ty).then_some(Written::Live);
+        return only_records_and_files(ty, text_only).then_some(Written::Live);
     }
     if matches!(strip_absent(ty), Ty::File) {
         return Some(Written::Live);
@@ -69,7 +87,7 @@ pub fn write_types(types: &SymbolTypes) -> Option<Written> {
     if exactly(ty, &back) {
         return Some(Written::Field(serde_json::to_value(&schema).expect("a field type is always JSON")));
     }
-    only_records_and_files(ty).then_some(Written::Live)
+    only_records_and_files(ty, text_only).then_some(Written::Live)
 }
 
 /// The type a written `field` reads back as (`None` inside: untyped);
@@ -83,19 +101,31 @@ pub fn read_field(written: &Json) -> Option<Option<Ty>> {
     Some(Some(Ty::from_schema(&schema)))
 }
 
-/// A record of a system, a system, a closure, or one of several of them. A
-/// record of a node the program declares (its instance's `declared`) is one
-/// the run built and holds as data, whichever variant carries it.
-fn live_position(position: &Position) -> bool {
+/// A record of a system, a system, a closure, an extraction's result, or one
+/// of several of them; or a record of a node the program declares, which
+/// the run holds as data but types from the program's text alone (`text_only`
+/// says so of a declaration). A node the run built is none of these.
+fn live_position(position: &Position, text_only: TextOnly) -> bool {
+    let of_text = |instance: &Instance| instance.declared.is_none_or(text_only);
     match position {
         Position::Meta { .. } | Position::Closure(_) => true,
-        Position::Position(record) => !record.run_built && record.instance.declared.is_none(),
-        Position::Union(union) => union.instance.declared.is_none(),
-        Position::Handle(handle) => handle.instance.declared.is_none(),
-        Position::MaybeEmpty(of) => live_position(of),
-        Position::OneOf(members) => members.iter().all(live_position),
-        Position::Extract { .. } | Position::Local(_) => false,
+        Position::Position(record) => !record.run_built && of_text(&record.instance),
+        Position::Union(union) => of_text(&union.instance),
+        Position::Handle(handle) => of_text(&handle.instance),
+        Position::MaybeEmpty(of) => live_position(of, text_only),
+        Position::OneOf(members) => members.iter().all(|member| live_position(member, text_only)),
+        Position::Extract { node, .. } => extraction_from_text(node),
+        // Its fields' types may come from the catalog (a plugin's output, a
+        // field read off a system's record), and its data is saved. An
+        // extraction's record (`extracted`) is not told apart from those.
+        Position::Local(_) => false,
     }
+}
+
+/// An extraction's result is typed by what the extraction writes: no
+/// annotation, here or nested, borrows a type from a system.
+fn extraction_from_text(node: &ExtractNode) -> bool {
+    node.properties.values().all(|field| !field.borrowed) && node.children.values().all(|child| extraction_from_text(child))
 }
 
 /// A value made of nothing but records of a system and files, however
@@ -103,15 +133,16 @@ fn live_position(position: &Position) -> bool {
 /// a `recordValue` whose parts are `record`, `file`, `list` and `map`), so
 /// no data of its own needs a written type. Absence is allowed beside them;
 /// an untyped part is not.
-fn only_records_and_files(ty: &Ty) -> bool {
-    let typed = |slot: &Option<Ty>| slot.as_ref().is_some_and(only_records_and_files);
+fn only_records_and_files(ty: &Ty, text_only: TextOnly) -> bool {
+    let typed = |slot: &Option<Ty>| slot.as_ref().is_some_and(|ty| only_records_and_files(ty, text_only));
+    let nested = |ty: &Ty| only_records_and_files(ty, text_only);
     match ty {
-        Ty::Record(Some(position)) => live_position(position),
+        Ty::Record(Some(position)) => live_position(position, text_only),
         Ty::File => true,
-        Ty::List { of, .. } | Ty::MaybeAbsent(of) => only_records_and_files(of),
-        Ty::Tuple { of, rest } => of.iter().all(typed) && rest.as_ref().is_none_or(|rest| rest.of.as_deref().is_some_and(only_records_and_files)),
-        Ty::Dict { of, shape } => only_records_and_files(of) && shape.as_ref().is_none_or(|shape| shape.0.values().all(typed)),
-        Ty::Union(members) => members.iter().all(|member| matches!(member, Ty::Absent) || only_records_and_files(member)),
+        Ty::List { of, .. } | Ty::MaybeAbsent(of) => nested(of),
+        Ty::Tuple { of, rest } => of.iter().all(typed) && rest.as_ref().is_none_or(|rest| rest.of.as_deref().is_some_and(nested)),
+        Ty::Dict { of, shape } => nested(of) && shape.as_ref().is_none_or(|shape| shape.0.values().all(typed)),
+        Ty::Union(members) => members.iter().all(|member| matches!(member, Ty::Absent) || nested(member)),
         _ => false,
     }
 }
@@ -188,7 +219,7 @@ fn written_union(writings: &[Option<Written>]) -> Option<Written> {
         // which checks less than the typed one does.
         (false, fields) if fields.iter().all(|f| !f.is_null()) => {
             let types = fields.iter().map(|f| read_field(&json!({ "field": f })).flatten()).collect::<Option<Vec<_>>>()?;
-            write_types(&SymbolTypes { field: Some(value_union(&types)?), ..SymbolTypes::default() })
+            write_types(&SymbolTypes { field: Some(value_union(&types)?), ..SymbolTypes::default() }, &|_| false)
         }
         _ => None,
     }
@@ -221,11 +252,12 @@ impl Checker<'_> {
     /// typed by every declaration made there; `None` unless asked for.
     pub(crate) fn bindings_json(&self) -> Option<Vec<Json>> {
         let declared = self.declared.as_ref()?;
+        let text_only = |id: SymbolId| self.nodes.declared(id).is_some_and(|d| shape_from_text(&d.declaration.root));
         let mut places: indexmap::IndexMap<Place, Vec<Option<Written>>> = indexmap::IndexMap::new();
         for (id, file) in &declared.symbols {
             let symbol = self.scopes.symbol(*id);
             let at = [symbol.span.start.line, symbol.span.start.col];
-            places.entry((file.clone(), at, symbol.name.clone())).or_default().push(written_of(symbol));
+            places.entry((file.clone(), at, symbol.name.clone())).or_default().push(written_of(symbol, &text_only));
         }
         let entries = places
             .into_iter()
@@ -244,14 +276,20 @@ impl Checker<'_> {
     }
 }
 
+/// A node declaration, nested nodes included, none of whose fields borrows
+/// a type from a system.
+fn shape_from_text(node: &ShapeNode) -> bool {
+    node.fields.iter().all(|field| !is_borrowed_type(&field.type_)) && node.children.iter().all(shape_from_text)
+}
+
 /// What a declared symbol's value writes as: a name that holds no value (a
 /// function, a node, a type, an import) writes nothing.
-fn written_of(symbol: &Symbol) -> Option<Written> {
+fn written_of(symbol: &Symbol, text_only: TextOnly) -> Option<Written> {
     match symbol.kind {
         // A closure's own name inside its body, or a parameter typed as a
         // function, carries no type of its own: it is the closure.
         SymbolKind::Binding | SymbolKind::Param if symbol.is_closure && symbol.types.pos.is_none() => Some(Written::Live),
-        SymbolKind::Binding | SymbolKind::Param | SymbolKind::Alias => write_types(&symbol.types),
+        SymbolKind::Binding | SymbolKind::Param | SymbolKind::Alias => write_types(&symbol.types, text_only),
         // A connected system: the program's connection, made again.
         SymbolKind::Instance => Some(Written::Live),
         SymbolKind::Adapter | SymbolKind::Credential | SymbolKind::Plugin | SymbolKind::FileImport | SymbolKind::Movement | SymbolKind::Shape | SymbolKind::Type => None,
@@ -283,16 +321,19 @@ mod tests {
         assert_eq!(written_union(&[field(json!("text")), None]), None);
     }
 
-    /// A union of records or a write's record is live only when it is of a
-    /// system: of a node the program declares, the run holds it as data.
+    /// A union of records or a write's record is live where it is of a
+    /// system, or of a node the program declares whose fields borrow no
+    /// system's type; one member the run built (or declared with a
+    /// borrowed type) keeps the whole from being live.
     #[test]
-    fn a_union_or_a_handle_is_live_only_of_a_system() {
+    fn a_union_or_a_handle_is_live_of_a_system_or_a_declaration_typed_by_text() {
         use std::rc::Rc;
 
+        use crate::scope::SymbolId;
         use crate::types::position::{HandlePosition, Instance, Position, UnionPosition, WriteLanding};
 
         let schema = || Rc::new(serde_json::from_value(json!({ "positions": {}, "collections": {}, "writableRoots": {} })).unwrap());
-        let instance = |declared: Option<crate::scope::SymbolId>| Rc::new(Instance { name: "x".into(), schema: schema(), declared, adapter: None, address: None });
+        let instance = |declared: Option<SymbolId>| Rc::new(Instance { name: "x".into(), schema: schema(), declared, adapter: None, address: None });
         let union = |declared| {
             Position::Union(UnionPosition {
                 instance: instance(declared),
@@ -305,13 +346,17 @@ mod tests {
             })
         };
         let handle = |declared| Position::Handle(HandlePosition::of_shape(&instance(declared), WriteLanding { written_type: "A", root: None, written: true }));
-        let written = |position: Position| super::write_types(&crate::types::scope_env::SymbolTypes { pos: Some(position), ..Default::default() });
+        // Symbol 0 is a declaration typed by its text; symbol 1 borrows a system's field type.
+        let text_only = |id: SymbolId| id == SymbolId(0);
+        let written = |position: Position| super::write_types(&crate::types::scope_env::SymbolTypes { pos: Some(position), ..Default::default() }, &text_only);
         assert_eq!(written(union(None)), Some(Written::Live));
         assert_eq!(written(handle(None)), Some(Written::Live));
-        let declared = Some(crate::scope::SymbolId(0));
-        assert_eq!(written(union(declared)), None, "a union of a declared node's records");
-        assert_eq!(written(handle(declared)), None, "a write to a declared node");
-        assert_eq!(written(Position::OneOf(vec![union(None), handle(declared)])), None, "one member built by the run");
+        assert_eq!(written(union(Some(SymbolId(0)))), Some(Written::Live), "a union of a declared node's records");
+        assert_eq!(written(handle(Some(SymbolId(0)))), Some(Written::Live), "a write to a declared node");
+        assert_eq!(written(union(Some(SymbolId(1)))), None, "a declaration with a type the catalog defines");
+        assert_eq!(written(handle(Some(SymbolId(1)))), None, "a write to such a declaration");
+        assert_eq!(written(Position::OneOf(vec![union(None), handle(Some(SymbolId(0)))])), Some(Written::Live));
+        assert_eq!(written(Position::OneOf(vec![union(None), handle(Some(SymbolId(1)))])), None, "one member typed by the catalog");
     }
 
     /// Every symbol in the checker's scopes, but the host's units, has an
