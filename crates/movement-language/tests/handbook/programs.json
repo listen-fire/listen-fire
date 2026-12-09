@@ -366,6 +366,16 @@
   },
   {
     "chapter": "reviews",
+    "construct": "a function writes a message, waits on a reply raced against a sleep, then writes with a value read before the wait",
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme_main\nteam  = connect `@lf/slack` using team_workspace\n\nfunction Ask(m: <inbox-[:Emails]->>) {\n  ops = only(team-[ch:Channels WHERE ch.Name == \"ops\"]->)\n  if (ops == null) { fail(\"no #ops channel\") }\n  subject = m.Subject\n  msg = write ops-[:Messages]-> { Message: \"Pursue ${subject}?\" }\n\n  r = race(\n    () => {\n      reply = await msg-[:Replies]->\n      return reply.Message\n    },\n    () => { await sleep(14d) },\n  )\n  answer = r[0] ?? \"no answer\"\n  write crm-[:Companies]-> { unique by (Name), Name: \"${subject}: ${answer}\" }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire Ask\n"
+  },
+  {
+    "chapter": "reviews",
+    "construct": "a function waits on a reply raced against a sleep, then fires the next function with a record and the answer",
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme_main\nteam  = connect `@lf/slack` using team_workspace\n\nfunction Ask(m: <inbox-[:Emails]->>) {\n  ops = only(team-[ch:Channels WHERE ch.Name == \"ops\"]->)\n  if (ops == null) { fail(\"no #ops channel\") }\n  msg = write ops-[:Messages]-> { Message: \"Pursue ${m.Subject}?\" }\n\n  r = race(\n    () => {\n      reply = await msg-[:Replies]->\n      return reply.Message\n    },\n    () => { await sleep(14d) },\n  )\n  fire Decide(m, r[0] ?? \"no answer\")\n}\n\nfunction Decide(m: <inbox-[:Emails]->>, answer: <text>) {\n  write crm-[:Companies]-> { unique by (Name), Name: \"${m.Subject}: ${answer}\" }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire Ask\n"
+  },
+  {
+    "chapter": "reviews",
     "construct": "write an ask along a Check family edge, deliver its Url, and await its Response inside a race arm; the timeout is a null test on the slot",
     "source": "\ninbox = connect `@lf/email`\nteam  = connect `@lf/slack` using team_workspace\ncrm   = connect `@lf/attio` using acme_main\nasks  = connect `@lf/ask`\n\nfunction `Triage Inbound`(msg: <inbox-[:Emails]->>) {\n  `Company Name` = ai(\"the company this message is about\")\n\n  q = write asks-[:Check]-> {\n    Prompt: \"Pursue ${`Company Name`}?\"\n    Detail: \"${msg.Subject}\"\n  }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"New: ${`Company Name`}. Pursue it? ${q.Url}\" }\n\n  r = race(\n    () => {\n      a = await q-[:Response]->\n      return a.Answer\n    },\n    () => { await sleep(2d) },\n  )\n\n  decision = r[0]\n  if (decision == true) {\n    write crm-[:Companies]-> {\n      unique by (FUZZY Name)\n      Name: `Company Name`\n    }\n  }\n  if (decision == null) {\n    write dealflow-[:Messages]-> { Message: \"Nobody decided in time.\" }\n  }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire `Triage Inbound`\n"
   },

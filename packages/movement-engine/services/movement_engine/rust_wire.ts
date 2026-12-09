@@ -401,6 +401,12 @@ export function filesInParkState(state: unknown): unknown {
   return out;
 }
 
+/** A fired run's arguments, each a binding descriptor, with their files
+ *  made: a file crosses as its descriptor, never the firing segment's handle. */
+export function filesInFireArgs(args: unknown[]): unknown[] {
+  return args.map((arg) => (isPlainObject(arg) ? descriptorFiles(arg as unknown as BindingDescriptor) : arg));
+}
+
 /**
  * A frame's persisted branch rows (`collectBranchExports`) with their files
  * made. A row's `exports` is one of four shapes, and in each every member

@@ -69,6 +69,9 @@ struct ProjectFile {
     /// listen that would start the next is paused.
     #[serde(rename = "loopDepth")]
     loop_depth: Option<serde_yaml::Value>,
+    /// The most runs started by `fire` that may be open at once.
+    #[serde(rename = "fireLimit")]
+    fire_limit: Option<serde_yaml::Value>,
 }
 
 /// The most records a listen's earlier hops may match when lf.yaml says
@@ -109,6 +112,19 @@ fn loop_depth_of(value: Option<&serde_yaml::Value>, at: &str) -> Result<usize, S
         .filter(|depth| *depth >= 1)
         .and_then(|depth| usize::try_from(depth).ok())
         .ok_or_else(|| format!("{at}: loopDepth: a whole number, at least 1, of the runs one chain of writes and arrivals may be before its listen is paused (default {DEFAULT_LOOP_DEPTH})"))
+}
+
+/// The most runs started by `fire` that may be open at once when lf.yaml
+/// says nothing (`fireLimit`).
+pub const DEFAULT_FIRE_LIMIT: usize = 10_000;
+
+fn fire_limit_of(value: Option<&serde_yaml::Value>, at: &str) -> Result<usize, String> {
+    let Some(value) = value else { return Ok(DEFAULT_FIRE_LIMIT) };
+    value
+        .as_u64()
+        .filter(|limit| *limit >= 1)
+        .and_then(|limit| usize::try_from(limit).ok())
+        .ok_or_else(|| format!("{at}: fireLimit: a whole number, at least 1, of the runs started by `fire` that may be open at once (default {DEFAULT_FIRE_LIMIT})"))
 }
 
 #[derive(Deserialize)]
@@ -228,6 +244,9 @@ pub struct Project {
     /// The most runs one chain of writes and arrivals may be (lf.yaml's
     /// `loopDepth`): the listen that would start the next is paused.
     pub loop_depth: usize,
+    /// The most runs started by `fire` that may be open, running or parked,
+    /// at once (lf.yaml's `fireLimit`): a fire past it fails its run.
+    pub fire_limit: usize,
 }
 
 /// `maxRunCostUsd` as the platform reads `MOVEMENT_MAX_RUN_COST_USD`
@@ -341,6 +360,7 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
     let resend_window = resend_window_of(&file.resend_window, "lf.yaml")?;
     let loop_window_ms = loop_window_of(file.loop_window.as_ref(), "lf.yaml")?;
     let loop_depth = loop_depth_of(file.loop_depth.as_ref(), "lf.yaml")?;
+    let fire_limit = fire_limit_of(file.fire_limit.as_ref(), "lf.yaml")?;
     if file.store.is_some() {
         return Err(format!(
             "{}: store: run state is kept by the store module now: `core: {{ store: \"@lf/postgres-store\" }}` (or @lf/sqlite-store, the default), set up with `listen-fire connect @lf/postgres-store`",
@@ -380,6 +400,7 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
         listen_scope_limit,
         loop_window_ms,
         loop_depth,
+        fire_limit,
         root: dir,
     })
 }
@@ -515,6 +536,20 @@ mod tests {
             assert_eq!(
                 loop_depth_of(Some(&value(bad)), "lf.yaml"),
                 Err("lf.yaml: loopDepth: a whole number, at least 1, of the runs one chain of writes and arrivals may be before its listen is paused (default 10)".to_string()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_fire_limit_is_a_positive_number() {
+        let value = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+        assert_eq!(fire_limit_of(None, "lf.yaml"), Ok(10_000));
+        assert_eq!(fire_limit_of(Some(&value("3")), "lf.yaml"), Ok(3));
+        for bad in ["0", "-1", "x", "2.5"] {
+            assert_eq!(
+                fire_limit_of(Some(&value(bad)), "lf.yaml"),
+                Err("lf.yaml: fireLimit: a whole number, at least 1, of the runs started by `fire` that may be open at once (default 10000)".to_string()),
                 "{bad}"
             );
         }

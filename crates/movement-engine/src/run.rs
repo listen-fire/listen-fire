@@ -59,7 +59,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
-use crate::bindings::{Binding, InstanceBinding, MovementRef, Position, Scope, ShapeBinding};
+use crate::bindings::{Binding, Declared, InstanceBinding, MovementRef, Position, Scope, ShapeBinding};
 use crate::write::{TargetAdapter, WriteRecord};
 use crate::env::{self, Trail, ValueBinding};
 use crate::eval::{Ask, ErrorClass, EvalError, Evaluated, Evaluating, Evaluator, Prov, Reader};
@@ -87,8 +87,17 @@ pub struct SegmentInput {
     #[serde(default)]
     pub movement_name: Option<String>,
     /// The trigger event, on the eval wire (its payload's key order is the
-    /// JavaScript's).
+    /// JavaScript's). Null for a run started from `args`.
     pub event: Json,
+    /// A run a `fire` started, rather than an event: the arguments its
+    /// function's parameters bind, in their declared order, each the
+    /// descriptor a park writes of a value (docs/contracts/park-state.md),
+    /// on the eval wire as a park state is. The runner has judged them to
+    /// fit the function as its file reads now (crate::fire). Passed on
+    /// every entry of the run, as `event` is: a resume prepares its entry
+    /// as the first segment did.
+    #[serde(default)]
+    pub args: Option<Vec<Json>>,
     /// The segment the run host opened for this entry (`segment.open`):
     /// every host request names it.
     pub segment_id: String,
@@ -559,6 +568,12 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     let Some(now_ms) = js_date::parse(&input.now) else {
         return Err(Stop::Declined("instant_does_not_read".into()));
     };
+    // A resume is checked only where its run can still go (crate::still_runs).
+    let check = match &input.resume {
+        Some(resume) if input.native_check => resume_check(input.movement_name.as_deref(), &resume.state, &root.program, &catalog),
+        _ => ResumeCheck::Whole { unsaved: Vec::new() },
+    };
+    let mut forgiven = Vec::new();
     let answer = if input.native_check {
         let snapshot_models = match &input.snapshot_models {
             None => None,
@@ -568,9 +583,9 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         match snapshot_models {
             Some(models) if models != catalog.models => {
                 let checked_against = CatalogSnapshot { models, ..catalog.clone() };
-                native_check(&root.program, &checked_against)?
+                native_check(&root.program, &checked_against, &check, &mut forgiven)?
             }
-            _ => native_check(&root.program, &catalog)?,
+            _ => native_check(&root.program, &catalog, &check, &mut forgiven)?,
         }
     } else {
         host.request(host::check::program(&input.source))
@@ -622,7 +637,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         reply_digests: std::cell::Cell::new(0),
         extract_calls: Default::default(),
         unfetched_files: RefCell::default(),
-        log_lines: RefCell::default(),
+        log_lines: RefCell::new(forgiven_note(&forgiven).into_iter().collect()),
         file_scope: RefCell::default(),
         library_scopes: RefCell::default(),
         call_sites: RefCell::default(),
@@ -670,26 +685,172 @@ async fn pin_libraries(host: &Host, input: &SegmentInput, state: &Json, catalog:
     Ok(stored)
 }
 
+/// How much of the text a run's check holds it to.
+pub(crate) enum ResumeCheck {
+    /// The whole text: a first start, or a resume that cannot be shown safe
+    /// any other way. `unsaved`: the values the run holds, named by code it
+    /// can still run, whose type the park could not save, which are why.
+    Whole { unsaved: Vec<String> },
+    /// Only what the run can still reach, with the types its held values
+    /// were saved with.
+    Relaxed(movement_checker::resume_view::ResumeView),
+}
+
+/// What a resume's check is told of the run (docs/contracts/park-state.md
+/// `heldTypes`, `declared`): the code it has passed, the closures it still
+/// holds there, and the type each held value was saved with. A state that
+/// does not say every held value's type, or a held value with no saved type
+/// that code ahead names, gets the whole text check.
+pub(crate) fn resume_check(function: Option<&str>, state: &Json, root: &ast::Program, catalog: &CatalogSnapshot) -> ResumeCheck {
+    let Ok(decoded) = env::decode(state) else { return ResumeCheck::Whole { unsaved: Vec::new() } };
+    if !types_saved(&decoded) {
+        return ResumeCheck::Whole { unsaved: Vec::new() };
+    }
+    let libraries = pinned_libraries(&decoded, catalog);
+    let parked = crate::still_runs::Parked { function, state };
+    let still = crate::still_runs::still_runs(root, &libraries, &parked);
+    resume_view(&still, state)
+}
+
+/// Whether the park saved the type of every value it holds (`heldTypes: 1`).
+pub(crate) fn types_saved(decoded: &Js) -> bool {
+    matches!(crate::park::at(decoded, "heldTypes"), Some(Js::Number(n)) if *n == 1.0)
+}
+
+/// Each library the state names, as the checker parses it, so places agree
+/// with its own. The text is the catalog's `files` entry under that path,
+/// where a resume's `pin_libraries` has put the pinned one.
+pub(crate) fn pinned_libraries(decoded: &Js, catalog: &CatalogSnapshot) -> crate::still_runs::Libraries {
+    use crate::park::{at, items, text};
+    let files = catalog.files.as_ref().map(|files| &files.0);
+    items(at(decoded, "libraries"))
+        .into_iter()
+        .filter_map(|library| {
+            let path = text(at(&library, "path"))?.to_string();
+            let source = &files?.get(&path)?.source;
+            let program = movement_parser::stmt::parse_program(&movement_parser::util::form::form_of_text(source), false).ok()?;
+            Some((path, program))
+        })
+        .collect()
+}
+
+/// The decision rule from the held declarations on, given what the run can
+/// still run (`resume_check` is this after reading the state and its
+/// libraries).
+pub(crate) fn resume_view(still: &crate::still_runs::StillRuns, state: &Json) -> ResumeCheck {
+    use crate::still_runs::Place;
+    use movement_checker::resume_view::{HeldDeclaration, ResumeView, TextPlace};
+    let held = crate::park::held_declarations(state);
+    let named = |name: &str| still.names.contains(name);
+    let mut unsaved: Vec<String> = held.iter().filter(|h| matches!(saved_as(&h.written), Saved::Unsaved) && named(&h.name)).map(|h| h.name.clone()).collect();
+    if !unsaved.is_empty() {
+        unsaved.sort();
+        unsaved.dedup();
+        return ResumeCheck::Whole { unsaved };
+    }
+    // Every type each declaration was saved with: a value from an earlier
+    // stretch beside one from this, or one per frame.
+    type Key = (Option<String>, (u32, u32), String);
+    let mut types: std::collections::BTreeMap<Key, Vec<Json>> = std::collections::BTreeMap::new();
+    // Where each live value that code ahead names was declared: the line
+    // that made it is never forgiven, since its type comes from that line.
+    let mut made_live: Vec<(Option<String>, (u32, u32))> = Vec::new();
+    for declaration in &held {
+        let written = match saved_as(&declaration.written) {
+            Saved::Field(field) => field,
+            Saved::Live if named(&declaration.name) => {
+                made_live.push((declaration.file.clone(), declaration.at));
+                json!({ "live": true })
+            }
+            Saved::Live | Saved::Unsaved => continue,
+        };
+        let kept = types.entry((declaration.file.clone(), declaration.at, declaration.name.clone())).or_default();
+        if !kept.contains(&written) {
+            kept.push(written);
+        }
+    }
+    // A guard: `still_runs` gives every past place an end today, but a place
+    // an analysis ever returns without one holds everything after its start,
+    // which checks more.
+    let makes_live = |place: &Place| {
+        let end = still.past_ends.get(place);
+        made_live.iter().any(|(file, at)| *file == place.file && place.at <= *at && end.is_none_or(|end| at <= end))
+    };
+    let text_place = |place: &Place| TextPlace { file: place.file.clone(), at: [place.at.0 as usize, place.at.1 as usize] };
+    ResumeCheck::Relaxed(ResumeView {
+        held: types.into_iter().map(|((file, at, name), types)| HeldDeclaration { file, at: [at.0 as usize, at.1 as usize], name, types }).collect(),
+        past: still.past.iter().filter(|place| !makes_live(place)).map(text_place).collect(),
+        live: still.live_closures.iter().map(text_place).collect(),
+    })
+}
+
+/// A held value's saved type, as a resume's check reads it.
+enum Saved {
+    Field(Json),
+    Live,
+    /// None saved, or one that does not read.
+    Unsaved,
+}
+
+/// A field this release's checker cannot read back (one a newer release
+/// wrote) counts as unsaved; read by the checker's own reader, so the two
+/// cannot drift.
+fn saved_as(written: &Option<Json>) -> Saved {
+    match written {
+        Some(field) if movement_checker::written_type::read_field(field).is_some() => Saved::Field(field.clone()),
+        Some(written) if *written == json!({ "live": true }) => Saved::Live,
+        _ => Saved::Unsaved,
+    }
+}
+
 /// The Rust checker's answer to `check.program` (`SegmentInput::native_check`),
 /// on the program as this engine parsed it, shaped as the host's
 /// (rust_host.ts): `{diagnostics, stamps, link?}`. A program it refuses
 /// ends as the host ends one (program_check.ts `checkPinned`): MOVENG_CHECK
 /// listing the blocking diagnostics — errors only, and a retired write form
 /// that still runs does not block. A pin this release does not read never
-/// gets here: the run's entry refused it.
-fn native_check(program: &ast::Program, catalog: &CatalogSnapshot) -> Result<Json, Stop> {
+/// gets here: the run's entry refused it. On a resume, an error the check
+/// marks past (in code the run has passed) does not block: it is noted in
+/// `forgiven`.
+fn native_check(program: &ast::Program, catalog: &CatalogSnapshot, check: &ResumeCheck, forgiven: &mut Vec<Json>) -> Result<Json, Stop> {
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
-    let answer = movement_checker::answer::check_answer(program, catalog, options);
-    let blocking: Vec<String> = answer
-        .diagnostics
-        .iter()
-        .filter(|d| d.is_error() && d.code != movement_checker::codes::WRITE_SHAPE_RETIRED)
-        .map(|d| format!("  {} (line {}): {}", d.code, d.span.start.line, d.message))
-        .collect();
+    let resume = match check {
+        ResumeCheck::Relaxed(view) => Some(view),
+        ResumeCheck::Whole { .. } => None,
+    };
+    // Every binding's place and written type, which a park saves beside
+    // each value the run holds.
+    let asked = movement_checker::answer::Asked { bindings: true, resume };
+    let answer = movement_checker::answer::check_answer_with(program, catalog, options, asked);
+    let (passed, blocking): (Vec<_>, Vec<_>) =
+        answer.diagnostics.iter().filter(|d| d.is_error() && d.code != movement_checker::codes::WRITE_SHAPE_RETIRED).partition(|d| d.past);
+    forgiven.extend(passed.iter().map(|d| {
+        // A library's error: its line in that library (its span is the
+        // root's import). One whose line there is not known names no file,
+        // so the line it gives is read in the root.
+        match (&d.file, d.file_line) {
+            (Some(file), Some(line)) => json!({ "code": d.code, "line": line, "file": file }),
+            _ => json!({ "code": d.code, "line": d.span.start.line }),
+        }
+    }));
     if !blocking.is_empty() {
-        return Err(Stop::Thrown(Failure::engine("MOVENG_CHECK", format!("the movement program failed checking:\n{}", blocking.join("\n")))));
+        let mut lines: Vec<String> = blocking.iter().map(|d| format!("  {} (line {}): {}", d.code, d.span.start.line, d.message)).collect();
+        if let ResumeCheck::Whole { unsaved } = check {
+            lines.extend(unsaved.iter().map(|name| format!("  the whole text was checked, because the run holds `{name}` and its type could not be saved")));
+        }
+        return Err(Stop::Thrown(Failure::engine("MOVENG_CHECK", format!("the movement program failed checking:\n{}", lines.join("\n")))));
     }
     Ok(answer.to_json())
+}
+
+/// The platform log's line on a resume whose check forgave errors in code
+/// the run has passed: how many, and each one's code and line.
+fn forgiven_note(forgiven: &[Json]) -> Option<Json> {
+    if forgiven.is_empty() {
+        return None;
+    }
+    let message = format!("the resume's check forgave {} error(s) in code the run has passed", forgiven.len());
+    Some(json!({ "level": "info", "message": message, "fields": { "forgiven": forgiven } }))
 }
 
 /// A source this engine's parser refuses, under the native check: the
@@ -879,7 +1040,20 @@ impl Run<'_> {
         let ran = match &self.input.resume {
             None => {
                 self.trace_fired(&movement, &scope);
-                match self.enter_trigger(&declaration, &movement.params[0], &scope).await {
+                // A run started from arguments enters them as a call enters
+                // its arguments, from the mark taken at its fire when the
+                // host gives one (an arrival between the fire and this start
+                // counts); a resume finds their waits in what it parked.
+                let entered = match (&self.input.args, movement.params.first(), self.input.trigger_mark) {
+                    (None, Some(param), _) => self.enter_trigger(&declaration, param, &scope).await,
+                    (None, None, _) => Ok(()),
+                    (Some(_), _, Some(since)) => self.enter_parameters(self.parameter_entries_since(&declaration, movement.params.len(), since), &movement.params, &scope).await,
+                    (Some(_), _, None) => match self.parameter_entries(&declaration, movement.params.len()).await {
+                        Ok(entries) => self.enter_parameters(entries, &movement.params, &scope).await,
+                        Err(stop) => Err(stop),
+                    },
+                };
+                match entered {
                     Ok(()) => self.body(&movement.body, &scope, &Address::default(), &path, 0).await.map(|flow| matches!(flow, Flow::Returned)),
                     Err(stop) => Err(stop),
                 }
@@ -981,6 +1155,10 @@ impl Run<'_> {
             DeclaringFile::Library(path) => self.library_scope(path).await?,
         };
         let declaration = crate::program::in_file(&written, &format!("/statements/{index}"));
+        if let Some(args) = &self.input.args {
+            let movement_scope = self.bind_arguments(&movement, &file, args).await?;
+            return Ok((movement, declaration, movement_scope));
+        }
         if movement.params.len() != 1 {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
@@ -1055,7 +1233,8 @@ impl Run<'_> {
                     arrival @ Js::Object(_) => event_get(&event_get(&arrival, "landing"), "fields"),
                     _ => event_get(&self.event, "payload"),
                 };
-                movement_scope.declare(param.name.clone(), Binding::Value(ValueBinding { value: payload, trail: Some(Trail::default()), many: false }));
+                let declared = Declared::at(movement_scope.written_in(), param.span.start);
+                movement_scope.declare_at(param.name.clone(), Binding::Value(ValueBinding { value: payload, trail: Some(Trail::default()), many: false }), Some(declared));
                 return Ok((movement, declaration, movement_scope));
             }
             _ => {
@@ -1085,8 +1264,35 @@ impl Run<'_> {
         *self.file_scope.borrow_mut() = Some(file.clone());
         self.call_stack.borrow_mut().push(movement.name.clone());
         let movement_scope = file.child();
-        movement_scope.declare(param.name.clone(), self.trigger_binding());
+        movement_scope.declare_at(param.name.clone(), self.trigger_binding(), Some(Declared::at(movement_scope.written_in(), param.span.start)));
         Ok((movement, declaration, movement_scope))
+    }
+
+    /// The scope a fired function's body runs in: each parameter bound to
+    /// its argument, rehydrated as a resume rehydrates what a park held.
+    async fn bind_arguments(&self, movement: &MovementDeclaration, file: &Rc<Scope>, args: &[Json]) -> Result<Rc<Scope>, Stop> {
+        if args.len() != movement.params.len() {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{}' takes {} parameters, and the run was started with {} arguments", movement.name, movement.params.len(), args.len()),
+            )));
+        }
+        *self.file_scope.borrow_mut() = Some(file.clone());
+        self.call_stack.borrow_mut().push(movement.name.clone());
+        let movement_scope = file.child();
+        for (param, arg) in movement.params.iter().zip(args) {
+            let descriptor = env::decode(arg)
+                .map_err(|e| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("the argument for '{}' of '{}' does not read: {e}", param.name, movement.name))))?;
+            if crate::park::text(crate::park::at(&descriptor, "kind")) == Some("event") {
+                return Err(Stop::Thrown(Failure::engine(
+                    "MOVENG_FIRE_MISFIT",
+                    format!("the argument for '{}' of '{}' is the event, and a run started from arguments has none", param.name, movement.name),
+                )));
+            }
+            let declared = Declared::at(movement_scope.written_in(), param.span.start);
+            movement_scope.declare_at(param.name.clone(), self.rehydrate_foreign(&descriptor).await?, Some(declared));
+        }
+        Ok(movement_scope)
     }
 
     /// `interpretFileStatement` over a file's statements other than its
@@ -1126,7 +1332,7 @@ impl Run<'_> {
                         RValue::Expr { .. } | RValue::Call { .. } => {
                             let expr = self.value_slot(&assign.value, file)?;
                             let bound = self.bind_slot(expr, file).await?;
-                            file.declare(assign.name.clone(), Binding::Value(bound));
+                            file.declare_at(assign.name.clone(), Binding::Value(bound), Some(Declared::at(written.clone(), assign.span.start)));
                         }
                         RValue::Extract { .. } => return Err(Stop::Thrown(legacy_extraction())),
                         RValue::ExtractCall { .. } => {
@@ -1303,39 +1509,7 @@ impl Run<'_> {
     /// `instanceBinding`: the construction's arguments as text, the
     /// credential's unwrapped, and the schema the snapshot instantiates.
     fn instance_binding(&self, name: &str, construct: &ast::ConstructionCall) -> InstanceBinding {
-        // The name as written or imported: a package name resolves to the
-        // adapter installed from it, `#name` to the project's own module.
-        let written = self.original(&construct.callee);
-        let adapter_slug = self.catalog.adapter_connected(&written, construct.own).map_or_else(|| written.clone(), str::to_string);
-        let credential_arg = self
-            .catalog
-            .adapter(&adapter_slug)
-            .and_then(credential_arg_of)
-            .map_or_else(|| "credentials".to_string(), |a| a.name.clone());
-        let mut args = Args::default();
-        let mut construction_config = Vec::new();
-        for arg in &construct.args {
-            let raw = js::trim(&arg.value.raw).to_string();
-            if arg.name == credential_arg {
-                args.0.insert(arg.name.clone(), self.original(&unwrap_credential_arg(&raw).unwrap_or_else(|| raw.clone())));
-            } else {
-                args.0.insert(arg.name.clone(), raw.clone());
-                construction_config.push((arg.name.clone(), raw));
-            }
-        }
-        let credential_name = construct
-            .args
-            .iter()
-            .find(|a| a.name == credential_arg)
-            .and_then(|a| unwrap_credential_arg(js::trim(&a.value.raw)))
-            .map(|c| self.original(&c));
-        InstanceBinding {
-            name: name.to_string(),
-            schema: self.catalog.instantiate(&adapter_slug, &args).cloned(),
-            adapter_slug,
-            credential_name,
-            construction_config,
-        }
+        instance_binding_of(&self.catalog, name, construct, &|local| self.original(local))
     }
 
     /// The source adapter resolved and the event seeded (`prepareMovement`'s
@@ -1373,7 +1547,7 @@ impl Run<'_> {
             read,
             address,
         }));
-        self.recorder.knows_event(self.event_record());
+        self.recorder.knows_event(self.event_record()?);
         Ok(())
     }
 
@@ -1520,6 +1694,7 @@ impl Run<'_> {
                     _ => self.entry_at(path).await?,
                 };
                 self.assign(&assign.name, &assign.value, scope, at, path).await?;
+                scope.mark_declared(&assign.name, Declared::at(scope.written_in(), assign.span.start));
                 self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: recorder.admitted(scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound))) });
                 if let Some(bound) = entry.as_ref().and(scope.resolve(&assign.name)) {
                     self.enter(entry, &[bound]).await?;
@@ -1611,6 +1786,10 @@ impl Run<'_> {
             }
             Statement::Call(call) => {
                 self.call(call, scope, at, path).await?;
+                Ok(Flow::FellThrough)
+            }
+            Statement::Fire(fire) => {
+                self.fire(fire, scope, at, path).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::If(statement) => {
@@ -2042,9 +2221,11 @@ impl Run<'_> {
             Ask::ScopedExists { expr } => {
                 let Expression::Exists { steps, where_ } = &expr else { unreachable!("the evaluator asks for EXISTS only") };
                 let subject = match subject.expect("a scoped read is asked only of a scoped evaluation") {
+                    // A run started from arguments has no source: the walk
+                    // goes through the graph the record was landed in.
                     Scoped::Landed(landed) => {
-                        let source = self.source.borrow().clone().expect("the event is seeded before the body runs");
-                        Binding::Landed(Rc::new(crate::bindings::Landed::new(landed.position().clone(), None, source.read.clone())))
+                        let read = self.source.borrow().as_ref().map_or_else(|| landed.read.clone(), |source| source.read.clone());
+                        Binding::Landed(Rc::new(crate::bindings::Landed::new(landed.position().clone(), None, read)))
                     }
                     Scoped::Emission(emission) => Binding::Extracted { emission: emission.clone(), root: false, id: crate::bindings::Identity::new() },
                     Scoped::Binding(binding) => binding.clone(),
@@ -2679,6 +2860,31 @@ impl Scope {
     }
 }
 
+/// A construction as the system it connects (`instanceBinding`), its names
+/// read through `original` (an import's alias to what it imports): its
+/// adapter, its credential, the rest of its arguments as text, and the
+/// schema the snapshot instantiates.
+pub(crate) fn instance_binding_of(catalog: &CatalogSnapshot, name: &str, construct: &ast::ConstructionCall, original: &dyn Fn(&str) -> String) -> InstanceBinding {
+    // The name as written or imported: a package name resolves to the
+    // adapter installed from it, `#name` to the project's own module.
+    let written = original(&construct.callee);
+    let adapter_slug = catalog.adapter_connected(&written, construct.own).map_or_else(|| written.clone(), str::to_string);
+    let credential_arg = catalog.adapter(&adapter_slug).and_then(credential_arg_of).map_or_else(|| "credentials".to_string(), |a| a.name.clone());
+    let mut args = Args::default();
+    let mut construction_config = Vec::new();
+    for arg in &construct.args {
+        let raw = js::trim(&arg.value.raw).to_string();
+        if arg.name == credential_arg {
+            args.0.insert(arg.name.clone(), original(&unwrap_credential_arg(&raw).unwrap_or_else(|| raw.clone())));
+        } else {
+            args.0.insert(arg.name.clone(), raw.clone());
+            construction_config.push((arg.name.clone(), raw));
+        }
+    }
+    let credential_name = construct.args.iter().find(|a| a.name == credential_arg).and_then(|a| unwrap_credential_arg(js::trim(&a.value.raw))).map(|c| original(&c));
+    InstanceBinding { name: name.to_string(), schema: catalog.instantiate(&adapter_slug, &args).cloned(), adapter_slug, credential_name, construction_config }
+}
+
 /// The movement a segment runs (`selectMovement`): the one named, exactly
 /// or else in any letter case (the fired name is a function's), else the
 /// file's only movement. `None` when none is picked, and the run throws
@@ -3266,6 +3472,32 @@ mod tests {
         let (done, seen) = drive_input(input, plain_host(json!({})));
         assert_eq!(done["result"]["returned"], json!(["o", [["id", "pay_1"], ["more", 1201.0]]]), "{done}");
         assert!(seen.iter().all(|r| r.family != "adapters"), "no adapter is asked: {:?}", seen.iter().map(|r| (r.family, r.method.clone())).collect::<Vec<_>>());
+    }
+
+    /// A run a `fire` started has no event: its function's parameters are
+    /// bound to the arguments, in order, each rehydrated from the descriptor
+    /// a park writes of it. Without arguments, a function of two parameters
+    /// is still no entry.
+    #[test]
+    fn a_run_started_from_arguments_binds_them_in_order() {
+        let source = "function Decide(a: <text>, b: <number>) {\n  return { a: a, b: b + 1 }\n}";
+        let saved = |value: Js| with_bare_run("", |run| env::encode_plain(&crate::park::serialize_alone(run, &Binding::Value(ValueBinding { value, trail: None, many: false })).unwrap()));
+        let mut input = segment_input(source, json!(null), &[]);
+        input["event"] = Json::Null;
+        input["movementName"] = json!("Decide");
+        input["recordsReturned"] = json!(true);
+        let (unfired, _) = drive_input(input.clone(), plain_host(json!({})));
+        assert!(unfired.to_string().contains("a dispatched movement takes exactly one"), "{unfired}");
+        input["args"] = json!([saved(Js::str("x")), saved(Js::Number(2.0))]);
+        let (done, seen) = drive_input(input, plain_host(json!({})));
+        assert_eq!(done["result"]["returned"], json!(["o", [["a", "x"], ["b", 3.0]]]), "{done}");
+        assert!(seen.iter().all(|r| r.family != "adapters"), "no adapter is asked");
+        let mut none = segment_input("function Tick() {\n  return 1\n}", json!(null), &[]);
+        none["event"] = Json::Null;
+        none["movementName"] = json!("Tick");
+        none["recordsReturned"] = json!(true);
+        none["args"] = json!([]);
+        assert_eq!(drive_input(none, plain_host(json!({}))).0["result"]["returned"], json!(1.0));
     }
 
     /// A host that records what the movement returned gets it in the

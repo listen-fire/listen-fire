@@ -322,8 +322,136 @@ if (r[0] == true) { … }
 
 ### how-long-a-wait-lives
 
-What a person can act on lives as long as its system keeps it: a message's buttons, a form's link. The run waits only while it is parked on them: once its race settles or the run ends, a later press or answer wakes nothing, though a form answered then still records its answer. Something that must react at any time, forever, is a listen (\`buttons\`).`,
+What a person can act on lives as long as its system keeps it: a message's buttons, a form's link. The run waits only while it is parked on them: once its race settles or the run ends, a later press or answer wakes nothing, though a form answered then still records its answer. Something that must react at any time, forever, is a listen (\`buttons\`).
+
+### a-waiting-run-is-checked-when-it-resumes
+
+A run that waits is checked again when it resumes, against the systems as they are then.
+
+\`\`\`
+function Ask(m: <inbox-[:Emails]->>) {
+  ops = only(team-[ch:Channels WHERE ch.Name == "ops"]->)
+  if (ops == null) { fail("no #ops channel") }
+  subject = m.Subject
+  msg = write ops-[:Messages]-> { Message: "Pursue \${subject}?" }
+
+  r = race(
+    () => {
+      reply = await msg-[:Replies]->
+      return reply.Message
+    },
+    () => { await sleep(14d) },
+  )
+  answer = r[0] ?? "no answer"
+  write crm-[:Companies]-> { unique by (Name), Name: "\${subject}: \${answer}" }
+}
+\`\`\`
+
+- A line the run has already passed is not held against it. If the question's message could no longer be written today, the run still resumes.
+- A plain value the run holds (\`subject\`) keeps the type it had when the run waited, whatever the system's fields became since.
+- Code still ahead must check against the systems as they are now. A write after the wait that the system no longer takes refuses the resume, and the refusal names the line.
+- Code after the wait that compares a value the run held before the wait with a fresh read of a field whose type has since changed refuses the resume, and a refused resume ends the run. A fire after the wait is not held to the arguments' types at the resume; they are checked when the fire happens.
+
+### hand-off-to-a-new-run
+
+A run that waits resumes on the text it started with, so after a wait of weeks it runs old text. To run the newest text after a wait, write the flow as a chain of functions: each waits, then fires the next.
+
+\`\`\`
+function Ask(m: <inbox-[:Emails]->>) {
+  ops = only(team-[ch:Channels WHERE ch.Name == "ops"]->)
+  if (ops == null) { fail("no #ops channel") }
+  msg = write ops-[:Messages]-> { Message: "Pursue \${m.Subject}?" }
+
+  r = race(
+    () => {
+      reply = await msg-[:Replies]->
+      return reply.Message
+    },
+    () => { await sleep(14d) },
+  )
+  fire Decide(m, r[0] ?? "no answer")
+}
+
+function Decide(m: <inbox-[:Emails]->>, answer: <text>) {
+  write crm-[:Companies]-> { unique by (Name), Name: "\${m.Subject}: \${answer}" }
+}
+\`\`\`
+
+\`fire Decide(…)\` starts a new run of \`Decide\` on the text the project holds now. \`Ask\` does not wait for it and carries on with its next statement. A call, \`Decide(…)\`, stays in the run and the text the run was saved with.
+
+- The target is a function declared with \`function\`: in this file, or in one it imports (the new run starts in the file that declares it). A listen's own block cannot be fired.
+- Arguments are values, records and files. A record is read live by the new run. A closure cannot be an argument.
+- The arguments are checked against the function's parameters on the current text. If the function is gone or the arguments no longer fit, the fire fails, and so does the run that fired (\`MOVENG_FIRE_MISSING\`, \`MOVENG_FIRE_MISFIT\`).
+- A fired run stands if the run that fired it fails later. A fire that is tried again starts one run.
+- A project holds at most \`fireLimit\` fired runs open at once (10000 by default, set in \`lf.yaml\`). A fire past it fails (\`MOVENG_FIRE_CAP\`). It guards against fires that multiply, each run firing several more, as a limit on processes guards against a fork bomb. A chain of one run firing the next never reaches it.
+- A \`fire\` is written inside a function. Outside one, a walk at the top of a file included, it is an error (\`MOV_FIRE_OUTSIDE_FUNCTION\`).
+- A dry run fires nothing.
+- \`listen-fire runs show\` names the run a run was fired by and the runs it fired. \`listen-fire cancel <run> --fired\` cancels a run and every open run it fired.
+
+When runs are waiting, \`listen-fire check\` compares the fires they can still reach with the text now, and warns where one would fail. It names the function, how many runs wait on it and up to three of their ids, and never changes the exit code:
+
+    waiting_fire.mvt:3:1 warning MOV_WAITING_FIRE 1 waiting run may fail at \`fire Decide\`: argument 2 can be text, which the parameter \`d\` of \`Decide\` no longer takes (it takes \`number\`) (run c4a4d945-1252-4ee7-93f6-f83aff1c9891)
+
+To clear it, keep the function taking what the waiting runs will hand it until they have gone, or cancel those runs (\`listen-fire cancel <run>\`).`,
   engineClaims: [
+    {
+      construct: 'a function writes a message, waits on a reply raced against a sleep, then writes with a value read before the wait',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/email\`
+crm   = connect \`@lf/attio\` using acme_main
+team  = connect \`@lf/slack\` using team_workspace
+
+function Ask(m: <inbox-[:Emails]->>) {
+  ops = only(team-[ch:Channels WHERE ch.Name == "ops"]->)
+  if (ops == null) { fail("no #ops channel") }
+  subject = m.Subject
+  msg = write ops-[:Messages]-> { Message: "Pursue \${subject}?" }
+
+  r = race(
+    () => {
+      reply = await msg-[:Replies]->
+      return reply.Message
+    },
+    () => { await sleep(14d) },
+  )
+  answer = r[0] ?? "no answer"
+  write crm-[:Companies]-> { unique by (Name), Name: "\${subject}: \${answer}" }
+}
+
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Ask
+`,
+    },
+    {
+      construct: 'a function waits on a reply raced against a sleep, then fires the next function with a record and the answer',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/email\`
+crm   = connect \`@lf/attio\` using acme_main
+team  = connect \`@lf/slack\` using team_workspace
+
+function Ask(m: <inbox-[:Emails]->>) {
+  ops = only(team-[ch:Channels WHERE ch.Name == "ops"]->)
+  if (ops == null) { fail("no #ops channel") }
+  msg = write ops-[:Messages]-> { Message: "Pursue \${m.Subject}?" }
+
+  r = race(
+    () => {
+      reply = await msg-[:Replies]->
+      return reply.Message
+    },
+    () => { await sleep(14d) },
+  )
+  fire Decide(m, r[0] ?? "no answer")
+}
+
+function Decide(m: <inbox-[:Emails]->>, answer: <text>) {
+  write crm-[:Companies]-> { unique by (Name), Name: "\${m.Subject}: \${answer}" }
+}
+
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Ask
+`,
+    },
     {
       construct: 'write an ask along a Check family edge, deliver its Url, and await its Response inside a race arm; the timeout is a null test on the slot',
       status: 'runs',

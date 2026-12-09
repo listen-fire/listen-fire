@@ -1,0 +1,24 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+node Card {
+  stage: <crm-[:Company]->.`Stage`>
+}
+
+function show(card: <Card>) {
+  return card.stage
+}
+
+# The stage read before the wait is put into a node built after it, whose
+# field takes the CRM's stages as they are then.
+function main(go: <manual-[:Invocations]->>) {
+  co = write crm-[:Company]-> { Name: "Held", Stage: "b" }
+  s = co.Stage
+  await sleep(1s)
+  shown = show(node { stage: s })
+  write crm-[:Company]-> { Name: "After ${shown}" }
+}
+
+listen to manual-[:Invocations]-> fire main

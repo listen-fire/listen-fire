@@ -232,8 +232,12 @@ const METHODS = {
   ],
   describe: ({ typeId }) => ({ [COMPANY]: COMPANY_DESCRIPTOR, [NOTE]: NOTE_DESCRIPTOR, [COMMENT]: COMMENT_DESCRIPTOR, [APPROVAL]: APPROVAL_DESCRIPTOR })[typeId] ?? null,
   resolveEntity: () => ({ candidates: [] }),
+  // A company's field is read from what the CRM holds now, as a hosted
+  // CRM's read is: a company renamed since it arrived reads its new name.
   getFieldValue: ({ position, fieldId }) => {
     const data = position?.identity?.data;
+    const held = position?.recordType === COMPANY ? readState().companies.find((c) => c.externalId === position?.identity?.recordId) : undefined;
+    if (held && Object.hasOwn(held.fields, fieldId)) return held.fields[fieldId];
     return data && typeof data === 'object' ? (data[fieldId] ?? null) : null;
   },
   // A company's thread, oldest first; nothing else is listed.

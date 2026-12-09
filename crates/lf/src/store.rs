@@ -211,11 +211,19 @@ pub const WORK_KINDS: &[&str] = &[
     "refresh_subscription",
     SETTLE_RACE_WORK_KIND,
     crate::listen_replay::JUDGE_WAITING_WORK_KIND,
+    FIRED_RUN_WORK_KIND,
 ];
 /// A race a resumed arm won and left to its run to settle (crate::run_host):
 /// the row is what the run owes until the commit of the step that settles
 /// the race deletes it.
 pub const SETTLE_RACE_WORK_KIND: &str = "settle_race";
+/// A run another run fired and the host has yet to start.
+pub const FIRED_RUN_WORK_KIND: &str = "fired_run";
+
+/// The `fired_run` row of the run `run_id`: one per fired run.
+pub fn fired_run_work_key(run_id: &str) -> String {
+    format!("{FIRED_RUN_WORK_KIND}:{run_id}")
+}
 
 /// A run's waits (crate::waits). `key` is null for a wait opened on a record
 /// already gone, one per run and edge as a keyed wait is one per record;
@@ -243,7 +251,7 @@ create index if not exists wait_row_fire_key on wait_row (fire_key) where fire_k
 ";
 
 /// Columns a state file written by an earlier listen-fire lacks, added on open.
-const ADDED_RUN_COLUMNS: &[&str] = &["cancel_requested_at", "cancel_reason", "delivery_id", "team_id"];
+const ADDED_RUN_COLUMNS: &[&str] = &["cancel_requested_at", "cancel_reason", "delivery_id", "team_id", "fired_by"];
 /// Added to a state file written before a failed run could be run again.
 const ATTEMPT_COLUMNS: &[(&str, &str)] = &[("attempt", "integer not null default 1"), ("attempts", "text not null default '[]'")];
 /// Added to a state file written before a run's lease kept the arrival
@@ -260,6 +268,9 @@ pub enum StoreError {
     Db(rusqlite::Error),
     /// Another backend's failure (crate::pg_store), in its own words.
     Backend(String),
+    /// A store module that does not serve the method asked: what that
+    /// keeps from working, in its words. Asking again never changes it.
+    Unsupported(String),
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -275,7 +286,7 @@ impl std::fmt::Display for StoreError {
             StoreError::LeaseLost { .. } => f.write_str("run lease lost; another instance may hold the run"),
             StoreError::Invalid(message) => f.write_str(message),
             StoreError::Db(error) => write!(f, "{error}"),
-            StoreError::Backend(message) => f.write_str(message),
+            StoreError::Backend(message) | StoreError::Unsupported(message) => f.write_str(message),
         }
     }
 }
@@ -296,6 +307,8 @@ pub struct RunRow {
     pub outcome: Option<String>,
     /// The delivery whose event started it, when one did.
     pub delivery_id: Option<String>,
+    /// The run that fired it (`fire`), when one did.
+    pub fired_by: Option<String>,
     /// The latest attempt's number, from 1: a rerun (`listen-fire runs rerun`) is
     /// the run's next attempt. `status`, `started_at`, `finished_at`,
     /// `input` and `outcome` are that attempt's.
@@ -305,7 +318,16 @@ pub struct RunRow {
     pub attempts: Vec<Js>,
 }
 
-pub(crate) const RUN_COLUMNS: &str = "id, file, movement, status, started_at, input, outcome, delivery_id, finished_at, attempt, attempts";
+/// What `listen-fire check` reads of a run: its file and its saved facts, as
+/// JSON. Only the columns every release since 0.16.0 wrote, so an older state
+/// file can be read without being upgraded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunInput {
+    pub file: String,
+    pub input: String,
+}
+
+pub(crate) const RUN_COLUMNS: &str = "id, file, movement, status, started_at, input, outcome, delivery_id, finished_at, attempt, attempts, fired_by";
 
 pub(crate) fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
     Ok(RunRow {
@@ -320,6 +342,7 @@ pub(crate) fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
         finished_at: r.get(8)?,
         attempt: r.get(9)?,
         attempts: attempts_of(&r.get::<_, String>(10)?),
+        fired_by: r.get(11)?,
     })
 }
 
@@ -345,6 +368,16 @@ pub struct LeafRow {
     pub reason: String,
     pub status: String,
     pub wake_at: Option<String>,
+}
+
+/// A parked leaf of a parked run, with the state it was saved with. A state
+/// that does not read as JSON is `null` here: one malformed row does not stop
+/// the listing of the others, and a reader that needs an object skips it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedState {
+    pub run_id: String,
+    pub address: String,
+    pub state: Js,
 }
 
 /// One claim of due work rows (`work.claimDue`).
@@ -568,6 +601,8 @@ pub struct RunStart<'a> {
     pub delivery_id: Option<&'a str>,
     /// The team it is kept under; None: the store's own tenant.
     pub team_id: Option<&'a str>,
+    /// The run that fired it (`fire`), when one did.
+    pub fired_by: Option<&'a str>,
 }
 
 /// A listen's receipt of an event or arrival (`events.claim`): its key
@@ -743,6 +778,17 @@ pub struct Store {
 const SPEND_COLUMNS: &[&str] = &["spent_microdollars", "cost_cap_baseline_microdollars"];
 
 impl Store {
+    /// The state file at `path` as it is, to read: a read only connection that
+    /// never creates the file and runs no statement that writes (not the WAL
+    /// pragma, not the schema, not the cleanups `open` makes). A read of a
+    /// shape this release does not know fails where it is made; a write made
+    /// through this store fails as `attempt to write a readonly database`.
+    pub fn open_reading(path: &Path) -> Result<Store> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(std::time::Duration::from_millis(5000))?;
+        Ok(Store { db })
+    }
+
     pub fn open(path: &Path) -> Result<Store> {
         let db = Connection::open(path)?;
         // Two processes may share the file: readers never block the writer,
@@ -766,7 +812,8 @@ impl Store {
         // As @lf/postgres-store's migration 13: the leases a sweep's floor reads.
         db.execute_batch(
             "create index if not exists run_delivery on run (delivery_id);
-             create index if not exists run_lease_mark on run (lease_until) where lease_mark is not null;",
+             create index if not exists run_lease_mark on run (lease_until) where lease_mark is not null;
+             create index if not exists run_fired_by on run (fired_by) where fired_by is not null;",
         )?;
         Self::open_wait_rows(&db)?;
         Self::open_event_receipts(&db)?;
@@ -943,8 +990,8 @@ impl Store {
 
     fn start_run_in(db: &Connection, run: &RunStart<'_>) -> Result<()> {
         db.execute(
-            "insert into run (id, file, movement, status, started_at, input, delivery_id, team_id) values (?, ?, ?, ?, ?, ?, ?, ?)",
-            params![run.id, run.file, run.movement, "running", run.started_at, run.input, run.delivery_id, run.team_id.unwrap_or(SQLITE_TENANT)],
+            "insert into run (id, file, movement, status, started_at, input, delivery_id, team_id, fired_by) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![run.id, run.file, run.movement, "running", run.started_at, run.input, run.delivery_id, run.team_id.unwrap_or(SQLITE_TENANT), run.fired_by],
         )?;
         Ok(())
     }
@@ -961,15 +1008,29 @@ impl Store {
         })
     }
 
-    /// crate::backend::RunHostStore::lapsed_runs.
+    /// crate::backend::RunHostStore::lapsed_runs. A lease's claim keeps its
+    /// mark, which its release leaves: a fired run with none has never begun.
     pub fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         let now = iso(0);
         let mut statement = self.db.prepare(
             "select id from run
              where status = 'running' and (lease_until is null or lease_until < ?) and started_at < ?
+               and (fired_by is null or lease_mark is not null)
              order by started_at limit ?",
         )?;
         Ok(statement.query_map(params![now, iso(-stale_ms), limit], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// How many runs another run fired are still `running` or `parked`.
+    pub fn open_fired_runs(&self) -> Result<usize> {
+        let open: i64 = self.db.query_row("select count(*) from run where fired_by is not null and status in ('running', 'parked')", [], |r| r.get(0))?;
+        Ok(open as usize)
+    }
+
+    /// The runs `run_id` fired, oldest first.
+    pub fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>> {
+        let mut statement = self.db.prepare("select id from run where fired_by = ? order by started_at, id")?;
+        Ok(statement.query_map(params![run_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Record where the run stands.
@@ -1053,6 +1114,12 @@ impl Store {
 
     pub fn run(&self, id: &str) -> Result<Option<RunRow>> {
         Ok(self.db.query_row(&format!("select {RUN_COLUMNS} from run where id = ?"), params![id], run_row).optional()?)
+    }
+
+    /// The run's file and saved facts, naming no column a later release added
+    /// (not `fired_by`): a state file an older release wrote reads as it is.
+    pub fn run_input(&self, id: &str) -> Result<Option<RunInput>> {
+        Ok(self.db.query_row("select file, input from run where id = ?", params![id], |r| Ok(RunInput { file: r.get(0)?, input: r.get(1)? })).optional()?)
     }
 
     /// The most recent runs first.
@@ -1245,6 +1312,21 @@ impl Store {
             reason_of(row.reason.clone())?;
         }
         Ok(rows)
+    }
+
+    /// Every parked leaf of a parked run with its saved state, by run id then
+    /// address, strictly after `after`. Claims nothing.
+    pub fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Vec<ParkedState>> {
+        let (after_run, after_address) = after.unwrap_or(("", ""));
+        let mut statement = self.db.prepare(
+            "select l.run_id, l.address, l.state from leaf l join run r on r.id = l.run_id
+             where l.status = 'parked' and r.status = 'parked' and (l.run_id, l.address) > (?, ?)
+             order by l.run_id, l.address limit ?",
+        )?;
+        let rows = statement
+            .query_map(params![after_run, after_address, limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|(run_id, address, state)| ParkedState { run_id, address, state: Js::parse(state.as_bytes()).unwrap_or(Js::Null) }).collect())
     }
 
     pub fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
@@ -1740,7 +1822,7 @@ mod tests {
         assert!(store.claim_event(&EventReceipt::own("listen:a:welcome", "delivery-1")).unwrap());
         assert!(store.claim_event(&other).unwrap());
         assert!(!store.claim_event(&other).unwrap());
-        let run = RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: Some("globex") };
+        let run = RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: Some("globex"), fired_by: None };
         assert!(store.start_event_run(&EventReceipt { key: "delivery-2", ..other }, &run).unwrap());
         let team: String = store.db.query_row("select team_id from run where id = 'run-1'", [], |r| r.get(0)).unwrap();
         assert_eq!(team, "globex");
@@ -1763,6 +1845,106 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert!(!store.claim_event(&EventReceipt::own("listen:a:welcome", "delivery-1")).unwrap());
         assert!(store.claim_event(&EventReceipt { team_id: Some("globex"), ..EventReceipt::own("listen:a:welcome", "delivery-1") }).unwrap());
+    }
+
+    fn start_fired(store: &Store, id: &str, fired_by: Option<&str>, at: &str) {
+        store.start_run(&RunStart { id, file: "f", movement: "m", started_at: at, input: "{}", delivery_id: None, team_id: None, fired_by }).unwrap();
+    }
+
+    #[test]
+    fn a_run_keeps_the_run_that_fired_it() {
+        let (store, _) = state_file();
+        start_fired(&store, "r1", None, &iso(0));
+        start_fired(&store, "child", Some("r1"), &iso(1));
+        assert_eq!(store.run("child").unwrap().unwrap().fired_by.as_deref(), Some("r1"));
+        assert_eq!(store.run("r1").unwrap().unwrap().fired_by, None);
+    }
+
+    fn parked_run(store: &Store, id: &str, leaves: &[(&str, &str)]) {
+        start_fired(store, id, None, &iso(0));
+        for (address, state) in leaves {
+            store.put_leaf(id, address, "limit", None, &Js::str(*state), None).unwrap();
+        }
+        store.mark_parked(id).unwrap();
+    }
+
+    #[test]
+    fn parked_states_lists_parked_leaves_of_parked_runs_in_order_and_pages() {
+        let (store, _) = state_file();
+        parked_run(&store, "r2", &[("b", "r2b"), ("a", "r2a")]);
+        parked_run(&store, "r1", &[("z", "r1z")]);
+        start_fired(&store, "r0", None, &iso(0));
+        store.put_leaf("r0", "a", "limit", None, &Js::str("running"), None).unwrap();
+        let state = |run: &str, address: &str, text: &str| ParkedState { run_id: run.into(), address: address.into(), state: Js::str(text) };
+        let all = [state("r1", "z", "r1z"), state("r2", "a", "r2a"), state("r2", "b", "r2b")];
+        assert_eq!(store.parked_states(None, 10).unwrap(), all);
+        assert_eq!(store.parked_states(None, 2).unwrap(), all[..2]);
+        assert_eq!(store.parked_states(Some(("r1", "z")), 1).unwrap(), all[1..2]);
+        assert_eq!(store.parked_states(Some(("r2", "a")), 10).unwrap(), all[2..]);
+        assert!(store.parked_states(Some(("r2", "b")), 10).unwrap().is_empty());
+        // Nothing was claimed: the leaf is still parked, and claimable.
+        assert_eq!(store.claim_leaf("r2", "a", None).unwrap(), Some(("limit".into(), Js::str("r2a"))));
+        assert_eq!(store.parked_states(None, 10).unwrap(), [all[0].clone(), all[2].clone()], "a resuming leaf is not parked");
+    }
+
+    #[test]
+    fn a_saved_state_that_is_not_json_lists_as_null_and_the_others_still_list() {
+        let (store, path) = state_file();
+        parked_run(&store, "r1", &[("a", "r1a"), ("b", "r1b")]);
+        rusqlite::Connection::open(&path).unwrap().execute("update leaf set state = '{not json' where run_id = 'r1' and address = 'a'", []).unwrap();
+        let listed = store.parked_states(None, 10).unwrap();
+        assert_eq!(listed.iter().map(|p| (p.address.as_str(), p.state.clone())).collect::<Vec<_>>(), [("a", Js::Null), ("b", Js::str("r1b"))]);
+    }
+
+    #[test]
+    fn open_fired_runs_counts_running_and_parked_only() {
+        let (store, _) = start_fired_family();
+        assert_eq!(store.open_fired_runs().unwrap(), 2);
+    }
+
+    #[test]
+    fn runs_fired_by_lists_the_children_oldest_first() {
+        let (store, _) = state_file();
+        start_fired(&store, "r1", None, &iso(0));
+        start_fired(&store, "late", Some("r1"), &iso(20));
+        start_fired(&store, "early", Some("r1"), &iso(10));
+        start_fired(&store, "other", Some("r2"), &iso(5));
+        assert_eq!(store.runs_fired_by("r1").unwrap(), ["early", "late"]);
+        assert!(store.runs_fired_by("nobody").unwrap().is_empty());
+    }
+
+    /// A state file written before a run kept the run that fired it gains the
+    /// column at open, and its runs read as fired by none.
+    #[test]
+    fn an_older_store_gains_the_column_at_open() {
+        let (store, path) = state_file();
+        start_fired(&store, "old", None, &iso(0));
+        store.db.execute_batch("drop index if exists run_fired_by; alter table run drop column fired_by;").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.run("old").unwrap().unwrap().fired_by, None);
+        assert_eq!(store.open_fired_runs().unwrap(), 0);
+        start_fired(&store, "child", Some("old"), &iso(1));
+        assert_eq!(store.runs_fired_by("old").unwrap(), ["child"]);
+    }
+
+    #[test]
+    fn a_fired_run_is_work_the_store_knows() {
+        let (store, _) = state_file();
+        store.enqueue(FIRED_RUN_WORK_KIND, &fired_run_work_key("r1"), &no_payload(), None).unwrap();
+        assert_eq!(fired_run_work_key("r1"), "fired_run:r1");
+    }
+
+    fn start_fired_family() -> (Store, std::path::PathBuf) {
+        let (store, path) = state_file();
+        start_fired(&store, "parent", None, &iso(0));
+        start_fired(&store, "running", Some("parent"), &iso(1));
+        start_fired(&store, "parked", Some("parent"), &iso(2));
+        start_fired(&store, "done", Some("parent"), &iso(3));
+        start_fired(&store, "unfired", None, &iso(4));
+        store.mark_parked("parked").unwrap();
+        store.settle_run("done", "completed", &no_payload(), &iso(5)).unwrap();
+        (store, path)
     }
 
     fn work_row(store: &Store, key: &str) -> (String, Option<String>) {
@@ -1873,7 +2055,7 @@ mod tests {
     #[test]
     fn a_lapsed_run_lease_is_taken_by_another_process_with_the_abandoned_claim_parked_again() {
         let (store, path) = state_file();
-        store.start_run(&RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: None }).unwrap();
+        store.start_run(&RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
         store.put_leaf("run-1", "s1", "timer", Some(&iso(-1_000)), &no_payload(), None).unwrap();
         let first = store.claim_lease("run-1", 60_000).unwrap().expect("the run was free");
         assert!(store.claim_leaf("run-1", "s1", None).unwrap().is_some());
@@ -1907,7 +2089,7 @@ mod tests {
     }
 
     fn running(store: &Store, run_id: &str) -> String {
-        store.start_run(&RunStart { id: run_id, file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: None }).unwrap();
+        store.start_run(&RunStart { id: run_id, file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
         store.claim_lease(run_id, 60_000).unwrap().unwrap()
     }
 
@@ -1958,7 +2140,7 @@ mod tests {
     #[test]
     fn an_event_receipt_and_its_run_are_one_write() {
         let (store, _) = state_file();
-        let start = |id: &'static str| RunStart { id, file: "f", movement: "m", started_at: "2026-10-20T00:00:00.000Z", input: "{}", delivery_id: None, team_id: None };
+        let start = |id: &'static str| RunStart { id, file: "f", movement: "m", started_at: "2026-10-20T00:00:00.000Z", input: "{}", delivery_id: None, team_id: None, fired_by: None };
         // Before: the receipt was noted, then the crash, and the event never ran.
         failing(&store, "no_run", "before insert on run");
         assert!(store.start_event_run(&EventReceipt::own("listen:f:m", "delivery-1"), &start("run-1")).is_err());
@@ -2045,7 +2227,7 @@ mod tests {
             kept.id
         };
         let start = |id: &str, delivery_id: &str| {
-            store.start_run(&RunStart { id, file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: Some(delivery_id), team_id: None }).unwrap()
+            store.start_run(&RunStart { id, file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: Some(delivery_id), team_id: None, fired_by: None }).unwrap()
         };
         let (settled, running, queued) = (old(&store), old(&store), old(&store));
         start("done", &settled);
@@ -2080,7 +2262,7 @@ mod tests {
         assert_eq!(store.run("old").unwrap().unwrap().delivery_id, None);
         let first = delivery(None);
         store.keep_delivery("sub", None, &first, &[], None, &[], &[]).unwrap();
-        store.start_run(&RunStart { id: "new", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: Some(&first.id), team_id: None }).unwrap();
+        store.start_run(&RunStart { id: "new", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: Some(&first.id), team_id: None, fired_by: None }).unwrap();
         assert_eq!(store.run("new").unwrap().unwrap().delivery_id.as_deref(), Some(first.id.as_str()));
         let runs: Vec<String> = store.delivery(&first.id).unwrap().unwrap().runs.into_iter().map(|r| r.id).collect();
         assert_eq!(runs, ["new"]);
@@ -2092,7 +2274,7 @@ mod tests {
     fn a_run_is_lapsed_when_it_is_running_without_a_live_lease_a_lease_length_after_it_started() {
         let (store, _) = state_file();
         let long_ago = iso(-120_000);
-        let start = |id: &str, at: &str| store.start_run(&RunStart { id, file: "f", movement: "m", started_at: at, input: "{}", delivery_id: None, team_id: None }).unwrap();
+        let start = |id: &str, at: &str| store.start_run(&RunStart { id, file: "f", movement: "m", started_at: at, input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
         let lease_until = |id: &str, until: Option<String>| {
             store.db.execute("update run set lease_token = 't', lease_until = ? where id = ?", params![until, id]).unwrap();
         };
@@ -2105,6 +2287,21 @@ mod tests {
         start("parked", &long_ago);
         store.mark_parked("parked").unwrap();
         assert_eq!(store.lapsed_runs(60_000, 10).unwrap(), ["lapsed", "never-leased"]);
+    }
+
+    /// A fired run waits for its row with no lease, however long: it is
+    /// lapsed only once a stretch has taken its lease, and the waiting ones
+    /// never fill the list ahead of a lost run.
+    #[test]
+    fn a_fired_run_is_lapsed_only_once_a_stretch_has_taken_its_lease() {
+        let (store, _) = state_file();
+        start_fired(&store, "waiting-1", Some("parent"), &iso(-150_000));
+        start_fired(&store, "waiting-2", Some("parent"), &iso(-140_000));
+        start_fired(&store, "begun", Some("parent"), &iso(-130_000));
+        let token = store.claim_lease("begun", 60_000).unwrap().unwrap();
+        store.release_lease("begun", &token).unwrap();
+        start_fired(&store, "event", None, &iso(-120_000));
+        assert_eq!(store.lapsed_runs(60_000, 2).unwrap(), ["begun", "event"]);
     }
 
     #[test]

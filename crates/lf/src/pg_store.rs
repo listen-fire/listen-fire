@@ -55,7 +55,7 @@ use crate::obj;
 use crate::resolve::{ListenState, Resolution};
 use crate::store::{
     BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, DeliveryRun, DeliverySource, EventReceipt, LeafRow, NewDelivery, NewWork, Park, ParkKind,
-    HeldPark, OwedRace, Release, Rerun, Result, RunRow, RunSettle, RunStart, SETTLE_RACE_WORK_KIND, SegmentCommit, StoreError, WORK_KINDS, settle_race_work_key,
+    HeldPark, OwedRace, ParkedState, Release, Rerun, Result, RunRow, RunSettle, RunStart, SETTLE_RACE_WORK_KIND, SegmentCommit, StoreError, WORK_KINDS, settle_race_work_key,
     settle_race_work_payload, timer_work_key, timer_work_payload,
 };
 use crate::waits::{DeliveryArrivals, DeliveryWait, KeptDelivery, Logged, LoggedArrival, Noted, OpenWait, Stranded, StrandedAfter, StrandedOf, WaitArrivals, WaitWake, delivery_rows, landing_of};
@@ -159,6 +159,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (16, include_str!("pg_store_schema_16.sql")),
     (17, include_str!("pg_store_schema_17.sql")),
     (18, include_str!("pg_store_schema_18.sql")),
+    (19, include_str!("pg_store_schema_19.sql")),
 ];
 
 /// The advisory lock the migrations run under: "lf-store" as a number.
@@ -169,7 +170,7 @@ const RUN_COLUMNS: &str = concat!(
     iso!("started_at"),
     ", trigger_payload->>'facts', nodes_written::int8, failure_reason, returned::text, delivery_id::text, ",
     iso!("coalesce(completed_at, failed_at)"),
-    ", write_records::text, attempt::int8, attempts::text"
+    ", write_records::text, attempt::int8, attempts::text, fired_by::text"
 );
 
 fn run_of(row: &Row) -> Result<RunRow> {
@@ -200,6 +201,7 @@ fn run_of(row: &Row) -> Result<RunRow> {
         started_at: row.get(4),
         outcome: Some(outcome.to_json()),
         delivery_id: row.get(9),
+        fired_by: row.get(14),
         finished_at: row.get(10),
         attempt: row.get(12),
         attempts: attempts.as_array().map(<[Js]>::to_vec).unwrap_or_default(),
@@ -580,10 +582,10 @@ impl PgStore {
     fn start_run_row(&self, run: &RunStart<'_>) -> Result<()> {
         let trigger = format!("listen:{}:{}", run.file, run.movement);
         self.execute(
-            "insert into lf.trigger_run (id, team_id, trigger_id, trigger_type, status, started_at, trigger_payload, delivery_id)
+            "insert into lf.trigger_run (id, team_id, trigger_id, trigger_type, status, started_at, trigger_payload, delivery_id, fired_by)
              values ($1::text::uuid, $2::text::uuid, $3::text, 'webhook', 'running', $4::text::timestamptz,
-                     jsonb_build_object('file', $5::text, 'movement', $6::text, 'facts', $7::text), $8::text::uuid)",
-            &[&run.id, &run.team_id.unwrap_or(&self.tenant), &trigger, &run.started_at, &run.file, &run.movement, &run.input, &run.delivery_id],
+                     jsonb_build_object('file', $5::text, 'movement', $6::text, 'facts', $7::text), $8::text::uuid, $9::text::uuid)",
+            &[&run.id, &run.team_id.unwrap_or(&self.tenant), &trigger, &run.started_at, &run.file, &run.movement, &run.input, &run.delivery_id, &run.fired_by],
         )?;
         Ok(())
     }
@@ -671,13 +673,38 @@ impl RunHostStore for PgStore {
         })
     }
 
-    /// Judged by the database's clock, as the leases are.
+    fn open_fired_runs(&self) -> Result<usize> {
+        let open: i64 = self
+            .query(
+                "select count(*)::int8 from lf.trigger_run
+                 where team_id = $1::text::uuid and fired_by is not null and status in ('running', 'parked') and trigger_payload ? 'facts'",
+                &[&self.tenant],
+            )?[0]
+            .get(0);
+        Ok(open as usize)
+    }
+
+    fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>> {
+        Ok(self
+            .query(
+                "select id::text from lf.trigger_run where team_id = $1::text::uuid and fired_by = $2::text::uuid and trigger_payload ? 'facts' order by started_at, id",
+                &[&self.tenant, &run_id],
+            )?
+            .iter()
+            .map(|r| r.get(0))
+            .collect())
+    }
+
+    /// Judged by the database's clock, as the leases are. A lease's claim
+    /// keeps its mark, which its release leaves: a fired run with none has
+    /// never begun.
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         Ok(self
             .query(
                 "select id::text from lf.trigger_run
                  where team_id = $1::text::uuid and status = 'running' and trigger_payload ? 'facts'
                    and (lease_until is null or lease_until < now()) and started_at < now() - $2::int8 * interval '1 millisecond'
+                   and (fired_by is null or lease_mark is not null)
                  order by started_at limit $3::int8",
                 &[&self.tenant, &stale_ms, &limit],
             )?
@@ -912,6 +939,20 @@ impl RunHostStore for PgStore {
             &[&run_id, &parked_only, &reason, &due_by],
         )?;
         Ok(rows.iter().map(|r| LeafRow { address: r.get(0), reason: r.get(1), status: r.get(2), wake_at: r.get(3) }).collect())
+    }
+
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>> {
+        let (after_run, after_address) = after.unzip();
+        let rows = self.query(
+            "select p.run_id::text, p.address, coalesce(p.state, 'null'::jsonb)::text
+             from lf.parked_run p join lf.trigger_run r on r.id = p.run_id
+             where r.team_id = $1::text::uuid and r.status = 'parked' and p.status = 'parked'
+               and ($2::text is null or (p.run_id::text, p.address) > ($2::text, $3::text))
+             order by p.run_id::text, p.address
+             limit $4::int8",
+            &[&self.tenant, &after_run, &after_address, &limit],
+        )?;
+        rows.iter().map(|r| Ok(ParkedState { run_id: r.get(0), address: r.get(1), state: parse_text(r.get(2))? })).collect::<Result<Vec<_>>>().map(Some)
     }
 
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
@@ -1878,13 +1919,114 @@ mod tests {
         assert!(store.claim_event(&theirs).unwrap());
         assert!(!store.claim_event(&theirs).unwrap());
         let run_id = uuid::Uuid::new_v4().to_string();
-        let run = RunStart { id: &run_id, file: "f", movement: "m", started_at: &crate::store::iso(0), input: "{}", delivery_id: None, team_id: Some(&team) };
+        let run = RunStart { id: &run_id, file: "f", movement: "m", started_at: &crate::store::iso(0), input: "{}", delivery_id: None, team_id: Some(&team), fired_by: None };
         let again = uuid::Uuid::new_v4().to_string();
         assert!(store.start_event_run(&EventReceipt { key: &again, ..theirs }, &run).unwrap());
         let kept: String = store.query("select team_id::text from lf.trigger_run where id = $1::text::uuid", &[&run_id]).unwrap()[0].get(0);
         assert_eq!(kept, team);
         store.execute("delete from lf.trigger_run where id = $1::text::uuid", &[&run_id]).unwrap();
         store.execute("delete from lf.event_receipt where key = $1 or key = $2", &[&key, &again]).unwrap();
+    }
+
+    /// A run keeps the run that fired it, and the store counts the fired runs
+    /// still open and lists a run's children oldest first. Needs LF_TEST_PG.
+    #[test]
+    fn a_run_keeps_the_run_that_fired_it() {
+        let Some(url) = std::env::var("LF_TEST_PG").ok().filter(|u| !u.is_empty()) else { return };
+        PgStore::migrate(&url).unwrap();
+        let team = uuid::Uuid::new_v4().to_string();
+        let store = PgStore::connect(&url, &team).unwrap();
+        let (parent, child) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let start = |id: &str, fired_by: Option<&str>, at: i64| {
+            store.start_run(&RunStart { id, file: "f", movement: "m", started_at: &crate::store::iso(at), input: "{}", delivery_id: None, team_id: None, fired_by }).unwrap()
+        };
+        start(&parent, None, 0);
+        start(&child, Some(&parent), 1);
+        assert_eq!(store.run(&child).unwrap().unwrap().fired_by.as_deref(), Some(parent.as_str()));
+        assert_eq!(store.run(&parent).unwrap().unwrap().fired_by, None);
+        store.execute("delete from lf.trigger_run where team_id = $1::text::uuid", &[&team]).unwrap();
+    }
+
+    /// Needs LF_TEST_PG.
+    #[test]
+    fn parked_states_lists_this_tenants_parked_leaves_in_order_and_pages() {
+        let Some(url) = std::env::var("LF_TEST_PG").ok().filter(|u| !u.is_empty()) else { return };
+        PgStore::migrate(&url).unwrap();
+        let (team, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let store = PgStore::connect(&url, &team).unwrap();
+        let elsewhere = PgStore::connect(&url, &other).unwrap();
+        let mut ids: Vec<String> = (0..3).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        ids.sort();
+        let [first, second, running] = &ids[..] else { unreachable!() };
+        let start = |store: &PgStore, id: &str| {
+            store.start_run(&RunStart { id, file: "f", movement: "m", started_at: &crate::store::iso(0), input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap()
+        };
+        for id in [first, second, running] {
+            start(&store, id);
+        }
+        let foreign = uuid::Uuid::new_v4().to_string();
+        start(&elsewhere, &foreign);
+        for (id, address, state) in [(second, "b", "second-b"), (second, "a", "second-a"), (first, "z", "first-z"), (running, "a", "running"), (&foreign, "a", "foreign")] {
+            let owner = if id == &foreign { &elsewhere } else { &store };
+            owner.put_leaf(id, address, "limit", None, &Js::str(state), None).unwrap();
+        }
+        store.mark_parked(first).unwrap();
+        store.mark_parked(second).unwrap();
+        elsewhere.mark_parked(&foreign).unwrap();
+        let state = |run: &String, address: &str, text: &str| ParkedState { run_id: run.clone(), address: address.into(), state: Js::str(text) };
+        let all = [state(first, "z", "first-z"), state(second, "a", "second-a"), state(second, "b", "second-b")];
+        assert_eq!(store.parked_states(None, 10).unwrap().unwrap(), all);
+        assert_eq!(store.parked_states(Some((first, "z")), 1).unwrap().unwrap(), all[1..2]);
+        assert_eq!(store.parked_states(Some((second, "a")), 10).unwrap().unwrap(), all[2..]);
+        assert!(store.parked_states(Some((second, "b")), 10).unwrap().unwrap().is_empty());
+        assert!(store.claim_leaf(second, "a", None).unwrap().is_some(), "reading claimed nothing");
+        for team in [&team, &other] {
+            store.execute("delete from lf.trigger_run where team_id = $1::text::uuid", &[team]).unwrap();
+        }
+    }
+
+    /// Needs LF_TEST_PG.
+    #[test]
+    fn open_fired_runs_counts_running_and_parked_only() {
+        let Some(url) = std::env::var("LF_TEST_PG").ok().filter(|u| !u.is_empty()) else { return };
+        PgStore::migrate(&url).unwrap();
+        let team = uuid::Uuid::new_v4().to_string();
+        let store = PgStore::connect(&url, &team).unwrap();
+        let ids: Vec<String> = (0..5).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let [parent, running, parked, done, unfired] = &ids[..] else { unreachable!() };
+        let start = |id: &str, fired_by: Option<&str>, at: i64| {
+            store.start_run(&RunStart { id, file: "f", movement: "m", started_at: &crate::store::iso(at), input: "{}", delivery_id: None, team_id: None, fired_by }).unwrap()
+        };
+        start(parent, None, 0);
+        start(running, Some(parent), 1);
+        start(parked, Some(parent), 2);
+        start(done, Some(parent), 3);
+        start(unfired, None, 4);
+        store.mark_parked(parked).unwrap();
+        store.settle_run(done, "completed", &Js::Obj(crate::json::Obj::new()), &crate::store::iso(5)).unwrap();
+        assert_eq!(store.open_fired_runs().unwrap(), 2);
+        store.execute("delete from lf.trigger_run where team_id = $1::text::uuid", &[&team]).unwrap();
+    }
+
+    /// Needs LF_TEST_PG.
+    #[test]
+    fn runs_fired_by_lists_the_children_oldest_first() {
+        let Some(url) = std::env::var("LF_TEST_PG").ok().filter(|u| !u.is_empty()) else { return };
+        PgStore::migrate(&url).unwrap();
+        let team = uuid::Uuid::new_v4().to_string();
+        let store = PgStore::connect(&url, &team).unwrap();
+        let ids: Vec<String> = (0..4).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let [parent, late, early, other] = &ids[..] else { unreachable!() };
+        let start = |id: &str, fired_by: Option<&str>, at: i64| {
+            store.start_run(&RunStart { id, file: "f", movement: "m", started_at: &crate::store::iso(at), input: "{}", delivery_id: None, team_id: None, fired_by }).unwrap()
+        };
+        start(parent, None, 0);
+        start(late, Some(parent), 20);
+        start(early, Some(parent), 10);
+        start(other, Some(late), 5);
+        assert_eq!(store.runs_fired_by(parent).unwrap(), [early.clone(), late.clone()]);
+        assert!(store.runs_fired_by(&uuid::Uuid::new_v4().to_string()).unwrap().is_empty());
+        store.execute("delete from lf.trigger_run where team_id = $1::text::uuid", &[&team]).unwrap();
     }
 
     #[test]

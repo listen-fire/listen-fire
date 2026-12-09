@@ -134,7 +134,8 @@ interface RunInput {
   source: string;                         // the pinned version's source, byte for byte (a resume re-parses it, so every address is the same)
   languageVersion?: LanguageVersion;      // the pin the run started under; absent: the current version
   movementName?: string;                  // which movement in the file; absent: the file's only one
-  event: TriggerEvent;                    // the event the run fired on (a resume passes the run's original)
+  event: TriggerEvent;                    // the event the run fired on (a resume passes the run's original); a run started from args reads none
+  args?: BindingDescriptor[];             // a run a `fire` started: its function's arguments in order, each a saved descriptor (park-state.md); passed on every entry, as event is; absent: the run is started by event
   teamId: TeamId;                         // the team the segment is opened for
   runId?: string;                         // the run record; absent for a test or a dry run
   firedAt?: string;                       // ISO 8601: when the run first fired; every clock read answers from it
@@ -146,7 +147,7 @@ interface RunInput {
   credentialIds?: Record<string, string>; // import name to credential id
   dryRun?: boolean;                       // rehearse every target
   suspendAt?: string[];                   // addresses to suspend at, once each
-  triggerMark?: number;                   // the arrival log's mark where the delivery that started the run was kept; absent: the mark as the trigger's record enters
+  triggerMark?: number;                   // the arrival log's mark where the delivery that started the run was kept; for a run a `fire` started (`args`), the mark taken when the fire was made, from which its first entry opens the waits on its arguments; absent: the mark as the trigger's record enters
 }
 ```
 
@@ -188,6 +189,13 @@ resumeMovement(input: RunInput & {
 | an await (woken) | true | absent |
 | a limit suspension (operator resume) | true | absent |
 
+- **What a resume checks.** With `nativeCheck` on (the in-process shim always sets it), the engine checks the parked text against the live catalog, and refuses a resume only for an error in code the run could still reach:
+  - code the run has definitely passed is not held against it: statements before the parked position, in a body the run passes through, that is not a walk or collection closure body or a `race` arm, in a function no code that can still run names;
+  - a plain value the run holds is checked as the type it had when it parked (`declared.type`), not the type the live catalog would give it now;
+  - a record the run holds, and everything the later code can reach, is checked against the live catalog as before;
+  - a state without `heldTypes`, or one where later code names a held value whose type could not be saved, gets the whole text check, and a refusal then adds the line `the whole text was checked, because the run holds \`<name>\` and its type could not be saved` for that value.
+- **The forgiven log line.** A resume that forgave errors sends `log.write` one `info` line, `the resume's check forgave N error(s) in code the run has passed`, with `fields.forgiven`: each error's `code` and `line` (and `file` for a library, then `line` is the line inside that file). A refusal is still `MOVENG_CHECK`, naming each blocking error and its line.
+- **A host with `nativeCheck` off** gets no check on a resume from the engine: the host checks the text itself, whole, before it resumes.
 - The result says what became of the leaf: `parked` with `parkedAddress` (the same address: an await or `until` that re-armed; another: the branch parked further on), `cancelled`, or neither (the branch completed; see "Join closing").
 
 ### Race settlement
@@ -224,6 +232,23 @@ Every entry answers the segment's result (`MovementRunResult`, `movement_engine/
 - **`writes`** is every write, link, unlink and delete the segment made, in program order: as the program's text orders them, and the writes of concurrent branches (a collection op's members, a `race`'s or `parallel`'s arms) by branch index, each branch's writes together at the place of the fork. It is never the order the writes landed in, so two hosts that answer at different speeds get the same ledger. A write that cites another (`origin.writeIndex`; a provenance origin `{ kind: 'write', write }`) names its position in this list.
 - **`trace`** is in the same order: each branch's entries together, in branch order.
 
+### Waiting runs against a changed project (`waiting_fires`)
+
+A call into the engine beside the three entries, which starts no run. A run that waits keeps the text it was started on; the `fire` it reaches later starts a run of a function as the project's current text declares it, and fails if that function is gone or no longer takes what the run holds. `waiting_fires` tells the host, ahead of time, which waiting runs may fail at a `fire`. It is an exported function of the artifact (`waiting_fires`, JSON in and JSON out, as `landing_misfits` is; `callWaitingFires` in `movement-lang/wasm/loader.ts`) and not an `EngineHost` method: the host passes everything it needs, and the engine asks the host nothing.
+
+- **What the host supplies.** `{ catalog, runs }`: the project's current catalog (its `files` the current library texts), and one entry per waiting run and place it waits at, each:
+  - `id`: the run's id, any JSON value, echoed back;
+  - `source`: the run's saved root text;
+  - `movementName`: the function it was asked to run (absent: the root's only function);
+  - `libraries`: the library texts the run is pinned to, `{ path: text }`, resolved to text by the host (a parked state may hold only a hash of a library's text, `park.sources.load`);
+  - `state`: one parked state, as the host stores it (a run parked at several places has one state per place, so the same `id` may appear more than once);
+  - `own`: the current text of the run's own file, or `null` when the project no longer has it.
+- **What comes back.** `{ findings, compared, unjudged, skipped }`.
+  - Each finding is one `fire` the run can still reach whose arguments, typed as the run really holds them, may not fit the function now: `{ at: [line, col], file?, function, fails, target, parameter?, argument?, message, runs }`. `fails` is `MOVENG_FIRE_MISSING` or `MOVENG_FIRE_MISFIT`, the codes the fire itself fails with. `file` is the library the fire stands in, when it stands in one. `target` points at the function's declaration in the current text, and is empty when the function is gone. `runs` lists the ids the finding holds for, each once, in the order first seen; findings equal in everything but the run are one finding.
+  - `compared` counts the fires judged, with or without a finding. `unjudged` counts what could not be compared, never guessed and never dropped: one for each fire whose types the comparison cannot establish either way, and one for each run it could not read. `skipped` is how many runs could not be read at all (a text that does not parse, a state that does not decode, a state a resume would refuse up front because of its version or because it is not a suspended run, a library the host did not supply); each adds 1 to `unjudged` as well (a run whose answer did not read adds one for each fire of its text instead).
+  - A request or catalog that does not read answers `{ error: { message } }`. One unreadable run never fails the call.
+- **What it is, and is not.** The comparison is of types, so a finding says the fire may fail: a run holding `"yes"` passes a parameter that stopped taking `"maybe"`. Only fires the run can still reach are compared: a statement the run has passed is not, and neither is a fire in an arm of the `if` the run waits in that it did not take (unless the `if` stands in something that can run again: a function that code still ahead calls, a loop body, a walk, a collection operation's closure, a `race` arm or a listen block); where the engine cannot follow the state, every `fire` of the text counts as reachable. The entry only reads: it writes nothing and refuses nothing, and a host that never calls it loses only the warning.
+
 ## The families
 
 | Family | Methods | Optional for an embedder |
@@ -245,6 +270,7 @@ Every entry answers the segment's result (`MovementRunResult`, `movement_engine/
 | `trace` | `append` | yes: absent, the trace is on the run's result only |
 | `clock` | `now` | no |
 | `ids` | `mint` | no |
+| `runs` | `fire` | yes: absent, a run that reaches a `fire` fails (`MOVENG_FIRE_UNSERVED`) |
 
 "No (may throw…)" means the family must be present, and a method of it may throw naming itself: the engine fails only a run that reaches it.
 
@@ -816,6 +842,25 @@ answer:  string[]                                // exactly count distinct, non-
 - The engine asks once per batch, never with `count` 0, and refuses an answer that is not `count` distinct strings.
 - **Persist:** nothing. **Retry:** not idempotent: each call mints fresh ids.
 
+### `runs`
+
+The runs a `fire Name(arguments)` asks for. The firing run does not wait for the run it starts, and binds nothing from it.
+
+#### `runs.fire`
+
+```ts
+request: { segmentId: string; file: string | null; function: string; imported: boolean; args: unknown[]; key: string }
+answer:  { run: string } | { refused: 'cap' | 'missing' | 'misfit'; message: string }
+```
+
+- **The function:** a top level function of the project, which the host starts on the current text of the file that declares it. `file` names that file as an import names it; `null` is the run's own root file. `function` is the name the file declares, never an alias the firing file imported it as.
+- **`imported`:** true when the fire reached the function through an import of the file the fire is written in; then the host starts it only if that file still exports it. False for a function of the fire's own file, including a library's fire of its unexported neighbour, which names that library as `file`. `file` alone cannot tell these apart.
+- **`args`:** one saved descriptor per parameter, in the order the function declares them, on the eval wire as a park state is ([park-state.md](park-state.md)). The host keeps them as it keeps a park state, a file as its descriptor rather than the firing segment's handle, and hands them to the new run's input as `args` on every entry of that run, each file made in that entry's own file table as a resumed park's files are. Data and records come back as they were sent. Each stands alone: a record names its system and carries none of the firing run's waits.
+- **`key`:** the fire's address (`s1.i0.s2`): two fires in one run share it only when one statement fires twice in one place.
+- **The answer:** the run started, by its id. Or a refusal with a message for the author, which fails the firing run: `cap` (`MOVENG_FIRE_CAP`) when the host will start no more fired runs (the limit is the host's to scope: `listen-fire`'s is `fireLimit`, per project, and counts the fired runs still open); `missing` (`MOVENG_FIRE_MISSING`) when the function is gone or no longer exported to the file that fired it; `misfit` (`MOVENG_FIRE_MISFIT`) when the arguments no longer fit it as its file reads now. Any other answer fails the run as malformed.
+- A dry run asks nothing: it traces the fire with no run.
+- **Persist:** the new run. **Retry:** idempotent per fire. A host MUST start one run for each (the firing run, its attempt, `key`), however often the request is repeated, and answer that run's id each time: the engine's stretch may be tried again after a crash, and the fire in it asks again. A rerun of the firing run is a new attempt, so the same `key` starts a new run, and the runs an earlier attempt started stand. `listen-fire` derives the new run's id from the firing run, its attempt and `key`, and keeps a receipt under the same three.
+
 ## Spend
 
 The engine keeps the run's ledger (`movement_engine/run_context.ts`). The budget it sends with each priced call is the run's cap less what it has spent against it (`null` with no cap), and every answer's `cost` is charged. A host refuses priced work past the budget by answering a `BudgetRefusal` carrying what the call spent first; the engine charges that, raises the run's cap (`RunCostCapExceeded`) from its own figures, and suspends the run there (`park.sink.commitLimitPause`, then `commitSuspension`).
@@ -851,6 +896,8 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 | `log.write { lines }` | `undefined`; each line `{ level: 'info' \| 'warn', message, fields }` written to the platform's log, the run's id added; sent as a statement's trace is handed over | the log lines the TypeScript engine writes (an extraction stage skipped, a plugin's empty argument, a continued answer, a source file truncated for the prompt, a refinement kept) |
 
 ## Changes
+
+- **Within version 3, the optional `runs` family (`fire`).** Additive: an optional family, so the version stays. A host without it fails a run that reaches a `fire`, naming the family. Its request carries `imported`, so a host can hold an imported function to its file's exports and leave a library's own neighbour reachable.
 
 - **Version 3, unchanged:** `trace.append` carries a recording option's places, addresses and kinds when the run's input asks for them (`RunInput.recording`, [run-trace.md](run-trace.md)); with none, its entries and requests are today's.
 - **Version 3 (0.16, who acted is a claim).** A method removed, so the version moves:

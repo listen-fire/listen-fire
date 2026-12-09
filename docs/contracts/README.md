@@ -11,7 +11,7 @@ The movement core speaks nine contracts. Eight are written down here with an int
 | language-versions | [language-versions.md](language-versions.md) | the release | the release's compatibility key (0.16) | none | `languageVersion` beside every program |
 | system-caller | [system-caller.md](system-caller.md) | 1 | 1 | none | none: an in-process interface |
 | story-analysis | [story-analysis.md](story-analysis.md) | 2 | 1, 2 | 1 | `storyAnalysisVersion` on the analysis |
-| run-trace | [run-trace.md](run-trace.md) | 1 | 1 | none | `traceVersion` on a recorded segment's `recording` entry |
+| run-trace | [run-trace.md](run-trace.md) | 2 | 2 | none | `traceVersion` on a recorded segment's `recording` entry |
 | module-lock | [module-lock.md](module-lock.md) | 1 | 1 | none | `lockVersion` in `lf.lock` |
 
 - **Not a contract of its own:** [claims.md](claims.md) names the claims modules publish and the form of each value. [run-limits.md](run-limits.md) says what one segment may consume, and what holds a movement away from the network. [stranded-waits.md](stranded-waits.md) says what a host does with a wait whose record was deleted. [system-events.md](system-events.md) says what `@lf/system` reports of a host's runs and waits, and the records door that feeds it. [platform-adoption-0.13.md](platform-adoption-0.13.md) lists what a host other than `listen-fire` adopts for 0.13.

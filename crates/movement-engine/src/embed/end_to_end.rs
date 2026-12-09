@@ -92,6 +92,8 @@ struct World {
     lair: Vec<String>,
     /// Titles whose creation the world refuses.
     refused: Vec<String>,
+    /// The notes with a comment on them, by id.
+    commented: Vec<String>,
 }
 
 impl World {
@@ -161,6 +163,20 @@ impl Adapters for World {
                 ))
             }
             "describe" => AdapterReply::ok(Data::Null),
+            // A note's comments: one, on each note commented on.
+            "getRelated" if call.args.get("fieldId").and_then(Data::as_text) == Some("Comments") => {
+                let note = call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("recordId")).and_then(Data::as_text).unwrap_or_default().to_string();
+                let comments = self.commented.iter().filter(|commented| **commented == note).map(|_| {
+                    Data::map([(
+                        "position",
+                        Data::map([
+                            ("recordType", Data::text("Reply")),
+                            ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(format!("comment-on-{note}"))), ("data", Data::map([("Body", Data::text("hi"))]))])),
+                        ]),
+                    )])
+                });
+                AdapterReply::ok(Data::List(comments.collect()))
+            }
             // The monster's lair: its notes, their fields on the landing.
             "getRelated" => {
                 let lair = if self.lair.is_empty() { vec!["note-lair".to_string()] } else { self.lair.clone() };
@@ -239,8 +255,13 @@ impl<'a> Wire<'a> {
     /// The outcome of running `input` through the JSON boundary, its segment
     /// entered as `entry` says.
     fn drive(&mut self, input: &RunInput, entry: Entry<'_>, served: &mut Hosts<'_>) -> Outcome {
+        self.drive_serving(input, entry, &served.serves())
+    }
+
+    /// `drive`, for a host that serves the optional methods `serves`.
+    fn drive_serving(&mut self, input: &RunInput, entry: Entry<'_>, serves: &[&str]) -> Outcome {
         let credential_ids = input.catalog.snapshot.credential_names().into_iter().map(|name| (name.to_string(), json!(name))).collect();
-        let mut segment = crate::begin(&input_text(&served.serves(), input, &entry, credential_ids, "segment")).unwrap();
+        let mut segment = crate::begin(&input_text(serves, input, &entry, credential_ids, "segment")).unwrap();
         let mut queue = VecDeque::new();
         let mut step = segment.start().unwrap();
         let done = loop {
@@ -364,6 +385,8 @@ pub(super) struct Parks {
     /// Replies `(identity, body)` that land on the next record a wait opens
     /// on, as the wait opens: after the mark, before anything reads them.
     landing_as_it_opens: Vec<(String, String)>,
+    /// How many times a wait was asked to open, a wait already open included.
+    opened: usize,
 }
 
 /// One arrival on a record's edge.
@@ -458,6 +481,7 @@ impl Store for Parks {
     }
     fn open_wait(&mut self, wait: OpenWait) -> HostFuture<String> {
         assert_eq!(wait.adapter_type, "world");
+        self.opened += 1;
         if let Some(open) = self.waits.iter().find(|w| w.edge == wait.edge && w.key.is_some() && w.key == wait.key) {
             return ready(Ok(open.id.clone()));
         }
@@ -1780,7 +1804,7 @@ fn a_recorded_run_places_each_entry_at_its_file_line_and_address() {
     let source = movement("", SLAIN);
     let (json, _) = traced_with(&source, Recording::places());
     let file = crate::recording::file_hash(&source);
-    assert_eq!(json[0], json!({"kind": "recording", "traceVersion": 1, "level": "places", "files": [{"file": file, "path": null}]}));
+    assert_eq!(json[0], json!({"kind": "recording", "traceVersion": 2, "level": "places", "files": [{"file": file, "path": null}]}));
     assert!(json.contains(&json!({"kind": "gate", "outcome": true, "address": "s0", "place": {"file": file, "line": 4, "col": 7}})), "{json:#?}");
     let statements: Vec<(String, u64)> =
         json.iter().filter(|e| e["kind"] == "statement").map(|e| (e["address"].as_str().unwrap().into(), e["place"]["line"].as_u64().unwrap())).collect();
@@ -2218,7 +2242,7 @@ fn places_records_no_fired_call_and_no_block_names() {
     assert_eq!(
         json,
         vec![
-            json!({"kind": "recording", "traceVersion": 1, "level": "places", "files": [{"file": file, "path": null}]}),
+            json!({"kind": "recording", "traceVersion": 2, "level": "places", "files": [{"file": file, "path": null}]}),
             json!({"kind": "statement", "address": "s0", "place": at(4, 3)}),
             json!({"kind": "block", "root": "monster-[n:Lair]->", "positions": 2, "recorded": 2, "address": "s0", "place": at(4, 3)}),
             json!({"kind": "statement", "address": "s0.i0.s0", "place": at(5, 5)}),
@@ -2422,5 +2446,1584 @@ fn a_collection_built_in_counts_its_members_as_a_walk_counts_its_landings() {
         let (json, _) = traced_with(&over_members("3, 1, 2", op, params, answer, after), Recording::places());
         let blocks: Vec<(&Json, &Json, &Json)> = json.iter().filter(|e| e["kind"] == "block").map(|e| (&e["root"], &e["positions"], &e["recorded"])).collect();
         assert_eq!(blocks, vec![(&json!(op), &json!(3), &json!(3))], "{op}");
+    }
+}
+
+// ── fire ──
+
+/// `Decide`, which a fire starts, beside the movement.
+const DECIDE: &str = "function Decide(name: <text>) {\n  x = 1\n}\n";
+
+/// A run of `asked` through the JSON boundary on a host that serves
+/// `runs.fire` (or not, `serves_runs`) and answers it with `fired`'s answer
+/// to each request's args; a walk of the monster's lair lands on two notes.
+struct FireRun {
+    outcome: Outcome,
+    /// Each `runs.fire` request's args, in order.
+    fires: Vec<Json>,
+    /// Every request, by label, in order.
+    labels: Vec<String>,
+    /// The trace entries handed over, in order.
+    trace: Vec<Json>,
+}
+
+fn fire_run(asked: &RunInput, serves_runs: bool, mut fired: impl FnMut(&Json) -> Json) -> FireRun {
+    let mut wire = Wire::new(WireWorld::default(), |label, args| match label {
+        "runs.fire" => Some(fired(args)),
+        "adapters.call" if args["method"] == "getRelated" => {
+            let note = |id: &str, title: &str| {
+                o(vec![(
+                    "position",
+                    o(vec![("recordType", json!("Note")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!(id)), ("data", o(vec![("Title", json!(title))]))]))]),
+                )])
+            };
+            Some(json!({ "result": l(vec![note("note-1", "Cave"), note("note-2", "Pit")]) }))
+        }
+        _ => None,
+    });
+    let mut serves = Hosts::new().serves();
+    if serves_runs {
+        serves.push("runs.fire");
+    }
+    let outcome = wire.drive_serving(asked, Entry::Run, &serves);
+    let trace = wire
+        .args_of("trace.append")
+        .into_iter()
+        .flat_map(|args| match crate::env::json_of_js(&crate::env::decode(&args["entries"]).unwrap()) {
+            Json::Array(entries) => entries.into_iter().map(as_written).collect::<Vec<_>>(),
+            other => panic!("entries: {other}"),
+        })
+        .collect();
+    let fires = wire.args_of("runs.fire").into_iter().cloned().collect();
+    let labels = wire.seen.iter().map(|(label, _)| label.clone()).collect();
+    FireRun { outcome, fires, labels, trace }
+}
+
+/// The catalog with the project's files, by path.
+fn catalog_with_files(files: &[(&str, &str)]) -> Catalog {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    catalog["files"] = files.iter().map(|(path, source)| (path.to_string(), json!({ "source": source }))).collect::<serde_json::Map<_, _>>().into();
+    Catalog::from_json(&catalog.to_string()).unwrap()
+}
+
+fn started(_: &Json) -> Json {
+    json!({ "run": "r2" })
+}
+
+fn failed(outcome: &Outcome) -> (Option<String>, String) {
+    match outcome {
+        Outcome::Failed(failure) => (failure.code.clone(), failure.message.clone()),
+        other => panic!("not failed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_fire_asks_the_host_once_and_carries_on() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n  after = monster.Slayer\n");
+    assert_eq!(errors(&source), vec![]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert_eq!(ran.fires.len(), 1, "{:?}", ran.labels);
+    let fire = &ran.fires[0];
+    assert_eq!((&fire["function"], &fire["key"], &fire["file"], &fire["segmentId"]), (&json!("Decide"), &json!("s0"), &Json::Null, &json!("segment")));
+    assert_eq!(fire["imported"], json!(false), "{fire}");
+    assert_eq!(fire["args"].as_array().map(Vec::len), Some(1), "{fire}");
+    // The statement after the fire ran, after it.
+    let fired_at = ran.labels.iter().position(|label| label == "runs.fire").unwrap();
+    assert!(ran.labels[fired_at + 1..].iter().any(|label| label == "adapters.call"), "{:?}", ran.labels);
+}
+
+#[test]
+fn a_fire_in_a_walk_keys_each_round_apart() {
+    let source = movement(DECIDE, "  monster-[n:Lair]-> {\n    fire Decide(n.Title)\n  }\n");
+    assert_eq!(errors(&source), vec![]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    let keys: Vec<&Json> = ran.fires.iter().map(|fire| &fire["key"]).collect();
+    assert_eq!(keys, vec![&json!("s0.i0.s0"), &json!("s0.i1.s0")]);
+}
+
+#[test]
+fn a_fire_at_the_cap_fails_the_run() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n  after = monster.Slayer\n");
+    let ran = fire_run(&input(&source), true, |_| json!({ "refused": "cap", "message": "this run has started its 100 runs" }));
+    let (code, message) = failed(&ran.outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_FIRE_CAP"));
+    assert!(message.contains("this run has started its 100 runs"), "{message}");
+    // The run stopped at the fire.
+    let fired_at = ran.labels.iter().position(|label| label == "runs.fire").unwrap();
+    assert!(!ran.labels[fired_at + 1..].iter().any(|label| label == "adapters.call"), "{:?}", ran.labels);
+}
+
+#[test]
+fn a_fire_the_host_cannot_place_fails_the_run() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    for (refused, code) in [("missing", "MOVENG_FIRE_MISSING"), ("misfit", "MOVENG_FIRE_MISFIT")] {
+        let ran = fire_run(&input(&source), true, |_| json!({ "refused": refused, "message": "there is no function Decide in its file" }));
+        let (got, message) = failed(&ran.outcome);
+        assert_eq!(got.as_deref(), Some(code), "{refused}");
+        assert!(message.contains("there is no function Decide in its file"), "{message}");
+    }
+    // An answer that is neither is the host's mistake, named.
+    let ran = fire_run(&input(&source), true, |_| json!({ "refused": "later", "message": "m" }));
+    let (code, message) = failed(&ran.outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_RUNTIME"));
+    assert!(message.contains("runs.fire answered something malformed"), "{message}");
+}
+
+#[test]
+fn a_dry_run_fires_nothing() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    let mut asked = input(&source).recording(Recording::values());
+    asked.dry_run = true;
+    let ran = fire_run(&asked, true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert!(ran.fires.is_empty(), "{:?}", ran.labels);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(fired.len(), 1, "{:#?}", ran.trace);
+    assert_eq!(fired[0]["function"], json!("Decide"));
+    assert!(fired[0].get("run").is_none(), "{}", fired[0]);
+}
+
+/// A rehearsal asks no host to start a run, so a host that starts none
+/// rehearses a fire as one that does.
+#[test]
+fn a_dry_run_fires_nothing_on_a_host_without_the_family() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    let mut asked = input(&source).recording(Recording::values());
+    asked.dry_run = true;
+    let ran = fire_run(&asked, false, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert!(ran.fires.is_empty(), "{:?}", ran.labels);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(fired.len(), 1, "{:#?}", ran.trace);
+    assert_eq!(fired[0]["function"], json!("Decide"));
+}
+
+#[test]
+fn a_fire_is_traced_with_the_run_it_started() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    let file = crate::recording::file_hash(&source);
+    let ran = fire_run(&input(&source).recording(Recording::values()), true, started);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(
+        fired,
+        vec![&json!({ "kind": "fired", "function": "Decide", "run": "r2", "arguments": [{ "value": "Dragon" }], "address": "s0", "place": { "file": file, "line": 7, "col": 3 } })]
+    );
+    assert_eq!(ran.trace[0]["traceVersion"], json!(2));
+    // From `places` on, with no values; with no recording, not at all.
+    let ran = fire_run(&input(&source).recording(Recording::places()), true, started);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(fired, vec![&json!({ "kind": "fired", "function": "Decide", "run": "r2", "address": "s0", "place": { "file": file, "line": 7, "col": 3 } })]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(ran.trace.iter().all(|entry| entry["kind"] != "fired"), "{:#?}", ran.trace);
+}
+
+#[test]
+fn a_host_without_the_family_fails_the_fire() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n  after = monster.Slayer\n");
+    let ran = fire_run(&input(&source), false, started);
+    let (code, _) = failed(&ran.outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_FIRE_UNSERVED"));
+    assert!(ran.fires.is_empty(), "{:?}", ran.labels);
+}
+
+/// `decide`, exported from a library, and `intake`, which fires its
+/// neighbour there.
+const LIBRARY: &str = "export function decide(name: <text>) {\n  x = 1\n}\nexport function intake(name: <text>) {\n  fire decide(name)\n}\n";
+
+#[test]
+fn a_fire_of_an_import_names_its_file_and_own_name() {
+    let source = movement("import { decide as d } from \"lib/decide\"\n", "  fire d(monster.Name)\n");
+    let asked = input(&source).catalog(catalog_with_files(&[("lib/decide", LIBRARY)]));
+    let ran = fire_run(&asked, true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert_eq!((&ran.fires[0]["file"], &ran.fires[0]["function"]), (&json!("lib/decide"), &json!("decide")));
+    // Reached through an import: the host holds it to what the file exports.
+    assert_eq!(ran.fires[0]["imported"], json!(true));
+}
+
+#[test]
+fn a_fire_inside_a_library_names_that_library() {
+    let source = movement("import { intake } from \"lib/decide\"\n", "  intake(monster.Name)\n");
+    let asked = input(&source).catalog(catalog_with_files(&[("lib/decide", LIBRARY)]));
+    let ran = fire_run(&asked, true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert_eq!((&ran.fires[0]["file"], &ran.fires[0]["function"], &ran.fires[0]["key"]), (&json!("lib/decide"), &json!("decide"), &json!("s0.c0.s0")));
+    // Its neighbour, reached from inside its own file, whether exported or not.
+    assert_eq!(ran.fires[0]["imported"], json!(false));
+}
+
+/// `decide` reads a field of the record it is handed and writes with the
+/// file's connection: what a run a fire started does with what it was sent.
+const RECORDS: &str = "function decide(monster: <game-[:Monster]->>, note: <text>) {\n  name = monster.Name\n  write game-[:notes]-> { Title: \"${name} ${note}\" }\n}\n";
+
+/// The movement, with `decide` after the connection it writes with.
+fn with_records(body: &str) -> String {
+    format!("import {{ world }} from adapters\ngame = connect world\n{RECORDS}function m(monster: <game-[:Monster]->>) {{\n{body}}}\nlisten to game-[:Monster]-> fire m\n")
+}
+
+/// A run of `decide` started from `args`, as the runner starts one a fire
+/// asked for: the titles it wrote.
+fn decided(source: &str, args: Vec<Json>) -> Vec<String> {
+    let mut asked = RunInput::new(source, Event::new("world", Data::Null), NOW).function("decide").catalog(Catalog::from_json(CATALOG).unwrap());
+    asked.args = Some(args);
+    let mut wire = Wire::new(WireWorld::default(), |_, _| None);
+    let outcome = wire.drive_serving(&asked, Entry::Run, &Hosts::new().serves());
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    wire.args_of("adapters.call")
+        .into_iter()
+        .filter(|args| args["method"] == "createRecord")
+        .map(|args| {
+            let call = Data::from_wire(&args["args"]).unwrap();
+            call.get("fields").and_then(|f| f.get("Title")).and_then(Data::as_text).unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+/// A run started from arguments, one a record read from a connection,
+/// reads the record's fields through its system and writes with the file's
+/// connection, as a run an event started does.
+#[test]
+fn a_run_started_from_a_record_argument_reads_it_and_writes() {
+    let source = with_records("  x = 1\n");
+    assert_eq!(errors(&source), vec![]);
+    let record = o(vec![
+        ("kind", json!("sourcePosition")),
+        ("position", o(vec![("recordType", json!("Monster")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!("m7")), ("data", o(vec![("Name", json!("Wyrm"))]))]))])),
+        ("read", o(vec![("instanceName", json!("game")), ("instance", o(vec![("name", json!("game")), ("adapterSlug", json!("world"))]))])),
+    ]);
+    let text = o(vec![("kind", json!("value")), ("value", json!("slain"))]);
+    assert_eq!(decided(&source, vec![record, text]), vec!["Wyrm slain"]);
+}
+
+/// The pieces meet: a function fires another with its own trigger record
+/// and a text; what the host was sent fits the function as its file reads,
+/// and a run started from exactly that reads the record and the text.
+#[test]
+fn a_fired_run_stands_on_the_arguments_it_was_sent() {
+    let source = with_records("  fire decide(monster, \"slain\")\n");
+    assert_eq!(errors(&source), vec![]);
+    let ran = fire_run(&input(&source), true, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    let args: Vec<Json> = ran.fires[0]["args"].as_array().unwrap().clone();
+    let target = crate::fire::FireTarget { source: &source, function: "decide", exported: false };
+    assert_eq!(crate::fire::fire_fits(&target, &Catalog::from_json(CATALOG).unwrap().snapshot, &args), Ok(()));
+    assert_eq!(decided(&source, args), vec!["Dragon slain"]);
+}
+
+/// A run started from arguments has no event: an argument that says it is
+/// the event misfits as the run is entered, before the body runs.
+#[test]
+fn an_argument_that_is_the_event_misfits_a_run_with_no_event() {
+    let source = with_records("  fire decide(monster, \"slain\")\n");
+    assert_eq!(errors(&source), vec![]);
+    let mut asked = RunInput::new(&source, Event::new("world", Data::Null), NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap());
+    asked.args = Some(vec![o(vec![("kind", json!("event"))])]);
+    let mut wire = Wire::new(WireWorld::default(), |label, _| (label == "runs.fire").then(|| json!({ "run": "r2" })));
+    let mut serves = Hosts::new().serves();
+    serves.push("runs.fire");
+    let outcome = wire.drive_serving(&asked, Entry::Run, &serves);
+    let (code, message) = failed(&outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_FIRE_MISFIT"), "{message}");
+    assert!(message.contains("'monster' of 'm' is the event, and a run started from arguments has none"), "{message}");
+    assert!(wire.args_of("runs.fire").is_empty());
+}
+
+/// The event held inside an argument (a record value) fails the run as it
+/// is read, rather than the engine when the body reads it.
+#[test]
+fn the_event_held_inside_an_argument_fails_a_run_with_no_event() {
+    let source = with_records("  name = monster.Name\n");
+    assert_eq!(errors(&source), vec![]);
+    let mut asked = RunInput::new(&source, Event::new("world", Data::Null), NOW).function("m").catalog(Catalog::from_json(CATALOG).unwrap());
+    let held = o(vec![("kind", json!("record")), ("binding", o(vec![("kind", json!("event"))]))]);
+    asked.args = Some(vec![o(vec![("kind", json!("recordValue")), ("value", held)])]);
+    let outcome = Wire::new(WireWorld::default(), |_, _| None).drive_serving(&asked, Entry::Run, &Hosts::new().serves());
+    let (code, message) = failed(&outcome);
+    assert_eq!(code.as_deref(), Some("MOVENG_RUNTIME"), "{message}");
+    assert!(message.contains("holds the event, and this run has none"), "{message}");
+}
+
+/// The monster, as a fire sends it: a record of `game`, which names its system.
+fn the_monster() -> Json {
+    o(vec![
+        ("kind", json!("sourcePosition")),
+        ("position", o(vec![("recordType", json!("Monster")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!("m1")), ("data", o(vec![("Name", json!("Dragon")), ("Slayer", json!("Ada"))]))]))])),
+        ("read", o(vec![("instanceName", json!("game")), ("instance", o(vec![("name", json!("game")), ("adapterSlug", json!("world"))]))])),
+    ])
+}
+
+/// A hop's WHERE walks a rootless EXISTS off each landing through the graph
+/// the landing came from: a run started from arguments has no event's graph
+/// to walk it through, and keeps the notes an event's run keeps.
+#[test]
+fn a_fired_run_walks_with_a_rootless_exists() {
+    let source = movement("", "  monster-[n:Lair WHERE exists(-[:Comments]->)]-> {\n    write game-[:notes]-> { Title: n.Title }\n  }\n");
+    assert_eq!(errors(&source), vec![]);
+    let world = || World { lair: vec!["note-1".into(), "note-2".into()], commented: vec!["note-2".into()], ..World::default() };
+    let mut by_event = world();
+    finished(block_on(run(&mut Hosts::new().adapters(&mut by_event), &input(&source))));
+    let mut fired = input(&source);
+    fired.args = Some(vec![the_monster()]);
+    let mut by_args = world();
+    finished(block_on(run(&mut Hosts::new().adapters(&mut by_args), &fired)));
+    assert_eq!(titles(&by_event), vec!["Cave"], "the event's run keeps the one note commented on");
+    assert_eq!(titles(&by_args), titles(&by_event));
+}
+
+/// `watch`, which a fire starts with a note: it waits on the note's comments.
+const WATCHED: &str = "function watch(n: <game-[:Note]->>) {\n  c = await new n-[:Comments]->\n  write game-[:notes]-> { Title: \"comment ${c.Body}\" }\n}\n";
+
+/// A run of `watch` started from `args`, as the runner starts one a fire
+/// asked for, with the note `note-7`.
+fn watching(source: &str) -> RunInput {
+    let note = o(vec![
+        ("kind", json!("sourcePosition")),
+        ("position", o(vec![("recordType", json!("Note")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!("note-7")), ("data", o(vec![("Title", json!("Cave"))]))]))])),
+        ("read", o(vec![("instanceName", json!("game")), ("instance", o(vec![("name", json!("game")), ("adapterSlug", json!("world"))]))])),
+    ]);
+    let mut asked = input(source).function("watch");
+    asked.args = Some(vec![note]);
+    asked
+}
+
+/// A fired function's record argument enters the run as a call's does: the
+/// waits the function awaits off it open as the run starts, so it parks on
+/// the edge and resumes when a comment arrives.
+#[test]
+fn a_fired_function_awaits_an_edge_of_its_record_argument() {
+    let source = movement_with(WATCHED, "  x = 1\n");
+    assert_eq!(errors(&source), vec![]);
+    let asked = watching(&source);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let (_, key) = parks.wait_on("Comments");
+    assert_eq!(key, "ticket:note-7");
+    let park = parks.wait_parks.remove(0);
+    parks.arrives("Comments", &key, "comment-1", "hi");
+    let resumed = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked, &park.state, Wake::Arrival)).unwrap();
+    assert!(matches!(resumed, Outcome::Finished(_)), "{resumed:?}");
+    assert_eq!(titles(&world), vec!["comment hi"]);
+}
+
+/// A fired run's argument waits count from the fire (`triggerMark`), not
+/// from its start: a comment that arrived between the two answers `await
+/// new` without a park.
+#[test]
+fn a_fired_function_sees_an_arrival_from_before_it_started() {
+    let source = movement_with(WATCHED, "  x = 1\n");
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let mut asked = watching(&source);
+    asked.trigger_mark = Some(0);
+    parks.arrives("Comments", "ticket:note-7", "comment-1", "early");
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)));
+    assert_eq!(ran.parked_address, None);
+    assert_eq!(titles(&world), vec!["comment early"]);
+    assert_eq!(parks.waits[0].since, 0);
+}
+
+/// The waits open on the run's first entry only: a resume, entered with the
+/// same arguments, reads the wait the record parked with.
+#[test]
+fn a_resumed_fired_function_opens_its_argument_s_wait_once() {
+    let source = movement_with(WATCHED, "  x = 1\n");
+    let asked = watching(&source);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)).unwrap();
+    assert_eq!(parks.opened, 1);
+    let park = parks.wait_parks.remove(0);
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked, &park.state, Wake::Arrival)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    assert_eq!(parks.opened, 1, "the resume opened no wait");
+    assert!(world.notes.is_empty());
+}
+
+
+// ── what a park saves of each held value's declaration and type ──
+
+/// `state` as plain JSON, off the eval wire.
+fn plain(state: &ParkedState) -> Json {
+    crate::env::json_of_js(&crate::env::decode(&state.0).unwrap())
+}
+
+/// Every name a state holds in any scope (a chain's, a frame's, a closure's
+/// capture), with its descriptor, wherever it is.
+fn held_names(state: &Json) -> Vec<(String, Json)> {
+    fn walk(json: &Json, out: &mut Vec<(String, Json)>) {
+        match json {
+            Json::Object(object) => {
+                for (key, value) in object {
+                    if (key == "bindings" || key == "captured") && let Json::Object(names) = value {
+                        for (name, descriptor) in names {
+                            out.push((name.clone(), descriptor.clone()));
+                        }
+                    }
+                    walk(value, out);
+                }
+            }
+            Json::Array(items) => items.iter().for_each(|item| walk(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(state, &mut out);
+    out
+}
+
+/// The `declared` member `name` is saved with, the one place it is held.
+fn declared(state: &Json, name: &str) -> Json {
+    let found: Vec<Json> = held_names(state).into_iter().filter(|(n, _)| n == name).map(|(_, d)| d["declared"].clone()).collect();
+    assert!(!found.is_empty(), "{name} is not held: {state}");
+    assert!(found.iter().all(|d| *d == found[0]), "{name} is held with different declarations: {found:?}");
+    found[0].clone()
+}
+
+/// The names the last park on this thread held without a declaration (a
+/// file's own scope, made again on resume, holds none).
+fn undeclared() -> Vec<String> {
+    crate::park::UNDECLARED.with(|undeclared| undeclared.borrow().clone())
+}
+
+/// Proves every held name was keyed: each carries a `declared`, the state
+/// says so (`heldTypes`), and each declaration is one the checker's answer
+/// lists for `source`, with the type it lists.
+fn every_name_is_declared_as_the_checker_lists(state: &Json, source: &str, catalog: &str) {
+    assert_eq!(undeclared(), Vec::<String>::new(), "names held without a declaration: {state}");
+    assert_eq!(state["heldTypes"], json!(1), "{state}");
+    let snapshot = movement_parser::catalog::types::CatalogSnapshot::load(catalog).unwrap();
+    let program = movement_parser::stmt::parse_program(source, false).unwrap();
+    let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+    let answer = movement_checker::answer::check_answer_with(&program, &snapshot, options, movement_checker::answer::Asked { bindings: true, resume: None }).to_json();
+    let listed = answer["bindings"].as_array().unwrap();
+    for (name, descriptor) in held_names(state).into_iter().filter(|(_, d)| d.get("declared").is_some()) {
+        let declared = &descriptor["declared"];
+        let entry = listed
+            .iter()
+            .find(|b| b["name"] == json!(name) && b["at"] == declared["at"] && b.get("file") == declared.get("file"))
+            .unwrap_or_else(|| panic!("{name} declared at {declared} is not among the checker's bindings: {listed:?}"));
+        assert_eq!(entry.get("type"), declared.get("type"), "{name}");
+    }
+}
+
+/// The run parked on its first `sleep`: its state, as the timer holds it.
+fn parked_on_sleep(source: &str, input: &RunInput) -> (ParkedState, World, Parks) {
+    assert_eq!(errors(source), vec![]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let state = parks.timers.pop().unwrap().state;
+    (state, world, parks)
+}
+
+#[test]
+fn a_parked_run_saves_each_plain_values_type() {
+    let source = movement("", "  n = 1\n  t = \"x\"\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${t}${n}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(declared(&state, "n"), json!({ "at": [4, 3], "type": { "field": "number" } }));
+    assert_eq!(declared(&state, "t"), json!({ "at": [5, 3], "type": { "field": "text" } }));
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+#[test]
+fn a_parked_run_saves_live_for_a_held_record() {
+    let source = movement("", "  t = write game-[:tickets]-> { Subject: monster.Name }\n  await sleep(1h)\n  write game-[:notes]-> { Title: t.Subject }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(declared(&state, "t"), json!({ "at": [4, 3], "type": { "live": true } }));
+    assert_eq!(declared(&state, "monster"), json!({ "at": [3, 12], "type": { "live": true } }));
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+#[test]
+fn a_value_captured_by_a_held_closure_is_saved_with_its_type() {
+    let adder = "function adder(k: <number>) {\n  g = (x: <number>) => { return x + k }\n  return g\n}\n";
+    let source = movement_with(adder, "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(declared(&state, "k"), json!({ "at": [3, 16], "type": { "field": "number" } }));
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// What a resume hands its check: each declaration the state holds a value
+/// of, the closure's capture among them, with the type it was saved with.
+#[test]
+fn the_held_declarations_are_read_back_from_a_parked_state() {
+    let adder = "function adder(k: <number>) {\n  g = (x: <number>) => { return x + k }\n  return g\n}\n";
+    let source = movement_with(adder, "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let held: Vec<(String, (u32, u32), Option<Json>)> = crate::park::held_declarations(&state.0).into_iter().map(|h| (h.name, h.at, h.written)).collect();
+    let live = Some(json!({ "live": true }));
+    assert_eq!(
+        held,
+        vec![
+            ("monster".into(), (7, 12), live.clone()),
+            ("f".into(), (8, 3), live.clone()),
+            ("k".into(), (3, 16), Some(json!({ "field": "number" }))),
+            ("g".into(), (4, 3), live),
+        ]
+    );
+}
+
+/// The catalog the run resumes under types a monster's name as a number.
+fn renamed_catalog() -> String {
+    CATALOG.replacen(r#""Name": "text", "Slayer""#, r#""Name": "number", "Slayer""#, 1)
+}
+
+#[test]
+fn a_second_park_keeps_the_first_parks_type() {
+    let source = movement("", "  name = monster.Name\n  await sleep(1h)\n  later = monster.Name\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${name}${later}\" }\n");
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    assert_eq!(declared(&plain(&first), "name"), json!({ "at": [4, 3], "type": { "field": "text" } }));
+    let renamed = input(&source).catalog(Catalog::from_json(&renamed_catalog()).unwrap());
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &renamed, &first, Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(declared(&second, "name"), json!({ "at": [4, 3], "type": { "field": "text" } }), "the type it was saved with");
+    assert_eq!(declared(&second, "later"), json!({ "at": [6, 3], "type": { "field": "number" } }), "this stretch's type");
+    assert_eq!(second["heldTypes"], json!(1));
+}
+
+/// What a resumed run binds as it finishes the statements it parked in (a
+/// call's value in its caller, an await's answer) is declared by them.
+#[test]
+fn names_bound_while_a_resume_finishes_its_statements_are_declared() {
+    let wait = "function wait(s: <text>) {\n  await sleep(1h)\n  return s\n}\n";
+    let source = movement_with(wait, "  r = wait(\"a\")\n  e = await sleep(1h)\n  await sleep(1h)\n  write game-[:notes]-> { Title: r }\n");
+    let (mut state, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    for _ in 0..2 {
+        let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &state, Wake::Timer)).unwrap();
+        assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+        state = parks.timers.pop().unwrap().state;
+    }
+    let state = plain(&state);
+    assert_eq!(declared(&state, "r"), json!({ "at": [8, 3], "type": { "field": "text" } }));
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+    assert_eq!(declared(&state, "e")["at"], json!([9, 3]));
+}
+
+#[test]
+fn a_held_value_with_no_written_type_is_saved_without_one() {
+    let source = movement("", "  d = { a: monster, b: 1 }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${d.b}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(declared(&state, "d"), json!({ "at": [4, 3] }));
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// An arm of `all` that names a function runs over a flat copy of the
+/// function's file scope. The functions in it are the file's own, made again
+/// from the program on every resume, so they need no declaration: the state
+/// still says every held name is typed, across a resume too.
+#[test]
+fn a_file_level_function_named_by_an_arm_still_needs_no_declaration() {
+    let functions = "function slow() {\n  w = 1\n  await sleep(1h)\n  v = 2\n  await sleep(1h)\n  return \"slow ${w}${v}\"\n}\nfunction quick() {\n  return \"quick\"\n}\n";
+    let source = movement_with(functions, "  r = all(slow, quick)\n  write game-[:notes]-> { Title: \"${r[0]}+${r[1]}\" }\n");
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    let first = plain(&first);
+    assert_eq!(declared(&first, "w"), json!({ "at": [4, 3], "type": { "field": "number" } }));
+    every_name_is_declared_as_the_checker_lists(&first, &source, CATALOG);
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(first)), Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(declared(&second, "v"), json!({ "at": [6, 3], "type": { "field": "number" } }));
+    every_name_is_declared_as_the_checker_lists(&second, &source, CATALOG);
+}
+
+/// A file's own plain value is saved from the run, not made again from the
+/// program: an arm that reads it runs over a flat copy of the file's names,
+/// and a resume rebuilds that copy's value from the saved data. So it is
+/// saved with the place and type of the file level assignment, and kept so
+/// across a resume.
+#[test]
+fn a_file_level_value_read_by_an_arm_is_saved_with_its_type() {
+    let functions = "limit = 3\nfunction slow() {\n  await sleep(1h)\n  await sleep(1h)\n  return \"slow ${limit}\"\n}\nfunction quick() {\n  return \"quick\"\n}\n";
+    let source = movement_with(functions, "  r = all(slow, quick)\n  write game-[:notes]-> { Title: \"${r[0]}+${r[1]}\" }\n");
+    let saved_with = |state: &Json| -> Vec<Json> { held_names(state).into_iter().filter(|(n, _)| n == "limit").filter_map(|(_, d)| d.get("declared").cloned()).collect() };
+    let expected = json!({ "at": [3, 1], "type": { "field": "number" } });
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    let first = plain(&first);
+    assert_eq!(saved_with(&first), vec![expected.clone()], "{first}");
+    every_name_is_declared_as_the_checker_lists(&first, &source, CATALOG);
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(first)), Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(saved_with(&second), vec![expected], "{second}");
+    every_name_is_declared_as_the_checker_lists(&second, &source, CATALOG);
+}
+
+/// A name the run holds that the engine does not know the declaration of
+/// withholds the marker: a resume then checks the run as it always did.
+/// (The engine keys every name a program can bind; this one's saved
+/// declaration is spoiled by hand, the marker kept.)
+#[test]
+fn a_binding_with_no_declaration_withholds_the_marker() {
+    let source = movement("", "  n = 1\n  await sleep(1h)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${n}\" }\n");
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    let mut first = plain(&first);
+    first["scopeChain"][1]["bindings"]["n"]["declared"] = json!("does not read");
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(first)), Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(second.get("heldTypes"), None, "{second}");
+    assert_eq!(undeclared(), vec!["n".to_string()]);
+}
+
+/// A state written before declarations were saved resumes, and the park it
+/// parks at next saves none for what it rebuilt from it: no marker.
+#[test]
+fn a_state_from_before_reads_as_before() {
+    fn strip(json: &mut Json) {
+        match json {
+            Json::Object(object) => {
+                object.remove("declared");
+                object.remove("heldTypes");
+                object.values_mut().for_each(strip);
+            }
+            Json::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let source = movement("", "  n = 1\n  await sleep(1h)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${n}\" }\n");
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    let mut before = plain(&first);
+    strip(&mut before);
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(before)), Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(undeclared(), vec!["n".to_string()], "{second}");
+    assert_eq!(declared(&second, "n"), Json::Null);
+    assert_eq!(second.get("heldTypes"), None);
+    let done = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(second)), Wake::Timer)).unwrap();
+    assert!(matches!(done, Outcome::Finished(_)), "{done:?}");
+    assert_eq!(titles(&world), vec!["1"]);
+}
+
+/// Each kind of binding a run can hold at a park is keyed as the checker
+/// keys it, so every saved name finds its declaration and its type.
+#[test]
+fn every_binding_kind_finds_its_type() {
+    let later = "export function later(n: <number>) {\n  k = n + 1\n  await sleep(1h)\n  return k\n}\n";
+    let library_catalog = CATALOG.replacen("\"credentials\": {},", &format!("\"credentials\": {{}},\n  \"files\": {{ \"lib/later\": {{ \"source\": {} }} }},", serde_json::to_string(later).unwrap()), 1);
+    let cases: Vec<(&str, String, &str)> = vec![
+        ("an assignment and the entry function's parameter", movement("", "  n = 1\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${n}\" }\n"), CATALOG),
+        (
+            "a called function's parameter and locals",
+            movement_with("function wait(s: <text>) {\n  u = \"${s}!\"\n  await sleep(1h)\n  return u\n}\n", "  r = wait(\"a\")\n  write game-[:notes]-> { Title: r }\n"),
+            CATALOG,
+        ),
+        ("a closure's parameter", movement("", "  f = (s: <text>) => {\n    await sleep(1h)\n    return s\n  }\n  r = f(\"a\")\n  write game-[:notes]-> { Title: r }\n"), CATALOG),
+        ("a walk's hop alias", movement("", "  monster-[n:Lair]-> {\n    await sleep(1h)\n    write game-[:notes]-> { Title: n.Title }\n  }\n"), CATALOG),
+        ("a binding inside an `if` arm", movement("", "  if (monster.Name == \"Dragon\") {\n    y = 2\n    await sleep(1h)\n    write game-[:notes]-> { Title: \"${y}\" }\n  }\n"), CATALOG),
+        ("a library function's locals", movement("import { later } from \"lib/later\"\n", "  r = later(1)\n  write game-[:notes]-> { Title: \"${r}\" }\n"), library_catalog.as_str()),
+        (
+            "one name declared twice, in two arms: the one that ran",
+            movement("", "  if (monster.Name == \"Wyrm\") {\n    y = 2\n    write game-[:notes]-> { Title: \"${y}\" }\n  } else {\n    y = \"two\"\n    await sleep(1h)\n    write game-[:notes]-> { Title: y }\n  }\n"),
+            CATALOG,
+        ),
+    ];
+    for (kind, source, catalog) in cases {
+        let input = input(&source).catalog(Catalog::from_json(catalog).unwrap());
+        assert_eq!(check(&source, &Catalog::from_json(catalog).unwrap(), LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect::<Vec<_>>(), vec![], "{kind}");
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap();
+        assert!(matches!(parked, Outcome::Parked(_)), "{kind}: {parked:?}");
+        let state = plain(&parks.timers.pop().unwrap_or_else(|| panic!("{kind}: no timer park")).state);
+        every_name_is_declared_as_the_checker_lists(&state, &source, catalog);
+    }
+}
+
+/// The catalog with `path` as a library of the project.
+fn catalog_with_library(path: &str, source: &str) -> String {
+    CATALOG.replacen("\"credentials\": {},", &format!("\"credentials\": {{}},\n  \"files\": {{ {}: {{ \"source\": {} }} }},", serde_json::to_string(path).unwrap(), serde_json::to_string(source).unwrap()), 1)
+}
+
+/// `slow`, a library function an arm runs: `w` declared at line 5, `v` at
+/// line 7, both numbers, a park after each.
+const ARMS_LIBRARY: &str = "export function slow() {\n\n\n\n  w = 1\n  await sleep(1h)\n  v = 2\n  await sleep(1h)\n  return \"${w}${v}\"\n}\n";
+
+/// The root runs `slow` from `lib/arms` as an arm of `all`, beside
+/// `quick`, which is `root_quick`'s body.
+fn arms_root(quick_body: &str) -> String {
+    format!(
+        "import {{ world }} from adapters\nimport {{ slow }} from \"lib/arms\"\ngame = connect world\nfunction quick() {{\n{quick_body}}}\nfunction m(monster: <game-[:Monster]->>) {{\n  r = all(slow, quick)\n  write game-[:notes]-> {{ Title: \"${{r[0]}}+${{r[1]}}\" }}\n}}\nlisten to game-[:Monster]-> fire m\n"
+    )
+}
+
+/// The run of `source` parked in the library arm, then resumed once and
+/// parked again: both states.
+fn parked_in_library_arm(source: &str) -> (Json, Json) {
+    let catalog = catalog_with_library("lib/arms", ARMS_LIBRARY);
+    let input = input(source).catalog(Catalog::from_json(&catalog).unwrap());
+    assert_eq!(check(source, &Catalog::from_json(&catalog).unwrap(), LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect::<Vec<_>>(), vec![]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let first = parks.timers.pop().unwrap().state;
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &first, Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    (plain(&first), plain(&parks.timers.pop().unwrap().state))
+}
+
+/// A library function an arm runs declares its names in the library: the
+/// arm's scope is the library's code, whoever named it.
+#[test]
+fn a_library_function_run_as_an_arm_keys_its_names_in_the_library() {
+    let source = arms_root("  return \"quick\"\n");
+    let (first, _) = parked_in_library_arm(&source);
+    assert_eq!(declared(&first, "w"), json!({ "at": [5, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+/// The root declares `w` and `v` at the very places the library does, as
+/// text: the library's values are saved with the library's place and type.
+#[test]
+fn a_same_place_same_name_in_the_root_does_not_lend_its_type_to_a_library_arm() {
+    let source = arms_root("  w = \"root\"\n  x = \"x\"\n  v = \"root\"\n  return \"${w}${x}${v}\"\n");
+    let (first, _) = parked_in_library_arm(&source);
+    assert_eq!(declared(&first, "w"), json!({ "at": [5, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+/// The same, through a resume: what the resumed arm declares is keyed in
+/// the library too.
+#[test]
+fn a_library_arm_resumed_keys_its_names_in_the_library() {
+    let source = arms_root("  return \"quick\"\n");
+    let (_, second) = parked_in_library_arm(&source);
+    assert_eq!(declared(&second, "w"), json!({ "at": [5, 3], "file": "lib/arms", "type": { "field": "number" } }));
+    assert_eq!(declared(&second, "v"), json!({ "at": [7, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+#[test]
+fn a_same_place_same_name_in_the_root_does_not_lend_its_type_to_a_resumed_library_arm() {
+    let source = arms_root("  w = \"root\"\n  x = \"x\"\n  v = \"root\"\n  return \"${w}${x}${v}\"\n");
+    let (_, second) = parked_in_library_arm(&source);
+    assert_eq!(declared(&second, "v"), json!({ "at": [7, 3], "file": "lib/arms", "type": { "field": "number" } }));
+}
+
+/// A name a program spells with a `#` (a parameter, backtick-quoted) is a
+/// held name like any other: saved with its declaration.
+#[test]
+fn a_parameter_spelled_with_a_hash_is_saved_with_its_declaration() {
+    let source = movement_with("function f(`#k`: <number>) {\n  await sleep(1h)\n  return `#k`\n}\n", "  r = f(1)\n  write game-[:notes]-> { Title: \"${r}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(declared(&state, "#k")["type"], json!({ "field": "number" }), "{state}");
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// A program may spell the engine's return slot (a backtick-quoted
+/// parameter): the slot a held closure's call scope keeps then cannot be
+/// told from the program's name, and withholds the marker.
+#[test]
+fn a_program_that_spells_the_return_slot_gets_no_marker_for_it() {
+    const SPELLS_THE_SLOT: &str = "function z(`#return`: <number>) {\n  return 1\n}\n";
+    const ADDER: &str = "function adder(k: <number>) {\n  g = (x: <number>) => { return x + k }\n  return g\n}\n";
+    let source = movement_with(&format!("{SPELLS_THE_SLOT}{ADDER}"), "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}${z(1)}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    assert_eq!(state.get("heldTypes"), None, "{state}");
+    assert_eq!(undeclared(), vec!["#return".to_string()]);
+    // Where none does, the slot needs no declaration.
+    let source = movement_with(ADDER, "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}\" }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    assert_eq!(plain(&state)["heldTypes"], json!(1));
+}
+
+/// A walk whose second round parks: the round's names are saved with their
+/// own places, its hop alias with the walk head's.
+#[test]
+fn a_walk_round_that_parks_saves_its_names_with_their_places() {
+    let source = movement("", "  monster-[n:Lair]-> {\n    u = n.Title\n    if (exists(n-[:Comments]->)) {\n      t = \"${u}!\"\n      await sleep(1h)\n      write game-[:notes]-> { Title: t }\n    }\n  }\n");
+    let mut input = input(&source);
+    input = input.catalog(Catalog::from_json(CATALOG).unwrap());
+    assert_eq!(errors(&source), vec![]);
+    let (mut world, mut parks) = (World { lair: vec!["note-1".into(), "note-2".into()], commented: vec!["note-2".into()], ..World::default() }, Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    assert_eq!(parks.timers.len(), 1, "one round parked");
+    let state = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(declared(&state, "u"), json!({ "at": [5, 5], "type": { "field": "text" } }));
+    assert_eq!(declared(&state, "t"), json!({ "at": [7, 7], "type": { "field": "text" } }));
+    assert_eq!(declared(&state, "n")["at"], json!([4, 3]));
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// A closure's own name, which its body may call it by, is held in its
+/// call's scope across a park, declared where the closure is written; the
+/// name it is assigned to is declared by the assignment.
+#[test]
+fn a_closures_own_name_is_held_with_its_declaration() {
+    let source = movement("", "  f = (s: <text>) => {\n    await sleep(1h)\n    return s\n  }\n  r = f(\"a\")\n  write game-[:notes]-> { Title: r }\n");
+    let (state, _, _) = parked_on_sleep(&source, &input(&source));
+    let state = plain(&state);
+    let mut places: Vec<Json> = held_names(&state).into_iter().filter(|(n, _)| n == "f").map(|(_, d)| d["declared"]["at"].clone()).collect();
+    places.sort_by_key(|at| at.to_string());
+    places.dedup();
+    assert_eq!(places, vec![json!([4, 3]), json!([4, 7])], "{state}");
+    every_name_is_declared_as_the_checker_lists(&state, &source, CATALOG);
+}
+
+/// Nothing the firing run's text declared crosses into a fired run, whose
+/// text may be another: a fire writes no declaration into its arguments,
+/// and a fired run reads none out of them.
+#[test]
+fn a_fired_runs_arguments_carry_no_declaration_from_the_firing_text() {
+    // Out: a closure's capture, typed by the firing text, sent alone.
+    crate::run::with_bare_run("", |run| {
+        use crate::bindings::{Binding, Scope};
+        use std::rc::Rc;
+        let captured = Scope::root();
+        let declared = crate::bindings::Declared { file: crate::program::DeclaringFile::Root, at: (2, 3), written: crate::bindings::WrittenType::Saved(Some(json!({ "field": "number" }))) };
+        captured.declare_at("k", Binding::Value(crate::env::ValueBinding { value: crate::js::Js::Number(1.0), trail: None, many: false }), Some(declared));
+        let closure = Binding::Closure(Rc::new(crate::bindings::Closure {
+            code: crate::flow::Code { ast: Rc::new(movement_parser::ast::ClosureExpression { params: vec![], return_type: None, body: vec![], span: movement_parser::ast::Span { start: movement_parser::ast::Loc { line: 1, col: 1 }, end: movement_parser::ast::Loc { line: 1, col: 1 } } }), path: "/statements/0/value/closure".into() },
+            captured,
+            self_name: None,
+            file_name: None,
+            by_reference: false,
+        }));
+        let list = Binding::Value(crate::env::ValueBinding { value: crate::js::Js::array(vec![crate::record::held(closure.clone())]), trail: None, many: false });
+        for binding in [closure, list] {
+            let sent = crate::env::json_of_js(&crate::park::serialize_standing_alone(run, &binding).unwrap());
+            assert!(held_names(&sent).iter().all(|(_, d)| d.get("declared").is_none()), "{sent}");
+            assert!(!sent.to_string().contains("declared"), "{sent}");
+        }
+    });
+    // In: a fired run reads no declaration an argument carries, at any depth.
+    let held = "function hold(f: <number>) {\n  g = (x: <number>) => { return x }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${g(1)}\" }\n}\n";
+    let source = movement_with(held, "  x = 1\n");
+    assert_eq!(errors(&source), vec![]);
+    let mut asked = input(&source).function("hold");
+    let closure = json!({
+        "kind": "closure",
+        "closure": "/statements/2/body/0/value/closure",
+        "captured": { "k": { "kind": "value", "value": 1, "declared": { "at": [9, 9], "type": { "field": "text" } } } },
+        "declared": { "at": [9, 9], "type": { "field": "text" } },
+    });
+    asked.args = Some(vec![wire(closure)]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let state = plain(&parks.timers.pop().unwrap().state);
+    let k: Vec<Json> = held_names(&state).into_iter().filter(|(n, _)| n == "k").map(|(_, d)| d).collect();
+    assert_eq!(k.len(), 1, "{state}");
+    assert_eq!(k[0].get("declared"), None, "{state}");
+    assert_eq!(declared(&state, "f")["at"], json!([3, 15]), "the parameter is declared by the fired text");
+    assert_eq!(state.get("heldTypes"), None, "{state}");
+}
+
+/// Two systems named `crm`, the root's through `world` and the library's
+/// through `other`: which instance each write went to.
+#[derive(Default)]
+struct TwoSystems {
+    world: World,
+    writes_on: Vec<String>,
+}
+
+impl Adapters for TwoSystems {
+    fn resolve(&mut self, request: AdapterRequest) -> HostFuture<AdapterInstance> {
+        let methods = ["createRecord", "updateRecord", "resolveEntity", "getFieldValue", "getRelated", "awaitKeys", "describe"].map(String::from).to_vec();
+        ready(Ok(AdapterInstance { id: request.adapter_type.clone(), methods }))
+    }
+
+    fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
+        if call.method == "createRecord" {
+            self.writes_on.push(call.instance.clone());
+        }
+        self.world.call(AdapterCall { instance: "w".into(), ..call })
+    }
+}
+
+/// A11 (verify only): a run parked inside a library function, resumed, still
+/// writes through the library's own `crm`, not the root's of that name.
+#[test]
+fn a_library_function_resumed_writes_through_its_own_system_not_the_roots_of_that_name() {
+    let source = "import { world } from adapters\nimport { slow } from \"lib/slow\"\ncrm = connect world\nfunction m(monster: <crm-[:Monster]->>) {\n  r = slow()\n}\nlisten to crm-[:Monster]-> fire m\n";
+    let library = "import { other } from adapters\ncrm = connect other\nexport function slow() {\n  write crm-[:notes]-> { Title: \"before\" }\n  await sleep(1h)\n  write crm-[:notes]-> { Title: \"after\" }\n  return \"done\"\n}\n";
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    catalog["adapters"]["other"] = catalog["adapters"]["world"].clone();
+    catalog["files"] = json!({ "lib/slow": { "source": library } });
+    let catalog = Catalog::from_json(&catalog.to_string()).unwrap();
+    let problems: Vec<Problem> = check(source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+    assert_eq!(problems, vec![]);
+    let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster.slain").about("Monster", "m1");
+    let input = RunInput::new(source, event, NOW).function("m").catalog(catalog);
+    let (mut systems, mut parks) = (TwoSystems::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut systems).store(&mut parks), &input)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let state = parks.timers.remove(0).state;
+    let resumed = block_on(resume(&mut Hosts::new().adapters(&mut systems).store(&mut parks), &input, &state, Wake::Timer)).unwrap();
+    assert!(matches!(resumed, Outcome::Finished(_)), "{resumed:?}");
+    assert_eq!(systems.writes_on, vec!["other", "other"], "before the wait, then after the resume");
+}
+
+// ── a resume checks only the code that can still run ──
+
+/// Each run parks under a catalog in which a stage is `a` or `b`, and
+/// resumes under one in which it is `b` or `c`: a line that writes `a`, or
+/// hands an old stage on, no longer checks.
+mod relaxed {
+    use super::*;
+
+    const OLD: &str = r#"["a", "b"]"#;
+    const NEW: &str = r#"["b", "c"]"#;
+
+    /// The world's catalog with a `Stage` on a monster, a note and a ticket,
+    /// and a plugin `grade` that takes one, each one of `options`.
+    pub(super) fn staged(options: &str) -> String {
+        let stage = format!(r#"{{ "kind": "enum", "options": {options} }}"#);
+        let replaced = [
+            (r#""Monster": { "properties": { "Name": "text","#.to_string(), format!(r#""Monster": {{ "properties": {{ "Stage": {stage}, "Name": "text","#)),
+            (r#""Note": { "fields": { "Title": "text","#.to_string(), format!(r#""Note": {{ "fields": {{ "Stage": {stage}, "Title": "text","#)),
+            (r#""Ticket": { "fields": { "Subject": "text" }"#.to_string(), format!(r#""Ticket": {{ "fields": {{ "Subject": "text", "Stage": {stage} }}"#)),
+            (
+                r#""plugins": {"#.to_string(),
+                format!(r#""plugins": {{ "grade": {{ "args": ["q"], "requiredArgs": ["q"], "argTypes": {{ "q": {stage} }}, "priced": false, "output": {{ "kind": "value", "type": "text" }} }},"#),
+            ),
+        ];
+        replaced.into_iter().fold(CATALOG.to_string(), |catalog, (from, to)| {
+            assert!(catalog.contains(&from), "{from}");
+            catalog.replacen(&from, &to, 1)
+        })
+    }
+
+    fn staged_input(source: &str, options: &str, libraries: &[(&str, &str)]) -> RunInput {
+        let mut catalog: Json = serde_json::from_str(&staged(options)).unwrap();
+        if !libraries.is_empty() {
+            catalog["files"] = libraries.iter().map(|(path, text)| (path.to_string(), json!({ "source": text }))).collect::<serde_json::Map<_, _>>().into();
+        }
+        let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("Slayer", Data::text("Ada")), ("Stage", Data::text("a"))]))
+            .of_type("monster.slain")
+            .about("Monster", "m1");
+        RunInput::new(source, event, NOW).function("m").catalog(Catalog::from_json(&catalog.to_string()).unwrap())
+    }
+
+    /// A stage plugin's answer.
+    struct Graded;
+
+    impl Modules for Graded {
+        fn invoke(&mut self, _call: PluginCall) -> HostFuture<PluginReply> {
+            ready(Ok(PluginReply { text: Some("graded".into()), ..PluginReply::default() }))
+        }
+    }
+
+    /// The run of `source` parked under the old stages, its state, then
+    /// resumed under the new.
+    struct Resumed {
+        state: ParkedState,
+        outcome: Outcome,
+        world: World,
+    }
+
+    pub(super) fn park(source: &str, libraries: &[(&str, &str)]) -> (ParkedState, World, Parks) {
+        park_under(source, libraries, OLD)
+    }
+
+    fn park_under(source: &str, libraries: &[(&str, &str)], options: &str) -> (ParkedState, World, Parks) {
+        let old = staged_input(source, options, libraries);
+        let problems: Vec<Problem> = check(source, &old.catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+        assert_eq!(problems, vec![], "the program checks under the old stages");
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut Graded), &old)).unwrap();
+        assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+        let state = parks.timers.remove(0).state;
+        (state, world, parks)
+    }
+
+    fn resume_new(source: &str, libraries: &[(&str, &str)], state: &ParkedState, world: &mut World, parks: &mut Parks, dry_run: bool) -> Outcome {
+        resume_under(source, libraries, NEW, (state, world, parks), dry_run)
+    }
+
+    fn resume_under(source: &str, libraries: &[(&str, &str)], options: &str, (state, world, parks): (&ParkedState, &mut World, &mut Parks), dry_run: bool) -> Outcome {
+        let mut new = staged_input(source, options, libraries);
+        new.dry_run = dry_run;
+        block_on(resume(&mut Hosts::new().adapters(world).store(parks).modules(&mut Graded), &new, state, Wake::Timer)).unwrap()
+    }
+
+    fn resumed(source: &str) -> Resumed {
+        resumed_with(source, &[], |state| state)
+    }
+
+    /// As `resumed`, the state changed by `edit` before the resume.
+    fn resumed_with(source: &str, libraries: &[(&str, &str)], edit: impl FnOnce(Json) -> Json) -> Resumed {
+        let (state, mut world, mut parks) = park(source, libraries);
+        let state = ParkedState(wire(edit(plain(&state))));
+        let outcome = resume_new(source, libraries, &state, &mut world, &mut parks, false);
+        Resumed { state, outcome, world }
+    }
+
+    /// The refusal of a resume that failed its check.
+    fn refusal(outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Failed(failure) if failure.code.as_deref() == Some("MOVENG_CHECK") => failure.message.clone(),
+            other => panic!("not refused by its check: {other:?}"),
+        }
+    }
+
+    /// A refusal's codes (`MOVENG_CHECK`'s lines, each its first word), or
+    /// `runs` for a resume that went on.
+    pub(super) fn refusal_or_runs(outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Finished(_) | Outcome::Parked(_) => "runs".into(),
+            Outcome::Failed(failure) if failure.code.as_deref() == Some("MOVENG_CHECK") => {
+                failure.message.lines().skip(1).filter_map(|line| line.split_whitespace().next()).collect::<Vec<_>>().join(" ")
+            }
+            other => format!("{other:?}"),
+        }
+    }
+
+    fn went_on(outcome: &Outcome) {
+        assert!(matches!(outcome, Outcome::Finished(_) | Outcome::Parked(_)), "{outcome:?}");
+    }
+
+    /// The log lines a run writes.
+    #[derive(Default)]
+    struct Logged(Vec<LogLine>);
+
+    impl Trace for Logged {
+        fn append(&mut self, _entries: Vec<Data>) -> HostFuture<()> {
+            ready(Ok(()))
+        }
+        fn log(&mut self, line: LogLine) -> HostFuture<()> {
+            self.0.push(line);
+            ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn a_broken_line_already_passed_does_not_refuse_the_resume() {
+        let source = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"second\" }\n");
+        let Resumed { state, outcome, world } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "second"]);
+        // The log says what the check forgave.
+        let (_, mut world, mut parks) = park(&source, &[]);
+        let mut logged = Logged::default();
+        let new = staged_input(&source, NEW, &[]);
+        went_on(&block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut logged), &new, &state, Wake::Timer)).unwrap());
+        let forgiven: Vec<&Json> = logged.0.iter().filter(|line| line.message.contains("forgave")).map(|line| &line.fields["forgiven"]).collect();
+        assert_eq!(forgiven, vec![&json!([{ "code": "MOV_ENUM_UNKNOWN_VALUE", "line": 4 }])], "{:?}", logged.0.iter().map(|l| &l.message).collect::<Vec<_>>());
+        // A rehearsal of the same resume checks the same.
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        went_on(&resume_new(&source, &[], &state, &mut world, &mut parks, true));
+    }
+
+    /// `s` was read under the old stages, so it holds `a` or `b`, which
+    /// `pick` takes; read afresh, it would be `b` or `c`, which it does not.
+    /// (A held value's old type can only refuse where the code it meets
+    /// can run again, as `a_function_called_twice_…` shows: a line the run
+    /// has passed checked against the same text when it parked.)
+    #[test]
+    fn a_held_value_keeps_its_old_type_for_a_later_call() {
+        let functions = "type S = <\"a\" | \"b\">\nfunction pick(x: <S>) {\n  return x\n}\n";
+        let source = movement_with(functions, "  s = monster.Stage\n  await sleep(1h)\n  p = pick(s)\n  write game-[:notes]-> { Title: p }\n");
+        let Resumed { outcome, .. } = resumed_with(&source, &[], |mut state| {
+            state.as_object_mut().unwrap().remove("heldTypes");
+            state
+        });
+        let refused = refusal(&outcome);
+        assert!(refused.contains("MOV_CALL_ARG_TYPE (line 10)"), "the whole text check reads s afresh: {refused}");
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["a"]);
+    }
+
+    /// `f` calls itself before its wait, so a park inside the inner call holds
+    /// `v` in two frames, from one declaration. A real park saves both with
+    /// one type (both read `v` under one catalog), so the state is edited to
+    /// give one frame another type, the outer in one run and the inner in the
+    /// next. `pick` takes exactly the stages the catalog has, so a frame whose
+    /// `v` was saved as something else refuses the call: the checker has read
+    /// the type of each frame, not one of them.
+    #[test]
+    fn a_declaration_held_twice_with_different_types_is_checked_against_both() {
+        let functions = "type S = <\"b\" | \"c\">\nfunction pick(x: <S>) {\n  return x\n}\nfunction f(mo: <game-[:Monster]->>, n: <number>): <text> {\n  v = mo.Stage\n  if (n > 0) {\n    r = f(mo, n - 1)\n  }\n  await sleep(1h)\n  return pick(v)\n}\n";
+        let source = movement_with(functions, "  one = f(monster, 1)\n  write game-[:notes]-> { Title: one }\n");
+        let outer: &[&str] = &["frames", "1", "scopeChain", "1", "bindings", "v", "declared", "type", "field", "options"];
+        let inner: &[&str] = &["scopeChain", "1", "bindings", "v", "declared", "type", "field", "options"];
+        let edited = |path: &[&str]| {
+            let (state, mut world, mut parks) = park_under(&source, &[], NEW);
+            let mut json = plain(&state);
+            let options = path.iter().fold(&mut json, |at, key| match key.parse::<usize>() {
+                Ok(index) => &mut at[index],
+                Err(_) => &mut at[*key],
+            });
+            assert_eq!(*options, json!(["b", "c"]), "the frame holds v as the catalog has it");
+            *options = json!(["a", "b"]);
+            resume_under(&source, &[], NEW, (&ParkedState(wire(json)), &mut world, &mut parks), false)
+        };
+        let (state, mut world, mut parks) = park_under(&source, &[], NEW);
+        // The outer call's own wait comes next, so it parks again.
+        went_on(&resume_under(&source, &[], NEW, (&state, &mut world, &mut parks), false));
+        for (frame, path) in [("outer", outer), ("inner", inner)] {
+            let refused = refusal(&edited(path));
+            assert!(refused.contains("MOV_CALL_ARG_TYPE (line 13)"), "the {frame} frame's v was saved as a or b: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_broken_line_still_ahead_refuses_the_resume() {
+        let source = movement("", "  await sleep(1h)\n  write game-[:notes]-> { Title: \"later\", Stage: \"a\" }\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 5)"), "{refused}");
+    }
+
+    const HELPER: &str = "function helper() {\n  write game-[:notes]-> { Title: \"helped\", Stage: \"a\" }\n}\n";
+
+    #[test]
+    fn a_broken_helper_called_only_before_the_wait_does_not_refuse() {
+        let source = movement_with(HELPER, "  helper()\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"after\" }\n");
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["helped", "after"]);
+    }
+
+    #[test]
+    fn a_broken_helper_called_again_after_the_wait_refuses() {
+        let source = movement_with(HELPER, "  helper()\n  await sleep(1h)\n  helper()\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+    }
+
+    /// A backtick quoted name is one name: the call after the wait keeps the
+    /// function able to run, so its broken line refuses.
+    #[test]
+    fn a_broken_backtick_named_helper_called_after_the_wait_refuses() {
+        let helper = "function `Log Lead`() {\n  write game-[:notes]-> { Title: \"helped\", Stage: \"a\" }\n}\n";
+        let source = movement_with(helper, "  a = 1\n  await sleep(1h)\n  `Log Lead`()\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+    }
+
+    /// The `if` ran once and took its first arm: the other arm's broken
+    /// line can never run, so it is forgiven; in a function called again
+    /// after the wait it can, so it refuses.
+    #[test]
+    fn a_broken_line_in_the_untaken_arm_of_the_waiting_if() {
+        let arms = "  if (monster.Name == \"Dragon\") {\n    await sleep(1h)\n    write game-[:notes]-> { Title: \"then\" }\n  } else {\n    write game-[:notes]-> { Title: \"else\", Stage: \"a\" }\n  }\n";
+        let Resumed { outcome, world, .. } = resumed(&movement("", arms));
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["then"]);
+        let f = format!("function f(monster: <game-[:Monster]->>) {{\n{arms}}}\n");
+        let refused = refusal(&resumed(&movement_with(&f, "  f(monster)\n  f(monster)\n")).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 8)"), "{refused}");
+    }
+
+    /// `f` parks in its first call; its second call reads the stage afresh,
+    /// so `v` may be `c` there, which `pick` does not take.
+    #[test]
+    fn a_function_called_twice_checks_the_second_calls_fresh_values() {
+        let functions = "type S = <\"a\" | \"b\">\nfunction pick(x: <S>) {\n  return x\n}\nfunction f(mo: <game-[:Monster]->>) {\n  v = mo.Stage\n  await sleep(1h)\n  return pick(v)\n}\n";
+        let source = movement_with(functions, "  one = f(monster)\n  two = f(monster)\n  write game-[:notes]-> { Title: \"${one}${two}\" }\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("(line 10)"), "pick(v), v a or b or c: {refused}");
+    }
+
+    const TICKET: &str = "  t = write game-[:tickets]-> { Subject: \"s\", Stage: \"a\" }\n  await sleep(1h)\n";
+
+    #[test]
+    fn a_held_record_whose_line_broke_refuses_when_later_code_names_it() {
+        let source = movement("", &format!("{TICKET}  write game-[:notes]-> {{ Title: t.Subject }}\n"));
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("(line 4)"), "the line that made the ticket: {refused}");
+    }
+
+    /// A record a write to the system made is saved live: its type is worked
+    /// out again from the text, so the later line that names it needs no
+    /// whole text check, and the broken passed line is forgiven.
+    #[test]
+    fn a_held_record_a_write_made_resumes_past_a_broken_line_under_the_relaxed_check() {
+        let source = movement(
+            "",
+            "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  t = write game-[:tickets]-> { Subject: \"s\" }\n  await sleep(1h)\n  write game-[:notes]-> { Title: t.Subject }\n",
+        );
+        let (state, mut world, mut parks) = park(&source, &[]);
+        let mut logged = Logged::default();
+        let new = staged_input(&source, NEW, &[]);
+        let outcome = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut logged), &new, &state, Wake::Timer)).unwrap();
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "s"]);
+        let forgiven: Vec<&Json> = logged.0.iter().filter(|line| line.message.contains("forgave")).map(|line| &line.fields["forgiven"]).collect();
+        assert_eq!(forgiven, vec![&json!([{ "code": "MOV_ENUM_UNKNOWN_VALUE", "line": 4 }])], "{:?}", logged.0.iter().map(|l| &l.message).collect::<Vec<_>>());
+        assert!(!logged.0.iter().any(|line| line.message.contains("the whole text was checked")), "{:?}", logged.0.iter().map(|l| &l.message).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_held_record_whose_line_broke_resumes_when_nothing_names_it() {
+        let source = movement("", &format!("{TICKET}  write game-[:notes]-> {{ Title: \"done\" }}\n"));
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["done"]);
+    }
+
+    /// The closure is written in a past line, and nothing after the wait
+    /// names it; the run still holds it, so its body is checked.
+    #[test]
+    fn an_error_inside_a_held_closure_refuses() {
+        let source = movement("", "  g = (x: <text>) => {\n    write game-[:notes]-> { Title: x, Stage: \"a\" }\n  }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"done\" }\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 5)"), "{refused}");
+    }
+
+    const PASSED: &str = "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  d = { a: monster, b: 1 }\n  await sleep(1h)\n";
+
+    #[test]
+    fn a_state_without_saved_types_gets_the_whole_text_check() {
+        let source = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"second\" }\n");
+        let Resumed { outcome, .. } = resumed_with(&source, &[], |mut state| {
+            state.as_object_mut().unwrap().remove("heldTypes").expect("the park saved its types");
+            state
+        });
+        let refused = refusal(&outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(!refused.contains("the whole text was checked"), "{refused}");
+    }
+
+    #[test]
+    fn a_held_value_with_no_saved_type_that_later_code_names_gets_the_whole_text_check() {
+        let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"${{d.b}}\" }}\n"));
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(refused.contains("\n  the whole text was checked, because the run holds `d` and its type could not be saved"), "{refused}");
+    }
+
+    #[test]
+    fn a_backtick_named_held_value_with_no_saved_type_named_ahead_gets_the_whole_text_check() {
+        let passed = PASSED.replace("  d = ", "  `the deal` = ");
+        let source = movement("", &format!("{passed}  write game-[:notes]-> {{ Title: \"${{`the deal`.b}}\" }}\n"));
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(refused.contains("\n  the whole text was checked, because the run holds `the deal` and its type could not be saved"), "{refused}");
+    }
+
+    /// A newer release may save a type this one cannot read: it counts as
+    /// unsaved, never as a lost type that ends the run.
+    fn with_an_unreadable_saved_type(mut state: Json) -> Json {
+        fn edit(json: &mut Json) {
+            match json {
+                Json::Object(object) => {
+                    if let Some(Json::Object(binding)) = object.get_mut("s")
+                        && let Some(declared) = binding.get_mut("declared")
+                    {
+                        declared["type"] = json!({ "field": { "kind": "a kind from a newer release" } });
+                    }
+                    object.values_mut().for_each(edit);
+                }
+                Json::Array(items) => items.iter_mut().for_each(edit),
+                _ => {}
+            }
+        }
+        edit(&mut state);
+        state
+    }
+
+    #[test]
+    fn a_saved_type_this_release_cannot_read_counts_as_unsaved() {
+        let named = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  s = monster.Name\n  await sleep(1h)\n  write game-[:notes]-> { Title: s }\n");
+        let (state, _, _) = park(&named, &[]);
+        assert_eq!(declared(&plain(&state), "s")["type"], json!({ "field": "text" }), "the park saved a readable type to edit");
+        let refused = refusal(&resumed_with(&named, &[], with_an_unreadable_saved_type).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(refused.contains("\n  the whole text was checked, because the run holds `s` and its type could not be saved"), "{refused}");
+        assert!(!refused.contains("MOV_RESUME_LOST_TYPE"), "{refused}");
+        // Named ahead, with nothing broken: the whole text check passes.
+        let clean = movement("", "  s = monster.Name\n  await sleep(1h)\n  write game-[:notes]-> { Title: s }\n");
+        let Resumed { outcome, world, .. } = resumed_with(&clean, &[], with_an_unreadable_saved_type);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["Dragon"]);
+        // Named by nothing ahead: skipped, and the passed line is forgiven.
+        let unnamed = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  s = monster.Name\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"second\" }\n");
+        let Resumed { outcome, world, .. } = resumed_with(&unnamed, &[], with_an_unreadable_saved_type);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "second"]);
+    }
+
+    #[test]
+    fn a_held_value_with_no_saved_type_that_nothing_names_does_not() {
+        let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"second\" }}\n"));
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "second"]);
+    }
+
+    #[test]
+    fn a_race_arm_resumes_past_a_broken_earlier_line() {
+        let body = "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  r = race(\n    () => {\n      await sleep(1m)\n      return \"slept\"\n    },\n    () => {\n      await sleep(1h)\n      return \"later\"\n    },\n  )\n  write game-[:notes]-> { Title: \"${coalesce(r[0], \"-\")}\" }\n";
+        let source = movement("", body);
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "slept"]);
+    }
+
+    const LIBRARY: &str = "import { grade } from plugins\nexport function slow() {\n  g = grade(\"a\")\n  await sleep(1h)\n  return \"done\"\n}\n";
+
+    #[test]
+    fn a_run_parked_in_a_library_function_resumes_past_a_broken_library_line() {
+        let source = "import { world } from adapters\nimport { slow } from \"lib/slow\"\ngame = connect world\nfunction m(monster: <game-[:Monster]->>) {\n  r = slow()\n  write game-[:notes]-> { Title: r }\n}\nlisten to game-[:Monster]-> fire m\n";
+        let libraries = [("lib/slow", LIBRARY)];
+        // The library's line checks no longer: the whole text check refuses it.
+        let Resumed { outcome, .. } = resumed_with(source, &libraries, |mut state| {
+            state.as_object_mut().unwrap().remove("heldTypes");
+            state
+        });
+        refusal(&outcome);
+        let Resumed { outcome, world, .. } = resumed_with(source, &libraries, |state| state);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["done"]);
+        // The log says whose file the forgiven line is in, and its line there.
+        let (state, mut world, mut parks) = park(source, &libraries);
+        let mut logged = Logged::default();
+        let new = staged_input(source, NEW, &libraries);
+        went_on(&block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut Graded).trace(&mut logged), &new, &state, Wake::Timer)).unwrap());
+        let forgiven: Vec<&Json> = logged.0.iter().filter(|line| line.message.contains("forgave")).flat_map(|line| line.fields["forgiven"].as_array().unwrap()).collect();
+        assert_eq!(forgiven, vec![&json!({ "code": "MOV_ENUM_UNKNOWN_VALUE", "file": "lib/slow", "line": 3 })], "{:?}", logged.0);
+    }
+}
+
+/// A12 (settle the scope, no change): `due` is read off the monster while
+/// its `CloseDate` is text; the run waits; the system now says it is a date.
+/// Each construct after the wait meets `due` (saved as text) beside the
+/// fresh date. The whole text check types `due` afresh (a date); the relaxed
+/// check keeps the type it was saved with (text). Each row: what each check
+/// answers, as a refusal's code or `runs`.
+mod held_type_scope {
+    use super::relaxed::refusal_or_runs;
+    use super::*;
+
+    fn catalog(close_date: &str) -> Catalog {
+        let from = r#""Monster": { "properties": { "Name": "text","#;
+        assert!(CATALOG.contains(from));
+        Catalog::from_json(&CATALOG.replacen(from, &format!(r#""Monster": {{ "properties": {{ "CloseDate": "{close_date}", "Name": "text","#), 1)).unwrap()
+    }
+
+    fn input(source: &str, close_date: &str) -> RunInput {
+        let value = if close_date == "number" { Data::Number(5.0) } else { Data::text("2026-01-01") };
+        let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("CloseDate", value)])).of_type("monster.slain").about("Monster", "m1");
+        RunInput::new(source, event, NOW).function("m").catalog(catalog(close_date))
+    }
+
+    /// The outcome of the resume under the date catalog, with the state as
+    /// saved (`relaxed`) or with its types taken away (the whole text check).
+    fn resumed(source: &str, old: &str, relaxed: bool) -> String {
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(source, old))).unwrap();
+        assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+        let mut state = plain(&parks.timers.remove(0).state);
+        if !relaxed {
+            state.as_object_mut().unwrap().remove("heldTypes").expect("the park saved its types");
+        }
+        let outcome = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(source, "date"), &ParkedState(wire(state)), Wake::Timer)).unwrap();
+        refusal_or_runs(&outcome)
+    }
+
+    const ROWS: &[(&str, &str, &str, &str, &str, &str)] = &[
+        // (construct, `CloseDate` when the run parked, the code after the
+        // wait, functions, whole, relaxed). Arithmetic on text is refused
+        // before any park, so its row parks with a number.
+        ("equality", "text", "  if (monster.CloseDate != due) {\n    write game-[:notes]-> { Title: \"changed\" }\n  }\n", "", "runs", "MOV_COMPARE_TYPE_MISMATCH"),
+        ("ordered comparison", "text", "  if (monster.CloseDate < due) {\n    write game-[:notes]-> { Title: \"earlier\" }\n  }\n", "", "runs", "MOV_COMPARE_TYPE_MISMATCH"),
+        ("arithmetic", "number", "  later = due + 1\n", "", "MOV_ARITH_NON_NUMERIC", "runs"),
+        ("arithmetic with the fresh value", "number", "  later = due + monster.CloseDate\n", "", "MOV_ARITH_NON_NUMERIC", "MOV_ARITH_NON_NUMERIC"),
+        ("a typed parameter", "number", "  d = takes(due)\n", "function takes(d: <number>) {\n  return d\n}\n", "MOV_CALL_ARG_TYPE", "runs"),
+    ];
+
+    #[test]
+    fn a_held_value_saved_under_an_older_field_type() {
+        let mut found = Vec::new();
+        for (construct, old, after, functions, _, _) in ROWS {
+            let source = movement_with(functions, &format!("  due = monster.CloseDate\n  await sleep(1h)\n{after}"));
+            found.push(format!("{construct}: whole {}, relaxed {}", resumed(&source, old, false), resumed(&source, old, true)));
+        }
+        let expected: Vec<String> = ROWS.iter().map(|(construct, _, _, _, whole, relaxed)| format!("{construct}: whole {whole}, relaxed {relaxed}")).collect();
+        assert_eq!(found, expected);
+    }
+}
+
+/// `waiting_fires`: a parked run's `fire` statements the run can still reach,
+/// held to the project's current text. Each state here is a real park's; where
+/// a fire stands before the wait (which the typed hosts cannot run, as they
+/// serve no `runs.fire`) the run parked a text with an assignment in its place,
+/// and the saved text it is asked about has the fire there (the state names
+/// its position by statement, not by text).
+mod waiting_fires {
+    use super::relaxed::{park, staged};
+    use super::*;
+
+    const DECIDE_FN: &str = "function Decide(name: <text>) {\n  x = 1\n}\n";
+
+    /// Where `marker` first stands in `source`, as (line, column), 1 based.
+    fn place(source: &str, marker: &str) -> Json {
+        let start = source.find(marker).unwrap_or_else(|| panic!("{marker} is not in the text"));
+        let before = &source[..start];
+        let line = before.matches('\n').count() + 1;
+        let col = start - before.rfind('\n').map_or(0, |at| at + 1) + 1;
+        json!([line, col])
+    }
+
+    fn entry(id: &str, saved: &str, state: &ParkedState, own: Option<&str>) -> Json {
+        json!({ "id": id, "source": saved, "movementName": "m", "libraries": {}, "state": state.0, "own": own })
+    }
+
+    fn ask(runs: Vec<Json>) -> Json {
+        crate::waiting_fires::waiting_fires(&json!({ "catalog": serde_json::from_str::<Json>(&staged(NEW_STAGES)).unwrap(), "runs": runs }))
+    }
+
+    const NEW_STAGES: &str = r#"["b", "c"]"#;
+
+    /// The run of `parked_text` parked, and what `saved` (the same text with
+    /// a fire in a slot the parked one has an assignment in) says of it.
+    fn waiting(parked_text: &str) -> ParkedState {
+        park(parked_text, &[]).0
+    }
+
+    fn findings(answer: &Json) -> &Vec<Json> {
+        answer["findings"].as_array().unwrap_or_else(|| panic!("{answer}"))
+    }
+
+    #[test]
+    fn a_fire_after_the_wait_is_reported_when_its_function_is_gone() {
+        let source = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        let state = waiting(&source);
+        let gone = movement_with("", "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        assert_eq!(findings(&answer).len(), 1, "{answer}");
+        let finding = &findings(&answer)[0];
+        assert_eq!((&finding["fails"], &finding["function"], &finding["runs"]), (&json!("MOVENG_FIRE_MISSING"), &json!("Decide"), &json!(["r1"])), "{answer}");
+        assert_eq!(finding["at"], place(&source, "fire Decide"));
+        assert_eq!((&answer["compared"], &answer["unjudged"]), (&json!(1), &json!(0)));
+    }
+
+    #[test]
+    fn a_fire_before_the_wait_is_not_reported() {
+        let parked = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  b = 2\n");
+        let state = waiting(&parked);
+        let saved = movement_with(DECIDE_FN, "  fire Decide(monster.Name)\n  await sleep(1h)\n  b = 2\n");
+        let gone = movement_with("", "  fire Decide(monster.Name)\n  await sleep(1h)\n  b = 2\n");
+        let answer = ask(vec![entry("r1", &saved, &state, Some(&gone))]);
+        assert_eq!((findings(&answer).len(), &answer["compared"], &answer["unjudged"]), (0, &json!(0), &json!(0)), "{answer}");
+    }
+
+    #[test]
+    fn a_fire_in_an_if_arm_the_run_did_not_take_is_not_reported() {
+        // The `if` is before the wait: the run took one arm and is past the
+        // whole statement, so neither arm's fire can run again.
+        let parked = movement_with(DECIDE_FN, "  if (monster.Name == \"Dragon\") {\n    a = 1\n  } else {\n    b = 1\n  }\n  await sleep(1h)\n  c = 1\n");
+        let state = waiting(&parked);
+        let body = "  if (monster.Name == \"Dragon\") {\n    fire Decide(\"then\")\n  } else {\n    fire Decide(\"else\")\n  }\n  await sleep(1h)\n  c = 1\n";
+        let (saved, gone) = (movement_with(DECIDE_FN, body), movement_with("", body));
+        let answer = ask(vec![entry("r1", &saved, &state, Some(&gone))]);
+        assert_eq!((findings(&answer).len(), &answer["compared"], &answer["unjudged"]), (0, &json!(0), &json!(0)), "{answer}");
+    }
+
+    /// Where the wait is inside an arm, the `if` ran once and chose that arm:
+    /// the sibling arm's fire can never run.
+    #[test]
+    fn a_fire_in_the_untaken_sibling_arm_of_the_waiting_if_is_not_reported() {
+        let body = "  if (monster.Name == \"Dragon\") {\n    await sleep(1h)\n    fire Decide(\"then\")\n  } else {\n    fire Decide(\"else\")\n  }\n";
+        let source = movement_with(DECIDE_FN, body);
+        let state = waiting(&source);
+        let gone = movement_with("", body);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&source, "fire Decide(\"then\")")], "{answer}");
+    }
+
+    /// The same `if` in a function the run calls again after the wait: the
+    /// next call may take the other arm.
+    #[test]
+    fn a_fire_in_the_untaken_arm_of_an_if_in_a_function_called_again_is_reported() {
+        let functions = format!("{DECIDE_FN}function f(monster: <game-[:Monster]->>) {{\n  if (monster.Name == \"Dragon\") {{\n    await sleep(1h)\n    fire Decide(\"then\")\n  }} else {{\n    fire Decide(\"else\")\n  }}\n}}\n");
+        let body = "  f(monster)\n  f(monster)\n";
+        let source = movement_with(&functions, body);
+        let state = waiting(&source);
+        let gone = movement_with(&functions.replace(DECIDE_FN, ""), body);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&source, "fire Decide(\"then\")"), &place(&source, "fire Decide(\"else\")")], "{answer}");
+    }
+
+    #[test]
+    fn a_fire_inside_a_loop_body_is_reported() {
+        // The body is entered again, so a fire before its wait can still run.
+        let parked = movement_with(DECIDE_FN, "  r = map([1, 2], (x) => {\n    y = x\n    await sleep(1h)\n    return y\n  })\n");
+        let state = waiting(&parked);
+        let saved = movement_with(DECIDE_FN, "  r = map([1, 2], (x) => {\n    fire Decide(\"loop\")\n    await sleep(1h)\n    return x\n  })\n");
+        let gone = movement_with("", "  r = map([1, 2], (x) => {\n    fire Decide(\"loop\")\n    await sleep(1h)\n    return x\n  })\n");
+        let answer = ask(vec![entry("r1", &saved, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&saved, "fire Decide(\"loop\")")], "{answer}");
+    }
+
+    #[test]
+    fn a_fire_inside_a_backtick_named_function_called_after_the_wait_is_reported() {
+        let functions = format!("{DECIDE_FN}function `Hand On`(n: <text>) {{\n  fire Decide(n)\n}}\n");
+        let body = "  a = 1\n  await sleep(1h)\n  `Hand On`(monster.Name)\n";
+        let source = movement_with(&functions, body);
+        let state = waiting(&source);
+        let gone = movement_with("function `Hand On`(n: <text>) {\n  fire Decide(n)\n}\n", body);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&source, "fire Decide(n)")], "{answer}");
+    }
+
+    #[test]
+    fn two_runs_with_the_same_mismatch_share_one_finding() {
+        let source = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        let (one, two) = (waiting(&source), waiting(&source));
+        let gone = movement_with("", "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        // r1 waits at two places, so it is asked twice; r2 once.
+        let answer = ask(vec![entry("r1", &source, &one, Some(&gone)), entry("r2", &source, &two, Some(&gone)), entry("r1", &source, &one, Some(&gone))]);
+        assert_eq!(findings(&answer).len(), 1, "{answer}");
+        assert_eq!(findings(&answer)[0]["runs"], json!(["r1", "r2"]));
+        assert_eq!((&answer["compared"], &answer["unjudged"]), (&json!(3), &json!(0)));
+    }
+
+    #[test]
+    fn a_state_the_engine_cannot_follow_reports_every_fire_of_the_text() {
+        let source = movement_with(DECIDE_FN, "  fire Decide(\"first\")\n  await sleep(1h)\n  fire Decide(\"second\")\n");
+        let parked = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  fire Decide(\"second\")\n");
+        // A call the address names with no frame for it: the analysis cannot
+        // follow it, though nothing a resume refuses up front is wrong with
+        // the state (a frame of an unknown kind is, so it is not compared).
+        let mut state = plain(&waiting(&parked));
+        state["address"] = json!("s1.c0.s0");
+        let state = ParkedState(wire(state));
+        let gone = movement_with("", "  fire Decide(\"first\")\n  await sleep(1h)\n  fire Decide(\"second\")\n");
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        assert_eq!(findings(&answer).len(), 2, "{answer}");
+    }
+
+    #[test]
+    fn a_state_without_saved_types_is_still_compared() {
+        let source = movement_with(DECIDE_FN, "  s = monster.Name\n  await sleep(1h)\n  fire Decide(s)\n");
+        let mut raw = plain(&waiting(&source));
+        raw.as_object_mut().unwrap().remove("heldTypes");
+        fn strip(value: &mut Json) {
+            match value {
+                Json::Object(members) => {
+                    members.remove("declared");
+                    members.values_mut().for_each(strip);
+                }
+                Json::Array(items) => items.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut raw);
+        let state = ParkedState(wire(raw));
+        // The current Decide takes a number: what the run holds is text.
+        let current = movement_with("function Decide(name: <number>) {\n  x = 1\n}\n", "  s = monster.Name\n  await sleep(1h)\n  fire Decide(s)\n");
+        let answer = ask(vec![entry("r1", &source, &state, Some(&current))]);
+        assert_eq!(findings(&answer).len(), 1, "{answer}");
+        assert_eq!(findings(&answer)[0]["fails"], json!("MOVENG_FIRE_MISFIT"));
+    }
+
+    #[test]
+    fn a_run_whose_text_has_no_fire_asks_the_checker_nothing() {
+        let source = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  b = 2\n");
+        let state = waiting(&source);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&source))]);
+        assert_eq!(answer, json!({ "findings": [], "compared": 0, "unjudged": 0, "skipped": 0 }));
     }
 }

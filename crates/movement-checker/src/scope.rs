@@ -143,6 +143,11 @@ impl Scopes {
         &mut self.symbols[id.0]
     }
 
+    /// Every symbol any scope was given, in the order they were made.
+    pub fn all_symbols(&self) -> impl Iterator<Item = &Symbol> {
+        self.symbols.iter()
+    }
+
     pub fn add_symbol(&mut self, symbol: Symbol) -> SymbolId {
         self.symbols.push(symbol);
         SymbolId(self.symbols.len() - 1)

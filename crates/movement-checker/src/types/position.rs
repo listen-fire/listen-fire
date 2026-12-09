@@ -39,12 +39,25 @@ pub struct Instance {
 /// `SystemAddress`: a constructed system's identity — its adapter, its
 /// credential and the values of its literal arguments (by name, sorted; each
 /// value as `JSON.stringify` spells it).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SystemAddress {
     pub adapter: String,
     pub credential: Option<String>,
     pub args: Vec<(String, String)>,
+    /// The arguments written in single quotes, which the engine compares as
+    /// written (movement-engine `write.rs`, `unquote_construction_arg`
+    /// takes off double quotes only). No part of the identity: only the
+    /// fire comparison reads it (`families::arg_fit::as_the_engine_addresses`).
+    pub single_quoted: Vec<String>,
 }
+
+impl PartialEq for SystemAddress {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.adapter, &self.credential, &self.args) == (&other.adapter, &other.credential, &other.args)
+    }
+}
+
+impl Eq for SystemAddress {}
 
 pub type InstanceRef = Rc<Instance>;
 
@@ -255,6 +268,9 @@ pub struct ExtractField {
     pub reads_as_present_text: bool,
     /// An annotation was written (`annotationRaw`), resolved or not.
     pub annotated: bool,
+    /// The annotation borrows another system's field type
+    /// (`<crm-[:companies]->.`stage`>`), which the catalog defines.
+    pub borrowed: bool,
     /// Where the field is declared: an annotation's nudges point here.
     pub span: movement_parser::ast::Span,
     /// The targets an annotation was already suggested for (`suggested`), so

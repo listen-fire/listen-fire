@@ -1,0 +1,8 @@
+import { Decide } from "lib/decide"
+
+function main(go: <manual-[:Invocations]->>) {
+  await sleep(1h)
+  fire Decide("osprey", go.Text)
+}
+
+listen to manual-[:Invocations]-> fire main

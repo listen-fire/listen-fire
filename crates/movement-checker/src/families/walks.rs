@@ -504,6 +504,8 @@ fn folded_report(reads: &[&Diagnostic]) -> Diagnostic {
     let anchor = reads.iter().map(|d| d.span).min_by_key(|s| (s.start.line, s.start.col)).unwrap_or(reads[0].span);
     Diagnostic {
         fix: (!edits.is_empty()).then(|| serde_json::json!({ "edits": edits, "safe": true })),
+        // Past only where every read it folds is.
+        past: reads.iter().all(|read| read.past),
         ..Diagnostic::error(codes::ABSENT_REQUIRED, message, anchor)
     }
 }

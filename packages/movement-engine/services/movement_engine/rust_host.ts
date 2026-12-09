@@ -546,6 +546,25 @@ const ROUTES: Record<string, Route> = {
     if (sources === undefined) throw notServed('park.sources.load');
     return (await sources.load({ hash: string(request.hash, 'park.sources.load hash'), segmentId: segmentOf(request) })) ?? {};
   },
+  /** A new run of a top level function (`fire`): answered the run it
+   *  started, or why it started none. The arguments are saved descriptors,
+   *  read off the wire as a park state is and never looked into here. Asked
+   *  only of a host that serves it. */
+  async 'runs.fire'(request, { host, wire }) {
+    const runs = host.runs;
+    if (runs === undefined) throw notServed('runs.fire');
+    if (!Array.isArray(request.args)) throw new RustShimError('runs.fire args is a list');
+    if (typeof request.imported !== 'boolean') throw new RustShimError('runs.fire imported is a boolean');
+    return runs.fire({
+      file: request.file === null ? null : string(request.file, 'runs.fire file'),
+      function: string(request.function, 'runs.fire function'),
+      imported: request.imported,
+      // Kept as a park state is: a file as its descriptor, not this segment's handle.
+      args: request.args.map((arg: unknown) => wire.read(arg)),
+      key: string(request.key, 'runs.fire key'),
+      segmentId: segmentOf(request),
+    });
+  },
   /** The host's instant now, read at the boundary as the TypeScript engine
    *  reads it (run_context.ts): an answer naming no instant fails the run. */
   async 'clock.now'(request, { context }) {
@@ -890,6 +909,7 @@ const recordedKinds = z.discriminatedUnion('kind', [
     values: recordedValue.optional(),
     error: recordedValue.optional(),
   }),
+  z.strictObject({ kind: z.literal('fired'), function: z.string(), run: z.string().optional(), arguments: z.array(recordedValue).optional() }),
   z.strictObject({ kind: z.literal('failure'), code: z.string(), message: recordedValue.optional() }),
   z.strictObject({ kind: z.literal('parked') }),
   z.strictObject({ kind: z.literal('values_left_out'), steps: z.number().int() }),
@@ -935,6 +955,7 @@ function entryOfKind(entry: Record<string, unknown>): TraceEntry {
     case 'call':
     case 'return':
     case 'write':
+    case 'fired':
     case 'failure':
     case 'parked':
     case 'values_left_out':

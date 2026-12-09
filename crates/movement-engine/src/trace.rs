@@ -79,6 +79,10 @@ pub enum TraceEntry {
     /// until the hand-over renumbers it into the ledger's program order.
     /// `into` names the graph a write into one the run built went into.
     Write { outcome: WriteOutcome, index: Option<usize>, into: Option<WrittenInto>, modes: Vec<(String, FieldWriteMode)>, values: Option<RecordedValue>, error: Option<RecordedValue> },
+    /// A `fire` asked its host to start a run of `function`: the run it
+    /// started (none in a rehearsal, which asks nothing), and (at `values`)
+    /// the arguments it was handed, in its parameters' order.
+    Fired { function: String, run: Option<String>, arguments: Option<Vec<RecordedValue>> },
     /// Where a thrown failure first left a statement: its code, and (at
     /// `values`) its message.
     Failure { code: String, message: Option<RecordedValue> },
@@ -292,6 +296,16 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
+            TraceEntry::Fired { function, run, arguments } => {
+                let mut members = vec![kind("fired"), ("function", Js::str(function.clone()))];
+                if let Some(run) = run {
+                    members.push(("run", Js::str(run.clone())));
+                }
+                if let Some(arguments) = arguments {
+                    members.push(("arguments", Js::array(arguments.iter().map(RecordedValue::to_js).collect())));
+                }
+                env::object_of(members)
+            }
             TraceEntry::Failure { code, message } => {
                 let mut members = vec![kind("failure"), ("code", Js::str(code.clone()))];
                 if let Some(message) = message {
@@ -325,6 +339,7 @@ impl TraceEntry {
             | TraceEntry::Call { .. }
             | TraceEntry::Return { .. }
             | TraceEntry::Write { .. }
+            | TraceEntry::Fired { .. }
             | TraceEntry::Failure { .. }
             | TraceEntry::Parked
             | TraceEntry::ValuesLeftOut { .. } => false,
@@ -358,6 +373,7 @@ impl TraceEntry {
             | TraceEntry::Call { .. }
             | TraceEntry::Return { .. }
             | TraceEntry::Write { .. }
+            | TraceEntry::Fired { .. }
             | TraceEntry::Failure { .. }
             | TraceEntry::Parked
             | TraceEntry::ValuesLeftOut { .. }) => entry,

@@ -270,6 +270,7 @@ A run's writes can start more runs. A program that syncs two systems hears its o
 
 - A change to a record within `loopWindow` of a run writing it (in `lf.yaml`, default `20s`) continues that run's chain. `listen-fire runs show` lists a run's `chain`.
 - When a chain would grow past `loopDepth` runs (default 10), the listen that would add to it is paused with `LISTEN_LOOP`, naming the runs in the chain. Its new records are counted but not run (`listen-fire listens` shows the count) until you run `listen-fire listens resume <file>:<function>`.
+- A `fire Name(…)` statement starts a new run of a function without waiting for it, in the chain of the run that fired it. A worker starts each fired run. At most `fireLimit` fired runs (in `lf.yaml`, default 10000) may be running or parked at once. A `fire` past that fails its run with `MOVENG_FIRE_CAP`.
 - A write that would change nothing is not sent, so a sync's echo writes nothing and the chain ends. This works for Affinity, Airtable, Attio, Dealroom, Evertrace, Gmail and Google Sheets. For a listen on any other module, `listen-fire listens` says the echo runs again.
 
 ### Cloud compute that scales to zero
@@ -277,7 +278,7 @@ A run's writes can start more runs. A program that syncs two systems hears its o
 `listen-fire serve --doors-only` (or `LF_DOORS_ONLY=1`) answers webhooks by queuing them, so it suits compute billed by the request. It answers 202 and runs nothing itself. `listen-fire drain` workers run the queued work. Start them on a schedule, or with the [wake module](core-slots.md#the-wake).
 
 - `listen-fire drain --until-idle` does the work that is due, then exits. A tick or poll missed while nothing was running happens once, on the next drain. Two workers never poll the same listen at once.
-- `listen-fire drain --kinds poll_edge` claims only the kinds of work you name, so polls and run steps can have separate workers. The kinds are `resume_timer`, `wake_await`, `fire_event`, `poll_edge`, `resolve_listen`, `refresh_subscription`, `settle_race` and `judge_waiting`. A schedule's ticks are `poll_edge` work.
+- `listen-fire drain --kinds poll_edge` claims only the kinds of work you name, so polls and run steps can have separate workers. The kinds are `resume_timer`, `wake_await`, `fire_event`, `poll_edge`, `resolve_listen`, `refresh_subscription`, `settle_race`, `judge_waiting` and `fired_run`. A schedule's ticks are `poll_edge` work.
 
 ### Deliveries
 

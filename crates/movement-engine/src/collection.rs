@@ -607,8 +607,11 @@ impl Run<'_> {
             _ => vec![member],
         };
         let at = run.function.call_root().child_written_in(crate::program::file_of_path(&run.function.path).0);
+        // Its own name is declared where the closure is written.
         if let Some(name) = &run.function.self_name {
-            at.declare(name.clone(), Binding::Closure(run.function.closure.clone().expect("a function with a name of its own is a closure")));
+            let closure = run.function.closure.clone().expect("a function with a name of its own is a closure");
+            let declared = crate::bindings::Declared::at(at.written_in(), closure.code.ast.span.start);
+            at.declare_at(name.clone(), Binding::Closure(closure), Some(declared));
         }
         let address = run.address.iter(index);
         for (position, param) in run.function.params.iter().enumerate() {
@@ -621,7 +624,7 @@ impl Run<'_> {
             // Recorded, each parameter is set in the member's own scope, as
             // a walk's name is in its iteration's.
             self.record_within(&address, |recorder| TraceEntry::Assign { name: param.name.clone(), value: recorder.admitted(recorder.value(&bound)) });
-            at.declare(param.name.clone(), bound);
+            at.declare_at(param.name.clone(), bound, Some(crate::bindings::Declared::at(at.written_in(), param.span.start)));
         }
         self.enter_parameters(run.entries.clone(), &run.function.params, &at).await?;
         let body = async {

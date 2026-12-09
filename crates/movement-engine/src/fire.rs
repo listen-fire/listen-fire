@@ -1,0 +1,1002 @@
+//! `fire Name(arguments)`: a run asks its host to start a new run of a top
+//! level function (`Run::fire`), and whether the arguments it computed fit
+//! the function it names, as that function's file reads now (`fire_fits`).
+//!
+//! The firing run does not wait for the run it starts. The host answers
+//! with that run, or refuses: the firing run is at its host's cap, or the
+//! function no longer takes the arguments.
+//!
+//! The firing run was written against an older text of the function's
+//! file; the run it starts runs on the current one. So before the runner
+//! creates that run it asks `fire_fits`, and a function that is
+//! gone, or whose parameters have changed under the arguments, refuses the
+//! fire with a message for the author rather than starting a run that
+//! misreads them.
+//!
+//! The arguments are saved descriptors (docs/contracts/park-state.md), one
+//! per parameter in the order the function declares them, on the eval wire
+//! as a park state is: what a run started from them rehydrates
+//! (crate::run's `args`).
+
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+use movement_parser::ast::{FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, ValueType, ValueTypeKey};
+use movement_checker::families::arg_fit::{RecordMisfit, function_params, record_arg_fit};
+use movement_checker::families::imports::ProgramLink;
+use movement_checker::types::position::{Instance, InstanceRef, Position, describe_position};
+use movement_parser::catalog::types::CatalogSnapshot;
+use movement_parser::util::form::form_of_text;
+use serde_json::Value as Json;
+
+use crate::bindings::{Binding, Scope};
+use crate::host::{self, runs::{Fired, Refusal}};
+use crate::js::Js;
+use crate::run::{Address, Failure, Run, Stop};
+use crate::trace::TraceEntry;
+use crate::listen_landing::{DeclaredPayload, FileScope, ValueKind, json_kind};
+use crate::park::{at, items, pairs, text};
+
+impl Run<'_> {
+    /// `fire Name(arguments)`: the arguments evaluated as a call evaluates
+    /// them, each written for the new run to stand on alone, and the host
+    /// asked to start that run; this one does not wait for it and binds
+    /// nothing. A rehearsal asks nothing: it runs on its own text, which the
+    /// checker has already held the arguments to. `path` is the statement's.
+    pub(crate) async fn fire(&self, fire: &FireStatement, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<(), Stop> {
+        let call = &fire.call;
+        let Some(Binding::Movement(target)) = scope.resolve(&call.callee) else {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{}' is not a function a fire can start — the checker should have caught this", call.callee),
+            )));
+        };
+        if !self.input.dry_run && !self.serves("runs.fire") {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_FIRE_UNSERVED",
+                format!("`fire {}(…)` asks the host to start a run, and this host starts none (it serves no runs.fire)", target.name),
+            )));
+        }
+        let (declaration, _) = self.declaration(&target)?;
+        let evaluated = self.argument_bindings(call, &declaration, &target.file, scope, at, &format!("{path}/call")).await?;
+        let arguments = crate::call::in_declared_order(&declaration, &evaluated)?;
+        let function = target.name.clone();
+        let run = if self.input.dry_run {
+            None
+        } else {
+            let args = arguments
+                .iter()
+                .map(|(_, binding)| crate::park::serialize_standing_alone(self, binding).map(|descriptor| crate::env::encode_plain(&descriptor)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Stop::Thrown)?;
+            let callee = host::runs::Callee {
+                file: match &target.file {
+                    crate::program::DeclaringFile::Root => None,
+                    crate::program::DeclaringFile::Library(path) => Some(path.as_str()),
+                },
+                function: &function,
+                // A file's own functions are bound in its scope as declared
+                // in it; any other file's, only by an import.
+                imported: target.file != scope.written_in(),
+            };
+            let answer = self.ask(host::runs::fire(self.segment(), &callee, args, &at.encode())).await.map_err(Stop::Thrown)?;
+            match host::runs::fire_answer(answer.as_ref()) {
+                Some(Fired::Started(run)) => Some(run),
+                Some(Fired::Refused { refusal, message }) => {
+                    let code = match refusal {
+                        Refusal::Cap => "MOVENG_FIRE_CAP",
+                        Refusal::Missing => "MOVENG_FIRE_MISSING",
+                        Refusal::Misfit => "MOVENG_FIRE_MISFIT",
+                    };
+                    return Err(Stop::Thrown(Failure::engine(code, message)));
+                }
+                None => {
+                    let got = answer.as_ref().map_or(Js::Undefined, crate::env::js_of_json);
+                    return Err(Stop::Thrown(Failure::host_answer("runs.fire", "{ run } or { refused: \"cap\" | \"missing\" | \"misfit\", message }", &got)));
+                }
+            }
+        };
+        self.record_with(|recorder| TraceEntry::Fired {
+            function,
+            run,
+            arguments: recorder.args(&arguments).map(|named| named.into_iter().map(|(_, value)| value).collect()),
+        });
+        Ok(())
+    }
+}
+
+/// Why a fire does not start its run; the text is the message for the
+/// author.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FireRefusal {
+    /// The function is not there to fire: gone, no longer exported to the
+    /// file that fired it, or in a file that does not parse.
+    Missing(String),
+    /// The function is there, and the arguments do not fit its parameters.
+    Misfit(String),
+}
+
+/// The function a fire names, in the file that declares it.
+pub struct FireTarget<'a> {
+    /// The current text of the file that declares the function.
+    pub source: &'a str,
+    pub function: &'a str,
+    /// The fire came from another file, which reaches only what is exported.
+    pub exported: bool,
+}
+
+/// Whether `args` (one saved descriptor per parameter, in order) fit the
+/// top level function `target` names, as its file declares it now.
+pub fn fire_fits(target: &FireTarget, catalog: &CatalogSnapshot, args: &[Json]) -> Result<(), FireRefusal> {
+    let name = target.function;
+    // The text from outside, in the form the parser reads, as a library's is.
+    let program = movement_parser::stmt::parse_program(&form_of_text(target.source), false)
+        .map_err(|e| FireRefusal::Missing(format!("{name}'s file does not parse: {}", e.message)))?;
+    let declared = |handler: bool| {
+        program.statements.iter().find_map(|s| match s {
+            Statement::Movement(m) if m.name == name && m.listen_handler == handler => Some(m),
+            _ => None,
+        })
+    };
+    let Some(function) = declared(false) else {
+        return Err(FireRefusal::Missing(match declared(true) {
+            Some(_) => format!("there is no function {name} in its file (a listen's own block is fired only by that listen)"),
+            None => format!("there is no function {name} in its file"),
+        }));
+    };
+    if target.exported && function.exported != Some(true) {
+        return Err(FireRefusal::Missing(format!("{name} is no longer exported from its file")));
+    }
+    if function.params.len() != args.len() {
+        return Err(FireRefusal::Misfit(format!("{name} takes {} arguments, and {} arrived", function.params.len(), args.len())));
+    }
+    let link = movement_checker::families::imports::link_imports(&program, catalog);
+    let file = DeclaringFile::of(&program, &link, catalog);
+    // What a record argument stands for is the checker's to say: the
+    // parameters as it types them where they are declared, which a call's
+    // arguments are held to.
+    let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+    let Some(checked) = function_params(&program, catalog, options, name) else {
+        return Err(FireRefusal::Misfit(format!("{name}'s parameters cannot be judged: the checker finds no function {name} in its file")));
+    };
+    for ((param, checked), arg) in function.params.iter().zip(&checked).zip(args) {
+        let at = format!("{name}'s parameter `{}`", param.name);
+        if let Some(problem) = judge_parameter(&file, param, checked.plane.pos.as_deref(), arg, &at) {
+            return Err(FireRefusal::Misfit(problem));
+        }
+    }
+    Ok(())
+}
+
+/// `checked`: the record the checker types the parameter as taking, if one.
+fn judge_parameter(file: &DeclaringFile<'_>, param: &MovementParam, checked: Option<&Position>, arg: &Json, at: &str) -> Option<String> {
+    // The checker refuses an untyped parameter on a function a fire can name.
+    let Some(declared) = &param.type_ else {
+        return Some(format!("{at} has no type to judge what arrived by"));
+    };
+    let Ok(descriptor) = crate::env::decode(arg) else {
+        return Some(format!("{at} arrived in a form this engine cannot read"));
+    };
+    file.wanted(declared, checked).misfit(&Arrived::of_binding(&descriptor), at, file.catalog)
+}
+
+/// The file that declares the function, as its parameters' types read in
+/// it: its nodes and option sets, the nodes it imports from the project's
+/// other files as the checker links them, and the systems its connections
+/// connect.
+struct DeclaringFile<'p> {
+    program: &'p Program,
+    scope: FileScope<'p>,
+    link: &'p ProgramLink,
+    /// Each file the link reached, by its path.
+    scopes: HashMap<String, FileScope<'p>>,
+    catalog: &'p CatalogSnapshot,
+    /// An import's alias to the name it imports (adapters, credentials).
+    originals: HashMap<String, String>,
+}
+
+impl<'p> DeclaringFile<'p> {
+    fn of(program: &'p Program, link: &'p ProgramLink, catalog: &'p CatalogSnapshot) -> DeclaringFile<'p> {
+        let mut originals = HashMap::new();
+        for statement in &program.statements {
+            if let Statement::Import(import) = statement
+                && matches!(import.source, ImportSource::Builtin { .. })
+            {
+                for name in &import.names {
+                    if let Some(alias) = &name.alias {
+                        originals.insert(alias.clone(), name.name.clone());
+                    }
+                }
+            }
+        }
+        let scopes = link.files.iter().map(|(path, linked)| (path.clone(), FileScope::of(&linked.program))).collect();
+        DeclaringFile { program, scope: FileScope::of(program), link, scopes, catalog, originals }
+    }
+
+    /// Why the node `name`, as `file` reads it (None: the declaring file),
+    /// cannot be judged in full; None when it and every base it extends
+    /// resolve. A base left unresolved would drop its fields from the
+    /// judgement without a word.
+    fn unresolved_node(&self, name: &str, file: Option<&str>, depth: usize) -> Option<String> {
+        let (program, linked) = match file {
+            None => (self.program, &self.link.imports),
+            Some(path) => match self.link.files.get(path) {
+                Some(library) => (&library.program, &library.imports),
+                None => return Some(format!("\"{path}\" does not read")),
+            },
+        };
+        let declared = program.statements.iter().find_map(|s| match s {
+            Statement::Shape(shape) if shape.name == name => Some(shape),
+            _ => None,
+        });
+        if let Some(shape) = declared {
+            let base = &shape.extends.as_ref()?.name;
+            if depth >= 16 {
+                return Some(format!("extends `{base}` through a chain of bases that does not end"));
+            }
+            return self.unresolved_node(base, file, depth + 1).map(|reason| format!("extends `{base}`, which {reason}"));
+        }
+        match linked.get(name) {
+            Some(export) if export.is_movement => Some(format!("{} imports from \"{}\", where it is a function", named(file), export.file)),
+            Some(export) => self.unresolved_node(&export.name, Some(&export.file), depth + 1),
+            None => Some(self.import_failure(name, file).unwrap_or_else(|| format!("{} does not declare", named(file)))),
+        }
+    }
+
+    /// Why `file`'s import of `name` did not link, as the checker's linker
+    /// would refuse it; None when `file` does not import `name`.
+    fn import_failure(&self, name: &str, file: Option<&str>) -> Option<String> {
+        let scope = match file {
+            None => &self.scope,
+            Some(path) => self.scopes.get(path)?,
+        };
+        let (path, original) = scope.imported(name)?;
+        let from = format!("{} imports from \"{path}\"", named(file));
+        let source = self.catalog.files.as_ref().and_then(|files| files.get(path));
+        Some(match (source, self.link.files.get(path)) {
+            (None, _) => format!("{from}, and there is no file \"{path}\""),
+            (Some(source), None) => match movement_parser::stmt::parse_program(&form_of_text(&source.source), false) {
+                Err(e) => format!("{from}, and \"{path}\" does not parse: {}", e.message),
+                Ok(_) => format!("{from}, and \"{path}\" does not read"),
+            },
+            (Some(_), Some(library)) => {
+                let declares = library.program.statements.iter().any(|s| match s {
+                    Statement::Movement(m) => m.name == original && !m.listen_handler,
+                    Statement::Shape(shape) => shape.name == original,
+                    Statement::Type(declaration) => declaration.name == original,
+                    Statement::Assign(assign) => assign.name == original,
+                    _ => false,
+                });
+                match declares {
+                    true => format!("{from}, and \"{path}\" does not export `{original}`"),
+                    false => format!("{from}, and \"{path}\" does not declare `{original}`"),
+                }
+            }
+        })
+    }
+
+    /// `checked`: the record the checker types the whole parameter as taking.
+    fn wanted(&self, declared: &ParamTypeRef, checked: Option<&Position>) -> Wanted {
+        match declared {
+            ParamTypeRef::Name(type_ref) if type_ref.hops_raw.is_some() => self.wanted_record(&[type_ref], checked),
+            ParamTypeRef::Name(type_ref) => self.wanted_name(&type_ref.graph, checked),
+            ParamTypeRef::Value(value) => self.wanted_value(value),
+            // A record is held to the union whole, as the checker holds a
+            // call's argument; a value, to the nodes among its members.
+            ParamTypeRef::Union(union) => {
+                let records: Vec<&TypeRef> = union.members.iter().filter(|member| member.hops_raw.is_some()).collect();
+                let nodes = union.members.iter().filter(|member| member.hops_raw.is_none()).map(|member| self.wanted_name(&member.graph, None));
+                let record = (!records.is_empty()).then(|| self.wanted_record(&records, checked));
+                Wanted::AnyOf(record.into_iter().chain(nodes).collect())
+            }
+        }
+    }
+
+    fn wanted_value(&self, value: &ValueType) -> Wanted {
+        match value {
+            ValueType::Name { name, .. } => self.wanted_name(name, None),
+            ValueType::List { of, .. } => Wanted::List(Box::new(self.wanted_value(of))),
+            ValueType::Record { keys, .. } => Wanted::Object(keys.iter().map(|key| self.wanted_key(key)).collect()),
+            ValueType::Closure { .. } => Wanted::Unjudged("takes a function, which no fire can hand to a new run".into()),
+            // A brand narrows the type for the checker; the value is its base's.
+            ValueType::Branded { of, .. } => self.wanted_value(of),
+        }
+    }
+
+    fn wanted_key(&self, key: &ValueTypeKey) -> (String, bool, Wanted) {
+        (key.name.clone(), key.optional == Some(true), self.wanted_value(&key.type_))
+    }
+
+    /// A type named on its own: a scalar, a file, an option set or a node;
+    /// `checked`, the node as the checker types it, where a record of a
+    /// system may stand for it.
+    fn wanted_name(&self, written: &str, checked: Option<&Position>) -> Wanted {
+        let name = written.trim().trim_matches('`');
+        match name {
+            "file" => Wanted::File,
+            "text" | "date" | "datetime" | "number" | "boolean" | "json" => Wanted::Value(ValueKind::of(name, &HashMap::new())),
+            _ => match self.scope.options(name) {
+                Some(options) => Wanted::Value(ValueKind::OneOf(options.to_vec())),
+                None => match self.unresolved_node(name, None, 0) {
+                    Some(reason) => Wanted::Unjudged(format!("takes `{name}`, which {reason}")),
+                    None => match DeclaredPayload::of(name, &self.scope, &self.scopes) {
+                        Some(node) => Wanted::Node(node, checked.cloned()),
+                        None => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
+                    },
+                },
+            },
+        }
+    }
+
+    /// A record of one of `written`'s types, which the checker types as
+    /// `checked`: each system it may be on, by the connection the declaring
+    /// file names it with.
+    fn wanted_record(&self, written: &[&TypeRef], checked: Option<&Position>) -> Wanted {
+        let Some(param) = checked else {
+            let unconnected = written.iter().find_map(|type_ref| self.system_of(&type_ref.graph).err().map(|reason| (type_ref, reason)));
+            return Wanted::Unjudged(match unconnected {
+                Some((type_ref, reason)) => format!("takes a record of `{}`, which {reason}", type_ref.graph),
+                None => format!("takes {}, which the checker types as no record", written.iter().map(|t| format!("<{}{}>", t.graph, t.hops_raw.as_deref().unwrap_or(""))).collect::<Vec<_>>().join(" | ")),
+            });
+        };
+        let mut systems: Vec<(InstanceRef, System)> = Vec::new();
+        for instance in connected_instances(param) {
+            match self.system_of(&instance.name) {
+                Ok(system) => systems.push((instance, system)),
+                Err(reason) => return Wanted::Unjudged(format!("takes a record of `{}`, which {reason}", instance.name)),
+            }
+        }
+        Wanted::Record { param: param.clone(), systems }
+    }
+
+    /// The system the declaring file's connection `connection` connects, or
+    /// why it connects none.
+    fn system_of(&self, connection: &str) -> Result<System, String> {
+        let constructed = self.program.statements.iter().find_map(|s| match s {
+            Statement::Assign(assign) if assign.name == connection => match &assign.value {
+                RValue::Construct { construct } => Some(construct),
+                _ => None,
+            },
+            _ => None,
+        });
+        let original = |local: &str| self.originals.get(local).cloned().unwrap_or_else(|| local.to_string());
+        match constructed {
+            Some(construct) => {
+                let instance = crate::run::instance_binding_of(self.catalog, connection, construct, &original);
+                Ok(System::of(&instance.adapter_slug, instance.credential_name.as_deref(), &instance.construction_config))
+            }
+            None if movement_parser::version::RUN_HOST_UNITS.contains(&connection) => Ok(System::of(connection, None, &[])),
+            // A file exports only its functions and nodes, so a connection
+            // its file imports never links as one.
+            None => Err(match self.link.imports.get(connection) {
+                Some(export) => format!("its file imports from \"{}\", where it is a {}", export.file, if export.is_movement { "function" } else { "node" }),
+                None => self.import_failure(connection, None).unwrap_or_else(|| "its file does not connect".into()),
+            }),
+        }
+    }
+}
+
+/// The connections a record the checker typed may be on, each once; a
+/// declared node's own instance belongs to no system and is not one.
+fn connected_instances(position: &Position) -> Vec<InstanceRef> {
+    let mut found: Vec<InstanceRef> = Vec::new();
+    let mut add = |instance: &InstanceRef| {
+        if instance.declared.is_none() && !found.iter().any(|known| std::rc::Rc::ptr_eq(known, instance)) {
+            found.push(instance.clone());
+        }
+    };
+    match position {
+        Position::Meta { instance } => add(instance),
+        Position::Position(record) => add(&record.instance),
+        Position::Union(union) => add(&union.instance),
+        Position::Handle(handle) => add(&handle.instance),
+        Position::MaybeEmpty(of) => connected_instances(of).iter().for_each(&mut add),
+        Position::OneOf(members) => members.iter().flat_map(connected_instances).for_each(|instance| add(&instance)),
+        Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => {}
+    }
+    found
+}
+
+/// A file as a message names it.
+fn named(file: Option<&str>) -> String {
+    match file {
+        None => "its file".into(),
+        Some(path) => format!("\"{path}\""),
+    }
+}
+
+/// The system a connection connects: its adapter, its credential, and its
+/// construction's other arguments (a rehearsal's `dry_run` aside), as one
+/// run shares a read between two connections to it (crate::traverse
+/// `instance_read`). Never the connection's name.
+#[derive(Debug, PartialEq)]
+struct System {
+    adapter: String,
+    credential: Option<String>,
+    construction: BTreeMap<String, String>,
+}
+
+impl System {
+    fn of(adapter: &str, credential: Option<&str>, construction: &[(String, String)]) -> System {
+        System {
+            adapter: adapter.to_string(),
+            credential: credential.map(str::to_string),
+            construction: construction.iter().filter(|(k, _)| k != "dry_run").map(|(k, v)| (k.clone(), crate::write::unquote_construction_arg(v))).collect(),
+        }
+    }
+
+    /// A saved instance identity (`InstanceIdentityDescriptor`).
+    fn of_identity(identity: &Js) -> Option<System> {
+        let adapter = text(at(identity, "adapterSlug"))?;
+        let construction: Vec<(String, String)> = pairs(at(identity, "constructionConfig")).iter().filter_map(|(k, v)| Some((k.clone(), text(Some(v))?.to_string()))).collect();
+        Some(System::of(adapter, text(at(identity, "credentialName")), &construction))
+    }
+}
+
+/// What a parameter's declared type takes.
+enum Wanted {
+    Value(ValueKind),
+    File,
+    /// A node; the checker's typing of it, where the node is the whole
+    /// parameter (a system's record then stands for it by its structure).
+    Node(DeclaredPayload, Option<Position>),
+    /// A record the checker types as `param`, on one of `systems`.
+    Record { param: Position, systems: Vec<(InstanceRef, System)> },
+    List(Box<Wanted>),
+    /// Each key: its name, whether it may be left out, and what it takes.
+    Object(Vec<(String, bool, Wanted)>),
+    AnyOf(Vec<Wanted>),
+    /// A type no argument can be judged to fit, and why.
+    Unjudged(String),
+}
+
+impl Wanted {
+    fn describe(&self) -> String {
+        match self {
+            Wanted::Value(kind) => kind.describe(),
+            Wanted::File => "a file".into(),
+            Wanted::Node(node, _) => format!("a {}", node.name),
+            Wanted::Record { param, systems } => {
+                let connections: Vec<String> = systems.iter().map(|(instance, _)| format!("`{}`", instance.name)).collect();
+                format!("a {} record of {}", describe_position(param), connections.join(" or "))
+            }
+            Wanted::List(_) => "a list".into(),
+            Wanted::Object(_) => "an object".into(),
+            Wanted::AnyOf(members) => members.iter().map(Wanted::describe).collect::<Vec<_>>().join(" or "),
+            Wanted::Unjudged(_) => "a value no fire can judge".into(),
+        }
+    }
+
+    /// Why `arrived` does not fit, as a sentence about `at`; None when it fits.
+    fn misfit(&self, arrived: &Arrived, at: &str, catalog: &CatalogSnapshot) -> Option<String> {
+        let mismatch = |what: String| Some(format!("{at} takes {}, and {what} arrived", self.describe()));
+        match (self, arrived) {
+            (Wanted::Unjudged(reason), _) => Some(format!("{at} {reason}")),
+            (Wanted::AnyOf(members), _) if members.iter().any(|member| member.misfit(arrived, at, catalog).is_none()) => None,
+            (Wanted::AnyOf(_), _) => mismatch(arrived.describe()),
+            (_, Arrived::Data(Json::Null)) if !matches!(self, Wanted::Value(ValueKind::Any)) => mismatch("no value".into()),
+            (Wanted::Value(kind), Arrived::Data(value)) if kind.fits(value) => None,
+            (Wanted::Value(ValueKind::OneOf(_)), Arrived::Data(Json::String(option))) => mismatch(Json::String(option.clone()).to_string()),
+            (Wanted::File, Arrived::File) => None,
+            (Wanted::Node(node, _), Arrived::Data(value)) => {
+                let misfits = node.misfits(value);
+                (!misfits.is_empty()).then(|| format!("{at} takes a {}, and what arrived does not fit it: {}", node.name, misfits.join("; ")))
+            }
+            // A system's record stands for a node by its structure, as the
+            // checker holds a call's argument to a declared node.
+            (Wanted::Node(node, Some(param)), Arrived::Record { identity, record_type, .. }) => {
+                let named = arrived.describe();
+                let Some(record_type) = record_type else { return mismatch(format!("{named} that names no type")) };
+                let Some(identity) = identity else { return mismatch(format!("{named} that names no system")) };
+                let instance = match crate::resume::instance_of_identity(catalog, identity) {
+                    Ok(instance) => instance,
+                    Err(why) => return Some(format!("{at} takes a {}, and {named} arrived whose system cannot be read: {why}", node.name)),
+                };
+                let Some(schema) = instance.schema else { return Some(format!("{at} takes a {}, and {named} arrived of a system the catalog describes no schema for", node.name)) };
+                let arrived = Position::record(std::rc::Rc::new(Instance { name: instance.name, schema: std::rc::Rc::new(schema), declared: None, adapter: Some(instance.adapter_slug), address: None }), record_type.clone());
+                match record_arg_fit(&arrived, param) {
+                    Some(Ok(())) => None,
+                    Some(Err(RecordMisfit::Declared { misfit, .. } | RecordMisfit::Shape(misfit))) => Some(format!("{at} takes a {}, and {named} arrived: {misfit}", node.name)),
+                    Some(Err(RecordMisfit::Position)) => mismatch(named),
+                    None => Some(format!("{at} takes a {}, and whether {named} stands for it cannot be judged", node.name)),
+                }
+            }
+            (Wanted::Record { param, systems }, Arrived::Record { system, record_type, .. }) => {
+                let named = arrived.describe();
+                let Some(system) = system else { return mismatch(format!("{named} that names no system")) };
+                let on: Vec<&InstanceRef> = systems.iter().filter(|(_, connected)| connected == system).map(|(instance, _)| instance).collect();
+                if on.is_empty() {
+                    return mismatch(format!("{named} of another system"));
+                }
+                let Some(record_type) = record_type else { return mismatch(format!("{named} that names no type")) };
+                // The record is the system's, so the checker's own
+                // connection to it stands for the one it was read through.
+                let fits: Vec<Option<Result<(), RecordMisfit>>> = on.iter().map(|instance| record_arg_fit(&Position::record((*instance).clone(), record_type.clone()), param)).collect();
+                if fits.iter().any(|fit| matches!(fit, Some(Ok(())))) {
+                    None
+                } else if fits.iter().any(Option::is_none) {
+                    Some(format!("{at} takes {}, and whether {named} stands for it cannot be judged", self.describe()))
+                } else {
+                    mismatch(named)
+                }
+            }
+            (Wanted::List(of), Arrived::Data(Json::Array(list))) => list.iter().enumerate().find_map(|(i, item)| of.misfit(&Arrived::Data(item.clone()), &format!("{at}, item {i},"), catalog)),
+            (Wanted::List(of), Arrived::List(list)) => list.iter().enumerate().find_map(|(i, item)| of.misfit(item, &format!("{at}, item {i},"), catalog)),
+            (Wanted::Object(keys), Arrived::Data(Json::Object(object))) => {
+                let entries: Vec<(String, Arrived)> = object.iter().map(|(k, v)| (k.clone(), Arrived::Data(v.clone()))).collect();
+                object_misfit(keys, &entries, at, catalog)
+            }
+            (Wanted::Object(keys), Arrived::Map(entries)) => object_misfit(keys, entries, at, catalog),
+            _ => mismatch(arrived.describe()),
+        }
+    }
+}
+
+fn object_misfit(keys: &[(String, bool, Wanted)], entries: &[(String, Arrived)], at: &str, catalog: &CatalogSnapshot) -> Option<String> {
+    keys.iter().find_map(|(name, optional, wanted)| {
+        let value = entries.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+        match value {
+            None | Some(Arrived::Data(Json::Null)) if *optional => None,
+            None => wanted.misfit(&Arrived::Data(Json::Null), &format!("{at}, key `{name}`,"), catalog),
+            Some(value) => wanted.misfit(value, &format!("{at}, key `{name}`,"), catalog),
+        }
+    })
+}
+
+/// What a saved descriptor holds, as far as a type judges it.
+enum Arrived {
+    Data(Json),
+    /// A record of a connected system; `system` None when the descriptor
+    /// does not say which, and `identity` the saved identity it was read by.
+    Record { system: Option<System>, identity: Option<Js>, record_type: Option<String> },
+    File,
+    List(Vec<Arrived>),
+    Map(Vec<(String, Arrived)>),
+    /// Anything a parameter never takes, as a misfit names it.
+    Other(String),
+}
+
+impl Arrived {
+    /// A `BindingDescriptor`.
+    fn of_binding(descriptor: &Js) -> Arrived {
+        let data = |value: Option<&Js>| Arrived::Data(value.map_or(Json::Null, crate::env::json_of_js));
+        match text(at(descriptor, "kind")) {
+            Some("value") => data(at(descriptor, "value")),
+            Some("recordValue") => Arrived::of_value(at(descriptor, "value")),
+            Some("sourcePosition") => Arrived::record(at(descriptor, "read").and_then(|read| at(read, "instance")), text(at(descriptor, "position").and_then(|p| at(p, "recordType")))),
+            Some("handle") => Arrived::record(at(descriptor, "graph").and_then(|graph| at(graph, "instance")), text(at(descriptor, "targetType"))),
+            // A node's own fields are data: what a node type judges.
+            Some("nodePosition" | "shapePosition") => data(at(descriptor, "fields")),
+            Some("extractRoot" | "extractPosition") => data(at(descriptor, "emission").and_then(|e| at(e, "fields"))),
+            Some(kind) => Arrived::Other(format!("a {kind}")),
+            None => Arrived::Other("a descriptor of no kind".into()),
+        }
+    }
+
+    fn record(identity: Option<&Js>, record_type: Option<&str>) -> Arrived {
+        Arrived::Record { system: identity.and_then(System::of_identity), identity: identity.cloned(), record_type: record_type.map(str::to_string) }
+    }
+
+    /// A `ValueDescriptor`: a `recordValue`'s value, member by member.
+    fn of_value(descriptor: Option<&Js>) -> Arrived {
+        let Some(descriptor) = descriptor else { return Arrived::Data(Json::Null) };
+        match text(at(descriptor, "kind")) {
+            Some("data") => Arrived::Data(at(descriptor, "value").map_or(Json::Null, crate::env::json_of_js)),
+            Some("record") => at(descriptor, "binding").map_or(Arrived::Other("a record of no kind".into()), Arrived::of_binding),
+            Some("file") => Arrived::File,
+            Some("list") => Arrived::List(items(at(descriptor, "of")).iter().map(|item| Arrived::of_value(Some(item))).collect()),
+            Some("map") => Arrived::Map(pairs(at(descriptor, "of")).iter().map(|(k, v)| (k.clone(), Arrived::of_value(Some(v)))).collect()),
+            Some(kind) => Arrived::Other(format!("a {kind}")),
+            None => Arrived::Other("a value of no kind".into()),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Arrived::Data(Json::Null) => "no value".into(),
+            Arrived::Data(value) => json_kind(value).into(),
+            Arrived::Record { record_type: Some(record_type), .. } => format!("a {record_type} record"),
+            Arrived::Record { record_type: None, .. } => "a record".into(),
+            Arrived::File => "a file".into(),
+            Arrived::List(_) => "a list".into(),
+            Arrived::Map(_) => "an object".into(),
+            Arrived::Other(what) => what.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::bindings::{Binding, InstanceBinding, Landed, Position};
+    use crate::env::{self, ValueBinding};
+    use crate::js::Js;
+
+    const CATALOG: &str = r#"{
+      "adapters": { "chat": {
+        "constructionArgs": [{ "kind": "credential", "name": "credentials", "required": true }],
+        "schemas": { "": {
+          "positions": {
+            "Company": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "Deal" } } },
+            "Deal": { "properties": { "Name": "text" }, "edges": {} },
+            "Channel": { "properties": { "Topic": "text" }, "edges": {} }
+          },
+          "unions": { "Party": ["Company", "Deal"] },
+          "collections": { "Channels": { "target": "Channel" }, "Companies": { "target": "Company" }, "Parties": { "target": "Party" } },
+          "writableRoots": {}
+        } }
+      } },
+      "credentials": { "team": { "adapters": ["chat"] }, "other": { "adapters": ["chat"] } },
+      "plugins": {}
+    }"#;
+
+    fn catalog() -> CatalogSnapshot {
+        catalog_with(&[])
+    }
+
+    /// The catalog with the project's files, by path, as the host holds them;
+    /// `chat`'s one schema is what each credential reaches.
+    fn catalog_with(files: &[(&str, &str)]) -> CatalogSnapshot {
+        let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+        let schema = catalog["adapters"]["chat"]["schemas"][""].clone();
+        catalog["adapters"]["chat"]["schemas"] = json!({ "team": schema, "other": schema });
+        catalog["files"] = files.iter().map(|(path, source)| (path.to_string(), json!({ "source": source }))).collect::<serde_json::Map<_, _>>().into();
+        CatalogSnapshot::load(&catalog.to_string()).unwrap()
+    }
+
+    fn fits_with(files: &[(&str, &str)], source: &str, function: &str, args: &[Json]) -> Result<(), FireRefusal> {
+        fire_fits(&FireTarget { source, function, exported: false }, &catalog_with(files), args)
+    }
+
+    fn object(pairs: Json) -> Json {
+        value(env::decode(&json!(["o", pairs])).unwrap())
+    }
+
+    const TYPES: &str = "type Stage = <\"A\" | \"B\">\nexport node Charge {\n  id: <text>\n}\nexport node Payment extends Charge {\n  amount: <number>\n  stage: <Stage>\n}\n";
+
+    /// A descriptor as a park writes it: the engine's own serialiser, so
+    /// these cases cannot drift from the saved form.
+    fn saved(binding: Binding) -> Json {
+        crate::run::with_bare_run("", |run| env::encode_plain(&crate::park::serialize_alone(run, &binding).unwrap()))
+    }
+
+    fn value(value: Js) -> Json {
+        saved(Binding::Value(ValueBinding { value, trail: None, many: false }))
+    }
+
+    /// A `record_type` record read off `chat` through the credential
+    /// `credential`, by a connection the firing file calls `connection`.
+    fn record(connection: &str, credential: &str, record_type: &str) -> Json {
+        let graph = Rc::new(InstanceBinding {
+            name: connection.into(),
+            adapter_slug: "chat".into(),
+            credential_name: Some(credential.into()),
+            construction_config: Vec::new(),
+            schema: None,
+        });
+        let read = Rc::new(crate::traverse::Read {
+            instance: crate::host::Instance { id: "i1".into(), methods: Rc::new(Vec::new()) },
+            adapter_type: "chat".into(),
+            graph,
+            start_surface_type: None,
+            incoming: false,
+            edge_properties: false,
+            streams: false,
+            raw: false,
+        });
+        let position = Position::stable("chat", Some(record_type.into()), "r1".into(), Js::Undefined).to_js();
+        saved(Binding::Landed(Rc::new(Landed::new(position, None, read))))
+    }
+
+    fn fits(source: &str, function: &str, args: &[Json]) -> Result<(), FireRefusal> {
+        fire_fits(&FireTarget { source, function, exported: false }, &catalog(), args)
+    }
+
+    fn misfit(result: Result<(), FireRefusal>) -> String {
+        match result {
+            Err(FireRefusal::Misfit(message)) => message,
+            other => panic!("not a misfit: {other:?}"),
+        }
+    }
+
+    fn missing(result: Result<(), FireRefusal>) -> String {
+        match result {
+            Err(FireRefusal::Missing(message)) => message,
+            other => panic!("not missing: {other:?}"),
+        }
+    }
+
+    const CHAT: &str = "import { chat } from adapters\nimport { team } from credentials\n";
+
+    #[test]
+    fn a_function_that_is_gone_is_missing() {
+        let message = missing(fits("function Other(a: <text>) {\n}\n", "Decide", &[value(Js::str("x"))]));
+        assert_eq!(message, "there is no function Decide in its file");
+    }
+
+    #[test]
+    fn a_listen_block_is_missing() {
+        let source = format!("{CHAT}c = connect chat using team\nlisten to c-[:Company]-> fire Decide {{\n}}\n");
+        let message = missing(fits(&source, "Decide", &[record("c", "team", "Company")]));
+        assert_eq!(message, "there is no function Decide in its file (a listen's own block is fired only by that listen)");
+    }
+
+    #[test]
+    fn a_text_that_does_not_parse_is_missing() {
+        let message = missing(fits("function (", "Decide", &[]));
+        assert!(message.starts_with("Decide's file does not parse: "), "{message}");
+    }
+
+    #[test]
+    fn too_few_arguments_misfit() {
+        let message = misfit(fits("function Decide(a: <text>, b: <text>) {\n}\n", "Decide", &[value(Js::str("x"))]));
+        assert_eq!(message, "Decide takes 2 arguments, and 1 arrived");
+    }
+
+    #[test]
+    fn text_fits_text() {
+        assert_eq!(fits("function Decide(a: <text>) {\n}\n", "Decide", &[value(Js::str("x"))]), Ok(()));
+    }
+
+    #[test]
+    fn text_does_not_fit_number() {
+        let message = misfit(fits("function Decide(n: <number>) {\n}\n", "Decide", &[value(Js::str("x"))]));
+        assert_eq!(message, "Decide's parameter `n` takes a number, and text arrived");
+    }
+
+    #[test]
+    fn an_option_outside_the_declared_set_misfits() {
+        let source = "type Stage = <\"A\" | \"B\">\nfunction Decide(s: <Stage>) {\n}\n";
+        assert_eq!(fits(source, "Decide", &[value(Js::str("A"))]), Ok(()));
+        let message = misfit(fits(source, "Decide", &[value(Js::str("Qualified"))]));
+        assert_eq!(message, "Decide's parameter `s` takes one of \"A\", \"B\", and \"Qualified\" arrived");
+    }
+
+    #[test]
+    fn an_absent_value_misfits_a_required_parameter() {
+        let message = misfit(fits("function Decide(a: <text>) {\n}\n", "Decide", &[value(Js::Null)]));
+        assert_eq!(message, "Decide's parameter `a` takes text, and no value arrived");
+    }
+
+    #[test]
+    fn a_record_fits_its_own_type_and_no_other() {
+        let source = format!("{CHAT}crm = connect chat using team\nfunction Decide(c: <crm-[:Company]->>) {{\n}}\n");
+        assert_eq!(fits(&source, "Decide", &[record("crm", "team", "Company")]), Ok(()));
+        let message = misfit(fits(&source, "Decide", &[record("crm", "team", "Deal")]));
+        assert_eq!(message, "Decide's parameter `c` takes a Company record of `crm`, and a Deal record arrived");
+    }
+
+    #[test]
+    fn a_record_fits_another_files_connection_to_the_same_system() {
+        let library = format!("{CHAT}c = connect chat using team\nexport function Decide(company: <c-[:Company]->>) {{\n}}\n");
+        let fired = |connection: &str, credential: &str| fire_fits(&FireTarget { source: &library, function: "Decide", exported: true }, &catalog(), &[record(connection, credential, "Company")]);
+        assert_eq!(fired("crm", "team"), Ok(()), "the caller's `crm` and the library's `c` connect one system");
+        let message = misfit(fired("c", "other"));
+        assert_eq!(message, "Decide's parameter `company` takes a Company record of `c`, and a Company record of another system arrived");
+    }
+
+    #[test]
+    fn a_function_no_longer_exported_is_missing_from_outside() {
+        let source = "function Decide(a: <text>) {\n}\n";
+        let from = |exported: bool| fire_fits(&FireTarget { source, function: "Decide", exported }, &catalog(), &[value(Js::str("x"))]);
+        assert_eq!(missing(from(true)), "Decide is no longer exported from its file");
+        assert_eq!(from(false), Ok(()));
+    }
+
+    #[test]
+    fn a_node_list_and_object_are_judged_by_what_they_hold() {
+        let source = "node Payment {\n  id: <text>\n  amount: <number>\n}\nfunction Decide(p: <Payment>, tags: <text[]>, o: <{ n: number, note?: text }>) {\n}\n";
+        let payment = || value(env::decode(&json!(["o", [["id", "p1"], ["amount", 3]]])).unwrap());
+        let tags = |items: Json| value(env::decode(&json!(["l", items])).unwrap());
+        let object = || value(env::decode(&json!(["o", [["n", 1]]])).unwrap());
+        assert_eq!(fits(source, "Decide", &[payment(), tags(json!(["a", "b"])), object()]), Ok(()));
+        let message = misfit(fits(source, "Decide", &[value(env::decode(&json!(["o", [["id", "p1"]]])).unwrap()), tags(json!(["a"])), object()]));
+        assert_eq!(message, "Decide's parameter `p` takes a Payment, and what arrived does not fit it: `amount` is missing (a number)");
+        let message = misfit(fits(source, "Decide", &[payment(), tags(json!(["a", 2])), object()]));
+        assert_eq!(message, "Decide's parameter `tags`, item 1, takes text, and a number arrived");
+        let message = misfit(fits(source, "Decide", &[payment(), tags(json!([])), value(env::decode(&json!(["o", [["note", "x"]]])).unwrap())]));
+        assert_eq!(message, "Decide's parameter `o`, key `n`, takes a number, and no value arrived");
+    }
+
+    #[test]
+    fn a_descriptor_of_an_unexpected_kind_misfits_and_never_panics() {
+        let source = "function Decide(a: <text>) {\n}\n";
+        assert_eq!(misfit(fits(source, "Decide", &[json!({ "kind": "value" })])), "Decide's parameter `a` arrived in a form this engine cannot read");
+        assert_eq!(misfit(fits(source, "Decide", &[json!(["o", [["kind", "closure"]]])])), "Decide's parameter `a` takes text, and a closure arrived");
+        assert_eq!(misfit(fits(source, "Decide", &[json!(7)])), "Decide's parameter `a` takes text, and a descriptor of no kind arrived");
+    }
+
+    #[test]
+    fn a_node_imported_from_another_file_is_judged_by_its_fields_and_its_base() {
+        let source = "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n";
+        let files = [("types", TYPES)];
+        assert_eq!(fits_with(&files, source, "Decide", &[object(json!([["id", "p1"], ["amount", 3], ["stage", "A"]]))]), Ok(()));
+        let message = misfit(fits_with(&files, source, "Decide", &[object(json!([["id", 7], ["amount", "3"], ["stage", "A"]]))]));
+        assert_eq!(message, "Decide's parameter `p` takes a Payment, and what arrived does not fit it: `id` is a number, not text; `amount` is text, not a number");
+    }
+
+    #[test]
+    fn an_option_set_another_file_declares_judges_the_field_of_its_node() {
+        let source = "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n";
+        let message = misfit(fits_with(&[("types", TYPES)], source, "Decide", &[object(json!([["id", "p1"], ["amount", 3], ["stage", "Q"]]))]));
+        assert_eq!(message, "Decide's parameter `p` takes a Payment, and what arrived does not fit it: `stage` is text, not one of \"A\", \"B\"");
+    }
+
+    #[test]
+    fn an_aliased_import_resolves_to_the_name_its_file_declares() {
+        let source = "import { Payment as Paid } from \"types\"\nfunction Decide(p: <Paid>) {\n}\n";
+        let files = [("types", TYPES)];
+        assert_eq!(fits_with(&files, source, "Decide", &[object(json!([["id", "p1"], ["amount", 3], ["stage", "B"]]))]), Ok(()));
+        let message = misfit(fits_with(&files, source, "Decide", &[object(json!([["id", "p1"], ["stage", "B"]]))]));
+        assert_eq!(message, "Decide's parameter `p` takes a Paid, and what arrived does not fit it: `amount` is missing (a number)");
+    }
+
+    #[test]
+    fn a_node_extending_a_base_imported_from_another_file_judges_the_bases_fields() {
+        let source = "import { Charge } from \"types\"\nnode Refund extends Charge {\n  reason: <text>\n}\nfunction Decide(r: <Refund>) {\n}\n";
+        let files = [("types", TYPES)];
+        assert_eq!(fits_with(&files, source, "Decide", &[object(json!([["id", "c1"], ["reason", "late"]]))]), Ok(()));
+        let message = misfit(fits_with(&files, source, "Decide", &[object(json!([["id", 7], ["reason", "late"]]))]));
+        assert_eq!(message, "Decide's parameter `r` takes a Refund, and what arrived does not fit it: `id` is a number, not text");
+    }
+
+    #[test]
+    fn an_import_from_a_file_that_is_not_there_misfits_naming_the_file() {
+        let payment = object(json!([["id", "p1"], ["amount", 3], ["stage", "A"]]));
+        let message = misfit(fits_with(&[], "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n", "Decide", &[payment]));
+        assert_eq!(message, "Decide's parameter `p` takes `Payment`, which its file imports from \"types\", and there is no file \"types\"");
+        let source = "import { Charge } from \"types\"\nnode Refund extends Charge {\n  reason: <text>\n}\nfunction Decide(r: <Refund>) {\n}\n";
+        let message = misfit(fits(source, "Decide", &[object(json!([["id", "c1"], ["reason", "late"]]))]));
+        assert_eq!(message, "Decide's parameter `r` takes `Refund`, which extends `Charge`, which its file imports from \"types\", and there is no file \"types\"");
+    }
+
+    #[test]
+    fn an_import_from_a_file_that_does_not_parse_misfits() {
+        let source = "import { Payment } from \"types\"\nfunction Decide(p: <Payment>) {\n}\n";
+        let message = misfit(fits_with(&[("types", "node {")], source, "Decide", &[object(json!([["id", "p1"]]))]));
+        assert!(message.starts_with("Decide's parameter `p` takes `Payment`, which its file imports from \"types\", and \"types\" does not parse: "), "{message}");
+    }
+
+    #[test]
+    fn a_name_the_other_file_does_not_export_misfits() {
+        // A file exports only its functions and nodes: an option set or a
+        // connection is never another file's to import.
+        let files = [("types", TYPES)];
+        let message = misfit(fits_with(&files, "import { Stage } from \"types\"\nfunction Decide(s: <Stage>) {\n}\n", "Decide", &[value(Js::str("A"))]));
+        assert_eq!(message, "Decide's parameter `s` takes `Stage`, which its file imports from \"types\", and \"types\" does not export `Stage`");
+        let message = misfit(fits_with(&files, "import { Gone } from \"types\"\nfunction Decide(g: <Gone>) {\n}\n", "Decide", &[object(json!([]))]));
+        assert_eq!(message, "Decide's parameter `g` takes `Gone`, which its file imports from \"types\", and \"types\" does not declare `Gone`");
+    }
+
+    #[test]
+    fn a_record_of_a_connection_another_file_makes_misfits() {
+        let library = format!("{CHAT}crm = connect chat using team\nexport node Marker {{\n  id: <text>\n}}\n");
+        let source = "import { crm } from \"lib\"\nfunction Decide(c: <crm-[:Company]->>) {\n}\n";
+        let message = misfit(fits_with(&[("lib", &library)], source, "Decide", &[record("crm", "team", "Company")]));
+        assert_eq!(message, "Decide's parameter `c` takes a record of `crm`, which its file imports from \"lib\", and \"lib\" does not export `crm`");
+    }
+
+    #[test]
+    fn a_record_fits_a_parameter_named_by_its_collection() {
+        let source = format!("{CHAT}c = connect chat using team\nfunction Decide(ch: <c-[:Channels]->>) {{\n}}\n");
+        assert_eq!(fits(&source, "Decide", &[record("c", "team", "Channel")]), Ok(()));
+        let message = misfit(fits(&source, "Decide", &[record("c", "team", "Company")]));
+        assert_eq!(message, "Decide's parameter `ch` takes a Channel record of `c`, and a Company record arrived");
+    }
+
+    #[test]
+    fn a_record_fits_a_node_parameter_structurally() {
+        let source = format!("{CHAT}c = connect chat using team\nnode Named {{\n  Name: <text>\n}}\nfunction Decide(n: <Named>) {{\n}}\n");
+        assert_eq!(fits(&source, "Decide", &[record("c", "team", "Company")]), Ok(()));
+        let message = misfit(fits(&source, "Decide", &[record("c", "team", "Channel")]));
+        assert_eq!(message, "Decide's parameter `n` takes a Named, and a Channel record arrived: it has no `Name`");
+    }
+
+    #[test]
+    fn a_variant_fits_a_union_parameter() {
+        let source = format!("{CHAT}c = connect chat using team\nfunction Decide(p: <c-[:Parties]->>) {{\n}}\n");
+        assert_eq!(fits(&source, "Decide", &[record("c", "team", "Company")]), Ok(()));
+        assert_eq!(fits(&source, "Decide", &[record("c", "team", "Deal")]), Ok(()));
+        let message = misfit(fits(&source, "Decide", &[record("c", "team", "Channel")]));
+        assert_eq!(message, "Decide's parameter `p` takes a Party record of `c`, and a Channel record arrived");
+        // Written as a union of records: a record fits where it fits one.
+        let written = format!("{CHAT}c = connect chat using team\nfunction Decide(p: <c-[:Channels]-> | c-[:Companies]->>) {{\n}}\n");
+        assert_eq!(fits(&written, "Decide", &[record("c", "team", "Channel")]), Ok(()));
+        assert_eq!(fits(&written, "Decide", &[record("c", "team", "Company")]), Ok(()));
+        assert!(misfit(fits(&written, "Decide", &[record("c", "team", "Deal")])).ends_with("and a Deal record arrived"));
+    }
+
+    /// The checker types no record by a walk of two hops (a type's address
+    /// is one hop off its system), and refuses the file: no record is judged
+    /// to fit it, whatever its type.
+    #[test]
+    fn a_two_hop_parameter_type_is_judged_as_the_checker_judges_it() {
+        let source = format!("{CHAT}c = connect chat using team\nfunction Decide(d: <c-[:Companies]->-[:Deals]->>) {{\n}}\n");
+        let program = movement_parser::stmt::parse_program(&source, false).unwrap();
+        let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+        let refused = movement_checker::check_program(&program, &catalog(), options).into_iter().filter(|d| d.is_error()).map(|d| d.message).collect::<Vec<_>>();
+        assert!(refused.iter().any(|m| m.contains("a type's address is one hop off the system")), "{refused:?}");
+        for record_type in ["Deal", "Company"] {
+            let message = misfit(fits(&source, "Decide", &[record("c", "team", record_type)]));
+            assert_eq!(message, "Decide's parameter `d` takes <c-[:Companies]->-[:Deals]->>, which the checker types as no record");
+        }
+    }
+
+    /// The run's source, a Company of `c`, and a record read off it with a
+    /// wait the run opened on its `Deals`.
+    fn off_the_source(run: &crate::run::Run<'_>) -> Binding {
+        let graph = Rc::new(InstanceBinding { name: "c".into(), adapter_slug: "chat".into(), credential_name: Some("team".into()), construction_config: Vec::new(), schema: None });
+        let read = Rc::new(crate::traverse::Read {
+            instance: crate::host::Instance { id: "i1".into(), methods: Rc::new(Vec::new()) },
+            adapter_type: "chat".into(),
+            graph,
+            start_surface_type: None,
+            incoming: false,
+            edge_properties: false,
+            streams: false,
+            raw: false,
+        });
+        let position = Position::stable("chat", Some("Company".into()), "c1".into(), Js::Undefined);
+        *run.source.borrow_mut() = Some(Rc::new(crate::run::Source {
+            instance: read.instance.clone(),
+            adapter_type: "chat".into(),
+            instance_name: "c".into(),
+            position: position.clone(),
+            surface: Js::Undefined,
+            read: read.clone(),
+            address: None,
+        }));
+        let landed = Landed::new(position.to_js(), None, read);
+        landed.waits.borrow_mut().insert("Deals".into(), "wait-1".into());
+        Binding::Landed(Rc::new(landed))
+    }
+
+    /// A fire's argument is written so a new run can stand on it alone: the
+    /// firing run's trigger, and a record read off the trigger's source,
+    /// name the system they belong to (a park leaves that to the run it
+    /// resumes), and neither carries the waits the firing run opened.
+    #[test]
+    fn a_fired_record_names_its_system_and_carries_none_of_the_firing_run_s_waits() {
+        let source = format!("{CHAT}c = connect chat using team\nfunction Decide(c: <c-[:Company]->>) {{\n}}\n");
+        crate::run::with_bare_run("", |run| {
+            let landed = off_the_source(run);
+            let plain = |js: Js| crate::env::json_of_js(&js);
+            // A park is as it was: the source's record names no read, and keeps its waits.
+            let parked = plain(crate::park::serialize_alone(run, &landed).unwrap());
+            assert!(parked.get("read").is_none() && parked.get("waits").is_some(), "{parked}");
+            for (binding, what) in [(landed, "a record off the source"), (Binding::Event, "the trigger")] {
+                let sent = crate::park::serialize_standing_alone(run, &binding).unwrap();
+                let json = plain(sent.clone());
+                assert_eq!(json["kind"], json!("sourcePosition"), "{what}: {json}");
+                assert_eq!(json["read"]["instance"], json!({ "name": "c", "adapterSlug": "chat", "credentialName": "team" }), "{what}: {json}");
+                assert!(json.get("waits").is_none(), "{what}: {json}");
+                assert_eq!(fits(&source, "Decide", &[env::encode_plain(&sent)]), Ok(()), "{what}");
+            }
+        });
+    }
+
+    /// A record held in a list crosses a fire as it does alone. No parameter
+    /// takes a list of records (the checker holds `[c]` to `<json>` as a
+    /// misfit), and none is judged to fit one.
+    #[test]
+    fn a_record_in_a_list_crosses_a_fire() {
+        crate::run::with_bare_run("", |run| {
+            let landed = off_the_source(run);
+            let plain = |js: Js| crate::env::json_of_js(&js);
+            let list = Binding::Value(ValueBinding { value: Js::array(vec![crate::record::held(landed)]), trail: None, many: false });
+            let sent = crate::park::serialize_standing_alone(run, &list).unwrap();
+            let json = plain(sent.clone());
+            let member = &json["value"]["of"][0]["binding"];
+            assert_eq!((&json["kind"], &member["kind"]), (&json!("recordValue"), &json!("sourcePosition")), "{json}");
+            assert_eq!(member["read"]["instance"], json!({ "name": "c", "adapterSlug": "chat", "credentialName": "team" }), "{json}");
+            assert!(member.get("waits").is_none(), "{json}");
+            assert!(matches!(Arrived::of_binding(&sent), Arrived::List(items) if matches!(&items[..], [Arrived::Record { system: Some(_), record_type: Some(_), .. }])));
+            let json_param = "function Decide(j: <json>) {\n}\n";
+            assert_eq!(misfit(fits(json_param, "Decide", &[env::encode_plain(&sent)])), "Decide's parameter `j` takes any value, and a list arrived");
+        });
+    }
+}

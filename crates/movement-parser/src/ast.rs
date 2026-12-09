@@ -127,6 +127,7 @@ statements! {
     Write(WriteStatement) = "write";
     Match(MatchStatement) = "match";
     Call(CallStatement) = "call";
+    Fire(FireStatement) = "fire";
     Block(BlockStatement) = "block";
     Link(LinkStatement) = "link";
     Unlink(UnlinkStatement) = "unlink";
@@ -831,6 +832,14 @@ pub struct CallStatement {
     pub args: Vec<CallArg>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expression: Option<ExprSlot>,
+    pub span: Span,
+}
+
+/// `fire Name(args)` — starts a new run of a function and carries on.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename = "fire")]
+pub struct FireStatement {
+    pub call: CallStatement,
     pub span: Span,
 }
 

@@ -1497,6 +1497,7 @@ mod tests {
             listen_scope_limit: crate::project::DEFAULT_LISTEN_SCOPE_LIMIT,
             loop_window_ms: crate::project::DEFAULT_LOOP_WINDOW_MS,
             loop_depth: crate::project::DEFAULT_LOOP_DEPTH,
+            fire_limit: crate::project::DEFAULT_FIRE_LIMIT,
             resend_window: Default::default(),
         }
     }

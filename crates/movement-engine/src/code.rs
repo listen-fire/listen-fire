@@ -92,6 +92,7 @@ impl Walk {
             (Statement::Write(write), "write") => self.write(&write.write, rest),
             (Statement::Match(statement), "match") => self.match_expression(&statement.r#match, rest),
             (Statement::Call(call), _) => self.call(call, steps),
+            (Statement::Fire(fire), "call") => self.call(&fire.call, rest),
             (Statement::Block(block), "block") => self.block(&block.block.head, &block.block.body, rest),
             (Statement::Link(link), "link") => self.link(&link.link.to, rest),
             (Statement::If(statement), "arms") => {

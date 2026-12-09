@@ -100,6 +100,7 @@ type StoryNode = { span: Span; scope: number } & (
   | { kind: 'branch'; arms: Array<{ span: Span; scope: number; conditionSpan: Span }>; otherwise?: { span: Span; scope: number } }
   | { kind: 'extract'; binding?: string; node?: StoryExtractNode }
   | { kind: 'call'; binding?: string; callee: string; isMovement: boolean; argParams?: Array<string | null> }
+  | { kind: 'fire'; callee: string; argParams?: Array<string | null> }
   | { kind: 'callReading'; reading: StoryCallReading }
   | { kind: 'traversal'; from?: 'graph' | 'result'; root?: string; steps: TraversalStep[]; landings: Array<StoryAddress | null> }
   | { kind: 'valuePath'; key: string; root?: string; steps: TraversalStep[]; landings: Array<StoryAddress | null> }
@@ -127,6 +128,7 @@ interface StoryExtractNode {
 
 - **`landings`** has one entry per hop. A hop that did not type is `null`, so the landings keep their positions.
 - **`argParams[i]`** is `null` for an argument past the callee's last parameter. A plugin's come from its own positional binding.
+- **Fire** (`fire Name(…)`) is a node of its own, with a call's `callee` and `argParams`, and no `binding` or `isMovement`: it binds nothing, and the callee is always a function. A reader that does not know the kind skips it, so the analysis version does not change.
 - **`key`** on a value path is the JSON of `[root, steps]` with every object's keys sorted. Match walks by this token, or by comparing structure; a key built in source order will not equal it.
 - **A call to `extract(…)` or `extractOne(…)`** records an extract node, with the graph built from the shape.
 - **Unlink** is a node of its own, with the shape of a link to a handle.
@@ -152,6 +154,7 @@ A movement's `effects` come from the sites inside its span, closures written ins
 - **`suspend`** is the checker's own inference for the movement.
 - **Calls.**
   - A call to a movement of this file is closed by fixpoint, so a cycle shares one row.
+  - A fire adds nothing: the function it starts runs as a run of its own.
   - A plugin folds in the effects it declares, under the names it declares (for example "the web").
   - A closure declared inside the same movement adds nothing, because its body already counted.
   - Anything else marks the row `partial`: an unresolved callee, an imported movement, a plugin that declares nothing, a closure from outside the movement.

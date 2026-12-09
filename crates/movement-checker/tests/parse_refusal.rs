@@ -23,7 +23,7 @@ fn a_parse_refusal_carries_its_line_and_column() {
 
 #[test]
 fn the_check_and_its_answer_as_json_carry_the_refusal_s_position() {
-    for answered in [check_json(BROKEN, EMPTY, options()), check_answer_json(BROKEN, EMPTY, options())] {
+    for answered in [check_json(BROKEN, EMPTY, options()), check_answer_json(BROKEN, EMPTY, options(), Default::default())] {
         assert_eq!(answered, serde_json::json!({ "error": { "message": "Expected a value after '=' at line 2, column 7", "loc": { "line": 2, "col": 7 } } }));
     }
 }

@@ -5,7 +5,8 @@
 //! position. Part of the calls family (MOV_CALL_ARG_TYPE); the records
 //! family's MOV_CALL_ARG_MAYBE_RECORD is raised here too.
 
-use movement_parser::ast::{CallArg, ExprSlot, Span};
+use movement_parser::ast::{CallArg, ExprSlot, Program, Span};
+use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::lowering::expression::{Expression, ObjectMember, StaticValue};
 use movement_parser::surface::phrase::spell_word;
 
@@ -54,6 +55,40 @@ impl ArgFit<'_> {
     fn pos_type(&self) -> Option<&Position> {
         self.param.and_then(|p| p.plane.pos.as_deref())
     }
+}
+
+/// What an argument hands over, as the call check typed it before holding
+/// it to its parameter: a record it holds (a bound record, a node, a
+/// write, a call's record), else a value's type, what the value may hold
+/// where its type cannot say, and a string literal written in place (the
+/// literal judged against a closed option set). Neither a record nor a
+/// type: code, a type, or what the check could not type.
+#[derive(Debug, Clone, Default)]
+pub struct Handed {
+    pub record: Option<Position>,
+    pub value: Option<Ty>,
+    pub may_hold: Option<Ty>,
+    pub literal: Option<String>,
+}
+
+impl Handed {
+    fn record(position: Option<Position>) -> Handed {
+        Handed { record: position, ..Handed::default() }
+    }
+
+    pub fn is_typed(&self) -> bool {
+        self.record.is_some() || self.value.is_some()
+    }
+}
+
+/// Whether a value handed over stands where a parameter asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandedFit {
+    Fits,
+    Misfit,
+    /// The checker cannot say: a record whose identity the two checks
+    /// cannot compare, or one the comparison does not reach.
+    CannotSay,
 }
 
 /// What a record falls short of a parameter's need by (`fieldsInHandShortfall`).
@@ -170,24 +205,33 @@ impl Checker<'_> {
     }
 
     /// Each argument checked, and held to the parameter it binds — by name,
-    /// or by its place among `params`.
-    pub fn check_call_args(&mut self, callee: &str, args: &[CallArg], params: Option<&[ClosureParam]>, plugin: Option<&PluginArgTypes>, scope: ScopeId) {
+    /// or by its place among `params`. When a check notes fires, what each
+    /// argument hands over (`None`: nothing noted).
+    pub fn check_call_args(&mut self, callee: &str, args: &[CallArg], params: Option<&[ClosureParam]>, plugin: Option<&PluginArgTypes>, scope: ScopeId) -> Vec<Option<Handed>> {
+        let mut handed = Vec::new();
         for (index, arg) in args.iter().enumerate() {
             let param = params.and_then(|params| {
                 let name = arg.name().or_else(|| params.get(index).map(|p| p.name.as_str()))?;
                 params.iter().find(|p| p.name == name)
             });
             let fit = ArgFit { callee, param, index, positional: arg.name().is_none(), plugin, caller: None };
-            self.check_call_arg(&fit, arg, scope);
+            handed.push(self.check_call_arg(&fit, arg, scope));
         }
+        handed
+    }
+
+    /// What an argument hands over, when the check notes fires.
+    fn noting_handed(&self, handed: impl FnOnce() -> Handed) -> Option<Handed> {
+        self.fires.is_some().then(handed)
     }
 
     /// `checkCallArg`: one argument, in its own right and against its parameter.
-    fn check_call_arg(&mut self, fit: &ArgFit, arg: &CallArg, scope: ScopeId) {
+    fn check_call_arg(&mut self, fit: &ArgFit, arg: &CallArg, scope: ScopeId) -> Option<Handed> {
         match arg {
             CallArg::Expr { expr, name } => self.check_expr_arg(fit, name.as_deref(), expr, scope),
             CallArg::Write { write, .. } => {
                 let handle = self.check_write(write, scope, true);
+                let handed = self.noting_handed(|| Handed::record(handle.clone()));
                 match fit.field_type() {
                     Some(param) => self.check_value_arg_fit(fit, param, handle.map(record_of).as_ref(), ValueArg::at(write.span)),
                     None => {
@@ -195,9 +239,11 @@ impl Checker<'_> {
                         self.check_arg_fields_in_hand(fit, handle.as_ref(), write.span);
                     }
                 }
+                handed
             }
             CallArg::Node { node, .. } => {
                 let synthesised = self.check_node_literal(node, scope);
+                let handed = self.noting_handed(|| Handed::record(synthesised.clone()));
                 match fit.field_type() {
                     Some(param) => self.check_value_arg_fit(fit, param, synthesised.map(record_of).as_ref(), ValueArg::at(node.span)),
                     None => {
@@ -205,6 +251,7 @@ impl Checker<'_> {
                         self.check_arg_fields_in_hand(fit, synthesised.as_ref(), node.span);
                     }
                 }
+                handed
             }
             CallArg::Closure { closure, span, .. } => {
                 // A plugin's argument is never closure-typed: the mismatch is
@@ -215,7 +262,7 @@ impl Checker<'_> {
                         format!("The argument{} to '{}' is a function written in place, and a plugin takes a value, not a function", describe_arg_place(fit), fit.callee),
                         *span,
                     );
-                    return;
+                    return None;
                 }
                 let label = format!("the argument{} to '{}'", describe_arg_place(fit), fit.callee);
                 // The parameter's closure type supplies the types its
@@ -239,6 +286,8 @@ impl Checker<'_> {
                         *span,
                     );
                 }
+                // Code: no value a run can be started on.
+                self.noting_handed(Handed::default)
             }
             CallArg::Type { span, .. } => {
                 self.report(
@@ -250,22 +299,32 @@ impl Checker<'_> {
                     ),
                     *span,
                 );
+                self.noting_handed(Handed::default)
             }
             CallArg::Call { call, .. } => match self.read_call_recorded(call, scope) {
                 // A built-in called here is the value it computes.
                 CallReading::Value(expr) => self.check_expr_arg(fit, arg.name(), &expr, scope),
-                CallReading::Refused { code, message, span } => self.report(code, message, span),
+                CallReading::Refused { code, message, span } => {
+                    self.report(code, message, span);
+                    self.noting_handed(Handed::default)
+                }
                 _ => {
                     let value = self.check_call(call, scope);
                     // (A plugin's own argument is refused where its type is
                     // checked, `report_plugin_arg_type`.)
                     if fit.plugin.is_none() && self.plugin_without_output(&call.callee, scope) {
                         self.report_plugin_hands_back_nothing(&call.callee, call.span);
-                        return;
+                        return self.noting_handed(Handed::default);
                     }
+                    let handed = self.noting_handed(|| Handed {
+                        record: value.plane.pos.as_deref().cloned(),
+                        value: value.plane.field.clone(),
+                        may_hold: value.may_hold.clone(),
+                        literal: None,
+                    });
                     if let Some(param) = fit.field_type() {
                         self.check_value_arg_fit(fit, param, value_of_return(&value).as_ref(), ValueArg::at(call.span));
-                        return;
+                        return handed;
                     }
                     let pos = value.plane.pos.as_deref();
                     self.refuse_value_for_position(fit, if pos.is_none() { value.plane.field.as_ref() } else { None }, call.span);
@@ -274,17 +333,24 @@ impl Checker<'_> {
                     }
                     self.check_call_arg_fit(fit, pos, fit.pos_type(), call.span);
                     self.check_arg_fields_in_hand(fit, pos, call.span);
+                    handed
                 }
             },
         }
     }
 
     /// `checkCallArg`'s expression case.
-    fn check_expr_arg(&mut self, fit: &ArgFit, name: Option<&str>, expr: &ExprSlot, scope: ScopeId) {
+    fn check_expr_arg(&mut self, fit: &ArgFit, name: Option<&str>, expr: &ExprSlot, scope: ScopeId) -> Option<Handed> {
         let plugin_declared = fit.plugin.and_then(|plugin| name.and_then(|name| plugin.declared.and_then(|d| d.0.get(name))));
         let held_takes = fit.plugin.map(|_| crate::families::plugin_calls::plugin_arg_held_takes(plugin_declared));
         let typed = self.check_expr_slot_with(expr, scope, crate::checker::SlotOptions { held_takes, ..crate::checker::SlotOptions::default() });
         let arg_type = self.bare_slot_position_type(expr, scope);
+        let handed = self.noting_handed(|| Handed {
+            record: arg_type.clone(),
+            value: typed.ty.clone(),
+            may_hold: typed.may_hold.clone(),
+            literal: string_literal_of(typed.expr.as_ref()).map(str::to_string),
+        });
         // A plugin's named argument: a value against what the plugin takes
         // (a positional one is refused where the call is checked).
         if let (Some(_), Some(name)) = (fit.plugin, name) {
@@ -300,7 +366,7 @@ impl Checker<'_> {
                 literal: string_literal_of(typed.expr.as_ref()),
                 span: expr.span,
             });
-            return;
+            return handed;
         }
         if let Some(param) = fit.field_type() {
             if arg_type.is_none() {
@@ -309,7 +375,7 @@ impl Checker<'_> {
             let value = arg_type.clone().map(record_of).or(typed.ty);
             let options = ValueArg { span: expr.span, literal: is_record_literal_slot(expr), parsed: typed.expr.as_ref(), slot: Some(expr) };
             self.check_value_arg_fit(fit, param, value.as_ref(), options);
-            return;
+            return handed;
         }
         self.refuse_value_for_position(fit, if arg_type.is_none() { typed.ty.as_ref() } else { None }, expr.span);
         if arg_type.is_none() {
@@ -318,6 +384,7 @@ impl Checker<'_> {
         self.check_call_arg_fit(fit, arg_type.as_ref(), fit.pos_type(), expr.span);
         let arg = arg_type.or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
         self.check_arg_fields_in_hand(fit, arg.as_ref(), expr.span);
+        handed
     }
 
     /// `checkArgFieldsInHand`: a record argument against what the callee's
@@ -629,36 +696,175 @@ impl Checker<'_> {
     fn check_call_arg_fit(&mut self, fit: &ArgFit, arg: Option<&Position>, param: Option<&Position>, span: Span) {
         let (Some(arg), Some(param)) = (arg, param) else { return };
         let place = describe_arg_place(fit);
-        if matches!(arg, Position::Local(_)) {
-            if let Some(misfit) = crate::families::nodes::structural_misfit(arg, param) {
-                self.report(codes::NODE_ARG_SHAPE, format!("'{}' expects {}{place}, and {misfit}", fit.callee, describe_position(param)), span);
-            }
-            return;
-        }
-        // A declared node belongs to no system, so there is no identity to
-        // match: the argument fits when it carries the structure.
-        if let Position::Position(p) = param
-            && p.instance.declared.is_some()
-        {
-            if let Some(misfit) = crate::families::nodes::declared_param_misfit(arg, p) {
-                self.report(codes::CALL_ARG_TYPE, format!("'{}' expects a <{}> record{place}, and {misfit}", fit.callee, p.position), span);
-            }
-            return;
-        }
-        if positions_match(arg, param) == Some(false) {
-            self.report(
+        let Some(Err(misfit)) = record_arg_fit(arg, param) else { return };
+        match misfit {
+            RecordMisfit::Shape(misfit) => self.report(codes::NODE_ARG_SHAPE, format!("'{}' expects {}{place}, and {misfit}", fit.callee, describe_position(param)), span),
+            RecordMisfit::Declared { node, misfit } => self.report(codes::CALL_ARG_TYPE, format!("'{}' expects a <{node}> record{place}, and {misfit}", fit.callee), span),
+            RecordMisfit::Position => self.report(
                 codes::CALL_ARG_TYPE,
-                format!(
-                    "'{}' expects {}{}, but this argument is {}{}",
-                    fit.callee,
-                    describe_position(param),
-                    describe_arg_place(fit),
-                    describe_position(arg),
-                    system_difference(arg, param)
-                ),
+                format!("'{}' expects {}{place}, but this argument is {}{}", fit.callee, describe_position(param), describe_position(arg), system_difference(arg, param)),
                 span,
-            );
+            ),
         }
+    }
+}
+
+/// Why a record does not stand where a parameter asks for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordMisfit {
+    /// A node the run built lacks what the parameter's structure asks, said.
+    Shape(String),
+    /// A record that does not carry what the declared node `node` asks, said.
+    Declared { node: String, misfit: String },
+    /// Another record type, or a record of another system.
+    Position,
+}
+
+/// Whether a record at `arg` stands where `param` asks for one, as a call's
+/// argument is held to its parameter; `None` where the checker cannot say.
+pub fn record_arg_fit(arg: &Position, param: &Position) -> Option<Result<(), RecordMisfit>> {
+    if matches!(arg, Position::Local(_)) {
+        return Some(crate::families::nodes::structural_misfit(arg, param).map_or(Ok(()), |misfit| Err(RecordMisfit::Shape(misfit))));
+    }
+    // A declared node belongs to no system, so there is no identity to
+    // match: the argument fits when it carries the structure.
+    if let Position::Position(p) = param
+        && p.instance.declared.is_some()
+    {
+        return Some(crate::families::nodes::declared_param_misfit(arg, p).map_or(Ok(()), |misfit| Err(RecordMisfit::Declared { node: p.position.clone(), misfit })));
+    }
+    positions_match(arg, param).map(|fits| if fits { Ok(()) } else { Err(RecordMisfit::Position) })
+}
+
+/// The parameters of the top level function `function` that `program`
+/// declares, typed where it is declared, as a call's arguments are held to
+/// them; `None` when the program declares no such function.
+pub fn function_params(program: &Program, catalog: &CatalogSnapshot, options: crate::CheckOptions, function: &str) -> Option<Vec<ClosureParam>> {
+    let (_, checker) = crate::run_check(program, catalog, options);
+    let Resolution::Found(id) = checker.scopes.resolve(ScopeId(0), function) else { return None };
+    if checker.scopes.symbol(id).kind != crate::scope::SymbolKind::Movement || checker.movement_declaration(id).is_none_or(|(movement, _)| movement.listen_handler) {
+        return None;
+    }
+    checker.movement_declared_params(id)
+}
+
+/// Whether a record handed over by a fire, typed by the waiting text's
+/// check, stands where `param`, typed by the current text's, asks for one:
+/// `record_arg_fit`, as the engine judges a record that arrives
+/// (movement-engine `fire.rs`, `Wanted::misfit`), with what the engine
+/// decides otherwise. A node the run built arrives as data, and data never
+/// meets a parameter that takes only systems' records; a system is its
+/// address as the engine reads it (both positions are given so,
+/// `as_the_engine_addresses`); and a misfit that rests on the identity of a
+/// system known only within one check cannot be said.
+pub(crate) fn judge_record_handed(record: &Position, param: &Position) -> HandedFit {
+    if matches!(record, Position::Local(_)) && takes_only_systems_records(param) {
+        return HandedFit::Misfit;
+    }
+    match record_arg_fit(record, param) {
+        Some(Ok(())) => HandedFit::Fits,
+        Some(Err(RecordMisfit::Position)) if rests_on_identity(record) || rests_on_identity(param) => HandedFit::CannotSay,
+        Some(Err(_)) => HandedFit::Misfit,
+        None => HandedFit::CannotSay,
+    }
+}
+
+/// Whether every record `param` takes is a system's (the engine's
+/// `Wanted::Record`): no declared node among them, which a node's data
+/// may stand for.
+pub(crate) fn takes_only_systems_records(param: &Position) -> bool {
+    let of_a_system = |instance: &crate::types::position::InstanceRef| instance.declared.is_none();
+    match param {
+        Position::Meta { instance } => of_a_system(instance),
+        Position::Position(p) => of_a_system(&p.instance),
+        Position::Union(u) => of_a_system(&u.instance),
+        Position::Handle(h) => of_a_system(&h.instance),
+        Position::MaybeEmpty(of) => takes_only_systems_records(of),
+        Position::OneOf(members) => members.iter().all(takes_only_systems_records),
+        Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => false,
+    }
+}
+
+/// `position` with each system's address as the engine compares two
+/// (movement-engine `fire.rs`, `System::of`, of a construction as
+/// `run.rs` `instance_binding_of` reads it): a rehearsal's `dry_run`
+/// argument is no part of it; where the adapter names no credential
+/// argument, neither is `credentials`, which is read as the credential; a
+/// literal given as the credential names none; and each other argument is
+/// compared as the engine reads it (`as_the_engine_reads`). An address with
+/// an argument written in single quotes, which the engine compares quotes
+/// and all, is not compared. The call check keeps its address as it is, so
+/// this is the fire comparison's alone.
+pub(crate) fn as_the_engine_addresses(position: &Position, catalog: &CatalogSnapshot) -> Position {
+    use crate::families::systems::DRY_RUN_ARG;
+    use crate::types::position::{Instance, InstanceRef, SystemAddress};
+    const CREDENTIALS: &str = "credentials";
+    let rebuilt = |instance: &InstanceRef| -> InstanceRef {
+        let Some(address) = instance.address.as_ref() else { return instance.clone() };
+        let names_a_credential = catalog.adapter(&address.adapter).and_then(movement_parser::catalog::helpers::credential_arg_of).is_some();
+        let construction = address.args.iter().filter(|(name, _)| name != DRY_RUN_ARG && (names_a_credential || name != CREDENTIALS));
+        let read = construction.map(|(name, value)| match address.single_quoted.contains(name) {
+            true => None,
+            false => as_the_engine_reads(value).map(|value| (name.clone(), value)),
+        });
+        let args: Option<Vec<(String, String)>> = read.collect();
+        let credential = address.credential.clone().filter(|credential| {
+            // A name the engine reads (`unwrap_credential_arg`, so `true`, `false` and `null` among them) is kept; so is anything not plainly a literal, in doubt; a literal that names none is no credential.
+            movement_parser::catalog::helpers::unwrap_credential_arg(credential).is_some() || !matches!(crate::slots::expression_of_text(credential), Ok(Expression::Static { .. }))
+        });
+        if args.as_ref() == Some(&address.args) && credential == address.credential {
+            return instance.clone();
+        }
+        let address = args.map(|args| SystemAddress { args, credential, ..address.clone() });
+        std::rc::Rc::new(Instance { name: instance.name.clone(), schema: instance.schema.clone(), declared: instance.declared, adapter: instance.adapter.clone(), address })
+    };
+    match position {
+        Position::Meta { instance } => Position::Meta { instance: rebuilt(instance) },
+        Position::Position(p) => Position::Position(crate::types::position::RecordPosition { instance: rebuilt(&p.instance), ..p.clone() }),
+        Position::Union(u) => Position::Union(crate::types::position::UnionPosition { instance: rebuilt(&u.instance), ..u.clone() }),
+        Position::Handle(h) => Position::Handle(crate::types::position::HandlePosition { instance: rebuilt(&h.instance), ..h.clone() }),
+        Position::MaybeEmpty(of) => Position::MaybeEmpty(Box::new(as_the_engine_addresses(of, catalog))),
+        Position::OneOf(members) => Position::OneOf(members.iter().map(|member| as_the_engine_addresses(member, catalog)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// A construction argument's value as the engine compares it: the text
+/// written, one pair of double quotes taken off (movement-engine
+/// `write.rs`, `unquote_construction_arg`, which `fire.rs` `System::of`
+/// applies; re-implemented here, as the checker cannot depend on the
+/// engine). `spelled` is the JSON the checker's address holds, so `1` and
+/// `"1"` read as one value, as the engine reads them. None where the two
+/// readings may part: quoted text the language also reads as a number it
+/// spells otherwise (`"1e3"` against a written `1e3`, which the checker
+/// spells `1000`); such an address is then not compared.
+fn as_the_engine_reads(spelled: &str) -> Option<String> {
+    use movement_parser::lowering::expression::{Expression, StaticValue};
+    let t = spelled.trim();
+    if !(t.len() >= 2 && t.starts_with('"') && t.ends_with('"')) {
+        return Some(t.to_string());
+    }
+    let text = t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\");
+    match crate::slots::expression_of_text(&text) {
+        Ok(Expression::Static { value: StaticValue::Number(n) }) if serde_json::to_string(&n).ok().as_deref() != Some(text.as_str()) => None,
+        _ => Some(text),
+    }
+}
+
+/// Whether a record at `position` is of a system known only within one
+/// check: one constructed with an argument that is not a literal, or a
+/// node declaration's own (its identity is a symbol of that check). Two
+/// checks cannot tell whether two such records are of one system.
+fn rests_on_identity(position: &Position) -> bool {
+    let unaddressed = |instance: &crate::types::position::InstanceRef| instance.address.is_none();
+    match position {
+        Position::Meta { instance } => unaddressed(instance),
+        Position::Position(p) => unaddressed(&p.instance),
+        Position::Union(u) => unaddressed(&u.instance),
+        Position::Handle(h) => unaddressed(&h.instance),
+        Position::MaybeEmpty(of) => rests_on_identity(of),
+        Position::OneOf(members) => members.iter().any(rests_on_identity),
+        Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => false,
     }
 }
 

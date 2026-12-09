@@ -1,0 +1,16 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+function ask(company: <crm-[:Company]->>) {
+  thread = write crm-[:Company]-> { Name: "Ask ${company.Name}" }
+  c = await new thread-[:Comments]->
+  fire decide(company, c.Text)
+}
+
+function decide(company: <crm-[:Company]->>, answer: <text>) {
+  write crm-[:Company]-> { Name: "v1 ${company.Name}: ${answer}" }
+}
+
+listen to crm-[:Company]-> fire ask

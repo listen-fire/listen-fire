@@ -1,0 +1,3 @@
+export function Decide(deal: <text>, d: <text>) {
+  return "decided ${deal}"
+}

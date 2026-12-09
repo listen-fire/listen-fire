@@ -610,6 +610,10 @@ type TraceEntryKind =
       values?: RecordedValue;
       error?: RecordedValue;
     }
+  /** A `fire` asked the host to start a run of `function`: the run it
+   *  started (absent in a rehearsal, which asks nothing), and at `values`
+   *  the arguments it was handed, in its parameters' order. */
+  | { kind: 'fired'; function: string; run?: string; arguments?: RecordedValue[] }
   /** Where a thrown failure first left a statement. */
   | { kind: 'failure'; code: string; message?: RecordedValue }
   /** The run parked here: it waits for a timer, a reply or a record. */

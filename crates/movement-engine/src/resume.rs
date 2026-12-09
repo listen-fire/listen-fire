@@ -31,8 +31,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use movement_parser::ast::{CallStatement, CombinatorArms, CombinatorExpression, CombinatorKind, MovementDeclaration, RValue, Statement, TraversalBlock};
+use movement_parser::catalog::types::CatalogSnapshot;
 
-use crate::bindings::{Binding, Closure, Edge, Handle, InstanceBinding, Landed, Node, Scope};
+use crate::bindings::{Binding, Closure, Declared, Edge, Handle, InstanceBinding, Landed, Node, Scope};
 use crate::collection::{CollectionRun, OpOrigin};
 use crate::combinator::null_slot;
 use crate::env::{Trail, ValueBinding};
@@ -347,7 +348,9 @@ impl Run<'_> {
                 },
                 _ => None,
             };
-            let child = scope.child();
+            // The body it descends into may be written in another file (a
+            // library function named as an arm).
+            let child = scope.child_written_in(crate::program::file_of_path(&body_path).0);
             self.rehydrate_into(chains.get(segment).and_then(|chain| chain.get(chain_index)), &child, &park).await?;
             chain_index += 1;
             spine.push(Spine::Container {
@@ -401,6 +404,9 @@ impl Run<'_> {
                     scope.declare(name, Binding::Value(ValueBinding { value: Js::Bool(true), trail: Some(Trail::default()), many: false }));
                 } else if !reenter && let (Some(name), Some(answer)) = (binding_name, answer) {
                     scope.declare(name, answer);
+                }
+                if !reenter && let Some(parked) = leaf_at.statements.get(leaf_index) {
+                    mark_bound(&scope, parked);
                 }
                 let leaf_run = if reenter { LeafRun::Reenter { at: leaf_at, replay: journal.unwrap_or_default() } } else { LeafRun::After(leaf_at) };
                 self.complete_spine(&spine, 0, &state_address, &leaf_run).await.map(movement_returned)
@@ -797,6 +803,7 @@ impl Run<'_> {
         if let Some((combinator, _)) = combinator_of(container, container_path) {
             let receipt = self.receipt_from_exports(&rows, arm_count_of(&combinator, &rows)).await?;
             parent.declare(name, receipt);
+            mark_bound(parent, container);
             return Ok(());
         }
         // An assigned fan-out: what its iterations returned, in iteration order.
@@ -807,6 +814,7 @@ impl Run<'_> {
             }
         }
         parent.declare(name, crate::traverse::block_value(returned));
+        mark_bound(parent, container);
         Ok(())
     }
 
@@ -822,6 +830,7 @@ impl Run<'_> {
         if let Some(name) = bound_name_of(container) {
             let receipt = self.receipt_from_exports(&rows, arms).await?;
             parent.declare(name, receipt);
+            mark_bound(parent, container);
         }
         Ok(())
     }
@@ -841,6 +850,7 @@ impl Run<'_> {
         self.ask(host::park::cancel_subtrees(self.segment(), &subtrees, None)).await.map_err(Stop::Thrown)?;
         if let Some(name) = bound_name_of(statement) {
             scope.declare(name, receipt);
+            mark_bound(scope, statement);
         }
         Ok(())
     }
@@ -897,20 +907,36 @@ impl Run<'_> {
         let Some(bindings) = serialized.and_then(|s| at(s, "bindings")) else { return Ok(()) };
         for (name, descriptor) in pairs(Some(bindings)) {
             let kind = text(at(descriptor, "kind")).unwrap_or("");
+            // The live binding is kept, with this stretch's declaration (the
+            // entry function's trigger parameter): its type is not the one it
+            // was saved with. That never matters to the check: a binding of
+            // these kinds is a record of a system, a connected system or
+            // code, never a plain value, so it is typed `live` (or not at
+            // all) in every stretch, never by a `field` type.
             if scope.resolve(name).is_some() && matches!(kind, "event" | "instance" | "movement" | "shape") {
                 continue;
             }
             // Past `prepareMovement` the run has touched its source, so what
             // does not rehydrate fails the run, as it does on TypeScript.
             let binding = self.rehydrate(descriptor, park).await?;
-            scope.declare(name.clone(), binding);
+            scope.declare_held(name.clone(), binding, park.held_of(descriptor));
         }
         Ok(())
     }
 
     /// A descriptor stored on its own, its own park.
     pub(crate) async fn rehydrate_alone(&self, descriptor: &Js) -> Result<Binding, Stop> {
-        let park = ParkReader::over_descriptor(descriptor);
+        self.rehydrate_read(descriptor, ParkReader::over_descriptor(descriptor)).await
+    }
+
+    /// A descriptor another run wrote for this one (a fire's argument): no
+    /// declaration it carries is read, at any depth — it names a place in
+    /// the other run's text.
+    pub(crate) async fn rehydrate_foreign(&self, descriptor: &Js) -> Result<Binding, Stop> {
+        self.rehydrate_read(descriptor, ParkReader::over_foreign_descriptor(descriptor)).await
+    }
+
+    async fn rehydrate_read(&self, descriptor: &Js, park: ParkReader) -> Result<Binding, Stop> {
         let binding = self.rehydrate(descriptor, &park).await?;
         park.assert_read().map_err(runtime)?;
         Ok(binding)
@@ -936,6 +962,9 @@ impl Run<'_> {
         Box::pin(async move {
             let malformed = |what: &str| runtime(format!("the parked state holds {what}"));
             Ok(match text(at(descriptor, "kind")) {
+                // Every read of the event goes through the run's source: one
+                // held where the run has none would be read off nothing.
+                Some("event") if self.source.borrow().is_none() => return Err(runtime("the run is handed a value that holds the event, and this run has none".into())),
                 Some("event") => Binding::Event,
                 Some("handle") => {
                     // A numbered one is the ONE handle every `handleRef` to it
@@ -1087,7 +1116,7 @@ impl Run<'_> {
                     let (code, written) = self.closure_code(at(descriptor, "closure"))?;
                     let captured = Scope::root_written_in(written);
                     for (name, entry) in pairs(at(descriptor, "captured")) {
-                        captured.declare(name.clone(), self.rehydrate(entry, park).await?);
+                        captured.declare_held(name.clone(), self.rehydrate(entry, park).await?, park.held_of(entry));
                     }
                     Binding::Closure(Rc::new(Closure { code, captured, self_name: text(at(descriptor, "self")).map(String::from), file_name: None, by_reference: false }))
                 }
@@ -1130,7 +1159,7 @@ impl Run<'_> {
             }
             park.scope_registered(id, scope.clone());
             for (name, entry) in pairs(at(&copy, "bindings")) {
-                scope.declare(name.clone(), self.rehydrate(entry, park).await?);
+                scope.declare_held(name.clone(), self.rehydrate(entry, park).await?, park.held_of(entry));
             }
             Ok(scope)
         })
@@ -1327,37 +1356,7 @@ impl Run<'_> {
     /// its credential gone or moved) fails the resume rather than run
     /// untyped.
     pub(crate) fn rehydrate_instance(&self, identity: &Js) -> Result<InstanceBinding, Stop> {
-        let text_of = |key: &str| text(at(identity, key)).map(String::from);
-        let name = text_of("name").ok_or_else(|| runtime("the parked state holds an instance identity without a name".into()))?;
-        let adapter_slug = text_of("adapterSlug").ok_or_else(|| runtime("the parked state holds an instance identity without an adapterSlug".into()))?;
-        let credential_name = text_of("credentialName");
-        let construction_config: Vec<(String, String)> = pairs(at(identity, "constructionConfig"))
-            .iter()
-            .map(|(k, v)| (k.clone(), match v { Js::String(s) => s.to_string(), _ => String::new() }))
-            .collect();
-        let spec = self.catalog.adapter(&adapter_slug);
-        let credential_arg = spec.and_then(movement_parser::catalog::helpers::credential_arg_of).map_or_else(|| "credentials".to_string(), |a| a.name.clone());
-        let mut spelled: Vec<(String, String)> = construction_config.clone();
-        if let Some(credential) = &credential_name {
-            spelled.push((credential_arg.clone(), credential.clone()));
-        }
-        // A run host unit is always there, described by the catalog or not.
-        let unit = credential_name.is_none() && movement_parser::version::RUN_HOST_UNITS.contains(&adapter_slug.as_str());
-        let in_snapshot = unit
-            || spec.is_some()
-                && credential_name
-                .as_deref()
-                .is_none_or(|c| self.catalog.credential(c).is_some_and(|spec| spec.adapters.contains(&adapter_slug)));
-        if !in_snapshot {
-            let args = spelled.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ");
-            return Err(runtime(format!("instance {adapter_slug}({args}) is not in the catalog snapshot")));
-        }
-        let mut args = movement_parser::catalog::snapshot::Args::default();
-        for (k, v) in &spelled {
-            args.0.insert(k.clone(), v.clone());
-        }
-        let schema = self.catalog.instantiate(&adapter_slug, &args).cloned();
-        Ok(InstanceBinding { name, adapter_slug, credential_name, construction_config, schema })
+        instance_of_identity(&self.catalog, identity).map_err(runtime)
     }
 
     /// A parked trail's origins, each one more origin in this run's table.
@@ -1367,6 +1366,43 @@ impl Run<'_> {
         let direct = at(provenance, "direct").map(|d| self.mint_origin(d.clone()));
         Ok(Trail { origins, direct })
     }
+}
+
+/// A saved instance identity (`InstanceIdentityDescriptor`) as the system it
+/// names in `catalog`, its schema instantiated from its construction; or why
+/// the catalog does not hold it.
+pub(crate) fn instance_of_identity(catalog: &CatalogSnapshot, identity: &Js) -> Result<InstanceBinding, String> {
+    let text_of = |key: &str| text(at(identity, key)).map(String::from);
+    let name = text_of("name").ok_or("the parked state holds an instance identity without a name")?;
+    let adapter_slug = text_of("adapterSlug").ok_or("the parked state holds an instance identity without an adapterSlug")?;
+    let credential_name = text_of("credentialName");
+    let construction_config: Vec<(String, String)> = pairs(at(identity, "constructionConfig"))
+        .iter()
+        .map(|(k, v)| (k.clone(), match v { Js::String(s) => s.to_string(), _ => String::new() }))
+        .collect();
+    let spec = catalog.adapter(&adapter_slug);
+    let credential_arg = spec.and_then(movement_parser::catalog::helpers::credential_arg_of).map_or_else(|| "credentials".to_string(), |a| a.name.clone());
+    let mut spelled: Vec<(String, String)> = construction_config.clone();
+    if let Some(credential) = &credential_name {
+        spelled.push((credential_arg.clone(), credential.clone()));
+    }
+    // A run host unit is always there, described by the catalog or not.
+    let unit = credential_name.is_none() && movement_parser::version::RUN_HOST_UNITS.contains(&adapter_slug.as_str());
+    let in_snapshot = unit
+        || spec.is_some()
+            && credential_name
+            .as_deref()
+            .is_none_or(|c| catalog.credential(c).is_some_and(|spec| spec.adapters.contains(&adapter_slug)));
+    if !in_snapshot {
+        let args = spelled.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ");
+        return Err(format!("instance {adapter_slug}({args}) is not in the catalog snapshot"));
+    }
+    let mut args = movement_parser::catalog::snapshot::Args::default();
+    for (k, v) in &spelled {
+        args.0.insert(k.clone(), v.clone());
+    }
+    let schema = catalog.instantiate(&adapter_slug, &args).cloned();
+    Ok(InstanceBinding { name, adapter_slug, credential_name, construction_config, schema })
 }
 
 /// `rematerialiseAnswer`: a `Correct` answer (the curated row set) as a
@@ -1510,6 +1546,14 @@ fn fan_out_block_of<'a>(statement: &'a Statement, path: &str) -> Option<(&'a Tra
 }
 
 /// `boundRValueOf(…).name`: where a statement's right-hand side lands.
+/// The name an assignment binds was declared by it, in the file `scope`'s
+/// code is written in.
+fn mark_bound(scope: &Rc<Scope>, statement: &Statement) {
+    if let Statement::Assign(assign) = statement {
+        scope.mark_declared(&assign.name, Declared::at(scope.written_in(), assign.span.start));
+    }
+}
+
 fn bound_name_of(statement: &Statement) -> Option<String> {
     match statement {
         Statement::Assign(assign) => Some(assign.name.clone()),
@@ -1549,6 +1593,7 @@ fn statement_kind(statement: &Statement) -> &'static str {
         Statement::Write(_) => "write",
         Statement::Match(_) => "match",
         Statement::Call(_) => "call",
+        Statement::Fire(_) => "fire",
         Statement::Block(_) => "block",
         Statement::Link(_) => "link",
         Statement::Unlink(_) => "unlink",

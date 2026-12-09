@@ -49,6 +49,8 @@ export interface InProcessHostOptions {
   clock?: EngineHost['clock'];
   /** Absent ⇒ random UUIDs. */
   ids?: EngineHost['ids'];
+  /** Starting the runs a `fire` asks for. Absent ⇒ every fire fails the run. */
+  runs?: EngineHost['runs'];
   /** Mints the ids a rehearsal invents; absent, random UUIDs. */
   rehearsalIds?: () => string;
 }
@@ -131,5 +133,6 @@ export function inProcessHost(options: InProcessHostOptions = {}): EngineHost {
     },
     locks: { acquire: (input) => locks.acquire(input), release: (input) => locks.release(input) },
     ...(options.trace !== undefined ? { trace: options.trace } : {}),
+    ...(options.runs !== undefined ? { runs: options.runs } : {}),
   };
 }

@@ -17,7 +17,7 @@
 //!   --json                              (check, catalog, run, resume, runs, deliveries, cancel, connect, credential list) one JSON document
 //!   listen-fire drain [--until-idle] [--max-seconds N]  a worker over the work queue (scale from zero)
 //!   listen-fire serve [--port N] [--doors-only]  the inbound doors and the work drain (--doors-only: no drain)
-//!   listen-fire cancel <run-id> [--reason <text>]
+//!   listen-fire cancel <run-id> [--reason <text>] [--fired]
 //!   listen-fire catalog ['<address>'] [--dir <project>]  each connection as a program reads, writes and listens to it, or the one connection or place an address names; --json: the snapshot `check` reads
 //!   listen-fire lsp [--dir <project>]            the language server, over stdio (src/lsp.rs)
 //!   listen-fire modules [show <module>]          the modules this listen-fire can install; one module's summary (src/modules.rs)
@@ -203,6 +203,7 @@ mod store_wire;
 mod subscriptions;
 mod units;
 mod upgrade;
+mod waiting_report;
 mod waits;
 mod wake;
 mod wire;
@@ -226,7 +227,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire resume [<run-id>]
        listen-fire drain [--until-idle] [--max-seconds <n>] [--kinds <kind,…>]
        listen-fire serve [--port N] [--doors-only]
-       listen-fire cancel <run-id> [--reason <text>]
+       listen-fire cancel <run-id> [--reason <text>] [--fired]
        listen-fire add <module>[@<version>] [--yes]
        listen-fire install [--frozen]
        listen-fire update [<module>] [--dry-run]
@@ -264,7 +265,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   update    move each module, or the one named, to the newest version in its range; it stops at a version that may reach a new host (--dry-run: only say what would change)
   remove    take a module out of lf-modules/ and lf.lock
   --json    check, catalog, run, resume, runs, deliveries, cancel, modules, connect, credential list: one JSON document (docs/lf-json.md); a failure is {\"error\": …}
-  drain     claim due work rows one at a time and run them (a polled edge's row is its next poll, due every interval its module declares; a cron listen's ticks are its poll, fired once however many workers drain); with --until-idle exit once none is due, with --max-seconds stop claiming after n seconds, with --kinds only rows of those kinds (resume_timer, wake_await, fire_event, poll_edge, resolve_listen, refresh_subscription, settle_race, judge_waiting)
+  drain     claim due work rows one at a time and run them (a polled edge's row is its next poll, due every interval its module declares; a cron listen's ticks are its poll, fired once however many workers drain); with --until-idle exit once none is due, with --max-seconds stop claiming after n seconds, with --kinds only rows of those kinds (resume_timer, wake_await, fire_event, poll_edge, resolve_listen, refresh_subscription, settle_race, judge_waiting, fired_run)
   serve     the inbound doors and the work queue's drain (as `listen-fire serve`)
   --doors-only  (serve) only the doors, for compute billed by the request: nothing drains in this process, `/hooks/…` queues its events (answering 202 with the rows queued) instead of running them in the request; workers (`listen-fire drain`) run the work, started by the wake slot's module or a schedule. Also LF_DOORS_ONLY=1
   LF_LOG=debug  also say the lines that explain why something ran nothing when nothing went wrong (an arrival a listen's WHERE refuses); unset, they stay unsaid
@@ -313,6 +314,8 @@ struct Args {
     frozen: bool,
     /// `listen-fire add --yes`: do not ask before adding.
     yes: bool,
+    /// `listen-fire cancel --fired`: the runs it fired, and theirs, too.
+    fired: bool,
     subscription: Option<String>,
     since: Option<String>,
     /// `listen-fire deliveries show --request`: print the request it kept.
@@ -367,6 +370,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         force: false,
         frozen: false,
         yes: false,
+        fired: false,
         subscription: None,
         since: None,
         request: false,
@@ -415,6 +419,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--force" => args.force = true,
             "--frozen" => args.frozen = true,
             "--yes" => args.yes = true,
+            "--fired" => args.fired = true,
             "--subscription" => args.subscription = Some(value("--subscription")?),
             "--since" => args.since = Some(value("--since")?),
             "--request" => args.request = true,
@@ -533,7 +538,11 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
     let load = || load_with(project::load_project);
     match command.as_str() {
         "init" => init::run(&args.rest.first().map(PathBuf::from).unwrap_or_else(|| args.dir.clone()), &mut out),
-        "check" => check::run(&load()?, args.json, &mut out).await,
+        "check" => {
+            let project = load()?;
+            let store = store_of(&args, &project);
+            check::run(&project, args.json, store, &mut out).await
+        }
         "example" => examples::run(&args.rest, &mut out),
         "catalog" if !args.rest.is_empty() => match args.rest.as_slice() {
             [_] if args.json => Err("listen-fire catalog <address> has no --json form yet: it is not designed. Leave out --json for the text, or the address for the whole snapshot".to_string()),
@@ -773,7 +782,8 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         }
         "cancel" => {
             let project = load()?;
-            serve::cancel_command(&store_of(&args, &project)?, args.rest.first().map(String::as_str), args.reason.as_deref(), args.json, &mut out).await
+            let request = serve::CancelRequest { run_id: args.rest.first().map(String::as_str), reason: args.reason.as_deref(), json: args.json, fired: args.fired };
+            serve::cancel_command(&store_of(&args, &project)?, &request, &mut out).await
         }
         other => {
             eprintln!("unknown command \"{other}\"\n{}", USAGE.replace("{CREDENTIAL_USAGE}", credential_cmd::USAGE));

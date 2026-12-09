@@ -521,13 +521,16 @@ fn installed_line(f: &Finding) -> String {
 }
 
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
-pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<i32, String> {
+/// Then the waiting runs whose `fire` would fail against these files, as
+/// warnings (never an error: the exit code is the files'). `store` is the
+/// project's store as the other commands name it; it is read, never created.
+pub async fn run(project: &Project, json: bool, store: Result<crate::backend::StoreSpec, String>, out: &mut impl Write) -> Result<i32, String> {
     // Read before anything scans the project's modules, which stops on a lock it cannot read.
     let installed = check_installed(&project.root);
     let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
     if json {
         if installed_errors > 0 {
-            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed }), 1);
+            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed, waiting: &[] }), 1);
         }
     } else {
         for f in &installed {
@@ -541,7 +544,7 @@ pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<
     let checking = match open_checking(project).await? {
         Opened::MissingCredentials(missing) => {
             if json {
-                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed }), 1);
+                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, waiting: &[] }), 1);
             }
             for m in &missing {
                 writeln!(out, "{}", missing_line(m)).map_err(|e| e.to_string())?;
@@ -564,9 +567,17 @@ pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<
         }
         checked.push((file.path.clone(), diagnostics));
     }
+    let report = crate::waiting_report::report(project, &store, &checking.files, &checking.catalog);
+    if let Some(why) = &report.stopped {
+        eprintln!("waiting runs were not compared: {why}");
+    }
+    let waiting = report.warnings;
     let code = if errors > 0 { 1 } else { 0 };
     if json {
-        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed }), code);
+        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed, waiting: &waiting }), code);
+    }
+    for w in &waiting {
+        writeln!(out, "{}", diagnostic_line(&w.path, &w.diagnostic)).map_err(|e| e.to_string())?;
     }
     writeln!(out, "{} file(s), {errors} error(s)", checking.files.len()).map_err(|e| e.to_string())?;
     Ok(code)

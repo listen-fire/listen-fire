@@ -451,6 +451,31 @@ fn misfits_json(input: &str) -> Result<serde_json::Value, serde_json::Value> {
     Ok(json!({ "node": declared.name, "misfits": misfits }))
 }
 
+/// `waiting_fires({catalog, runs})`: the `fire` statements each waiting run
+/// can still reach, held to the project's current text
+/// (crate::waiting_fires) — `{findings, compared, unjudged, skipped}` and 0;
+/// `{error}` and 1 for an input that does not read. A host supplies the
+/// waiting runs; nothing is written.
+///
+/// # Safety
+/// The input range must be readable; the out slots writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn waiting_fires(input_ptr: *const u8, input_len: u32, out_ptr_ptr: *mut usize, out_len_ptr: *mut usize) -> u32 {
+    install_panic_hook();
+    let (status, answer) = match unsafe { utf8(input_ptr, input_len, "the input") }.and_then(waiting_fires_json) {
+        Ok(answer) if answer.get("error").is_none() => (OK, answer),
+        Ok(answer) => (ERROR, answer),
+        Err(error) => (ERROR, json!({ "error": error })),
+    };
+    unsafe { write_out(to_sorted_json(&answer), out_ptr_ptr, out_len_ptr) };
+    status
+}
+
+fn waiting_fires_json(input: &str) -> Result<serde_json::Value, serde_json::Value> {
+    let request: serde_json::Value = serde_json::from_str(input).map_err(|e| json!({ "message": format!("waiting_fires's input is not JSON: {e}") }))?;
+    Ok(crate::waiting_fires::waiting_fires(&request))
+}
+
 /// The judgement `export` (`judge_arrival` or `explain_arrival`) is asked
 /// for, explained.
 fn explained_json(input: &str, export: &str) -> Result<crate::listen_judge::Explanation, serde_json::Value> {
@@ -704,6 +729,24 @@ mod tests {
             assert_eq!(read, written, "{landing}");
         }
         assert_eq!(call(landing_node, &json!({ "source": source, "node": "Refund" }).to_string()), (ERROR, json!({ "error": { "message": "landing_node: the source declares no node Refund" } })));
+    }
+
+    #[test]
+    fn waiting_fires_answers_over_the_wire_and_refuses_what_does_not_read() {
+        let call = |text: &str| {
+            let (ptr, len) = input(text);
+            let (mut out_ptr, mut out_len) = (0usize, 0usize);
+            let status = unsafe { waiting_fires(ptr, len, &mut out_ptr, &mut out_len) };
+            unsafe { dealloc(ptr, len) };
+            (status, output(out_ptr, out_len))
+        };
+        let catalog = json!({ "adapters": {}, "credentials": {}, "plugins": {} });
+        assert_eq!(call(&json!({ "catalog": catalog, "runs": [] }).to_string()), (OK, json!({ "findings": [], "compared": 0, "unjudged": 0, "skipped": 0 })));
+        let (status, refused) = call("{ not json");
+        assert_eq!(status, ERROR);
+        assert!(refused["error"]["message"].as_str().unwrap().starts_with("waiting_fires's input is not JSON"), "{refused}");
+        let (status, refused) = call(&json!({ "runs": [] }).to_string());
+        assert_eq!(status, ERROR, "{refused}");
     }
 
     #[test]

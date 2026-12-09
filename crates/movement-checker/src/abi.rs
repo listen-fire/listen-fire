@@ -9,7 +9,8 @@ use movement_parser::abi::{install_panic_hook, utf8, write_out};
 use crate::CheckOptions;
 
 /// The options a check is asked with, as JSON: `{ "upgradingFrom": "0.11.0"
-/// | null, "limitingFunction": "@lf-platform/team/isMember" | null }` (the
+/// | null, "limitingFunction": "@lf-platform/team/isMember" | null,
+/// "bindings"?: true, "resume"?: { held?, past?, live? } }` (the
 /// release a move up starts from; the plugin a host limits a listen's
 /// senders with, crate::CheckOptions). A check reads its own
 /// release's language and takes no pin: the host holds a pin to the rule
@@ -21,6 +22,15 @@ struct AskedOptions {
     upgrading_from: Option<String>,
     #[serde(default)]
     limiting_function: Option<String>,
+    /// A check answer lists each name declared, with its written type
+    /// (crate::written_type); the diagnostics alone ignore it.
+    #[serde(default)]
+    bindings: bool,
+    /// The check of a resumed run (crate::resume_view): a check answer
+    /// marks what was raised in past code and types what the run holds;
+    /// the diagnostics alone ignore it.
+    #[serde(default)]
+    resume: Option<crate::resume_view::ResumeView>,
 }
 
 /// The inputs a check reads: source, catalog and options, each as text.
@@ -87,7 +97,8 @@ pub unsafe fn check_answer_with(
     install_panic_hook();
     let answer = match unsafe { inputs((src_ptr, src_len), (catalog_ptr, catalog_len), (options_ptr, options_len)) } {
         Ok((source, catalog, options)) => {
-            crate::check_answer_json(source, catalog, CheckOptions { upgrading_from: options.upgrading_from.as_deref(), limiting_function: options.limiting_function.as_deref(), zones })
+            let asked = crate::answer::Asked { bindings: options.bindings, resume: options.resume.as_ref() };
+            crate::check_answer_json(source, catalog, CheckOptions { upgrading_from: options.upgrading_from.as_deref(), limiting_function: options.limiting_function.as_deref(), zones }, asked)
         }
         Err(error) => serde_json::json!({ "error": error }),
     };
@@ -133,6 +144,21 @@ pub unsafe fn check_compatible_with(request_ptr: *const u8, request_len: u32, ou
     install_panic_hook();
     let answer = match unsafe { utf8(request_ptr, request_len, "request") } {
         Ok(request) => crate::compatible::compatible_json(request),
+        Err(error) => serde_json::json!({ "error": error }),
+    };
+    write_answer(&answer, out_ptr_ptr, out_len_ptr)
+}
+
+/// `fires_fit(request JSON)`: a waiting run's fires against the current
+/// text (crate::fires_fit), answered `{findings, compared, unjudged}` and
+/// 0, or `{error}` and 1.
+///
+/// # Safety
+/// The input range must be readable; the out slots writable.
+pub unsafe fn fires_fit_with(request_ptr: *const u8, request_len: u32, out_ptr_ptr: *mut usize, out_len_ptr: *mut usize) -> u32 {
+    install_panic_hook();
+    let answer = match unsafe { utf8(request_ptr, request_len, "request") } {
+        Ok(request) => crate::fires_fit::fires_fit_json(request),
         Err(error) => serde_json::json!({ "error": error }),
     };
     write_answer(&answer, out_ptr_ptr, out_len_ptr)

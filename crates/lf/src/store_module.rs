@@ -16,7 +16,7 @@ use crate::obj;
 use crate::slot_client::SlotClient;
 use module_wire::envelope::METHOD_NOT_IMPLEMENTED_CODE;
 use crate::store::{
-    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
+    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, ParkedState, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
     StoreError,
 };
 use crate::store_wire::{Wire, delivery_params, event_run_params, int, num, open_wait_params, opt, park_params, receipt_params, rows, run_start_params, segment_commit_params, stranded_params, to_rows};
@@ -121,6 +121,28 @@ impl RunHostStore for ProcessStore {
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         self.strings("runs.lapsed", obj! { "staleMs" => Js::Num(stale_ms.into()), "limit" => Js::Num(limit.into()) })
     }
+    fn open_fired_runs(&self) -> Result<usize> {
+        const METHOD: &str = "runs.openFired";
+        // The count is the cap on fired runs open at once: reading 0 from a module that cannot count would switch the cap off.
+        match self.client.call(METHOD, Obj::new()) {
+            Ok(answer) => int(&answer).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| self.malformed(METHOD, &answer)),
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Err(StoreError::Unsupported(format!(
+                "{} does not count fired runs (it lacks {}), so no `fire` can start a run against it until the module is updated",
+                self.client.label,
+                crate::protocol::method_with_minor(METHOD)
+            ))),
+            Err(error) => Err(self.refused(METHOD, error)),
+        }
+    }
+    fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>> {
+        const METHOD: &str = "runs.firedBy";
+        // No fire can start a run against a store that cannot count them (`open_fired_runs` fails), so there are no children to list.
+        match self.client.call(METHOD, obj! { "runId" => s(run_id) }) {
+            Ok(answer) => answer.as_array().and_then(|items| items.iter().map(|i| i.as_str().map(str::to_string)).collect()).ok_or_else(|| self.malformed(METHOD, &answer)),
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Ok(Vec::new()),
+            Err(error) => Err(self.refused(METHOD, error)),
+        }
+    }
     fn settle_run(&self, id: &str, status: &str, outcome: &Js, at: &str) -> Result<()> {
         self.unit("runs.settle", obj! { "runId" => s(id), "status" => s(status), "outcome" => outcome.clone(), "at" => s(at) })
     }
@@ -196,6 +218,16 @@ impl RunHostStore for ProcessStore {
     }
     fn leaves(&self, run_id: &str, parked_only: bool, reason: Option<&str>, due_by: Option<&str>) -> Result<Vec<LeafRow>> {
         self.rows("parks.leaves", obj! { "runId" => s(run_id), "parkedOnly" => Js::Bool(parked_only), "reason" => opt(reason), "dueBy" => opt(due_by) })
+    }
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>> {
+        const METHOD: &str = "parks.states";
+        let after = after.map(|(run_id, address)| Js::from(obj! { "runId" => s(run_id), "address" => s(address) }));
+        match self.client.call(METHOD, obj! { "after" => after.unwrap_or(Js::Null), "limit" => Js::Num(limit.into()) }) {
+            Ok(answer) => rows(&answer).map(Some).ok_or_else(|| self.malformed(METHOD, &answer)),
+            // Not an error: a module that predates the read just cannot be compared against.
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Ok(None),
+            Err(error) => Err(self.refused(METHOD, error)),
+        }
     }
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
         self.unit("parks.deleteLeaves", obj! { "runId" => s(run_id), "addresses" => strings(addresses) })
@@ -620,5 +652,53 @@ fn arrivals_params(log: &DeliveryArrivals<'_>) -> Obj {
         "arrivals" => to_rows(log.arrivals),
         "at" => Js::str(log.at),
         "resendWindowMs" => Js::Num(log.resend_window_ms.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slot_server::{Listen, Refusal};
+
+    /// A store module that answers `store.open` and nothing else, as one
+    /// written before a run could fire another does, on a socket of its own
+    /// served from a thread of its own (the client blocks its caller).
+    fn store_module_that_predates_fire() -> ProcessStore {
+        let socket = std::env::temp_dir().join(format!("lf-store-{}.sock", uuid::Uuid::new_v4()));
+        let listen = socket.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let manifest = crate::slot_server::manifest("acme_store", "store", &["store.open"]);
+            let serving = crate::slot_server::serve_async(Listen::Unix(listen), manifest, |method: String, _params: Js, _settings: Js| {
+                let answered = match method.as_str() {
+                    "store.open" => Ok(Js::from(obj! { "tenant" => Js::str("t") })),
+                    other => Err(Refusal::unknown(other)),
+                };
+                async move { answered }
+            });
+            tokio::task::LocalSet::new().block_on(&runtime, serving).ok();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(std::time::Instant::now() < deadline, "the store module never listened on {}", socket.display());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let process = ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None };
+        ProcessStore::start("acme_store", &process, &Default::default()).unwrap()
+    }
+
+    #[test]
+    fn a_store_module_without_parked_states_cannot_serve_them_and_that_is_not_an_error() {
+        let store = store_module_that_predates_fire();
+        assert!(store.parked_states(None, 10).unwrap().is_none());
+        assert!(store.parked_states(Some(("run-1", "a")), 10).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_store_module_that_cannot_count_fired_runs_fails_the_count() {
+        let store = store_module_that_predates_fire();
+        let Err(StoreError::Unsupported(error)) = store.open_fired_runs() else { panic!("the count is not refused as unsupported") };
+        assert!(error.contains("runs.openFired"), "the count names the missing method: {error}");
+        assert!(store.runs_fired_by("run-1").unwrap().is_empty(), "no fire can start a run against it, so it has no children");
     }
 }

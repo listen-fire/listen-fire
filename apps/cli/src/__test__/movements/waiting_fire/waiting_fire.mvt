@@ -1,0 +1,12 @@
+# A run that waits, then starts a new run of Decide on whatever text the
+# project holds when the wait ends.
+function Decide(deal: <text>, d: <text>) {
+  return "decided ${deal}"
+}
+
+function main(go: <manual-[:Invocations]->>) {
+  await sleep(1h)
+  fire Decide("osprey", go.Text)
+}
+
+listen to manual-[:Invocations]-> fire main

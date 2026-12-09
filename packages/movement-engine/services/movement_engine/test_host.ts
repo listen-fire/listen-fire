@@ -6,7 +6,7 @@ import type { CatalogSnapshot, FileArtifactType } from 'movement-lang';
 import { guidSequence } from 'engine-contracts';
 import type { DryRunWriteSink } from '../translation_graph/engine/dry_run_adapter';
 import type { MovementTraceEntry } from './run_types';
-import type { EngineHost, ParkSources, RenderFile } from './host';
+import type { EngineHost, FireRequest, ParkSources, RenderFile } from './host';
 import { parkSources } from '../run_host/rules';
 import type { ParkSink } from './run_types';
 import { isCheckFailure } from './errors';
@@ -52,6 +52,11 @@ export interface TestHostOverrides {
   /** The id minting; by default a fresh GUID sequence per host
    *  (`00000000-0000-4000-8000-000000000001`, …) in the order asked. */
   ids?: EngineHost['ids'];
+  /** The runs a `fire` starts, in place of the default, which starts none:
+   *  it records each request into `fires` and answers `test-run-1`, … */
+  runs?: EngineHost['runs'];
+  /** Where the default `runs.fire` records each fire it is asked. */
+  fires?: FireRequest[];
 }
 
 /** The instant a test host's clock answers unless the test sets another. */
@@ -62,13 +67,14 @@ export const TEST_HOST_NOW = '2026-01-01T00:00:00.000Z';
  * nothing, or throws naming itself when the run reaches it. A segment opens
  * and closes with nothing behind it (no read memo, no call ceiling, nothing
  * spent); a test of the host's segment scope supplies the real one. `park.wake`
- * records into `overrides.wakes` (a fresh array when absent). No default
+ * records into `overrides.wakes` (a fresh array when absent), and `runs.fire`
+ * into `overrides.fires`, starting nothing. No default
  * reaches a network or a database. Parks, waits and file imports stay
  * absent unless supplied, which the engine refuses loudly as it does for any
  * host without them (`makeFakeParkSink` is an in-memory park sink).
  */
 export function makeTestHost(overrides: TestHostOverrides = {}): EngineHost {
-  const { segment = {}, adapters, llm, park = {}, control, files = {}, locks, writeSink, wakes = [] } = overrides;
+  const { segment = {}, adapters, llm, park = {}, control, files = {}, locks, writeSink, wakes = [], fires = [] } = overrides;
   let opened = 0;
   // Deterministic by default, so a recorded run is the same run every time:
   // one fixed instant, and ids from a GUID sequence in the order asked.
@@ -106,6 +112,12 @@ export function makeTestHost(overrides: TestHostOverrides = {}): EngineHost {
       : {}),
     clock: overrides.clock ?? { now: async () => ({ nowIso }) },
     ids: overrides.ids ?? { mint: async ({ count }) => guids.take(count) },
+    runs: overrides.runs ?? {
+      fire: async ({ segmentId: _segmentId, ...fired }) => {
+        fires.push(fired);
+        return { run: `test-run-${fires.length}` };
+      },
+    },
     // A rehearsal's invented ids, deterministic too: their own sequence, so
     // they never meet the ids `ids.mint` answers.
     rehearsalIds: guidSequence(1).next,

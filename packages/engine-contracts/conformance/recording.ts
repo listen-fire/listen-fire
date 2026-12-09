@@ -68,6 +68,8 @@ const runInputSchema = z.object({
   languageVersion: languageVersionSchema,
   movementName: z.string().optional(),
   event: eventSchema,
+  // A run a `fire` started: its saved descriptors, handed back as they are.
+  args: z.array(z.unknown()).optional(),
   teamId: tenantIdSchema,
   firedAt: z.string().optional(),
   costCapMicrodollars: z.number().optional(),

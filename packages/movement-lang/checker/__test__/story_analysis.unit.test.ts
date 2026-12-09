@@ -50,6 +50,7 @@ function namesOf(node: StoryNode): string[] {
     case 'refresh':
       return [node.subject];
     case 'call':
+    case 'fire':
       return [node.callee];
     case 'traversal':
     case 'valuePath':

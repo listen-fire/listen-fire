@@ -28,7 +28,7 @@ use crate::core;
 use crate::project::Project;
 use crate::resolve::{ListenState, Resolution};
 use crate::store::{
-    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, Release, Rerun, Result, RunRow, RunStart, SegmentCommit,
+    BranchExport, ClaimDue, ClaimedWork, DeliveryQuery, DeliveryRow, EventReceipt, LeafRow, NewDelivery, NewWork, OwedRace, Park, ParkedState, Release, Rerun, Result, RunInput, RunRow, RunStart, SegmentCommit,
     Store,
 };
 use crate::waits::{DeliveryArrivals, DeliveryWait, KeptDelivery, Logged, Noted, OpenWait, Stranded, StrandedOf, WaitArrivals, WaitWake};
@@ -124,6 +124,15 @@ pub fn open_store(spec: &StoreSpec) -> std::result::Result<Box<dyn RunHostStore>
     opened.map_err(|e| format!("{}: {e}", spec.display()))
 }
 
+/// `open_store` for a command that only reads: a SQLite state file is opened
+/// as it is (`Store::open_reading`), never created, upgraded or cleaned.
+pub fn open_store_reading(spec: &StoreSpec) -> std::result::Result<Box<dyn RunHostStore>, String> {
+    match spec {
+        StoreSpec::Sqlite(path) => Store::open_reading(path).map(|s| Box::new(s) as Box<dyn RunHostStore>).map_err(|e| format!("{}: {e}", spec.display())),
+        _ => open_store(spec),
+    }
+}
+
 /// Every family a run host's backend serves, and listen-fire's run records.
 pub trait RunHostStore {
     /// The tenant this store's rows of listen-fire's own runs belong to.
@@ -137,8 +146,14 @@ pub trait RunHostStore {
     fn start_event_run(&self, receipt: &EventReceipt<'_>, run: &RunStart<'_>) -> Result<bool>;
     /// Runs still `running` whose lease lapsed, or which hold none, started
     /// more than `stale_ms` ago: their worker is gone (a live first firing
-    /// holds its lease and renews it). Oldest first.
+    /// holds its lease and renews it). A fired run whose lease was never
+    /// taken is not among them: it waits for its `fired_run` row. Oldest first.
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>>;
+    /// How many runs another run fired are still `running` or `parked`
+    /// (`runs.openFired`): what the cap on fired runs counts.
+    fn open_fired_runs(&self) -> Result<usize>;
+    /// The ids of the runs `run_id` fired, oldest first (`runs.firedBy`).
+    fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>>;
     /// `completed`, `parked`, `running` or `failed`.
     fn settle_run(&self, id: &str, status: &str, outcome: &Js, at: &str) -> Result<()>;
     fn mark_parked(&self, id: &str) -> Result<()>;
@@ -156,6 +171,12 @@ pub trait RunHostStore {
     /// An operator asks to cancel the run.
     fn request_cancel(&self, id: &str, reason: Option<&str>) -> Result<()>;
     fn run(&self, id: &str) -> Result<Option<RunRow>>;
+    /// The run's file and saved facts. A store that keeps its runs in a shape
+    /// of its own release answers from `run`; the state file overrides it to
+    /// read an older release's file as it is.
+    fn run_input(&self, id: &str) -> Result<Option<RunInput>> {
+        Ok(self.run(id)?.map(|run| RunInput { file: run.file, input: run.input }))
+    }
     /// The most recent runs first.
     fn runs(&self, limit: i64) -> Result<Vec<RunRow>>;
     /// The entries a segment appended to its run's trace (`segment_id`: the
@@ -179,6 +200,11 @@ pub trait RunHostStore {
     fn claim_leaf(&self, run_id: &str, address: &str, reason: Option<&str>) -> Result<Option<(String, Js)>>;
     fn finish_leaf(&self, run_id: &str, address: &str, fence: Option<&str>) -> Result<()>;
     fn leaves(&self, run_id: &str, parked_only: bool, reason: Option<&str>, due_by: Option<&str>) -> Result<Vec<LeafRow>>;
+    /// Every parked leaf of a `parked` run with its saved state as stored,
+    /// by run id then address, strictly after `after`, at most `limit`: a
+    /// read that claims nothing. None: this store cannot serve it (a store
+    /// module without `parks.states`).
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>>;
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()>;
     /// A park and what wakes it, as one fenced write: the leaf, its kind's
     /// row (a timer's `resume_timer` row, a wait's address), and the run
@@ -426,6 +452,12 @@ impl RunHostStore for Store {
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         Store::lapsed_runs(self, stale_ms, limit)
     }
+    fn open_fired_runs(&self) -> Result<usize> {
+        Store::open_fired_runs(self)
+    }
+    fn runs_fired_by(&self, run_id: &str) -> Result<Vec<String>> {
+        Store::runs_fired_by(self, run_id)
+    }
     fn settle_run(&self, id: &str, status: &str, outcome: &Js, at: &str) -> Result<()> {
         Store::settle_run(self, id, status, outcome, at)
     }
@@ -446,6 +478,9 @@ impl RunHostStore for Store {
     }
     fn run(&self, id: &str) -> Result<Option<RunRow>> {
         Store::run(self, id)
+    }
+    fn run_input(&self, id: &str) -> Result<Option<RunInput>> {
+        Store::run_input(self, id)
     }
     fn runs(&self, limit: i64) -> Result<Vec<RunRow>> {
         Store::runs(self, limit)
@@ -480,6 +515,9 @@ impl RunHostStore for Store {
     }
     fn leaves(&self, run_id: &str, parked_only: bool, reason: Option<&str>, due_by: Option<&str>) -> Result<Vec<LeafRow>> {
         Store::leaves(self, run_id, parked_only, reason, due_by)
+    }
+    fn parked_states(&self, after: Option<(&str, &str)>, limit: i64) -> Result<Option<Vec<ParkedState>>> {
+        Store::parked_states(self, after, limit).map(Some)
     }
     fn delete_leaves(&self, run_id: &str, addresses: &[String]) -> Result<()> {
         Store::delete_leaves(self, run_id, addresses)

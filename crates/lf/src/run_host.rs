@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::json::Js;
 use crate::backend::RunHostStore;
-use crate::store::{ClaimedWork, Release, SETTLE_RACE_WORK_KIND, StoreError, iso, timer_work_key, timer_work_payload};
+use crate::store::{ClaimedWork, FIRED_RUN_WORK_KIND, Release, SETTLE_RACE_WORK_KIND, StoreError, iso, timer_work_key, timer_work_payload};
 
 /// A minute of silence is a dead process, not a slow one (`RUN_LEASE_TTL_MS`).
 pub const RUN_LEASE_TTL_MS: i64 = 60_000;
@@ -97,7 +97,9 @@ pub const WORKER_LOST: &str = "worker lost: lease lapsed";
 /// `settleOrphanedRunningRuns`): still `running` while its lease lapsed, or
 /// never taken, a lease's length after it started. Each is failed under its
 /// own lease, which a live run's worker holds and renews every third of it,
-/// so a live run is never touched. The runs it failed.
+/// so a live run is never touched. A fired run that has not begun waits for
+/// its `fired_run` row with no lease, so the store lists it only once a
+/// stretch has taken its lease. The runs it failed.
 pub async fn fail_lost_runs(store_: &dyn RunHostStore, limit: i64) -> Result<Vec<String>> {
     let mut failed = Vec::new();
     for run_id in store(store_.lapsed_runs(RUN_LEASE_TTL_MS, limit))? {
@@ -193,12 +195,12 @@ pub async fn give_up_work(store_: &dyn RunHostStore, claimed: &ClaimedWork, why:
     Ok(FailedWork::GaveUp { reason, runs })
 }
 
-/// The run a work row would have stepped: a timer's, a wait's or a race's.
-/// An event's row names none (its run, if it started, is the lost-run
-/// sweep's).
+/// The run a work row would have stepped: a timer's, a wait's, a race's
+/// or a fired run's. An event's row names none (its run, if it started, is
+/// the lost-run sweep's).
 fn runs_of_work(kind: &str, payload: &Js) -> Vec<String> {
     match kind {
-        "resume_timer" | "wake_await" | SETTLE_RACE_WORK_KIND => payload.get("runId").and_then(Js::as_str).map(str::to_string).into_iter().collect(),
+        "resume_timer" | "wake_await" | SETTLE_RACE_WORK_KIND | FIRED_RUN_WORK_KIND => payload.get("runId").and_then(Js::as_str).map(str::to_string).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -460,7 +462,7 @@ mod tests {
     }
 
     fn started(store_: &Store, run_id: &str, at: &str) {
-        store_.start_run(&crate::store::RunStart { id: run_id, file: "f", movement: "m", started_at: at, input: "{}", delivery_id: None, team_id: None }).unwrap();
+        store_.start_run(&crate::store::RunStart { id: run_id, file: "f", movement: "m", started_at: at, input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
     }
 
     fn lease_until(store_: &Store, run_id: &str, until: &str) {
@@ -493,6 +495,23 @@ mod tests {
         assert!(store_.renew_lease("live", &token, RUN_LEASE_TTL_MS).unwrap(), "the live run's lease is still its worker's");
         assert_eq!(store_.run("just-started").unwrap().unwrap().status, "running");
         assert!(fail_lost_runs(&store_, 100).await.unwrap().is_empty(), "a failed run is not failed again");
+    }
+
+    /// However many fired runs wait for their rows ahead of it, a lost run
+    /// is failed in the sweep's first page.
+    #[tokio::test]
+    async fn fired_runs_waiting_for_their_rows_never_crowd_a_lost_run_out_of_the_sweep() {
+        let store_ = state_file();
+        let waiting: Vec<String> = (0..5).map(|i| format!("waiting-{i}")).collect();
+        for (i, run_id) in waiting.iter().enumerate() {
+            let at = iso(-10 * RUN_LEASE_TTL_MS + i as i64);
+            store_.start_run(&crate::store::RunStart { id: run_id, file: "f", movement: "m", started_at: &at, input: "{}", delivery_id: None, team_id: None, fired_by: Some("parent") }).unwrap();
+        }
+        started(&store_, "lost", &iso(-5 * RUN_LEASE_TTL_MS));
+        assert_eq!(fail_lost_runs(&store_, 2).await.unwrap(), ["lost"]);
+        for run_id in &waiting {
+            assert_eq!(store_.run(run_id).unwrap().unwrap().status, "running");
+        }
     }
 
     fn claim_one(store_: &Store) -> Option<ClaimedWork> {

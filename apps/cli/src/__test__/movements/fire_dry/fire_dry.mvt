@@ -1,0 +1,9 @@
+function go(run: <manual-[:Invocations]->>) {
+  fire decide(run.Text)
+}
+
+function decide(answer: <text>) {
+  return "decided ${answer}"
+}
+
+listen to manual-[:Invocations]-> fire go

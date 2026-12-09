@@ -55,9 +55,11 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
 - A file in the returned value appears as its reference (`__brand`, `name`, `contentType`, `size`, and `source`: its owner and handle), never its bytes.
 - When `resume` finds nothing parked, or nothing due in what is parked, `runs` is empty.
 
-## `listen-fire cancel <run-id> [--reason t]`
+## `listen-fire cancel <run-id> [--reason t] [--fired]`
 
 It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `cancelRequested` when another listen-fire process is stepping the run. Cancelling a run that is neither running nor parked prints an `{"error"}`.
+
+With `--fired` it cancels the run and every open run it fired, and those runs fired in turn, and prints `{ "ok": true, "runId": "…", "fired": [{ "runId": "…", "result": "cancelled" }] }`. `fired` lists the run itself first, then the runs it fired, oldest first, breadth first. `result` is `cancelled` or `cancelRequested` as above, or the status of a run that had already ended, which is left as it was (the runs it fired are still visited). A run that settles while the walk is under way is reported with the status it settled in. A run that cannot be read or cancelled is an entry `{ "runId": "…", "result": "error", "error": "…" }` and the walk goes on past it. A run whose fired runs cannot be listed is one entry, with its own `result` and an `error` naming the listing failure (so `ok` is `false`); the walk cannot go on past it. When some runs were cancelled and some were not, the document has `"ok": false` and the exit status is 1. It prints an `{"error"}` when nothing in the tree is open, or when nothing in it could be cancelled and at least one run failed.
 
 ## `listen-fire runs --json`
 
@@ -71,7 +73,7 @@ It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `
 
 ```json
 { "run": { "runId", "file", "movement", "status", "startedAt", "finishedAt", "attempt", "deliveryId", "firedAt", "languageVersion",
-  "event": {…}, "chain": [ "…" ], "writes": 0, "writeRecords": [ … ], "error": null, "writeFailed": null, "returned": { "value": … }, "outcome": {…},
+  "event": {…}, "chain": [ "…" ], "firedBy": { "run": "…", "at": "s0" }, "fired": [{ "run": "…", "function": "Decide" }], "writes": 0, "writeRecords": [ … ], "error": null, "writeFailed": null, "returned": { "value": … }, "outcome": {…},
   "costMicrodollars": 0.0, "traceEntries": 0, "trace": [ … ],
   "parked": [{ "address": "…", "reason": "timer", "wakeAt": "…" }],
   "stranded": [{ "waitId": "…", "adapterType": "slack", "edge": "Interactions", "key": "C1:…", "at": "…", "says": "waiting on Interactions of slack C1:… — its record was deleted, so nothing will arrive; a race with a sleep is the way out" }],
@@ -83,6 +85,7 @@ It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `
 - `languageVersion` is the version string the run is pinned to. A store from before pins were versions holds the integer 5, which is read as this release's version.
 - `event` is the event that started the run. `outcome` is what the store recorded when the run last settled.
 - `chain` lists the runs whose writes led to the run, oldest first: each run's write caused the next one's arrival. It is empty when no run's write caused this one. A chain longer than `loopDepth` in `lf.yaml` (default 10) pauses the listen that would continue it (`LISTEN_LOOP`, shown by `listen-fire listens`).
+- `firedBy` is present only for a run that a `fire` statement started: `run` is the run that fired it and `at` the statement's address in that run. `fired` lists the runs this run fired, oldest first, each with the function it runs. It is empty when the run fired nothing. A fired run whose row cannot be read is listed with `"function": null`. When the list itself cannot be read, `fired` is empty and `firedError` carries the store's message; `firedError` is absent otherwise.
 - `writes` counts the writes the run made over every entry into it, a resume's included.
 - `writeRecords` lists each write, in order, as `{ "adapter", "recordType", "recordId", "action", "committed", "values" }`. A link also has `link`: `{ "edgeName", "toRecordType", "toExternalId" }`.
   - `action` is `create`, `update`, `attach` (an update that changed nothing), `noop`, `delete`, `link`, `unlink` or `match`.
@@ -99,18 +102,22 @@ It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `
 - `parked` is what the run waits on now. It is empty unless `status` is `parked`.
 - `stranded` lists each wait the run is parked on whose record was deleted, so nothing will arrive on it. It is empty unless `status` is `parked`. `key` is `null` for a record already gone when the wait opened. `at` is when the store found the wait parked on a deleted record ([stranded waits](contracts/stranded-waits.md)).
 - `attempts` lists every attempt of the run, oldest first. The last is the latest, with the run's own `status`, `writes`, `error` and `writeFailed`. A run that was never rerun has one.
-- Without `--json`, `listen-fire runs show <id>` prints text: the status and error, the event once (each record that arrived, with the fields its record type declares), a line for each write and each trace entry, what the run is parked on, and its attempts when there were several.
+- Without `--json`, `listen-fire runs show <id>` prints text: the status and error, `fired by run <id> at <address>` and a `fired run <id> (<function>)` line for each run it fired (`(unknown: its row could not be read)` for one whose row cannot be read, and `fired runs could not be listed: <message>` when the list cannot be read), the event once (each record that arrived, with the fields its record type declares), a line for each write and each trace entry, what the run is parked on, and its attempts when there were several.
 
 ## `listen-fire runs rerun <run-id> [--force] --json`
 
 This runs a failed run again as its next attempt and prints `{ "ok", "runs": [<run>], "redelivered": [], "attempt": 2 }`. The run has the same form as under `listen-fire run`, with `entry` `rerun`. It exits 1 when the attempt failed.
 
-When the rerun is refused, it prints `{ "ok": false, "runId", "refused", "error", "status", "attempt", "committedWrites" }` and exits 1. `refused` is one of:
+A failed run that a `fire` started has no listen, so it is rerun from the top on its saved arguments, its `firedBy` and its chain, after its function is checked again against the file as the project holds it now. When that function is gone or no longer takes those arguments, the rerun fails with the reason as an `{"error"}`.
+
+A run that fires runs `fire` again when it is rerun: each `fire` statement starts a new run, and the runs the earlier attempt fired stand as they are.
+
+When the rerun is refused, it prints `{ "ok": false, "runId", "refused", "error", "status", "attempt", "committedWrites", "firedRuns" }` and exits 1. `refused` is one of:
 
 - `notFailed`: the latest attempt did not fail. `status` says what it is, and `attempt` which attempt it is. For a completed run, `error` is `run <id> succeeded on attempt <n>; nothing to rerun`.
 - `busy`: another listen-fire process holds the run. `status` and `attempt` are `null`.
-- `committedWrites`: the failed attempt committed writes before it failed. `committedWrites` lists them in the same form as `writeRecords`. `--force` reruns it anyway.
-- `writeMayHaveApplied`: the failed attempt failed on a write that may have been applied (its `writeFailed` is `mayHaveApplied`). A rerun from the start may make that write again. `committedWrites` is `null`. `--force` reruns it anyway.
+- `committedWrites`: the failed attempt committed writes, or the run fired runs, before it failed. `committedWrites` lists the writes in the same form as `writeRecords`, and `firedRuns` the ids of the runs it fired (both `[]` when there are none, `null` for the other refusals). `--force` reruns it anyway, and fires again.
+- `writeMayHaveApplied`: the failed attempt failed on a write that may have been applied (its `writeFailed` is `mayHaveApplied`). A rerun from the start may make that write again. `committedWrites` and `firedRuns` are `null`. `--force` reruns it anyway.
 
 An unknown run prints an `{"error"}` and exits 1. So does a run whose program no listen fires now, or whose program does not check.
 

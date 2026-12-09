@@ -16,6 +16,7 @@ import type {
   PathHead,
   ShapeDeclaration,
   Span,
+  WrittenBindingType,
 } from 'movement-lang';
 
 import type { FileRef } from './file_ref';
@@ -147,7 +148,33 @@ export interface ExtractEmissionDescriptor<C extends ParkedCode = CodeAsTree> {
   children: Record<string, ExtractEmissionDescriptor<C>[]>;
 }
 
-export type BindingDescriptor<C extends ParkedCode = CodeAsTree> =
+/**
+ * A held name's descriptor: its kind's members, and where the program
+ * declared it with the type a resume checks it as (`declared`).
+ */
+export type BindingDescriptor<C extends ParkedCode = CodeAsTree> = DescriptorOfKind<C> & {
+  /** Version 4, a name a scope holds (a chain's, a frame's, a closure's
+   *  capture; never a file's own scope, which a resume makes again): where
+   *  the program declared it, keyed as the checker's answer keys its
+   *  `bindings`, and the type it had when the run parked. Absent: the
+   *  engine did not know it, as on every park written before it was said. */
+  declared?: HeldDeclaration;
+};
+
+/**
+ * Where a held name is declared — the library it is in (absent: the program
+ * run), the line and column of its name — and its written type when the
+ * run parked (absent: the checker wrote none). A name a resumed run still
+ * holds keeps the type its first park saved.
+ * A type this release cannot read counts as not saved.
+ */
+export interface HeldDeclaration {
+  file?: string;
+  at: [line: number, col: number];
+  type?: WrittenBindingType;
+}
+
+type DescriptorOfKind<C extends ParkedCode> =
   | { kind: 'event' }
   | { kind: 'instance'; instance: InstanceIdentityDescriptor }
   | {
@@ -469,6 +496,14 @@ export interface ParkedScopeState<C extends ParkedCode = CodeAsTree> {
    *  (run-trace.md's value budget, which is the run's, not a segment's).
    *  Absent: none spent. */
   recordedValueBytes?: number;
+  /** Every name the state holds outside a file's own scope that needs one
+   *  carries `declared`, so a resume may check the run by those types; a
+   *  name saved without `declared` under this marker MAY be read as one a
+   *  resume makes again from the program (a file's own function, node
+   *  declaration, connected system or import copied into a flat scope).
+   *  Absent: some name that needs one has none, and the resume checks the
+   *  run as it always did. */
+  heldTypes?: 1;
 }
 
 /** Version 3: a record's waits, by edge: the wait's id. */

@@ -146,6 +146,7 @@ impl Checker<'_> {
         let mut symbol = Symbol::new(name, SymbolKind::Binding, closure.span);
         symbol.is_closure = true;
         let id = self.scopes.add_symbol(symbol);
+        self.note_declared(id);
         self.scopes.declare(body, id);
         if closure.return_type.is_some() {
             self.function_returns.insert(id, true);

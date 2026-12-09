@@ -46,13 +46,14 @@ the checker. The conformance corpora run on this engine.
 | module | what |
 |---|---|
 | `executor` | a single-threaded async runtime: the segment is one future; a `HostCall` future registers its request and yields; `join_all` keeps several in flight; `map_concurrent` runs a fan at most so many at a time (fans.ts `mapConcurrent`) |
-| `host` | one request builder per host call, each family spelled as host.ts's `HOST_FAMILIES` spells it (`adapters`, `llm`, `llm.client`, `llm.transforms`, `park`, `park.sink`, `park.waits`, `control.cancel`, `locks`, `trace`, `clock`, `files`, `ids`), plus the engine's own (`check`, `log`); every host request but those names the segment |
+| `host` | one request builder per host call, each family spelled as host.ts's `HOST_FAMILIES` spells it (`adapters`, `llm`, `llm.client`, `llm.transforms`, `park`, `park.sink`, `park.waits`, `control.cancel`, `locks`, `trace`, `clock`, `files`, `ids`, `runs`), plus the engine's own (`check`, `log`); every host request but those names the segment |
 | `ledger` | the run's spend account for one segment: the budget a priced call is sent, the cost each answers charged, the cap met (`exceeded`) once a budget refusal is charged, a priced plugin refused before the host is asked once the cap is spent (`plugin_refusal`), the charges handed back with `done` |
 | `abi` | the C ABI: `engine_start`, `engine_answer`, `engine_finish`; the checker's `check_program` and `check_answer` `(src_ptr, src_len, catalog_ptr, catalog_len, options_ptr, options_len, out_ptr_ptr, out_len_ptr) -> status` (options: `{"upgradingFrom": "0.11.0" \| null}`; no pin: the artifact checks in its own release's language), `check_compatible`; `standard_library` `(out_ptr_ptr, out_len_ptr) -> 0`, no input: the built-in table as JSON (`[{name, params: [{name, type, optional?, rest?}], returns, summary}]`, movement_checker `types::stdlib::standard_library_json`), which the handbook's language search reads; `language_version` `(out_ptr_ptr, out_len_ptr) -> 0`: the release's version as a JSON string, the language this artifact reads; `language_standing` `(pin_ptr, pin_len, out_ptr_ptr, out_len_ptr) -> status`: `{standing: "compatible" \| "newer" \| "olderKey" \| "malformed", message}` (the refusal's text, null when compatible), how a pin stands against this release; `language_query` `(src, catalog, query, out…) -> status`: the language service's completion, hover, definition and code actions for a position (crates/movement-language, docs/contracts/language-service.md); `story_analysis` `(src, catalog, options, out…) -> status`: what the check settled, as data (docs/contracts/story-analysis.md); `judge_arrival` `(input_ptr, input_len, out_ptr_ptr, out_len_ptr) -> status`: `{plan, arrival, nowMs}` in, the `listen_judge` verdict out |
 | `eval` | `evalMovementExpr`: the expression kinds, with their provenance rules and errors; the folds; what a walk, an `EXISTS` over a record, or a count needs asked of the run (`Reader`) |
 | `stdlib` | the 17 flat built-ins and all 20 namespaced members |
 | `run` | the `segment` entry: `runMovement` / `resumeMovement` for a program (below) |
 | `call` | calls of the movements a program declares: the call's step, the callee's scope, its arguments bound, its value, the depth |
+| `fire` | the `fire` statement: its arguments written for the new run to stand on alone and the host asked (`runs.fire`) to start it; `fire_fits`, whether arguments fit a function as its file reads now |
 | `write` | the `write` statement: targets (a WHERE on one included), fields, identity, update or create, the firing record |
 | `verbs` | `match`, `link`, `unlink`, `delete`: the identity half of a write on its own, edges between two handles, a record removed |
 | `traverse` | traversal blocks over adapter edges: the head's graph, the hop's fetch, the member gate, the WHERE per landed record, ORDER BY / LIMIT, the body per landing; the walks an expression reads, `EXISTS` and a pick |
@@ -70,7 +71,7 @@ the checker. The conformance corpora run on this engine.
 | `combinator` | `parallel` and `race`: arms as flows joined on the executor, the write ledger spliced in arm order, a race's winner and its losers cancelled, arms that park joined through their frame |
 | `awaits` | `await` of a record's edge (off its wait), an `until`, and the park each writes |
 | `bindings` | what a name in a run is bound to, the lexical scopes (in declaration order), the source `Position` |
-| `trace` | the `MovementTraceEntry` kinds a run appends (`warning`, `gate`, `field_miss`, `block`, `extraction`, `plugin`, `ai`, `read`, `chunks`; and with a recording option, `recording`, `statement`, `assign`, `call`, `return`, `write`, `failure`, `parked` and `values_left_out`), and the per-flow buffer they wait in until their statement ends |
+| `trace` | the `MovementTraceEntry` kinds a run appends (`warning`, `gate`, `field_miss`, `block`, `extraction`, `plugin`, `ai`, `read`, `chunks`; and with a recording option, `recording`, `statement`, `assign`, `call`, `return`, `write`, `fired`, `failure`, `parked` and `values_left_out`), and the per-flow buffer they wait in until their statement ends |
 | `recording` | the host's recording option (docs/contracts/run-trace.md): each entry's address and place, each file named by its text's hash, the capped values and the run's value budget, and what below `values` strips |
 | `program` | the pinned source parsed, joined with the `check.program` host call's answer: diagnostics, the import link, the checker's stamps by AST path; the declarations (`Declarations`: the root's and each library's shapes and `type`s, each shape with the file that wrote it, and the plugin imports, by local name) |
 | `extract` | the extraction call (`extract(content, Shape, { … })`, `extractOne(…)`, `call`): a declaration's spec resolved per firing (`spec`), a reply read as zod reads it (`validate`), files read and resources stamped (`resources`), the record an ask's correction answers (`emission`), and what the call and the `AI()` expression share: tier settings, priced calls, plugin invocation (`run`) |
@@ -984,9 +985,9 @@ in what the engine reads may hold a lone surrogate as its `\udXXX` escape
 alone refuses it). What it writes is Unicode text, so it holds none.
 
 **The input** (`engine_start`): `{entry: "segment", source, languageVersion,
-movementName?, event, segmentId, credentialIds?, spend?, now,
+movementName?, event, args?, segmentId, credentialIds?, spend?, now,
 catalog, dryRun?, nativeCheck?, snapshotModels?, resume?, triggerMark?, settle?, limitPaused?, suspendAt?, serves,
-extractionFileChars?, maxCallDepth?, extractionTiers?, limits?, recordsReturned?, recording?}`. `segmentId` is the segment the run host opened (`segment.open`),
+extractionFileChars?, maxCallDepth?, extractionTiers?, limits?, recordsReturned?, recording?}`. `args` starts the run from the arguments a `fire` sent (`runs.fire`), each a saved descriptor on the eval wire, in the function's parameter order, in place of an event; `segmentId` is the segment the run host opened (`segment.open`),
 named on every host request; `credentialIds` maps an import's credential name
 to its id; `spend` is the run's account as the segment starts
 (`{priorMicrodollars, capBaselineMicrodollars, capMicrodollars?}`). `dryRun` is a

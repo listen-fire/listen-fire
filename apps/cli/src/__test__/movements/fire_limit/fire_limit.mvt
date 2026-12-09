@@ -1,0 +1,22 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+# Hands the answer on, then waits for a follow up on the same thread.
+function ask(company: <crm-[:Company]->>) {
+  thread = write crm-[:Company]-> { Name: "Ask ${company.Name}" }
+  c = await new thread-[:Comments]->
+  fire decide(company, c.Text)
+  more = await new thread-[:Comments]->
+  write crm-[:Company]-> { Name: "More ${more.Text}" }
+}
+
+# Stays open: it waits for a reply to its own record.
+function decide(company: <crm-[:Company]->>, answer: <text>) {
+  d = write crm-[:Company]-> { Name: "Decide ${company.Name}: ${answer}" }
+  r = await new d-[:Comments]->
+  write crm-[:Company]-> { Name: "Decided ${r.Text}" }
+}
+
+listen to crm-[:Company]-> fire ask

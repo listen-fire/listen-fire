@@ -356,7 +356,7 @@ impl Run<'_> {
                 Ok(records)
             }
             Binding::Positions(landings) => Ok(landings),
-            Binding::Event => Ok(vec![self.event_record()]),
+            Binding::Event => Ok(vec![self.event_record().map_err(Stop::Thrown)?]),
             binding @ (Binding::Landed(_) | Binding::Handle(_) | Binding::Node(_) | Binding::Extracted { .. }) => Ok(vec![binding]),
             other => Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
@@ -366,9 +366,14 @@ impl Run<'_> {
     }
 
     /// `eventRecord`: the trigger's own record, as the source position it is.
-    pub(crate) fn event_record(&self) -> Binding {
-        let source = self.source.borrow().clone().expect("the event is seeded before the body runs");
-        Binding::Landed(Rc::new(crate::bindings::Landed::new(source.position.to_js(), None, source.read.clone())))
+    /// A run started from arguments has no trigger; an argument that claims
+    /// to be it came from a host's mistake, and fails the run, never the
+    /// engine (a panic in wasm is a trap).
+    pub(crate) fn event_record(&self) -> Result<Binding, Failure> {
+        let source = self.source.borrow().clone().ok_or_else(|| {
+            Failure::engine("MOVENG_RUNTIME", "this run holds no trigger record: it was started from arguments, and one of them claims to be the trigger".to_string())
+        })?;
+        Ok(Binding::Landed(Rc::new(crate::bindings::Landed::new(source.position.to_js(), None, source.read.clone()))))
     }
 
     /// `spreadSourceBinding`: the binding a spread copies from, its name's,
@@ -379,7 +384,7 @@ impl Run<'_> {
     async fn spread_source_binding(&self, spread: &MapSpread, scope: &Scope) -> Result<Option<Binding>, Stop> {
         let root = scope.resolve(spread.path.as_ref().map_or(&spread.source, |path| &path.root));
         let mut bound = match root {
-            Some(Binding::Event) => Some(self.event_record()),
+            Some(Binding::Event) => Some(self.event_record().map_err(Stop::Thrown)?),
             other => other,
         };
         for key in spread.path.iter().flat_map(|path| &path.members) {

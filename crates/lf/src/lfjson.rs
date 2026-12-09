@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use crate::backend::RunHostStore;
 use crate::check::FileDiagnostic;
 use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE};
+use crate::waiting_report::WaitingDiagnostic;
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::runs::{Fired, RerunRefused, RunOutcome};
@@ -63,6 +64,7 @@ pub struct Found<'a> {
     pub project_root: &'a std::path::Path,
     pub missing: &'a [MissingCredential],
     pub installed: &'a [Finding],
+    pub waiting: &'a [WaitingDiagnostic],
 }
 
 /// A problem with the installed modules, filed under `lf.lock` because that is what they are checked against.
@@ -81,12 +83,26 @@ fn installed_diagnostic(project_root: &std::path::Path, f: &Finding) -> Js {
     })
 }
 
+/// A warning of the waiting runs' report: an ordinary diagnostic that also
+/// carries the runs it holds for and, for a fire, how it fails.
+fn waiting_diagnostic(w: &WaitingDiagnostic) -> Js {
+    let Js::Obj(mut shown) = diagnostic(&w.path.display().to_string(), &w.diagnostic) else { unreachable!("a diagnostic is an object") };
+    if !w.runs.is_empty() {
+        shown.insert("runs".into(), Js::strings(&w.runs));
+    }
+    if let Some(fails) = &w.fails {
+        shown.insert("fails".into(), Js::str(fails));
+    }
+    Js::Obj(shown)
+}
+
 pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], found: Found<'_>) -> Js {
     let mut diagnostics: Vec<Js> = found.installed.iter().map(|f| installed_diagnostic(found.project_root, f)).collect();
     diagnostics.extend(found.missing.iter().map(missing_diagnostic));
     for (path, found) in files {
         diagnostics.extend(found.iter().map(|d| diagnostic(&path.display().to_string(), d)));
     }
+    diagnostics.extend(found.waiting.iter().map(waiting_diagnostic));
     let errors = diagnostics.iter().filter(|d| d.get("severity").and_then(Js::as_str) == Some("error")).count();
     Js::Obj(obj! {
         "ok" => Js::Bool(errors == 0),
@@ -152,13 +168,14 @@ pub fn rerun_doc(attempt: i64, outcome: &RunOutcome) -> Js {
 }
 
 /// `runs rerun` refused: why (`notFailed`, `busy`, `committedWrites` or `writeMayHaveApplied`),
-/// the latest attempt's status and number, and the writes it committed.
+/// the latest attempt's status and number, the writes it committed and the
+/// runs the run fired.
 pub fn rerun_refused_doc(run_id: &str, refused: &RerunRefused) -> Js {
-    let (status, attempt, writes) = match refused {
-        RerunRefused::NotFailed { status, attempt } => (Js::str(status), num(*attempt), Js::Null),
-        RerunRefused::Busy => (Js::Null, Js::Null, Js::Null),
-        RerunRefused::CommittedWrites { attempt, writes } => (Js::str("failed"), num(*attempt), Js::Arr(writes.clone())),
-        RerunRefused::WriteMayHaveApplied { attempt } => (Js::str("failed"), num(*attempt), Js::Null),
+    let (status, attempt, writes, fired) = match refused {
+        RerunRefused::NotFailed { status, attempt } => (Js::str(status), num(*attempt), Js::Null, Js::Null),
+        RerunRefused::Busy => (Js::Null, Js::Null, Js::Null, Js::Null),
+        RerunRefused::CommittedWrites { attempt, writes, fired } => (Js::str("failed"), num(*attempt), Js::Arr(writes.clone()), Js::strings(fired.clone())),
+        RerunRefused::WriteMayHaveApplied { attempt } => (Js::str("failed"), num(*attempt), Js::Null, Js::Null),
     };
     Js::Obj(obj! {
         "ok" => Js::Bool(false),
@@ -168,12 +185,38 @@ pub fn rerun_refused_doc(run_id: &str, refused: &RerunRefused) -> Js {
         "status" => status,
         "attempt" => attempt,
         "committedWrites" => writes,
+        "firedRuns" => fired,
     })
 }
 
 /// `cancel`: `result` is cancelled or cancelRequested.
 pub fn cancel_doc(run_id: &str, result: &str) -> Js {
     Js::Obj(obj! { "ok" => Js::Bool(true), "runId" => Js::str(run_id), "result" => Js::str(result) })
+}
+
+/// One run of a `cancel --fired` tree and what came of it.
+pub struct TreeResult<'a> {
+    pub run_id: &'a str,
+    /// `cancelled`, `cancelRequested`, the status a run that had ended was
+    /// left in, or `error`.
+    pub result: String,
+    /// Why it could not be cancelled, or why the runs it fired could not be
+    /// listed (beside any `result`), or both.
+    pub error: Option<String>,
+}
+
+/// `cancel --fired`: the run asked for, and each run of its tree with what
+/// came of it. `ok` is false when a run of the tree could not be cancelled.
+pub fn cancel_tree_doc(run_id: &str, results: &[TreeResult<'_>]) -> Js {
+    let fired = results.iter().map(|r| {
+        let mut entry = obj! { "runId" => Js::str(r.run_id), "result" => Js::str(&r.result) };
+        if let Some(error) = &r.error {
+            entry.insert("error".into(), Js::str(error));
+        }
+        Js::Obj(entry)
+    });
+    let ok = results.iter().all(|r| r.error.is_none());
+    Js::Obj(obj! { "ok" => Js::Bool(ok), "runId" => Js::str(run_id), "fired" => Js::Arr(fired.collect()) })
 }
 
 // ── runs, runs show ─────────────────────────────────────────────────────────
@@ -250,6 +293,41 @@ fn stranded_says(wait: &Stranded) -> String {
     }
 }
 
+/// The runs a run fired, as `runs show` lists them.
+pub struct FiredRuns {
+    list: Js,
+    /// Why the list could not be read; `list` is empty then.
+    error: Option<String>,
+}
+
+impl FiredRuns {
+    pub fn put_in(self, shown: &mut Obj) {
+        shown.insert("fired".into(), self.list);
+        if let Some(error) = self.error {
+            shown.insert("firedError".into(), Js::Str(error));
+        }
+    }
+}
+
+/// The runs fired, oldest first, each with the function it runs. A show is
+/// most needed when the data is odd, so a child whose row cannot be read is
+/// listed with no function and a list that cannot be read is said so, and
+/// neither fails the show.
+pub fn fired_runs(store: &dyn RunHostStore, listed: Result<Vec<String>, String>) -> FiredRuns {
+    let children = match listed {
+        Ok(children) => children,
+        Err(error) => return FiredRuns { list: Js::Arr(Vec::new()), error: Some(error) },
+    };
+    let list = children.iter().map(|child| {
+        let function = match store.run(child) {
+            Ok(Some(row)) => parsed(Some(&row.input)).get("movementName").cloned().unwrap_or_else(|| Js::str(&row.movement)),
+            Ok(None) | Err(_) => Js::Null,
+        };
+        Js::Obj(obj! { "run" => Js::str(child), "function" => function })
+    });
+    FiredRuns { list: Js::Arr(list.collect()), error: None }
+}
+
 /// One run: its status, event, trace, write count, cost and what it is parked on.
 pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String> {
     let io = |e: crate::store::StoreError| e.to_string();
@@ -265,6 +343,10 @@ pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String
     shown.insert("languageVersion".into(), facts.get("languageVersion").cloned().unwrap_or(Js::Null));
     shown.insert("event".into(), facts.get("event").cloned().unwrap_or(Js::Null));
     shown.insert("chain".into(), Js::strings(crate::loop_breaker::chain_in(&facts)));
+    if let Some(by) = facts.get("firedBy") {
+        shown.insert("firedBy".into(), Js::Obj(obj! { "run" => by.get("run").cloned().unwrap_or(Js::Null), "at" => by.get("at").cloned().unwrap_or(Js::Null) }));
+    }
+    fired_runs(store, store.runs_fired_by(run_id).map_err(|e| e.to_string())).put_in(&mut shown);
     shown.insert("writes".into(), outcome.get("writes").cloned().unwrap_or(Js::Null));
     shown.insert("writeRecords".into(), outcome.get("writeRecords").cloned().unwrap_or(Js::Null));
     shown.insert("error".into(), outcome.get("error").cloned().unwrap_or(Js::Null));

@@ -1,0 +1,13 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+# Run by hand: the write after the wait names a stage the CRM later stops taking.
+function main(go: <manual-[:Invocations]->>) {
+  write crm-[:Company]-> { Name: "Before" }
+  await sleep(1s)
+  write crm-[:Company]-> { Name: "After", Stage: "a" }
+}
+
+listen to manual-[:Invocations]-> fire main

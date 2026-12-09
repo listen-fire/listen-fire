@@ -1,0 +1,16 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+function start(company: <crm-[:Company]->>) {
+  fire hear(company)
+}
+
+# Waits on an edge of the record it was handed, not of one it wrote.
+function hear(company: <crm-[:Company]->>) {
+  c = await new company-[:Comments]->
+  write crm-[:Company]-> { Name: "Heard ${c.Text} on ${company.Name}" }
+}
+
+listen to crm-[:Company]-> fire start

@@ -26,7 +26,7 @@ use crate::trace::TraceEntry;
 
 /// The run-trace contract's version (docs/contracts/run-trace.md), which a
 /// recorded segment's opening entry carries.
-pub const TRACE_VERSION: u32 = 1;
+pub const TRACE_VERSION: u32 = 2;
 
 /// What a host asks the trace to record, and the caps on what it keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

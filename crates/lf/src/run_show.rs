@@ -150,6 +150,20 @@ fn text(run: &Js, typing: &Typing) -> String {
         out.push(format!("caused by the writes of runs: {}", chain.iter().map(plain).collect::<Vec<_>>().join(", ")));
     }
 
+    if let Some(by) = field("firedBy") {
+        out.push(format!("fired by run {} at {}", plain(by.get("run").unwrap_or(&Js::Null)), plain(by.get("at").unwrap_or(&Js::Null))));
+    }
+    if let Some(error) = field("firedError") {
+        out.push(format!("fired runs could not be listed: {}", plain(error)));
+    }
+    for fired in field("fired").and_then(Js::as_array).unwrap_or_default() {
+        let function = match fired.get("function") {
+            Some(Js::Str(function)) => function.as_str(),
+            _ => "unknown: its row could not be read",
+        };
+        out.push(format!("fired run {} ({function})", plain(fired.get("run").unwrap_or(&Js::Null))));
+    }
+
     match field("event") {
         Some(event) => match event.get("arrival") {
             Some(arrival) => event_lines(event, arrival, typing, &mut out, &mut cut),
@@ -572,6 +586,26 @@ mod tests {
         let shown = text(&run, &typed());
         assert!(shown.contains("\n  main:10  waits here (the run parks)"), "{shown}");
         assert!(!shown.contains("if: false"), "{shown}");
+    }
+
+    #[test]
+    fn a_trace_stored_at_version_1_is_still_shown() {
+        // A run recorded before the `fired` kind existed keeps the version it
+        // was written at; no reader refuses it.
+        let trace = Js::parse(
+            br#"[{"kind":"recording","traceVersion":1,"level":"places","files":[{"file":"sha256:aa","path":null}]},
+             {"kind":"statement","address":"s0","place":{"file":"sha256:aa","line":3,"col":3}},
+             {"kind":"write","outcome":"landed","address":"s1","place":{"file":"sha256:aa","line":4,"col":3}},
+             {"kind":"failure","code":"MOVENG_RUNTIME","address":"s2","place":{"file":"sha256:aa","line":5,"col":3}}]"#,
+        )
+        .unwrap();
+        let mut run = run();
+        if let Js::Obj(fields) = &mut run {
+            fields.insert("file".into(), Js::str("main"));
+            fields.insert("trace".into(), trace);
+        }
+        let shown = text(&run, &typed());
+        assert!(shown.contains("trace (4):\n  recording: places\n  main:3  statement\n  main:4  write landed"), "{shown}");
     }
 
     #[test]

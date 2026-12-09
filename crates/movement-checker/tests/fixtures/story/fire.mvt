@@ -1,0 +1,7 @@
+function Decide(d: <text>) {
+  await sleep(1d)
+}
+
+function Intake(d: <text>) {
+  fire Decide(d)
+}

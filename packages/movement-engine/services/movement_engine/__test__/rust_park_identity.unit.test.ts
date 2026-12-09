@@ -547,6 +547,13 @@ describe('a parked state the engine cannot rebuild is refused loudly', () => {
     expect(rust.stats).toMatchObject({ segments: 1, shimFaults: 0 });
   }
 
+  /** `state` with `from` replaced by `to`; fails the test if `from` is absent, so an edit never silently no-ops. */
+  function edited(state: string, edit: { from: string; to: string }) {
+    const out = state.replaceAll(edit.from, edit.to);
+    expect(out).not.toBe(state);
+    return out;
+  }
+
   it('a handle reference no descriptor in the state numbers', async () => {
     const c: Case = {
       source: movement(
@@ -558,9 +565,14 @@ describe('a parked state the engine cannot rebuild is refused loudly', () => {
     };
     const { state } = await parkAndResume(c);
     expect(state).toContain('"id":0');
+    // the handle descriptor numbers itself; renumber it (not the reference to it) through the parsed state
+    const parsed = JSON.parse(state) as { scopeChain: { bindings: Record<string, { id?: number }> }[] };
+    const handle = parsed.scopeChain.map((scope) => scope.bindings.a).find((d) => d?.id === 0);
+    if (handle === undefined) throw new Error('no handle descriptor numbered 0 in the saved state');
+    handle.id = 7;
     await refusedAlike(
       c,
-      state.replace('"id":0}', '"id":7}'),
+      JSON.stringify(parsed),
       'refers to write handle(s) #0 that it never wrote',
     );
   });
@@ -596,10 +608,10 @@ describe('a parked state the engine cannot rebuild is refused loudly', () => {
     expect(state).toContain('"file":"lib/leads"');
     await refusedAlike(
       c,
-      state.replaceAll(
-        '{"kind":"shape","name":"Lead","file":"lib/leads"}',
-        '{"kind":"shape","name":"Lead","file":"lib/gone"}',
-      ),
+      edited(state, {
+        from: '{"kind":"shape","name":"Lead","file":"lib/leads"}',
+        to: '{"kind":"shape","name":"Lead","file":"lib/gone"}',
+      }),
       "this run's parked state does not read (resume_state_code_does_not_read)",
     );
   });
@@ -612,7 +624,8 @@ describe('a parked state the engine cannot rebuild is refused loudly', () => {
       ].join('\n'),
     });
     const { state } = await parkAndResume(parkedOn('h0 = (v: <number>) => v + 1'));
-    expect(state).toContain('"g":{"kind":"fileClosure","name":"h0"}');
+    const parked = JSON.parse(state) as { scopeChain: { bindings: Record<string, unknown> }[] };
+    expect(parked.scopeChain.at(-1)?.bindings.g).toMatchObject({ kind: 'fileClosure', name: 'h0' });
     await refusedAlike(
       parkedOn('h0 = 5'),
       state,

@@ -104,6 +104,7 @@ impl Checker<'_> {
             );
         }
         let id = self.scopes.add_symbol(symbol);
+        self.note_declared(id);
         self.scopes.declare(scope, id).filter(|replaced| !self.scopes.symbol(*replaced).unit)
     }
 

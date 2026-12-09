@@ -28,6 +28,7 @@ import type {
   HostFamilyMethodPath,
   HostIds,
   HostLocks,
+  HostRuns,
   HostWaits,
   Priced,
   PricedAnswer,
@@ -75,8 +76,11 @@ export type {
   HostCallError,
   HostClock,
   HostErrorDetail,
+  FireAnswer,
+  FireRequest,
   HostIds,
   HostLocks,
+  HostRuns,
   InSegment,
   Priced,
   PricedAnswer,
@@ -325,6 +329,9 @@ export interface EngineHost {
   /** Fresh ids (an extraction's resource ids), minted by the host so a
    *  recorded run replays to the same ids. */
   ids: HostIds;
+  /** Starting a run a `fire` asks for. Absent ⇒ every fire fails the run
+   *  (`MOVENG_FIRE_UNSERVED`). */
+  runs?: HostRuns;
 }
 
 // ── The manifest ────────────────────────────────────────────────────────────
