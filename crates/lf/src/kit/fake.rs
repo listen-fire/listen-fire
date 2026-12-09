@@ -194,6 +194,16 @@ pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> 
     };
     let parsed = url::Url::parse(&url).map_err(|e| fails(format!("the fake printed \"listening {url}\", which is not a URL: {e}")))?;
     let host = parsed.host_str().ok_or_else(|| fails(format!("the fake's URL \"{url}\" has no host")))?;
+    // Every pass, writes included, goes where the fake says it listens: only this machine is a fake.
+    let local = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    if !local {
+        return Err(fails(format!("the fake printed \"listening {url}\", which is not on this machine; a fake listens on 127.0.0.1, localhost or [::1]")));
+    }
     let origin = match parsed.port() {
         Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
         None => format!("{}://{host}", parsed.scheme()),
@@ -232,6 +242,18 @@ mod tests {
         assert_eq!(fake.origin, "http://127.0.0.1:4567");
         assert_eq!(fake.path, "/v1");
         fake.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_fake_that_listens_anywhere_but_this_machine_is_refused_by_name() {
+        for address in ["https://api.vendor.com/v1", "http://10.0.0.5:8080", "http://[2001:db8::1]:80"] {
+            let error = start_fake(&facts_running(&["sh", "-c", &format!("echo listening {address}; sleep 30")]), Duration::from_secs(10)).await.err().unwrap_or_else(|| panic!("{address} was taken"));
+            assert!(error.contains(&format!("the fake printed \"listening {address}\", which is not on this machine")), "{error}");
+        }
+        for address in ["http://127.0.0.2:4567", "http://localhost:4567", "http://[::1]:4567"] {
+            let fake = start_fake(&facts_running(&["sh", "-c", &format!("echo listening {address}; sleep 30")]), Duration::from_secs(10)).await.unwrap_or_else(|e| panic!("{address}: {e}"));
+            fake.stop().await;
+        }
     }
 
     #[tokio::test]

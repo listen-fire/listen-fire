@@ -73,6 +73,18 @@ impl RequestPattern {
     }
 }
 
+/// The longest wait a slow down answer may name: a run waits it out in every pass.
+const MOST_WAIT_SECONDS: f64 = 300.0;
+
+/// The kit reads the write programs from this folder and copies them into a project, so it must be the module's own.
+fn inside_the_module(folder: String) -> Result<String, String> {
+    let path = std::path::Path::new(&folder);
+    if path.is_absolute() || path.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::Prefix(_))) {
+        return Err(format!("lf.kit.writes is \"{folder}\"; name a folder inside the module's own, with no \"..\""));
+    }
+    Ok(folder)
+}
+
 const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings"];
 
 pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
@@ -135,8 +147,8 @@ pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
                 Some(Value::Object(map)) => map.iter().map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_string())).ok_or_else(|| format!("lf.kit.slowDown.headers.{name} must be text"))).collect::<Result<_, String>>()?,
                 Some(_) => return Err("lf.kit.slowDown.headers must be an object".into()),
             };
-            if !(100..=599).contains(&status) {
-                return Err(format!("lf.kit.slowDown.status is {status}, which is not an HTTP status (100 to 599)"));
+            if !(400..=599).contains(&status) {
+                return Err(format!("lf.kit.slowDown.status is {status}; a slow down answer is a refusal, 400 to 599"));
             }
             // The proxy sends the answer with a number in place of {seconds}, so that is the value to check.
             for (name, value) in &headers {
@@ -145,7 +157,11 @@ pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
                     return Err(format!("lf.kit.slowDown.headers.{name} is not a valid HTTP header (name \"{name}\", value \"{value}\")"));
                 }
             }
-            Ok(SlowDownAnswer { status, headers, body: text_of(s.get("body"), "lf.kit.slowDown.body")?.unwrap_or_default(), wait_seconds: s.get("waitSeconds").map(|w| w.as_f64().ok_or("lf.kit.slowDown.waitSeconds must be a number")).transpose()? })
+            let wait_seconds = s.get("waitSeconds").map(|w| w.as_f64().ok_or("lf.kit.slowDown.waitSeconds must be a number")).transpose()?;
+            if let Some(wait) = wait_seconds.filter(|wait| !(0.0..=MOST_WAIT_SECONDS).contains(wait)) {
+                return Err(format!("lf.kit.slowDown.waitSeconds is {wait}; it must be a number of seconds from 0 to {MOST_WAIT_SECONDS}"));
+            }
+            Ok(SlowDownAnswer { status, headers, body: text_of(s.get("body"), "lf.kit.slowDown.body")?.unwrap_or_default(), wait_seconds })
         })
         .transpose()?;
     let settings = match kit.get("settings") {
@@ -161,7 +177,7 @@ pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
         fake,
         credential,
         oauth,
-        writes: folder.join(text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into())),
+        writes: folder.join(inside_the_module(text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?),
         description,
         repeat_header: text_of(kit.get("repeatHeader"), "lf.kit.repeatHeader")?,
         only_reads,
@@ -287,10 +303,34 @@ mod tests {
 
     #[test]
     fn a_slow_down_status_the_proxy_could_not_send_is_refused_by_name() {
-        for status in ["99", "600", "1000"] {
+        for status in ["99", "200", "399", "600", "1000"] {
             let dir = folder_with(&FULL.replace(r#""status": 429"#, &format!(r#""status": {status}"#)));
             let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
             assert!(error.contains("lf.kit.slowDown.status"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_writes_folder_outside_the_module_is_refused_by_name() {
+        for folder in ["/etc", "../other-module/kit-writes", "kit/../../x"] {
+            let dir = folder_with(&FULL.replace(r#""writes": "kit-writes""#, &format!(r#""writes": "{folder}""#)));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap_or_else(|| panic!("{folder} was taken"));
+            assert!(error.contains(&format!("lf.kit.writes is \"{folder}\"")), "{error}");
+        }
+        let dir = folder_with(&FULL.replace(r#""writes": "kit-writes""#, r#""writes": "kit/writes""#));
+        assert_eq!(facts_in("@lf/kit-fixture", &dir).unwrap().writes, dir.join("kit/writes"));
+    }
+
+    #[test]
+    fn a_slow_down_wait_the_proxy_could_not_keep_is_refused_by_name() {
+        for wait in ["-1", "1e30", "300.5"] {
+            let dir = folder_with(&FULL.replace(r#""waitSeconds": 30"#, &format!(r#""waitSeconds": {wait}"#)));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap_or_else(|| panic!("the wait {wait} was taken"));
+            assert!(error.contains("lf.kit.slowDown.waitSeconds is") && error.contains("from 0 to 300"), "{error}");
+        }
+        for wait in ["0", "300", "0.5"] {
+            let dir = folder_with(&FULL.replace(r#""waitSeconds": 30"#, &format!(r#""waitSeconds": {wait}"#)));
+            assert!(facts_in("@lf/kit-fixture", &dir).is_ok(), "the wait {wait} was refused");
         }
     }
 
