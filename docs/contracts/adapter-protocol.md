@@ -2047,6 +2047,12 @@ Inside the envelope (HTTP 200, `ok: false`):
 | `bad_request` | false | `params` did not match the method's schema (the message is `<method>: <path>: <problem>`), or you refused the request (a cursor you never minted) |
 | `protocol_version` | false | The request's `protocolVersion` is not `"2"` |
 
+Both write codes are about the whole call, not one request of it:
+
+- A call that makes more than one request answers `write_not_applied` only if none of its requests changed anything at the vendor.
+- Once a request of the call was applied (a create, before the call links the new record), any later failure answers `write_may_have_applied`. This holds for a refused credential too.
+- The shared retry helper in `module-kit` sees one request at a time, so this duty is the module's. Wrap a failure after the first applied request in `WriteMayHaveAppliedError`, with the failure as its `cause`.
+
 Outside it:
 
 - HTTP 401 `unauthorized`: authentication failed.
@@ -2290,10 +2296,11 @@ Some runs stop before they start. For a module whose types come from the account
 
 A pass in which no program ran, because every program's clean run failed, says `not run` and counts as a failure.
 
-Two more rules hold in every pass:
+Three more rules hold in every pass:
 
 - The run's own account must agree with the fake. A run that says it wrote must have written: if the write never reached the fake, the kit fails it.
 - A failed write says one of two things, in the run's JSON as `writeFailed`: `notApplied` or `mayHaveApplied`. A module says it with the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)). Your retry code does not need to; the shared retry helper in `module-kit` does it, and its default meets this table.
+- A run may not say a write was not applied after the fake took one of its writes (answered it below 400). The kit fails it: `the run said the write was not applied, but a write had already reached the vendor`. A write call that makes two requests must say "may have been applied" when its second one fails ([Errors](#errors)).
 
 A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it: `the write was sent without the <header> header`.
 

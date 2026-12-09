@@ -39,6 +39,8 @@ import {
   ATTIO_LIST_ENTRY_TYPE_ID,
   ATTIO_LISTS_EDGE,
 } from '../adapter';
+import { CredentialRefusedError, WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit';
+
 import { ATTIO_MANIFEST } from '../manifest';
 import { testHost, testFileStore } from './fake_host';
 import { fileValue, RESOURCES_REFERENCE_FIELD_ID, type FileValue } from 'movement-engine/public/adapter';
@@ -1294,6 +1296,8 @@ function makeLinkAdapter(input: {
   createCalls: LinkCall[];
   updateCalls: LinkCall[];
   parentRecordValues?: Record<string, unknown>;
+  /** What the PATCH of the parent throws, if it fails. */
+  updateFails?: Error;
 }): AttioAdapter {
   const adapter = new AttioAdapter(testHost(input.teamId));
   const fakeClient = {
@@ -1315,6 +1319,7 @@ function makeLinkAdapter(input: {
     },
     updateRecord: async (args: { objectId: string; recordId: string; fields: Record<string, unknown> }) => {
       input.updateCalls.push({ objectId: args.objectId, recordId: args.recordId, fields: args.fields });
+      if (input.updateFails !== undefined) throw input.updateFails;
       return { id: { record_id: args.recordId }, values: {}, web_url: null };
     },
   } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
@@ -1414,6 +1419,29 @@ describe('AttioAdapter.createRecord — parentLink relationship', () => {
     expect(createCalls[0].fields.parent_object).toEqual([
       { target_object: 'companies', target_record_id: 'comp-1' },
     ]);
+  });
+
+  // The record exists once the create answered, so a failure linking it may
+  // not say "not applied": running the write again would create a second one.
+  it.each([
+    ['a spent 429', new WriteNotAppliedError('PATCH /v2/objects/companies/records/comp-1: HTTP 429 after 4 attempts; the write was not applied')],
+    ['a refused credential', new CredentialRefusedError('Attio refused the token')],
+  ])('parent-ref: %s on the link after the create says the write may have been applied', async (_name, failure) => {
+    const adapter = makeLinkAdapter({
+      teamId: `team-link-fails-${_name}`,
+      attrsByObject: { 'obj-people': [], 'obj-comp': [refAttr('team', 'obj-people', true)] },
+      createCalls: [],
+      updateCalls: [],
+      updateFails: failure,
+    });
+    const written = adapter.createRecord({
+      recordType: 'People',
+      fields: { name: 'Jonas Lindqvist' },
+      mutationContext: writeMutationContext,
+      parentLinks: [{ recordType: 'Companies', externalId: 'comp-1', edgeName: 'team' }],
+    });
+    await expect(written).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(written).rejects.toMatchObject({ cause: failure, message: expect.stringContaining('person-new') });
   });
 });
 

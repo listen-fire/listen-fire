@@ -133,6 +133,9 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
         (Pass::NotSignedIn, Some(at)) => not_signed_in(observed, at),
     };
     judged.failures.extend(account_failure(run, &writes_reached(observed.exchanges, observed.repeat_header)));
+    if !judged.failures.iter().any(|failure| failure == SAID_NOT_APPLIED_BUT_MAY_HAVE) {
+        judged.failures.extend(not_applied_after_a_write(observed));
+    }
     // A note such as "waited 1.0 s, as asked" would read as praise beside a failure of the same program.
     if !judged.failures.is_empty() {
         judged.note = None;
@@ -247,8 +250,22 @@ fn outcome_unknown(run: &RunResult, why: &str) -> Option<String> {
     match run.write_failed.as_deref() {
         Some("mayHaveApplied") => None,
         None => Some("the run failed without saying whether the write was applied".into()),
-        Some(_) => Some("the run failed and said the write was not applied, but it may have been".into()),
+        Some(_) => Some(SAID_NOT_APPLIED_BUT_MAY_HAVE.into()),
     }
+}
+
+const SAID_NOT_APPLIED_BUT_MAY_HAVE: &str = "the run failed and said the write was not applied, but it may have been";
+
+/// "Not applied" is about the whole write call: a call that makes two requests may not say it after the
+/// vendor took the first, since running it again would repeat that one.
+fn not_applied_after_a_write(observed: &Observed<'_>) -> Option<String> {
+    let taken = |exchange: &&Exchange| match exchange.answer {
+        Answered::Passed { status, .. } => status < 400,
+        Answered::Dropped { upstream_status, .. } => upstream_status < 400,
+        Answered::Troubled { .. } | Answered::Unreachable { .. } => false,
+    };
+    let took_a_write = observed.exchanges.iter().filter(|e| e.write && !signs_in(observed, e)).any(|e| taken(&e));
+    (observed.run.write_failed.as_deref() == Some("notApplied") && took_a_write).then(|| "the run said the write was not applied, but a write had already reached the vendor".to_string())
 }
 
 /// With a declared repeat header, every attempt of a write must carry the first one's value.
@@ -988,6 +1005,27 @@ pub(crate) mod tests {
     fn a_write_dropped_silently_fails_the_account_in_the_slow_down_pass() {
         let case = writes(created(), vec![sent("GET", 0, slowed(1, 2)), sent("GET", 1004, passed(200))]);
         assert_eq!(case.judged(Pass::SlowDown), fails(&["the run says it wrote, but no write reached the vendor"]));
+    }
+
+    // A run that says "not applied" after a write reached the vendor
+
+    #[test]
+    fn a_run_that_says_not_applied_after_a_write_reached_the_vendor_fails_in_every_pass() {
+        let patch = |answer| Exchange { path: "/v1/things/1".into(), ..sent("PATCH", 10, answer) };
+        let case = writes(failed(SAYS_REFUSED, NOT_APPLIED), vec![sent("POST", 0, passed(201)), patch(refused(401, 11))]);
+        assert_eq!(case.judged(Pass::NotSignedIn).failures, vec!["the run said the write was not applied, but a write had already reached the vendor".to_string()]);
+        let spent = writes(failed("PATCH /v1/things/1: HTTP 429 after 4 attempts; the write was not applied", NOT_APPLIED), vec![sent("POST", 0, passed(201)), patch(slowed(1, 11))]);
+        assert!(spent.judged(Pass::SlowDown).failures.contains(&"the run said the write was not applied, but a write had already reached the vendor".to_string()));
+        let refused_first = writes(failed(SAYS_REFUSED, NOT_APPLIED), vec![sent("POST", 0, refused(401, 1))]);
+        assert_eq!(refused_first.judged(Pass::NotSignedIn), passes(Some("1 try, error names the connection kit_test")));
+        let turned_down = writes(failed("HTTP 429", NOT_APPLIED), vec![sent("POST", 0, passed(422)), sent("POST", 10, refused(500, 11))]);
+        assert!(!turned_down.judged(Pass::FailsEveryTimeWrites).failures.iter().any(|f| f.contains("had already reached")));
+    }
+
+    #[test]
+    fn a_lost_answer_the_run_calls_not_applied_is_said_once() {
+        let case = writes(failed("network error", NOT_APPLIED), vec![sent("POST", 0, dropped(1))]);
+        assert_eq!(case.judged(Pass::LostAnswerWrites), fails(&["the run failed and said the write was not applied, but it may have been"]));
     }
 
     // Notes and the slow down answer's wait
