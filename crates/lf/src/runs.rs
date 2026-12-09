@@ -2296,12 +2296,18 @@ impl Session {
             // The row is queued before its run is made. With no run yet,
             // the fire may still make it while the run that fires is open
             // (its stretch tried again); once that run has ended, never.
+            // The fire's retry queues the row due now, so the row itself
+            // waits as long as the firing run has been open, up to a cap,
+            // rather than wake a worker every few seconds for it.
             FIRED_RUN_WORK_KIND => {
                 let run_id = text("runId")?;
                 if self.store.run(&run_id).map_err(|e| e.to_string())?.is_none() {
                     let firing = self.store.run(&text("firedBy")?).map_err(|e| e.to_string())?;
-                    let open = firing.is_some_and(|r| r.status == "running" || r.status == "parked");
-                    return Ok((if open { Next::Busy } else { Next::Done }, Vec::new()));
+                    let next = match firing {
+                        Some(firing) if firing.status == "running" || firing.status == "parked" => Next::DueAt(iso(unmade_run_retry_ms(&firing.started_at))),
+                        _ => Next::Done,
+                    };
+                    return Ok((next, Vec::new()));
                 }
                 self.start_fired_run(set, &run_id).await
             }
@@ -2535,6 +2541,18 @@ fn fired_run_id(run_id: &str, attempt: i64, key: &str) -> String {
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes).into_uuid().to_string()
+}
+
+/// The longest a `fired_run` row whose run was never made waits before it
+/// looks again.
+const UNMADE_RUN_RETRY_CAP_MS: i64 = 5 * 60_000;
+
+/// How long a `fired_run` row whose run was never made waits, from now: as
+/// long as the firing run (started at `firing_started_at`) has been open,
+/// so each wait about doubles the last, from `BUSY_RETRY_MS` to the cap.
+fn unmade_run_retry_ms(firing_started_at: &str) -> i64 {
+    let open_ms = firing_started_at.parse::<jiff::Timestamp>().map_or(0, |at| jiff::Timestamp::now().as_millisecond() - at.as_millisecond());
+    open_ms.clamp(BUSY_RETRY_MS, UNMADE_RUN_RETRY_CAP_MS)
 }
 
 /// Why a fire is refused at the cap (lf.yaml's `fireLimit`), if it is: as

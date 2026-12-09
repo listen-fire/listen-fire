@@ -2920,6 +2920,36 @@ pub(crate) mod tests {
         });
     }
 
+    /// A row whose run was never made waits longer each time while the run
+    /// that fires stays open (its age, up to a few minutes), so a worker
+    /// that scales to zero is not woken every few seconds for it; the
+    /// fire's retry makes it due at once.
+    #[test]
+    fn a_row_whose_run_was_never_made_backs_off_while_its_firing_run_is_open() {
+        let project = FireProject::with(&[("go.mvt", &firing("  await sleep(1h)\n  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            crate::runs::FIRE_DIES_BETWEEN_WRITES.with(|dies| dies.set(true));
+            session.resume_run(&run.run_id).await.unwrap();
+            project.started_ago(&run.run_id, 60 * 60_000);
+            drained(&session).await;
+            let due_in = |project: &FireProject| {
+                let db = rusqlite::Connection::open(project.root.join(".lf/state.db")).unwrap();
+                let due: String = db.query_row("select due_at from work where kind = ?", params![crate::store::FIRED_RUN_WORK_KIND], |r| r.get(0)).unwrap();
+                due.parse::<jiff::Timestamp>().unwrap().as_millisecond() - jiff::Timestamp::now().as_millisecond()
+            };
+            let waits = due_in(&project);
+            assert!(waits > 4 * 60_000 && waits <= 5 * 60_000, "due in {waits} ms");
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
+            assert!(due_in(&project) <= 0, "the retry of the fire made the row due now");
+            drained(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            assert_eq!(returned(&session, &child).as_deref(), Some("decided x"));
+        });
+    }
+
     /// A fired run that lacks its row (its fire's process died before it
     /// was queued) is given one by the retry that finds it.
     #[test]
