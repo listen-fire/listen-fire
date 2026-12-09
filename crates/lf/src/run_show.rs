@@ -150,6 +150,13 @@ fn text(run: &Js, typing: &Typing) -> String {
         out.push(format!("caused by the writes of runs: {}", chain.iter().map(plain).collect::<Vec<_>>().join(", ")));
     }
 
+    if let Some(by) = field("firedBy") {
+        out.push(format!("fired by run {} at {}", plain(by.get("run").unwrap_or(&Js::Null)), plain(by.get("at").unwrap_or(&Js::Null))));
+    }
+    for fired in field("fired").and_then(Js::as_array).unwrap_or_default() {
+        out.push(format!("fired run {} ({})", plain(fired.get("run").unwrap_or(&Js::Null)), plain(fired.get("function").unwrap_or(&Js::Null))));
+    }
+
     match field("event") {
         Some(event) => match event.get("arrival") {
             Some(arrival) => event_lines(event, arrival, typing, &mut out, &mut cut),

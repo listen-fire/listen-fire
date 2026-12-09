@@ -2890,4 +2890,177 @@ pub(crate) mod tests {
             assert!(error.contains(&child) && error.contains("no longer there"), "{error}");
         });
     }
+    // ── The link between a fired run and the run that fired it ───────────────
+
+    async fn shown_text(session: &Session, run: &str) -> String {
+        let doc = crate::lfjson::run_show_doc(&*session.store, run).unwrap();
+        let mut out = Vec::new();
+        crate::run_show::command(&session.project, &doc, &mut out).await.unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn shown_run(session: &Session, run: &str) -> Js {
+        crate::lfjson::run_show_doc(&*session.store, run).unwrap().get("run").cloned().unwrap()
+    }
+
+    async fn cancelled(project: &FireProject, run: &str, fired: bool) -> Result<String, String> {
+        let mut out = Vec::new();
+        let request = crate::serve::CancelRequest { run_id: Some(run), reason: None, json: false, fired };
+        crate::serve::cancel_command(&StoreSpec::Sqlite(project.root.join(".lf/state.db")), &request, &mut out).await?;
+        Ok(String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_fired_run_shows_the_run_that_fired_it() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            let shown = shown_run(&session, &child);
+            let by = shown.get("firedBy").unwrap();
+            assert_eq!(by.get("run").and_then(Js::as_str), Some(run.run_id.as_str()));
+            let at = by.get("at").and_then(Js::as_str).unwrap().to_string();
+            assert!(matches!(by, Js::Obj(members) if members.len() == 2), "the saved `imported` is not shown: {}", by.to_json());
+            let text = shown_text(&session, &child).await;
+            assert!(text.lines().any(|l| l == format!("fired by run {} at {at}", run.run_id)), "{text}");
+        });
+    }
+
+    #[test]
+    fn a_run_shows_the_runs_it_fired() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n  fire Decide(\"y\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let children = fired_by(&session, &run.run_id);
+            assert_eq!(children.len(), 2);
+            let shown = shown_run(&session, &run.run_id);
+            let listed: Vec<(String, String)> = shown.get("fired").and_then(Js::as_array).unwrap().iter().map(|f| (f.get("run").and_then(Js::as_str).unwrap().to_string(), f.get("function").and_then(Js::as_str).unwrap().to_string())).collect();
+            assert_eq!(listed, children.iter().map(|c| (c.clone(), "Decide".to_string())).collect::<Vec<_>>());
+            assert!(shown.get("firedBy").is_none(), "a run nothing fired has no firedBy");
+            let text = shown_text(&session, &run.run_id).await;
+            for child in &children {
+                assert!(text.lines().any(|l| l == format!("fired run {child} (Decide)")), "{text}");
+            }
+            assert!(!text.contains("fired by run"), "{text}");
+        });
+    }
+
+    #[test]
+    fn a_run_that_fired_nothing_shows_an_empty_list() {
+        let project = FireProject::with(&[("go.mvt", &firing("  return \"quiet\"\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let shown = shown_run(&session, &run.run_id);
+            assert_eq!(shown.get("fired"), Some(&Js::Arr(Vec::new())));
+            assert!(shown.get("firedBy").is_none(), "{}", shown.to_json());
+            let text = shown_text(&session, &run.run_id).await;
+            assert!(!text.contains("fired"), "{text}");
+        });
+    }
+
+    /// `go` fires `A` and parks; `A` fires `B` and completes; `B` parks.
+    fn chain_of_three() -> String {
+        "function B(v: <text>) {\n  await sleep(1h)\n  return v\n}\n\nfunction A(v: <text>) {\n  fire B(v)\n  return v\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  fire A(\"x\")\n  await sleep(1h)\n}\n\nlisten to manual-[:Invocations]-> fire go\n".to_string()
+    }
+
+    #[test]
+    fn cancel_without_the_flag_leaves_fired_runs_alone() {
+        let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            drained(&session).await;
+            let [a] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let [b] = fired_by(&session, &a).try_into().unwrap();
+            assert_eq!(status(&session, &b), "parked");
+            let said = cancelled(&project, &run.run_id, false).await.unwrap();
+            assert_eq!(said, format!("run {} cancelled\n", run.run_id));
+            assert_eq!(status(&session, &run.run_id), "failed");
+            assert_eq!(status(&session, &a), "completed");
+            assert_eq!(status(&session, &b), "parked");
+        });
+    }
+
+    #[test]
+    fn cancel_with_fired_cancels_children_and_grandchildren() {
+        let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            drained(&session).await;
+            let [a] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let [b] = fired_by(&session, &a).try_into().unwrap();
+            let said = cancelled(&project, &run.run_id, true).await.unwrap();
+            assert_eq!(said, format!("run {} cancelled\nrun {a} is completed; left as it was\nrun {b} cancelled\n", run.run_id));
+            assert_eq!(status(&session, &run.run_id), "failed");
+            assert_eq!(status(&session, &a), "completed");
+            assert_eq!(status(&session, &b), "failed");
+            // Run again: nothing is open, which is said.
+            let again = cancelled(&project, &run.run_id, true).await.unwrap_err();
+            assert!(again.contains("nothing to cancel"), "{again}");
+        });
+    }
+
+    #[test]
+    fn a_cancelled_fired_run_is_not_started_by_its_work_row() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            assert_eq!(status(&session, &child), "running", "not yet taken by a worker");
+            cancelled(&project, &run.run_id, true).await.unwrap();
+            assert_eq!(status(&session, &child), "failed");
+            let before = session.store.run(&child).unwrap().unwrap().outcome;
+            drained(&session).await;
+            let row = session.store.run(&child).unwrap().unwrap();
+            assert_eq!((row.status.as_str(), row.outcome), ("failed", before), "the row must not run a cancelled run");
+            assert_eq!(project.fired_run_rows(), Vec::<String>::new());
+        });
+    }
+
+    /// `Decide` fails until the file is mended; the run is rerun on its saved argument.
+    #[test]
+    fn a_failed_fired_run_reruns_from_its_saved_arguments() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n").replace("return \"decided ${v}\"", "fail(\"broken ${v}\")"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(status(&session, &child), "failed");
+            project.put("go.mvt", &firing("  fire Decide(\"x\")\n"));
+            project.refreshed(&session).await;
+            let crate::runs::Rerun::Ran { attempt, outcome } = session.rerun(&child, false).await.unwrap() else { panic!("the rerun was refused") };
+            assert_eq!((attempt, outcome.status.as_str()), (2, "completed"), "{:?}", outcome.error);
+            assert_eq!(returned(&session, &child).as_deref(), Some("decided x"));
+            let facts = facts_of(&session, &child);
+            assert_eq!(facts.get("firedBy").and_then(|by| by.get("run")).and_then(Js::as_str), Some(run.run_id.as_str()));
+            assert_eq!(fired_by(&session, &run.run_id), [child.clone()]);
+        });
+    }
+
+    #[test]
+    fn a_fired_run_whose_arguments_no_longer_fit_refuses_its_rerun() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n").replace("return \"decided ${v}\"", "fail(\"broken ${v}\")"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(status(&session, &child), "failed");
+            // Decide now wants two arguments and nothing fires it any more.
+            let mended = "function Decide(v: <text>, w: <text>) {\n  return \"${v}${w}\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  return \"quiet\"\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
+            project.put("go.mvt", mended);
+            project.refreshed(&session).await;
+            let Err(error) = session.rerun(&child, false).await else { panic!("the rerun was not refused") };
+            assert!(error.ends_with("Decide takes 2 arguments, and 1 arrived"), "{error}");
+            assert_eq!(status(&session, &child), "failed");
+            assert_eq!(session.store.run(&child).unwrap().unwrap().attempt, 1);
+        });
+    }
 }

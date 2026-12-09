@@ -17,7 +17,7 @@
 //!   --json                              (check, catalog, run, resume, runs, deliveries, cancel, connect, credential list) one JSON document
 //!   listen-fire drain [--until-idle] [--max-seconds N]  a worker over the work queue (scale from zero)
 //!   listen-fire serve [--port N] [--doors-only]  the inbound doors and the work drain (--doors-only: no drain)
-//!   listen-fire cancel <run-id> [--reason <text>]
+//!   listen-fire cancel <run-id> [--reason <text>] [--fired]
 //!   listen-fire catalog ['<address>'] [--dir <project>]  each connection as a program reads, writes and listens to it, or the one connection or place an address names; --json: the snapshot `check` reads
 //!   listen-fire lsp [--dir <project>]            the language server, over stdio (src/lsp.rs)
 //!   listen-fire modules [show <module>]          the modules this listen-fire can install; one module's summary (src/modules.rs)
@@ -187,7 +187,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire resume [<run-id>]
        listen-fire drain [--until-idle] [--max-seconds <n>] [--kinds <kind,…>]
        listen-fire serve [--port N] [--doors-only]
-       listen-fire cancel <run-id> [--reason <text>]
+       listen-fire cancel <run-id> [--reason <text>] [--fired]
        listen-fire runs [show <run-id>]
        listen-fire runs rerun <run-id> [--force]
        listen-fire deliveries [show <id> [--request]] [--subscription <id>] [--since <ISO instant | <n>h | <n>d>]
@@ -262,6 +262,8 @@ struct Args {
     reason: Option<String>,
     /// `listen-fire runs rerun --force`: rerun a failed attempt that committed writes.
     force: bool,
+    /// `listen-fire cancel --fired`: the runs it fired, and theirs, too.
+    fired: bool,
     subscription: Option<String>,
     since: Option<String>,
     /// `listen-fire deliveries show --request`: print the request it kept.
@@ -314,6 +316,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         port: None,
         reason: None,
         force: false,
+        fired: false,
         subscription: None,
         since: None,
         request: false,
@@ -360,6 +363,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--port" => args.port = Some(value("--port")?),
             "--reason" => args.reason = Some(value("--reason")?),
             "--force" => args.force = true,
+            "--fired" => args.fired = true,
             "--subscription" => args.subscription = Some(value("--subscription")?),
             "--since" => args.since = Some(value("--since")?),
             "--request" => args.request = true,
@@ -668,7 +672,8 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         }
         "cancel" => {
             let project = load()?;
-            serve::cancel_command(&store_of(&args, &project)?, args.rest.first().map(String::as_str), args.reason.as_deref(), args.json, &mut out).await
+            let request = serve::CancelRequest { run_id: args.rest.first().map(String::as_str), reason: args.reason.as_deref(), json: args.json, fired: args.fired };
+            serve::cancel_command(&store_of(&args, &project)?, &request, &mut out).await
         }
         other => {
             eprintln!("unknown command \"{other}\"\n{}", USAGE.replace("{CREDENTIAL_USAGE}", credential_cmd::USAGE));

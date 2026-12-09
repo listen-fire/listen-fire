@@ -2051,13 +2051,21 @@ impl Session {
     /// project holds it now, at this release's language. The file must still
     /// have a listen that fires the movement, and check clean.
     fn rerun_facts(&self, set: &FileSet, row: &crate::store::RunRow) -> Result<RunFacts, String> {
-        if !set.listens.iter().any(|l| l.file == row.file && l.movement_name == row.movement) {
-            return Err(format!("run {}: no listen in {} fires {} now, so there is nothing to rerun it on", row.id, row.file, row.movement));
+        let first = Js::parse(row.input.as_bytes()).map_err(|e| format!("run {}: its facts are not JSON: {e}", row.id))?;
+        let args = RunFacts::args_in(&row.id, &first)?;
+        let fired_by = RunFacts::fired_by_in(&row.id, &first)?;
+        // A fired run has no listen: what it needs is its function, still
+        // taking the arguments the fire handed it.
+        match (&fired_by, &args) {
+            (Some(by), args) => self.fired_run_still_fits(set, row, by, args.as_deref().unwrap_or_default())?,
+            (None, _) if !set.listens.iter().any(|l| l.file == row.file && l.movement_name == row.movement) => {
+                return Err(format!("run {}: no listen in {} fires {} now, so there is nothing to rerun it on", row.id, row.file, row.movement));
+            }
+            (None, _) => {}
         }
         if let Some(errors) = file_errors(set)?.get(&row.file).filter(|n| **n > 0) {
             return Err(format!("run {}: {} has {errors} check error(s); fix them (listen-fire check), then rerun", row.id, row.file));
         }
-        let first = Js::parse(row.input.as_bytes()).map_err(|e| format!("run {}: its facts are not JSON: {e}", row.id))?;
         Ok(RunFacts {
             source: set.file(&row.file).source.clone(),
             language_version: self.project.language_version.clone(),
@@ -2068,9 +2076,22 @@ impl Session {
             trigger_mark: None,
             chain: crate::loop_breaker::chain_in(&first),
             recording: first.get("recording").cloned(),
-            args: RunFacts::args_in(&row.id, &first)?,
-            fired_by: RunFacts::fired_by_in(&row.id, &first)?,
+            args,
+            fired_by,
         })
+    }
+
+    /// The rerun of a fired run is judged as its fire was: its function in
+    /// the file as the project holds it now, against the arguments the fire
+    /// kept.
+    fn fired_run_still_fits(&self, set: &FileSet, row: &crate::store::RunRow, by: &FiredBy, args: &[Js]) -> Result<(), String> {
+        let Some(file) = set.files.iter().find(|f| f.name == row.file) else {
+            return Err(format!("run {}: its file {} is no longer in the project, so there is nothing to rerun it on", row.id, row.file));
+        };
+        match fire_judged(set, &FireTarget { source: &file.source, function: &row.movement, exported: by.imported }, args)? {
+            Ok(()) => Ok(()),
+            Err(FireRefusal::Missing(message) | FireRefusal::Misfit(message)) => Err(format!("run {}: {message}", row.id)),
+        }
     }
 
     /// A fired run's first stretch, as its `fired_run` row runs it: from the
@@ -2348,6 +2369,17 @@ impl Parked {
     }
 }
 
+/// Whether `target` takes `args` as a run will be handed them. A fire asks
+/// it of the file's text now, and so does the rerun of a fired run.
+fn fire_judged(set: &FileSet, target: &FireTarget<'_>, args: &[Js]) -> Result<Result<(), FireRefusal>, String> {
+    let catalog = movement_parser::catalog::types::CatalogSnapshot::load(&movement_parser::util::form::read_json_text(&set.catalog.to_json()))
+        .map_err(|e| format!("the catalog does not load: {e}"))?;
+    // `fire_fits` reads the host's side of the wire, where a file carries
+    // what it shows.
+    let on_wire = crate::park_files::fire_args_on_wire(&mut crate::wire::Wire::default(), args);
+    Ok(fire_fits(target, &catalog, &on_wire))
+}
+
 /// The runs a segment's `fire`s start, for the run `run_id` (crate::segment::FireRuns).
 struct Firing<'a> {
     session: &'a Session,
@@ -2387,12 +2419,7 @@ impl FireRuns for Firing<'_> {
         let Some(file) = set.files.iter().find(|f| f.name == name) else {
             return Ok(FireAnswer::Refused(FireRefused::Missing, format!("{function} cannot be fired: its file {name} is no longer in the project")));
         };
-        let catalog = movement_parser::catalog::types::CatalogSnapshot::load(&movement_parser::util::form::read_json_text(&set.catalog.to_json()))
-            .map_err(|e| format!("the catalog does not load: {e}"))?;
-        // Judged as the run will be handed them: `fire_fits` reads the
-        // host's side of the wire, where a file carries what it shows.
-        let on_wire = crate::park_files::fire_args_on_wire(&mut crate::wire::Wire::default(), request.args);
-        match fire_fits(&FireTarget { source: &file.source, function, exported: request.imported }, &catalog, &on_wire) {
+        match fire_judged(&set, &FireTarget { source: &file.source, function, exported: request.imported }, request.args)? {
             Ok(()) => {}
             Err(FireRefusal::Missing(message)) => return Ok(FireAnswer::Refused(FireRefused::Missing, message)),
             Err(FireRefusal::Misfit(message)) => return Ok(FireAnswer::Refused(FireRefused::Misfit, message)),
@@ -2961,6 +2988,37 @@ pub async fn cancel_run(store: &dyn RunHostStore, run_id: &str, reason: Option<&
         None => Ok(Cancelled::Requested),
         Some(settled) => settled.map(|_| Cancelled::Now),
     }
+}
+
+/// What `cancel --fired` did with one run of the tree.
+pub enum TreeCancel {
+    Cancelled(Cancelled),
+    /// The run had already ended with this status; it is left as it was.
+    Settled(String),
+}
+
+/// `listen-fire cancel <run> --fired`: the run, then each run it fired and
+/// theirs in turn, oldest first and breadth first. A run that has ended is
+/// left as it is, and what it fired is still visited, since a run that
+/// completed leaves what it fired running. A run is visited once.
+pub async fn cancel_tree(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>) -> Result<Vec<(String, TreeCancel)>, String> {
+    let mut visited = std::collections::HashSet::from([run_id.to_string()]);
+    let mut queue = std::collections::VecDeque::from([run_id.to_string()]);
+    let mut done = Vec::new();
+    while let Some(id) = queue.pop_front() {
+        let row = store.run(&id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no run {id}"))?;
+        let step = match row.status.as_str() {
+            "running" | "parked" => TreeCancel::Cancelled(cancel_run(store, &id, reason).await?),
+            _ => TreeCancel::Settled(row.status),
+        };
+        done.push((id.clone(), step));
+        for child in store.runs_fired_by(&id).map_err(|e| e.to_string())? {
+            if visited.insert(child.clone()) {
+                queue.push_back(child);
+            }
+        }
+    }
+    Ok(done)
 }
 
 /// `report`: each outcome's line, its error, what it returned, and a line

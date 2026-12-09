@@ -147,6 +147,14 @@ pub fn cancel_doc(run_id: &str, result: &str) -> Js {
     Js::Obj(obj! { "ok" => Js::Bool(true), "runId" => Js::str(run_id), "result" => Js::str(result) })
 }
 
+/// `cancel --fired`: the run asked for, and each run of its tree with what
+/// came of it (`cancelled`, `cancelRequested`, or the status a run that had
+/// ended was left in).
+pub fn cancel_tree_doc(run_id: &str, results: &[(&str, String)]) -> Js {
+    let fired = results.iter().map(|(id, result)| Js::Obj(obj! { "runId" => Js::str(*id), "result" => Js::str(result) }));
+    Js::Obj(obj! { "ok" => Js::Bool(true), "runId" => Js::str(run_id), "fired" => Js::Arr(fired.collect()) })
+}
+
 // ── runs, runs show ─────────────────────────────────────────────────────────
 
 fn parsed(text: Option<&str>) -> Js {
@@ -220,6 +228,18 @@ fn stranded_says(wait: &Stranded) -> String {
     }
 }
 
+/// The runs `run_id` fired, oldest first, each with the function it runs.
+fn fired_runs(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String> {
+    let io = |e: crate::store::StoreError| e.to_string();
+    let mut fired = Vec::new();
+    for child in store.runs_fired_by(run_id).map_err(io)? {
+        let row = store.run(&child).map_err(io)?.ok_or_else(|| format!("no run {child}"))?;
+        let function = parsed(Some(&row.input)).get("movementName").cloned().unwrap_or_else(|| Js::str(&row.movement));
+        fired.push(Js::Obj(obj! { "run" => Js::str(&child), "function" => function }));
+    }
+    Ok(Js::Arr(fired))
+}
+
 /// One run: its status, event, trace, write count, cost and what it is parked on.
 pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String> {
     let io = |e: crate::store::StoreError| e.to_string();
@@ -235,6 +255,10 @@ pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String
     shown.insert("languageVersion".into(), facts.get("languageVersion").cloned().unwrap_or(Js::Null));
     shown.insert("event".into(), facts.get("event").cloned().unwrap_or(Js::Null));
     shown.insert("chain".into(), Js::strings(crate::loop_breaker::chain_in(&facts)));
+    if let Some(by) = facts.get("firedBy") {
+        shown.insert("firedBy".into(), Js::Obj(obj! { "run" => by.get("run").cloned().unwrap_or(Js::Null), "at" => by.get("at").cloned().unwrap_or(Js::Null) }));
+    }
+    shown.insert("fired".into(), fired_runs(store, run_id)?);
     shown.insert("writes".into(), outcome.get("writes").cloned().unwrap_or(Js::Null));
     shown.insert("writeRecords".into(), outcome.get("writeRecords").cloned().unwrap_or(Js::Null));
     shown.insert("error".into(), outcome.get("error").cloned().unwrap_or(Js::Null));

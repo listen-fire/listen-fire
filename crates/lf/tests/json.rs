@@ -100,7 +100,7 @@ fn a_run_is_driven_listed_shown_resumed_and_cancelled() {
 
     let (shown, _) = project.lf(&["runs", "show", &run_id]);
     let shown = &shown["run"];
-    has(shown, &["runId", "file", "movement", "status", "startedAt", "firedAt", "languageVersion", "event", "writes", "error", "returned", "outcome", "costMicrodollars", "traceEntries", "trace", "parked", "cancelRequested", "cancelReason"]);
+    has(shown, &["runId", "file", "movement", "status", "startedAt", "firedAt", "languageVersion", "event", "writes", "error", "returned", "outcome", "costMicrodollars", "traceEntries", "trace", "parked", "fired", "cancelRequested", "cancelReason"]);
     assert_eq!(shown["parked"][0]["reason"], "timer");
     has(&shown["parked"][0], &["address", "reason", "wakeAt"]);
 

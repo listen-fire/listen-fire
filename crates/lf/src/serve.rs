@@ -18,9 +18,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use crate::backend::{StoreSpec, open_store};
+use crate::backend::{RunHostStore, StoreSpec, open_store};
 use crate::doors::Webhook;
-use crate::runs::{Cancelled, Fired, Session, cancel_run};
+use crate::runs::{Cancelled, Fired, Session, TreeCancel, cancel_run, cancel_tree};
 
 
 /// Where this process serves, once `serve` listens: every external started
@@ -56,25 +56,74 @@ pub const CALL_RETIRED: &str = "listen-fire call is retired in 0.13: a run waits
 
 /// `listen-fire cancel <run-id> [--reason <text>]`. Settling a run starts no segment:
 /// no externals, just the store.
-pub async fn cancel_command(store: &StoreSpec, run_id: Option<&str>, reason: Option<&str>, json: bool, out: &mut impl Write) -> Result<i32, String> {
+pub struct CancelRequest<'a> {
+    pub run_id: Option<&'a str>,
+    pub reason: Option<&'a str>,
+    pub json: bool,
+    /// `--fired`: every open run reachable through `fired_by` as well.
+    pub fired: bool,
+}
+
+pub async fn cancel_command(store: &StoreSpec, request: &CancelRequest<'_>, out: &mut impl Write) -> Result<i32, String> {
+    let CancelRequest { run_id, reason, json, fired } = *request;
     let Some(run_id) = run_id else {
         eprintln!("listen-fire cancel needs a run id");
         return Ok(2);
     };
     let store = open_store(store)?;
+    if fired {
+        return cancel_fired(&*store, run_id, reason, json, out).await;
+    }
     let cancelled = cancel_run(&*store, run_id, reason).await?;
     if json {
-        let result = match cancelled {
-            Cancelled::Now => "cancelled",
-            Cancelled::Requested => "cancelRequested",
-        };
-        return crate::lfjson::emit(out, &crate::lfjson::cancel_doc(run_id, result), 0);
+        return crate::lfjson::emit(out, &crate::lfjson::cancel_doc(run_id, cancel_result(&cancelled)), 0);
     }
-    let line = match cancelled {
+    writeln!(out, "{}", cancel_line(run_id, &cancelled)).map_err(|e| e.to_string())?;
+    Ok(0)
+}
+
+fn cancel_result(cancelled: &Cancelled) -> &'static str {
+    match cancelled {
+        Cancelled::Now => "cancelled",
+        Cancelled::Requested => "cancelRequested",
+    }
+}
+
+fn cancel_line(run_id: &str, cancelled: &Cancelled) -> String {
+    match cancelled {
         Cancelled::Now => format!("run {run_id} cancelled"),
         Cancelled::Requested => format!("run {run_id}: cancel requested; another listen-fire process is stepping it, and it stops at its next statement"),
-    };
-    writeln!(out, "{line}").map_err(|e| e.to_string())?;
+    }
+}
+
+/// `cancel --fired`: a line per run of the tree. With nothing open in it,
+/// the same refusal a plain cancel of an ended run gives.
+async fn cancel_fired(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>, json: bool, out: &mut impl Write) -> Result<i32, String> {
+    let tree = cancel_tree(store, run_id, reason).await?;
+    if tree.iter().all(|(_, step)| matches!(step, TreeCancel::Settled(_))) {
+        let status = match &tree[0].1 {
+            TreeCancel::Settled(status) => status.as_str(),
+            TreeCancel::Cancelled(_) => unreachable!("every run of the tree is settled"),
+        };
+        return Err(format!("run {run_id} is {status}, and so is everything it fired; there is nothing to cancel"));
+    }
+    if json {
+        let results: Vec<(&str, String)> = tree
+            .iter()
+            .map(|(id, step)| match step {
+                TreeCancel::Cancelled(cancelled) => (id.as_str(), cancel_result(cancelled).to_string()),
+                TreeCancel::Settled(status) => (id.as_str(), status.clone()),
+            })
+            .collect();
+        return crate::lfjson::emit(out, &crate::lfjson::cancel_tree_doc(run_id, &results), 0);
+    }
+    for (id, step) in &tree {
+        let line = match step {
+            TreeCancel::Cancelled(cancelled) => cancel_line(id, cancelled),
+            TreeCancel::Settled(status) => format!("run {id} is {status}; left as it was"),
+        };
+        writeln!(out, "{line}").map_err(|e| e.to_string())?;
+    }
     Ok(0)
 }
 
