@@ -38,7 +38,7 @@ pub enum ValueKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Found {
     /// The parser's MOV_V5_SPELLING finding at `at` takes this message and
-    /// fix; where the parser has none there (a block head), it stands alone.
+    /// fix; where the parser has none (a current spelling), it says nothing.
     Respell,
     /// A current-spelling call given the wrong kind of value.
     Misuse,
@@ -402,8 +402,6 @@ impl Checker<'_> {
             typed_spellings(tree, raw, &mut kind_of, &builtin)
         };
         for f in found {
-            // A head written over several lines has no exact place for an
-            // extent: the finding is the head's, and carries no fix.
             let span = place.extent_of(f.at).unwrap_or_else(|| place.span_of(f.at));
             let fix = f.fix.and_then(|fix| {
                 let edits = serde_json::json!([{ "span": place.extent_of(fix.at)?, "text": fix.text }]);
@@ -422,23 +420,21 @@ impl Checker<'_> {
         }
     }
 
-    /// The typed respellings no parser finding stands at (the parser reads
-    /// no spelling inside a block head): each is its own MOV_V5_SPELLING. A
-    /// finding the program's own binding sets aside takes its respelling
-    /// with it.
-    pub fn unmatched_respellings(&mut self, findings: &[movement_parser::surface::SpellingFinding]) -> Vec<Diagnostic> {
-        let matched: std::collections::HashSet<_> =
-            findings.iter().filter(|f| f.code == movement_parser::surface::SPELLING_CODE).map(|f| span_key(&f.span)).collect();
-        std::mem::take(&mut self.respelled)
-            .into_iter()
-            .filter(|(key, _)| !matched.contains(key))
-            .map(|(_, r)| Diagnostic { fix: r.fix, ..Diagnostic::error(codes::V5_SPELLING, r.message, r.span) })
-            .collect()
+    /// A parser finding of the file at `path` (none for the root) as a
+    /// diagnostic: a typed respelling at its span gives the message and fix
+    /// the type decides.
+    pub fn spelling_diagnostic(&self, finding: &movement_parser::surface::SpellingFinding, path: Option<&str>) -> Diagnostic {
+        match self.respelled.get(&span_key(&finding.span)) {
+            Some(typed) if finding.code == movement_parser::surface::SPELLING_CODE => {
+                Diagnostic { fix: typed.fix.clone(), ..Diagnostic::error(&finding.code, typed.message.clone(), finding.span) }
+            }
+            _ => crate::diagnostic::of_spelling(&self.settled_spelling(finding, path)),
+        }
     }
 }
 
 /// A typed respelling: the message and fix the parser's finding at `span`
-/// takes, or that stands alone where there is none.
+/// takes.
 #[derive(Clone)]
 pub struct Respelled {
     pub span: Span,

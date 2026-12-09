@@ -316,6 +316,7 @@ impl Checker<'_> {
         let outer_diagnostics = std::mem::take(&mut self.diagnostics);
         let outer_spelling = std::mem::take(&mut self.imports.spelling);
         let outer_respelled = std::mem::take(&mut self.respelled);
+        let outer_arity_replaced = std::mem::take(&mut self.arity_replaced);
         let outer_file = self.imports.current_file.replace(file.clone());
         let outer_listens = self.listens.enter_file();
         let scope = self.scopes.open(None);
@@ -328,16 +329,15 @@ impl Checker<'_> {
         self.imports.current_file = outer_file;
         let surfaced = std::mem::replace(&mut self.diagnostics, outer_diagnostics);
         let nested_spelling = std::mem::replace(&mut self.imports.spelling, outer_spelling);
-        let unmatched = self.unmatched_respellings(&file.program.spelling);
-        self.respelled = outer_respelled;
         let own_spelling: Vec<Diagnostic> = file
             .program
             .spelling
             .iter()
             .filter(|f| self.spelling_stands(f, Some(&file.path)))
-            .map(|f| crate::diagnostic::of_spelling(&self.settled_spelling(f, Some(&file.path))))
-            .chain(unmatched)
+            .map(|f| self.spelling_diagnostic(f, Some(&file.path)))
             .collect();
+        self.respelled = outer_respelled;
+        self.arity_replaced = outer_arity_replaced;
         let surfaced_spelling = own_spelling.into_iter().chain(nested_spelling);
         let symbols = self.scopes.scope(scope).symbols.clone();
         self.imports.checked.insert(file.path.clone(), symbols.clone());

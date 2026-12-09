@@ -108,7 +108,7 @@ fn another_comparison_pins_nothing() {
 
 #[test]
 fn a_where_the_engine_cannot_send_to_the_source_is_refused_saying_so() {
-    let found = read("r.query == name AND r.team == \"ENG\" AND LOWER(r.query) == \"x\"");
+    let found = read("r.query == name AND r.team == \"ENG\" AND Text.lower(r.query) == \"x\"");
     let message = refused(&found);
     assert!(message.to_lowercase().contains("calls a function or tests exists"), "{message}");
     assert!(message.contains("`query` and `team`"), "{message}");

@@ -563,20 +563,15 @@ fn member_read_calls(tree: &MExpr, into: &mut Vec<At>) {
 }
 
 /// `headHopsExtent`: an extent of a head's probe, placed in the file when it
-/// lies within the hops, which the probe carries verbatim and which end where
-/// the head does. A chain over several lines has no exact place.
+/// lies within the hops, which the probe carries verbatim.
 fn head_hops_extent(head: &movement_parser::ast::PathHead, probe_len: usize, at: At) -> Option<Span> {
-    if head.hops_raw.contains('\n') {
-        return None;
-    }
     let hops_len = head.hops_raw.encode_utf16().count();
     // The probe is the root, the hops, then the probe's own field read.
     let offset = probe_len - ".`__movement_head_probe__`".len() - hops_len;
     if at.start < offset || at.end > offset + hops_len {
         return None;
     }
-    let end = head.span.end;
-    let hops = ExprSlot::plain(head.hops_raw.clone(), Span { start: Loc { line: end.line, col: end.col.saturating_sub(hops_len) }, end });
+    let hops = ExprSlot::plain(head.hops_raw.clone(), Span { start: head.hops_at, end: head.span.end });
     Some(span_of_extent(&hops, At { start: at.start - offset, end: at.end - offset }))
 }
 
@@ -1129,6 +1124,13 @@ impl TreeAt<'_> {
         }
     }
 
+    /// Where an extent of the tree starts in the file, exactly: what a
+    /// parser finding there is keyed by (a call's bare name the program
+    /// binds, `note_callee`).
+    pub fn start_of(&self, at: At) -> Loc {
+        self.extent_of(at).map_or_else(|| self.span_of(at).start, |span| span.start)
+    }
+
     /// `extentOf`: where an extent of the tree is exactly, when it has one
     /// place in the file — what an exact rewrite needs.
     pub fn extent_of(&self, at: At) -> Option<Span> {
@@ -1434,7 +1436,7 @@ impl Checker<'_> {
                 MExpr::Member { object, property, .. } => match self.package_member_callee(callee, scope) {
                     // A pure one is the host's to judge in a WHERE it judges,
                     // and any other is refused there by the purity rule.
-                    Some(member) if judged => self.note_callee(&member, at_.span_of(*at).start, scope),
+                    Some(member) if judged => self.note_callee(&member, at_.start_of(*at), scope),
                     Some(member) => self.check_call_in_expression(expr, &member, args, at_, scope, write_field),
                     None => {
                         if let MExpr::Name { name, .. } = object.as_ref() {
@@ -1447,7 +1449,7 @@ impl Checker<'_> {
         }
         let key = sort_key_of(expr);
         if let (Some(MExpr::Name { name, .. }), MExpr::Call { at, .. }) = (key, expr) {
-            self.note_sort_key(&name.text, at_.span_of(*at).start, scope);
+            self.note_sort_key(&name.text, at_.start_of(*at), scope);
         }
         // A resource hop's WHERE reads the resource's own fields by bare name.
         let resource_wheres: Vec<&MExpr> = match expr {
@@ -1534,7 +1536,7 @@ impl Checker<'_> {
         write_field: bool,
     ) {
         let span = at_.span_of(call.at());
-        self.note_callee(written, span.start, scope);
+        self.note_callee(written, at_.start_of(call.at()), scope);
         match self.resolve_callee(written, scope) {
             Callee::Builtin { builtin } => {
                 // Refused by name, with what replaces it and what that takes

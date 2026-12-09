@@ -549,16 +549,12 @@ pub fn absent_read_fixes(slot: &movement_parser::ast::ExprSlot, diagnostics: &mu
 }
 
 /// `absent_read_fixes` for a head's hops (a listen's WHERE), read as a walk
-/// off a stand-in root one column before them. The hops end where the head
-/// does; over several lines they have no exact place (`head_hops_extent`).
+/// off a stand-in root one column before them.
 pub fn absent_head_read_fixes(head: &PathHead, diagnostics: &mut [crate::diagnostic::Diagnostic]) {
-    if head.hops_raw.contains('\n') {
-        return;
-    }
-    let end = head.span.end;
-    let Some(col) = end.col.checked_sub(head.hops_raw.encode_utf16().count() + 1).filter(|col| *col >= 1) else { return };
-    let start = movement_parser::ast::Loc { line: end.line, col };
-    let slot = movement_parser::ast::ExprSlot::plain(format!("x{}", head.hops_raw), movement_parser::ast::Span { start, end });
+    let at = head.hops_at;
+    let Some(col) = at.col.checked_sub(1).filter(|col| *col >= 1) else { return };
+    let start = movement_parser::ast::Loc { line: at.line, col };
+    let slot = movement_parser::ast::ExprSlot::plain(format!("x{}", head.hops_raw), movement_parser::ast::Span { start, end: head.span.end });
     absent_read_fixes(&slot, diagnostics);
 }
 

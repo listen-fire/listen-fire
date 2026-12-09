@@ -87,8 +87,8 @@ fn a_round_whose_places_may_be_absent_prints_no_call_in_a_head() {
     }
 }
 
-/// The parser reads no spelling inside a block head, so a retired fold
-/// there was never refused at all; it takes its typed rewrite now, once.
+/// A retired fold in a head was once never refused at all; it takes its
+/// typed rewrite now, once.
 #[test]
 fn a_retired_fold_in_a_head_takes_its_typed_rewrite_once() {
     for (kind, source) in heads("List.sum(o.Scores) > 1") {

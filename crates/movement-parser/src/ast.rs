@@ -70,6 +70,11 @@ pub struct PathHead {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<PathRoot>,
     pub hops_raw: String,
+    /// Where `hops_raw` starts in the file: a place inside the hops is
+    /// exact on any line. Not serialised: the span and the text are the
+    /// head's interface.
+    #[serde(skip)]
+    pub hops_at: Loc,
     pub span: Span,
 }
 

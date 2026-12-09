@@ -1707,17 +1707,13 @@ impl Parser {
             self.pos = end;
             self.skip_inline_ws();
             if self.starts_hop() {
-                let hops_raw = self.scan_hop_chain()?;
-                return Ok(Some(PathHead {
-                    root: Some(PathRoot::Name { name }),
-                    hops_raw,
-                    span: self.span_from(start),
-                }));
+                let (hops_raw, hops_at) = self.scan_hop_chain()?;
+                return Ok(Some(PathHead { root: Some(PathRoot::Name { name }), hops_raw, hops_at, span: self.span_from(start) }));
             }
             self.pos = start;
         } else if self.starts_hop() {
-            let hops_raw = self.scan_hop_chain()?;
-            return Ok(Some(PathHead { root: None, hops_raw, span: self.span_from(start) }));
+            let (hops_raw, hops_at) = self.scan_hop_chain()?;
+            return Ok(Some(PathHead { root: None, hops_raw, hops_at, span: self.span_from(start) }));
         }
         let Some(expr_end) = self.scan_expression_root_end() else {
             self.pos = start;
@@ -1726,12 +1722,12 @@ impl Parser {
         let expr = self.slot(self.text(start, expr_end), self.span_between(start, expr_end));
         self.pos = expr_end;
         self.skip_inline_ws();
-        let hops_raw = self.scan_hop_chain()?;
-        Ok(Some(PathHead { root: Some(PathRoot::Expression { expr }), hops_raw, span: self.span_from(start) }))
+        let (hops_raw, hops_at) = self.scan_hop_chain()?;
+        Ok(Some(PathHead { root: Some(PathRoot::Expression { expr }), hops_raw, hops_at, span: self.span_from(start) }))
     }
 
     /// One or more `-[…]->` hops, with `-[` already under the cursor.
-    fn scan_hop_chain(&mut self) -> SResult<String> {
+    fn scan_hop_chain(&mut self) -> SResult<(String, Loc)> {
         let hops_start = self.pos;
         loop {
             self.scan_hop()?;
@@ -1742,7 +1738,18 @@ impl Parser {
                 break;
             }
         }
-        Ok(self.text(hops_start, self.pos))
+        Ok(self.head_hops(hops_start))
+    }
+
+    /// A head's hops, `start` to here, and where they start. Their spellings
+    /// are read as a walk's in a slot: a head is the walk an ordinary slot
+    /// would hold, its root read apart (a name, or its own slot).
+    fn head_hops(&self, start: usize) -> (String, Loc) {
+        let (raw, at) = (self.text(start, self.pos), self.loc_at(start));
+        for finding in crate::surface::slot_findings(&raw, at) {
+            crate::surface::report(finding);
+        }
+        (raw, at)
     }
 
     /// Where an EXPRESSION root ends — the offset of the first `-[` that is
@@ -1935,13 +1942,13 @@ impl Parser {
                     break;
                 }
             }
-            let hops_raw = self.text(hops_start, self.pos);
+            let (hops_raw, hops_at) = self.head_hops(hops_start);
             // From 5 the walk ends at its last hop, as a block head's does:
             // what follows (a written type, the space before the body) is not
             // its, and a rewrite placed from the walk's end lands in it.
             let hops_end = self.pos;
             let explicit_type = self.try_read_explicit_write_type()?;
-            let path = PathHead { root: Some(root), hops_raw, span: self.span_between(target_start, hops_end) };
+            let path = PathHead { root: Some(root), hops_raw, hops_at, span: self.span_between(target_start, hops_end) };
             return Ok(WriteTarget::Linked { path, explicit_type, span: self.span_from(target_start) });
         }
         // A bare name or member path updates the record it holds in place
@@ -3073,7 +3080,7 @@ impl Parser {
         let edge = self.read_name("the edge name")?;
         self.expect("]", &format!("after the edge name '{edge}'"))?;
         self.expect("->", "to complete the link arrow")?;
-        let hops_raw = self.text(arrow_start, self.pos);
+        let (hops_raw, hops_at) = self.head_hops(arrow_start);
         let path_span = self.span_from(from_start);
         self.skip_inline_ws();
         let target_start = self.pos;
@@ -3105,7 +3112,7 @@ impl Parser {
         let target_span = self.span_from(from_start);
         let body_start = self.pos;
         let (unique_by, fields) = self.parse_match_body(Finder::Link)?;
-        let path = PathHead { root: Some(PathRoot::Name { name: from.clone() }), hops_raw, span: path_span };
+        let path = PathHead { root: Some(PathRoot::Name { name: from.clone() }), hops_raw, hops_at, span: path_span };
         let implied_identity = unique_by.is_empty() && !fields.is_empty();
         let unique_by =
             if implied_identity { vec![self.link_body_identity(&fields, self.span_from(body_start))] } else { unique_by };

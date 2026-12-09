@@ -427,3 +427,32 @@ fn a_pdf_is_the_pdf_plugin_s() {
         assert!(!found[0].safe, "{text}: the import is the program's to add");
     }
 }
+
+/// A block head's hops are read for old spellings as a walk in a slot is,
+/// each finding placed in the file; the head's JSON keeps its keys, and its
+/// probe lowers an old walk word as the current spelling (what the engine
+/// walks).
+#[test]
+fn a_block_head_is_read_for_old_spellings_as_a_walk_in_a_slot() {
+    let walk = "co-[o:Orders WHERE o.Note == \"é😀\" && LOWER(o.Note) == \"a\"\n    && TRIM(o.Note) == \"b\"]->";
+    let slot = format!("function go() {{\n  x = {walk}\n}}\n");
+    let head = format!("function go() {{\n  {walk} {{\n    y = 1\n  }}\n}}\n");
+    let listen = format!("listen to {walk} fire T {{\n  return 1\n}}\n");
+    let placed = |source: &str| program(source).spelling.into_iter().map(|f| (f.message, f.span.start.line, f.span.start.col, f.fix.map(|f| f.edits[0].text.clone()))).collect::<Vec<_>>();
+    let in_slot = placed(&slot);
+    assert_eq!(in_slot.len(), 2, "{in_slot:?}");
+    // The walk starts at column 7 in the slot, 3 in the block, 11 in the
+    // listen (a line higher); its second line is the same in each.
+    let shifted = |lines: usize, by: isize| -> Vec<_> {
+        in_slot.iter().map(|(m, l, c, f)| (m.clone(), l - lines, if *l == 2 { c.saturating_add_signed(by) } else { *c }, f.clone())).collect()
+    };
+    assert_eq!(placed(&head), shifted(0, -4));
+    assert_eq!(placed(&listen), shifted(1, 4));
+    // Columns count UTF-16 units: `é😀` is three.
+    assert_eq!(in_slot[0].2, 45, "{in_slot:?}");
+    // The head's JSON: root, hops and span, as before.
+    let json = statements("function go() {\n  co-[o:Orders WHERE Text.lower(o.Note) == \"a\"]-> {\n    y = 1\n  }\n}\n");
+    let head = json.pointer("/0/body/0/block/head").unwrap_or_else(|| panic!("{json}"));
+    assert_eq!(head.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["hopsRaw", "root", "span"], "{head}");
+    assert_eq!(lowered("co-[o:Orders WHERE LOWER(o.Note) == \"a\"]->.`p`"), lowered("co-[o:Orders WHERE Text.lower(o.Note) == \"a\"]->.`p`"));
+}
