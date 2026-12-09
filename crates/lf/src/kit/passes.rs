@@ -1,7 +1,7 @@
 //! The kit's passes: what each one does to the vendor's answers, and what it
 //! asks of a run, judged by what reached the vendor (design section 1's table).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::compare::{first_difference, RunResult};
@@ -258,25 +258,30 @@ fn outcome_unknown(run: &RunResult, why: &str) -> Option<String> {
 
 /// In a trouble pass no write may reach the vendor more often than in the clean run: a module that makes a
 /// whole call again after a failed read makes its write twice. The troubled write is held to its own count by its pass.
+/// A write the clean run also sent is counted as that write. One it never sent (a fresh id or time in its body, a new
+/// repeat header value) cannot be matched, so writes like it are counted by method and path.
 fn more_writes_than_clean(observed: &Observed<'_>) -> Vec<String> {
     let repeat_header = observed.repeat_header;
-    let writes = |exchanges: &'_ [Exchange]| -> BTreeMap<WriteKey, usize> {
-        writes_reached_as_requests(&exchanges.iter().filter(|e| e.write && !signs_in(observed, e)).collect::<Vec<_>>(), repeat_header)
-    };
+    let (pass, clean) = (writes_that_reached(observed, observed.exchanges), writes_that_reached(observed, observed.clean_exchanges));
     let troubled_writes: Vec<WriteKey> = observed.exchanges.iter().filter(|e| e.write && troubled(e)).map(|e| key_of(e, repeat_header)).collect();
-    let clean = writes(observed.clean_exchanges);
-    writes(observed.exchanges)
+    let pass: Vec<&Exchange> = pass.into_iter().filter(|e| !troubled_writes.contains(&key_of(e, repeat_header))).collect();
+    let in_clean = writes_reached_as_requests(&clean, repeat_header);
+    let mut failures: Vec<String> = writes_reached_as_requests(&pass, repeat_header)
         .into_iter()
-        .filter(|(key, _)| !troubled_writes.contains(key))
-        .filter_map(|(key, reached)| {
-            let in_clean = match &key {
-                // A repeat header value is new on each run, so it cannot be looked up in the clean run: one value is one write.
-                WriteKey::Repeat(_) => 1,
-                WriteKey::Request { .. } => clean.get(&key).copied().unwrap_or(0),
-            };
-            (reached > in_clean).then(|| format!("a write reached the vendor {} in this pass, {in_clean} in the clean run", times(reached)))
-        })
-        .collect()
+        .filter_map(|(key, reached)| in_clean.get(&key).filter(|&&in_clean| reached > in_clean).map(|in_clean| format!("a write reached the vendor {} in this pass, {in_clean} in the clean run", times(reached))))
+        .collect();
+    let at = |exchanges: &[&Exchange], (method, path): &(&str, &str)| exchanges.iter().filter(|e| e.method == *method && e.path == *path).count();
+    let unmatched: BTreeSet<(&str, &str)> = pass.iter().filter(|e| !in_clean.contains_key(&key_of(e, repeat_header))).map(|e| (e.method.as_str(), e.path.as_str())).collect();
+    failures.extend(unmatched.into_iter().filter_map(|place| {
+        let (reached, in_clean) = (at(&pass, &place), at(&clean, &place));
+        (reached > in_clean).then(|| format!("{} {} reached the vendor {} in this pass, {in_clean} in the clean run", place.0, place.1, times(reached)))
+    }));
+    failures
+}
+
+/// The module's writes that reached the vendor, its sign in left out.
+fn writes_that_reached<'e>(observed: &Observed<'_>, exchanges: &'e [Exchange]) -> Vec<&'e Exchange> {
+    exchanges.iter().filter(|e| e.write && !signs_in(observed, e) && arrived(e)).collect()
 }
 
 const SAID_NOT_APPLIED_BUT_MAY_HAVE: &str = "the run failed and said the write was not applied, but it may have been";
@@ -1095,6 +1100,57 @@ pub(crate) mod tests {
         let stopped = create_then_read(vec![sent("POST", 0, refused(500, 1))]);
         let stopped = Case { run: failed("POST /v1/things: HTTP 500; the write may have been applied", MAY_HAVE), ..stopped };
         assert_eq!(stopped.judged(Pass::ServerErrorWrites), passes(None));
+    }
+
+    /// A create program whose module puts an id of its own choosing in each create's body: a new one on every run.
+    fn fresh_create(id: &str, at: u64, answer: Answered) -> Exchange {
+        Exchange { body: format!(r#"{{"name":"Anvil","id":"{id}"}}"#).into_bytes(), ..sent("POST", at, answer) }
+    }
+
+    #[test]
+    fn a_module_whose_write_body_differs_in_every_run_passes_every_pass() {
+        let read_back = |at, answer| Exchange { path: "/v1/things/1000".into(), ..sent("GET", at, answer) };
+        let case = |exchanges| Case { clean_exchanges: vec![fresh_create("c0", 0, passed(201)), read_back(10, passed(200))], ..writes(created(), exchanges) };
+        for (pass, case) in [
+            (Pass::SlowDown, case(vec![fresh_create("p1", 0, slowed(1, 2)), fresh_create("p1", 1003, passed(201)), read_back(1010, passed(200))])),
+            (Pass::ServerErrorReads, case(vec![fresh_create("p2", 0, passed(201)), read_back(10, refused(500, 11)), read_back(300, passed(200))])),
+            (Pass::LostAnswerReads, case(vec![fresh_create("p3", 0, passed(201)), read_back(10, dropped(11)), read_back(300, passed(200))])),
+        ] {
+            assert_eq!(case.judged(pass), passes(if pass == Pass::SlowDown { Some("waited 1.0 s, as asked") } else { None }), "{}", pass.label());
+        }
+        let stopped = case(vec![fresh_create("p4", 0, refused(500, 1))]);
+        let stopped = Case { run: failed("POST /v1/things: HTTP 500; the write may have been applied", MAY_HAVE), ..stopped };
+        assert_eq!(stopped.judged(Pass::ServerErrorWrites), passes(None));
+    }
+
+    #[test]
+    fn a_module_whose_write_body_differs_still_fails_when_it_makes_its_create_again_after_a_failed_read() {
+        let read_back = |at, answer| Exchange { path: "/v1/things/1000".into(), ..sent("GET", at, answer) };
+        let case = Case {
+            clean_exchanges: vec![fresh_create("c0", 0, passed(201)), read_back(10, passed(200))],
+            ..writes(created(), vec![fresh_create("p1", 0, passed(201)), read_back(10, refused(500, 11)), fresh_create("p2", 300, passed(201)), read_back(310, passed(200))])
+        };
+        assert_eq!(case.judged(Pass::ServerErrorReads), fails(&["POST /v1/things reached the vendor 2 times in this pass, 1 in the clean run"]));
+    }
+
+    /// A create program whose module sends a repeat header, then reads the new record back.
+    fn keyed_create_then_read(exchanges: Vec<Exchange>) -> Case {
+        let read_back = Exchange { path: "/v1/things/1000".into(), ..sent("GET", 10, passed(200)) };
+        Case { clean_exchanges: vec![keyed(sent("POST", 0, passed(201)), "k0"), read_back], repeat_header: Some(KEY), ..writes(created(), exchanges) }
+    }
+
+    #[test]
+    fn a_create_made_again_under_a_fresh_repeat_header_value_after_a_failed_read_fails() {
+        let read_back = |at, answer| Exchange { path: "/v1/things/1000".into(), ..sent("GET", at, answer) };
+        let case = keyed_create_then_read(vec![keyed(sent("POST", 0, passed(201)), "k1"), read_back(10, refused(500, 11)), keyed(sent("POST", 300, passed(201)), "k2"), read_back(310, passed(200))]);
+        assert_eq!(case.judged(Pass::ServerErrorReads), fails(&["POST /v1/things reached the vendor 2 times in this pass, 1 in the clean run"]));
+    }
+
+    #[test]
+    fn a_module_that_resends_the_troubled_write_under_the_same_repeat_header_value_passes() {
+        let read_back = |at, answer| Exchange { path: "/v1/things/1000".into(), ..sent("GET", at, answer) };
+        let case = keyed_create_then_read(vec![keyed(sent("POST", 0, dropped(1)), "k1"), keyed(sent("POST", 300, passed(201)), "k1"), read_back(310, passed(200))]);
+        assert_eq!(case.judged(Pass::LostAnswerWrites), passes(None));
     }
 
     // A run that says "not applied" after a write reached the vendor
