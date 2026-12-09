@@ -9,7 +9,7 @@
 //! where the operand is a list, and refuses a current-spelling call given the wrong kind.
 //! The TypeScript twin is lf-platform's packages/legacy-lang/checker/typed_spelling.ts.
 
-use movement_parser::ast::{ExprSlot, Span};
+use movement_parser::ast::Span;
 use movement_parser::tree::{At, BinaryOp, MExpr};
 use movement_parser::util::utf16::Utf16;
 
@@ -19,7 +19,7 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::diagnostic::Diagnostic;
 use crate::families::members::Conversion;
-use crate::families::calls::{expression_children, span_of_extent};
+use crate::families::calls::{Callee, TreeAt, expression_children};
 use crate::scope::ScopeId;
 use crate::types::Typing;
 use crate::families::members::{MemberKind, Members};
@@ -37,7 +37,8 @@ pub enum ValueKind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Found {
-    /// The parser's MOV_V5_SPELLING finding at `at` takes this message and fix.
+    /// The parser's MOV_V5_SPELLING finding at `at` takes this message and
+    /// fix; where the parser has none there (a block head), it stands alone.
     Respell,
     /// A current-spelling call given the wrong kind of value.
     Misuse,
@@ -47,9 +48,10 @@ pub enum Found {
 }
 
 /// `Number.round(x, places)`: 0.16 checked it clean and the run ignored the
-/// places. Refused here, where the places' type decides the remedy, and so
-/// not counted as a call of the wrong number of arguments.
-pub fn is_round_with_places(builtin: &str, args: usize) -> bool {
+/// places. Refused here, where the places' type decides the remedy. The
+/// arity check counts it as a call of the wrong number of arguments too; the
+/// refusal replaces that diagnostic (`TypedSpelling::replaces_arity_of`).
+fn is_round_with_places(builtin: &str, args: usize) -> bool {
     builtin.eq_ignore_ascii_case("ROUND") && args == 2
 }
 
@@ -72,6 +74,9 @@ pub struct TypedSpelling {
     /// None where no rewrite keeps the call's meaning: the message says what
     /// to write by hand. A misuse always has one.
     pub fix: Option<TypedFix>,
+    /// The call whose ordinary arity diagnostic this refusal says more
+    /// precisely, and so replaces.
+    pub replaces_arity_of: Option<At>,
 }
 
 /// How an operand is read: as the one value it is (a length, a membership),
@@ -86,6 +91,10 @@ pub enum Reading {
 
 /// What an operand is, where the checker can tell.
 pub type KindOf<'k> = dyn FnMut(&MExpr, Reading) -> Option<ValueKind> + 'k;
+
+/// Whether a callee, as written, names the built-in (a program's own
+/// function called `round` is not `Number.round`).
+pub type IsBuiltin<'b> = dyn Fn(&str) -> bool + 'b;
 
 fn is_list(kind: Option<ValueKind>) -> bool {
     matches!(kind, Some(ValueKind::List(_)))
@@ -113,19 +122,22 @@ impl WalkScope {
 
 /// Every typed respelling in `tree`, `kind_of` giving what an operand is
 /// where the checker can tell.
-pub fn typed_spellings(tree: &MExpr, raw: &str, kind_of: &mut KindOf<'_>) -> Vec<TypedSpelling> {
+pub fn typed_spellings(tree: &MExpr, raw: &str, kind_of: &mut KindOf<'_>, builtin: &IsBuiltin<'_>) -> Vec<TypedSpelling> {
     let src = Utf16::new(raw);
     let mut out = Vec::new();
-    visit(tree, None, &src, kind_of, &mut out);
+    visit(tree, None, (&src, builtin), kind_of, &mut out);
     out
 }
 
+/// The text the tree was parsed from, and which callees are built-ins.
+type Reader<'r> = (&'r Utf16, &'r IsBuiltin<'r>);
+
 /// `walk` is `None` outside walk brackets.
-fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut KindOf<'_>, out: &mut Vec<TypedSpelling>) {
+fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut KindOf<'_>, out: &mut Vec<TypedSpelling>) {
     match e {
         MExpr::Path { root, hops, at } => {
             if let Some(root) = root {
-                visit(root, walk, src, kind_of, out);
+                visit(root, walk, read, kind_of, out);
             }
             let mut scope = walk.cloned().unwrap_or_default();
             // A walk off an alias continues that alias's walk.
@@ -144,35 +156,35 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut KindOf<
                 }
                 scope.hop = Some(to_here);
                 if let Some(w) = &hop.where_ {
-                    visit(w, Some(&scope), src, kind_of, out);
+                    visit(w, Some(&scope), read, kind_of, out);
                 }
                 if let Some(config) = &hop.config {
                     for member in &config.entries {
                         match member {
-                            movement_parser::tree::MapMember::Entry { value, .. } => visit(value, walk, src, kind_of, out),
-                            movement_parser::tree::MapMember::Spread(s) => visit(&s.expr, walk, src, kind_of, out),
+                            movement_parser::tree::MapMember::Entry { value, .. } => visit(value, walk, read, kind_of, out),
+                            movement_parser::tree::MapMember::Spread(s) => visit(&s.expr, walk, read, kind_of, out),
                         }
                     }
                 }
                 if let Some(order) = &hop.order_by {
-                    visit(&order.key, Some(&scope), src, kind_of, out);
+                    visit(&order.key, Some(&scope), read, kind_of, out);
                 }
             }
             return;
         }
         MExpr::Where { source, predicate, .. } => {
-            visit(source, walk, src, kind_of, out);
-            visit(predicate, Some(&walk.cloned().unwrap_or_default()), src, kind_of, out);
+            visit(source, walk, read, kind_of, out);
+            visit(predicate, Some(&walk.cloned().unwrap_or_default()), read, kind_of, out);
             return;
         }
         _ => {}
     }
     for child in expression_children(e) {
-        visit(child, walk, src, kind_of, out);
+        visit(child, walk, read, kind_of, out);
     }
     match walk {
-        None => out.extend(here(e, src, kind_of)),
-        Some(scope) => out.extend(in_walk(e, scope, src, kind_of)),
+        None => out.extend(here(e, read, kind_of)),
+        Some(scope) => out.extend(in_walk(e, scope, read, kind_of)),
     }
 }
 
@@ -185,19 +197,20 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, src: &Utf16, kind_of: &mut KindOf<
 ///
 /// A retired fold is judged as it is outside them, the field read off the
 /// hop's record typed as that record's own (`List.sum(o.Scores)`).
-fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let MExpr::Call { callee, args, at } = e else { return None };
     let MExpr::Name { name, .. } = callee.as_ref() else { return None };
     let text = |at: At| src.text(at.start, at.end);
     let written = text(callee.at());
     if let [number, places] = args.as_slice()
         && is_round_with_places(&name.text, args.len())
+        && builtin(&name.text)
     {
         let typed = read_off_hop(&places.value, scope);
         let places_kind = kind_of(typed.as_ref().unwrap_or(&places.value), Reading::Value);
         // The walk word `ROUND` is the parser's finding at its name alone.
         let found = if written == "Number.round" { (Found::OldShape, *at) } else { (Found::Respell, callee.at()) };
-        return Some(round_with_places(found, callee.at(), (&text(number.value.at()), &text(places.value.at())), places_kind));
+        return Some(round_with_places(found, (*at, callee.at()), (&text(number.value.at()), &text(places.value.at())), places_kind));
     }
     let [arg] = args.as_slice() else { return None };
     let retirement = movement_parser::surface::table::retirement(&name.text);
@@ -215,9 +228,9 @@ fn in_walk(e: &MExpr, scope: &WalkScope, src: &Utf16, kind_of: &mut KindOf<'_>) 
     }
     let fix = Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), safe: false });
     Some(if written == "Text.length" {
-        TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix }
+        TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix, replaces_arity_of: None }
     } else {
-        TypedSpelling { found: Found::Respell, at: callee.at(), message: format!("inside walk brackets `{written}` of a list is written `count(xs)`, as it is outside them"), fix }
+        TypedSpelling { found: Found::Respell, at: callee.at(), message: format!("inside walk brackets `{written}` of a list is written `count(xs)`, as it is outside them"), fix, replaces_arity_of: None }
     })
 }
 
@@ -241,8 +254,8 @@ fn read_off_hop(arg: &MExpr, scope: &WalkScope) -> Option<MExpr> {
 /// `Number.toPrecision`: there the remedy is that call, a rename of the
 /// callee (so a nested refusal's rewrite never overlaps it), and unsafe, as
 /// the old call ignored its places. Otherwise no call is printed, since that
-/// call would itself be refused.
-fn round_with_places((found, at): (Found, At), callee: At, (number, places): (&str, &str), places_kind: Option<ValueKind>) -> TypedSpelling {
+/// call would itself be refused. `call` is the call and its callee.
+fn round_with_places((found, at): (Found, At), (call, callee): (At, At), (number, places): (&str, &str), places_kind: Option<ValueKind>) -> TypedSpelling {
     let refused = "Number.round takes one number and answers a whole number, and the places it was given were never used";
     let (message, fix) = match places_kind {
         Some(ValueKind::Number) => (
@@ -251,20 +264,20 @@ fn round_with_places((found, at): (Found, At), callee: At, (number, places): (&s
         ),
         _ => (format!("{refused}: Number.toPrecision keeps decimal places, and takes the number of places as a number that is never absent"), None),
     };
-    TypedSpelling { found, at, message, fix }
+    TypedSpelling { found, at, message, fix, replaces_arity_of: Some(call) }
 }
 
-fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let text = |at: At| src.text(at.start, at.end);
     match e {
         MExpr::Call { callee, args, at } if args.len() == 2 => {
             let MExpr::Name { name, .. } = callee.as_ref() else { return None };
-            if !is_round_with_places(&name.text, args.len()) {
+            if !is_round_with_places(&name.text, args.len()) || !builtin(&name.text) {
                 return None;
             }
             let found = if text(callee.at()) == "Number.round" { Found::OldShape } else { Found::Respell };
             let places_kind = kind_of(&args[1].value, Reading::Value);
-            Some(round_with_places((found, *at), callee.at(), (&text(args[0].value.at()), &text(args[1].value.at())), places_kind))
+            Some(round_with_places((found, *at), (*at, callee.at()), (&text(args[0].value.at()), &text(args[1].value.at())), places_kind))
         }
         MExpr::Call { callee, args, at } if args.len() == 1 => {
             let MExpr::Name { name, .. } = callee.as_ref() else { return None };
@@ -274,9 +287,9 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
             if canonical == "LENGTH" && is_list(kind_of(arg, Reading::Value)) {
                 let fix = |safe| Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), safe });
                 return Some(if written == "Text.length" {
-                    TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix: fix(false) }
+                    TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix: fix(false), replaces_arity_of: None }
                 } else {
-                    TypedSpelling { found: Found::Respell, at: *at, message: format!("the retired spelling `{written}` of a list is written `count(xs)`"), fix: fix(true) }
+                    TypedSpelling { found: Found::Respell, at: *at, message: format!("the retired spelling `{written}` of a list is written `count(xs)`"), fix: fix(true), replaces_arity_of: None }
                 });
             }
             if canonical == "EXISTS" && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. }) && is_list(kind_of(arg, Reading::Value)) {
@@ -287,6 +300,7 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
                     at: *at,
                     message: format!("the retired spelling `{written}` of a list is written `count(xs) > 0`"),
                     fix: Some(TypedFix { at: *at, text, safe: true }),
+                    replaces_arity_of: None,
                 });
             }
             if let Some(retirement) = movement_parser::surface::table::retirement(&canonical) {
@@ -298,14 +312,14 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
         MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value)) => {
             let fix = Some(TypedFix { at: *at, text: format!("List.includes({}, {})", text(left.at()), text(right.at())), safe: false });
             Some(if text(*at).starts_with("Text.includes") {
-                TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix }
+                TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
             } else {
-                TypedSpelling { found: Found::Respell, at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), fix }
+                TypedSpelling { found: Found::Respell, at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
             })
         }
         MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right, Reading::Value) == Some(ValueKind::Text) => {
             let fix = Some(TypedFix { at: *at, text: format!("Text.includes({}, {})", text(right.at()), text(left.at())), safe: false });
-            Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix })
+            Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix, replaces_arity_of: None })
         }
         _ => None,
     }
@@ -318,7 +332,7 @@ fn here(e: &MExpr, src: &Utf16, kind_of: &mut KindOf<'_>) -> Option<TypedSpellin
 /// where there are several and the members are unknown. `at` is the call and
 /// its callee.
 fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<&str>) -> Option<TypedSpelling> {
-    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix });
+    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix, replaces_arity_of: None });
     let successor = match members.kind {
         // An empty list is every successor's empty answer.
         MemberKind::Nothing => retirement.successors.first(),
@@ -358,16 +372,18 @@ pub fn span_key(span: &Span) -> (usize, usize, usize, usize) {
 impl Checker<'_> {
     /// `checkTypedSpelling`: the parser's fix for an old
     /// spelling of a list's length, membership or presence rewritten, and a
-    /// A current-spelling call given the wrong kind refused.
-    pub fn check_typed_spelling(&mut self, tree: &MExpr, slot: &ExprSlot, scope: ScopeId) {
+    /// current-spelling call given the wrong kind refused, in a slot or a
+    /// block head (read through its probe, `raw`). `parsed` is the text
+    /// `tree` was parsed from (what it lowers against).
+    pub fn check_typed_spelling(&mut self, tree: &MExpr, (raw, parsed): (&str, &str), place: TreeAt, scope: ScopeId) {
         if self.type_only > 0 {
             return;
         }
         let found = {
             let env = self.typing_env(scope);
             let mut kind_of = |e: &MExpr, reading: Reading| -> Option<ValueKind> {
-                let lowered = movement_parser::lowering::lower_expression(e, &slot.raw).ok()?;
-                let ty = Typing::new(&env, slot.span).infer(&lowered).map(|ty| crate::types::field::unbranded(&ty));
+                let lowered = movement_parser::lowering::lower_expression(e, parsed).ok()?;
+                let ty = Typing::new(&env, place.span_of(tree.at())).infer(&lowered).map(|ty| crate::types::field::unbranded(&ty));
                 let members = |walk_values| crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values).map(ValueKind::List);
                 match reading {
                     Reading::Members { walk_values } => members(walk_values),
@@ -382,23 +398,52 @@ impl Checker<'_> {
                     },
                 }
             };
-            typed_spellings(tree, self.written_text(slot), &mut kind_of)
+            let builtin = |written: &str| matches!(self.resolve_callee(written, scope), Callee::Builtin { .. });
+            typed_spellings(tree, raw, &mut kind_of, &builtin)
         };
         for f in found {
-            let span = span_of_extent(slot, f.at);
-            let fix = f.fix.map(|fix| {
-                let edits = serde_json::json!([{ "span": span_of_extent(slot, fix.at), "text": fix.text }]);
-                if fix.safe { serde_json::json!({ "edits": edits, "safe": true }) } else { serde_json::json!({ "edits": edits }) }
+            // A head written over several lines has no exact place for an
+            // extent: the finding is the head's, and carries no fix.
+            let span = place.extent_of(f.at).unwrap_or_else(|| place.span_of(f.at));
+            let fix = f.fix.and_then(|fix| {
+                let edits = serde_json::json!([{ "span": place.extent_of(fix.at)?, "text": fix.text }]);
+                Some(if fix.safe { serde_json::json!({ "edits": edits, "safe": true }) } else { serde_json::json!({ "edits": edits }) })
             });
+            if let Some(call) = f.replaces_arity_of {
+                self.arity_replaced.insert(place.call_key(call));
+            }
             match f.found {
                 Found::Respell => {
-                    self.respelled.insert(span_key(&span), (f.message, fix));
+                    self.respelled.insert(span_key(&span), Respelled { span, message: f.message, fix });
                 }
                 Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
                 Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
             }
         }
     }
+
+    /// The typed respellings no parser finding stands at (the parser reads
+    /// no spelling inside a block head): each is its own MOV_V5_SPELLING. A
+    /// finding the program's own binding sets aside takes its respelling
+    /// with it.
+    pub fn unmatched_respellings(&mut self, findings: &[movement_parser::surface::SpellingFinding]) -> Vec<Diagnostic> {
+        let matched: std::collections::HashSet<_> =
+            findings.iter().filter(|f| f.code == movement_parser::surface::SPELLING_CODE).map(|f| span_key(&f.span)).collect();
+        std::mem::take(&mut self.respelled)
+            .into_iter()
+            .filter(|(key, _)| !matched.contains(key))
+            .map(|(_, r)| Diagnostic { fix: r.fix, ..Diagnostic::error(codes::V5_SPELLING, r.message, r.span) })
+            .collect()
+    }
+}
+
+/// A typed respelling: the message and fix the parser's finding at `span`
+/// takes, or that stands alone where there is none.
+#[derive(Clone)]
+pub struct Respelled {
+    pub span: Span,
+    pub message: String,
+    pub fix: Option<serde_json::Value>,
 }
 
 // ── A walk's fields through its alias (design §2.5) ──

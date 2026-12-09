@@ -106,15 +106,17 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
                 return families::typed_spelling::positional(f, named, &checker.named_orders);
             }
             Some(match checker.respelled.get(&families::typed_spelling::span_key(&f.span)) {
-                Some((message, fix)) if f.code == movement_parser::surface::SPELLING_CODE => {
-                    diagnostic::Diagnostic { fix: fix.clone(), ..diagnostic::Diagnostic::error(&f.code, message.clone(), f.span) }
+                Some(typed) if f.code == movement_parser::surface::SPELLING_CODE => {
+                    diagnostic::Diagnostic { fix: typed.fix.clone(), ..diagnostic::Diagnostic::error(&f.code, typed.message.clone(), f.span) }
                 }
                 _ => diagnostic::of_spelling(&checker.settled_spelling(f, None)),
             })
         })
         .collect();
+    let unmatched = checker.unmatched_respellings(&program.spelling);
     let diagnostics = spelling
         .into_iter()
+        .chain(unmatched)
         .chain(std::mem::take(&mut checker.imports.spelling))
         .chain(problems)
         .chain(families::walks::fold_absent_reads(found).into_iter().map(version::with_handbook_pointer).map(diagnostic::in_spelling_of))

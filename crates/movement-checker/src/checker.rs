@@ -95,7 +95,11 @@ pub struct Checker<'c> {
     /// The parser's MOV_V5_SPELLING findings whose fix depends on a type, by
     /// span: the message and fix the checker, which knows the type, gives
     /// them instead (families::typed_spelling).
-    pub respelled: std::collections::HashMap<(usize, usize, usize, usize), (String, Option<serde_json::Value>)>,
+    pub respelled: indexmap::IndexMap<(usize, usize, usize, usize), crate::families::typed_spelling::Respelled>,
+    /// The calls a typed refusal says more of than the arity check can
+    /// (`Number.round(x, places)`): the refusal replaces the arity
+    /// diagnostic of each (`TreeAt::call_key`).
+    pub arity_replaced: std::collections::HashSet<crate::families::calls::CallKey>,
     /// A call with named arguments to a function or a plugin whose parameters
     /// are known: its parameters in order, by where its first
     /// argument's value starts — what the parser's finding for it needs for
@@ -303,6 +307,7 @@ impl<'c> Checker<'c> {
             stamps: Default::default(),
             wait_entries: Default::default(),
             respelled: Default::default(),
+            arity_replaced: Default::default(),
             named_orders: Default::default(),
             hoisted_texts: Default::default(),
             nested_call_names: Default::default(),

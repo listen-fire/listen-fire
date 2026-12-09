@@ -1137,7 +1137,20 @@ impl TreeAt<'_> {
             TreeAt::Head { head, probe_len } => head_hops_extent(head, *probe_len, at),
         }
     }
+
+    /// One call of this tree, wherever its text is: the tree's own place and
+    /// the call's extent within it.
+    pub fn call_key(&self, at: At) -> CallKey {
+        let tree = match self {
+            TreeAt::Slot(slot) => slot.span,
+            TreeAt::Head { head, .. } => head.span,
+        };
+        (crate::families::typed_spelling::span_key(&tree), at.start, at.end)
+    }
 }
+
+/// `TreeAt::call_key`.
+pub type CallKey = ((usize, usize, usize, usize), usize, usize);
 
 /// `children` (expression/lower.ts): every sub-expression of a node.
 /// `KG_VALUE(…)` / `KG_EXISTS(…)`: a query text no engine runs.
@@ -1340,8 +1353,8 @@ impl Checker<'_> {
     /// otherwise decide silently about an expression's calls and `IF`s.
     pub fn check_slot_expression(&mut self, slot: &ExprSlot, scope: ScopeId, write_field: bool) {
         let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
-        self.check_typed_spelling(&tree, slot, scope);
         let written = self.written_text(slot).to_string();
+        self.check_typed_spelling(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope);
         self.check_walk_fields(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope);
         self.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(slot), None), scope, write_field);
     }
@@ -1356,6 +1369,9 @@ impl Checker<'_> {
             _ => None,
         };
         let at_ = TreeAt::Head { head, probe_len: probe.encode_utf16().count() };
+        // The head's hops are judged as a walk's in a slot: a field read off
+        // a hop's record is typed as that record's.
+        self.check_typed_spelling(&tree, (probe, probe), at_, scope);
         self.check_walk_fields(&tree, (probe, probe), at_, scope);
         let walk = walk.map(|walk| HeadAt { walk, judged });
         self.visit_expression_tree(&tree, Within::default(), (at_, walk), scope, false);
@@ -1536,10 +1552,10 @@ impl Checker<'_> {
                 }
                 let (min, max) = builtin_arity(builtin);
                 let count = args.len();
-                if crate::families::typed_spelling::is_round_with_places(builtin.name, count) {
-                    return;
-                }
                 if count < min || max.is_some_and(|max| count > max) {
+                    if self.arity_replaced.contains(&at_.call_key(call.at())) {
+                        return;
+                    }
                     let expected = match max {
                         Some(max) if max == min => format!("{min}"),
                         None => format!("at least {min}"),
@@ -2521,4 +2537,31 @@ fn params_of_candidates(candidates: &[ClosureType], mut disagree: impl FnMut(usi
             ClosureParam { name: own.name.clone(), plane: PlaneType::default() }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use movement_parser::catalog::types::CatalogSnapshot;
+
+    /// The arity check alone, where no typed rewrite has read the call:
+    /// `Number.round(n, 2)` is a call of the wrong number of arguments, never
+    /// silence. Where the typed rewrites read it, their refusal replaces this.
+    #[test]
+    fn a_round_with_places_no_typed_rewrite_read_is_an_arity_error() {
+        let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+        let options = crate::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::host::native::NativeZones };
+        let mut checker = Checker::new(&catalog, &options, false);
+        let scope = checker.scopes.open(None);
+        let span = Span { start: Loc { line: 1, col: 1 }, end: Loc { line: 1, col: 19 } };
+        let slot = ExprSlot::plain("Number.round(1, 2)".into(), span);
+        let tree = movement_parser::expr::parse_expression(&slot.raw).unwrap();
+        checker.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(&slot), None), scope, false);
+        let found: Vec<(&str, &str)> = checker.diagnostics.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, codes::BUILTIN_ARGS);
+        // Spelled in the program's spelling (`'Number.round' takes …`) once
+        // the check's diagnostics are settled.
+        assert!(found[0].1.starts_with("'ROUND' takes 1 argument, got 2"), "{found:?}");
+    }
 }

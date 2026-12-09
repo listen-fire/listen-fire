@@ -419,7 +419,17 @@ fn every_remedy_printed_checks_clean() {
     }
     // The call `Number.round(x, places)` is refused with, as written, where
     // its places are a number that is never absent; otherwise with no call.
-    for (places, printed) in [("2", true), ("n", true), ("\"2\"", false), ("t", false), ("Number.average(xs)", false), ("j.places", false)] {
+    for (places, printed) in [
+        ("2", true),
+        ("n", true),
+        ("n + 1", true),
+        ("\"2\"", false),
+        ("t", false),
+        ("Number.average(xs)", false),
+        ("j.places", false),
+        // `Number.parse` answers absent for text that is no number.
+        ("Number.parse(t)", false),
+    ] {
         let body = format!("  s = Number.round(n * 3, {places})");
         let d = refused(&body);
         let remedy = d.message.rsplit_once('`').and_then(|(rest, _)| rest.rsplit_once('`')).map(|(_, code)| code.to_string());
@@ -437,7 +447,7 @@ fn every_remedy_printed_checks_clean() {
     // retired sum and average over the same three; the retired minimum and
     // maximum over `j.items`, one remedy per type of member (three each,
     // listed once per successor they rename to); and the round's.
-    assert_eq!(tried, 50, "every remedy of text and of unknown members, and of a round with places");
+    assert_eq!(tried, 51, "every remedy of text and of unknown members, and of a round with places");
 }
 
 #[test]
