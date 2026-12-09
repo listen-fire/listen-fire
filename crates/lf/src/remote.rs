@@ -386,7 +386,7 @@ impl<'s> SegmentAdapters<'s> {
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
         };
-        let sending = Sending { tenant: ext.tenant, method, cache_scope_id: &instance.cache_scope, params: json_of_js(&params), settings: instance.settings.clone() };
+        let sending = Sending { tenant: ext.tenant, method, cache_scope_id: &instance.cache_scope, params: json_of_js(&params), settings: instance.settings.clone(), kit_label: crate::protocol::kit_call_label(method) };
         // The install's server secret signs a call made as a user credential.
         let signer = signer_of(ext.credentials, &running.external.manifest.name, credential);
         let raw = send(&target, ext.credentials, credential, signer, sending).await?;

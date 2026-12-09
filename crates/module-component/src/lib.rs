@@ -40,10 +40,19 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
+pub use http::{HeaderName, HeaderValue};
+
 /// The interface and function the component exports.
 const ADAPTER: &str = "lf:module/adapter@0.1.0";
 const HANDLE: &str = "handle";
 const HOST: &str = "lf:module/host@0.1.0";
+
+/// The envelope member through which a host lends one call its id, and the
+/// header the module's `ctx.fetch` then names that id in on every request
+/// (module-kit's `component/call.ts`). Only a call given a header of its own
+/// is lent one.
+const HOST_PART: &str = "lfHost";
+const CALL_HEADER: &str = "lf-call";
 
 /// How often a running guest gives the thread back.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
@@ -147,12 +156,26 @@ pub struct ComponentModule {
     driver: RefCell<Option<mpsc::UnboundedSender<Job>>>,
 }
 
+/// One call of `handle`.
+pub struct Calling<'a> {
+    pub tenant: &'a str,
+    pub envelope: &'a [u8],
+    /// A header every request the call sends through the module's `ctx.fetch`
+    /// carries. A request the module sends with the global `fetch` names no
+    /// call, so it carries none.
+    pub header: Option<(HeaderName, HeaderValue)>,
+}
+
 /// One call waiting for the instance.
 struct Job {
     tenant: String,
     envelope: String,
+    header: Option<(HeaderName, HeaderValue)>,
     answer: oneshot::Sender<Result<String, ComponentError>>,
 }
+
+/// The headers of the calls in flight that were given one, by the id each was lent.
+type Lent = Arc<Mutex<HashMap<String, (HeaderName, HeaderValue)>>>;
 
 /// The engine for components compiled into `cache_dir` (or none), its epoch
 /// ticked by one thread; one per directory for the whole program.
@@ -221,9 +244,15 @@ impl ComponentModule {
     /// module's instance (started now if none is running), and answers the
     /// module's answer envelope. Must run inside a `LocalSet`.
     pub async fn call(&self, tenant: &str, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
+        self.call_with(Calling { tenant, envelope, header: None }).await
+    }
+
+    /// `call`, whose requests carry `calling.header` when it has one.
+    pub async fn call_with(&self, calling: Calling<'_>) -> Result<Vec<u8>, ComponentError> {
+        let Calling { tenant, envelope, header } = calling;
         let envelope = String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))?;
         let (answer, answered) = oneshot::channel();
-        self.instance().send(Job { tenant: tenant.to_owned(), envelope, answer }).unwrap_or_else(|unsent| {
+        self.instance().send(Job { tenant: tenant.to_owned(), envelope, header, answer }).unwrap_or_else(|unsent| {
             let _ = unsent.0.answer.send(Err(ComponentError::Crashed("the instance stopped".to_owned())));
         });
         match answered.await {
@@ -323,7 +352,8 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     // still answers each of them with why.
     let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();
     let deadline = loaded.deadline;
-    let (turns, stopped) = (store.data().turns.clone(), store.data().stopped.clone());
+    let (turns, stopped, lent) = (store.data().turns.clone(), store.data().stopped.clone(), store.data().hooks.lent.clone());
+    let base_url_override = loaded.base_url_override.as_deref();
     let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
         true => ComponentError::TimedOut(deadline),
         false => ComponentError::Crashed(format!("{trap:?}")),
@@ -340,10 +370,19 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     next_id += 1;
                     owed.borrow_mut().insert(id, job.answer);
                     let owed = owed.clone();
+                    let lent = lent.clone();
+                    let envelope = match job.header {
+                        Some(header) => {
+                            lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), header);
+                            with_host_part(&job.envelope, &id.to_string(), base_url_override)
+                        }
+                        None => job.envelope,
+                    };
                     async move {
                         // Past its deadline the call is let go: wasmtime runs
                         // a dropped call to its end and drops its answer.
-                        let called = tokio::time::timeout(deadline, handle.call_concurrent(accessor, (job.tenant, job.envelope))).await;
+                        let called = tokio::time::timeout(deadline, handle.call_concurrent(accessor, (job.tenant, envelope))).await;
+                        lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id.to_string());
                         let (answer, ended) = match called {
                             Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
                             Ok(Err(trap)) => (Err(failed(&trap)), Ended::Fatal),
@@ -392,7 +431,7 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, TypedFunc<(String
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
         http: WasiHttpCtx::new(),
-        hooks: Hooks(loaded.reaches.clone()),
+        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default() },
         logs: loaded.logs.clone(),
         base_url_override: loaded.base_url_override.clone(),
         turns: Turns::now(),
@@ -455,7 +494,34 @@ impl WasiHttpView for Guest {
     }
 }
 
-struct Hooks(Arc<Reaches>);
+struct Hooks {
+    reaches: Arc<Reaches>,
+    lent: Lent,
+}
+
+/// `envelope` (a JSON object) with the host part lending the call `id`, and
+/// the user's base URL: a module lent a part reads its base URL there.
+fn with_host_part(envelope: &str, id: &str, base_url_override: Option<&str>) -> String {
+    let Some(members) = envelope.trim_start().strip_prefix('{') else { return envelope.to_owned() };
+    let base_url = base_url_override.map(|url| format!(r#","baseUrlOverride":{}"#, json_string(url))).unwrap_or_default();
+    let more = if members.trim_start().starts_with('}') { "" } else { "," };
+    format!(r#"{{"{HOST_PART}":{{"call":{}{base_url}}}{more}{members}"#, json_string(id))
+}
+
+fn json_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => quoted.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
 
 type Io = Box<dyn Future<Output = wasmtime_wasi_http::Result<()>> + Send>;
 type Sent = Box<dyn Future<Output = wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)>> + Send>;
@@ -465,12 +531,20 @@ impl WasiHttpHooks for Hooks {
     // never answers it, so the module reads it as this refusal and no other.
     fn send_request(
         &mut self,
-        request: http::Request<WasiBody>,
+        mut request: http::Request<WasiBody>,
         options: Option<RequestOptions>,
         processed: Io,
     ) -> Sent {
-        if !self.0.allow(request.uri()) {
+        if !self.reaches.allow(request.uri()) {
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
+        }
+        // A call this host lent no id is sent as it always was.
+        let lent = self.lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let named = request.headers().get(CALL_HEADER).and_then(|id| id.to_str().ok()).and_then(|id| lent.get(id)).cloned();
+        drop(lent);
+        if let Some((name, value)) = named {
+            request.headers_mut().remove(CALL_HEADER);
+            request.headers_mut().insert(name, value);
         }
         wasmtime_wasi_http::default_hooks().send_request(request, options, processed)
     }
@@ -478,7 +552,13 @@ impl WasiHttpHooks for Hooks {
 
 #[cfg(test)]
 mod tests {
-    use super::Reaches;
+    use super::{Reaches, with_host_part};
+
+    #[test]
+    fn the_host_part_is_lent_first_with_the_users_base_url_quoted() {
+        assert_eq!(with_host_part(r#"{"method":"m"}"#, "3", None), r#"{"lfHost":{"call":"3"},"method":"m"}"#);
+        assert_eq!(with_host_part(" {}", "0", Some("http://127.0.0.1:9/a\"b")), r#"{"lfHost":{"call":"0","baseUrlOverride":"http://127.0.0.1:9/a\"b"}}"#);
+    }
 
     fn reaches() -> Reaches {
         Reaches { declared: vec!["api.airtable.com".into()], user: vec!["127.0.0.1".into()] }

@@ -108,6 +108,26 @@ pub fn method_with_minor(method: &str) -> String {
     }
 }
 
+/// The request header naming the module call a request was made for, as
+/// `<number> <method>` (`17 createRecord`): on the request to a served module,
+/// and on every request the module sends its vendor during that call.
+pub const KIT_CALL_HEADER: &str = "x-listen-fire-kit-call";
+
+/// Set to `1` by `listen-fire modules test` on the runs it starts, and by no
+/// one else. Without it no module call is labelled and no request carries
+/// `KIT_CALL_HEADER`, so every other run sends exactly what it always has.
+pub const KIT_CALL_LABELS_ENV: &str = "LF_KIT_CALL_LABELS";
+
+/// The label of a module call about to be made, under the kit only. The count
+/// is the process's, so two calls in flight at once never share a number.
+pub fn kit_call_label(method: &str) -> Option<String> {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if std::env::var(KIT_CALL_LABELS_ENV).ok().as_deref() != Some("1") {
+        return None;
+    }
+    Some(format!("{} {method}", CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1))
+}
+
 /// What a request carries beside its params: the one credential the
 /// connection names, the install's settings, and the limits door the
 /// module asks before each request to its provider (crate::limits_door).
@@ -162,6 +182,8 @@ pub struct Call<'a> {
     pub params: serde_json::Value,
     /// How the call proves itself to the platform in front of the module.
     pub auth: Option<OutgoingAuth>,
+    /// The call's label under the module test kit (`kit_call_label`), none otherwise.
+    pub kit_label: Option<&'a str>,
 }
 
 /// Why a protocol call failed, by the TypeScript error it stands for.
@@ -264,7 +286,9 @@ pub struct Module<'a> {
 pub async fn call_component_carrying(component: &module_component::ComponentModule, module: Module<'_>, call: Call<'_>, carried: Carried) -> Answered {
     let mut beside = Beside::default();
     let body = request_body(&call, carried).to_string();
-    let answer = match component.call(call.team_id, body.as_bytes()).await {
+    let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
+    let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header };
+    let answer = match component.call_with(calling).await {
         Ok(bytes) => read_answer(&call, &bytes, &mut beside),
         Err(error) => Err(component_fault(&module, call.method, error)),
     };
@@ -340,7 +364,10 @@ async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<J
         RpcError::Unreachable(format!("Remote adapter at {} could not be reached for method \"{}\": {e}", call.base_url, call.method))
     };
     let body = request_body(&call, carried);
-    let headers = envelope_headers(call.team_id, call.bearer, call.auth.as_ref()).await.map_err(|e| unreachable(&e))?;
+    let mut headers = envelope_headers(call.team_id, call.bearer, call.auth.as_ref()).await.map_err(|e| unreachable(&e))?;
+    if let Some(label) = call.kit_label {
+        headers.push((KIT_CALL_HEADER.to_string(), label.to_string()));
+    }
     let answer = crate::module_transport::post(call.base_url, &headers, body.to_string().into_bytes()).await.map_err(|e| unreachable(&e))?;
     if !(200..300).contains(&answer.status) {
         return Err(RpcError::Transport { status: answer.status, method: call.method.to_string() });

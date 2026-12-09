@@ -93,6 +93,8 @@ pub struct Sending<'a> {
     pub params: serde_json::Value,
     /// The construction's position args, sent as the request's `settings`.
     pub settings: Option<serde_json::Value>,
+    /// Which module call this is, under the module test kit only (`protocol::kit_call_label`).
+    pub kit_label: Option<String>,
 }
 
 /// One call as `credential`, its bearer secret read off `signer` (the entry
@@ -289,6 +291,7 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         cache_scope_id: sending.cache_scope_id,
         params: sending.params.clone(),
         auth,
+        kit_label: sending.kit_label.as_deref(),
     };
     let answered = match target.reached {
         Reached::Served(_) => post_rpc_carrying(call, carried).await,
@@ -357,7 +360,7 @@ fn declared_refresher<'a>(
             Box::pin(async move {
                 let bearer = bearer_for(&current).map_err(String::from)?;
                 let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &current.fields) });
-                let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None };
+                let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None, kit_label: crate::protocol::kit_call_label("refreshCredential") };
                 let presented = Presented { entry: Some(entry.as_str()), sent: Some(sent) };
                 let Answered { answer, update, .. } = post(target, credentials, &refreshing, bearer.as_deref(), presented).await;
                 let result = answer.map_err(|e| e.message())?;

@@ -40,6 +40,9 @@ struct Asked {
     method: String,
     content_type: String,
     body: String,
+    /// The call a request names (`x-listen-fire-kit-call`), and the id the module named it by (`lf-call`).
+    labelled: String,
+    lf_call: String,
 }
 
 /// What the test server answers: a status (a 429 asks to wait a second) and a body.
@@ -92,6 +95,8 @@ async fn serve(answer: fn(&Asked, usize) -> Answer, together: usize) -> (SocketA
                     method: head.split(' ').next().unwrap_or_default().to_owned(),
                     content_type: header("content-type"),
                     body: String::from_utf8(request[head_end..head_end + length].to_vec()).unwrap(),
+                    labelled: header(LABEL),
+                    lf_call: header("lf-call"),
                 };
                 gate.wait().await;
                 let (status, body) = answer(&asked, nth);
@@ -102,6 +107,52 @@ async fn serve(answer: fn(&Asked, usize) -> Answer, together: usize) -> (SocketA
         }
     });
     (address, accepted)
+}
+
+const LABEL: &str = "x-listen-fire-kit-call";
+
+/// What a request said of its call: `<x-listen-fire-kit-call>|<lf-call>`.
+fn labels(asked: &Asked, _: usize) -> Answer {
+    (200, format!("{}|{}", asked.labelled, asked.lf_call))
+}
+
+async fn labelled(module: &ComponentModule, envelope: &str, label: &'static str) -> Result<String, ComponentError> {
+    let header = (module_component::HeaderName::from_static(LABEL), module_component::HeaderValue::from_static(label));
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header) };
+    module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
+}
+
+#[test]
+fn each_of_two_calls_at_once_labels_its_own_requests_and_an_unlabelled_call_sends_none() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        // Neither request is answered until both have arrived, so the two calls overlap.
+        let (address, _) = serve(labels, 2).await;
+        let module = Rc::new(ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap());
+        let caller = |label: &'static str| {
+            let module = module.clone();
+            tokio::task::spawn_local(async move { labelled(&module, &fetch(address), label).await })
+        };
+        let (a, b) = (caller("1 getRelated"), caller("2 createRecord"));
+        let answers = tokio::time::timeout(Duration::from_secs(20), async { (a.await.unwrap(), b.await.unwrap()) }).await.expect("the calls did not overlap");
+        assert_eq!((answers.0.unwrap(), answers.1.unwrap()), ("1 getRelated|".to_owned(), "2 createRecord|".to_owned()));
+        let (address, _) = serve(labels, 1).await;
+        assert_eq!(call(&module, "t", &fetch(address)).await.unwrap(), "|");
+        let global_fetch = format!(r#"{{"url":"http://{address}/hello","untagged":true}}"#);
+        assert_eq!(labelled(&module, &global_fetch, "3 getRelated").await.unwrap(), "|", "a request made with the global fetch names no call");
+    });
+}
+
+#[test]
+fn a_labelled_call_keeps_the_users_base_url() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let loading = Loading { base_url_override: Some("http://127.0.0.1:9/fake".to_owned()), ..Loading::new(the_users_host()) };
+        let module = ComponentModule::load(&wasm, loading).unwrap();
+        assert_eq!(labelled(&module, r#"{"config":true}"#, "1 describe").await.unwrap(), "http://127.0.0.1:9/fake");
+        let without = ComponentModule::load(&wasm, Loading::new(the_users_host())).unwrap();
+        assert_eq!(labelled(&without, r#"{"config":true}"#, "1 describe").await.unwrap(), "(none)");
+    });
 }
 
 fn hi(_: &Asked, _: usize) -> Answer {
