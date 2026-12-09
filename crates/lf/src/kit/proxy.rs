@@ -53,6 +53,15 @@ impl Trouble {
     }
 }
 
+/// What the proxy passed on in a run, as the message checks read it.
+pub struct Traffic<'a> {
+    pub exchanges: Vec<&'a Exchange>,
+    /// What the fake printed after its address; it is taken off each request's path first.
+    pub fake_path: &'a str,
+    /// The sign in paths, which go to the vendor's sign in server and are never checked.
+    pub sign_in: &'a [String],
+}
+
 pub struct Exchange {
     pub method: String,
     pub path: String,

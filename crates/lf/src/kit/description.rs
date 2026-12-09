@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use super::facts::DescriptionFacts;
-use super::proxy::{Answered, Exchange};
+use super::proxy::{Answered, Exchange, Traffic};
 use super::report::{MessageFailure, Messages, Unchecked};
 use super::schema::{Direction, Pointers, Schemas};
 use crate::http_out::{send, Outgoing};
@@ -648,16 +648,16 @@ fn percent_decoded(segment: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Every request and every answer the proxy passed on, held against the description; `skip` are paths it never checks (OAuth's).
-pub fn messages_of<'e>(description: &Description, exchanges: impl IntoIterator<Item = &'e Exchange>, fake_path: &str, skip: &[String]) -> Messages {
+/// Every request and every answer the proxy passed on, held against the description.
+pub fn messages_of(description: &Description, traffic: &Traffic<'_>) -> Messages {
     let mut checked = 0;
     let mut failures: Vec<MessageFailure> = Vec::new();
     let mut unchecked: BTreeSet<(String, String)> = BTreeSet::new();
-    for exchange in exchanges {
-        if is_sign_in(&exchange.path, skip) {
+    for exchange in traffic.exchanges.iter().copied() {
+        if is_sign_in(&exchange.path, traffic.sign_in) {
             continue;
         }
-        let (findings, examined) = description.examine(exchange, fake_path);
+        let (findings, examined) = description.examine(exchange, traffic.fake_path);
         checked += examined;
         for finding in findings {
             match finding {
@@ -1101,10 +1101,10 @@ paths:
     fn an_unmatched_request_counts_nothing_as_checked() {
         let description = described(THINGS);
         let unmatched = exchange("GET", "/nowhere", "", (200, ""));
-        let messages = messages_of(&description, [&unmatched, &exchange("GET", "/other", "", (200, ""))], "", &[]);
+        let messages = messages_of(&description, &Traffic { exchanges: vec![&unmatched, &exchange("GET", "/other", "", (200, ""))], fake_path: "", sign_in: &[] });
         assert_eq!((messages.checked, messages.failures.len()), (0, 2));
         let matched = exchange("DELETE", "/things/1", "", (204, ""));
-        assert_eq!(messages_of(&description, [&matched], "", &[]).checked, 2);
+        assert_eq!(messages_of(&description, &Traffic { exchanges: vec![&matched], fake_path: "", sign_in: &[] }).checked, 2);
     }
 
     #[test]
@@ -1248,8 +1248,8 @@ components:
     fn a_skipped_path_ends_where_a_segment_ends() {
         let description = described("openapi: 3.0.3\npaths:\n  /mytoken:\n    get:\n      responses:\n        200: { description: ok }\n  /token:\n    get:\n      responses:\n        200: { description: ok }\n");
         let skip = ["token".to_string()];
-        assert_eq!(messages_of(&description, [&exchange("GET", "/mytoken", "", (200, ""))], "", &skip).checked, 2);
-        assert_eq!(messages_of(&description, [&exchange("GET", "/token", "", (200, ""))], "", &skip).checked, 0);
+        assert_eq!(messages_of(&description, &Traffic { exchanges: vec![&exchange("GET", "/mytoken", "", (200, ""))], fake_path: "", sign_in: &skip }).checked, 2);
+        assert_eq!(messages_of(&description, &Traffic { exchanges: vec![&exchange("GET", "/token", "", (200, ""))], fake_path: "", sign_in: &skip }).checked, 0);
     }
 
     #[test]

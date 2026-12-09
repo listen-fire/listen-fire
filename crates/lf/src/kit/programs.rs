@@ -285,14 +285,14 @@ fn name(text: &str) -> String {
 
 pub fn read_program(plan: &ReadPlan, connect: &ConnectLine<'_>) -> String {
     let with = connect.with.map(|with| format!(" {with}")).unwrap_or_default();
-    let mut out = format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {READ_FUNCTION}(run: <manual-[:Invocations]->>) {{\n", connect.module);
-    let mut names = Names(0);
+    let mut writer = Writer { out: format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {READ_FUNCTION}(run: <manual-[:Invocations]->>) {{\n", connect.module), named: 0, depth: 1 };
     let mut returned = Vec::new();
     for collection in &plan.collections {
-        let records = walked_to_records(&mut out, &mut names, "c", &collection.name, 1);
-        let first = followed(&mut out, &mut names, &records, Some(&collection.record), 1);
+        let records = writer.walked_to_records("c", &collection.name);
+        let first = writer.followed(&records, Some(&collection.record));
         returned.push(format!("{}: {{ records: count({records}), first: {first} }}", name(&collection.name)));
     }
+    let mut out = writer.out;
     out.push_str(&format!("  return {{ {} }}\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", returned.join(", ")));
     out
 }
@@ -303,41 +303,48 @@ pub fn connection_program(connect: &ConnectLine<'_>) -> String {
     format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {READ_FUNCTION}(run: <manual-[:Invocations]->>) {{\n  return true\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", connect.module)
 }
 
-struct Names(usize);
+/// The read program as it is written: its text so far, how many names it has made, and how deep in walks the next line goes.
+struct Writer {
+    out: String,
+    named: usize,
+    depth: usize,
+}
 
-impl Names {
+impl Writer {
     fn next(&mut self, prefix: &str) -> String {
-        self.0 += 1;
-        format!("{prefix}{}", self.0)
+        self.named += 1;
+        format!("{prefix}{}", self.named)
     }
-}
 
-/// `<list> = <from>-[r:<edge>]-> { return r }`: every record the walk lands on; the list's name.
-fn walked_to_records(out: &mut String, names: &mut Names, from: &str, edge: &str, depth: usize) -> String {
-    let (list, r) = (names.next("l"), names.next("r"));
-    let indent = "  ".repeat(depth);
-    out.push_str(&format!("{indent}{list} = {from}-[{r}:{}]-> {{\n{indent}  return {r}\n{indent}}}\n", name(edge)));
-    list
-}
-
-/// The first `LINKS_FOLLOWED_FROM` records of `list`, in the order they came, each with its fields and its links followed; the name of the list of their values.
-fn followed(out: &mut String, names: &mut Names, list: &str, record: Option<&RecordRead>, depth: usize) -> String {
-    let indent = "  ".repeat(depth);
-    let (kept, values, any, so_far, r) = (names.next("k"), names.next("v"), names.next("r"), names.next("k"), names.next("r"));
-    // A sort by one key for all keeps the order they came in, and gives the list the order `reduce` needs.
-    out.push_str(&format!("{indent}{kept} = reduce(sort({list}, ({any}) => 0), ({so_far}, {any}) => count({so_far}) < {LINKS_FOLLOWED_FROM} ? [...{so_far}, {any}] : {so_far}, [])\n"));
-    out.push_str(&format!("{indent}{values} = map({kept}, ({r}) => {{\n"));
-    let mut links = Vec::new();
-    for link in record.map(|record| record.links.as_slice()).unwrap_or_default() {
-        let landed = walked_to_records(out, names, &r, &link.name, depth + 1);
-        links.push((link.name.as_str(), followed(out, names, &landed, link.expanded.as_ref(), depth + 1)));
+    /// `<list> = <from>-[r:<edge>]-> { return r }`: every record the walk lands on; the list's name.
+    fn walked_to_records(&mut self, from: &str, edge: &str) -> String {
+        let (list, r) = (self.next("l"), self.next("r"));
+        let indent = "  ".repeat(self.depth);
+        self.out.push_str(&format!("{indent}{list} = {from}-[{r}:{}]-> {{\n{indent}  return {r}\n{indent}}}\n", name(edge)));
+        list
     }
-    let value = match record {
-        Some(record) => value_of(&record.fields, &r, &links),
-        None => "true".to_string(),
-    };
-    out.push_str(&format!("{indent}  return {value}\n{indent}}})\n"));
-    values
+
+    /// The first `LINKS_FOLLOWED_FROM` records of `list`, in the order they came, each with its fields and its links followed; the name of the list of their values.
+    fn followed(&mut self, list: &str, record: Option<&RecordRead>) -> String {
+        let indent = "  ".repeat(self.depth);
+        let (kept, values, any, so_far, r) = (self.next("k"), self.next("v"), self.next("r"), self.next("k"), self.next("r"));
+        // A sort by one key for all keeps the order they came in, and gives the list the order `reduce` needs.
+        self.out.push_str(&format!("{indent}{kept} = reduce(sort({list}, ({any}) => 0), ({so_far}, {any}) => count({so_far}) < {LINKS_FOLLOWED_FROM} ? [...{so_far}, {any}] : {so_far}, [])\n"));
+        self.out.push_str(&format!("{indent}{values} = map({kept}, ({r}) => {{\n"));
+        let mut links = Vec::new();
+        self.depth += 1;
+        for link in record.map(|record| record.links.as_slice()).unwrap_or_default() {
+            let landed = self.walked_to_records(&r, &link.name);
+            links.push((link.name.as_str(), self.followed(&landed, link.expanded.as_ref())));
+        }
+        self.depth -= 1;
+        let value = match record {
+            Some(record) => value_of(&record.fields, &r, &links),
+            None => "true".to_string(),
+        };
+        self.out.push_str(&format!("{indent}  return {value}\n{indent}}})\n"));
+        values
+    }
 }
 
 /// `{ Field: r.Field, Link: <its list> }`, or `true` when there is nothing to name.

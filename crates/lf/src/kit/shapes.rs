@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 
 use super::paths::{is_sign_in, segment_prefix_removed};
-use super::proxy::{Answered, Exchange};
+use super::proxy::{Answered, Exchange, Traffic};
 use super::report::{MessageFailure, Messages, Unchecked};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -226,13 +226,14 @@ pub fn recorded<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>, fake_path
     (answers, count)
 }
 
-/// Each answer the fake gave held to the recorded shape of its template. `fake_path` is what the fake printed; it is taken off the request's path first.
-pub fn messages_of<'e>(shapes: &Shapes, exchanges: impl IntoIterator<Item = &'e Exchange>, fake_path: &str, skip: &[String]) -> Messages {
+/// Each answer the fake gave held to the recorded shape of its template.
+pub fn messages_of(shapes: &Shapes, traffic: &Traffic<'_>) -> Messages {
+    let (fake_path, exchanges) = (traffic.fake_path, traffic.exchanges.iter().copied());
     let mut checked = 0;
     let mut failures: Vec<MessageFailure> = Vec::new();
     let mut unchecked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for exchange in exchanges {
-        if is_sign_in(&exchange.path, skip) {
+        if is_sign_in(&exchange.path, traffic.sign_in) {
             continue;
         }
         let Some(value) = json_answer(exchange) else { continue };
@@ -442,11 +443,11 @@ mod tests {
     fn a_fake_none_of_whose_answers_matches_a_recorded_template_fails() {
         let shapes = recorded_shapes(&[("GET /people/{}", shape_of(&json!({ "data": { "id": "1" } })))]);
         let unmatched = [answered("GET", "/v1/things", false, r#"{"data":[]}"#)];
-        let messages = messages_of(&shapes, &unmatched, "/v1", &[]);
+        let messages = messages_of(&shapes, &Traffic { exchanges: unmatched.iter().collect(), fake_path: "/v1", sign_in: &[] });
         assert_eq!(messages.checked, 0);
         assert_eq!(messages.error.as_deref(), Some("none of the fake's answers matches an answer recorded from the real system (kit-shapes.json); record them again with --live"));
         let matched = [answered("GET", "/v1/things", false, r#"{"data":[]}"#), answered("GET", "/v1/people/2", false, r#"{"data":{"id":"2"}}"#)];
-        let messages = messages_of(&shapes, &matched, "/v1", &[]);
+        let messages = messages_of(&shapes, &Traffic { exchanges: matched.iter().collect(), fake_path: "/v1", sign_in: &[] });
         assert_eq!((messages.checked, messages.error), (1, None));
     }
 

@@ -96,21 +96,15 @@ const LABEL_WIDTH: usize = 28;
 
 const NONE_RAN: &str = "none of its programs ran";
 
-impl ProgramReport {
-    fn skipped(&self) -> bool {
-        self.skipped
-    }
-}
-
 impl PassReport {
     /// Programs it had, none of which ran: nothing in it was judged, which the kit counts as a failure.
     fn none_ran(&self) -> bool {
-        !self.programs.is_empty() && self.programs.iter().all(ProgramReport::skipped)
+        !self.programs.is_empty() && self.programs.iter().all(|p| p.skipped)
     }
 
     /// `pass (what the programs noted)`, `<k> of <n> programs pass`, or `not run` when every program was skipped.
     fn summary(&self) -> String {
-        let ran: Vec<&ProgramReport> = self.programs.iter().filter(|p| !p.skipped()).collect();
+        let ran: Vec<&ProgramReport> = self.programs.iter().filter(|p| !p.skipped).collect();
         let passed = ran.iter().filter(|p| p.failures.is_empty()).count();
         if self.programs.is_empty() {
             return "not run: it has no program to run".into();
@@ -210,7 +204,7 @@ impl Report {
                     out.push_str(&format!("  FAIL  {}: {failure}\n", program.program));
                 }
             }
-            for program in pass.programs.iter().filter(|p| p.skipped()) {
+            for program in pass.programs.iter().filter(|p| p.skipped) {
                 out.push_str(&format!("  {} {}\n", program.program, program.note.as_deref().unwrap_or("did not run")));
             }
         }
@@ -236,7 +230,7 @@ impl Report {
                         Js::Obj(obj! {
                             "program" => Js::str(&p.program),
                             "runId" => text_or_null(p.run_id.as_ref()),
-                            "ok" => if p.skipped() { Js::Null } else { Js::Bool(p.failures.is_empty()) },
+                            "ok" => if p.skipped { Js::Null } else { Js::Bool(p.failures.is_empty()) },
                             "failures" => Js::strings(&p.failures),
                             "note" => text_or_null(p.note.as_ref()),
                         })
