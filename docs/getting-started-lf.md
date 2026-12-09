@@ -125,27 +125,31 @@ To point a module at a fake or a proxy instead of the real provider, add `--base
 
 ### Modules from a registry
 
-`listen-fire add` fetches a WebAssembly module from a container registry and pins it. The version after `@` is optional.
+A module that is not bundled with listen-fire comes from a container registry. `listen-fire add` fetches it into the project and pins it. `@0.14` takes the newest 0.14 release; with no version, `add` takes the newest release.
 
 ```
 $ listen-fire add @lf/airtable@0.14
-@lf/airtable 0.14.0, from ghcr.io/listen-fire/modules/airtable
+@lf/airtable 0.14.3, from ghcr.io/listen-fire/modules/airtable
 It runs inside listen-fire as a WebAssembly module.
 It may send requests to: api.airtable.com
-Add it? [y/N] y
-added @lf/airtable 0.14.0 in lf-modules/@lf/airtable (lf.lock pins it)
+It may also send requests to any address you give it when you connect it.
+Add it? [y/N]: y
+added @lf/airtable 0.14.3 in lf-modules/@lf/airtable (lf.lock pins it)
 next: listen-fire connect @lf/airtable
 ```
 
-- It shows what the module may reach before it fetches the file, and on a terminal it asks first (`--yes` skips the question).
-- `lf.lock` records the version and checksum. Commit it. `lf-modules/` holds the files. Do not commit it: `add` lists it in `.gitignore`.
-- A bundled module needs no `add`. Adding one pins that version instead.
-- A module that needs a newer adapter protocol than this listen-fire speaks is refused before it is fetched.
-- `listen-fire install` fetches what `lf.lock` pins. In CI or a Dockerfile, use `RUN listen-fire install --frozen`: it fails when `lf.lock` is not in the form listen-fire writes, and changes neither `lf.lock` nor `.gitignore`.
-- `listen-fire check` verifies `lf-modules/` against `lf.lock` with no network.
-- `listen-fire update` moves a module to the newest version in its range, and stops at a version that may reach a new host. `--dry-run` shows what would change. `listen-fire remove <module>` takes a module out.
-- A private registry needs a token in `LF_REGISTRY_TOKEN_<HOST>`: the registry's host in upper case, `.` written `_`, `-` written `__`, and the `:` before a port written `___`. For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`.
-- `LF_REGISTRY_BASE` names a mirror for `@lf/` modules. Set it wherever `install` runs, because a module under `@lf/` is accepted only from the address the variable gives.
+- `add` shows what the module may reach before it fetches the file. On a terminal it asks first; `--yes` skips the question.
+- Commit `lf.lock`. It records each module's version and checksum.
+- Do not commit `lf-modules/`. It holds the files, and listen-fire lists it in `.gitignore` when it first writes a module there.
+- `listen-fire install` makes `lf-modules/` match `lf.lock`. It fetches what is missing or altered, and removes a module folder the lock does not name.
+- In CI or a Dockerfile, run `listen-fire install --frozen`. It never changes `lf.lock`. If a hand edit or a merge left the file needing a rewrite, it fails: run `listen-fire install` on your machine and commit the result.
+- `listen-fire check` verifies `lf-modules/` against `lf.lock` without the network.
+- `listen-fire update` moves each module to the newest version in its range. It does not take a version that may reach a new host: it names the version and exits 1, and `listen-fire add <module>@<version>` accepts it. `update --dry-run` shows what would change.
+- `listen-fire remove <module>` takes a module out of `lf-modules/` and `lf.lock`.
+- A bundled module needs no `add`. Adding one pins that version in place of the bundled copy.
+- A module can need a newer listen-fire than yours. `add` refuses it before fetching the file, and says to upgrade listen-fire or add an earlier version.
+- A private registry needs a token in `LF_REGISTRY_TOKEN_<HOST>`: the registry's host in upper case, with `.` written `_`, `-` written `__`, and the `:` before a port written `___`. For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`.
+- Modules under `@lf/` come from `ghcr.io/listen-fire/modules`. To take them from your own copy of that registry, set `LF_REGISTRY_BASE` to its address wherever `add`, `install` or `update` run. A module under `@lf/` is accepted from no other address.
 
 The file formats are in [the contract](contracts/module-lock.md).
 

@@ -58,7 +58,7 @@ A module version is one entry in a container registry. The entry follows the Web
 - **A module's name is `@scope/name`.** Each of the scope and the name uses lower case letters, digits, `-`, `_` and `.`, and starts and ends with a letter or a digit.
 - **`@lf/<name>` maps to the address `ghcr.io/listen-fire/modules/<name>`, by rule.** No list of modules is held anywhere to do it.
 - **The lock file records the address actually used**, so nothing maps a name again after the module is added.
-- **`LF_REGISTRY_BASE` replaces `ghcr.io/listen-fire/modules` in that rule,** for a mirror. A project that uses one sets it wherever `install` runs.
+- **`LF_REGISTRY_BASE` replaces `ghcr.io/listen-fire/modules` in that rule,** for a mirror. A project that uses one sets it wherever `add`, `install` or `update` runs; unset, the address is `ghcr.io/listen-fire/modules`.
 - **An `@lf/` name comes only from where `@lf/` maps.** An installer refuses a lock entry whose name is under `@lf/` and whose `source` is any other address (`MODULE_NAME_RESERVED`), before any request.
 
 ## The lock file
@@ -133,7 +133,7 @@ lf-modules/
 - **A folder without `lf-module.json` is not installed.** It is the same as a missing one.
 - **A `.partial-*` folder is never an installed module.** The installer writes a module beside its final place as `lf-modules/.partial-<random>/` and renames it into place. A reader ignores every `.partial-*` folder.
 - **A link is never followed.** `lf-modules`, a scope folder, a module's folder and its files are each real, or absent. A reader and a writer refuse a link at any of them by name (`MODULE_FOLDER_LINKED`), and touch nothing through it. `check` reports one.
-- **A command that may change the project's files makes sure the project's `.gitignore` lists `lf-modules/`.** `install --frozen` changes neither `lf.lock` nor `.gitignore`. It does write `lf-modules/`.
+- **`add`, `install` (not `--frozen`) and `update` list `lf-modules/` in the project's `.gitignore` when they write a module's folder.** `install --frozen` changes neither `lf.lock` nor `.gitignore`. It does write `lf-modules/`.
 - **A command writes a module's folder first and `lf.lock` second.** An interrupted command can leave a folder the lock does not name, or an older lock entry. `listen-fire install` repairs both.
 - **Text from a registry is escaped before a command prints it.**
 

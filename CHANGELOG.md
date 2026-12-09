@@ -21,13 +21,13 @@ named in [`RELEASING.md`](RELEASING.md).
 <!-- add merged PRs here -->
 
 - `listen-fire add <module>[@<version>]` fetches a WebAssembly module from a container registry into `lf-modules/` and pins its version and checksum in `lf.lock`. It prints what the module may reach before fetching, and on a terminal asks first. It refuses a module that needs a newer adapter protocol than this listen-fire speaks, before fetching it. Only WebAssembly modules can be added in this release; a remote module or an MCP server entry is refused by name ([the contract](docs/contracts/module-lock.md)).
-- `listen-fire install` rebuilds `lf-modules/` from `lf.lock`. `--frozen` changes neither `lf.lock` nor `.gitignore`, and fails when `lf.lock` is not in the form listen-fire writes. `listen-fire update [<module>]` and `listen-fire remove <module>` keep the two in step; `update --dry-run` shows what would change and fetches nothing. `add`, `install` and `remove` refuse `--dry-run`.
+- `listen-fire install` rebuilds `lf-modules/` from `lf.lock`, and removes a module folder `lf.lock` does not name. `--frozen` changes neither `lf.lock` nor `.gitignore`, and fails when `lf.lock` is not in the form listen-fire writes. `listen-fire update [<module>]` and `listen-fire remove <module>` keep the two in step; `update --dry-run` shows what would change and fetches no module file. `add`, `install` and `remove` refuse `--dry-run`.
 - `listen-fire check` now verifies `lf-modules/` against `lf.lock` first, with no network, and stops on a module that is missing or altered. A project without `lf.lock` checks as before.
 - A module in `lf-modules/` is found beside the externals folder. A settings file whose `component:` names it now runs the pinned copy instead of the bundled one. A module set up both ways under one name is refused by name.
 - `listen-fire connect` of a module it cannot find now says how to fetch it with `listen-fire add`, then asks for a server URL as before.
-- `listen-fire add` and `install` make sure the project's `.gitignore` lists `lf-modules/`.
-- The light build refuses `add`, `install` and `update` by name.
-- A private registry's token is read from `LF_REGISTRY_TOKEN_<HOST>` (`LF_REGISTRY_TOKEN_GHCR_IO` for `ghcr.io`). `LF_REGISTRY_BASE` names a mirror for `@lf/` modules; a name under `@lf/` is accepted only from that address, so set it wherever `install` runs.
+- `add`, `install` and `update` list `lf-modules/` in the project's `.gitignore` when they write a module there.
+- A listen-fire built without the `registry` feature refuses `add`, `install` and `update` and says why. `remove` and `check` work in it.
+- A private registry's token is read from `LF_REGISTRY_TOKEN_<HOST>` (`LF_REGISTRY_TOKEN_GHCR_IO` for `ghcr.io`). Modules under `@lf/` come from `ghcr.io/listen-fire/modules`, or from the address in `LF_REGISTRY_BASE`, and from no other address: set the variable wherever `add`, `install` or `update` run.
 - Nothing under `lf-modules/` is read, written or deleted through a symbolic link, and `check` reports one.
 - `listen-fire` refuses an `lf.lock` with a field it does not know, because a newer listen-fire wrote it.
 - A module's list of hosts it may reach must be plain host names, and text from a registry is escaped before it is printed.
