@@ -1249,6 +1249,27 @@ mod tests {
         same(call("date.latest", vec![s("2026-05-05")]), s("2026-05-05"));
     }
 
+    /// Members are compared as instants, a date as midnight UTC: 23:30 at
+    /// -05:00 on the 12th is 04:30 UTC on the 13th, after the 13th's midnight.
+    #[test]
+    fn date_extremes_compare_instants_and_answer_the_member_as_held() {
+        let across = || Js::array(vec![s("2026-03-12T23:30:00-05:00"), s("2026-03-13")]);
+        same(call("date.earliest", vec![across()]), s("2026-03-13"));
+        same(call("date.latest", vec![across()]), s("2026-03-12T23:30:00-05:00"));
+    }
+
+    #[test]
+    fn date_extremes_of_one_member_answer_it_and_read_a_number_as_epoch_milliseconds() {
+        for fold in ["date.earliest", "date.latest", "datetime.earliest", "datetime.latest"] {
+            same(call(fold, vec![Js::array(vec![s("2026-03-13")])]), s("2026-03-13"));
+        }
+        // A number is the instant that many milliseconds after the epoch, so
+        // 1 is before any date written out.
+        let mixed = || Js::array(vec![s("2026-03-13"), Js::Number(1.0)]);
+        same(call("date.earliest", vec![mixed()]), Js::Number(1.0));
+        same(call("datetime.latest", vec![mixed()]), s("2026-03-13"));
+    }
+
     #[test]
     fn list_distinct_keeps_each_value_once_where_it_first_appears() {
         let list = |items: Vec<Js>| Js::array(items);

@@ -413,7 +413,7 @@ today = Date.today("Europe/Berlin")
 
 ### Date.earliest
 
-`Date.earliest(list of date)` → `date | absent`, reads any order — the member at the earliest day, as it was held. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a date: convert text first (`map(xs, (x) => Date.parse(x))`). At run time a member that reads as no date is skipped too, and of two members on the same day the first in the list is answered.
+`Date.earliest(list of date)` → `date | absent`, reads any order — the member at the earliest instant, as it was held (members are compared as instants, a date counting as midnight UTC). An absent member is skipped; absent over an empty list or one with no member present. Every member must be a date: convert text first (`map(xs, (x) => Date.parse(x))`; a member that does not read as a date is then absent, and skipped). At run time a member that reads as no date is skipped too, and a member that is a number counts as epoch milliseconds. Of two members at the same instant the first in the list is answered.
 
 ```
 first_due = Date.earliest(crm-[d:Deals]->.CloseDate)
@@ -421,7 +421,7 @@ first_due = Date.earliest(crm-[d:Deals]->.CloseDate)
 
 ### Date.latest
 
-`Date.latest(list of date)` → `date | absent`, reads any order — the member at the latest day, as it was held. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a date.
+`Date.latest(list of date)` → `date | absent`, reads any order — the member at the latest instant, as it was held (members are compared as instants, a date counting as midnight UTC). An absent member is skipped; absent over an empty list or one with no member present. Every member must be a date: convert text first (`map(xs, (x) => Date.parse(x))`; a member that does not read as a date is then absent, and skipped). At run time a member that reads as no date is skipped too, and a member that is a number counts as epoch milliseconds. Of two members at the same instant the first in the list is answered.
 
 ```
 last_due = Date.latest(crm-[d:Deals]->.CloseDate)
@@ -455,7 +455,7 @@ iso = DateTime.toIso(m.Date)
 
 ### DateTime.earliest
 
-`DateTime.earliest(list of datetime)` → `datetime | absent`, reads any order — the member at the earliest instant, as it was held (`"2026-01-01T09:30:00+00:00"` is earlier than `"2026-01-01T10:00:00Z"`, whatever their offsets). An absent member is skipped; absent over an empty list or one with no member present. Every member must be a datetime: convert text first (`map(xs, (x) => DateTime.from(x))`). At run time a member that reads as no instant is skipped too, and of two members at the same instant the first in the list is answered.
+`DateTime.earliest(list of datetime)` → `datetime | absent`, reads any order — the member at the earliest instant, as it was held (`"2026-01-01T09:30:00+00:00"` is earlier than `"2026-01-01T10:00:00Z"`, whatever their offsets). An absent member is skipped; absent over an empty list or one with no member present. Every member must be a datetime: convert text first (`map(xs, (x) => DateTime.from(x))`; a member that does not read as a date and time is then absent, and skipped). At run time a member that reads as no instant is skipped too, and a member that is a number counts as epoch milliseconds. Of two members at the same instant the first in the list is answered, so for date and times read from an unordered walk the answer's text can differ while its instant is the same.
 
 ```
 first_sent = DateTime.earliest(inbox-[m:Messages]->.Date)
@@ -463,7 +463,7 @@ first_sent = DateTime.earliest(inbox-[m:Messages]->.Date)
 
 ### DateTime.latest
 
-`DateTime.latest(list of datetime)` → `datetime | absent`, reads any order — the member at the latest instant, as it was held. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a datetime.
+`DateTime.latest(list of datetime)` → `datetime | absent`, reads any order — the member at the latest instant, as it was held. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a datetime: convert text first (`map(xs, (x) => DateTime.from(x))`; a member that does not read as a date and time is then absent, and skipped). At run time a member that reads as no instant is skipped too, and a member that is a number counts as epoch milliseconds. Of two members at the same instant the first in the list is answered, so for date and times read from an unordered walk the answer's text can differ while its instant is the same.
 
 ```
 last_sent = DateTime.latest(inbox-[m:Messages]->.Date)
