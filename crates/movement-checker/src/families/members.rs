@@ -178,7 +178,7 @@ fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
     };
     match each {
         [only] => Some(match only.takes {
-            MemberType::Text => format!("convert them first; each member is written out as text, an absent one as empty text — `{}`", written(only)),
+            MemberType::Text => format!("convert them first; {} — `{}`", written_as_text("member"), written(only)),
             takes => format!("convert them first; a member that does not read as {} is skipped — `{}`", takes.one(), written(only)),
         }),
         many => {
@@ -188,6 +188,13 @@ fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
             Some(format!("convert them first; a member that does not read as one of them is skipped — {named}"))
         }
     }
+}
+
+/// What writing a value out as text (`"${x}"`) makes of it, for a remedy
+/// that converts each `what` (a member, a key) to text: the engine writes a
+/// record as `[object Object]` and a list as its members joined by commas.
+fn written_as_text(what: &str) -> String {
+    format!("this writes text, numbers, booleans and dates as their text, and an absent {what} as empty text, which sorts first; it is not for records or lists")
 }
 
 /// What one value is, read as a list's member is: what a typed sort's
@@ -225,20 +232,66 @@ impl WrittenSort<'_> {
             None => format!("{sort}({}, {key})", self.list),
         }
     }
+
+    /// The call by the sort of `takes`, its key converted to what that sort
+    /// ranks by (`Number.sort(rows, (r) => Number.parse(r.x))`): `None`
+    /// where the key is not written as one call can rewrite.
+    fn converted(&self, takes: MemberType) -> Option<String> {
+        let (param, answers) = match self.key {
+            WrittenKey::Closure { param, answers } => (param.to_string(), answers.to_string()),
+            // A parameter the function's own name cannot be.
+            WrittenKey::Named(name) => {
+                let param = ["r", "x"].into_iter().find(|p| *p != name)?;
+                (param.to_string(), format!("{name}({param})"))
+            }
+            WrittenKey::Other => return None,
+        };
+        let key = match parse_of(takes) {
+            Some(parse) => format!("({param}) => {parse}({answers})"),
+            // Text written inside quotes cannot hold quotes of its own.
+            None if !answers.contains('"') => format!("({param}) => \"${{{answers}}}\""),
+            None => return None,
+        };
+        let sort = movement_parser::surface::table::spell(movement_parser::surface::table::typed_sort_of(takes).plain);
+        Some(self.call(&sort, &key))
+    }
+}
+
+/// What converting a sort's key to `takes` does to it, said before the
+/// converted call.
+fn key_conversion(takes: MemberType) -> String {
+    match takes {
+        MemberType::Text => written_as_text("key"),
+        takes => format!("a member whose key does not read as {} goes last", takes.one()),
+    }
+}
+
+/// Whether a typed sort ranking by `takes` can rank by a key that answers
+/// `answers`: one of its type, or one that may be absent (which goes last).
+/// A key that never answers a value has nothing to rank by.
+pub fn key_fits(answers: &Members, takes: MemberType) -> bool {
+    answers.kind != MemberKind::Nothing && answers.fit(takes)
 }
 
 /// What a typed sort's message says of a function that answers `answers`
-/// for each member where it ranks by `takes`, and the remedy where one can be
-/// written: the whole call by the sort that takes what it answers, and, for
-/// text, the call with the key converted. `written` is `None` where the call
-/// is not known as written. An empty string where it fits.
+/// for each member where it ranks by `takes` (and does not fit, `key_fits`),
+/// and the remedy where one can be written: the whole call by the sort that
+/// takes what it answers, and, for text or a key the checker cannot type, the
+/// call with the key converted. `written` is `None` where the call is not
+/// known as written.
 pub fn key_explained(answers: &Members, takes: MemberType, written: Option<&WrittenSort<'_>>) -> String {
     let what = match &answers.kind {
         MemberKind::Of(of) => format!("it answers {}", of.one()),
         MemberKind::Other(spelled) => format!("it answers {spelled}"),
         MemberKind::Unknown => format!("it answers a JSON value: each is {JSON_SHAPELESS}, so it must be given a type before a sort can rank by it"),
-        MemberKind::Untyped => "the checker does not know what it answers".to_string(),
-        MemberKind::Nothing => return String::new(),
+        MemberKind::Untyped => {
+            let what = "the checker does not know what it answers";
+            return match written.and_then(|w| w.converted(takes)) {
+                Some(converted) => format!("{what}: convert the key first; {} — `{converted}`", key_conversion(takes)),
+                None => format!("{what}: convert it to {} first", takes.one()),
+            };
+        }
+        MemberKind::Nothing => return "it never answers a value, so there is nothing to rank the members by".to_string(),
     };
     let MemberKind::Of(of) = answers.kind else { return what };
     let Some(sibling) = movement_parser::surface::table::sibling(movement_parser::surface::table::typed_sort_of(takes).plain, of) else { return what };
@@ -250,15 +303,9 @@ pub fn key_explained(answers: &Members, takes: MemberType, written: Option<&Writ
     });
     let Some(whole) = whole else { return format!("{what}; `{sibling}` ranks by {}", of.plural()) };
     // Text the key answers is converted to what the sort ranks by.
-    let converted = match (written, of, parse_of(takes)) {
-        (Some(w @ WrittenSort { key: WrittenKey::Closure { param, answers }, .. }), MemberType::Text, Some(parse)) => {
-            let sort = movement_parser::surface::table::spell(movement_parser::surface::table::typed_sort_of(takes).plain);
-            Some(w.call(&sort, &format!("({param}) => {parse}({answers})")))
-        }
-        _ => None,
-    };
+    let converted = written.filter(|_| of == MemberType::Text && parse_of(takes).is_some()).and_then(|w| w.converted(takes));
     match converted {
-        Some(converted) => format!("{what} — write `{whole}`, or convert the key: `{converted}`, where a member whose key does not read as {} goes last", takes.one()),
+        Some(converted) => format!("{what} — write `{whole}`, or convert the key: `{converted}`, where {}", key_conversion(takes)),
         None => format!("{what} — write `{whole}`"),
     }
 }

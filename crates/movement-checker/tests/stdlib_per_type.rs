@@ -416,7 +416,7 @@ fn every_remedy_printed_checks_clean() {
                 // is sorted (`List.min`, `List.max`).
                 let sorted = message.contains("sort them and take the first — ");
                 if !remedies.is_empty() && !sorted {
-                    assert!(message.contains("convert them first; a member that does not read as ") || message.contains("convert them first; each member is written out as text"), "{message}");
+                    assert!(message.contains("convert them first; a member that does not read as ") || message.contains("convert them first; this writes text, numbers, booleans and dates as their text"), "{message}");
                 }
                 for remedy in remedies {
                     // The list is quoted as the program writes it.
@@ -901,7 +901,7 @@ fn typed_sorts_check_their_type() {
     // Unknown members are converted, written out as text for a text sort.
     assert_eq!(
         errors("  s = Text.sort(j.items)"),
-        vec![("MOV_BUILTIN_ARG_TYPE", "Text.sort takes a list of text, and the checker does not know what this list's members are: convert them first; each member is written out as text, an absent one as empty text — `map(j.items, (x) => \"${x}\")`".into())]
+        vec![("MOV_BUILTIN_ARG_TYPE", "Text.sort takes a list of text, and the checker does not know what this list's members are: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text, which sorts first; it is not for records or lists — `map(j.items, (x) => \"${x}\")`".into())]
     );
     assert_eq!(errors("  s = Text.sort(map(j.items, (x) => \"${x}\"))"), vec![]);
     // A plain sort's members are themselves: a key read off one is refused
@@ -964,3 +964,88 @@ fn a_sort_settings_mistake_is_one_finding_at_the_record() {
     let bracket = "  s = count(co-[o:Orders WHERE (first(Number.sort(o.Scores, { order: \"DESC\" })) ?? 0) > 3]->)";
     assert_eq!(errors(bracket), vec![("MOV_COLLECTION_OP_CONFIG", settings_rule("Number.sort"))], "{bracket}");
 }
+
+/// A row of `rows`, as a function's parameter declares it.
+const ROW: &str = "{ score: number, Name: text, Close: date, At: datetime, Done: boolean }";
+
+/// What converting a key to text says before the converted call.
+const KEY_AS_TEXT: &str = "this writes text, numbers, booleans and dates as their text, and an absent key as empty text, which sorts first; it is not for records or lists";
+
+/// The one MOV_BUILTIN_ARG_TYPE `body` raises, and each remedy it prints
+/// put in place of the call, checked clean.
+fn refused_with_clean_remedies(body: &str, message: &str) {
+    assert_eq!(errors(body), vec![("MOV_BUILTIN_ARG_TYPE", message.to_string())], "{body}");
+    let remedies: Vec<&str> = message.split('`').skip(1).step_by(2).collect();
+    assert!(!remedies.is_empty(), "{message}");
+    let (bound, _) = body.rsplit_once("  s = ").unwrap();
+    for remedy in remedies {
+        let fixed = format!("{bound}  s = {remedy}");
+        assert_eq!(errors(&fixed), vec![], "{fixed}");
+    }
+}
+
+/// A typed sort refuses a key the checker cannot type, with the key
+/// converted, and a key that never answers a value; a key whose own
+/// expression is refused draws that error alone.
+#[test]
+fn a_typed_sort_refuses_a_key_it_cannot_rank_by() {
+    let goes_last = |one: &str| format!("a member whose key does not read as {one} goes last");
+    let cases = [
+        ("Number.sort", goes_last("a number"), "(r) => Number.parse(j.x)"),
+        ("Text.sort", KEY_AS_TEXT.to_string(), "(r) => \"${j.x}\""),
+        ("Date.sort", goes_last("a date"), "(r) => Date.parse(j.x)"),
+        ("DateTime.sort", goes_last("a date and time"), "(r) => DateTime.from(j.x)"),
+    ];
+    for (sort, said, key) in &cases {
+        for settings in ["", ", { order: \"desc\" }"] {
+            let body = format!("  s = {sort}(rows, (r) => j.x{settings})");
+            let message = format!("{sort} ranks the members by what its function answers, and the checker does not know what it answers: convert the key first; {said} — `{sort}(rows, {key}{settings})`");
+            refused_with_clean_remedies(&body, &message);
+        }
+    }
+    // A member that is a JSON value: what is read off it is untyped too.
+    refused_with_clean_remedies(
+        "  s = Number.sort(jl, (r) => r.x)",
+        "Number.sort ranks the members by what its function answers, and the checker does not know what it answers: convert the key first; a member whose key does not read as a number goes last — `Number.sort(jl, (r) => Number.parse(r.x))`",
+    );
+    // A named key is called in the converted one.
+    refused_with_clean_remedies(
+        &format!("  k = (r: <{ROW}>) => j.x\n  s = Number.sort(rows, k)"),
+        "Number.sort ranks the members by what its function answers, and the checker does not know what it answers: convert the key first; a member whose key does not read as a number goes last — `Number.sort(rows, (r) => Number.parse(k(r)))`",
+    );
+    refused_with_clean_remedies(
+        &format!("  r = (row: <{ROW}>) => j.x\n  s = Text.sort(rows, r)"),
+        &format!("Text.sort ranks the members by what its function answers, and the checker does not know what it answers: convert the key first; {KEY_AS_TEXT} — `Text.sort(rows, (x) => \"${{r(x)}}\")`"),
+    );
+    // A key that is never there has nothing to rank by.
+    for key in ["(r) => null", "(r) => fail(\"no key\")"] {
+        assert_eq!(
+            errors(&format!("  s = Number.sort(rows, {key})")),
+            vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it never answers a value, so there is nothing to rank the members by".into())],
+            "{key}"
+        );
+    }
+    // A key that may be absent goes last.
+    for key in ["(r) => r.score ?? null", "(r) => Number.parse(r.Name)", "(r) => Number.parse(j.x)"] {
+        assert_eq!(errors(&format!("  s = Number.sort(rows, {key})")), vec![], "{key}");
+    }
+    // The key's own refusal is the one error.
+    assert_eq!(codes("  s = Number.sort(rows, (r) => r.nope)"), vec!["MOV_DICT_UNKNOWN_KEY"]);
+    assert_eq!(codes("  s = Text.sort(rows, (r) => nope)"), vec!["MOV_NAME_UNRESOLVED"]);
+    assert_eq!(codes("  s = Date.sort(rows, nope)"), vec!["MOV_NAME_UNRESOLVED"]);
+}
+
+/// A named key's remedies are the calls by name, and its text converted
+/// by calling it; each checks clean.
+#[test]
+fn a_named_key_remedy_checks_clean() {
+    refused_with_clean_remedies(
+        &format!("  score = (r: <{ROW}>) => r.score\n  s = Text.sort(rows, score)"),
+        "Text.sort ranks the members by what its function answers, and it answers a number — write `Number.sort(rows, score)`",
+    );
+    refused_with_clean_remedies(
+        &format!("  name = (r: <{ROW}>) => r.Name\n  s = Number.sort(rows, name, {{ order: \"desc\" }})"),
+        "Number.sort ranks the members by what its function answers, and it answers text — write `Text.sort(rows, name, { order: \"desc\" })`, or convert the key: `Number.sort(rows, (r) => Number.parse(name(r)), { order: \"desc\" })`, where a member whose key does not read as a number goes last",
+    );
+}
+

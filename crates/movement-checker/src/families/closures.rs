@@ -719,12 +719,12 @@ impl Checker<'_> {
             );
             return;
         }
+        let within = |d: &crate::diagnostic::Diagnostic| {
+            (d.span.start.line, d.span.start.col) >= (span.start.line, span.start.col) && (d.span.end.line, d.span.end.col) <= (span.end.line, span.end.col)
+        };
         if element.is_some_and(is_plain_value) && key_reads_off_member(&op.r#fn) {
             // This says it of the key; the read's own refusal (a field off
             // text) would say it twice.
-            let within = |d: &crate::diagnostic::Diagnostic| {
-                (d.span.start.line, d.span.start.col) >= (span.start.line, span.start.col) && (d.span.end.line, d.span.end.col) <= (span.end.line, span.end.col)
-            };
             self.diagnostics.retain(|d| d.code != codes::TEXT_HAS_NO_FIELDS || !within(d));
             self.report(
                 codes::SORT_KEY_ON_SCALAR,
@@ -733,7 +733,19 @@ impl Checker<'_> {
             );
             return;
         }
-        let Some(key) = key else { return };
+        let Some(key) = key else {
+            // A typed sort cannot rank by what the checker cannot type,
+            // unless the key's own expression was refused already (an
+            // unknown field or name): its error is the one to fix.
+            use crate::families::members::{MemberKind, Members};
+            let kind = if key_answers_null(&op.r#fn) { MemberKind::Nothing } else { MemberKind::Untyped };
+            if let Some(compare) = op.compare
+                && !self.diagnostics.iter().any(|d| d.is_error() && within(d))
+            {
+                self.refuse_sort_key(op, compare, &Members { kind, may_be_absent: false, walk_read: false });
+            }
+            return;
+        };
         if crate::families::values::is_keyed_value(key) {
             let what = if crate::types::field::records_alone(Some(key)).is_some() { "a record" } else { "a value with named parts" };
             self.report(
@@ -752,14 +764,19 @@ impl Checker<'_> {
             return;
         }
         let Some(compare) = op.compare else { return };
+        self.refuse_sort_key(op, compare, &crate::families::members::member_of(key));
+    }
+
+    /// A typed sort's key, which answers `answers` for each member, held to
+    /// the type the sort ranks by.
+    fn refuse_sort_key(&mut self, op: &CollectionOpExpression, compare: SortCompare, answers: &crate::families::members::Members) {
         let takes = movement_parser::surface::table::typed_sort(compare).members;
-        let answers = crate::families::members::member_of(key);
-        if answers.fit(takes) {
+        if crate::families::members::key_fits(answers, takes) {
             return;
         }
         let written = written_sort(op);
-        let explained = crate::families::members::key_explained(&answers, takes, written.as_ref());
-        self.report(codes::BUILTIN_ARG_TYPE, format!("{sort} ranks the members by what its function answers, and {explained}"), span);
+        let explained = crate::families::members::key_explained(answers, takes, written.as_ref());
+        self.report(codes::BUILTIN_ARG_TYPE, format!("{} ranks the members by what its function answers, and {explained}", sort_spelling(Some(compare))), arm_span(&op.r#fn));
     }
 
     fn named_function_params(&mut self, written: &str, scope: ScopeId) -> Vec<ClosureParam> {
@@ -857,6 +874,18 @@ impl Checker<'_> {
             return closure.returns.clone();
         }
         self.called_closure(id).map_or_else(crate::families::returns::unknown_return, |closure| closure.returns)
+    }
+}
+
+/// Whether a sort's function answers the literal `null` (`(r) => null`),
+/// which the checker holds as no type at all: a key that is never there.
+fn key_answers_null(arm: &ArmExpression) -> bool {
+    let ArmExpression::Closure { closure, .. } = arm else { return false };
+    match closure.body.as_slice() {
+        [Statement::Return(movement_parser::ast::ReturnStatement { value: RValue::Expr { expr }, .. })] => {
+            matches!(crate::slots::expression_of_slot(expr), Ok(movement_parser::lowering::expression::Expression::Static { value: movement_parser::lowering::expression::StaticValue::Null }))
+        }
+        _ => false,
     }
 }
 
