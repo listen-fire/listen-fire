@@ -350,21 +350,47 @@ impl Description {
             }
         }
         let deep_object = |name: &str| declared("query", name).filter(|p| p.get("style").and_then(Value::as_str) == Some("deepObject"));
+        // An exploded object parameter arrives as its fields, each under its own name, so its own name never appears.
+        let exploded: Vec<(&Map<String, Value>, ObjectFields)> = parameters.iter().copied().filter(|p| p.get("in").and_then(Value::as_str) == Some("query")).filter_map(|p| Some((p, self.exploded_fields(p)?))).collect();
+        let mut noted: Vec<*const Map<String, Value>> = Vec::new();
+        let mut note = |parameter: &Map<String, Value>, request: &mut Checking| {
+            if !noted.contains(&std::ptr::from_ref(parameter)) {
+                noted.push(parameter);
+                request.could_not("exploded object query parameter".into(), format!("{} request", found.named()));
+            }
+        };
         for (name, values) in &query {
-            match declared("query", name) {
-                Some(parameter) => self.check_parameter(parameter, values, &format!("query parameter {name}"), request, found),
-                None => match name.split_once('[').and_then(|(base, _)| deep_object(base)) {
-                    Some(parameter) => self.check_parameter(parameter, values, &format!("query parameter {name}"), request, found),
-                    // A parameter the kit cannot read may be the one this name belongs to; the line for it says so.
-                    None if unresolved_parameters => {}
-                    None => request.fails(format!("query parameter {name} is not in the vendor's description")),
-                },
+            let own = declared("query", name).filter(|p| exploded.iter().any(|(e, _)| std::ptr::eq(*e, *p)));
+            let fielded: Vec<&Map<String, Value>> = exploded.iter().filter(|(_, fields)| fields.names.contains(name)).map(|(p, _)| *p).collect();
+            if let Some(parameter) = own {
+                note(parameter, request);
+            } else if let Some(parameter) = declared("query", name) {
+                self.check_parameter(parameter, values, &format!("query parameter {name}"), request, found);
+            } else if !fielded.is_empty() {
+                for parameter in fielded {
+                    note(parameter, request);
+                }
+            } else if let Some(parameter) = name.split_once('[').and_then(|(base, _)| deep_object(base)) {
+                self.check_parameter(parameter, values, &format!("query parameter {name}"), request, found);
+            } else if exploded.iter().any(|(_, fields)| fields.open) {
+                for (parameter, fields) in &exploded {
+                    if fields.open {
+                        note(parameter, request);
+                    }
+                }
+            // A parameter the kit cannot read may be the one this name belongs to; the line for it says so.
+            } else if !unresolved_parameters {
+                request.fails(format!("query parameter {name} is not in the vendor's description"));
             }
         }
         for parameter in parameters.iter().filter(|p| p.get("in").and_then(Value::as_str) == Some("query") && p.get("required") == Some(&Value::Bool(true))) {
             let name = parameter.get("name").and_then(Value::as_str).unwrap_or_default();
+            if exploded.iter().any(|(e, _)| std::ptr::eq(*e, *parameter)) {
+                note(parameter, request);
+                continue;
+            }
             let spread = parameter.get("style").and_then(Value::as_str) == Some("deepObject") && query.iter().any(|(seen, _)| seen.starts_with(&format!("{name}[")));
-            if !spread && !unresolved_parameters && !query.iter().any(|(seen, _)| seen == name) {
+            if !spread && !query.iter().any(|(seen, _)| seen == name) {
                 request.fails(format!("query parameter {name} is missing, the vendor requires it"));
             }
         }
@@ -406,7 +432,7 @@ impl Description {
             return;
         }
         let checked = if self.type_of(schema) == Some("array") {
-            let items = self.resolved(schema).and_then(|s| s.get("items"));
+            let items = self.items_of(schema);
             let list = values.iter().flat_map(|v| v.split(',')).map(|text| items.map_or_else(|| Value::String(text.to_string()), |items| self.coerced(text, items))).collect();
             vec![Value::Array(list)]
         } else {
@@ -415,6 +441,44 @@ impl Description {
         for value in checked {
             self.add_checked(schema, &value, Direction::Request, at, request);
         }
+    }
+
+    /// The fields a query parameter spreads into the query when it is an object in the default style, which explodes it; `None` for any other parameter.
+    fn exploded_fields(&self, parameter: &Map<String, Value>) -> Option<ObjectFields> {
+        let plain_style = parameter.get("style").and_then(Value::as_str).is_none_or(|style| style == "form");
+        let exploded = parameter.get("explode").and_then(Value::as_bool).unwrap_or(true);
+        let schema = parameter.get("schema")?;
+        if !plain_style || !exploded || self.type_of(schema) != Some("object") {
+            return None;
+        }
+        let mut at = schema;
+        for _ in 0..REFERENCE_HOPS {
+            let resolved = self.resolved(at)?;
+            let names = resolved.get("properties").and_then(Value::as_object).map(|fields| fields.keys().cloned().collect::<Vec<_>>());
+            let open = matches!(resolved.get("additionalProperties"), Some(Value::Bool(true) | Value::Object(_)));
+            match (names, resolved.get("allOf").and_then(Value::as_array).map(Vec::as_slice)) {
+                (Some(names), _) => return Some(ObjectFields { names, open }),
+                (None, Some([only])) => at = only,
+                (None, _) => return Some(ObjectFields { names: Vec::new(), open }),
+            }
+        }
+        None
+    }
+
+    /// A list schema's `items`, read through `$ref` and an `allOf` of one part the way the type is.
+    fn items_of<'v>(&'v self, schema: &'v Value) -> Option<&'v Value> {
+        let mut at = schema;
+        for _ in 0..REFERENCE_HOPS {
+            let resolved = self.resolved(at)?;
+            if let Some(items) = resolved.get("items") {
+                return Some(items);
+            }
+            match resolved.get("allOf").and_then(Value::as_array).map(Vec::as_slice) {
+                Some([only]) => at = only,
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// The schema's type word, read through `$ref` and through an `allOf` of one part.
@@ -527,6 +591,12 @@ impl Description {
     }
 }
 
+struct ObjectFields {
+    names: Vec<String>,
+    /// Extra fields are allowed, so any query name may belong to this parameter.
+    open: bool,
+}
+
 struct Answer<'a> {
     status: u16,
     headers: &'a [(String, String)],
@@ -552,7 +622,7 @@ fn is_json(media: &str) -> bool {
 }
 
 /// Whether `path` ends with `suffix` where a segment begins: `/xv1` does not end with `/v1`.
-fn ends_at_segment(path: &str, suffix: &str) -> bool {
+pub(super) fn ends_at_segment(path: &str, suffix: &str) -> bool {
     let (path, suffix) = (path.trim_end_matches('/'), suffix.trim_end_matches('/'));
     path.strip_suffix(suffix).is_some_and(|rest| suffix.starts_with('/') || rest.is_empty() || rest.ends_with('/'))
 }
@@ -1009,7 +1079,7 @@ paths:
 
     #[test]
     fn an_object_typed_parameter_is_could_not_check() {
-        assert_eq!(described(STYLES).check(&exchange("GET", "/items?filter[a]=1&box=x", "", (200, "")), ""), vec![could_not("deepObject query parameter", "GET /items request"), could_not("object query parameter", "GET /items request")]);
+        assert_eq!(described(STYLES).check(&exchange("GET", "/items?filter[a]=1&box=x", "", (200, "")), ""), vec![could_not("deepObject query parameter", "GET /items request"), could_not("exploded object query parameter", "GET /items request")]);
     }
 
     #[test]
@@ -1077,6 +1147,76 @@ paths:
         assert_eq!(description.check(&exchange("GET", "/files/12.json", "", (200, "")), ""), vec![]);
         assert_eq!(description.check(&exchange("GET", "/files/abc.json", "", (200, "")), ""), vec![fails("GET /files/abc.json request", "path parameter name is text, the vendor says a whole number")]);
         assert_eq!(description.check(&exchange("GET", "/files/abc", "", (200, "")), ""), vec![]);
+    }
+
+    const EXPLODED: &str = r##"
+openapi: 3.0.3
+paths:
+  /search:
+    get:
+      parameters:
+        - { name: filter, in: query, required: true, schema: { $ref: "#/components/schemas/Filter" } }
+        - { name: page, in: query, schema: { type: integer } }
+      responses:
+        200: { description: ok }
+  /open:
+    get:
+      parameters:
+        - { name: filter, in: query, schema: { type: object, additionalProperties: true } }
+      responses:
+        200: { description: ok }
+  /broken:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/Missing"
+        - { name: need, in: query, required: true, schema: { type: integer } }
+      responses:
+        200: { description: ok }
+  /ids:
+    get:
+      parameters:
+        - { name: ids, in: query, schema: { allOf: [ { $ref: "#/components/schemas/Ids" } ] } }
+      responses:
+        200: { description: ok }
+components:
+  schemas:
+    Filter: { allOf: [ { type: object, properties: { a: { type: integer }, b: { type: integer } } } ] }
+    Ids: { type: array, items: { type: integer } }
+"##;
+
+    #[test]
+    fn an_exploded_object_parameter_takes_its_fields_as_query_names() {
+        let description = described(EXPLODED);
+        assert_eq!(description.check(&exchange("GET", "/search?a=1&b=2&page=3", "", (200, "")), ""), vec![could_not("exploded object query parameter", "GET /search request")]);
+        assert_eq!(description.check(&exchange("GET", "/open?anything=1&more=2", "", (200, "")), ""), vec![could_not("exploded object query parameter", "GET /open request")]);
+    }
+
+    #[test]
+    fn a_name_no_parameter_or_object_field_knows_still_fails() {
+        assert_eq!(
+            described(EXPLODED).check(&exchange("GET", "/search?a=1&zzz=2", "", (200, "")), ""),
+            vec![could_not("exploded object query parameter", "GET /search request"), fails("GET /search request", "query parameter zzz is not in the vendor's description")]
+        );
+    }
+
+    #[test]
+    fn a_required_exploded_object_parameter_is_not_missing() {
+        assert_eq!(described(EXPLODED).check(&exchange("GET", "/search?page=1", "", (200, "")), ""), vec![could_not("exploded object query parameter", "GET /search request")]);
+    }
+
+    #[test]
+    fn a_missing_required_parameter_still_fails_beside_a_broken_reference() {
+        assert_eq!(
+            described(EXPLODED).check(&exchange("GET", "/broken?other=1", "", (200, "")), ""),
+            vec![could_not("reference #/components/parameters/Missing cannot be followed", "GET /broken request"), fails("GET /broken request", "query parameter need is missing, the vendor requires it")]
+        );
+    }
+
+    #[test]
+    fn an_array_parameter_behind_all_of_reads_its_items() {
+        let description = described(EXPLODED);
+        assert_eq!(description.check(&exchange("GET", "/ids?ids=1,2", "", (200, "")), ""), vec![]);
+        assert_eq!(description.check(&exchange("GET", "/ids?ids=1,x", "", (200, "")), "").len(), 1);
     }
 
     #[test]

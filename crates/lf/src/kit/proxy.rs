@@ -164,7 +164,7 @@ fn server_error() -> Verdict {
 fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict {
     let Some(trouble) = state.trouble.clone() else { return Verdict::Pass };
     // An empty entry would end every path, so it names nothing.
-    if state.classify.exempt.iter().map(|exempt| exempt.trim_end_matches('/')).any(|exempt| !exempt.is_empty() && path.trim_end_matches('/').ends_with(exempt)) {
+    if state.classify.exempt.iter().map(|exempt| exempt.trim_end_matches('/')).any(|exempt| !exempt.is_empty() && super::description::ends_at_segment(path, exempt)) {
         return Verdict::Pass;
     }
     let on_side = |side: &Side| match side {
@@ -509,6 +509,18 @@ mod tests {
             let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["/oauth/token".into()] }).await;
             proxy.trouble(Some(Trouble::NotSignedIn));
             assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_exempt_path_matches_whole_segments() {
+        locally(async {
+            let (origin, _) = upstream().await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["token".into()] }).await;
+            proxy.trouble(Some(Trouble::NotSignedIn));
+            assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
+            assert_ne!(call(&proxy, "POST", "/mytoken").await.unwrap().status, 200);
         })
         .await;
     }
