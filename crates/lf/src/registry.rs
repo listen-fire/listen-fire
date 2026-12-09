@@ -37,8 +37,16 @@ fn address_invalid(text: &str) -> String {
 }
 
 /// A host the way DNS writes it: labels of lower case letters, digits and `-`, joined by dots.
+/// No label starts or ends with `-`, which keeps each registry's token variable its own.
 fn is_dns_name(host: &str) -> bool {
-    host.split('.').all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+    host.split('.').all(|label| {
+        !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// Exactly this machine: the only hosts spoken to over plain HTTP.
+fn is_this_machine(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 fn is_port(text: &str) -> bool {
@@ -84,7 +92,7 @@ impl Address {
 
     /// Plain HTTP only for this machine (as Docker does); HTTPS for every other registry.
     pub fn base_url(&self) -> String {
-        let local = split_registry(&self.registry).is_some_and(|(host, _)| matches!(host, "localhost" | "127.0.0.1" | "[::1]"));
+        let local = split_registry(&self.registry).is_some_and(|(host, _)| is_this_machine(host));
         format!("{}://{}", if local { "http" } else { "https" }, self.registry)
     }
 }
@@ -217,7 +225,17 @@ pub fn range_of(picked: &Version) -> String {
 /// The environment variable holding a private registry's token: one per host,
 /// so a token for one registry is never sent to another.
 pub fn token_variable(registry: &str) -> String {
-    let host: String = registry.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
+    // `.`, `-` and `:` each spell differently, and no host label starts or ends with `-`, so no two registries share a name.
+    let mut host = String::new();
+    for c in registry.chars() {
+        match c {
+            '[' | ']' => {}
+            '.' => host.push('_'),
+            '-' => host.push_str("__"),
+            ':' => host.push_str("___"),
+            c => host.push(c.to_ascii_uppercase()),
+        }
+    }
     format!("LF_REGISTRY_TOKEN_{host}")
 }
 
@@ -241,8 +259,13 @@ const EMPTY: &str = "application/vnd.oci.empty.v1+json";
 const REDIRECTS: usize = 5;
 /// A registry pages its tags a hundred or a thousand at a time; past this many pages something is looping.
 const MOST_TAG_PAGES: usize = 100;
+/// Past this many tags in all, the list is not a module's versions.
+const MOST_TAGS: usize = 10_000;
+/// Each covers the whole call: every redirect, page and token request in it.
+const LIST_WITHIN: Duration = Duration::from_secs(120);
+const ENTRY_WITHIN: Duration = Duration::from_secs(120);
 /// Long enough for the largest module file over a slow connection.
-const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+const FILE_WITHIN: Duration = Duration::from_secs(900);
 
 /// One module version as its registry entry holds it.
 #[derive(Debug, Clone, PartialEq)]
@@ -424,7 +447,7 @@ fn auth_params(text: &str) -> Vec<(String, String)> {
 fn carries_credentials(realm: &Url) -> bool {
     match realm.scheme() {
         "https" => true,
-        "http" => matches!(realm.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        "http" => realm.host_str().is_some_and(is_this_machine),
         _ => false,
     }
 }
@@ -434,14 +457,32 @@ fn keeps_authorization(from: &Url, to: &Url) -> bool {
     from.origin() == to.origin()
 }
 
-/// Where a `Location` or `Link` leads: HTTP or HTTPS only, and never from HTTPS down to plain HTTP.
+/// Whether `url` is the registry's own origin: the scheme, host and port of `Address::base_url`.
+/// Only there is a stored token sent or a challenge answered.
+fn on_registry(at: &Address, url: &Url) -> bool {
+    Url::parse(&at.base_url()).is_ok_and(|registry| registry.origin() == url.origin())
+}
+
+/// Where a `Location` leads: HTTPS, or plain HTTP only to this machine.
 fn next_hop(from: &Url, location: &str) -> Result<Url, String> {
     let to = from.join(location).map_err(|e| format!("{from} pointed to \"{location}\", which is not an address ({e})"))?;
-    match (from.scheme(), to.scheme()) {
-        (_, "https") | ("http", "http") => Ok(to),
-        ("https", "http") => Err(format!("{from} pointed from HTTPS to plain HTTP ({to})")),
-        (_, other) => Err(format!("{from} pointed to a {other} address, not HTTP or HTTPS")),
+    match to.scheme() {
+        "https" => Ok(to),
+        "http" if to.host_str().is_some_and(is_this_machine) => Ok(to),
+        "http" => Err(format!("{from} pointed to plain HTTP on another machine ({to})")),
+        other => Err(format!("{from} pointed to a {other} address, not HTTP or HTTPS")),
     }
+}
+
+/// The tag list's next page, which must be on the registry's own origin.
+fn next_page_url(at: &Address, target: &str) -> Result<Url, String> {
+    // Against the registry's origin, not the address a redirect reached: a page is the registry's to name.
+    let registry = Url::parse(&at.base_url()).map_err(|e| e.to_string())?;
+    let next = registry.join(target).map_err(|e| format!("its list of tags names \"{target}\" as its next page, which is not an address ({e})"))?;
+    if !on_registry(at, &next) {
+        return Err(format!("its list of tags points its next page at another host ({next})"));
+    }
+    Ok(next)
 }
 
 /// The `rel="next"` target of a `Link` header (RFC 8288), as the tag list pages.
@@ -475,22 +516,43 @@ fn cache_path(dir: &Path, digest: &str) -> Option<PathBuf> {
     Some(dir.join("registry").join("sha256").join(digest_hex(digest)?))
 }
 
-fn cached(dir: &Path, digest: &str) -> Option<Vec<u8>> {
-    let path = cache_path(dir, digest)?;
-    let bytes = std::fs::read(&path).ok()?;
-    if sha256_of(&bytes) == digest {
-        return Some(bytes);
+/// What is asked of the cache: the file a digest names, no longer than the limit for its kind.
+#[derive(Debug, Clone, Copy)]
+struct CacheRead<'a> {
+    digest: &'a str,
+    most_bytes: usize,
+}
+
+fn cached(dir: &Path, asked: CacheRead<'_>) -> Option<Vec<u8>> {
+    let path = cache_path(dir, asked.digest)?;
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    let bytes = (metadata.is_file() && metadata.len() <= asked.most_bytes as u64).then(|| read_at_most(&path, asked.most_bytes)).flatten();
+    match bytes {
+        Some(bytes) if sha256_of(&bytes) == asked.digest => Some(bytes),
+        _ => {
+            if metadata.is_file() || metadata.is_symlink() {
+                let _ = std::fs::remove_file(&path);
+            }
+            None
+        }
     }
-    let _ = std::fs::remove_file(&path);
-    None
+}
+
+/// The file whole, or `None` when it has grown past `most_bytes` since its size was read.
+fn read_at_most(path: &Path, most_bytes: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(most_bytes as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= most_bytes).then_some(bytes)
 }
 
 /// Best effort: a cache that cannot be written only means the next install fetches again.
-fn store(dir: &Path, digest: &str, bytes: &[u8]) {
-    let (Some(path), true) = (cache_path(dir, digest), sha256_of(bytes) == digest) else {
+/// The file is named by its own checksum, so nothing is ever kept under another's name.
+fn store(dir: &Path, bytes: &[u8]) {
+    let (Some(path), Ok(random)) = (cache_path(dir, &sha256_of(bytes)), random_bytes(6)) else {
         return;
     };
-    let (Some(folder), Ok(random)) = (path.parent(), random_bytes(6)) else {
+    let Some(folder) = path.parent() else {
         return;
     };
     // Each writer its own partial file, so two installs at once never rename each other's half.
@@ -515,6 +577,15 @@ fn refused(at: &Address, status: u16) -> Refusal {
     }
 }
 
+/// A 404: the list of versions names no reference; one entry or file names its tag or digest.
+fn not_found(at: &Address, reference: Option<&str>) -> Refusal {
+    let what = match reference {
+        Some(reference) => format!("{} at {reference}", at.repository),
+        None => at.repository.clone(),
+    };
+    Refusal { code: "REGISTRY_NOT_FOUND", message: format!("the registry at {} has no {what}. Check the module's name and version.", at.registry) }
+}
+
 fn unreachable(at: &Address, error: impl fmt::Display) -> Refusal {
     Refusal { code: "REGISTRY_UNREACHABLE", message: format!("listen-fire could not reach the registry at {}: {error}.", at.registry) }
 }
@@ -527,42 +598,102 @@ fn header<'a>(answer: &'a Answer, name: &str) -> Option<&'a str> {
     answer.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
 }
 
-/// One GET, within `ANSWER_WITHIN`; a connection that fails or stalls is `REGISTRY_UNREACHABLE`.
-async fn fetched(at: &Address, url: &Url, headers: &[(String, String)], most_answer_bytes: usize) -> Result<Answer, Refusal> {
-    let sending = send(Outgoing { method: "GET", url: url.as_str(), headers, body: Vec::new(), most_answer_bytes });
-    tokio::time::timeout(ANSWER_WITHIN, sending)
-        .await
-        .map_err(|_| unreachable(at, format!("{url} gave no answer within {} s", ANSWER_WITHIN.as_secs())))?
-        .map_err(|why| unreachable(at, why))
+/// When a public call gives up: one deadline covers every hop, page and token request inside it.
+#[derive(Debug, Clone, Copy)]
+struct Deadline {
+    at: tokio::time::Instant,
+    within: Duration,
 }
 
-/// GET `url`, following up to five redirects. The `Authorization` header is dropped at the first
-/// redirect that leaves its origin and is not sent again. The bool says whether a redirect was followed.
-async fn followed(at: &Address, url: &Url, accept: Option<&str>, authorization: Option<String>, most_answer_bytes: usize) -> Result<(Answer, bool), Refusal> {
-    let mut url = url.clone();
+impl Deadline {
+    fn after(within: Duration) -> Deadline {
+        Deadline { at: tokio::time::Instant::now() + within, within }
+    }
+}
+
+/// One GET to make, and what bounds it.
+#[derive(Debug, Clone)]
+struct Ask<'a> {
+    at: &'a Address,
+    url: Url,
+    /// What a 404 names: the tag or digest asked for, or nothing for the list of tags.
+    reference: Option<&'a str>,
+    accept: Option<&'a str>,
+    most_answer_bytes: usize,
+    deadline: Deadline,
+}
+
+/// One GET, before the call's deadline; a connection that fails or stalls is `REGISTRY_UNREACHABLE`.
+async fn fetched(ask: &Ask<'_>, authorization: Option<&str>) -> Result<Answer, Refusal> {
+    let headers: Vec<(String, String)> = [ask.accept.map(|a| ("accept", a)), authorization.map(|a| ("authorization", a))]
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    let sending = send(Outgoing { method: "GET", url: ask.url.as_str(), headers: &headers, body: Vec::new(), most_answer_bytes: ask.most_answer_bytes });
+    tokio::time::timeout_at(ask.deadline.at, sending)
+        .await
+        .map_err(|_| unreachable(ask.at, format!("it did not finish answering within {} s", ask.deadline.within.as_secs())))?
+        .map_err(|why| unreachable(ask.at, why))
+}
+
+/// GET, following up to five redirects. The `Authorization` header is dropped at the first
+/// redirect that leaves its origin and is not sent again. Also gives the address that answered.
+async fn followed(ask: &Ask<'_>, authorization: Option<String>) -> Result<(Answer, Url), Refusal> {
+    let mut hop = ask.clone();
     let mut authorization = authorization;
-    for hop in 0..=REDIRECTS {
-        let headers: Vec<(String, String)> = [accept.map(|a| ("accept", a.to_string())), authorization.clone().map(|a| ("authorization", a))]
-            .into_iter()
-            .flatten()
-            .map(|(name, value)| (name.to_string(), value))
-            .collect();
-        let answer = fetched(at, &url, &headers, most_answer_bytes).await?;
+    for _ in 0..=REDIRECTS {
+        let answer = fetched(&hop, authorization.as_deref()).await?;
         if !matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
-            return Ok((answer, hop > 0));
+            return Ok((answer, hop.url));
         }
-        let location = header(&answer, "location").ok_or_else(|| unreachable(at, format!("{url} answered {} with no location", answer.status)))?;
-        let next = next_hop(&url, location).map_err(|why| unreachable(at, why))?;
-        if !keeps_authorization(&url, &next) {
+        let location = header(&answer, "location").ok_or_else(|| unreachable(ask.at, format!("{} answered {} with no location", hop.url, answer.status)))?;
+        let next = next_hop(&hop.url, location).map_err(|why| unreachable(ask.at, why))?;
+        if !keeps_authorization(&hop.url, &next) {
             authorization = None;
         }
-        url = next;
+        hop.url = next;
     }
-    Err(unreachable(at, format!("it redirected more than {REDIRECTS} times")))
+    Err(unreachable(ask.at, format!("it redirected more than {REDIRECTS} times")))
+}
+
+/// The `Authorization` a challenge from the registry's own origin asks for. The token variable's
+/// value goes only to this registry, or to the token address it names when that is HTTPS or this
+/// machine, and never into a message.
+async fn authorization(asked: Challenge, ask: &Ask<'_>) -> Result<String, Refusal> {
+    let at = ask.at;
+    let basic = std::env::var(token_variable(&at.registry))
+        .ok()
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("Basic {}", base64(format!("listen-fire:{token}").as_bytes())));
+    match asked {
+        Challenge::Basic => basic.ok_or_else(|| refused(at, 401)),
+        Challenge::Bearer { realm, service, scope: _ } => {
+            let mut address = Url::parse(&realm).map_err(|_| unreachable(at, format!("its token address \"{realm}\" is not an address")))?;
+            if !matches!(address.scheme(), "http" | "https") {
+                return Err(unreachable(at, format!("its token address \"{realm}\" is not HTTP or HTTPS")));
+            }
+            {
+                let mut query = address.query_pairs_mut();
+                if let Some(service) = &service {
+                    query.append_pair("service", service);
+                }
+                query.append_pair("scope", &format!("repository:{}:pull", at.repository));
+            }
+            let basic = basic.filter(|_| carries_credentials(&address));
+            let token_ask = Ask { at, url: address, reference: None, accept: None, most_answer_bytes: MOST_MANIFEST_BYTES, deadline: ask.deadline };
+            let answer = fetched(&token_ask, basic.as_deref()).await?;
+            if !(200..=299).contains(&answer.status) {
+                return Err(refused(at, answer.status));
+            }
+            let token = token_of(&answer.body).ok_or_else(|| unreachable(at, "its token address answered with no token"))?;
+            Ok(format!("Bearer {token}"))
+        }
+    }
 }
 
 /// Reads a registry's tags, entries and files. It keeps, for its life, the `Authorization`
-/// each registry and repository accepted, and sends it to nowhere else.
+/// each registry and repository accepted, and sends it to nowhere but that registry's origin.
 pub struct Client {
     authorizations: HashMap<(String, String), String>,
     cache: Option<PathBuf>,
@@ -578,78 +709,51 @@ impl Client {
         Url::parse(&format!("{}/v2/{}/{path}", at.base_url(), at.repository)).map_err(|e| unreachable(at, e))
     }
 
-    /// GET `url`, answered 2xx: first with no token, then once with whatever the registry's challenge asks for.
-    async fn get(&mut self, at: &Address, url: &Url, accept: Option<&str>, most_answer_bytes: usize) -> Result<Answer, Refusal> {
+    /// GET, answered 2xx: first with no token, then once with whatever the registry's challenge asks for.
+    /// A challenge from any other origin is refused, so no other host can draw out a credential.
+    async fn get(&mut self, ask: &Ask<'_>) -> Result<Answer, Refusal> {
+        let at = ask.at;
         let key = (at.registry.clone(), at.repository.clone());
-        let registry = Url::parse(&at.base_url()).map_err(|e| unreachable(at, e))?;
         let mut challenged = false;
         loop {
-            let authorization = self.authorizations.get(&key).filter(|_| keeps_authorization(&registry, url)).cloned();
-            let (answer, redirected) = followed(at, url, accept, authorization, most_answer_bytes).await?;
+            let stored = self.authorizations.get(&key).filter(|_| on_registry(at, &ask.url)).cloned();
+            let (answer, answered_at) = followed(ask, stored).await?;
             match answer.status {
                 200..=299 => return Ok(answer),
-                401 if !challenged && !redirected => {
+                401 if !challenged && on_registry(at, &answered_at) => {
                     challenged = true;
                     let asked = answer.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("www-authenticate")).find_map(|(_, value)| challenge(value));
-                    let authorization = self.authorization(at, asked.ok_or_else(|| refused(at, 401))?).await?;
+                    let authorization = authorization(asked.ok_or_else(|| refused(at, 401))?, ask).await?;
                     self.authorizations.insert(key.clone(), authorization);
                 }
+                404 => return Err(not_found(at, ask.reference)),
                 status => return Err(refused(at, status)),
             }
         }
     }
 
-    /// The `Authorization` a challenge asks for. The token variable's value goes only to this
-    /// registry, or to the token address it names when that is HTTPS or this machine, and never into a message.
-    async fn authorization(&self, at: &Address, asked: Challenge) -> Result<String, Refusal> {
-        let basic = std::env::var(token_variable(&at.registry))
-            .ok()
-            .filter(|token| !token.is_empty())
-            .map(|token| format!("Basic {}", base64(format!("listen-fire:{token}").as_bytes())));
-        match asked {
-            Challenge::Basic => basic.ok_or_else(|| refused(at, 401)),
-            Challenge::Bearer { realm, service, scope: _ } => {
-                let mut address = Url::parse(&realm).map_err(|_| unreachable(at, format!("its token address \"{realm}\" is not an address")))?;
-                if !matches!(address.scheme(), "http" | "https") {
-                    return Err(unreachable(at, format!("its token address \"{realm}\" is not HTTP or HTTPS")));
-                }
-                {
-                    let mut query = address.query_pairs_mut();
-                    if let Some(service) = &service {
-                        query.append_pair("service", service);
-                    }
-                    query.append_pair("scope", &format!("repository:{}:pull", at.repository));
-                }
-                let headers: Vec<(String, String)> = basic.filter(|_| carries_credentials(&address)).map(|basic| ("authorization".to_string(), basic)).into_iter().collect();
-                let answer = fetched(at, &address, &headers, MOST_MANIFEST_BYTES).await?;
-                if !(200..=299).contains(&answer.status) {
-                    return Err(refused(at, answer.status));
-                }
-                let token = token_of(&answer.body).ok_or_else(|| unreachable(at, "its token address answered with no token"))?;
-                Ok(format!("Bearer {token}"))
-            }
-        }
-    }
-
-    /// Every tag the repository holds, following the `Link` header's next page.
+    /// Every tag the repository holds, following the `Link` header's next page on the registry's own origin.
     #[allow(dead_code)]
     pub async fn tags(&mut self, at: &Address) -> Result<Vec<String>, Refusal> {
-        let mut page = Client::v2(at, "tags/list")?;
-        let mut seen = HashSet::from([page.to_string()]);
+        let mut ask = Ask { at, url: Client::v2(at, "tags/list")?, reference: None, accept: Some("application/json"), most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(LIST_WITHIN) };
+        let mut seen = HashSet::from([ask.url.to_string()]);
         let mut tags = Vec::new();
         for _ in 0..MOST_TAG_PAGES {
-            let answer = self.get(at, &page, Some("application/json"), MOST_MANIFEST_BYTES).await?;
+            let answer = self.get(&ask).await?;
             let list: Value = serde_json::from_slice(&answer.body).map_err(|_| unreachable(at, "its list of tags is not JSON"))?;
             match list.get("tags") {
                 Some(Value::Array(items)) => tags.extend(items.iter().filter_map(Value::as_str).map(str::to_string)),
                 Some(Value::Null) | None => {}
                 Some(_) => return Err(unreachable(at, "its list of tags is not a list")),
             }
+            if tags.len() > MOST_TAGS {
+                return Err(unreachable(at, format!("its list of tags is too long (more than {MOST_TAGS})")));
+            }
             let Some(next) = header(&answer, "link").and_then(next_page) else {
                 return Ok(tags);
             };
-            page = next_hop(&page, next).map_err(|why| unreachable(at, why))?;
-            if !seen.insert(page.to_string()) {
+            ask.url = next_page_url(at, next).map_err(|why| unreachable(at, why))?;
+            if !seen.insert(ask.url.to_string()) {
                 return Err(unreachable(at, "its list of tags leads back to a page it already gave"));
             }
         }
@@ -665,17 +769,20 @@ impl Client {
         if (by_digest && digest_hex(reference).is_none()) || (!by_digest && !is_tag(reference)) {
             return Err(entry_unreadable(of, "it is neither a tag nor a sha256 digest").into());
         }
-        if let Some(bytes) = self.cache.as_deref().filter(|_| by_digest).and_then(|dir| cached(dir, reference)) {
+        let asked = CacheRead { digest: reference, most_bytes: MOST_MANIFEST_BYTES };
+        if let Some(bytes) = self.cache.as_deref().filter(|_| by_digest).and_then(|dir| cached(dir, asked)) {
             return Entry::of_image_manifest(&bytes).map_err(|why| entry_unreadable(of, why).into());
         }
-        let answer = self.get(at, &Client::v2(at, &format!("manifests/{reference}"))?, Some(IMAGE_MANIFEST), MOST_MANIFEST_BYTES).await?;
+        let url = Client::v2(at, &format!("manifests/{reference}"))?;
+        let ask = Ask { at, url, reference: Some(reference), accept: Some(IMAGE_MANIFEST), most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(ENTRY_WITHIN) };
+        let answer = self.get(&ask).await?;
         let received = sha256_of(&answer.body);
         if by_digest && received != reference {
             return Err(FetchFailure::Mismatch(Mismatch { expected: reference.to_string(), received }));
         }
         let entry = Entry::of_image_manifest(&answer.body).map_err(|why| entry_unreadable(of, why))?;
         if let Some(dir) = &self.cache {
-            store(dir, &entry.digest, &answer.body);
+            store(dir, &answer.body);
         }
         Ok(entry)
     }
@@ -688,16 +795,18 @@ impl Client {
         if digest_hex(reference).is_none() {
             return Err(entry_unreadable(of, "a file is fetched by its sha256 digest").into());
         }
-        if let Some(bytes) = self.cache.as_deref().and_then(|dir| cached(dir, reference)) {
+        if let Some(bytes) = self.cache.as_deref().and_then(|dir| cached(dir, CacheRead { digest: reference, most_bytes: MOST_COMPONENT_BYTES })) {
             return Ok(bytes);
         }
-        let answer = self.get(at, &Client::v2(at, &format!("blobs/{reference}"))?, None, MOST_COMPONENT_BYTES).await?;
+        let url = Client::v2(at, &format!("blobs/{reference}"))?;
+        let ask = Ask { at, url, reference: Some(reference), accept: None, most_answer_bytes: MOST_COMPONENT_BYTES, deadline: Deadline::after(FILE_WITHIN) };
+        let answer = self.get(&ask).await?;
         let received = sha256_of(&answer.body);
         if received != reference {
             return Err(FetchFailure::Mismatch(Mismatch { expected: reference.to_string(), received }));
         }
         if let Some(dir) = &self.cache {
-            store(dir, reference, &answer.body);
+            store(dir, &answer.body);
         }
         Ok(answer.body)
     }
@@ -942,15 +1051,72 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lf-registry-{}", uuid::Uuid::new_v4()));
         let bytes = b"the module".to_vec();
         let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
-        store(&dir, &digest, &bytes);
-        assert_eq!(cached(&dir, &digest), Some(bytes));
+        let asked = CacheRead { digest: &digest, most_bytes: 1024 };
+        store(&dir, &bytes);
+        assert_eq!(cached(&dir, asked), Some(bytes.clone()));
         let path = cache_path(&dir, &digest).unwrap();
         assert!(path.starts_with(dir.join("registry/sha256")));
         std::fs::write(&path, b"something else").unwrap();
-        assert_eq!(cached(&dir, &digest), None);
+        assert_eq!(cached(&dir, asked), None);
         assert!(!path.exists(), "the wrong file is removed");
+        store(&dir, &bytes);
+        assert_eq!(cached(&dir, CacheRead { digest: &digest, most_bytes: 4 }), None, "a file longer than the limit is not read");
+        assert!(!path.exists(), "the long file is removed");
         assert_eq!(cache_path(&dir, "sha256:../../x"), None, "a digest never names a path outside the cache");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_link_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("lf-registry-{}", uuid::Uuid::new_v4()));
+        let bytes = b"the module".to_vec();
+        let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(dir.join("registry/sha256")).unwrap();
+        std::fs::write(&elsewhere, &bytes).unwrap();
+        let path = cache_path(&dir, &digest).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        assert_eq!(cached(&dir, CacheRead { digest: &digest, most_bytes: 1024 }), None);
+        assert!(std::fs::symlink_metadata(&path).is_err(), "the link is removed");
+        assert!(elsewhere.exists(), "what it pointed at is left alone");
+        std::fs::create_dir_all(&path).unwrap();
+        assert_eq!(cached(&dir, CacheRead { digest: &digest, most_bytes: 1024 }), None, "a folder is not a cached file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_registrys_own_origin_is_the_registry() {
+        let at = Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap();
+        let url = |text: &str| url::Url::parse(text).unwrap();
+        assert!(on_registry(&at, &url("https://ghcr.io/v2/listen-fire/modules/airtable/tags/list")));
+        assert!(on_registry(&at, &url("https://ghcr.io:443/v2/x")));
+        assert!(!on_registry(&at, &url("https://evil.example/v2/x")));
+        assert!(!on_registry(&at, &url("https://ghcr.io:444/v2/x")));
+        assert!(!on_registry(&at, &url("http://ghcr.io/v2/x")));
+        let local = Address::parse("127.0.0.1:5000/a").unwrap();
+        assert!(on_registry(&local, &url("http://127.0.0.1:5000/v2/a")));
+        assert!(!on_registry(&local, &url("http://127.0.0.1:5001/v2/a")));
+    }
+
+    #[test]
+    fn a_tag_lists_next_page_stays_on_the_registry() {
+        let at = Address::parse("ghcr.io/a/b").unwrap();
+        assert_eq!(next_page_url(&at, "/v2/a/b/tags/list?n=2&last=x").unwrap().as_str(), "https://ghcr.io/v2/a/b/tags/list?n=2&last=x");
+        assert_eq!(next_page_url(&at, "https://ghcr.io/v2/a/b/tags/list?last=y").unwrap().as_str(), "https://ghcr.io/v2/a/b/tags/list?last=y");
+        let err = next_page_url(&at, "https://evil.example/v2/a/b/tags/list").unwrap_err();
+        assert!(err.contains("another host"), "{err}");
+        assert!(next_page_url(&at, "http://ghcr.io/v2/a/b/tags/list").is_err());
+        assert!(next_page_url(&at, "https://ghcr.io:444/v2/a/b/tags/list").is_err());
+    }
+
+    #[test]
+    fn a_missing_repository_or_reference_is_not_found_not_refused() {
+        let at = Address::parse("ghcr.io/a/b").unwrap();
+        let list = not_found(&at, None);
+        assert_eq!(list.code, "REGISTRY_NOT_FOUND");
+        assert_eq!(list.message, "the registry at ghcr.io has no a/b. Check the module's name and version.");
+        assert_eq!(not_found(&at, Some("0.14.0")).message, "the registry at ghcr.io has no a/b at 0.14.0. Check the module's name and version.");
     }
 
     #[test]
@@ -975,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn a_redirect_goes_only_to_http_or_https_and_never_down_to_plain_http() {
+    fn a_redirect_goes_to_plain_http_only_on_this_machine() {
         let from = url::Url::parse("https://ghcr.io/v2/a/blobs/sha256:1").unwrap();
         assert_eq!(next_hop(&from, "/elsewhere").unwrap().as_str(), "https://ghcr.io/elsewhere");
         assert_eq!(next_hop(&from, "https://cdn.example/x?sig=1").unwrap().as_str(), "https://cdn.example/x?sig=1");
@@ -983,6 +1149,9 @@ mod tests {
         assert!(next_hop(&from, "file:///etc/passwd").is_err());
         let local = url::Url::parse("http://127.0.0.1:5000/v2/a").unwrap();
         assert_eq!(next_hop(&local, "http://127.0.0.1:5001/x").unwrap().as_str(), "http://127.0.0.1:5001/x");
+        assert_eq!(next_hop(&local, "http://localhost:5001/x").unwrap().as_str(), "http://localhost:5001/x");
+        assert!(next_hop(&local, "http://cdn.example/x").is_err(), "plain HTTP only on this machine, even from this machine");
+        assert!(next_hop(&local, "http://127.0.0.2/x").is_err());
     }
 
     #[test]
@@ -1003,6 +1172,17 @@ mod tests {
     #[test]
     fn the_token_variable_is_named_for_the_host() {
         assert_eq!(token_variable("ghcr.io"), "LF_REGISTRY_TOKEN_GHCR_IO");
-        assert_eq!(token_variable("127.0.0.1:5000"), "LF_REGISTRY_TOKEN_127_0_0_1_5000");
+        assert_eq!(token_variable("us-docker.pkg.dev"), "LF_REGISTRY_TOKEN_US__DOCKER_PKG_DEV");
+        assert_eq!(token_variable("localhost:5000"), "LF_REGISTRY_TOKEN_LOCALHOST___5000");
+        assert_eq!(token_variable("[::1]:5000"), "LF_REGISTRY_TOKEN_______1___5000");
+        assert_ne!(token_variable("registry.gitlab.com"), token_variable("registry-gitlab.com"));
+    }
+
+    #[test]
+    fn a_host_label_never_starts_or_ends_with_a_dash() {
+        for text in ["-ghcr.io/a", "ghcr-.io/a", "ghcr.-io/a", "ghcr.io-/a", "registry.-gitlab.com/a"] {
+            assert!(Address::parse(text).is_err(), "{text}");
+        }
+        assert!(Address::parse("us-docker.pkg.dev/a/b").is_ok());
     }
 }
