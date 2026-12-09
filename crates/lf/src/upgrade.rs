@@ -701,7 +701,60 @@ mod tests {
         let upgraded = upgrade_source(source, &catalog, false, "0.14.0");
         assert_eq!(upgraded.source, source.replacen("LENGTH(", "Text.length(", 1));
         let left: Vec<&str> = upgraded.remaining.iter().filter(|d| d.code == "MOV_V5_SPELLING").map(|d| d.message.as_str()).collect();
-        assert_eq!(left, ["inside walk brackets `LENGTH` of a list is written `count(xs)`, as it is outside them"]);
+        assert_eq!(left, ["inside walk brackets `LENGTH` of a list is written `count(t.Tags)`, as it is outside them"]);
+    }
+
+    /// A list's length written as text's is counted unasked, the callee
+    /// renamed and the argument as written, in as many rounds as the
+    /// spelling needs: `Text.length` and `LENGTH` one, a namespace in the
+    /// wrong letter case two (the letter case is read first, then the
+    /// length of a list). The pin moves when nothing is left.
+    #[test]
+    fn a_length_of_a_list_is_counted_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let lengths = |body: &str| format!("function go(t: <text>, ys: <text[]>, rs: <{{ tags: text[] }}[]>) {{\n{body}\n}}\n");
+        let cases: [(&str, &str, usize); 7] = [
+            ("Text.length(ys)", "count(ys)", 1),
+            ("LENGTH(ys)", "count(ys)", 1),
+            ("length(ys)", "count(ys)", 1),
+            ("Text.length(map(rs, (r) => r.tags))", "count(map(rs, (r) => r.tags))", 1),
+            ("Text.length(Text.sort(ys))", "count(Text.sort(ys))", 1),
+            ("text.length(ys)", "count(ys)", 2),
+            ("TEXT.LENGTH(ys)", "count(ys)", 2),
+        ];
+        for (written, counted, passes) in cases {
+            let source = lengths(&format!("  n = {written}\n  m = Text.length(t)\n  return n + m"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, lengths(&format!("  n = {counted}\n  m = Text.length(t)\n  return n + m")), "{written}, all: {all}");
+                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+                assert_eq!(rounds(&source, &catalog, all), passes, "{written}");
+            }
+        }
+    }
+
+    /// A list's length inside a walk's brackets is the author's: the fix
+    /// is not applied unasked (`count` is a fold, which a walk's brackets do
+    /// not push to a host), and the pin is held; with `--all` the callee is
+    /// renamed and the argument left as written.
+    #[test]
+    fn a_length_of_a_list_inside_brackets_is_renamed_only_when_asked() {
+        const LISTS: &str = r#"{"adapters":{
+          "store":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+            "Table":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"}},"edges":{}}},
+            "collections":{"Tables":{"target":"Table"}},"writableRoots":{}}}}
+        },"credentials":{},"plugins":{}}"#;
+        let catalog = CatalogSnapshot::load(LISTS).unwrap();
+        for written in ["Text.length", "LENGTH", "length"] {
+            let source = format!("import {{ store }} from adapters\ns = connect store\n\nfunction f() {{\n  return count(s-[t:Tables WHERE {written}(t.Tags) > 1]->)\n}}\n");
+            let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(unasked.source, source, "{written}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{written}");
+            let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(asked.source, source.replacen(&format!("{written}(t.Tags)"), "count(t.Tags)", 1), "{written}");
+            assert!(asked.remaining.is_empty(), "{written}: {:?}", asked.remaining);
+        }
     }
 
     /// `fire` is reserved from 0.17, and a name called `fire` is renamed by
