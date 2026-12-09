@@ -31,6 +31,26 @@ impl fmt::Display for Refusal {
     }
 }
 
+/// Text a registry chose, as it is safe to print: control characters, line and paragraph
+/// separators and bidirectional controls are escaped, so it cannot forge or hide a line of
+/// output. Cut at 120 characters because a refusal names a value, not the whole of it.
+pub fn shown(text: &str) -> String {
+    const MOST: usize = 120;
+    let mut out = String::new();
+    for (count, c) in text.chars().enumerate() {
+        if count == MOST {
+            out.push('…');
+            break;
+        }
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl From<Refusal> for String {
     fn from(r: Refusal) -> String {
         r.to_string()
@@ -92,7 +112,7 @@ impl ModuleManifest {
         let raw = raw.as_object().ok_or("the manifest must be a JSON object")?;
         let name = string_field(raw, "name")?;
         if !is_module_name(&name) {
-            return Err(format!("the manifest's \"name\" is \"{name}\", which is not a module name (@scope/name, in lower case letters, digits, \"-\", \"_\" and \".\")"));
+            return Err(format!("the manifest's \"name\" is \"{}\", which is not a module name (@scope/name, in lower case letters, digits, \"-\", \"_\" and \".\")", shown(&name)));
         }
         let version = string_field(raw, "version")?;
         let protocol = match raw.get("protocol") {
@@ -117,7 +137,8 @@ impl ModuleManifest {
             "mcp" => Runs::Mcp { url: string_field(raw, "url")? },
             other => {
                 return Err(format!(
-                    "the manifest says it runs as \"{other}\", which this listen-fire does not know (component, remote or mcp)"
+                    "the manifest says it runs as \"{}\", which this listen-fire does not know (component, remote or mcp)",
+                    shown(other)
                 ));
             }
         };
@@ -1188,5 +1209,37 @@ mod tests {
             taken[0].refusal.message,
             "@other/airtable would be connected as \"airtable\", a name @lf/airtable already has in this project. Remove one of them first."
         );
+    }
+
+    #[test]
+    fn shown_escapes_what_could_forge_or_hide_a_line() {
+        assert_eq!(shown("a\nb"), "a\\u{a}b");
+        assert_eq!(shown("a\rb"), "a\\u{d}b");
+        assert_eq!(shown("\u{1b}[2K"), "\\u{1b}[2K");
+        assert_eq!(shown("a\tb"), "a\\u{9}b");
+        assert_eq!(shown("a\u{202e}b\u{2028}\u{2029}\u{2066}"), "a\\u{202e}b\\u{2028}\\u{2029}\\u{2066}");
+        assert_eq!(shown("@lf/airtable 0.14.0 (ünï)"), "@lf/airtable 0.14.0 (ünï)");
+    }
+
+    #[test]
+    fn shown_cuts_a_long_text_and_says_so() {
+        let cut = shown(&"x".repeat(500));
+        assert_eq!(cut, format!("{}…", "x".repeat(120)));
+        assert_eq!(shown(&"y".repeat(120)), "y".repeat(120));
+    }
+
+    const HOSTILE: &str = "x\nadded @lf/airtable 9.9.9\u{1b}[2K";
+
+    fn assert_escaped(message: &str) {
+        assert!(!message.chars().any(char::is_control), "raw control character in {message:?}");
+        assert!(message.contains("x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K"), "{message}");
+    }
+
+    #[test]
+    fn a_manifest_names_that_are_not_module_names_are_escaped() {
+        let err = ModuleManifest::parse(&json!({"name": HOSTILE, "version": "1.0.0", "protocol": 2, "runs": "component"})).unwrap_err();
+        assert_escaped(&err);
+        let err = ModuleManifest::parse(&json!({"name": "@a/b", "version": "1.0.0", "protocol": 2, "runs": HOSTILE})).unwrap_err();
+        assert_escaped(&err);
     }
 }

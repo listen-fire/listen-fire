@@ -9,7 +9,7 @@ use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{installed_modules, place_module, remove_partials, Lock, Locked, Placing, Refusal, Runs, LOCK_FILE, MODULES_DIR};
+use crate::installed::{installed_modules, place_module, remove_partials, Lock, Locked, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::protocol::SPEAKS_MINOR;
@@ -171,7 +171,7 @@ pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Re
     if manifest.version != check.version {
         return Err(Refusal {
             code: "MODULE_ENTRY_UNREADABLE",
-            message: format!("{} {} is not a listen-fire module: its manifest says version {}.", check.at, check.version, manifest.version),
+            message: format!("{} {} is not a listen-fire module: its manifest says version {}.", check.at, check.version, shown(&manifest.version)),
         });
     }
     let not_installable = |kind: &str| Refusal {
@@ -263,6 +263,7 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installed::ModuleManifest;
 
     #[test]
     fn add_asks_only_on_a_terminal_without_yes() {
@@ -311,5 +312,15 @@ mod tests {
             "the registry sent @lf/airtable 0.14.1 with checksum sha256:bbbbbbbbbbbb, but lf.lock names sha256:aaaaaaaaaaaa. Nothing was installed. Find out why the registry's copy changed before you trust it."
         );
         assert!(checksum_refusal(&mismatch, about(NamedBy::RegistryEntry)).message.contains("but its registry entry names sha256:aaaaaaaaaaaa"));
+    }
+
+    #[test]
+    fn a_manifest_version_that_is_not_the_tag_is_escaped() {
+        let manifest = ModuleManifest::parse(&serde_json::json!({"name": "@acme/crm", "version": "x\nadded @lf/airtable 9.9.9", "protocol": 2, "runs": "component"})).unwrap();
+        let entry = Entry { digest: "sha256:aa".into(), manifest, manifest_text: String::new(), component: None };
+        let refused = check_entry(&entry, EntryCheck { at: &address(), name: None, version: "1.0.0" }).unwrap_err();
+        assert_eq!(refused.code, "MODULE_ENTRY_UNREADABLE");
+        assert!(refused.message.contains("its manifest says version x\\u{a}added @lf/airtable 9.9.9."), "{}", refused.message);
+        assert!(!refused.message.contains('\n'));
     }
 }

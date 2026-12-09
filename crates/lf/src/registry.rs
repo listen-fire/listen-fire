@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::http_out::{base64, hex, random_bytes, send, Answer, Outgoing};
-use crate::installed::{is_module_name, ModuleManifest, Refusal, Runs};
+use crate::installed::{is_module_name, ModuleManifest, Refusal, Runs, shown};
 
 /// Where `@lf/<name>` modules live unless `LF_REGISTRY_BASE` says otherwise.
 pub const LF_REGISTRY_BASE_DEFAULT: &str = "ghcr.io/listen-fire/modules";
@@ -303,7 +303,7 @@ impl Entry {
         let raw = raw.as_object().ok_or("its image manifest is not a JSON object")?;
         let media_type = raw.get("mediaType").and_then(Value::as_str);
         if raw.contains_key("manifests") || media_type.is_some_and(|t| t != IMAGE_MANIFEST) {
-            let kind = media_type.unwrap_or("an image index");
+            let kind = media_type.map_or_else(|| "an image index".to_string(), shown);
             return Err(format!("it is {kind}, not an image manifest ({IMAGE_MANIFEST})"));
         }
         let manifest_text = raw
@@ -327,7 +327,7 @@ impl Entry {
                 return Err(format!("it has {} layers, and a WebAssembly entry has exactly one", layers.len()));
             };
             if layer_type(layer) != WASM_FILE {
-                return Err(format!("its one layer is \"{}\", not {WASM_FILE}", layer_type(layer)));
+                return Err(format!("its one layer is \"{}\", not {WASM_FILE}", shown(&layer_type(layer))));
             }
             let digest = layer.get("digest").and_then(Value::as_str).filter(|d| digest_hex(d).is_some()).ok_or("its application/wasm layer has no sha256 digest")?;
             if !matches!(manifest.runs, Runs::Component { .. }) {
@@ -339,7 +339,7 @@ impl Entry {
                 return Err(format!("it has {} layers, and a listen-fire module entry has at most one, the empty layer", layers.len()));
             }
             if let Some(other) = layers.iter().map(layer_type).find(|t| t != EMPTY) {
-                return Err(format!("its layer is \"{other}\", and a listen-fire module entry's one layer is the empty layer"));
+                return Err(format!("its layer is \"{}\", and a listen-fire module entry's one layer is the empty layer", shown(&other)));
             }
             if matches!(manifest.runs, Runs::Component { .. }) {
                 return Err("its module manifest says runs: component, but it holds no WebAssembly file".into());
@@ -347,7 +347,8 @@ impl Entry {
             None
         } else {
             return Err(format!(
-                "its config is \"{config_type}\", which is neither a WebAssembly component's ({WASM_CONFIG}) nor a listen-fire module's ({EMPTY} with artifactType {MODULE_ARTIFACT})"
+                "its config is \"{}\", which is neither a WebAssembly component's ({WASM_CONFIG}) nor a listen-fire module's ({EMPTY} with artifactType {MODULE_ARTIFACT})",
+                shown(config_type)
             ));
         };
         Ok(Entry { digest: sha256_of(bytes), manifest, manifest_text, component })
@@ -457,7 +458,7 @@ fn on_registry(at: &Address, url: &Url) -> bool {
 
 /// Where a `Location` leads: HTTPS, or plain HTTP only to this machine.
 fn next_hop(from: &Url, location: &str) -> Result<Url, String> {
-    let to = from.join(location).map_err(|e| format!("{from} pointed to \"{location}\", which is not an address ({e})"))?;
+    let to = from.join(location).map_err(|e| format!("{from} pointed to \"{}\", which is not an address ({e})", shown(location)))?;
     match to.scheme() {
         "https" => Ok(to),
         "http" if to.host_str().is_some_and(is_this_machine) => Ok(to),
@@ -470,7 +471,7 @@ fn next_hop(from: &Url, location: &str) -> Result<Url, String> {
 fn next_page_url(at: &Address, target: &str) -> Result<Url, String> {
     // Against the registry's origin, not the address a redirect reached: a page is the registry's to name.
     let registry = Url::parse(&at.base_url()).map_err(|e| e.to_string())?;
-    let next = registry.join(target).map_err(|e| format!("its list of tags names \"{target}\" as its next page, which is not an address ({e})"))?;
+    let next = registry.join(target).map_err(|e| format!("its list of tags names \"{}\" as its next page, which is not an address ({e})", shown(target)))?;
     if !on_registry(at, &next) {
         return Err(format!("its list of tags points its next page at another host ({next})"));
     }
@@ -661,9 +662,9 @@ async fn authorization(asked: Challenge, ask: &Ask<'_>) -> Result<String, Refusa
     match asked {
         Challenge::Basic => basic.ok_or_else(|| refused(at, 401)),
         Challenge::Bearer { realm, service, scope: _ } => {
-            let mut address = Url::parse(&realm).map_err(|_| unreachable(at, format!("its token address \"{realm}\" is not an address")))?;
+            let mut address = Url::parse(&realm).map_err(|_| unreachable(at, format!("its token address \"{}\" is not an address", shown(&realm))))?;
             if !matches!(address.scheme(), "http" | "https") {
-                return Err(unreachable(at, format!("its token address \"{realm}\" is not HTTP or HTTPS")));
+                return Err(unreachable(at, format!("its token address \"{}\" is not HTTP or HTTPS", shown(&realm))));
             }
             {
                 let mut query = address.query_pairs_mut();
@@ -1172,5 +1173,60 @@ mod tests {
             assert!(Address::parse(text).is_err(), "{text}");
         }
         assert!(Address::parse("us-docker.pkg.dev/a/b").is_ok());
+    }
+
+    const HOSTILE: &str = "x\nadded @lf/airtable 9.9.9\u{1b}[2K";
+    const ESCAPED: &str = "x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K";
+
+    fn assert_escaped(message: &str) {
+        assert!(!message.chars().any(char::is_control), "raw control character in {message:?}");
+        assert!(message.contains(ESCAPED), "{message}");
+    }
+
+    #[test]
+    fn media_types_a_registry_chose_are_escaped_in_refusals() {
+        let image_index = serde_json::to_vec(&serde_json::json!({ "schemaVersion": 2, "mediaType": HOSTILE })).unwrap();
+        assert_escaped(&Entry::of_image_manifest(&image_index).unwrap_err());
+
+        let bad_layer = serde_json::json!([{ "mediaType": HOSTILE, "digest": WASM_LAYER, "size": 1 }]);
+        assert_escaped(&Entry::of_image_manifest(&wasm_entry(Some(component_manifest()), bad_layer)).unwrap_err());
+
+        let empty_entry = |config_type: &str, layer_type: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "artifactType": "application/vnd.listen-fire.module.v1+json",
+                "config": { "mediaType": config_type, "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "size": 2 },
+                "layers": [{ "mediaType": layer_type, "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "size": 2 }],
+                "annotations": { MODULE_ANNOTATION: r#"{"name":"@acme/crm","version":"1.0.0","protocol":2,"runs":"remote","url":"https://crm.example/lf"}"# },
+            }))
+            .unwrap()
+        };
+        assert_escaped(&Entry::of_image_manifest(&empty_entry("application/vnd.oci.empty.v1+json", HOSTILE)).unwrap_err());
+        assert_escaped(&Entry::of_image_manifest(&empty_entry(HOSTILE, "application/vnd.oci.empty.v1+json")).unwrap_err());
+    }
+
+    #[test]
+    fn addresses_a_host_chose_are_escaped_in_refusals() {
+        let hostile = "http://[h\u{1b}\nadded lf airtable 9.9.9";
+        let escaped = "[h\\u{1b}\\u{a}added lf airtable 9.9.9";
+        let from = Url::parse("https://ghcr.io/v2/a/b/tags/list").unwrap();
+        let at = Address { registry: "ghcr.io".into(), repository: "a/b".into() };
+        for message in [next_hop(&from, hostile).unwrap_err(), next_page_url(&at, hostile).unwrap_err()] {
+            assert!(!message.chars().any(char::is_control), "raw control character in {message:?}");
+            assert!(message.contains(escaped), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_token_address_a_host_chose_is_escaped_in_the_refusal() {
+        let at = Address { registry: "ghcr.io".into(), repository: "a/b".into() };
+        let ask = Ask { at: &at, url: Url::parse("https://ghcr.io/v2/a/b/tags/list").unwrap(), reference: None, accept: None, most_answer_bytes: 1024, deadline: Deadline::after(Duration::from_secs(1)) };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for realm in [HOSTILE.to_string(), format!("ftp://h/{HOSTILE}")] {
+            let refused = runtime.block_on(authorization(Challenge::Bearer { realm, service: None, scope: None }, &ask)).unwrap_err();
+            assert_eq!(refused.code, "REGISTRY_UNREACHABLE");
+            assert!(!refused.message.chars().any(char::is_control), "{:?}", refused.message);
+        }
     }
 }

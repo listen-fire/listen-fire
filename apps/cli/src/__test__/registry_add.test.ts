@@ -358,6 +358,18 @@ test('add refuses an entry that is not a module', async () => {
   nothingAdded(at.dir);
 });
 
+test('add shows a name a registry chose with its line breaks escaped, so it cannot forge a line', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { name: '@lf/x\nadded @lf/airtable 9.9.9 in lf-modules/@lf/airtable (lf.lock pins it)' }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_ENTRY_UNREADABLE\)/);
+  assert.match(run.out, /@lf\/x\\u\{a\}added @lf\/airtable 9\.9\.9/);
+  assert.equal(run.out.split('\n').some((line) => line.startsWith('added ')), false, run.out);
+  nothingAdded(at.dir);
+});
+
 test('add refuses an entry whose manifest names another version than its tag', async () => {
   const fake = await registry();
   fake.push(REPOSITORY, '0.14.1', component('0.14.0'));
