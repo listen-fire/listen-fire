@@ -140,16 +140,27 @@ fn sort_refuses_a_key_with_no_order() {
     refused("  x = SORTBY(xs, (s) => Text.length(s))", "MOV_V5_SPELLING");
 }
 
-/// The old field key (`SORT(rows, `score`, DESC)`, refused already in
-/// 0.16) is the retired `sort`'s: refused by name with what replaces it, and
-/// no fix, since which sort it is now is the field's type and the rewrite
-/// would also move the key into a function.
+/// The safe marker on the fix of the retired `SORT`'s finding.
+fn fix_safe(source: &str) -> bool {
+    let found = check(source);
+    let finding = found.iter().find(|d| d.code == "MOV_V5_SPELLING" && d.message.contains("`SORT`")).unwrap_or_else(|| panic!("{source}\n{found:#?}"));
+    finding.fix.as_ref().unwrap_or_else(|| panic!("{}", finding.message))["safe"] == serde_json::Value::Bool(true)
+}
+
+/// The old field key (`SORT(rows, `score`, DESC)`) upgrades, as in 0.16, to
+/// a function reading the field, now by the typed sort of what the field
+/// holds, in one fix; unasked only where no variable hides the field.
 #[test]
-fn the_old_field_key_is_refused_as_the_retired_sort() {
+fn the_old_field_key_upgrades_to_a_function_safe_only_where_no_variable_hides_the_field() {
     let old = old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)");
-    let found = check(&old);
-    let sort = found.iter().find(|d| d.message.contains("`SORT`")).unwrap_or_else(|| panic!("{found:#?}"));
-    assert_eq!(sort.code, "MOV_V5_SPELLING");
-    assert_eq!(sort.message, "the retired spelling `SORT` is replaced by `Number.sort` for a list of numbers, `Text.sort` for a list of text, `Date.sort` for a list of dates or `DateTime.sort` for a list of date and times");
-    assert!(sort.fix.is_none());
+    let fixed = upgraded(&old);
+    assert!(fixed.contains("x = Number.sort(rows, (r) => r.score, { order: \"desc\" })"), "{fixed}");
+    assert_eq!(codes(&fixed), Vec::<String>::new(), "{fixed}");
+    assert!(fix_safe(&old));
+    // An outer `score` was what the old key read: the rewrite reads the field.
+    assert!(!fix_safe(&old_form("  score = 3\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)")));
+    // So was an outer `r`, which the rewrite's parameter would hide.
+    assert!(!fix_safe(&old_form("  r = 3\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`)")));
+    // A name bound elsewhere, out of scope at the sort, changes nothing.
+    assert!(fix_safe(&old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`)\n  if t == \"a\" {\n    score = 1\n  }")));
 }

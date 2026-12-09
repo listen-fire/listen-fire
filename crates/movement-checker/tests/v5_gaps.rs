@@ -112,17 +112,23 @@ fn closure_taking_built_ins_bind_in_v5_order() {
 }
 
 /// The retired `sort` and its tree name `SORT` are the sort of their
-/// members' type (`SORT(xs, DESC)` and the old field key have no fix:
-/// stdlib_per_type, v5_never_sort).
+/// members' type, its older forms written whole (stdlib_per_type,
+/// v5_never_sort).
 #[test]
 fn sort_with_no_key_or_by_itself() {
     same("  x = Text.sort(xs)", "  x = SORT(xs)");
     same("  x = first(Text.sort(xs))", "  x = FIRST(SORT(xs))");
     same("  x = Text.sort(xs, { order: \"desc\" })", "  x = sort(xs, { order: \"desc\" })");
     same("  x = Text.sort(xs, (s) => s, { order: \"desc\" })", "  x = sort(xs, (s) => s, { order: \"desc\" })");
-    // A keyed sort over the old head's connection is untyped until the head
-    // is fixed, so it gets no fix in the same pass (keyed sorts with typed
-    // keys: stdlib_per_type).
+    same("  x = Text.sort(xs, { order: \"desc\" })", "  x = SORT(xs, DESC)");
+    // The old field key over the old head's connection: the upgrade
+    // settles, the head and the key each rewritten.
+    same(
+        "  rows = List.from(crm-[:companies]->)\n  x = Number.sort(rows, (r) => r.score, { order: \"desc\" })",
+        "  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)",
+    );
+    let fixed = upgraded(&old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)"));
+    assert!(fixed.contains("  x = Number.sort(rows, (r) => r.score, { order: \"desc\" })"), "{fixed}");
 }
 
 #[test]

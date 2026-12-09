@@ -1279,8 +1279,8 @@ fn sort_in_another_spelling_is_refused_as_retired() {
         ("  s = Sort(xs)", Some("  s = Number.sort(xs)")),
         ("  s = SORT(ys)", Some("  s = Text.sort(ys)")),
         ("  s = SORT(xs, { order: \"desc\" })", Some("  s = Number.sort(xs, { order: \"desc\" })")),
-        ("  s = SORT(xs, DESC)", None),
-        ("  s = SORTBY(rows, { order: \"desc\" }, (r) => r.score)", None),
+        ("  s = SORT(xs, DESC)", Some("  s = Number.sort(xs, { order: \"desc\" })")),
+        ("  s = SORTBY(rows, { order: \"desc\" }, (r) => r.score)", Some("  s = Number.sort(rows, (r) => r.score, { order: \"desc\" })")),
     ] {
         let found = told(body);
         assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_SPELLING"], "{body}: {found:?}");
@@ -1312,4 +1312,102 @@ fn every_retired_sort_remedy_checks_clean() {
     }
     // `j.items`: one per successor.
     assert_eq!(tried, 4);
+}
+
+/// The older forms of the retired sort (`SORT(xs, DESC)`, the field key
+/// ``SORT(rows, `score`)``, the tree's `SORTBY(rows, settings, f)`) are
+/// upgraded as 0.16 upgraded them, now to the typed sort in one fix: the
+/// whole call, its arguments as the parser writes them, by the sort of the
+/// members' type (or of what the key answers). Safe where the plain rename
+/// is; the message names the whole call.
+#[test]
+fn the_older_sort_forms_are_written_whole_as_the_typed_sort() {
+    for (old, now, safe) in [
+        ("SORT(xs, DESC)", "Number.sort(xs, { order: \"desc\" })", true),
+        ("SORT(ys, asc)", "Text.sort(ys, { order: \"asc\" })", true),
+        ("SORT(ds, DESC)", "Date.sort(ds, { order: \"desc\" })", true),
+        ("SORT(dts, DESC)", "DateTime.sort(dts, { order: \"desc\" })", false),
+        ("SORT(rows, `score`, DESC)", "Number.sort(rows, (r) => r.score, { order: \"desc\" })", true),
+        ("SORT(rows, `Name`)", "Text.sort(rows, (r) => r.Name)", true),
+        ("SORT(rows, Close, ASC)", "Date.sort(rows, (r) => r.Close, { order: \"asc\" })", true),
+        ("SORT(rows, `At`)", "DateTime.sort(rows, (r) => r.At)", false),
+        ("SORTBY(rows, { order: \"desc\" }, (r) => r.score)", "Number.sort(rows, (r) => r.score, { order: \"desc\" })", true),
+        ("SORTBY(rows, (r) => r.Name)", "Text.sort(rows, (r) => r.Name)", true),
+    ] {
+        let body = format!("  s = {old}");
+        let (fixed, fix_safe, message) = respelled(&body);
+        assert_eq!(fixed.as_deref(), Some(format!("  s = {now}").as_str()), "{old}: {message}");
+        assert_eq!(fix_safe, safe, "{old}");
+        assert!(message.contains(&format!("is written `{now}`")), "{old}: {message}");
+        assert!(!message.contains("`sort`") && !message.contains("`sort("), "{message}");
+        assert_eq!(errors(&format!("  s = {now}")), vec![], "{now}");
+        assert_eq!(told(&body).len(), 1, "{body}: {:?}", told(&body));
+    }
+    assert_eq!(
+        respelled("  s = SORT(xs, DESC)").2,
+        "the retired spelling `SORT` of a list of numbers is written `Number.sort(xs, { order: \"desc\" })`"
+    );
+    assert_eq!(
+        respelled("  s = SORT(rows, `score`, DESC)").2,
+        "the retired spelling `SORT` by a key that answers numbers is written `Number.sort(rows, (r) => r.score, { order: \"desc\" })`"
+    );
+}
+
+/// An older field key read an outer variable of its name first, and the
+/// rewrite reads the member's field: the fix is asked where such a name
+/// (or the parameter `r`) is in scope.
+#[test]
+fn the_old_field_key_is_upgraded_unasked_only_where_no_variable_hides_the_field() {
+    assert!(respelled("  s = SORT(rows, `score`, DESC)").1);
+    assert!(!respelled("  score = 3\n  s = SORT(rows, `score`, DESC)").1);
+    assert!(!respelled("  r = 3\n  s = SORT(rows, `score`)").1);
+    assert!(respelled("  s = SORT(rows, `score`)\n  if (t == \"a\") {\n    score = 1\n  }").1);
+}
+
+/// Where the checker cannot type the members or the key, an older form
+/// gets no fix, and each successor's remedy is the whole call in the
+/// current form, which checks clean in the program.
+#[test]
+fn an_older_sort_form_the_checker_cannot_type_prints_whole_calls() {
+    let replaced = "the retired spelling `SORT` is replaced by `Number.sort` for a list of numbers, `Text.sort` for a list of text, `Date.sort` for a list of dates or `DateTime.sort` for a list of date and times";
+    let (fixed, _, message) = respelled("  s = SORT(j.items, DESC)");
+    assert_eq!(fixed, None);
+    assert_eq!(
+        message,
+        format!("{replaced}, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them goes last — for numbers `Number.sort(map(j.items, (x) => Number.parse(x)), {{ order: \"desc\" }})`, for text `Text.sort(map(j.items, (x) => \"${{x}}\"), {{ order: \"desc\" }})`, for dates `Date.sort(map(j.items, (x) => Date.parse(x)), {{ order: \"desc\" }})` or for date and times `DateTime.sort(map(j.items, (x) => DateTime.from(x)), {{ order: \"desc\" }})`")
+    );
+    let remedies = remedies_of(&message);
+    assert_eq!(remedies.len(), 4);
+    for remedy in remedies {
+        assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{remedy}");
+    }
+    let (fixed, _, message) = respelled("  s = SORT(jl, `x`, DESC)");
+    assert_eq!(fixed, None);
+    assert_eq!(
+        message,
+        "the retired spelling `SORT` is replaced by `Number.sort`, `Text.sort`, `Date.sort` or `DateTime.sort`, the sort of what its key answers, and the checker does not know what it answers: convert the key first; a member whose key does not read as the type goes last — for numbers `Number.sort(jl, (r) => Number.parse(r.x), { order: \"desc\" })`, for text `Text.sort(jl, (r) => \"${r.x}\", { order: \"desc\" })`, for dates `Date.sort(jl, (r) => Date.parse(r.x), { order: \"desc\" })` or for date and times `DateTime.sort(jl, (r) => DateTime.from(r.x), { order: \"desc\" })`"
+    );
+    let remedies: Vec<&str> = message.split('`').skip(1).step_by(2).filter(|r| r.contains('(')).collect();
+    assert_eq!(remedies.len(), 4);
+    for remedy in remedies {
+        assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{remedy}");
+    }
+    // Members that are no records, or a field they lack: what replaces it
+    // by name, no call printed.
+    for body in ["  s = SORT(xs, `score`)", "  s = SORT(rows, `nope`)"] {
+        let (fixed, _, message) = respelled(body);
+        assert_eq!((fixed, message.as_str()), (None, replaced), "{body}");
+    }
+}
+
+/// Inside walk brackets an older form is written whole as outside them.
+#[test]
+fn an_older_sort_form_inside_walk_brackets_is_written_whole() {
+    let in_brackets = |call: &str| format!("  s = count(co-[o:Orders WHERE (first({call}) ?? 0) > 3]->)");
+    let body = in_brackets("SORT(o.Scores, DESC)");
+    let d = refused(&body);
+    let fixed = applied(&body, &d);
+    assert_eq!(fixed, in_brackets("Number.sort(o.Scores, { order: \"desc\" })"));
+    assert_eq!(d.fix.as_ref().unwrap()["safe"], true);
+    assert_eq!(errors(&fixed), vec![], "{fixed}");
 }

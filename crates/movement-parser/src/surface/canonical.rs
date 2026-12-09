@@ -319,7 +319,7 @@ impl<'s> Canon<'s> {
             && let Some(row) = table::by_canonical(&name.text).filter(|row| row.retired)
         {
             let written = name.text.clone();
-            self.retired(row, &written, e.at());
+            self.retired_as_old(row, &written, e);
             if let Some(finding) = self.findings.last_mut() {
                 finding.unless_bound = Some(written.clone());
             }
@@ -519,7 +519,7 @@ impl<'s> Canon<'s> {
         // An old spelling: refused with its rewrite.
         if let Some(row) = table::by_canonical(written) {
             if row.retired {
-                self.retired(row, written, at);
+                self.retired_as_old(row, written, e);
                 if self.reads_as_current(row, written, e) {
                     self.rewrite(row, e);
                 }
@@ -562,6 +562,23 @@ impl<'s> Canon<'s> {
     /// knows and rewrites this finding with (`retired_message`).
     fn retired(&mut self, row: &Spelling, written: &str, at: At) {
         self.old_kept(at, table::retired_message(row, written), None, false);
+    }
+
+    /// A retired call that is no current spelling as written: refused by
+    /// name, read as the older language read it. Its fix is the checker's
+    /// (`sort_arguments` writes a sort's arguments for it); an older field
+    /// key read an outer variable of its name first, and that fix reads the
+    /// member's field, the same only where no such variable is in scope (nor
+    /// one the parameter `r` would hide), which the checker decides.
+    fn retired_as_old(&mut self, row: &Spelling, written: &str, e: &MExpr) {
+        self.retired(row, written, e.at());
+        if let MExpr::Call { args, .. } = e
+            && row.canonical.eq_ignore_ascii_case("SORT")
+            && let Some(SortArguments { key: Some(key), .. }) = sort_arguments(args, self.src)
+            && let Some(finding) = self.findings.last_mut()
+        {
+            finding.unsafe_if_bound = vec![key.field.text.clone(), key.param.to_string()];
+        }
     }
 
     /// A current-spelling name written with the old call's arguments (`callback(f(x))`,
@@ -608,33 +625,9 @@ impl<'s> Canon<'s> {
                 Some(Edit { at, text: format!("{}({}, {}, {})", row.current, a(0), a(2), a(1)) }),
             ),
             Shape::ReduceOrder => (format!("`{written}` is written `{}`", row.current), Some(rename)),
-            Shape::SortKey => {
-                let direction = |e: &MExpr| match e {
-                    MExpr::Name { name, .. } if name.text.eq_ignore_ascii_case("ASC") || name.text.eq_ignore_ascii_case("DESC") => {
-                        Some(format!("{{ order: \"{}\" }}", name.text.to_ascii_lowercase()))
-                    }
-                    _ => None,
-                };
-                let values: Vec<&MExpr> = args.iter().map(|a| &a.value).collect();
-                // `/^(ASC|DESC)$/i` last is the direction, as the lowering reads it.
-                let (rest, order) = match values.split_last() {
-                    Some((last, rest)) if !rest.is_empty() && direction(last).is_some() => (rest, direction(last)),
-                    _ => (values.as_slice(), None),
-                };
-                let key = match rest {
-                    [_] => Some(None),
-                    [_, MExpr::Name { name, .. }] => Some(Some(format!("(r) => r.{}", field_source(&name.text)))),
-                    _ => None,
-                };
-                let message = format!("`{written}` is written `{}`, its key a function", row.current);
-                match key {
-                    Some(key) => {
-                        let text = [Some(a(0)), key, order].into_iter().flatten().collect::<Vec<_>>().join(", ");
-                        (message, Some(Edit { at, text: format!("{}({text})", row.current) }))
-                    }
-                    None => (message, None),
-                }
-            }
+            // The retired `sort` alone has this shape: refused by name
+            // (`retired`), its arguments rewritten by `sort_arguments`.
+            Shape::SortKey => (table::retired_message(row, written), None),
             Shape::AiTier if args.len() == 2 => (
                 format!("`{written}` is written `{}`, its tier a setting", row.current),
                 Some(Edit { at, text: format!("{}({}, {{ tier: {} }})", row.current, a(0), a(1)) }),
@@ -682,17 +675,7 @@ impl<'s> Canon<'s> {
             Shape::ExistsWalk => args.first().is_some_and(|arg| is_walk(&arg.value)),
             _ => true,
         };
-        // A sort key read off a bare name read an outer variable of that name
-        // first, and the rewrite reads the member's field: the same only
-        // where no such variable is in scope (nor one the parameter `r`
-        // would hide), which the checker decides.
-        let unsafe_if_bound = match (row.shape, args.get(1).map(|a| &a.value)) {
-            (Shape::SortKey, Some(MExpr::Name { name, .. })) if !name.text.eq_ignore_ascii_case("ASC") && !name.text.eq_ignore_ascii_case("DESC") => {
-                vec![name.text.clone(), "r".to_string()]
-            }
-            _ => Vec::new(),
-        };
-        self.findings.push(Finding { code: SPELLING_CODE, message, at, edits: edit.map(|e| vec![e]), unless_bound: None, safe, unsafe_if_bound });
+        self.findings.push(Finding { code: SPELLING_CODE, message, at, edits: edit.map(|e| vec![e]), unless_bound: None, safe, unsafe_if_bound: Vec::new() });
     }
 
     /// Reads a current-spelling call into the canonical one.
@@ -842,4 +825,75 @@ impl<'s> Canon<'s> {
         }
         SortReading::Plain
     }
+}
+
+/// A call of the tree's `SORT` (the retired `sort`, in any form it is
+/// read from) with its arguments as the typed sorts that replace it take
+/// them (`Number.sort(xs, f, { order })`): what the checker, which knows
+/// which typed sort it is, writes the whole call from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SortArguments<'e> {
+    /// The list, as written.
+    pub list: &'e MExpr,
+    pub list_text: String,
+    /// The older field key (``SORT(rows, `score`)``), as the function that
+    /// reads that field off each member.
+    pub key: Option<FieldKey<'e>>,
+    /// The order, as the settings record the typed sorts take (`{ order:
+    /// "desc" }`), however it was written.
+    pub settings: Option<String>,
+    /// The call as written already takes its arguments so (`sort(xs, {
+    /// order: "desc" })`): renaming its callee writes it.
+    pub as_written: bool,
+}
+
+/// The older field key of a sort: `field` read off each member through
+/// `param` (`(r) => r.score`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldKey<'e> {
+    pub field: &'e Name,
+    pub param: &'static str,
+    /// What the function answers (`r.score`, ``r.`Added At` ``).
+    pub answers: String,
+}
+
+impl SortArguments<'_> {
+    /// The key as a function (`(r) => r.score`).
+    pub fn key_text(&self) -> Option<String> {
+        self.key.as_ref().map(|k| format!("({}) => {}", k.param, k.answers))
+    }
+
+    /// The call `sort(…)` with these arguments.
+    pub fn call(&self, sort: &str) -> String {
+        let each = [Some(self.list_text.clone()), self.key_text(), self.settings.clone()];
+        format!("{sort}({})", each.into_iter().flatten().collect::<Vec<_>>().join(", "))
+    }
+}
+
+/// `SORT(…)`'s arguments, `args` as the tree holds them: an order last,
+/// `ASC` or `DESC` (`/^(ASC|DESC)$/i`, as the lowering reads it), and a
+/// bare name before it the older field key. `None` where they are no sort's
+/// (`SORT(xs, 1)`).
+pub fn sort_arguments<'e>(args: &'e [CallArg], src: &Utf16) -> Option<SortArguments<'e>> {
+    let text = |e: &MExpr| src.text(e.at().start, e.at().end);
+    let direction = |e: &MExpr| match e {
+        MExpr::Name { name, .. } if name.text.eq_ignore_ascii_case("ASC") || name.text.eq_ignore_ascii_case("DESC") => Some(name.text.to_ascii_lowercase()),
+        _ => None,
+    };
+    let values: Vec<&MExpr> = args.iter().map(|a| &a.value).collect();
+    let (rest, order) = match values.split_last() {
+        Some((last, rest)) if !rest.is_empty() && direction(last).is_some() => (rest, Some(*last)),
+        _ => (values.as_slice(), None),
+    };
+    let (list, key) = match rest {
+        [list] => (*list, None),
+        [list, MExpr::Name { name, .. }] => (*list, Some(FieldKey { field: name, param: "r", answers: format!("r.{}", field_source(&name.text)) })),
+        _ => return None,
+    };
+    // `sort(xs, { order: "desc" })` reads into the tree's `DESC` at the
+    // text `"desc"`: only the older order is written as the word.
+    let order = order.and_then(|o| direction(o).map(|d| (text(o).trim().eq_ignore_ascii_case(&d), d)));
+    let older_order = order.as_ref().is_some_and(|(older, _)| *older);
+    let settings = order.map(|(_, d)| format!("{{ order: \"{d}\" }}"));
+    Some(SortArguments { list, list_text: text(list).trim().to_string(), as_written: key.is_none() && !older_order, key, settings })
 }

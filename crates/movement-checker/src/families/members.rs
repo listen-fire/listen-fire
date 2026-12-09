@@ -116,13 +116,16 @@ pub struct Conversion {
     /// The function ranks the members (a sort): one that does not read as
     /// its type goes last, where a fold skips it.
     pub ranks: bool,
+    /// The arguments after the list, as `call` takes them (a sort's
+    /// settings, `{ order: "desc" }`).
+    pub then: Option<String>,
 }
 
 impl Conversion {
     /// To `takes`, handed to `call` (a function's spelling, which says
     /// whether it ranks the members).
     pub fn to(takes: MemberType, call: Option<String>) -> Self {
-        Conversion { takes, ranks: false, call }.ranked_if(None)
+        Conversion { takes, ranks: false, call, then: None }.ranked_if(None)
     }
 
     /// Ranked where `function` (or the call) is a typed sort.
@@ -191,7 +194,8 @@ fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
             Some(parse) => format!("map({xs}, (x) => {parse}(x))"),
             None => format!("map({xs}, (x) => \"${{x}}\")"),
         };
-        conversion.call.as_ref().map_or_else(|| converted.clone(), |call| format!("{call}({converted})"))
+        let then = conversion.then.as_ref().map(|then| format!(", {then}")).unwrap_or_default();
+        conversion.call.as_ref().map_or_else(|| converted.clone(), |call| format!("{call}({converted}{then})"))
     };
     let fate = |c: &Conversion| if c.ranks { "goes last" } else { "is skipped" };
     match each {
@@ -248,6 +252,16 @@ impl WrittenSort<'_> {
         match self.settings {
             Some(settings) => format!("{sort}({}, {key}, {settings})", self.list),
             None => format!("{sort}({}, {key})", self.list),
+        }
+    }
+
+    /// The call by `sort`, its key as written: `None` where the key is not
+    /// written as one call can be rewritten from.
+    pub fn by(&self, sort: &str) -> Option<String> {
+        match self.key {
+            WrittenKey::Closure { param, answers } => Some(self.call(sort, &format!("({param}) => {answers}"))),
+            WrittenKey::Named(name) => Some(self.call(sort, name)),
+            WrittenKey::Other => None,
         }
     }
 
@@ -329,11 +343,7 @@ pub fn key_explained(answers: &Members, takes: &[MemberType], written: Option<&W
     let (of, takes) = (*of, *takes);
     let Some(sibling) = movement_parser::surface::table::sibling(movement_parser::surface::table::typed_sort_of(takes).plain, of) else { return what };
     let sibling = movement_parser::surface::table::spell(sibling);
-    let whole = written.and_then(|w| match w.key {
-        WrittenKey::Closure { param, answers } => Some(w.call(&sibling, &format!("({param}) => {answers}"))),
-        WrittenKey::Named(name) => Some(w.call(&sibling, name)),
-        WrittenKey::Other => None,
-    });
+    let whole = written.and_then(|w| w.by(&sibling));
     let Some(whole) = whole else { return format!("{what}; `{sibling}` ranks by {}", of.plural()) };
     // Text the key answers is converted to what the sort ranks by.
     let converted = written.filter(|_| of == MemberType::Text && parse_of(takes).is_some()).and_then(|w| w.converted(takes));

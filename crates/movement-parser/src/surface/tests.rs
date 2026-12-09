@@ -201,6 +201,40 @@ fn sort_by_a_function_key() {
         assert!(found[0].edits.is_none(), "{old}");
     }
     assert_eq!(lowered("SORT(rows, `score`, DESC)")["orderBy"]["propertyTypeId"], "score");
+    // The old field key: a function reading the field, its rewrite the
+    // same only where no variable hides the field (`unsafe_if_bound`).
+    let old = findings("SORT(rows, `score`, DESC)");
+    assert_eq!(old[0].unsafe_if_bound, vec!["score".to_string(), "r".to_string()]);
+    assert!(findings("SORT(xs, DESC)")[0].unsafe_if_bound.is_empty());
+}
+
+/// The retired sort's arguments as the typed sorts take them, from the
+/// tree it is read into: the checker writes the whole call from these and
+/// the typed sort's name (the tests of `listen-fire upgrade`).
+#[test]
+fn a_retired_sort_writes_its_arguments_as_the_typed_sorts_take_them() {
+    for (written, args, as_written) in [
+        ("SORT(rows, `score`, DESC)", "rows, (r) => r.score, { order: \"desc\" }", false),
+        ("SORT(rows, `Added At`)", "rows, (r) => r.`Added At`", false),
+        ("SORT(xs, DESC)", "xs, { order: \"desc\" }", false),
+        ("SORT(xs, asc)", "xs, { order: \"asc\" }", false),
+        ("SORT(xs)", "xs", true),
+        ("sort(xs)", "xs", true),
+        ("sort(xs, { order: \"desc\" })", "xs, { order: \"desc\" }", true),
+        ("SORT(xs, { order: \"desc\" })", "xs, { order: \"desc\" }", true),
+    ] {
+        let src = Utf16::new(written);
+        let mut tree = crate::expr::parse_expression_raw(written).unwrap();
+        canonicalize(&mut tree, &src);
+        let crate::tree::MExpr::Call { args: tree_args, .. } = &tree else { panic!("{written}") };
+        let read = super::canonical::sort_arguments(tree_args, &src).unwrap_or_else(|| panic!("{written}"));
+        assert_eq!(read.call("Number.sort"), format!("Number.sort({args})"), "{written}");
+        assert_eq!(read.as_written, as_written, "{written}");
+    }
+    let src = Utf16::new("SORT(xs, 1)");
+    let tree = crate::expr::parse_expression_raw("SORT(xs, 1)").unwrap();
+    let crate::tree::MExpr::Call { args, .. } = &tree else { panic!() };
+    assert_eq!(super::canonical::sort_arguments(args, &src), None);
 }
 
 #[test]

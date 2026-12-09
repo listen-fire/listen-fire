@@ -992,16 +992,27 @@ fn arm_of(arg: &CallArg, spelling: &str) -> Result<ArmExpression, String> {
     }
 }
 
-/// `collectionReading`: `MAP(xs, f)` and its kin, the arguments in the
-/// places the op reads them.
-/// A call's name as its author wrote it (`sort`, where the tree reads
-/// `SORTBY`): the text its positional reading starts with, up to its
-/// arguments.
-fn written_callee(call: &CallStatement) -> Option<&str> {
-    let raw = call.expression.as_ref()?.raw.as_str();
-    raw.split_once('(').map(|(callee, _)| callee).filter(|callee| !callee.is_empty() && !callee.contains(char::is_whitespace))
+/// A call as its author wrote it: its callee's name (`sort`, where the
+/// tree reads `SORTBY`), and where its callee and the whole call are in the
+/// file, read off the parser's tree of the call's text and placed as every
+/// fix is (`TreeAt::extent_of`).
+pub struct WrittenCall {
+    pub callee: String,
+    pub callee_at: Span,
+    pub at: Span,
 }
 
+fn written_call(call: &CallStatement) -> Option<WrittenCall> {
+    let slot = call.expression.as_ref()?;
+    let tree = movement_parser::expr::parse_expression_raw(&slot.raw).ok()?;
+    let MExpr::Call { callee, at, .. } = &tree else { return None };
+    let src = movement_parser::util::utf16::Utf16::new(&slot.raw);
+    let place = TreeAt::Slot(slot);
+    Some(WrittenCall { callee: src.text(callee.at().start, callee.at().end), callee_at: place.extent_of(callee.at())?, at: place.extent_of(*at)? })
+}
+
+/// `collectionReading`: `MAP(xs, f)` and its kin, the arguments in the
+/// places the op reads them.
 fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
     let spelling = &call.callee;
     let compare = movement_parser::surface::table::keyed_sort(builtin.name);
@@ -1095,7 +1106,7 @@ impl Checker<'_> {
                 self.check_call(call, scope);
             }
             CallReading::Collection(collection) => {
-                self.check_collection_op(&collection, scope, written_callee(call));
+                self.check_collection_op(&collection, scope, written_call(call).as_ref());
             }
             CallReading::Refused { code, message, span } => self.report(code, message, span),
             CallReading::Value(expr) => self.check_expr_slot(&expr, scope),
@@ -1124,7 +1135,7 @@ impl Checker<'_> {
             }
             CallReading::Value(expr) => self.check_expr_slot(&expr, scope),
             CallReading::Collection(collection) => {
-                let (returned, arms_each_return) = self.check_collection_op_arms(&collection, scope, written_callee(call));
+                let (returned, arms_each_return) = self.check_collection_op_arms(&collection, scope, written_call(call).as_ref());
                 return crate::checker::Bound { returned: Some(returned), arms_each_return, ..Default::default() };
             }
             CallReading::Members(members) => {

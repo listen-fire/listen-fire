@@ -310,13 +310,19 @@ impl Checker<'_> {
     /// marked safe where a name it must not meet is in scope (`note_sort_key`).
     pub fn settled_spelling(&self, finding: &SpellingFinding, path: Option<&str>) -> SpellingFinding {
         let mut finding = finding.clone();
-        if !finding.unsafe_if_bound.is_empty()
-            && self.bound_sort_keys.borrow().contains(&(path.map(str::to_string), finding.span.start.line, finding.span.start.col))
+        if self.binds_what_a_fix_must_not_meet(&finding, path)
             && let Some(fix) = &mut finding.fix
         {
             fix.safe = false;
         }
         finding
+    }
+
+    /// Whether a name the finding's fix must not meet is in scope at it
+    /// (`note_sort_key`): its fix, the parser's or the checker's, is then not
+    /// applied unasked.
+    pub fn binds_what_a_fix_must_not_meet(&self, finding: &SpellingFinding, path: Option<&str>) -> bool {
+        !finding.unsafe_if_bound.is_empty() && self.bound_sort_keys.borrow().contains(&(path.map(str::to_string), finding.span.start.line, finding.span.start.col))
     }
 
     /// Whether a spelling finding of the file at `path` (none for the root)
