@@ -283,8 +283,8 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
   }
 });
 
-test('--connect-with is refused by name without --live', () => {
+test('--connect-with is refused by name without --live, as the kit\'s own error', () => {
   const ran = kit(['--connect-with', "{ base: 'x' }"]);
-  assert.equal(ran.code, 1, ran.out);
-  assert.match(ran.out, /--connect-with goes with --live/);
+  assert.equal(ran.code, 2, ran.out);
+  assert.match(ran.out, /the kit's own error, not a verdict on the module: --connect-with goes with --live/);
 });

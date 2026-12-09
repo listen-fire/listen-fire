@@ -40,6 +40,30 @@ pub struct KitOptions {
 
 const FAKE_STARTS_WITHIN: Duration = Duration::from_secs(30);
 
+/// Why the kit stopped before it could judge every pass.
+#[derive(Debug)]
+pub enum Stop {
+    /// The module, its fake or its facts failed: exit 1, as a judged failure does.
+    Module(String),
+    /// The kit's own trouble, or a wrong use of it: exit 2, which is no verdict on the module.
+    Kit(String),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Stop {
+        Stop::Module(why)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(why: &str) -> Stop {
+        Stop::Module(why.to_string())
+    }
+}
+
+/// The exit codes: 0 no failure; 1 the module, its fake or its facts failed; 2 the kit's own trouble or a wrong use.
+const KIT_TROUBLE: i32 = 2;
+
 /// What every run of a program needs: the module's facts, the proxy it reaches its vendor through, and the project it runs in.
 struct Bench<'a> {
     facts: &'a Facts,
@@ -51,7 +75,7 @@ impl Bench<'_> {
     /// On a freshly started fake, so record ids repeat between runs; the proxy forgets what it has broken, so each run is troubled afresh.
     /// A module that signs in with OAuth signs in again first: the fresh fake knows none of the tokens an earlier one issued.
     /// A sign in that fails is the kit's own error, not the module's behaviour, so it stops the kit instead of becoming a run.
-    async fn run(&self, program: &str, trouble: Option<Trouble>) -> Result<ProgramRun, String> {
+    async fn run(&self, program: &str, trouble: Option<Trouble>) -> Result<ProgramRun, Stop> {
         let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
         let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
             Ok(fake) => fake,
@@ -62,18 +86,23 @@ impl Bench<'_> {
             self.proxy.trouble(None);
             let signed_in = tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await;
             self.proxy.take();
-            if let Err(why) = signed_in {
+            if let Err(stop) = signed_in {
                 fake.stop().await;
-                return Err(format!("the kit could not sign in again on a fresh fake: {why}"));
+                return Err(match stop {
+                    Stop::Module(why) => Stop::Module(format!("the kit could not sign in again on a fresh fake: {why}")),
+                    Stop::Kit(why) => Stop::Kit(why),
+                });
             }
         }
         self.proxy.trouble(trouble);
         let result = tool::run_program(self.tool, program).await;
         let exchanges = self.proxy.take();
         fake.stop().await;
+        if let Err(NoRun::Kit(why)) = result {
+            return Err(Stop::Kit(why));
+        }
         Ok(ran(result, exchanges))
     }
-
 }
 
 /// A run the kit could not read back is that program's failure in this pass; the kit goes on.
@@ -107,22 +136,22 @@ fn program_report(facts: &Facts, pass: Pass, clean: &ProgramRun, run: &ProgramRu
     }
 }
 
-async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, String> {
+async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, Stop> {
     let module = connect.module;
     let shown = tool.run(&["modules", "show", module, "--json"], &[], Duration::from_secs(120)).await?;
     let show = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", shown.out, shown.err))))?;
     if show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) != Some("account") {
-        return programs::read_plan_of_module(&show);
+        return Ok(programs::read_plan_of_module(&show)?);
     }
     if connect.with.is_some() {
         let stand_in = tool.dir().join("movements").join(format!("{}.mvt", programs::READ_FUNCTION));
-        std::fs::write(&stand_in, programs::connection_program(connect)).map_err(|e| format!("cannot write {}: {e}", stand_in.display()))?;
+        std::fs::write(&stand_in, programs::connection_program(connect)).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", stand_in.display())))?;
     }
     let catalog = tool.run(&["catalog", "--json"], &[], Duration::from_secs(120)).await?;
     let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", catalog.out, catalog.err))))?;
-    let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&format!("{}{}", catalog.out, catalog.err)))) };
+    let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&format!("{}{}", catalog.out, catalog.err))).into()) };
     let adapter = adapters.iter().find(|(_, entry)| entry.get("package").and_then(Js::as_str) == Some(module)).map(|(name, _)| name.clone()).ok_or_else(|| format!("the catalog has no connection of {module}"))?;
-    programs::read_plan_of_catalog(&snapshot, &adapter)
+    Ok(programs::read_plan_of_catalog(&snapshot, &adapter)?)
 }
 
 struct InPlace<'a> {
@@ -135,10 +164,10 @@ struct InPlace<'a> {
 }
 
 /// The read program, and unless `only_reads` the author's write programs, in the project, checked; the functions to run, reads first.
-async fn programs_in_place(tool: &Tool, in_place: &InPlace<'_>) -> Result<Vec<String>, String> {
+async fn programs_in_place(tool: &Tool, in_place: &InPlace<'_>) -> Result<Vec<String>, Stop> {
     let facts = in_place.facts;
     let movements = tool.dir().join("movements");
-    let write = |name: &str, source: &str| std::fs::write(movements.join(format!("{name}.mvt")), source).map_err(|e| format!("cannot write the program {name}: {e}"));
+    let write = |name: &str, source: &str| std::fs::write(movements.join(format!("{name}.mvt")), source).map_err(|e| Stop::Kit(format!("cannot write the program {name}: {e}")));
     write(programs::READ_FUNCTION, &programs::read_program(in_place.plan, &ConnectLine { module: &facts.module, with: in_place.connect_with }))?;
     let mut functions = vec![programs::READ_FUNCTION.to_string()];
     let writes = if in_place.only_reads { Vec::new() } else { programs::write_programs(&facts.writes)? };
@@ -151,11 +180,11 @@ async fn programs_in_place(tool: &Tool, in_place: &InPlace<'_>) -> Result<Vec<St
         let failing: Vec<&str> = functions.iter().map(String::as_str).filter(|f| checked.out.contains(&format!("{f}.mvt:")) || checked.err.contains(&format!("{f}.mvt:"))).collect();
         // In live mode the read program is written from the account's own catalog, so what check printed can name its tables.
         let said = tool.detail(&format!("{}{}", checked.out, checked.err));
-        return Err(match failing.as_slice() {
+        return Err(Stop::Module(match failing.as_slice() {
             [] => format!("listen-fire check failed in the kit's project:\n{said}"),
             [one] => format!("the program {one} does not check ({}):\n{said}", whose(one, facts)),
             many => format!("the programs {} do not check ({} is the kit's own; the others come from {}):\n{said}", many.join(", "), programs::READ_FUNCTION, facts.writes.display()),
-        });
+        }));
     }
     Ok(functions)
 }
@@ -183,26 +212,44 @@ fn classify_of(facts: &Facts) -> Classify {
     }
 }
 
+/// A module's failure goes back as an error, which exits 1; the kit's own trouble is said here and exits 2.
 pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> {
-    refused_without_live(options)?;
-    let facts = facts::facts_of(module)?;
+    match stopped_or_done(module, options).await {
+        Ok(code) => Ok(code),
+        Err(Stop::Module(why)) => Err(why),
+        Err(Stop::Kit(why)) => {
+            let said = format!("the kit's own error, not a verdict on the module: {why}");
+            if options.json {
+                println!("{}", Js::Obj(crate::obj! { "error" => Js::str(&said) }).to_json());
+            } else {
+                eprintln!("listen-fire: {said}");
+            }
+            Ok(KIT_TROUBLE)
+        }
+    }
+}
+
+async fn stopped_or_done(module: &str, options: &KitOptions) -> Result<i32, Stop> {
+    refused_without_live(options).map_err(Stop::Kit)?;
+    let folder = crate::externals::bundled_module(module).ok_or_else(|| Stop::Kit(format!("{module} is not a module bundled with this listen-fire, so it has no test kit facts to read")))?;
+    let facts = facts::facts_in(module, std::path::Path::new(&folder))?;
     if options.live {
         return live(module, facts, options).await;
     }
     // A fake leads its own process group, so Ctrl-C at the terminal never reaches it: the kit stops it as it stops itself.
     tokio::select! {
         tested = tested(module, facts, options) => tested,
-        _ = tokio::signal::ctrl_c() => Err("stopped".into()),
+        _ = tokio::signal::ctrl_c() => Err(Stop::Kit("stopped".into())),
     }
 }
 
-async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, String> {
+async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
     // A description the module declares stays what the fake rests on; the recorded shapes serve only where there is none.
     let recorded = if facts.description.is_none() { Shapes::read(&facts.folder)? } else { None };
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
     let classify = classify_of(&facts);
     let exempt = classify.exempt.clone();
-    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await?;
+    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project()?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
     let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
@@ -264,7 +311,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
         messages,
         passes,
     };
-    std::fs::write(&written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| format!("cannot write {}: {e}", written_to.display()))?;
+    std::fs::write(&written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", written_to.display())))?;
     if options.json {
         println!("{}", report.to_json().to_json());
     } else {
@@ -305,9 +352,9 @@ fn connect_argument(declared: Option<&str>, options: &KitOptions) -> Result<Opti
 
 /// The paths the read program asks of the module's own fake, the fake's printed path prefix taken off: the only path words a live recording keeps.
 /// It runs as a normal clean run does, with the module's declared answers and none of the person's.
-async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, String> {
+async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, Stop> {
     let fake = start_fake(facts, FAKE_STARTS_WITHIN).await?;
-    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await?;
+    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project()?;
     tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
     let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
@@ -317,18 +364,18 @@ async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, String> 
     proxy.take();
     let run = Bench { facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await?;
     if let Err(no_run) = &run.result {
-        return Err(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why()));
+        return Err(Stop::Module(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why())));
     }
     Ok(run.exchanges.iter().map(|e| description::segment_prefix_removed(&e.path, &fake_path).unwrap_or(&e.path).to_string()).collect())
 }
 
 /// `--live`: one read of the person's real account, through a proxy that passes no write on. Only the shapes of the answers are kept.
-async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, String> {
-    let connect_with = connect_argument(facts.connect_with.as_deref(), options)?;
-    let origin = vendor_origin(&facts, options)?;
+async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
+    let connect_with = connect_argument(facts.connect_with.as_deref(), options).map_err(Stop::Kit)?;
+    let origin = vendor_origin(&facts, options).map_err(Stop::Kit)?;
     // A module's sign in addresses are absolute (`credentials.oauth2.tokenUrl`) and live mode does not move them, so the token exchange goes straight to the vendor, never through this proxy: no write is passed on.
     let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new(), token_exchange: None };
-    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await?;
+    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
     proxy.reads_only(true);
     // The project holds the person's credential; it is removed when this ends, by an error and by Ctrl-C too.
     let tool = Tool::in_temp_project()?.withholding_output();
@@ -339,11 +386,11 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     };
     let (answers, count) = tokio::select! {
         recorded = recording => recorded?,
-        _ = tokio::signal::ctrl_c() => return Err("stopped; the temporary project that held your credential was removed".into()),
+        _ = tokio::signal::ctrl_c() => return Err(Stop::Kit("stopped; the temporary project that held your credential was removed".into())),
     };
     drop(tool);
     let written_to = facts.folder.join(shapes::FILE_NAME);
-    Shapes { recorded_at: jiff::Timestamp::now().to_string(), answers }.write(&facts.folder)?;
+    Shapes { recorded_at: jiff::Timestamp::now().to_string(), answers }.write(&facts.folder).map_err(Stop::Kit)?;
     let reminder = "Read the file before you commit it: its field names and path words come from your account.";
     if options.json {
         println!("{}", crate::json::Js::Obj(crate::obj! { "module" => Js::str(module), "answers" => Js::Num(count.into()), "writtenTo" => Js::str(&written_to.display().to_string()) }).to_json());
@@ -366,7 +413,7 @@ struct Account<'a> {
     connect_with: Option<&'a str>,
 }
 
-async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(std::collections::BTreeMap<String, shapes::Shape>, usize), String> {
+async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(std::collections::BTreeMap<String, shapes::Shape>, usize), Stop> {
     let Account { module, facts, options, proxy, origin, tool, connect_with } = *account;
     tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
     let plan = read_plan(tool, &ConnectLine { module, with: connect_with }).await?;
@@ -376,16 +423,20 @@ async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(
     let exchanges = proxy.take();
     let refused = proxy.refused();
     if !refused.is_empty() {
-        return Err(refusal_text(&refused));
+        return Err(Stop::Module(refusal_text(&refused)));
     }
-    let result = ran.map_err(|no_run| no_run.why().to_string())?;
+    let result = ran.map_err(|no_run| match no_run {
+        NoRun::Kit(why) => Stop::Kit(why),
+        NoRun::BeforeStart { .. } | NoRun::Unreadable(_) => Stop::Module(no_run.why().to_string()),
+    })?;
     let (answers, count) = shapes::recorded(&exchanges, fake_paths);
+    // An address the kit cannot reach is where the person pointed it, not the module's doing.
     if count == 0 && exchanges.iter().any(|e| matches!(e.answer, proxy::Answered::Unreachable { .. })) {
-        return Err(format!("could not reach the vendor at {}", shown_address(origin)));
+        return Err(Stop::Kit(format!("could not reach the vendor at {}", shown_address(origin))));
     }
     if count == 0 {
         let seen = seen_text(&exchanges);
-        return Err(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status));
+        return Err(Stop::Module(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status)));
     }
     Ok((answers, count))
 }
@@ -620,7 +671,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn a_sign_in_that_fails_on_a_fresh_fake_is_the_kits_own_error_and_no_program_runs() {
+    async fn a_sign_in_that_fails_on_a_fresh_fake_stops_the_kit_as_the_modules_failure_and_no_program_runs() {
         use std::os::unix::fs::PermissionsExt;
         tokio::task::LocalSet::new()
             .run_until(async {
@@ -640,7 +691,7 @@ mod tests {
                 std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
                 let tool = Tool::of(exe, project);
 
-                let said = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await.err().expect("a sign in that fails stops the kit");
+                let Some(Stop::Module(said)) = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await.err() else { panic!("a sign in that fails stops the kit, as the module's failure") };
                 assert!(said.starts_with("the kit could not sign in again on a fresh fake: "), "{said}");
                 assert!(said.contains("the token exchange was refused"), "{said}");
                 assert!(!said.contains("FAIL") && !said.contains("kit_reads"), "{said}");
@@ -669,14 +720,14 @@ mod tests {
         let in_place = InPlace { facts: &facts, plan: &plan, connect_with: None, only_reads: true };
 
         let live = Tool::of(exe.clone(), project.clone()).withholding_output();
-        let said = programs_in_place(&live, &in_place).await.unwrap_err();
+        let Err(Stop::Module(said)) = programs_in_place(&live, &in_place).await else { panic!("a program that does not check is the module's failure") };
         assert!(said.starts_with("the program kit_reads does not check"), "{said}");
         assert!(!said.contains("Pipeline Tracker"), "{said}");
         drop(live);
 
         std::fs::create_dir_all(project.join("movements")).unwrap();
         let normal = Tool::of(exe, project);
-        assert!(programs_in_place(&normal, &in_place).await.unwrap_err().contains("Pipeline Tracker"));
+        assert!(matches!(programs_in_place(&normal, &in_place).await, Err(Stop::Module(said)) if said.contains("Pipeline Tracker")));
         drop(normal);
         let _ = std::fs::remove_dir_all(&root);
     }

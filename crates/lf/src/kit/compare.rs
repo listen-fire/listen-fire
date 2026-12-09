@@ -22,6 +22,8 @@ pub enum NoRun {
     BeforeStart { error: String, took: Duration, said: String },
     /// It never started, printed no JSON, ran past its limit, or could not be read back.
     Unreadable(String),
+    /// The kit could not start its own `listen-fire`: never judged, it stops the kit.
+    Kit(String),
 }
 
 impl NoRun {
@@ -29,7 +31,7 @@ impl NoRun {
     pub fn why(&self) -> &str {
         match self {
             NoRun::BeforeStart { said, .. } => said,
-            NoRun::Unreadable(why) => why,
+            NoRun::Unreadable(why) | NoRun::Kit(why) => why,
         }
     }
 }
@@ -37,6 +39,15 @@ impl NoRun {
 impl From<String> for NoRun {
     fn from(why: String) -> NoRun {
         NoRun::Unreadable(why)
+    }
+}
+
+impl From<super::Stop> for NoRun {
+    fn from(stop: super::Stop) -> NoRun {
+        match stop {
+            super::Stop::Module(why) => NoRun::Unreadable(why),
+            super::Stop::Kit(why) => NoRun::Kit(why),
+        }
     }
 }
 

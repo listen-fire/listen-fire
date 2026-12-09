@@ -163,7 +163,11 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 
 ## `listen-fire modules test <module> --json`
 
-This runs the module test kit and prints its report, the same document it writes to `kit-report.json` in the module's folder. It exits 1 when the report has any failure.
+This runs the module test kit and prints its report, the same document it writes to `kit-report.json` in the module's folder. It exits with one of three codes:
+
+- 0: the report has no failure.
+- 1: the module, its fake or its facts failed. This is a report with a failure, or a stop before any report: the fake did not start, a write program does not check, `lf.kit` is not valid, `modules show` failed for the module, or the module could not sign in on its fake. It prints `{"error"}` for a stop.
+- 2: the kit's own trouble, or a wrong use of it. Its proxy could not start, its temporary project could not be made, a flag was used wrongly (such as `--connect-with` without `--live`), it could not start its own `listen-fire`, or it was interrupted. It prints `{"error"}`, and the error starts `the kit's own error, not a verdict on the module`.
 
 ```json
 { "module": "@lf/kit-fixture", "listenFire": "…", "ok": true, "failureCount": 0,
@@ -195,7 +199,7 @@ This runs the module test kit and prints its report, the same document it writes
 
 ## `listen-fire modules test <module> --live --json`
 
-This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` rests on that file when the module declares no description of the vendor. Only the JSON goes to stdout: the questions about your account, and the reminder to read the file before you commit it, go to stderr.
+This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` rests on that file when the module declares no description of the vendor. Its exit codes are those of `modules test`; a vendor address the kit cannot reach exits 2. Only the JSON goes to stdout: the questions about your account, and the reminder to read the file before you commit it, go to stderr.
 
 ## `listen-fire credential list --json`
 

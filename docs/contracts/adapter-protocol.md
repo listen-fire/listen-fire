@@ -2210,7 +2210,13 @@ It starts your module's fake, the small server that stands in for the vendor. It
 - The run reads every collection, follows every link and makes every kind of record the module can make.
 - The module behaves when the vendor's answers go wrong. The kit breaks the answers one way at a time, and judges the module by what reaches the vendor.
 
-It prints a short report, and writes the same report as `kit-report.json` in the module's folder ([the format](../lf-json.md#listen-fire-modules-test-module---json)). It exits 1 when anything failed. The command needs the full `listen-fire`: the light build refuses it by name.
+It prints a short report, and writes the same report as `kit-report.json` in the module's folder ([the format](../lf-json.md#listen-fire-modules-test-module---json)). It exits with one of three codes:
+
+- 0: nothing failed.
+- 1: the module, its fake or its facts failed. This covers a failure in the report, and a stop before any report: the fake does not start, a write program does not check, `lf.kit` is not valid, or the module cannot sign in on its fake.
+- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`. The error starts `the kit's own error, not a verdict on the module`.
+
+The command needs the full `listen-fire`: the light build refuses it by name.
 
 The module must be an `@lf/` module in the modules folder `listen-fire` ships with. Point `LF_MODULES_DIR` at another folder of modules to test your own. A module that is not in that folder has nothing for the kit to read.
 

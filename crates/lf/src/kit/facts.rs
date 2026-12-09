@@ -75,11 +75,6 @@ impl RequestPattern {
 
 const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings"];
 
-pub fn facts_of(module: &str) -> Result<Facts, String> {
-    let folder = crate::externals::bundled_module(module).ok_or_else(|| format!("{module} is not a module bundled with this listen-fire, so it has no test kit facts to read"))?;
-    facts_in(module, Path::new(&folder))
-}
-
 pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
     let manifest_path = folder.join("package.json");
     let text = std::fs::read_to_string(&manifest_path).map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;

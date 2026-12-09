@@ -9,6 +9,7 @@ use tokio::process::{Child, Command};
 
 use super::compare::{NoRun, RunResult};
 use super::facts::Facts;
+use super::Stop;
 use crate::http_out::{send, Outgoing};
 use crate::json::Js;
 
@@ -81,17 +82,21 @@ impl Drop for Tool {
 }
 
 /// Killed when dropped: a module host it started notices its input close and exits too.
-fn spawned(command: &mut Command) -> Result<Child, String> {
-    command.kill_on_drop(true).spawn().map_err(|e| format!("cannot start listen-fire: {e}"))
+fn spawned(command: &mut Command) -> Result<Child, Stop> {
+    command.kill_on_drop(true).spawn().map_err(|e| Stop::Kit(format!("cannot start listen-fire: {e}")))
+}
+
+fn piped<T>(pipe: Option<T>, what: &str) -> Result<T, Stop> {
+    pipe.ok_or_else(|| Stop::Kit(format!("listen-fire has no {what}")))
 }
 
 impl Tool {
     /// This same binary, in a new empty folder that is removed when the tool is dropped.
-    pub fn in_temp_project() -> Result<Tool, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot find this listen-fire: {e}"))?;
+    pub fn in_temp_project() -> Result<Tool, Stop> {
+        let exe = std::env::current_exe().map_err(|e| Stop::Kit(format!("cannot find this listen-fire: {e}")))?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let dir = std::env::temp_dir().join(format!("lf-kit-{}-{stamp}", std::process::id()));
-        private_folder(&dir)?;
+        private_folder(&dir).map_err(Stop::Kit)?;
         Ok(Tool { exe, dir, withholding: false })
     }
 
@@ -132,21 +137,22 @@ impl Tool {
     }
 
     /// `init`, and the secrets file every later command is pointed at.
-    async fn init(&self) -> Result<(), String> {
+    async fn init(&self) -> Result<(), Stop> {
         self.must(&["init"], &[]).await?;
         let _ = std::fs::remove_file(self.dir.join("movements/hello.mvt"));
         let secrets = self.secrets_file();
-        std::fs::create_dir_all(self.dir.join(".lf")).map_err(|e| format!("cannot make {}: {e}", self.dir.join(".lf").display()))?;
-        crate::secret_stores::write_staged(&secrets, "secrets", "# The module test kit's own; removed with its project.\n")
+        std::fs::create_dir_all(self.dir.join(".lf")).map_err(|e| Stop::Kit(format!("cannot make {}: {e}", self.dir.join(".lf").display())))?;
+        crate::secret_stores::write_staged(&secrets, "secrets", "# The module test kit's own; removed with its project.\n").map_err(Stop::Kit)
     }
 
     /// `listen-fire <args>` with `answers` on stdin, one per line; killed past `limit`.
-    pub async fn run(&self, args: &[&str], answers: &[String], limit: Duration) -> Result<Ran, String> {
+    /// A command that runs past `limit` is the module's or its fake's doing; one that cannot be started is the kit's own trouble.
+    pub async fn run(&self, args: &[&str], answers: &[String], limit: Duration) -> Result<Ran, Stop> {
         let mut child = spawned(&mut self.command(args))?;
-        let mut stdin = child.stdin.take().ok_or("listen-fire has no input")?;
+        let mut stdin = piped(child.stdin.take(), "input")?;
         let typed: String = answers.iter().map(|a| format!("{a}\n")).collect();
-        let mut stdout = child.stdout.take().ok_or("listen-fire has no output")?;
-        let mut stderr = child.stderr.take().ok_or("listen-fire has no error output")?;
+        let mut stdout = piped(child.stdout.take(), "output")?;
+        let mut stderr = piped(child.stderr.take(), "error output")?;
         let finished = async {
             // A command that asks nothing may exit before reading its input.
             let _ = stdin.write_all(typed.as_bytes()).await;
@@ -157,23 +163,24 @@ impl Tool {
             let status = child.wait().await.map_err(|e| e.to_string())?;
             Ok::<_, String>(Ran { code: status.code().unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err: String::from_utf8_lossy(&err).into_owned() })
         };
-        tokio::time::timeout(limit, finished).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish within {} s", shown(args, self.withholding), limit.as_secs())))
+        let ran = tokio::time::timeout(limit, finished).await.map_err(|_| format!("listen-fire {} did not finish within {} s", shown(args, self.withholding), limit.as_secs()))?;
+        ran.map_err(Stop::Kit)
     }
 
     /// `listen-fire <args>` on the person's own terminal: it asks its questions and gets their answers, and the kit captures nothing it prints.
-    async fn attached(&self, args: &[&str]) -> Result<(), String> {
+    async fn attached(&self, args: &[&str]) -> Result<(), Stop> {
         let mut command = Command::new(&self.exe);
         // Its prompts go to the terminal by way of stderr: the kit's stdout carries only the kit's own result, which `--json` makes a document.
         command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).stdin(Stdio::inherit()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
-        let status = spawned(&mut command)?.wait().await.map_err(|e| e.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args, self.withholding), status.code().unwrap_or(-1))) }
+        let status = spawned(&mut command)?.wait().await.map_err(|e| Stop::Kit(e.to_string()))?;
+        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args, self.withholding), status.code().unwrap_or(-1)).into()) }
     }
 
     /// `run` that must exit 0.
-    async fn must(&self, args: &[&str], answers: &[String]) -> Result<Ran, String> {
+    async fn must(&self, args: &[&str], answers: &[String]) -> Result<Ran, Stop> {
         let ran = self.run(args, answers, SET_UP_LIMIT).await?;
         if ran.code != 0 {
-            return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args, self.withholding), ran.code, self.said(&ran)));
+            return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args, self.withholding), ran.code, self.said(&ran)).into());
         }
         Ok(ran)
     }
@@ -188,7 +195,7 @@ pub struct Setup<'a> {
 }
 
 /// A project with the module connected to `base_url` and the credential `kit_test` added.
-pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), String> {
+pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), Stop> {
     let facts = setup.facts;
     tool.init().await?;
 
@@ -221,7 +228,7 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), String> {
 }
 
 /// The credential `kit_test`, signed in at `proxy` for a module that signs in with OAuth.
-async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), String> {
+async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
     let mut add: Vec<String> = vec!["credential".into(), "add".into(), "--module".into(), facts.module.clone(), CREDENTIAL.into()];
     if let Some(declared) = &facts.credential.declared {
         add.extend(["--credential".into(), declared.clone()]);
@@ -237,7 +244,7 @@ async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(),
 }
 
 /// A fresh fake never issued the tokens an earlier fake did, so a module that signs in with OAuth signs in again on each one; `proxy` already points at it.
-pub async fn signed_in_again(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), String> {
+pub async fn signed_in_again(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
     tool.must(&["credential", "delete", CREDENTIAL], &[]).await?;
     credential_added(tool, facts, proxy).await
 }
@@ -251,7 +258,7 @@ pub struct LiveSetup<'a> {
 }
 
 /// A project with the module connected to `base_url` and the credential `kit_test` added, the person answering every question about their own account.
-pub async fn set_up_live(tool: &Tool, setup: &LiveSetup<'_>) -> Result<(), String> {
+pub async fn set_up_live(tool: &Tool, setup: &LiveSetup<'_>) -> Result<(), Stop> {
     tool.init().await?;
 
     let mut connect: Vec<String> = vec!["connect".into(), setup.facts.module.clone(), "--base-url".into(), setup.base_url.clone()];
@@ -277,19 +284,19 @@ fn joined(origin: &str, path: &str) -> String {
     format!("{}/{}", origin.trim_end_matches('/'), path.trim_start_matches('/'))
 }
 
-async fn free_port() -> Result<u16, String> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("cannot find a free port: {e}"))?;
-    listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
+async fn free_port() -> Result<u16, Stop> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| Stop::Kit(format!("cannot find a free port: {e}")))?;
+    listener.local_addr().map(|a| a.port()).map_err(|e| Stop::Kit(e.to_string()))
 }
 
 /// `credential add --headless`: it prints the authorize URL; the kit visits it
 /// as a browser would and pastes back where the fake sent it.
-async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: &str) -> Result<(), String> {
+async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: &str) -> Result<(), Stop> {
     let mut child = spawned(&mut tool.command(&args.iter().map(String::as_str).collect::<Vec<_>>()))?;
-    let mut stdin = child.stdin.take().ok_or("listen-fire has no input")?;
+    let mut stdin = piped(child.stdin.take(), "input")?;
     let typed: String = answers.iter().map(|a| format!("{a}\n")).collect();
     stdin.write_all(typed.as_bytes()).await.map_err(|e| e.to_string())?;
-    let (lines_out, lines_err) = (child.stdout.take().ok_or("listen-fire has no output")?, child.stderr.take().ok_or("listen-fire has no error output")?);
+    let (lines_out, lines_err) = (piped(child.stdout.take(), "output")?, piped(child.stderr.take(), "error output")?);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     for reader in [Box::new(lines_out) as Box<dyn tokio::io::AsyncRead + Unpin + Send>, Box::new(lines_err)] {
         let tx = tx.clone();
@@ -321,7 +328,8 @@ async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: 
         let status = child.wait().await.map_err(|e| e.to_string())?;
         if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed:\n{}", shown(args, tool.withholding), tool.detail(&said.join("\n")))) }
     };
-    tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", shown(args, tool.withholding), SET_UP_LIMIT.as_secs())))
+    let flowed: Result<(), String> = tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", shown(args, tool.withholding), SET_UP_LIMIT.as_secs())));
+    Ok(flowed?)
 }
 
 /// A live run needs only the messages the proxy saw, so the real answers' values never reach the run store.
