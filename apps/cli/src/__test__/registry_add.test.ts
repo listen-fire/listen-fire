@@ -792,3 +792,18 @@ test('add of a bare word says how a module is named, and asks no registry', asyn
   assert.deepEqual(fake.requests, []);
   nothingAdded(at.dir);
 });
+
+test('add refuses an lf.lock that is a link, and writes nothing through it', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const elsewhere = join(mkdtempSync(join(tmpdir(), 'lf-registry-outside-')), 'lf.lock');
+  writeFileSync(elsewhere, '{"lockVersion": 1, "modules": {}}\n');
+  symlinkSync(elsewhere, join(at.dir, 'lf.lock'));
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('it is a link, and listen-fire reads lf.lock only as a real file'), run.out);
+  assert.ok(run.out.includes('(LOCK_UNREADABLE)'), run.out);
+  assert.equal(readFileSync(elsewhere, 'utf8'), '{"lockVersion": 1, "modules": {}}\n');
+  assert.equal(existsSync(join(at.dir, 'lf-modules')), false);
+});

@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -609,5 +609,21 @@ test('install refuses a pinned module this listen-fire cannot speak, and fetches
   const fresh = await install(clean);
   assert.equal(fresh.code, 1, fresh.out);
   assert.equal(fake.requests.length, before, 'a checkout with no lf-modules/ fetches nothing either');
+  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});
+
+test('install refuses an lf.lock that is a link, and writes nothing through it', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component());
+  const clean = checkout(await added(fake));
+  const elsewhere = join(mkdtempSync(join(tmpdir(), 'lf-registry-outside-')), 'lf.lock');
+  renameSync(join(clean.dir, 'lf.lock'), elsewhere);
+  symlinkSync(elsewhere, join(clean.dir, 'lf.lock'));
+  const before = readFileSync(elsewhere, 'utf8');
+  const run = await install(clean);
+  assert.notEqual(run.code, 0, run.out);
+  assert.ok(run.out.includes('it is a link, and listen-fire reads lf.lock only as a real file'), run.out);
+  assert.ok(run.out.includes('(LOCK_UNREADABLE)'), run.out);
+  assert.equal(readFileSync(elsewhere, 'utf8'), before);
   assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
 });

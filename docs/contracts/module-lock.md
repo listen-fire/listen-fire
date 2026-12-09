@@ -164,7 +164,8 @@ interface LockedModule {
 - **`lf.lock` is read as UTF-8 text, and never through a link.**
   - A byte order mark, or a `\u` escape that is a surrogate without its pair, makes the file not JSON. A surrogate pair written as two escapes is one legal character.
   - Bytes that are not valid UTF-8 are not text.
-  - When a key appears twice in one object, the last one counts.
+  - When a key appears twice in one object, the last one counts. Only the value that counts is judged: `"zq": 2.5, "zq": 1` holds the whole number 1.
+  - Text nested more than 127 levels deep, counting each array and object from the outermost, is not JSON this contract reads.
   - A lock that is not such text, or is a link, is `LOCK_UNREADABLE`.
 - **The written form** is this, byte for byte. Another writer that produces these bytes is accepted by `install --frozen`.
   - Keys are sorted at every level, inside `manifest` too, in byte order of their UTF-8 text. An array keeps its order.
@@ -216,7 +217,7 @@ lf-modules/
   - An interrupted `add`, `install` or `update` can leave a folder that holds other than what the lock pins: a version the lock does not yet name, or a folder for a module it does not name.
   - An interrupted `remove` leaves a folder the lock no longer names.
   - `listen-fire install` repairs each. It fetches what the lock pins and removes what it does not name.
-- **`lf-module.json` is read as UTF-8 text.** A byte order mark, or a `\u` escape that is a surrogate without its pair, makes the file not JSON. A file that is not such text is `MODULE_MANIFEST_MISMATCH`. When a key appears twice in one object, the last one counts.
+- **`lf-module.json` is read as UTF-8 text.** A byte order mark, or a `\u` escape that is a surrogate without its pair, makes the file not JSON. A file that is not such text is `MODULE_MANIFEST_MISMATCH`. When a key appears twice in one object, the last one counts. Text nested more than 127 levels deep, counting each array and object from the outermost, is not JSON this contract reads.
 - **The rules of `lf-module.json` hold for what a registry sends:** a byte order mark makes it not JSON, a `\u` escape that is a surrogate without its pair makes it not JSON, and the last of a repeated key counts. The image manifest's bytes, and the text of the annotation `io.github.listen-fire.module`, are each read as UTF-8 JSON by these rules. `add`, `install` and `update` refuse one that is not JSON (`MODULE_ENTRY_UNREADABLE`).
 - **Text a host does not control is escaped before a person sees it.** Some of it arrives in pull requests.
   - A host shows a person text from four places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, and the command line.
@@ -225,6 +226,7 @@ lf-modules/
   - Text that is only required to be text has not passed such a rule. An example is a manifest's own `version` before it is compared with the entry's.
   - Each quoted value is escaped and cut on its own.
   - The wording of a message, beyond the refusal's name, is each host's own.
+  - A refusal's message contains the name of the field or module it is about, after the escape rule.
   - The escape rule: these characters are written `\u{<hex>}`, with lower case hex and no leading zeros (U+0007 is `\u{7}`): every character of Unicode category Cc (U+0000 to U+001F and U+007F to U+009F), U+061C, U+200B to U+200F, U+2028, U+2029, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069 and U+FEFF.
   - Text is counted in Unicode characters (code points), before escaping. Text of more than 120 is cut to its first 120, followed by `…`. Text of exactly 120 is not cut. The `…` is not escaped and not counted.
 

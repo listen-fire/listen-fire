@@ -35,7 +35,7 @@ impl Asked {
     pub fn parse(text: &str) -> Result<Asked, Refusal> {
         let invalid = || Refusal {
             code: "MODULE_NAME_INVALID",
-            message: format!("\"{text}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\"."),
+            message: format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(text)),
         };
         // A leading `@` belongs to the scope, so the version starts at a later one.
         let (subject, version) = match text.char_indices().skip(1).find(|(_, c)| *c == '@') {
@@ -708,6 +708,13 @@ mod tests {
             let err = Asked::parse(text).unwrap_err();
             assert_eq!(err.code, "MODULE_NAME_INVALID", "{text}");
         }
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_module_name_is_quoted_escaped() {
+        let err = Asked::parse("@lf/x\u{1b}[2Ky").unwrap_err();
+        assert_eq!(err.code, "MODULE_NAME_INVALID");
+        assert!(err.message.starts_with("\"@lf/x\\u{1b}[2Ky\" is not a module name."), "{}", err.message);
     }
 
     #[test]

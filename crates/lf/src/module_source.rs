@@ -7,7 +7,7 @@ use std::fmt;
 
 use semver::Version;
 
-use crate::installed::Refusal;
+use crate::installed::{shown, Refusal};
 
 /// Where `@lf/<name>` modules live unless `LF_REGISTRY_BASE` says otherwise.
 pub const LF_REGISTRY_BASE_DEFAULT: &str = "ghcr.io/listen-fire/modules";
@@ -25,7 +25,7 @@ impl fmt::Display for Address {
 }
 
 fn address_invalid(text: &str) -> String {
-    format!("\"{text}\" is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm.")
+    format!("\"{}\" is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm.", shown(text))
 }
 
 /// A host the way DNS writes it: labels of lower case letters, digits and `-`, joined by dots.
@@ -117,7 +117,7 @@ pub struct Range {
 
 impl Range {
     pub fn parse(text: &str) -> Result<Range, String> {
-        let bad = || format!("\"{text}\" is not a version this command reads. Give a version such as 0.14 or 0.14.2.");
+        let bad = || format!("\"{}\" is not a version this command reads. Give a version such as 0.14 or 0.14.2.", shown(text));
         if let Ok(version) = Version::parse(text) {
             return Ok(Range { text: text.to_string(), spec: Spec::Exact(version) });
         }
@@ -175,4 +175,21 @@ pub(crate) fn is_digest(text: &str) -> bool {
 pub(crate) fn digest_hex(digest: &str) -> Option<&str> {
     let hex = digest.strip_prefix("sha256:")?;
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_that_is_not_one_is_quoted_escaped() {
+        let err = Address::parse("ghcr.io/acme\u{1b}[2K/crm").unwrap_err();
+        assert!(err.starts_with("\"ghcr.io/acme\\u{1b}[2K/crm\" is not a registry address."), "{err}");
+    }
+
+    #[test]
+    fn a_version_that_is_not_one_is_quoted_escaped() {
+        let err = Range::parse("0.14\u{7}").unwrap_err();
+        assert!(err.starts_with("\"0.14\\u{7}\" is not a version this command reads."), "{err}");
+    }
 }

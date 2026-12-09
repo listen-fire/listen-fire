@@ -1986,7 +1986,6 @@ mod tests {
     }
 
     /// A file the case writes, in one of the three forms the cases file states.
-    #[cfg(unix)]
     fn case_bytes(file: &Value) -> Vec<u8> {
         use base64::Engine as _;
         match (file.get("text"), file.get("json"), file.get("base64")) {
@@ -1998,7 +1997,6 @@ mod tests {
     }
 
     /// A module's verdict as the cases file writes it: the folder check, then the protocol check.
-    #[cfg(unix)]
     fn verdict_of(module: &Installed) -> (String, Option<Vec<String>>) {
         match module.verify().and_then(|ready| module.check_protocol().map(|()| ready)) {
             Ok(ready) => ("ready".into(), Some(ready.reaches)),
@@ -2006,8 +2004,17 @@ mod tests {
         }
     }
 
-    /// What this program decides for one case, or why it differs from what the case expects.
     #[cfg(unix)]
+    fn make_link(target: &Path, at: &Path) {
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    fn make_link(_target: &Path, _at: &Path) {
+        unreachable!("a case with links runs only on unix");
+    }
+
+    /// What this program decides for one case, or why it differs from what the case expects.
     fn run_lock_case(case: &Value) -> Result<(), String> {
         let root = temp_project();
         for (path, file) in case["files"].as_object().unwrap() {
@@ -2021,7 +2028,7 @@ mod tests {
         for (path, target) in case.get("links").and_then(Value::as_object).into_iter().flatten() {
             let at = root.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(root.join(target.as_str().unwrap()), &at).unwrap();
+            make_link(&root.join(target.as_str().unwrap()), &at);
         }
         let expect = &case["expect"];
         let found = match installed_modules(&root) {
@@ -2050,7 +2057,6 @@ mod tests {
     }
 
     /// The cases every reader of `lf.lock` and `lf-modules/` is held to, in whatever language it is written.
-    #[cfg(unix)]
     #[test]
     fn the_shared_lock_cases_hold() {
         let table: Value = serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/module-lock.json")).unwrap();
@@ -2063,10 +2069,18 @@ mod tests {
         }
         let cases = table["cases"].as_array().unwrap();
         assert!(!cases.is_empty());
+        let mut skipped = 0;
         for case in cases {
+            if case.get("links").is_some() && !cfg!(unix) {
+                skipped += 1;
+                continue;
+            }
             if let Err(why) = run_lock_case(case) {
                 differs.push(format!("{}: {why}", case["case"].as_str().unwrap()));
             }
+        }
+        if skipped > 0 {
+            eprintln!("{skipped} of the shared cases make links, which this platform does not, and were skipped");
         }
         assert!(differs.is_empty(), "{} of the shared cases differ:\n{}", differs.len(), differs.join("\n"));
     }

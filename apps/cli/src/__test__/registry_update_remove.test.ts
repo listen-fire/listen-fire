@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -328,4 +328,20 @@ test('update --json and remove --json are refused by name', async () => {
   assert.notEqual(removed.code, 0, removed.out);
   assert.ok(removed.out.includes('listen-fire remove has no --json form yet. Leave out --json; an agent reads lf.lock.'), removed.out);
   assert.ok(existsSync(join(at.dir, 'lf-modules/@lf/airtable')));
+});
+
+test('update refuses an lf.lock that is a link, and writes nothing through it', async () => {
+  const fake = await registry();
+  const at = await added(fake);
+  fake.push(REPOSITORY, '0.14.2', component('0.14.2'));
+  const elsewhere = join(mkdtempSync(join(tmpdir(), 'lf-registry-outside-')), 'lf.lock');
+  renameSync(join(at.dir, 'lf.lock'), elsewhere);
+  symlinkSync(elsewhere, join(at.dir, 'lf.lock'));
+  const before = readFileSync(elsewhere, 'utf8');
+  const run = await update(at);
+  assert.notEqual(run.code, 0, run.out);
+  assert.ok(run.out.includes('it is a link, and listen-fire reads lf.lock only as a real file'), run.out);
+  assert.ok(run.out.includes('(LOCK_UNREADABLE)'), run.out);
+  assert.equal(readFileSync(elsewhere, 'utf8'), before);
+  assert.equal(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/lf-module.json'), 'utf8').includes('0.14.0'), true);
 });

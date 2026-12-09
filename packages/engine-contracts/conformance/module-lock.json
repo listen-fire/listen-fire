@@ -1,5 +1,5 @@
 {
-  "about": "What a reader of a project's lf.lock and lf-modules/ decides, with no network (docs/contracts/module-lock.md). Held by listen-fire's Rust (crates/lf/src/installed.rs, the_shared_lock_cases_hold) and by every other host that reads them. `shown` is the escape rule: a host's shown(input) is output. Each case writes `files` under a fresh project folder: `text` byte for byte as UTF-8, `base64` as its bytes, `json` by the runner's own serializer (used only where the text form cannot matter). A path's parent folders are made as needed; `folders` are made empty; `links` makes a link at each path to the target, a path under the project folder. Then the runner reads the project. `expect.lock` is the code of the refusal reading lf.lock gives, and its message contains `naming` when the case has one: a field of an entry or a manifest is named in double quotes, an unknown field as the contract names it. Otherwise `expect.modules` is each locked module's verdict: the code of the first refusal of the folder check (steps 1 to 5) and then of the protocol check (step 6), or \"ready\" when both pass; `reaches` is a ready module's allowed hosts. A case's name says when it pins an order the file states, such as byte order of names. The protocol minor this reader speaks is never written as a number: 0, an absent minor and 1000 are used instead.",
+  "about": "What a reader of a project's lf.lock and lf-modules/ decides, with no network (docs/contracts/module-lock.md). Held by listen-fire's Rust (crates/lf/src/installed.rs, the_shared_lock_cases_hold) and by every other host that reads them. `shown` is the escape rule: a host's shown(input) is output. Each case is a project folder. A runner makes a fresh, empty folder and writes the case into it in this order: `files`, then `folders`, then `links`. `files` are written as `text` byte for byte as UTF-8, `base64` as its bytes, or `json` by the runner's own serializer (used only where the text form cannot matter; every case about numbers, repeated keys, escapes or bytes uses `text` or `base64`). `folders` are made empty. `links` makes a link at each path to the target, a path under the project folder; the target may not exist. The parent folders of each file, folder and link are made as needed. Then the runner reads the project folder, as a command run in that project does. A host whose public entry takes the lf-modules folder runs these cases against its reader of a project, not that entry: some cases make lf-modules missing, a file or a link. `expect.lock` is the code of the refusal reading lf.lock gives. When the case has `naming`, the refusal's message contains it, after the escape rule. `naming` is only a name taken from the case's own data: a field's name, a module's name, or an unknown entry field as the contract names it (modules.<name>.<field>). The rest of a message's wording is each host's own. Otherwise `expect.modules` is each locked module's verdict: the code of the first refusal of the folder check (steps 1 to 5) and then of the protocol check (step 6), or \"ready\" when both pass; `reaches` is a ready module's allowed hosts. A case's name says when it pins an order the file states, such as byte order of names. The protocol minor this reader speaks is never written as a number: 0, an absent minor and 1000 are used instead.",
   "shown": [
     {"input": "a\u202eb", "output": "a\\u{202e}b"},
     {"input": "\u0007", "output": "\\u{7}"},
@@ -9,7 +9,37 @@
     {"input": "\u00ad", "output": "\u00ad"},
     {"input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},
     {"input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"},
-    {"input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\ude00y", "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\ude00\u2026"}
+    {"input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\ude00y", "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\ude00\u2026"},
+    {"input": "a\u0000b", "output": "a\\u{0}b"},
+    {"input": "a\u001fb", "output": "a\\u{1f}b"},
+    {"input": "a b", "output": "a b"},
+    {"input": "a~b", "output": "a~b"},
+    {"input": "a\u007fb", "output": "a\\u{7f}b"},
+    {"input": "a\u009fb", "output": "a\\u{9f}b"},
+    {"input": "a\u00a0b", "output": "a\u00a0b"},
+    {"input": "a\u061bb", "output": "a\u061bb"},
+    {"input": "a\u061cb", "output": "a\\u{61c}b"},
+    {"input": "a\u061db", "output": "a\u061db"},
+    {"input": "a\u200ab", "output": "a\u200ab"},
+    {"input": "a\u200bb", "output": "a\\u{200b}b"},
+    {"input": "a\u200fb", "output": "a\\u{200f}b"},
+    {"input": "a\u2010b", "output": "a\u2010b"},
+    {"input": "a\u2027b", "output": "a\u2027b"},
+    {"input": "a\u2028b", "output": "a\\u{2028}b"},
+    {"input": "a\u2029b", "output": "a\\u{2029}b"},
+    {"input": "a\u202ab", "output": "a\\u{202a}b"},
+    {"input": "a\u202fb", "output": "a\u202fb"},
+    {"input": "a\u205fb", "output": "a\u205fb"},
+    {"input": "a\u2060b", "output": "a\\u{2060}b"},
+    {"input": "a\u2064b", "output": "a\\u{2064}b"},
+    {"input": "a\u2065b", "output": "a\u2065b"},
+    {"input": "a\u2066b", "output": "a\\u{2066}b"},
+    {"input": "a\u2069b", "output": "a\\u{2069}b"},
+    {"input": "a\u206ab", "output": "a\u206ab"},
+    {"input": "a\ufefeb", "output": "a\ufefeb"},
+    {"input": "a\ufeffb", "output": "a\\u{feff}b"},
+    {"input": "a\uff00b", "output": "a\uff00b"},
+    {"input": "\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007\u0007", "output": "\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}"}
   ],
   "cases": [
     {
@@ -103,8 +133,8 @@
     {
       "case": "the largest whole number, 18446744073709551615, in an unknown manifest field is whole",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 18446744073709551615\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
-        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"x\": 18446744073709551615\n}\n"},
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 18446744073709551615\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 18446744073709551615\n}\n"},
         "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
@@ -126,6 +156,166 @@
         "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": []}}
+    },
+    {
+      "case": "9007199254740993 in the lock matches the same digits in lf-module.json",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 9007199254740993\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 9007199254740993\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a version and a range whose minor is above 2^53 hold each other: each number fits in 64 bits",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.9007199254740993.0"}, "range": "0.9007199254740993", "source": "ghcr.io/acme/crm", "version": "0.9007199254740993.0"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.9007199254740993.0"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a key twice at the top of lf.lock: the last one counts",
+      "files": {
+        "lf.lock": {"text": "{\"lockVersion\": 1, \"modules\": [1], \"modules\": {}}\n"}
+      },
+      "expect": {"modules": {}}
+    },
+    {
+      "case": "an entry twice in modules: the last one counts",
+      "files": {
+        "lf.lock": {"text": "{\"lockVersion\": 1, \"modules\": {\"@acme/crm\": {\"digest\": 1}, \"@acme/crm\": {\"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\", \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"manifest\": {\"name\": \"@acme/crm\", \"protocol\": 2, \"reaches\": [\"api.example.com\"], \"runs\": \"component\", \"version\": \"0.14.1\"}, \"range\": \"0.14\", \"source\": \"ghcr.io/acme/crm\", \"version\": \"0.14.1\"}}}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a key twice in an entry: the last one counts",
+      "files": {
+        "lf.lock": {"text": "{\"lockVersion\": 1, \"modules\": {\"@acme/crm\": {\"digest\": \"sha256:nope\", \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\", \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"manifest\": {\"name\": \"@acme/crm\", \"protocol\": 2, \"reaches\": [\"api.example.com\"], \"runs\": \"component\", \"version\": \"0.14.1\"}, \"range\": \"0.14\", \"source\": \"ghcr.io/acme/crm\", \"version\": \"0.14.1\"}}}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a key twice in a manifest in lf.lock: the last one counts, and only it is judged, so 2.5 then 1 holds the whole number 1",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 2.5, \"zq\": 1\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 1\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a surrogate pair written as two escapes in lf.lock is one character, the one lf-module.json holds as itself",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": \"\\ud83d\\ude00\"\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": \"\ud83d\ude00\"\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a surrogate pair written as two escapes in lf-module.json is one character, the one lf.lock holds as itself",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": \"\ud83d\ude00\"\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": \"\\ud83d\\ude00\"\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a module.wasm of no bytes with the checksum of no bytes is ready: the folder check does not judge whether the bytes are a component",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": ""}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "0 in an unknown manifest field is a whole number",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 0\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 0\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "range 1 holds 1.2.3: a range of one number holds the releases that begin with it",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "1.2.3"}, "range": "1", "source": "ghcr.io/acme/crm", "version": "1.2.3"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "1.2.3"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "range 0 holds 0.14.1: the range 0 holds the 0.x.y releases",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "range 0.14.2 holds 0.14.2: a full version range holds that version",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.2"}, "range": "0.14.2", "source": "ghcr.io/acme/crm", "version": "0.14.2"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.2"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "range 0.14.1+b holds 0.14.1+b: a full version range holds that version, build metadata included",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1+b"}, "range": "0.14.1+b", "source": "ghcr.io/acme/crm", "version": "0.14.1+b"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1+b"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "range 0.14.1-beta holds 0.14.1-beta: a prerelease is held when the range names it exactly",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1-beta"}, "range": "0.14.1-beta", "source": "ghcr.io/acme/crm", "version": "0.14.1-beta"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1-beta"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a source at localhost with no port is a registry address",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "localhost/x", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "an @lf/ name whose source is another address is ready: a reader trusts a folder that matches the lock",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@lf/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/crm/lf-module.json": {"json": {"name": "@lf/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/crm": "ready"}, "reaches": {"@lf/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "lf.lock nested 127 levels deep in all, the deepest this contract reads, is ready",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
     },
     {
       "case": "lockVersion 2 is a format this reader does not know",
@@ -242,51 +432,51 @@
     {
       "case": "1.0 in an unknown manifest field is not a whole number",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 1.0\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 1.0\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
       "case": "1e0 in an unknown manifest field is not a whole number",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 1e0\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 1e0\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
       "case": "-0 in an unknown manifest field is not a whole number",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": -0\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": -0\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
       "case": "-1 in an unknown manifest field is not a whole number",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": -1\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": -1\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
       "case": "2.5 in an unknown manifest field is not a whole number",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
       "case": "18446744073709551616 in an unknown manifest field is not a whole number",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 18446744073709551616\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 18446744073709551616\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
       "case": "2.5 inside a list inside an unknown manifest field is not a whole number",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": {\n          \"y\": [\n            2.5\n          ]\n        }\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": {\n          \"y\": [\n            2.5\n          ]\n        }\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"x\""}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "zq"}
     },
     {
       "case": "lockVersion 2 is judged before an unknown top field",
@@ -298,7 +488,7 @@
     {
       "case": "lockVersion 2 is judged before a number that is not whole in an unknown manifest field",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_FORMAT_UNKNOWN"}
     },
@@ -405,42 +595,42 @@
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "registry/x"}}}}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"version\""}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "version"}
     },
     {
       "case": "a source that is not an address is refused before a digest that is not a digest",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:nope", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "registry/x", "version": "0.14.1"}}}}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"source\""}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "source"}
     },
     {
       "case": "a digest that is not text is refused before a checksum that is not a digest",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:nope", "digest": 1, "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"digest\""}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "digest"}
     },
     {
       "case": "a checksum that is not a digest is refused before a range that is not a range",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:nope", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.014", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"checksum\""}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "checksum"}
     },
     {
       "case": "a range that is not a range is refused before a manifest holding 2.5",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 2.5\n      },\n      \"range\": \"0.014\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 2.5\n      },\n      \"range\": \"0.014\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"range\""}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "range"}
     },
     {
       "case": "a manifest holding 2.5 is refused before a component's missing checksum",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"x\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "\"x\""}
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "zq"}
     },
     {
       "case": "a lock that is not JSON is unreadable",
@@ -457,16 +647,20 @@
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
-      "case": "a byte that is not UTF-8 makes a lock not text",
+      "case": "a byte that is not UTF-8 in an unknown manifest field makes a lock not text, though a lenient decoder reads it as U+FFFD and finds the folder matches",
       "files": {
-        "lf.lock": {"base64": "ewogICJsb2NrVmVyc2lvbiI6IDEsCiAgIm1vZHVsZXMiOiB7CiAgICAiQGFjbWUvY3JtIjogewogICAgICAiY2hlY2tzdW0iOiAic2hhMjU2OmUwNTA1YWZkMGNiN2JmMjY2MDM4NDQ2YzI0ODAzNGM4MjlkMTA1NzM4MmM2NzY0YTkwOWVmY2M0YTJlMzQzZDQiLAogICAgICAiZGlnZXN0IjogInNoYTI1NjphYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwKICAgICAgIm1hbmlmZXN0IjogewogICAgICAgICJuYW1lIjogIkBhY21lL2NybSIsCiAgICAgICAgInByb3RvY29sIjogMiwKICAgICAgICAicmVhY2hlcyI6IFsKICAgICAgICAgICJhcGkuZXhhbXBsZS5jb20iCiAgICAgICAgXSwKICAgICAgICAicnVucyI6ICJjb21wb25lbnQiLAogICAgICAgICJ2ZXJzaW9uIjogIjAuMTQuMSIKICAgICAgfSwKICAgICAgInJhbmdlIjogIjAuMTQiLAogICAgICAic291cmNlIjogImdoY3IuaW8vYWNtZS9jcm3/IiwKICAgICAgInZlcnNpb24iOiAiMC4xNC4xIgogICAgfQogIH0KfQo="}
+        "lf.lock": {"base64": "ewogICJsb2NrVmVyc2lvbiI6IDEsCiAgIm1vZHVsZXMiOiB7CiAgICAiQGFjbWUvY3JtIjogewogICAgICAiY2hlY2tzdW0iOiAic2hhMjU2OmUwNTA1YWZkMGNiN2JmMjY2MDM4NDQ2YzI0ODAzNGM4MjlkMTA1NzM4MmM2NzY0YTkwOWVmY2M0YTJlMzQzZDQiLAogICAgICAiZGlnZXN0IjogInNoYTI1NjphYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwKICAgICAgIm1hbmlmZXN0IjogewogICAgICAgICJuYW1lIjogIkBhY21lL2NybSIsCiAgICAgICAgInByb3RvY29sIjogMiwKICAgICAgICAicmVhY2hlcyI6IFsKICAgICAgICAgICJhcGkuZXhhbXBsZS5jb20iCiAgICAgICAgXSwKICAgICAgICAicnVucyI6ICJjb21wb25lbnQiLAogICAgICAgICJ2ZXJzaW9uIjogIjAuMTQuMSIsCiAgICAgICAgInpxIjogIv8iCiAgICAgIH0sCiAgICAgICJyYW5nZSI6ICIwLjE0IiwKICAgICAgInNvdXJjZSI6ICJnaGNyLmlvL2FjbWUvY3JtIiwKICAgICAgInZlcnNpb24iOiAiMC4xNC4xIgogICAgfQogIH0KfQo="},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": \"\\ufffd\"\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
-      "case": "a lone surrogate escape makes a lock not JSON",
+      "case": "a lone surrogate escape in an unknown manifest field makes a lock not JSON, though lf-module.json holds the same escape",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\"\n      },\n      \"range\": \"0.14\\ud800\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": \"\\ud800\"\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": \"\\ud800\"\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
@@ -478,7 +672,7 @@
         "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "links": {"lf.lock": "elsewhere.lock"},
-      "expect": {"lock": "LOCK_UNREADABLE", "naming": "link"}
+      "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
       "case": "a range that does not hold its version is unreadable",
@@ -600,6 +794,243 @@
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
+      "case": "a range whose minor is 9007199254740992 does not hold a version whose minor is 9007199254740993",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.9007199254740993.0"}, "range": "0.9007199254740992", "source": "ghcr.io/acme/crm", "version": "0.9007199254740993.0"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "range"}
+    },
+    {
+      "case": "lf.lock that is a link to nothing is unreadable, not missing",
+      "files": {
+
+      },
+      "links": {"lf.lock": "nowhere.lock"},
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "of two unknown top fields, Zz is named first: byte order, where locale order puts aa first",
+      "files": {
+        "lf.lock": {"text": "{\"lockVersion\": 1, \"modules\": {}, \"aa\": true, \"Zz\": true}\n"}
+      },
+      "expect": {"lock": "LOCK_FIELD_UNKNOWN", "naming": "Zz"}
+    },
+    {
+      "case": "of two unknown entry fields, Zz is named first: byte order, where locale order puts aa first",
+      "files": {
+        "lf.lock": {"text": "{\"lockVersion\": 1, \"modules\": {\"@acme/crm\": {\"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\", \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"manifest\": {\"name\": \"@acme/crm\", \"protocol\": 2, \"reaches\": [\"api.example.com\"], \"runs\": \"component\", \"version\": \"0.14.1\"}, \"range\": \"0.14\", \"source\": \"ghcr.io/acme/crm\", \"version\": \"0.14.1\", \"aa\": true, \"Zz\": true}}}\n"}
+      },
+      "expect": {"lock": "LOCK_FIELD_UNKNOWN", "naming": "modules.@acme/crm.Zz"}
+    },
+    {
+      "case": "a digest whose hex is in upper case is not a sha256 digest",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "digest"}
+    },
+    {
+      "case": "a digest whose hex is one character short is not a sha256 digest",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "digest"}
+    },
+    {
+      "case": "a digest whose hex is one character long is not a sha256 digest",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "digest"}
+    },
+    {
+      "case": "a checksum whose hex is in upper case is not a sha256 digest",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "checksum"}
+    },
+    {
+      "case": "a checksum whose hex is one character short is not a sha256 digest",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "checksum"}
+    },
+    {
+      "case": "a checksum whose hex is one character long is not a sha256 digest",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "checksum"}
+    },
+    {
+      "case": "a version with a leading v is not a version",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "v1.0.0"}, "range": "v1.0.0", "source": "ghcr.io/acme/crm", "version": "v1.0.0"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "version"}
+    },
+    {
+      "case": "a prerelease identifier of digits with a leading zero is not a version",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "1.0.0-01"}, "range": "1.0.0-01", "source": "ghcr.io/acme/crm", "version": "1.0.0-01"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "version"}
+    },
+    {
+      "case": "a source with a : and no port digits is not a registry address",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "localhost:/x", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "source"}
+    },
+    {
+      "case": "a source with no repository is not a registry address",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "source"}
+    },
+    {
+      "case": "a remote manifest with no url is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "remote", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "an mcp manifest whose url is not text is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "runs": "mcp", "version": "0.14.1", "url": 5}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a manifest whose protocol is text is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": "2", "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a manifest whose protocolMinor is text is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "protocolMinor": "0"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a manifest whose reaches is not a list is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": "api.example.com", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a manifest whose reaches lists what is not text is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": [5], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a manifest whose name is not a module name is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/CRM", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a manifest whose version is not text is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": 1}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "an entry key with no @ is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "acme/crm"}
+    },
+    {
+      "case": "an entry key with no / is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@acme"}
+    },
+    {
+      "case": "an entry key with an empty scope is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@/crm"}
+    },
+    {
+      "case": "an entry key with an empty name is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@acme/"}
+    },
+    {
+      "case": "an entry key with a character the rule does not allow is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/c+m": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/c+m", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@acme/c+m"}
+    },
+    {
+      "case": "an entry key whose name starts with - is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/-crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/-crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@acme/-crm"}
+    },
+    {
+      "case": "an entry key whose name ends with . is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm.": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm.", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@acme/crm."}
+    },
+    {
+      "case": "an entry key with a second / is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm/x": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm/x", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@acme/crm/x"}
+    },
+    {
+      "case": "lf.lock that is a folder cannot be read",
+      "files": {
+
+      },
+      "folders": ["lf.lock"],
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "lf.lock nested 128 levels deep in all is not JSON this contract reads",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "lf.lock nested 10000 levels deep in an unknown manifest field is not JSON this contract reads",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
       "case": "a module whose folder is missing is not installed",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
@@ -699,10 +1130,10 @@
       "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
     },
     {
-      "case": "lf-module.json with a lone surrogate escape is not JSON, so does not match the lock",
+      "case": "lf-module.json with a lone surrogate escape is not JSON, so does not match the lock's U+FFFD, which a decoder that replaces it would produce",
       "files": {
-        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
-        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"x\": \"\\udc00\"\n}\n"},
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": "\ufffd"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": \"\\ud800\"\n}\n"},
         "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
@@ -717,10 +1148,10 @@
       "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
     },
     {
-      "case": "x 1.0 in lf-module.json does not match the lock's 1",
+      "case": "zq 1.0 in lf-module.json does not match the lock's 1",
       "files": {
-        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "x": 1}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
-        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"x\": 1.0\n}\n"},
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": 1}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 1.0\n}\n"},
         "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
@@ -881,6 +1312,59 @@
         "lf-modules/@acme/erp/module.wasm": {"text": "the bytes of @acme/erp's componenT"}
       },
       "expect": {"modules": {"@acme/crm": "ready", "@acme/erp": "MODULE_CHECKSUM_MISMATCH"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "lf-module.json with a byte that is not UTF-8 is not text, so does not match the lock's U+FFFD, which a lenient decoder would read it as",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": "\ufffd"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"base64": "ewogICJuYW1lIjogIkBhY21lL2NybSIsCiAgInByb3RvY29sIjogMiwKICAicmVhY2hlcyI6IFsKICAgICJhcGkuZXhhbXBsZS5jb20iCiAgXSwKICAicnVucyI6ICJjb21wb25lbnQiLAogICJ2ZXJzaW9uIjogIjAuMTQuMSIsCiAgInpxIjogIv8iCn0K"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
+    },
+    {
+      "case": "9007199254740993 in the lock does not match 9007199254740992 in lf-module.json: whole numbers above 2^53 compare by their digits",
+      "files": {
+        "lf.lock": {"text": "{\n  \"lockVersion\": 1,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 9007199254740993\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"},
+        "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": 9007199254740992\n}\n"},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
+    },
+    {
+      "case": "a link at lf-module.json to nothing is refused, not read as missing",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "links": {"lf-modules/@acme/crm/lf-module.json": "nowhere"},
+      "expect": {"modules": {"@acme/crm": "MODULE_FOLDER_LINKED"}}
+    },
+    {
+      "case": "a link at module.wasm to nothing is refused, not read as missing",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}}
+      },
+      "links": {"lf-modules/@acme/crm/module.wasm": "nowhere"},
+      "expect": {"modules": {"@acme/crm": "MODULE_FOLDER_LINKED"}}
+    },
+    {
+      "case": "lf-module.json that does not match is found before a kind this release does not install",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "remote", "version": "0.14.1", "url": "https://crm.example.com/adapter"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "remote", "version": "0.14.1", "url": "https://other.example.com/adapter"}}
+      },
+      "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
+    },
+    {
+      "case": "a missing lf-module.json is found before a link at module.wasm",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "elsewhere.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "links": {"lf-modules/@acme/crm/module.wasm": "elsewhere.wasm"},
+      "expect": {"modules": {"@acme/crm": "MODULE_NOT_INSTALLED"}}
     }
   ]
 }
