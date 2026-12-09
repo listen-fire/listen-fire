@@ -198,7 +198,7 @@ test('listen-fire connect --yes that lacks an answer fails at once naming the fl
   assert.match(server.out, /@acme\/hubspot is not installed here and is not one of this release's modules/);
   assert.match(server.out, /listen-fire add <its registry address>/);
   assert.match(server.out, /needs `--url <server url>`/);
-  assert.doesNotMatch(server.out, /installed/);
+  assert.doesNotMatch(server.out, /^installed /m);
   assert.deepEqual(installed(dir), ['gmail']);
 });
 
