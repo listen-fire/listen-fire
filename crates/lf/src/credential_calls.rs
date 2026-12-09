@@ -106,7 +106,9 @@ pub async fn send(
 ) -> Result<Js, SendError> {
     let name = credential.or(signer).map(|c| c.name.clone());
     let module = &target.external.manifest.name;
-    sent_as(target, credentials, credential, signer, sending).await.map_err(|error| match (error, name) {
+    // Boxed: inline, the call's state is copied into every frame and future on
+    // the way down from a segment, and a debug build's test thread overflowed.
+    Box::pin(sent_as(target, credentials, credential, signer, sending)).await.map_err(|error| match (error, name) {
         // The module names its vendor, not the connection: a run's error must say which credential to fix.
         (SendError::Rpc(RpcError::Protocol { code, message, method }), Some(name)) if code == "unauthorized" || code == CREDENTIAL_REFUSED_CODE => {
             SendError::Rpc(RpcError::Protocol { code, message: format!("credential \"{name}\" was refused — module \"{module}\" says: {message}"), method })
