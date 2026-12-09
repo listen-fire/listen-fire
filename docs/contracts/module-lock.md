@@ -42,8 +42,8 @@ interface ModuleManifest {
 - **A reader refuses a manifest** whose `name` is not a module name (see Names), whose `version` is not text, whose `protocol` or `protocolMinor` is not a whole number, whose `protocol` is absent for `component` or `remote`, or whose `url` is absent or not text for `remote` or `mcp`.
 - **A reader ignores fields it does not know,** except that their numbers must be whole numbers (Numbers, below).
 - **Numbers:** every number in `lf.lock` and in a module manifest is a whole number, whether or not the field is known. It is digits only, with no sign, no fraction and no exponent, no leading zero except `0` itself, and at most 18446744073709551615. A field that needs a fraction is written as text. This binds every future manifest field.
-  - A number too large to hold as a 64 bit float is a fault of the text, judged before any of these (The text must be JSON this contract reads, below).
-  - A lock that holds any other number is `LOCK_UNREADABLE`, except in an unknown top level field or an unknown field of an entry, which is `LOCK_FIELD_UNKNOWN`. The order of the reader's checks, under The lock file, gives each place.
+  - The rules for the text itself come before these (The text must be JSON this contract reads, below).
+  - A lock that holds any other number is refused. The order of the reader's checks, under The lock file, gives the code for each place.
   - An `lf-module.json` that holds one is `MODULE_MANIFEST_MISMATCH`, because it cannot match the lock.
   - `add`, `install` and `update` refuse the module manifest a registry entry carries (the annotation `io.github.listen-fire.module`) when it holds one (`MODULE_ENTRY_UNREADABLE`), before fetching the file. The rule does not reach the numbers of the image manifest around it, such as its `size` fields.
 - **A host refuses a `runs` it does not know, by name.** Inside a lock entry, a `runs` a reader does not know makes the lock `LOCK_UNREADABLE`.
@@ -69,7 +69,7 @@ A module version is one entry in a container registry. The entry follows the Web
 
 ## Names
 
-- **A module's name is `@scope/name`.** Each of the scope and the name uses lower case letters, digits, `-`, `_` and `.`, and starts and ends with a letter or a digit.
+- **A module's name is `@scope/name`.** Each of the scope and the name uses the letters `a` to `z`, the digits `0` to `9`, `-`, `_` and `.`, and starts and ends with a letter or a digit.
 - **`@lf/<name>` maps to the address `ghcr.io/listen-fire/modules/<name>`, by rule.** No list of modules is held anywhere to do it.
 - **The lock file records the address actually used**, so nothing maps a name again after the module is added.
 - **`LF_REGISTRY_BASE` replaces `ghcr.io/listen-fire/modules` in that rule,** for a mirror. A project that uses one sets it wherever `add`, `install` or `update` runs. Unset, or set to the empty string, the address is `ghcr.io/listen-fire/modules`. Trailing `/` characters on the value are dropped. A value that is not a registry address is `REGISTRY_ADDRESS_INVALID`.
@@ -78,7 +78,7 @@ A module version is one entry in a container registry. The entry follows the Web
   - A DNS name is labels joined by `.`. A label is one or more of the letters `a` to `z`, the digits and `-`, and neither starts nor ends with `-`. A label may not be empty, so a name that is empty, starts or ends with `.`, or holds `..` is refused. Upper case letters, `_` and every other character are refused. An IPv4 address is read as a name of digit labels.
   - A port is one or more digits, with no upper limit. A `:` with no digits after it is refused.
   - The registry's labels have no length limit, and the whole name has none either.
-  - The repository is one or more parts joined by `/`. Each part is lower case letters, digits, `.`, `_` and `-`, and starts and ends with a letter or a digit.
+  - The repository is one or more parts joined by `/`. Each part is the letters `a` to `z`, the digits `0` to `9`, `.`, `_` and `-`, and starts and ends with a letter or a digit.
   - A registry is spoken to over plain HTTP only when it is `localhost`, `127.0.0.1` or `[::1]`. Every other registry is spoken to over HTTPS.
 - **An `@lf/` name comes only from where `@lf/` maps.** `add`, `install` and `update` refuse a lock entry, or a fetched module, whose name is under `@lf/` and whose source is any other address (`MODULE_NAME_RESERVED`), before any file is fetched. `check` and `run` do not ask where `@lf/` maps. They trust a folder that matches the lock.
 - **A module already pinned is never replaced by one of the same name from another source.** `add` refuses it (`MODULE_SOURCE_DIFFERS`), and says to run `remove` first. `install` and `update` fetch only from the entry's own source.
@@ -162,13 +162,14 @@ interface LockedModule {
     11. `name` is the entry's key, then `version` is the entry's `version`.
   - A number that is not whole is refused in an unknown top level field or an unknown field of an entry as that unknown field (`LOCK_FIELD_UNKNOWN`), because the field itself is refused.
   - So `"x": 2.5` at the top level is `LOCK_FIELD_UNKNOWN`. In an entry it is `LOCK_FIELD_UNKNOWN`. As `manifest.x` it is `LOCK_UNREADABLE`. As `manifest.protocolMinor` it is `LOCK_UNREADABLE`.
-- **The text must be JSON this contract reads.** This is judged on the whole text, every part of it, before anything else. Each of these refuses it:
+- **The text must be JSON this contract reads.** This is judged on the whole text, every part of it, before anything else. Each of these five faults refuses it:
   - bytes that are not valid UTF-8;
   - a byte order mark;
-  - nesting more than 127 levels deep, counting each array and object from the outermost;
+  - nesting more than 127 levels deep, counting each array and object, the outermost as level 1;
   - a `\u` escape that is a surrogate without its pair, in any string or key (a surrogate pair written as two escapes is one legal character);
   - a number too large to hold as a 64 bit float, such as `1e400`.
-  - A value that a repeated key later replaces is still part of the text. A fault of this kind inside it still refuses the file.
+- **A fault of the text refuses the whole file.**
+  - A value that a repeated key later replaces is still part of the text. A fault inside it still refuses the file.
   - For `lf.lock` the refusal is `LOCK_UNREADABLE`, at the first step, before `lockVersion` is looked at. So `"zz": 1e400` beside `lockVersion` 2 is `LOCK_UNREADABLE`.
   - For `lf-module.json` the refusal is `MODULE_MANIFEST_MISMATCH`.
 - **Every other rule is about the values that count.** When a key appears twice in one object, the last one counts, and only it is judged: `"zq": 2.5, "zq": 1` holds the whole number 1. A number that is not too large, such as `1e-400` (which a 64 bit float holds as 0), is judged by the rules for numbers: it is not whole.
@@ -232,11 +233,11 @@ lf-modules/
   - A host shows a person text from five places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, the command line, and an environment variable such as `LF_REGISTRY_BASE`.
   - A host that is a library has no command line. What its caller passes, such as the path of the `lf-modules` folder, counts as the command line.
   - Before showing any such text, the host escapes it and cuts it by the escape rule below.
-  - One exception: text the host has already checked against a rule of this contract that admits none of the escaped characters may be shown as it is. Those rules are the module name rule, the version rule, the range rule, the registry address rule and the checksum form.
+  - One exception: text the host has already checked against a rule of this contract that admits none of the escaped characters may be shown as it is. Those rules are the module name rule, the version rule, the range rule, the registry address rule, and the form of a checksum or a digest.
   - Text that is only required to be text has not passed such a rule. An example is a manifest's own `version` before it is compared with the entry's.
   - Each quoted value is escaped and cut on its own.
-  - The wording of a message, beyond the refusal's name, is each host's own.
-  - A refusal's message contains the name of the field or module it is about, after the escape rule.
+  - The wording of a message is each host's own.
+  - Every refusal's message contains the name of the field or module it is about, after the escape rule.
   - The escape rule: these characters are written `\u{<hex>}`, with lower case hex and no leading zeros (U+0007 is `\u{7}`): every character of Unicode category Cc (U+0000 to U+001F and U+007F to U+009F), U+061C, U+200B to U+200F, U+2028, U+2029, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069 and U+FEFF.
   - Text is counted in Unicode characters (code points), before escaping. Text of more than 120 is cut to its first 120, followed by `…`. Text of exactly 120 is not cut. The `…` is not escaped and not counted.
 
@@ -277,7 +278,7 @@ A host loads the bytes it hashed. It never reads `module.wasm` a second time to 
 
 `check` and `run` trust a folder that matches the lock. Whether an `@lf/` name came from the address `@lf/` maps to is checked only by the commands that fetch (`add`, `install`, `update`).
 
-Two lock entries that would be connected under one name are an error `check` reports (`MODULE_NAME_TAKEN`). A module is connected under the part of its name after the last `/`, with every character that is not a letter, a digit or `_` written as `_`. `@lf/google-drive` is connected as `google_drive`. `add` refuses a module that would take a name another has.
+Two lock entries that would be connected under one name are an error `check` reports (`MODULE_NAME_TAKEN`). A module is connected under the part of its name after the last `/`, with every character that is not a letter, a digit or `_` written as `_`. `@lf/google-drive` is connected as `google_drive`. `add` refuses a module that would take a name another has. A host that connects modules by their full package name does not apply this rule. `@listen-fire/embed` is one.
 
 A module's allowed hosts are its manifest's `reaches`, plus whatever the host's own user configuration adds, as for a bundled component.
 

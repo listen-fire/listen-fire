@@ -128,9 +128,11 @@ Use the same names in the handbook and guidance your customers' agents read.
 
 No module is published to a registry yet, so the commands below work once the Airtable module is published ([the commands](getting-started-lf.md#modules-from-a-registry)).
 
-You want Airtable in your product, and you want your customers to run the version you tested. `listen-fire add` writes that version into a file called `lf.lock`. `listen-fire install` then fetches the module `lf.lock` names.
+You want Airtable in your product. You want your customers to run the version you tested. `listen-fire add` writes that version into a file called `lf.lock`. `listen-fire install` then fetches the module `lf.lock` names.
 
-Your build runs `listen-fire install --frozen`, which makes the `lf-modules/` folder from `lf.lock`. This Dockerfile assumes the image already has the `listen-fire` command and Node 24.20 or later (below 25), and that the build can reach the registry:
+Loading a module needs two more packages, `@bytecodealliance/jco-transpile` and `@bytecodealliance/preview3-shim`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`.
+
+Your build runs `listen-fire install --frozen`, which makes the `lf-modules/` folder from `lf.lock`. This Dockerfile assumes the image already has the `listen-fire` command and Node 24.20 or later (below 25). It also assumes the build can reach the registry:
 
 ```dockerfile
 COPY lf.yaml lf.lock ./
@@ -139,7 +141,7 @@ COPY dist ./dist
 CMD ["node", "dist/server.js"]
 ```
 
-Your code loads that folder and connects the module. The hosts the module may reach come from `lf.lock`, so you copy nothing by hand. Change `base` to your Airtable base and the token to your customer's:
+Your code loads that folder and connects the module. The websites the module may call come from its manifest, which `lf.lock` pins. You copy nothing by hand. Change `base` to your Airtable base. Change the token to your customer's:
 
 ```ts
 import { createEmbeddedHost, loadInstalledModules } from '@listen-fire/embed';
@@ -151,9 +153,9 @@ const host = createEmbeddedHost({ modules, moduleHost: () => ({ constructionArgs
 await host.connect('acme', { name: 'crm_key', module: airtable.module, credential: { access_token: 'replace-with-your-token' } });
 ```
 
-A program then connects it by its package name: ``crm = connect `@lf/airtable` using crm_key``.
+A program then connects the module by its package name: ``crm = connect `@lf/airtable` using crm_key``.
 
-Loading checks every file against `lf.lock`. When a file has changed, loading fails and names that file, and `listen-fire install` fetches it again. Only WebAssembly modules load this way in this release. [The contract](contracts/module-lock.md) gives the file formats.
+Loading checks every file against `lf.lock`. When a file has changed, loading fails and names the file. Run `listen-fire install` to fetch that file again. Only WebAssembly modules load this way in this release. The formats of `lf.lock` and the module files are in the lock contract, the document every reader of them follows ([module-lock.md](contracts/module-lock.md)).
 
 ### Connecting
 
