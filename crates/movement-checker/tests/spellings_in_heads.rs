@@ -6,7 +6,7 @@ use movement_checker::{CheckOptions, Diagnostic, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
-  "Order":{"properties":{"Amount":"number","Note":"text","Data":"json","Scores":{"kind":"list","of":"number"}},"edges":{}}},
+  "Order":{"properties":{"Amount":"number","Note":"text","Data":"json","Scores":{"kind":"list","of":"number"}},"edges":{"Items":{"target":"Order"}}}},
   "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
 },"credentials":{},"plugins":{}}"#;
 
@@ -282,4 +282,88 @@ fn a_typed_sort_in_brackets_reads_as_in_a_slot() {
             assert_eq!(said(source), expected, "{place}: {expression}");
         }
     }
+}
+
+
+/// `source` with every fix taken, round after round as `upgrade --all`
+/// takes them, applied as `upgrade` applies them (columns in UTF-16 units).
+fn fixed(source: &str) -> String {
+    let mut text = source.to_string();
+    for _ in 0..5 {
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut line_starts = vec![0usize];
+        line_starts.extend(units.iter().enumerate().filter(|(_, u)| **u == u16::from(b'\n')).map(|(i, _)| i + 1));
+        let offset = |p: &serde_json::Value| line_starts[p["line"].as_u64().unwrap() as usize - 1] + p["col"].as_u64().unwrap() as usize - 1;
+        for d in check(&text) {
+            let Some(fix) = &d.fix else { continue };
+            for e in fix["edits"].as_array().unwrap() {
+                edits.push((offset(&e["span"]["start"]), offset(&e["span"]["end"]), e["text"].as_str().unwrap().to_string()));
+            }
+        }
+        if edits.is_empty() {
+            break;
+        }
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        let mut result = units.clone();
+        for (from, to, written) in edits {
+            result.splice(from..to, written.encode_utf16());
+        }
+        text = String::from_utf16(&result).unwrap();
+    }
+    text
+}
+
+/// Each shape a head is written in: its findings sit on the old spelling
+/// (each finding's text begins with what its fix replaces), it is reported
+/// once, and the fixed text is exactly the current spelling, which is clean.
+/// The count is the findings expected: one per old spelling.
+#[test]
+fn every_shape_of_head_places_its_findings_and_fixes_them() {
+    let f = |body: &str| format!("{PRELUDE}function go(n: <number>) {{\n{body}\n  return 1\n}}\n");
+    // An await takes no timeout clause: a timeout is a race against a sleep.
+    let mut shapes: Vec<(&str, String, usize)> = vec![
+        ("a call root", f("  only(co-[o:Orders]->)-[i:Items WHERE LOWER(i.Note) == \"a\"]-> {\n    x = 1\n  }"), 1),
+        ("a parenthesised root", f("  b = (co)-[o:Orders WHERE LOWER(o.Note) == \"a\"]-> {\n    return 1\n  }"), 1),
+        ("an old spelling in the root", f("  only(co-[o:Orders WHERE LOWER(o.Note) == \"a\"]->)-[i:Items]-> {\n    x = 1\n  }"), 1),
+        ("an old spelling in the root and the hops", f("  only(co-[o:Orders WHERE LOWER(o.Note) == \"a\"]->)-[i:Items WHERE TRIM(i.Note) == \"b\"]-> {\n    x = 1\n  }"), 2),
+        ("a typed respelling in the root", f("  only(co-[o:Orders WHERE List.sum(o.Scores) > 1]->)-[i:Items]-> {\n    x = 1\n  }"), 1),
+        ("an await for what arrives new", f("  r = await new co-[o:Orders WHERE LOWER(o.Note) == \"a\"]->"), 1),
+        ("an await raced against a timeout", f("  r = race(() => {\n    o = await co-[o:Orders WHERE LOWER(o.Note) == \"a\"]->\n    return o\n  }, () => {\n    await sleep(1d)\n  })"), 1),
+        ("a write target with fields after it", f("  v = write co-[o:Orders WHERE LOWER(o.Note) == \"a\"]-> { Note: TRIM(\"x\") }"), 2),
+        ("several hops, the old spelling in the second", f("  co-[o:Orders]->-[i:Items WHERE LOWER(i.Note) == \"a\"]-> {\n    x = 1\n  }"), 1),
+        ("several hops with a space between", f("  co-[o:Orders WHERE ABS(o.Amount) > 1]-> -[i:Items WHERE LOWER(i.Note) == \"a\"]-> {\n    x = 1\n  }"), 2),
+        ("a nested walk in a hop's WHERE", f("  co-[o:Orders WHERE exists(o-[i:Items WHERE LOWER(i.Note) == \"a\"]->)]-> {\n    x = 1\n  }"), 1),
+        ("a hop's configuration", f("  co-[o:Orders {v: TRUE, w: LOWER(\"A\")}]-> {\n    x = 1\n  }"), 2),
+        ("a tab indented head", f("\tco-[o:Orders WHERE LOWER(o.Note) == \"a\"]-> {\n\t\tx = 1\n\t}"), 1),
+        ("a listen head", format!("{PRELUDE}listen to co-[o:Orders WHERE LOWER(o.Note) == \"a\"]->-[i:Items WHERE TRIM(i.Note) == \"b\"]-> fire Took {{\n  return 1\n}}\n"), 2),
+    ];
+    let crlf: Vec<(&str, String, usize)> = shapes.iter().map(|(_, source, count)| ("the same with CRLF line endings", source.replace('\n', "\r\n"), *count)).collect();
+    shapes.extend(crlf);
+    let current = |text: &str| {
+        [("LOWER(", "Text.lower("), ("TRIM(", "Text.trim("), ("ABS(", "Number.abs("), ("List.sum(", "Number.sum("), ("TRUE", "true")]
+            .into_iter()
+            .fold(text.to_string(), |text, (old, new)| text.replace(old, new))
+    };
+    for (shape, source, count) in shapes {
+        let found = facts(&source);
+        assert_eq!(found.len(), count, "{shape}: {source}\n{found:#?}");
+        for (_, message, edits, _) in &found {
+            let (written, fixed) = (&edits[0].1, &edits[1].0);
+            assert!(written.starts_with(fixed.as_str()), "{shape}: {message} at `{written}`, its fix at `{fixed}`");
+        }
+        let after = fixed(&source);
+        assert_eq!(after, current(&source), "{shape}");
+        assert_eq!(facts(&after), vec![], "{shape}: {after}");
+    }
+}
+
+/// A head is written on one line: a line break between two hops ends it, so
+/// a comment (which runs to the line's end) cannot sit between them. The
+/// block is refused before any spelling is read.
+#[test]
+fn a_line_break_between_hops_ends_the_head() {
+    let source = format!("{PRELUDE}function go() {{\n  co-[o:Orders]-> # the orders\n    -[i:Items WHERE LOWER(i.Note) == \"a\"]-> {{\n    x = 1\n  }}\n  return 1\n}}\n");
+    let refusal = check_source(&source, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap_err();
+    assert_eq!(refusal.message, "Expected '{' to open the traversal block, found end of line at line 4, column 31");
 }
