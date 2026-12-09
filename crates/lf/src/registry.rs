@@ -362,7 +362,8 @@ fn file_path(dir: &Path, digest: &str) -> Option<PathBuf> {
     Some(dir.join("registry").join("sha256").join(digest_hex(digest)?))
 }
 
-fn manifest_path(dir: &Path, at: &Address, digest: &str) -> Option<PathBuf> {
+fn manifest_path(dir: &Path, of: Reference<'_>) -> Option<PathBuf> {
+    let Reference { at, reference: digest } = of;
     // Built only from an address that parses, whatever made `at`: each part is then a plain folder name.
     let at = Address::parse(&at.to_string()).ok()?;
     let mut path = dir.join("registry").join("manifests").join(at.registry.replace(':', "_"));
@@ -623,7 +624,7 @@ impl Client {
         if (by_digest && digest_hex(reference).is_none()) || (!by_digest && !is_tag(reference)) {
             return Err(entry_unreadable(of, "it is neither a tag nor a sha256 digest").into());
         }
-        let kept = self.cache.as_deref().filter(|_| by_digest).and_then(|dir| manifest_path(dir, at, reference));
+        let kept = self.cache.as_deref().filter(|_| by_digest).and_then(|dir| manifest_path(dir, of));
         if let Some(bytes) = kept.as_deref().and_then(|path| cached(CacheRead { path, digest: reference, most_bytes: MOST_MANIFEST_BYTES })) {
             return Entry::of_image_manifest(&bytes).map_err(|why| entry_unreadable(of, why).into());
         }
@@ -636,7 +637,7 @@ impl Client {
         }
         let entry = Entry::of_image_manifest(&answer.body).map_err(|why| entry_unreadable(of, why))?;
         if let Some(dir) = &self.cache {
-            store(manifest_path(dir, at, &received), &answer.body);
+            store(manifest_path(dir, Reference { at, reference: &received }), &answer.body);
         }
         Ok(entry)
     }
@@ -1125,7 +1126,7 @@ mod tests {
         let bytes = wasm_entry(Some(component_manifest()), serde_json::json!([wasm_layer()]));
         let digest = sha256_of(&bytes);
         let elsewhere = Address::parse("other.example/acme/airtable").unwrap();
-        store(manifest_path(&dir, &elsewhere, &digest), &bytes);
+        store(manifest_path(&dir, Reference { at: &elsewhere, reference: &digest }), &bytes);
         let (at, asked) = registry_that_has_nothing();
         let mut client = Client { authorizations: HashMap::new(), cache: Some(dir.clone()) };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -1145,9 +1146,9 @@ mod tests {
         let dir = Path::new("/cache");
         let digest = format!("sha256:{}", "a".repeat(64));
         let at = Address::parse("127.0.0.1:5000/acme/crm").unwrap();
-        assert_eq!(manifest_path(dir, &at, &digest).unwrap(), dir.join(format!("registry/manifests/127.0.0.1_5000/acme/crm/sha256/{}", "a".repeat(64))));
+        assert_eq!(manifest_path(dir, Reference { at: &at, reference: &digest }).unwrap(), dir.join(format!("registry/manifests/127.0.0.1_5000/acme/crm/sha256/{}", "a".repeat(64))));
         let made = Address { registry: "..".into(), repository: "../x".into() };
-        assert_eq!(manifest_path(dir, &made, &digest), None, "an address that does not parse names no path");
+        assert_eq!(manifest_path(dir, Reference { at: &made, reference: &digest }), None, "an address that does not parse names no path");
     }
 
     #[test]

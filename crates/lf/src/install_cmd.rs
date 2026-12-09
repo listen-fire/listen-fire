@@ -11,11 +11,11 @@ use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{installed_modules, place_module, remove_partials, remove_unlocked, Installed, Lock, Locked, ModuleManifest, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::protocol::SPEAKS_MINOR;
-use crate::module_source::{lf_address, pick, range_of, Address};
+use crate::module_source::{lf_address, pick, range_of, Address, Range};
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
 
 /// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
@@ -54,7 +54,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let mut client = Client::new();
     let tags = client.tags(&at).await?;
     let Some(picked) = pick(&tags, asked.range.as_ref()) else {
-        return Err(no_such_version(&at, asked.range.as_ref().map(|r| r.text()), &tags).into());
+        return Err(no_such_version(Searched { at: &at, range: asked.range.as_ref().map(Range::text), tags: &tags }).into());
     };
     let version = picked.to_string();
     let entry = client.entry(Reference { at: &at, reference: &version }).await.map_err(|failure| match failure {
@@ -63,7 +63,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     })?;
     check_entry(&entry, EntryCheck { at: &at, name: asked_name.as_deref(), version: &version })?;
     if asked_name.is_none() {
-        if let Some(mapped) = mapped_elsewhere(&entry.manifest.name, &at, base.as_deref())? {
+        if let Some(mapped) = mapped_elsewhere(NamedFrom { name: &entry.manifest.name, at: &at, base: base.as_deref() })? {
             return Err(Refusal {
                 code: "MODULE_NAME_RESERVED",
                 message: format!("{at} holds a module that calls itself {}. Names under @lf/ come only from {mapped}, so it was not added.", entry.manifest.name),
@@ -88,23 +88,9 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         .into());
     }
     if let Some(other) = lock.modules.keys().find(|other| **other != name && external_name_of(other) == external_name) {
-        return Err(Refusal {
-            code: "MODULE_NAME_TAKEN",
-            message: format!("{name} would be connected as \"{external_name}\", a name {other} already has in this project. Remove one of them first."),
-        }
-        .into());
+        return Err(name_taken(NameClash { name: &name, external_name: &external_name, other }).into());
     }
-    let locked = Locked {
-        version: version.clone(),
-        range: asked.range.clone().unwrap_or_else(|| range_of(&picked)),
-        source: at.clone(),
-        digest: entry.digest.clone(),
-        checksum: entry.component.clone(),
-        manifest: serde_json::from_str(&entry.manifest_text).map_err(|_| Refusal {
-            code: "MODULE_ENTRY_UNREADABLE",
-            message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
-        })?,
-    };
+    let locked = locked_from(&entry, Pinning { at: &at, range: asked.range.clone().unwrap_or_else(|| range_of(&picked)) })?;
     if lock.modules.get(&name) == Some(&locked) {
         let intact = installed_modules(&project.root)?.into_iter().find(|installed| installed.name == name).is_some_and(|installed| installed.verify().is_ok());
         if intact {
@@ -147,11 +133,7 @@ pub struct Installing<'a> {
 pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i32, String> {
     let Installing { frozen, out } = installing;
     let Some(lock) = Lock::read(&project.root)? else {
-        return Err(Refusal {
-            code: "LOCK_MISSING",
-            message: format!("there is no {LOCK_FILE} in {}. Add a module first: listen-fire add <module>", project.root.display()),
-        }
-        .into());
+        return Err(lock_missing(project).into());
     };
     let canonical = Lock::is_canonical(&project.root)?;
     if frozen && !canonical {
@@ -175,7 +157,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
             FetchFailure::Refused(refusal) => refusal,
             FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile }),
         })?;
-        entry_matches_lock(module, &entry, at)?;
+        entry_matches_lock(module, &entry)?;
         notes.extend(fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile, edits_gitignore: !frozen }).await?);
         line(out, &format!("{name} {}: installed", locked.version))?;
     }
@@ -209,10 +191,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     let Some(mut lock) = Lock::read(&project.root)? else {
         return Err(match only {
             Some(name) => not_in_lock(name),
-            None => Refusal {
-                code: "LOCK_MISSING",
-                message: format!("there is no {LOCK_FILE} in {}. Add a module first: listen-fire add <module>", project.root.display()),
-            },
+            None => lock_missing(project),
         }
         .into());
     };
@@ -227,7 +206,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     let mut notes = BTreeSet::new();
     for module in &pinned {
         let range = module.locked.range.text();
-        match update_one(project, &mut client, UpdateOne { module, dry_run }).await {
+        match update_one(project, UpdateOne { client: &mut client, module, dry_run }).await {
             Ok(Updated::Newest) => line(out, &format!("{}: {}, the newest in {range}", module.name, module.locked.version))?,
             Ok(Updated::Withdrawn { newest }) => line(out, &format!("{}: {}, and the registry's newest in {range} is {newest}. Left as it is.", module.name, module.locked.version))?,
             Ok(Updated::Moved { to, locked, note }) => {
@@ -254,6 +233,10 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     Ok(i32::from(stopped))
 }
 
+fn lock_missing(project: &Project) -> Refusal {
+    Refusal { code: "LOCK_MISSING", message: format!("there is no {LOCK_FILE} in {}. Add a module first: listen-fire add <module>", project.root.display()) }
+}
+
 fn not_in_lock(name: &str) -> Refusal {
     Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{} is not in {LOCK_FILE}.", shown(name)) }
 }
@@ -269,21 +252,22 @@ enum Updated {
 }
 
 struct UpdateOne<'a> {
+    client: &'a mut Client,
     module: &'a Installed,
     dry_run: bool,
 }
 
-async fn update_one(project: &Project, client: &mut Client, one: UpdateOne<'_>) -> Result<Updated, Refusal> {
-    let UpdateOne { module, dry_run } = one;
+async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Refusal> {
+    let UpdateOne { client, module, dry_run } = one;
     let Installed { name, locked, .. } = module;
     let at = &locked.source;
     let range = &locked.range;
     let tags = client.tags(at).await?;
     let Some(picked) = pick(&tags, Some(range)) else {
-        return Err(no_such_version(at, Some(range.text()), &tags));
+        return Err(no_such_version(Searched { at, range: Some(range.text()), tags: &tags }));
     };
     // `Lock::read` proved it a version.
-    let held = Version::parse(&locked.version).map_err(|_| lock_unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))))?;
+    let held = Version::parse(&locked.version).map_err(|_| unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))))?;
     // The registry withdrawing the locked version, or its successors, is no reason to go back.
     match picked.cmp(&held) {
         std::cmp::Ordering::Less => return Ok(Updated::Withdrawn { newest: picked }),
@@ -296,7 +280,7 @@ async fn update_one(project: &Project, client: &mut Client, one: UpdateOne<'_>) 
         FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &version, named_by: NamedBy::RegistryEntry }),
     })?;
     check_entry(&entry, EntryCheck { at, name: Some(name), version: &version })?;
-    let held_manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| lock_unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+    let held_manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
     let known = reaches_of(&held_manifest.runs);
     let new_hosts: Vec<&str> = reaches_of(&entry.manifest.runs).iter().map(String::as_str).filter(|host| !known.iter().any(|k| k == host)).collect();
     if !new_hosts.is_empty() {
@@ -309,16 +293,29 @@ async fn update_one(project: &Project, client: &mut Client, one: UpdateOne<'_>) 
             ),
         });
     }
-    let manifest = serde_json::from_str(&entry.manifest_text).map_err(|_| Refusal {
-        code: "MODULE_ENTRY_UNREADABLE",
-        message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
-    })?;
-    let updated = Locked { version: version.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), manifest, ..locked.clone() };
+    let updated = locked_from(&entry, Pinning { at, range: locked.range.clone() })?;
     let note = match dry_run {
         true => None,
         false => fetch_and_place(project, Fetching { client, at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?,
     };
     Ok(Updated::Moved { to: version, locked: updated, note })
+}
+
+struct Pinning<'a> {
+    at: &'a Address,
+    range: Range,
+}
+
+/// The lock entry for a module version as its registry entry holds it. `check_entry` has proved the
+/// entry's manifest names the version, so the version is the one the entry was read by.
+fn locked_from(entry: &Entry, pinning: Pinning<'_>) -> Result<Locked, Refusal> {
+    let Pinning { at, range } = pinning;
+    let version = &entry.manifest.version;
+    let manifest = serde_json::from_str(&entry.manifest_text).map_err(|_| Refusal {
+        code: "MODULE_ENTRY_UNREADABLE",
+        message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
+    })?;
+    Ok(Locked { version: version.clone(), range, source: at.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), manifest })
 }
 
 /// Every lock entry, refused before the first request when an `@lf/` name comes from elsewhere than the
@@ -327,7 +324,7 @@ fn pinned_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
     let base = registry_base();
     installed_modules(root)?
         .into_iter()
-        .map(|module| match mapped_elsewhere(&module.name, &module.locked.source, base.as_deref())? {
+        .map(|module| match mapped_elsewhere(NamedFrom { name: &module.name, at: &module.locked.source, base: base.as_deref() })? {
             Some(mapped) => Err(Refusal {
                 code: "MODULE_NAME_RESERVED",
                 message: format!(
@@ -341,20 +338,13 @@ fn pinned_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
         .collect()
 }
 
-fn lock_unreadable(what: String) -> Refusal {
-    Refusal { code: "LOCK_UNREADABLE", message: format!("{LOCK_FILE} cannot be read: {what}. Restore it from version control, or remove it and add the modules again.") }
-}
-
-fn no_checksum(name: &str) -> Refusal {
-    lock_unreadable(format!("{name} runs as a component but has no \"checksum\""))
-}
-
 /// The entry the lock's digest names must be the module the lock records, down to its file.
-fn entry_matches_lock(module: &Installed, entry: &Entry, at: &Address) -> Result<(), Refusal> {
+fn entry_matches_lock(module: &Installed, entry: &Entry) -> Result<(), Refusal> {
     let Installed { name, locked, .. } = module;
-    let held: serde_json::Value = serde_json::from_str(&entry.manifest_text).map_err(|_| lock_unreadable(format!("{at} holds a manifest for {name} that is not JSON")))?;
+    let at = &locked.source;
+    let held: serde_json::Value = serde_json::from_str(&entry.manifest_text).map_err(|_| unreadable(format!("{at} holds a manifest for {name} that is not JSON")))?;
     if held != locked.manifest {
-        return Err(lock_unreadable(format!("{LOCK_FILE}'s manifest for {name} is not the one {at} holds at {}", locked.digest)));
+        return Err(unreadable(format!("{LOCK_FILE}'s manifest for {name} is not the one {at} holds at {}", locked.digest)));
     }
     check_entry(entry, EntryCheck { at, name: Some(name), version: &locked.version })?;
     // `check_entry` lets only a component through: `Lock::read` gave it a checksum, and an entry that runs as one names its file.
@@ -396,9 +386,17 @@ fn reach_lines(entry: &Entry, at: &Address) -> Vec<String> {
     ]
 }
 
+/// A module's name and the address it was read from; `base` is `LF_REGISTRY_BASE`.
+struct NamedFrom<'a> {
+    name: &'a str,
+    at: &'a Address,
+    base: Option<&'a str>,
+}
+
 /// The address `@lf/<name>` maps to, when `name` is under `@lf/` and `at` is not that address: a module may not call
 /// itself `@lf/<name>` from elsewhere, or a settings file naming `@lf/<name>` would run whatever a stranger's registry sent.
-fn mapped_elsewhere(name: &str, at: &Address, base: Option<&str>) -> Result<Option<Address>, Refusal> {
+fn mapped_elsewhere(named: NamedFrom<'_>) -> Result<Option<Address>, Refusal> {
+    let NamedFrom { name, at, base } = named;
     if !name.starts_with("@lf/") {
         return Ok(None);
     }
@@ -406,7 +404,16 @@ fn mapped_elsewhere(name: &str, at: &Address, base: Option<&str>) -> Result<Opti
     Ok((mapped != *at).then_some(mapped))
 }
 
-fn no_such_version(at: &Address, range: Option<&str>, tags: &[String]) -> Refusal {
+struct Searched<'a> {
+    at: &'a Address,
+    /// What the person asked for; `None` is the newest release.
+    range: Option<&'a str>,
+    /// Every tag the registry listed.
+    tags: &'a [String],
+}
+
+fn no_such_version(searched: Searched<'_>) -> Refusal {
+    let Searched { at, range, tags } = searched;
     let newest = tags.iter().filter_map(|tag| Version::parse(tag).ok()).max();
     let message = match (range, newest) {
         (Some(range), Some(newest)) => format!("{at} has no version matching {range} (its newest is {newest})."),
@@ -478,11 +485,6 @@ pub(crate) struct ChecksumAbout<'a> {
     pub named_by: NamedBy,
 }
 
-fn short(checksum: &str) -> &str {
-    let hex = checksum.strip_prefix("sha256:").unwrap_or(checksum);
-    hex.get(..12).unwrap_or(hex)
-}
-
 pub(crate) fn checksum_refusal(mismatch: &Mismatch, about: ChecksumAbout<'_>) -> Refusal {
     let party = match about.named_by {
         NamedBy::LockFile => LOCK_FILE,
@@ -547,7 +549,7 @@ mod tests {
     #[test]
     fn no_such_version_says_what_the_registry_does_hold() {
         let tags = |names: &[&str]| names.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        let said = |range, names: &[&str]| no_such_version(&address(), range, &tags(names)).message;
+        let said = |range, names: &[&str]| no_such_version(Searched { at: &address(), range, tags: &tags(names) }).message;
         assert_eq!(said(None, &["1.0.0-rc.1", "latest", "0.9.0-beta"]), "ghcr.io/acme/crm has no released version yet (its newest is 1.0.0-rc.1). Name a version to add a prerelease.");
         assert_eq!(said(None, &["latest"]), "ghcr.io/acme/crm has no versions.");
         assert_eq!(said(None, &[]), "ghcr.io/acme/crm has no versions.");
@@ -559,9 +561,9 @@ mod tests {
     fn a_name_under_lf_comes_only_from_where_lf_names_map_to() {
         let base = Some("ghcr.io/listen-fire/modules");
         let mapped = lf_address("@lf/airtable", base).unwrap();
-        assert_eq!(mapped_elsewhere("@lf/airtable", &mapped, base).unwrap(), None);
-        assert_eq!(mapped_elsewhere("@acme/crm", &address(), None).unwrap(), None);
-        assert_eq!(mapped_elsewhere("@lf/airtable", &address(), base).unwrap(), Some(mapped));
+        assert_eq!(mapped_elsewhere(NamedFrom { name: "@lf/airtable", at: &mapped, base }).unwrap(), None);
+        assert_eq!(mapped_elsewhere(NamedFrom { name: "@acme/crm", at: &address(), base: None }).unwrap(), None);
+        assert_eq!(mapped_elsewhere(NamedFrom { name: "@lf/airtable", at: &address(), base }).unwrap(), Some(mapped));
     }
 
     fn protocol_refusal(protocol: u64, minor: u64) -> Option<Refusal> {
@@ -630,8 +632,7 @@ mod tests {
             manifest_text: held.to_string(),
             component: module.locked.checksum.clone(),
         };
-        let at = module.locked.source.clone();
-        let refused = entry_matches_lock(&module, &entry, &at).unwrap_err();
+        let refused = entry_matches_lock(&module, &entry).unwrap_err();
         assert_eq!(
             refused.to_string(),
             format!(
@@ -640,7 +641,7 @@ mod tests {
             )
         );
         let same = Entry { manifest: ModuleManifest::parse(&airtable_manifest()).unwrap(), manifest_text: airtable_manifest().to_string(), ..entry };
-        assert!(entry_matches_lock(&module, &same, &at).is_ok());
+        assert!(entry_matches_lock(&module, &same).is_ok());
     }
 
     #[test]

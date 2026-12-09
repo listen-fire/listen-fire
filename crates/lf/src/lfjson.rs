@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::backend::RunHostStore;
 use crate::check::FileDiagnostic;
+use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE};
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::runs::{Fired, RerunRefused, RunOutcome};
@@ -61,19 +62,19 @@ pub struct Found<'a> {
     /// The project's folder, whose `lf.lock` the installed findings are filed under.
     pub project_root: &'a std::path::Path,
     pub missing: &'a [MissingCredential],
-    pub installed: &'a [crate::installed::Finding],
+    pub installed: &'a [Finding],
 }
 
 /// A problem with the installed modules, filed under `lf.lock` because that is what they are checked against.
-fn installed_diagnostic(project_root: &std::path::Path, f: &crate::installed::Finding) -> Js {
+fn installed_diagnostic(project_root: &std::path::Path, f: &Finding) -> Js {
     let span = obj! { "line" => num(1), "column" => num(1), "endLine" => num(1), "endColumn" => num(1) };
     Js::Obj(obj! {
         "code" => Js::str(f.refusal.code),
         "severity" => Js::str(match f.severity {
-            crate::installed::Severity::Error => "error",
-            crate::installed::Severity::Warning => "warning",
+            InstalledSeverity::Error => "error",
+            InstalledSeverity::Warning => "warning",
         }),
-        "file" => Js::str(project_root.join(crate::installed::LOCK_FILE).display().to_string()),
+        "file" => Js::str(project_root.join(LOCK_FILE).display().to_string()),
         "span" => Js::Obj(span),
         "message" => Js::str(&f.refusal.message),
         "fixes" => Js::Arr(Vec::new()),

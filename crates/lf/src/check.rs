@@ -21,6 +21,7 @@ use serde_json::json;
 use crate::catalog::{ConnectionSchemas, Described, catalog_of, connections_of};
 use crate::member_walk::{Walk, Walker, position_arg_options};
 use crate::externals::{External, RunningExternal, needed_externals, rpc_in, scan_externals, start_externals};
+use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE, MODULES_DIR, check_installed};
 use crate::json::Js;
 use crate::lfjson::Found;
 use crate::project::Project;
@@ -511,19 +512,19 @@ pub fn missing_line(m: &MissingCredential) -> String {
 }
 
 /// A problem with the installed modules, as `check` words it.
-fn installed_line(f: &crate::installed::Finding) -> String {
+fn installed_line(f: &Finding) -> String {
     let warning = match f.severity {
-        crate::installed::Severity::Error => "",
-        crate::installed::Severity::Warning => "warning: ",
+        InstalledSeverity::Error => "",
+        InstalledSeverity::Warning => "warning: ",
     };
-    format!("{}: {warning}{} ({})", crate::installed::LOCK_FILE, f.refusal.message, f.refusal.code)
+    format!("{}: {warning}{} ({})", LOCK_FILE, f.refusal.message, f.refusal.code)
 }
 
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
 pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<i32, String> {
     // Read before anything scans the project's modules, which stops on a lock it cannot read.
-    let installed = crate::installed::check_installed(&project.root);
-    let installed_errors = installed.iter().filter(|f| f.severity == crate::installed::Severity::Error).count();
+    let installed = check_installed(&project.root);
+    let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
     if json {
         if installed_errors > 0 {
             return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed }), 1);
@@ -533,7 +534,7 @@ pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<
             writeln!(out, "{}", installed_line(f)).map_err(|e| e.to_string())?;
         }
         if installed_errors > 0 {
-            writeln!(out, "{installed_errors} error(s) in {}/", crate::installed::MODULES_DIR).map_err(|e| e.to_string())?;
+            writeln!(out, "{installed_errors} error(s) in {}/", MODULES_DIR).map_err(|e| e.to_string())?;
             return Ok(1);
         }
     }

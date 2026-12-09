@@ -310,10 +310,8 @@ struct Args {
     /// `listen-fire runs rerun --force`: rerun a failed attempt that committed writes, or failed on a write that may have been applied.
     force: bool,
     /// `listen-fire install --frozen`: change nothing, and fail when lf.lock would change.
-    #[allow(dead_code)]
     frozen: bool,
     /// `listen-fire add --yes`: do not ask before adding.
-    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     yes: bool,
     subscription: Option<String>,
     since: Option<String>,

@@ -12,7 +12,6 @@ use crate::http_out::hex;
 use crate::module_source::{is_digest, Address, Range};
 
 pub const LOCK_FILE: &str = "lf.lock";
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub const LOCK_PARTIAL_FILE: &str = "lf.lock.partial";
 pub const MODULES_DIR: &str = "lf-modules";
 pub const MANIFEST_FILE: &str = "lf-module.json";
@@ -192,11 +191,11 @@ pub struct Lock {
     pub modules: BTreeMap<String, Locked>,
 }
 
-fn no_checksum(name: &str) -> Refusal {
+pub fn no_checksum(name: &str) -> Refusal {
     unreadable(format!("{name} runs as a component but has no \"checksum\""))
 }
 
-fn unreadable(what: impl fmt::Display) -> Refusal {
+pub fn unreadable(what: impl fmt::Display) -> Refusal {
     Refusal {
         code: "LOCK_UNREADABLE",
         message: format!(
@@ -220,11 +219,20 @@ fn unknown_field(field: &str) -> Refusal {
     }
 }
 
-fn locked_string(entry: &Map<String, Value>, name: &str, key: &str) -> Result<String, Refusal> {
-    match entry.get(key) {
-        Some(Value::String(s)) => Ok(s.clone()),
-        Some(_) => Err(unreadable(format!("{name} has a \"{key}\" that is not text"))),
-        None => Err(unreadable(format!("{name} has no \"{key}\""))),
+/// One lock entry's fields, as the file holds them, for the module `name`.
+struct EntryFields<'a> {
+    name: &'a str,
+    fields: &'a Map<String, Value>,
+}
+
+impl EntryFields<'_> {
+    fn text(&self, key: &str) -> Result<String, Refusal> {
+        let name = self.name;
+        match self.fields.get(key) {
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(_) => Err(unreadable(format!("{name} has a \"{key}\" that is not text"))),
+            None => Err(unreadable(format!("{name} has no \"{key}\""))),
+        }
     }
 }
 
@@ -238,11 +246,12 @@ impl Locked {
         if let Some(key) = entry.keys().find(|key| !ENTRY_FIELDS.contains(&key.as_str())) {
             return Err(unknown_field(&format!("modules.{name}.{key}")));
         }
-        let version = locked_string(entry, name, "version")?;
+        let fields = EntryFields { name, fields: entry };
+        let version = fields.text("version")?;
         let held = semver::Version::parse(&version).map_err(|_| unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&version))))?;
-        let source = locked_string(entry, name, "source")?;
+        let source = fields.text("source")?;
         let source = Address::parse(&source).map_err(|_| unreadable(format!("{name} has a \"source\" that is not a registry address ({})", shown(&source))))?;
-        let digest = locked_string(entry, name, "digest")?;
+        let digest = fields.text("digest")?;
         if !is_digest(&digest) {
             return Err(unreadable(format!("{name} has a \"digest\" that is not a sha256 digest ({})", shown(&digest))));
         }
@@ -252,7 +261,7 @@ impl Locked {
             Some(Value::String(s)) => return Err(unreadable(format!("{name} has a \"checksum\" that is not a sha256 digest ({})", shown(s)))),
             Some(_) => return Err(unreadable(format!("{name} has a \"checksum\" that is not text"))),
         };
-        let range = locked_string(entry, name, "range")?;
+        let range = fields.text("range")?;
         let range = Range::parse(&range).map_err(|_| unreadable(format!("{name} has a \"range\" that is not a version range ({})", shown(&range))))?;
         if !range.holds(&held) {
             return Err(unreadable(format!("{name} has the \"range\" {}, which does not hold its \"version\" {version}", range.text())));
@@ -385,7 +394,6 @@ impl Lock {
 
     /// Whether the file's bytes are what this program would write for it, line endings aside:
     /// a checkout on Windows may hold `\r\n`. A project with no lock file is not canonical.
-    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn is_canonical(root: &Path) -> Result<bool, Refusal> {
         let Some(lock) = Lock::read(root)? else {
             return Ok(false);
@@ -471,7 +479,7 @@ fn checksum_of(bytes: &[u8]) -> String {
 }
 
 /// The first 12 characters of a checksum's hex, enough to tell two apart in a message.
-fn short(checksum: &str) -> &str {
+pub fn short(checksum: &str) -> &str {
     let hex = checksum.strip_prefix("sha256:").unwrap_or(checksum);
     hex.get(..12).unwrap_or(hex)
 }
@@ -608,19 +616,28 @@ fn entries(dir: &Path, shown: &str) -> Result<Vec<(String, std::fs::FileType)>, 
     Ok(found)
 }
 
+pub struct NameClash<'a> {
+    pub name: &'a str,
+    pub external_name: &'a str,
+    /// The module that already has `external_name`.
+    pub other: &'a str,
+}
+
+pub fn name_taken(clash: NameClash<'_>) -> Refusal {
+    let NameClash { name, external_name, other } = clash;
+    Refusal {
+        code: "MODULE_NAME_TAKEN",
+        message: format!("{name} would be connected as \"{external_name}\", a name {other} already has in this project. Remove one of them first."),
+    }
+}
+
 /// A refusal for each module whose connection name an earlier module in the lock already has.
 fn name_clashes(modules: &[Installed]) -> Vec<Refusal> {
     let mut first_with: BTreeMap<&str, &str> = BTreeMap::new();
     let mut clashes = Vec::new();
     for module in modules {
         match first_with.get(module.external_name.as_str()) {
-            Some(other) => clashes.push(Refusal {
-                code: "MODULE_NAME_TAKEN",
-                message: format!(
-                    "{} would be connected as \"{}\", a name {other} already has in this project. Remove one of them first.",
-                    module.name, module.external_name
-                ),
-            }),
+            Some(other) => clashes.push(name_taken(NameClash { name: &module.name, external_name: &module.external_name, other })),
             None => {
                 first_with.insert(&module.external_name, &module.name);
             }
@@ -660,7 +677,6 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
     findings
 }
 
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub struct Placing<'a> {
     pub name: &'a str,
     pub manifest_text: &'a [u8],
@@ -670,15 +686,13 @@ pub struct Placing<'a> {
     pub edits_gitignore: bool,
 }
 
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
-fn io_error(what: &str, path: &Path, e: std::io::Error) -> String {
-    format!("cannot {what} {}: {e}", path.display())
+fn io_error<'a>(what: &'a str, path: &'a Path) -> impl Fn(std::io::Error) -> String + 'a {
+    move |e| format!("cannot {what} {}: {e}", path.display())
 }
 
 /// Writes the module's folder beside its place as `.partial-<random>`, then
 /// swaps it in, so a reader never sees half a module. Gives the line to print
 /// when `.gitignore` was left alone (`init::ensure_ignored`).
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<Option<String>, Refusal> {
     if !is_module_name(placing.name) {
         return Err(Refusal {
@@ -696,24 +710,24 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<Option<String>,
     };
     let base = root.join(MODULES_DIR);
     let partial = base.join(format!(".partial-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&partial).map_err(|e| not_written(io_error("create", &partial, e)))?;
+    std::fs::create_dir_all(&partial).map_err(io_error("create", &partial)).map_err(not_written)?;
     let written = (|| {
         let manifest = partial.join(MANIFEST_FILE);
-        std::fs::write(&manifest, placing.manifest_text).map_err(|e| io_error("write", &manifest, e))?;
+        std::fs::write(&manifest, placing.manifest_text).map_err(io_error("write", &manifest))?;
         if let Some(wasm) = placing.wasm {
             let file = partial.join(COMPONENT_FILE);
-            std::fs::write(&file, wasm).map_err(|e| io_error("write", &file, e))?;
+            std::fs::write(&file, wasm).map_err(io_error("write", &file))?;
         }
         let target = module_dir(root, placing.name);
         if let Some(scope) = target.parent() {
-            std::fs::create_dir_all(scope).map_err(|e| io_error("create", scope, e))?;
+            std::fs::create_dir_all(scope).map_err(io_error("create", scope))?;
         }
         match std::fs::remove_dir_all(&target) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_error("replace", &target, e)),
+            Err(e) => return Err(io_error("replace", &target)(e)),
         }
-        std::fs::rename(&partial, &target).map_err(|e| io_error("move into place", &target, e))
+        std::fs::rename(&partial, &target).map_err(io_error("move into place", &target))
     })();
     if written.is_err() {
         let _ = std::fs::remove_dir_all(&partial);
@@ -733,7 +747,6 @@ fn not_removed(what: &str, e: std::io::Error) -> Refusal {
 }
 
 /// Removes every `lf-modules/.partial-*` folder and nothing else.
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn remove_partials(root: &Path) -> Result<(), Refusal> {
     refuse_links(root, &[MODULES_DIR.to_string()])?;
     let base = root.join(MODULES_DIR);
@@ -749,7 +762,6 @@ pub fn remove_partials(root: &Path) -> Result<(), Refusal> {
 
 /// Removes every module folder `keep` does not name, and every `.partial-*`
 /// folder. Returns the module names removed.
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<String>, Refusal> {
     remove_partials(root)?;
     let mut removed = Vec::new();

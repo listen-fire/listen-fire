@@ -82,7 +82,6 @@ impl Address {
     }
 
     /// Plain HTTP only for this machine (as Docker does); HTTPS for every other registry.
-    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn base_url(&self) -> String {
         let local = split_registry(&self.registry).is_some_and(|(host, _)| is_this_machine(host));
         format!("{}://{}", if local { "http" } else { "https" }, self.registry)
@@ -91,7 +90,6 @@ impl Address {
 
 /// `@lf/<name>` maps to `<base>/<name>` by rule: no list of modules is held anywhere.
 /// `base` is `LF_REGISTRY_BASE`, and is checked as any address is.
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn lf_address(name: &str, base: Option<&str>) -> Result<Address, Refusal> {
     let short = name.strip_prefix("@lf/").unwrap_or(name);
     let base = base.unwrap_or(LF_REGISTRY_BASE_DEFAULT);
@@ -148,7 +146,6 @@ impl Range {
 
 /// The newest tag, among those that are versions, that the range holds. With no range, the newest release:
 /// a prerelease is taken only when a range names it exactly.
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn pick(tags: &[String], range: Option<&Range>) -> Option<Version> {
     tags.iter()
         .filter_map(|tag| Version::parse(tag).ok())
@@ -161,7 +158,6 @@ pub fn pick(tags: &[String], range: Option<&Range>) -> Option<Version> {
 
 /// The range recorded when none was given: the version's compatibility key,
 /// so an update never crosses a breaking change (the minor under 0.x, the major from 1.0).
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn range_of(picked: &Version) -> Range {
     if picked.major == 0 {
         Range { text: format!("0.{}", picked.minor), spec: Spec::Prefix(vec![0, picked.minor]) }

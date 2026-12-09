@@ -305,7 +305,6 @@ pub enum SettingsFile {
 }
 
 /// Which settings file points at the module `names`, or conflicts with it.
-#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn settings_file_for(project: &Project, names: ModuleNames<'_>) -> Result<SettingsFile, String> {
     Ok(settings_file_among(&settings_files(project)?, names))
 }
