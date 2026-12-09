@@ -1,0 +1,11 @@
+# A run that fires, then waits: its fire is behind it.
+function Decide(deal: <text>, d: <text>) {
+  return "decided ${deal}"
+}
+
+function main(go: <manual-[:Invocations]->>) {
+  fire Decide("osprey", go.Text)
+  await sleep(1h)
+}
+
+listen to manual-[:Invocations]-> fire main

@@ -169,6 +169,7 @@ mod store_wire;
 mod subscriptions;
 mod units;
 mod upgrade;
+mod waiting_report;
 mod waits;
 mod wake;
 mod wire;
@@ -472,7 +473,11 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
     let load = || load_with(project::load_project);
     match command.as_str() {
         "init" => init::run(&args.rest.first().map(PathBuf::from).unwrap_or_else(|| args.dir.clone()), &mut out),
-        "check" => check::run(&load()?, args.json, &mut out).await,
+        "check" => {
+            let project = load()?;
+            let store = store_of(&args, &project);
+            check::run(&project, args.json, store, &mut out).await
+        }
         "example" => examples::run(&args.rest, &mut out),
         "catalog" if !args.rest.is_empty() => match args.rest.as_slice() {
             [_] if args.json => Err("listen-fire catalog <address> has no --json form yet: it is not designed. Leave out --json for the text, or the address for the whole snapshot".to_string()),

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::backend::RunHostStore;
 use crate::check::FileDiagnostic;
+use crate::waiting_report::WaitingDiagnostic;
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::runs::{Fired, RerunRefused, RunOutcome};
@@ -55,11 +56,25 @@ fn missing_diagnostic(m: &MissingCredential) -> Js {
     })
 }
 
-pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], missing: &[MissingCredential]) -> Js {
+/// A warning of the waiting runs' report: an ordinary diagnostic that also
+/// carries the runs it holds for and, for a fire, how it fails.
+fn waiting_diagnostic(w: &WaitingDiagnostic) -> Js {
+    let Js::Obj(mut shown) = diagnostic(&w.path.display().to_string(), &w.diagnostic) else { unreachable!("a diagnostic is an object") };
+    if !w.runs.is_empty() {
+        shown.insert("runs".into(), Js::strings(&w.runs));
+    }
+    if let Some(fails) = &w.fails {
+        shown.insert("fails".into(), Js::str(fails));
+    }
+    Js::Obj(shown)
+}
+
+pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], missing: &[MissingCredential], waiting: &[WaitingDiagnostic]) -> Js {
     let mut diagnostics: Vec<Js> = missing.iter().map(missing_diagnostic).collect();
     for (path, found) in files {
         diagnostics.extend(found.iter().map(|d| diagnostic(&path.display().to_string(), d)));
     }
+    diagnostics.extend(waiting.iter().map(waiting_diagnostic));
     let errors = diagnostics.iter().filter(|d| d.get("severity").and_then(Js::as_str) == Some("error")).count();
     Js::Obj(obj! {
         "ok" => Js::Bool(errors == 0),

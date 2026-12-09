@@ -122,7 +122,7 @@ listen-fire asks `list`, then `read` for each file it does not already hold at t
 - The check is of the whole set, every file, whichever changed: imports link across files. What listen-fire reads off each file alone (its parse, its listens, the modules and credentials it imports) is kept while the file's text is unchanged, so a refresh reads again only the files that moved. A module that fails to answer `watch` is reported once per distinct message, and the files listen-fire has stay.
 - Under `listen-fire serve`, a set taken moves each module's webhook registration with its listens, as `listen-fire serve`'s start does: registered for the events they now name, removed once no listen needs it. A registration that fails is printed once per message and tried again at the next change.
 - A set taken starts the externals its files newly import, and lets go of the ones no file imports any more (`movements: dropped <external>, which no file imports now`). A run holds the set it began on, so a module it uses stops only once the last such run is done. An external a refused set started is stopped with it.
-- A parked run resumes from its own recorded source, not from the files, and its imports link against the files listen-fire holds now.
+- A parked run resumes from its own recorded source, and its imports link against the library texts its park pinned (`libraries` in [park-state.md](park-state.md)), not against the files listen-fire holds now; only a `fire` it reaches starts a run on the files as they are then.
 - A platform running a session per tenant per job sees current files at each job.
 
 ## The tenant

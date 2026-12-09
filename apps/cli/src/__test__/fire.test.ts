@@ -39,7 +39,7 @@ const MAIN = 'fire_handoff.mvt';
 /** Rewrite one movement file in place, hold the new text to the checker
  *  (a test is about the run waiting on the old text, never a broken new
  *  one), and wait until the serving project has taken it. */
-async function rewrite(serving: Served, dir: string, file: string, edit: (text: string) => string) {
+async function rewrite(serving: Served, dir: string, file: string, edit: (text: string) => string): Promise<string> {
   const path = join(dir, 'movements', file);
   const before = readFileSync(path, 'utf8');
   const after = edit(before);
@@ -49,6 +49,7 @@ async function rewrite(serving: Served, dir: string, file: string, edit: (text: 
   assert.equal(checked.code, 0, checked.out);
   assert.match(checked.out, / 0 error\(s\)/);
   await serving.waitFor(new RegExp(`^movements: ${file.replace(/[.]/g, '\\.')} changed$`));
+  return checked.out;
 }
 
 interface Shown {
@@ -140,11 +141,13 @@ test('a record handed to a fire is read live', async () => {
 
 test('a fire of a function that is gone fails the firing run', async () => {
   await withParkedAsk('fire_handoff', async ({ dir, serving, post, askId }) => {
-    await rewrite(serving, dir, MAIN, (text) =>
+    const checked = await rewrite(serving, dir, MAIN, (text) =>
       text
         .replace('  fire decide(company, c.Text)\n', '  write crm-[:Company]-> { Name: "Done ${c.Text}" }\n')
         .replace(/\nfunction decide\([^]*?\n}\n/, '\n'),
     );
+    // The report at deploy says so before the fire does: `check` warns, and still exits 0.
+    assert.match(checked, new RegExp(`fire_handoff\\.mvt:1:1 warning MOV_WAITING_FIRE 1 waiting run may fail at \`fire decide\`: .* \\(run ${askId}\\)`));
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
     await serving.waitFor(/^resumed .* fire_handoff:ask failed/);
     const { error } = shown(dir, askId).run;
@@ -156,7 +159,8 @@ test('a fire of a function that is gone fails the firing run', async () => {
 
 test('arguments that no longer fit fail the fire', async () => {
   await withParkedAsk('fire_handoff', async ({ dir, serving, post, askId }) => {
-    await rewrite(serving, dir, MAIN, (text) => text.replace('answer: <text>', 'answer: <number>').replace('fire decide(company, c.Text)', 'fire decide(company, 1)'));
+    const checked = await rewrite(serving, dir, MAIN, (text) => text.replace('answer: <text>', 'answer: <number>').replace('fire decide(company, c.Text)', 'fire decide(company, 1)'));
+    assert.match(checked, new RegExp(`fire_handoff\\.mvt:\\d+:\\d+ warning MOV_WAITING_FIRE 1 waiting run may fail at \`fire decide\`: .* \\(run ${askId}\\)`));
     await post('/dev/comments', { company: FIRST_THREAD, text: 'yes' });
     await serving.waitFor(/^resumed .* fire_handoff:ask failed/);
     const { error } = shown(dir, askId).run;

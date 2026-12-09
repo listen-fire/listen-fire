@@ -510,11 +510,14 @@ pub fn missing_line(m: &MissingCredential) -> String {
 }
 
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
-pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<i32, String> {
+/// Then the waiting runs whose `fire` would fail against these files, as
+/// warnings (never an error: the exit code is the files'). `store` is the
+/// project's store as the other commands name it; it is read, never created.
+pub async fn run(project: &Project, json: bool, store: Result<crate::backend::StoreSpec, String>, out: &mut impl Write) -> Result<i32, String> {
     let checking = match open_checking(project).await? {
         Opened::MissingCredentials(missing) => {
             if json {
-                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], &missing), 1);
+                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], &missing, &[]), 1);
             }
             for m in &missing {
                 writeln!(out, "{}", missing_line(m)).map_err(|e| e.to_string())?;
@@ -537,9 +540,19 @@ pub async fn run(project: &Project, json: bool, out: &mut impl Write) -> Result<
         }
         checked.push((file.path.clone(), diagnostics));
     }
+    let waiting = match crate::waiting_report::report(project, &store, &checking.files, &checking.catalog) {
+        Ok(report) => report.warnings,
+        Err(why) => {
+            eprintln!("waiting runs were not compared: {why}");
+            Vec::new()
+        }
+    };
     let code = if errors > 0 { 1 } else { 0 };
     if json {
-        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, &[]), code);
+        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, &[], &waiting), code);
+    }
+    for w in &waiting {
+        writeln!(out, "{}", diagnostic_line(&w.path, &w.diagnostic)).map_err(|e| e.to_string())?;
     }
     writeln!(out, "{} file(s), {errors} error(s)", checking.files.len()).map_err(|e| e.to_string())?;
     Ok(code)

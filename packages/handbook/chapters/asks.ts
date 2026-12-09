@@ -385,7 +385,13 @@ function Decide(m: <inbox-[:Emails]->>, answer: <text>) {
 - A project holds at most \`fireLimit\` fired runs open at once (10000 by default, set in \`lf.yaml\`). A fire past it fails (\`MOVENG_FIRE_CAP\`). It guards against fires that multiply, each run firing several more, as a limit on processes guards against a fork bomb. A chain of one run firing the next never reaches it.
 - A \`fire\` is written inside a function. Outside one, a walk at the top of a file included, it is an error (\`MOV_FIRE_OUTSIDE_FUNCTION\`).
 - A dry run fires nothing.
-- \`listen-fire runs show\` names the run a run was fired by and the runs it fired. \`listen-fire cancel <run> --fired\` cancels a run and every open run it fired.`,
+- \`listen-fire runs show\` names the run a run was fired by and the runs it fired. \`listen-fire cancel <run> --fired\` cancels a run and every open run it fired.
+
+When runs are waiting, \`listen-fire check\` compares the fires they can still reach with the text now, and warns where one would fail. It names the function, how many runs wait on it and up to three of their ids, and never changes the exit code:
+
+    waiting_fire.mvt:3:1 warning MOV_WAITING_FIRE 1 waiting run may fail at \`fire Decide\`: argument 2 can be text, which the parameter \`d\` of \`Decide\` no longer takes (it takes \`number\`) (run c4a4d945-1252-4ee7-93f6-f83aff1c9891)
+
+To clear it, keep the function taking what the waiting runs will hand it until they have gone, or cancel those runs (\`listen-fire cancel <run>\`).`,
   engineClaims: [
     {
       construct: 'a function writes a message, waits on a reply raced against a sleep, then writes with a value read before the wait',
