@@ -799,6 +799,11 @@ struct FiredBy {
     /// Its function was reached through an import, so a rerun judges its
     /// arguments against the function as exported.
     imported: bool,
+    /// The arrival log's mark when the fire was taken: the run's first
+    /// stretch opens its arguments' waits there, so an arrival between the
+    /// fire and a worker starting the run counts. None for a run fired
+    /// before the mark was kept.
+    mark: Option<i64>,
 }
 
 impl RunFacts {
@@ -823,7 +828,11 @@ impl RunFacts {
             facts.insert("args".into(), Js::Arr(args.clone()));
         }
         if let Some(by) = &self.fired_by {
-            facts.insert("firedBy".into(), Js::Obj(obj! { "run" => Js::str(&by.run), "at" => Js::str(&by.at), "imported" => Js::Bool(by.imported) }));
+            let mut fired_by = obj! { "run" => Js::str(&by.run), "at" => Js::str(&by.at), "imported" => Js::Bool(by.imported) };
+            if let Some(mark) = by.mark {
+                fired_by.insert("mark".into(), Js::Num(mark.into()));
+            }
+            facts.insert("firedBy".into(), Js::Obj(fired_by));
         }
         Js::Obj(facts)
     }
@@ -841,9 +850,14 @@ impl RunFacts {
     fn fired_by_in(run_id: &str, facts: &Js) -> Result<Option<FiredBy>, String> {
         let Some(by) = facts.get("firedBy") else { return Ok(None) };
         let text = |k: &str| by.get(k).and_then(Js::as_str).map(str::to_string);
-        match (text("run"), text("at"), by.get("imported")) {
-            (Some(run), Some(at), Some(Js::Bool(imported))) => Ok(Some(FiredBy { run, at, imported: *imported })),
-            _ => Err(format!("run {run_id}: its facts' firedBy is not {{run, at, imported}}: {}", by.to_json())),
+        let mark = match by.get("mark") {
+            None => Ok(None),
+            Some(Js::Num(n)) => n.as_i64().map(Some).ok_or(()),
+            Some(_) => Err(()),
+        };
+        match (text("run"), text("at"), by.get("imported"), mark) {
+            (Some(run), Some(at), Some(Js::Bool(imported)), Ok(mark)) => Ok(Some(FiredBy { run, at, imported: *imported, mark })),
+            _ => Err(format!("run {run_id}: its facts' firedBy is not {{run, at, imported, mark?}}: {}", by.to_json())),
         }
     }
 
@@ -871,6 +885,7 @@ impl RunFacts {
             }
             _ => return Err(format!("run {run_id}: its facts have no languageVersion")),
         };
+        let fired_by = RunFacts::fired_by_in(run_id, &facts)?;
         Ok(RunFacts {
             source: text("source")?,
             language_version,
@@ -878,11 +893,13 @@ impl RunFacts {
             movement_name: text("movementName")?,
             fired_at: text("firedAt")?,
             dry_run: facts.get("dryRun") == Some(&Js::Bool(true)),
-            trigger_mark: None,
+            // Only a run's first entry reads it, and a fired run's first
+            // entry is a later stretch than the one that made it.
+            trigger_mark: fired_by.as_ref().and_then(|by| by.mark),
             chain: crate::loop_breaker::chain_in(&facts),
             recording: facts.get("recording").cloned(),
             args: RunFacts::args_in(run_id, &facts)?,
-            fired_by: RunFacts::fired_by_in(run_id, &facts)?,
+            fired_by,
         })
     }
 }
@@ -2428,6 +2445,7 @@ impl FireRuns for Firing<'_> {
             Err(FireRefusal::Misfit(message)) => return Ok(FireAnswer::Refused(FireRefused::Misfit, message)),
         }
         let fired_at = iso(0);
+        let mark = store.arrival_mark().map_err(|e| e.to_string())?;
         let facts = RunFacts {
             source: file.source.clone(),
             language_version: self.session.project.language_version.clone(),
@@ -2439,7 +2457,7 @@ impl FireRuns for Firing<'_> {
             chain: self.facts.chain.clone(),
             recording: self.facts.recording.clone(),
             args: Some(request.args.to_vec()),
-            fired_by: Some(FiredBy { run: self.run_id.to_string(), at: request.key.to_string(), imported: request.imported }),
+            fired_by: Some(FiredBy { run: self.run_id.to_string(), at: request.key.to_string(), imported: request.imported, mark: Some(mark) }),
         };
         let input = facts.to_js().to_json();
         let start = RunStart { id: &started, file: &file.name, movement: function, started_at: &fired_at, input: &input, delivery_id: None, team_id: None, fired_by: Some(self.run_id) };

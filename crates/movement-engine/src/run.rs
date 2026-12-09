@@ -889,11 +889,14 @@ impl Run<'_> {
             None => {
                 self.trace_fired(&movement, &scope);
                 // A run started from arguments enters them as a call enters
-                // its arguments; a resume finds their waits in what it parked.
-                let entered = match (&self.input.args, movement.params.first()) {
-                    (None, Some(param)) => self.enter_trigger(&declaration, param, &scope).await,
-                    (None, None) => Ok(()),
-                    (Some(_), _) => match self.parameter_entries(&declaration, movement.params.len()).await {
+                // its arguments, from the mark taken at its fire when the
+                // host gives one (an arrival between the fire and this start
+                // counts); a resume finds their waits in what it parked.
+                let entered = match (&self.input.args, movement.params.first(), self.input.trigger_mark) {
+                    (None, Some(param), _) => self.enter_trigger(&declaration, param, &scope).await,
+                    (None, None, _) => Ok(()),
+                    (Some(_), _, Some(since)) => self.enter_parameters(self.parameter_entries_since(&declaration, movement.params.len(), since), &movement.params, &scope).await,
+                    (Some(_), _, None) => match self.parameter_entries(&declaration, movement.params.len()).await {
                         Ok(entries) => self.enter_parameters(entries, &movement.params, &scope).await,
                         Err(stop) => Err(stop),
                     },

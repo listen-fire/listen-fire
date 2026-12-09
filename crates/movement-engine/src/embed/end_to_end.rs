@@ -2808,6 +2808,22 @@ fn a_fired_function_awaits_an_edge_of_its_record_argument() {
     assert_eq!(titles(&world), vec!["comment hi"]);
 }
 
+/// A fired run's argument waits count from the fire (`triggerMark`), not
+/// from its start: a comment that arrived between the two answers `await
+/// new` without a park.
+#[test]
+fn a_fired_function_sees_an_arrival_from_before_it_started() {
+    let source = movement_with(WATCHED, "  x = 1\n");
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let mut asked = watching(&source);
+    asked.trigger_mark = Some(0);
+    parks.arrives("Comments", "ticket:note-7", "comment-1", "early");
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)));
+    assert_eq!(ran.parked_address, None);
+    assert_eq!(titles(&world), vec!["comment early"]);
+    assert_eq!(parks.waits[0].since, 0);
+}
+
 /// The waits open on the run's first entry only: a resume, entered with the
 /// same arguments, reads the wait the record parked with.
 #[test]

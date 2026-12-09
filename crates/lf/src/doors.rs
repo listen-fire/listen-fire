@@ -1896,6 +1896,42 @@ pub(crate) mod tests {
         session.store.claim_due(&due).unwrap().into_iter().filter(|r| r.kind == "fire_event").map(|r| r.payload).collect()
     }
 
+    /// A fired run's first entry carries the mark taken at its fire, so its
+    /// argument waits count from there: a comment logged after the fire,
+    /// before a worker started the fired run, answers its `await new` with
+    /// no park.
+    #[test]
+    fn a_fired_run_waits_from_the_mark_taken_at_its_fire() {
+        let source = "import { inbox } from adapters\n\ni = connect inbox\n\nfunction noted(note: <i-[:Note]->>) {\n  c = await new note-[:Comments]->\n  return c.Text\n}\n\nfunction landed(note: <i-[:Note]->>) {\n  fire noted(note)\n}\n\nlisten to i-[:Notes]-> fire landed\n";
+        let project = InboxProject::with(source, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        in_local(async {
+            let session = project.session().await;
+            assert_eq!(queue_delivery(&session, landed_note("n-1").as_bytes(), "d-1").await.status, 200);
+            let [row] = claimed_fire_rows(&session).try_into().unwrap();
+            let [landed] = session.work_row("fire_event", &row).await.unwrap().try_into().unwrap_or_else(|_| panic!("one run"));
+            assert_eq!(landed.status, "completed", "{:?}", landed.error);
+            let [child] = session.store.runs_fired_by(&landed.run_id).unwrap().try_into().unwrap();
+            let facts = Js::parse(session.store.run(&child).unwrap().unwrap().input.as_bytes()).unwrap();
+            let mark = facts.get("firedBy").and_then(|by| by.get("mark")).and_then(|m| match m {
+                Js::Num(n) => n.as_i64(),
+                _ => None,
+            });
+            assert_eq!(mark, Some(session.store.arrival_mark().unwrap()), "{}", facts.to_json());
+
+            let comment = NewArrival { edge: "Comments".into(), key: "thread:n-1".into(), identity: Some("k1".into()), version: None, landing: Some(Js::parse(br#"{"fields":{"Text":"between"}}"#).unwrap()), gone: false };
+            session.store.log_now(LOCAL_TENANT, "inbox", &[comment]).unwrap();
+            // The row's own work, as a worker runs it: a drain sweeps the
+            // arrival log first, and the sweep does not yet keep what a fired
+            // run still waiting for its row will read.
+            let due = crate::store::ClaimDue { limit: 10, lease_ms: 60_000, due_by: None, kinds: None };
+            let [fired] = session.store.claim_due(&due).unwrap().into_iter().filter(|r| r.kind == crate::store::FIRED_RUN_WORK_KIND).collect::<Vec<_>>().try_into().unwrap_or_else(|_| panic!("one fired_run row"));
+            session.work_row(crate::store::FIRED_RUN_WORK_KIND, &fired.payload).await.unwrap();
+            let row = session.store.run(&child).unwrap().unwrap();
+            assert_eq!(row.status, "completed", "{:?}", row.outcome);
+            assert!(row.outcome.as_deref().unwrap_or_default().contains(r#""between""#), "{:?}", row.outcome);
+        });
+    }
+
     /// A worker ran a delivery's arrivals row, its run parked, and the
     /// worker died before the row was done: the row's retry finds the run
     /// it minted started, leaves it as it is, and the run's comment wakes
