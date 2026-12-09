@@ -210,6 +210,7 @@ impl Checker<'_> {
     /// Gives `name`, bound in `scope` itself, its types.
     pub fn set_types(&mut self, scope: ScopeId, name: &str, types: SymbolTypes) {
         if let Some(id) = self.scopes.scope(scope).symbols.get(name).copied() {
+            let types = self.held_types(id, types);
             self.scopes.symbol_mut(id).types = types;
         }
     }

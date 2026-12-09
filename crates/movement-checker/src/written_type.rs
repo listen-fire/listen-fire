@@ -52,6 +52,15 @@ impl Written {
             Written::Live => json!({ "live": true }),
         }
     }
+
+    /// The inverse of `to_json`; `None` for anything else.
+    pub fn from_json(written: &Json) -> Option<Written> {
+        if read_field(written).is_some() {
+            let field = written.get("field").cloned().unwrap_or(Json::Null);
+            return Some(Written::Field(field));
+        }
+        (written == &json!({ "live": true })).then_some(Written::Live)
+    }
 }
 
 /// Whether a node the program declares, by its symbol, is typed by the
@@ -233,12 +242,20 @@ pub struct Declared {
 }
 
 /// Where a binding is declared: the file, the line and column, the name.
-type Place = (Option<String>, [usize; 2], String);
+pub(crate) type Place = (Option<String>, [usize; 2], String);
+
+/// `symbol`'s place, declared in `file`: what the answer's `bindings` and a
+/// resume's held declarations (crate::resume_view) are both keyed by.
+pub(crate) fn declared_place(symbol: &Symbol, file: Option<String>) -> Place {
+    (file, [symbol.span.start.line, symbol.span.start.col], symbol.name.clone())
+}
 
 impl Checker<'_> {
-    /// `id`, just declared by the program's text, for the answer's
-    /// `bindings` when they were asked for.
+    /// `id`, just declared by the program's text: typed as a resume says
+    /// the run holds it, and noted for the answer's `bindings` when they
+    /// were asked for.
     pub(crate) fn note_declared(&mut self, id: SymbolId) {
+        self.hold_declared(id);
         if self.declared.is_none() {
             return;
         }
@@ -256,8 +273,7 @@ impl Checker<'_> {
         let mut places: indexmap::IndexMap<Place, Vec<Option<Written>>> = indexmap::IndexMap::new();
         for (id, file) in &declared.symbols {
             let symbol = self.scopes.symbol(*id);
-            let at = [symbol.span.start.line, symbol.span.start.col];
-            places.entry((file.clone(), at, symbol.name.clone())).or_default().push(written_of(symbol, &text_only));
+            places.entry(declared_place(symbol, file.clone())).or_default().push(written_of(symbol, &text_only));
         }
         let entries = places
             .into_iter()

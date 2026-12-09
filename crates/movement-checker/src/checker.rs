@@ -137,6 +137,9 @@ pub struct Checker<'c> {
     /// Each name the program's text declared, for the answer's `bindings`
     /// (crate::written_type); `None`, and nothing noted, unless asked for.
     pub(crate) declared: Option<crate::written_type::Declared>,
+    /// What a resumed run knows (crate::resume_view); `None` for any other
+    /// check, which then marks nothing and types every binding as written.
+    pub(crate) resume: Option<Box<crate::resume_view::Resume>>,
 }
 
 /// What a closure's caller supplies (`checkClosure`'s `suppliedParams`): the
@@ -307,11 +310,13 @@ impl<'c> Checker<'c> {
             story: None,
             walks: None,
             declared: None,
+            resume: None,
         }
     }
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
         if self.type_only == 0 {
+            let diagnostic = self.marked(diagnostic);
             self.diagnostics.push(diagnostic);
         }
     }
@@ -340,6 +345,7 @@ impl<'c> Checker<'c> {
         self.declare_units(file);
         self.enter_file_facts(statements);
         self.check_statement_list(statements, file);
+        self.report_lost_types(None);
         self.report_lazy_retired(statements);
         self.report_missing_listens();
         self.report_waits_that_may_hang();
@@ -370,7 +376,7 @@ impl<'c> Checker<'c> {
         self.hoist_declarations(statements, scope);
         self.prescan_pending(statements, scope);
         for statement in statements {
-            self.check_statement(statement, scope);
+            self.check_statement_framed(statement, scope);
         }
     }
 
@@ -939,6 +945,15 @@ impl<'c> Checker<'c> {
         }
     }
 
+    /// A function's body; a listen's block in its own frame, as only the
+    /// block can be past (crate::resume_view).
+    fn check_movement_body(&mut self, movement: &MovementDeclaration, body: ScopeId, what: String) -> Body {
+        if movement.listen_handler {
+            return self.in_listen_block(movement.span, |this| this.check_body(&movement.body, body, what));
+        }
+        self.check_body(&movement.body, body, what)
+    }
+
     fn check_movement(&mut self, movement: &MovementDeclaration, scope: ScopeId) {
         self.check_movement_landed(movement, scope, None);
     }
@@ -1000,9 +1015,9 @@ impl<'c> Checker<'c> {
         let mut returns = match declared {
             Some(id) => {
                 let holder = crate::families::flow::Holder::Function(self.declared_id(id));
-                self.in_holder(holder, |this| this.check_body(&movement.body, body, what.clone()))
+                self.in_holder(holder, |this| this.check_movement_body(movement, body, what.clone()))
             }
-            None => self.check_body(&movement.body, body, what.clone()),
+            None => self.check_movement_body(movement, body, what.clone()),
         };
         let row = self.close_effect_frame();
         self.within_type_limit(&movement.name, &mut returns.value.plane.field, &mut returns.value.may_hold, Some(movement.span));
@@ -1084,6 +1099,10 @@ impl<'c> Checker<'c> {
 
     /// `checkClosure` with `suppliedParams` (`Supplied`).
     pub fn check_closure_supplied(&mut self, closure: &ClosureExpression, scope: ScopeId, self_name: Option<&str>, label: &str, given: Supplied) -> (Body, crate::families::flow::EffectRow) {
+        self.in_closure(closure.span, |this| this.check_closure_unframed(closure, scope, self_name, label, given))
+    }
+
+    fn check_closure_unframed(&mut self, closure: &ClosureExpression, scope: ScopeId, self_name: Option<&str>, label: &str, given: Supplied) -> (Body, crate::families::flow::EffectRow) {
         let Supplied { count: supplied, types, keeps } = given;
         let body = self.scopes.open(Some(scope));
         self.note_extent(closure.span, body);

@@ -138,7 +138,7 @@ export interface LinkData {
  *  from a connection (each absent when there is none), as JSON: the engine
  *  reads them (`listenPlansOf`, `functionWalksOf`). */
 export interface CheckAnswer {
-  diagnostics: Diagnostic[];
+  diagnostics: AnsweredDiagnostic[];
   link?: LinkData;
   stamps: Stamp[];
   listens?: unknown[];
@@ -147,6 +147,11 @@ export interface CheckAnswer {
    *  (`bindings` in the check's options). */
   bindings?: DeclaredBinding[];
 }
+
+/** A diagnostic of a check answer. `past`: raised inside code a resumed run
+ *  has definitely passed (`resume` in the check's options,
+ *  crates/movement-checker/src/resume_view.rs); written only when true. */
+export type AnsweredDiagnostic = Diagnostic & { past?: true };
 
 /** A binding's type as a parked run saves it
  *  (crates/movement-checker/src/written_type.rs): a plain value's type as a

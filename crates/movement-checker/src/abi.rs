@@ -10,7 +10,7 @@ use crate::CheckOptions;
 
 /// The options a check is asked with, as JSON: `{ "upgradingFrom": "0.11.0"
 /// | null, "limitingFunction": "@lf-platform/team/isMember" | null,
-/// "bindings"?: true }` (the
+/// "bindings"?: true, "resume"?: { held?, past?, live? } }` (the
 /// release a move up starts from; the plugin a host limits a listen's
 /// senders with, crate::CheckOptions). A check reads its own
 /// release's language and takes no pin: the host holds a pin to the rule
@@ -26,6 +26,11 @@ struct AskedOptions {
     /// (crate::written_type); the diagnostics alone ignore it.
     #[serde(default)]
     bindings: bool,
+    /// The check of a resumed run (crate::resume_view): a check answer
+    /// marks what was raised in past code and types what the run holds;
+    /// the diagnostics alone ignore it.
+    #[serde(default)]
+    resume: Option<crate::resume_view::ResumeView>,
 }
 
 /// The inputs a check reads: source, catalog and options, each as text.
@@ -92,7 +97,7 @@ pub unsafe fn check_answer_with(
     install_panic_hook();
     let answer = match unsafe { inputs((src_ptr, src_len), (catalog_ptr, catalog_len), (options_ptr, options_len)) } {
         Ok((source, catalog, options)) => {
-            let asked = crate::answer::Asked { bindings: options.bindings };
+            let asked = crate::answer::Asked { bindings: options.bindings, resume: options.resume.as_ref() };
             crate::check_answer_json(source, catalog, CheckOptions { upgrading_from: options.upgrading_from.as_deref(), limiting_function: options.limiting_function.as_deref(), zones }, asked)
         }
         Err(error) => serde_json::json!({ "error": error }),

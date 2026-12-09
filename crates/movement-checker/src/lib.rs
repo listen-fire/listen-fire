@@ -18,6 +18,7 @@ pub mod families;
 pub mod host;
 mod meta;
 pub mod query;
+pub mod resume_view;
 pub mod scope;
 pub mod slots;
 pub mod story;
@@ -59,19 +60,23 @@ pub(crate) fn run_check<'c>(program: &Program, catalog: &'c CatalogSnapshot, opt
     run_check_with(program, catalog, options, Noting::default())
 }
 
-/// What a check notes besides its diagnostics, each off unless asked for.
+/// What a check notes besides its diagnostics, each off unless asked for,
+/// and what a resumed run knows, when it is one.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Noting {
+pub(crate) struct Noting<'r> {
     /// The story's recording (crate::story).
     pub story: bool,
     /// Each function's walks from a connection (crate::walk_list).
     pub walks: bool,
     /// Each name declared, with its written type (crate::written_type).
     pub bindings: bool,
+    /// What a resumed run knows (crate::resume_view): marks diagnostics
+    /// raised in past code, and types the values the run holds.
+    pub resume: Option<&'r resume_view::ResumeView>,
 }
 
 /// `run_check`, noting what `noting` asks for.
-pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot, options: CheckOptions<'c>, noting: Noting) -> (Vec<Diagnostic>, checker::Checker<'c>) {
+pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot, options: CheckOptions<'c>, noting: Noting<'_>) -> (Vec<Diagnostic>, checker::Checker<'c>) {
     let resolves_files = catalog.files.is_some();
     let mut link = resolves_files.then(|| families::imports::link_imports(program, catalog));
     let problems = link.as_mut().map(|l| std::mem::take(&mut l.problems)).unwrap_or_default();
@@ -80,6 +85,7 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
     checker.story = noting.story.then(Box::default);
     checker.walks = noting.walks.then(Vec::new);
     checker.declared = noting.bindings.then(Default::default);
+    checker.resume = noting.resume.map(|view| Box::new(resume_view::Resume::of(view)));
     checker.last_import = program.statements.iter().rev().find_map(|s| match s {
         movement_parser::ast::Statement::Import(import) => Some(import.span),
         _ => None,
@@ -169,7 +175,7 @@ pub fn check_json(source: &str, catalog_json: &str, options: CheckOptions) -> se
 /// `checkAnswer` as JSON: `{diagnostics, stamps, link?}` (crate::answer), or
 /// `{error}` for a source that does not parse or a catalog that does not
 /// load. What a host answers the engine's `check.program` with.
-pub fn check_answer_json(source: &str, catalog_json: &str, options: CheckOptions, asked: answer::Asked) -> serde_json::Value {
+pub fn check_answer_json(source: &str, catalog_json: &str, options: CheckOptions, asked: answer::Asked<'_>) -> serde_json::Value {
     let catalog = match CatalogSnapshot::load(&movement_parser::util::form::read_json_text(catalog_json)) {
         Ok(catalog) => catalog,
         Err(message) => return serde_json::json!({ "error": { "message": message } }),

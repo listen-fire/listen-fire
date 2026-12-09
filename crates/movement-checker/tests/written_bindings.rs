@@ -34,7 +34,7 @@ fn catalog(files: &str) -> CatalogSnapshot {
 
 fn bindings_of(source: &str, files: &str) -> Vec<Json> {
     let program = movement_parser::stmt::parse_program(&form_of_text(source), false).unwrap();
-    let answer = check_answer_with(&program, &catalog(files), options(), Asked { bindings: true }).to_json();
+    let answer = check_answer_with(&program, &catalog(files), options(), Asked { bindings: true, ..Asked::default() }).to_json();
     answer["bindings"].as_array().unwrap_or_else(|| panic!("no bindings in {answer:#}")).clone()
 }
 
@@ -230,7 +230,7 @@ fn bindings_are_absent_unless_asked() {
 fn the_check_answer_entry_reads_the_bindings_option() {
     let catalog = format!(r#"{{"adapters":{{{ADAPTER}}},"credentials":{{}},"plugins":{{}}}}"#);
     let source = "function go() {\n  x = 1\n  return x\n}\n";
-    let asked = movement_checker::check_answer_json(source, &catalog, options(), Asked { bindings: true });
+    let asked = movement_checker::check_answer_json(source, &catalog, options(), Asked { bindings: true, ..Asked::default() });
     assert_eq!(asked["bindings"][0]["name"], "go", "{asked:#}");
     let unasked = movement_checker::check_answer_json(source, &catalog, options(), Asked::default());
     assert!(unasked.get("bindings").is_none());

@@ -122,6 +122,10 @@ pub const FIRE_CLOSURE_ARG: &str = "MOV_FIRE_CLOSURE_ARG";
 /// A `fire` written at the top of a file, outside any function: no run
 /// reaches it.
 pub const FIRE_OUTSIDE_FUNCTION: &str = "MOV_FIRE_OUTSIDE_FUNCTION";
+/// A resumed run still holds a value whose type is worked out again from
+/// the program (a record, a file, a closure), and the line that made it no
+/// longer gives it one (crate::resume_view). Never forgiven as past code.
+pub const RESUME_LOST_TYPE: &str = "MOV_RESUME_LOST_TYPE";
 /// Raised by nothing since 0.13 (the settings form it checked is retired
 /// whole, MOV_LISTEN_SETTINGS_RETIRED); the name is never reused.
 pub const LISTEN_BAD_CONFIG: &str = "MOV_LISTEN_BAD_CONFIG";

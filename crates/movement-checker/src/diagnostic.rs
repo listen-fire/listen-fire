@@ -36,6 +36,10 @@ pub struct Diagnostic {
     /// reading the message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// Raised inside code a resumed run has definitely passed
+    /// (crate::resume_view): the host may forgive it. Written only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub past: bool,
     /// What a refused `.` read reads through and the field it names
     /// (`MOV_ABSENT_REQUIRED`), until the slot it was read in places its fix,
     /// `?.` (`absent_read_fixes`).
@@ -59,7 +63,7 @@ pub struct AbsentRead {
 
 impl Diagnostic {
     pub fn error(code: &str, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, read_through: None, absent_read: None }
+        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, past: false, read_through: None, absent_read: None }
     }
 
     pub fn is_error(&self) -> bool {

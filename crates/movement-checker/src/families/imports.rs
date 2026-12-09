@@ -318,6 +318,7 @@ impl Checker<'_> {
         self.declare_units(scope);
         let (outer_spans, outer_names) = self.enter_file_facts(&file.program.statements);
         self.check_statement_list(&file.program.statements, scope);
+        self.report_lost_types(Some(Some(file.path.as_str())));
         (self.file_statement_spans, self.file_names) = (outer_spans, outer_names);
         self.listens.leave_file(outer_listens);
         self.imports.current_file = outer_file;

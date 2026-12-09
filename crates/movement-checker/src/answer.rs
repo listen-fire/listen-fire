@@ -186,9 +186,12 @@ impl Checker<'_> {
 /// What a check answer carries besides what it always does, each off
 /// unless asked for.
 #[derive(Clone, Copy, Default)]
-pub struct Asked {
+pub struct Asked<'r> {
     /// Each name declared, with its written type (crate::written_type).
     pub bindings: bool,
+    /// The check of a resumed run: what it knows (crate::resume_view).
+    /// Each diagnostic raised in past code says `past`.
+    pub resume: Option<&'r crate::resume_view::ResumeView>,
 }
 
 /// `checkAnswer`: `{diagnostics, stamps, link?, listens?, walks?, bindings?}` for `program`, as the
@@ -199,9 +202,9 @@ pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: Check
     check_answer_with(program, catalog, options, Asked::default())
 }
 
-/// `check_answer`, with what `asked` asks for (`bindings?`).
-pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions, asked: Asked) -> Answer {
-    let noting = crate::Noting { story: false, walks: true, bindings: asked.bindings };
+/// `check_answer`, with what `asked` asks for (`bindings?`, `resume?`).
+pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions, asked: Asked<'_>) -> Answer {
+    let noting = crate::Noting { story: false, walks: true, bindings: asked.bindings, resume: asked.resume };
     let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, noting);
     checker.stamp_wait_entries();
     let listens = checker.listens.take_plans();
