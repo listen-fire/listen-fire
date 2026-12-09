@@ -255,15 +255,20 @@ impl<'d> Schemas<'d> {
                 continue;
             }
             let mut any_passed = false;
+            let mut nearest: Option<Vec<String>> = None;
             for (i, branch) in branches.iter().enumerate() {
                 let branch_node = Node { schema: branch, pointer: node.child(&[keyword, &i.to_string()]) };
                 let mut trial = Checked::default();
                 self.visit(&branch_node, &part_spot(true), &mut trial);
                 any_passed |= trial.failures.is_empty();
+                if nearest.as_ref().is_none_or(|best| trial.failures.len() < best.len()) {
+                    nearest = Some(trial.failures);
+                }
                 out.could_not_check.extend(trial.could_not_check);
             }
             if !any_passed {
                 out.failures.push(format!("{} matches none of the forms the vendor allows", spot.path));
+                out.failures.extend(nearest.iter().flatten().take(3).map(|failure| format!("  nearest form: {failure}")));
                 rejected = true;
             }
         }
@@ -560,7 +565,53 @@ mod tests {
         }));
         assert!(failures(&document, "X", json!({ "a": "x" })).is_empty());
         assert!(failures(&document, "X", json!({ "b": 1 })).is_empty());
-        assert_eq!(failures(&document, "X", json!({ "c": 1 })), vec!["answer matches none of the forms the vendor allows"]);
+        assert_eq!(
+            failures(&document, "X", json!({ "c": 1 })),
+            vec!["answer matches none of the forms the vendor allows", "  nearest form: answer.a is missing, the vendor requires it", "  nearest form: answer.c is not in the vendor's description"]
+        );
+    }
+
+    #[test]
+    fn a_value_that_fits_no_form_is_told_what_the_nearest_form_lacks() {
+        let document = schemas(json!({
+            "X": { "oneOf": [
+                { "type": "object", "required": ["a", "b"], "properties": { "a": { "type": "string" }, "b": { "type": "string" } } },
+                { "type": "object", "required": ["c"], "properties": { "c": { "type": "string" }, "a": { "type": "string" } } }
+            ] }
+        }));
+        assert_eq!(
+            failures(&document, "X", json!({})),
+            vec!["answer matches none of the forms the vendor allows", "  nearest form: answer.c is missing, the vendor requires it"]
+        );
+    }
+
+    #[test]
+    fn a_tie_between_forms_takes_the_first() {
+        let document = schemas(json!({
+            "X": { "anyOf": [
+                { "type": "object", "required": ["first"] },
+                { "type": "object", "required": ["second"] }
+            ] }
+        }));
+        let said = failures(&document, "X", json!({}));
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].contains("first") && !said[1].contains("second"), "{said:?}");
+    }
+
+    #[test]
+    fn no_more_than_three_failures_of_the_nearest_form_are_shown() {
+        let document = schemas(json!({
+            "X": { "oneOf": [ { "type": "object", "required": ["a", "b", "c", "d", "e"] }, { "type": "object", "required": ["w", "x", "y", "z"] } ] }
+        }));
+        let said = failures(&document, "X", json!({}));
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert!(said[1..].iter().all(|line| line.starts_with("  nearest form: ") && ["w", "x", "y"].iter().any(|n| line.contains(&format!("answer.{n} ")))), "{said:?}");
+    }
+
+    #[test]
+    fn a_passing_form_adds_no_lines() {
+        let document = schemas(json!({ "X": { "oneOf": [ { "type": "string" }, { "type": "integer" } ] } }));
+        assert!(failures(&document, "X", json!(3)).is_empty());
     }
 
     #[test]
@@ -573,7 +624,7 @@ mod tests {
     fn any_of_fails_when_no_branch_passes() {
         let document = schemas(json!({ "X": { "anyOf": [ { "type": "string" }, { "type": "integer" } ] } }));
         assert!(failures(&document, "X", json!(3)).is_empty());
-        assert_eq!(failures(&document, "X", json!(true)), vec!["answer matches none of the forms the vendor allows"]);
+        assert_eq!(failures(&document, "X", json!(true)), vec!["answer matches none of the forms the vendor allows", "  nearest form: answer is true or false, the vendor says text"]);
     }
 
     #[test]
@@ -700,9 +751,9 @@ mod tests {
         for name in ["X", "Y"] {
             assert_eq!(failures(&document, name, json!({ "a": "x", "b": "y" })), Vec::<String>::new());
             assert_eq!(failures(&document, name, json!({ "a": "x", "c": "y" })), Vec::<String>::new());
-            assert_eq!(failures(&document, name, json!({ "a": "x", "zzz": "y" })), vec!["answer matches none of the forms the vendor allows"]);
+            assert_eq!(failures(&document, name, json!({ "a": "x", "zzz": "y" })), vec!["answer matches none of the forms the vendor allows", "  nearest form: answer.zzz is not in the vendor's description"]);
         }
-        assert_eq!(failures(&document, "X", json!({ "a": "x", "b": "y", "zzz": 1 })), vec!["answer matches none of the forms the vendor allows"]);
+        assert_eq!(failures(&document, "X", json!({ "a": "x", "b": "y", "zzz": 1 })), vec!["answer matches none of the forms the vendor allows", "  nearest form: answer.zzz is not in the vendor's description"]);
     }
 
     #[test]
@@ -716,7 +767,7 @@ mod tests {
         }));
         assert_eq!(failures(&document, "X", json!({ "id": "1", "b": "y" })), Vec::<String>::new());
         assert_eq!(failures(&document, "X", json!({ "id": "1", "c": "y" })), Vec::<String>::new());
-        assert_eq!(failures(&document, "X", json!({ "id": "1", "zzz": "y" })), vec!["answer matches none of the forms the vendor allows"]);
+        assert_eq!(failures(&document, "X", json!({ "id": "1", "zzz": "y" })), vec!["answer matches none of the forms the vendor allows", "  nearest form: answer.zzz is not in the vendor's description"]);
     }
 
     #[test]
@@ -735,7 +786,7 @@ mod tests {
         let document = schemas(json!({
             "X": { "properties": { "a": { "type": "string" } }, "oneOf": [ { "properties": { "b": { "type": "string" } } }, { "properties": { "c": { "type": "string" } } } ] }
         }));
-        assert_eq!(failures(&document, "X", json!({ "a": "x", "b": 1 })), vec!["answer matches none of the forms the vendor allows"]);
+        assert_eq!(failures(&document, "X", json!({ "a": "x", "b": 1 })), vec!["answer matches none of the forms the vendor allows", "  nearest form: answer.b is a whole number, the vendor says text"]);
     }
 
     #[test]
@@ -773,7 +824,7 @@ mod tests {
             ] }
         }));
         assert!(failures(&document, "X", json!({ "id": "1", "b": "y" })).is_empty());
-        assert_eq!(failures(&document, "X", json!({ "id": "1" })), vec!["answer matches none of the forms the vendor allows"]);
+        assert_eq!(failures(&document, "X", json!({ "id": "1" })), vec!["answer matches none of the forms the vendor allows", "  nearest form: answer.b is missing, the vendor requires it"]);
     }
 
     #[test]
