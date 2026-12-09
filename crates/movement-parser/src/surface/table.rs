@@ -118,6 +118,10 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER", "Number.parse", Same),
     old("TONUMBER", "Number.parse", Same),
     row("NUMBER.FORMAT", "Number.format", Same),
+    row("NUMBER.SUM", "Number.sum", Same),
+    row("NUMBER.AVERAGE", "Number.average", Same),
+    row("NUMBER.SMALLEST", "Number.smallest", Same),
+    row("NUMBER.LARGEST", "Number.largest", Same),
     // Date, DateTime
     row("DATE", "Date.from", Same),
     row("DATE.PARSE", "Date.parse", Same),

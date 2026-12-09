@@ -63,7 +63,13 @@
     },
     {
       "namespace": "NUMBER",
-      "functions": [{ "name": "FORMAT", "params": ["number", "style"] }]
+      "functions": [
+        { "name": "FORMAT", "params": ["number", "style"] },
+        { "name": "SUM", "params": ["list"] },
+        { "name": "AVERAGE", "params": ["list"] },
+        { "name": "SMALLEST", "params": ["list"] },
+        { "name": "LARGEST", "params": ["list"] }
+      ]
     },
     {
       "namespace": "LIST",

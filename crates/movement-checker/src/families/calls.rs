@@ -140,6 +140,12 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
         if !read_whole && param.ty != ParamType::Dict {
             continue;
         }
+        if param.ty == ParamType::Numbers
+            && let Some(expr) = exprs.get(index)
+            && check_member_type(typing, builtin.name, param, expr, ty.as_ref())
+        {
+            continue;
+        }
         if read_whole && ty.as_ref().is_some_and(|ty| crate::families::values::require_transparent(typing, Some(ty), &format!("handed to {}", builtin.name))) {
             continue;
         }
@@ -169,6 +175,53 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
                 builtin.describe()
             ),
         );
+    }
+}
+
+/// The member rule: a parameter that takes a list of one type
+/// (`Number.sum`'s list of numbers) holds each member to it, as TypeScript
+/// holds a `number[]` parameter. A walk read for a field is its members' list;
+/// an empty list has no member to refuse; a member that may be absent is the
+/// absent rule's (`refuse_absent_members`). True when the argument was a
+/// list, or members the checker could not type: anything else is the
+/// signature's ordinary mismatch.
+fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdlib::Param, arg: &Expression, ty: Option<&Ty>) -> bool {
+    use crate::types::narrowing::{bare_name, is_walk_projection};
+    let many_valued = is_walk_projection(arg) || bare_name(arg).is_some_and(|n| typing.env.is_many_valued_name(n));
+    let element = match ty {
+        Some(ty) if many_valued && crate::types::field::holds_one_value(ty) => Some(ty.clone()),
+        Some(ty) if matches!(strip_absent(ty), Ty::Tuple { of, rest: None } if of.is_empty()) => return true,
+        // `[]` widens to nothing: no member says what its list holds.
+        None if matches!(arg, Expression::List { elements } if elements.is_empty()) => return true,
+        Some(ty) if matches!(strip_absent(ty), Ty::List { .. } | Ty::Tuple { .. } | Ty::Union(_)) => crate::types::field::collection_element_of(ty),
+        Some(Ty::Json) | None => None,
+        Some(_) => return false,
+    };
+    let xs = bare_name(arg).filter(|name| !is_nested_call_name(name)).unwrap_or("xs");
+    let remedy = format!("convert them first — `map({xs}, (x) => Number.parse(x))`");
+    let what = describe_param_type(param.ty);
+    match element.as_ref().map(strip_absent) {
+        Some(member) if is_number_member(member) => {
+            if !many_valued {
+                crate::families::values::refuse_absent_members(typing, arg, ty, name);
+            }
+        }
+        Some(member) if !crate::types::field::base_kinds(member).contains(&crate::types::field::BaseKind::Json) => {
+            typing.report(codes::BUILTIN_ARG_TYPE, format!("{name} takes {what}, and this list's members are {}: {remedy}", spell_type(member)));
+        }
+        _ => typing.report(codes::BUILTIN_ARG_TYPE, format!("{name} takes {what}, and the checker does not know what this list's members are: {remedy}")),
+    }
+    true
+}
+
+/// A member a list of numbers holds: a number, or nothing (a member that is
+/// absent is the absent rule's, one that is never there no member at all).
+fn is_number_member(ty: &Ty) -> bool {
+    match strip_absent(ty) {
+        Ty::Number | Ty::Absent | Ty::Never => true,
+        Ty::Branded { of, .. } => is_number_member(of),
+        Ty::Union(members) => members.iter().all(is_number_member),
+        _ => false,
     }
 }
 

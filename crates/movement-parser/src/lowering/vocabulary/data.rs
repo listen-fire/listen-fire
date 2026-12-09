@@ -98,6 +98,10 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
             namespace: "NUMBER",
             functions: &[
                 FamilyFunction { name: "FORMAT", id: "number.format", signature: "NUMBER.FORMAT(number, style)", arity: Arity { min: 2, max: 2 } },
+                FamilyFunction { name: "SUM", id: "number.sum", signature: "NUMBER.SUM(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "AVERAGE", id: "number.average", signature: "NUMBER.AVERAGE(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "SMALLEST", id: "number.smallest", signature: "NUMBER.SMALLEST(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "LARGEST", id: "number.largest", signature: "NUMBER.LARGEST(list)", arity: Arity { min: 1, max: 1 } },
             ],
         },
         Family {

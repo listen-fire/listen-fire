@@ -318,6 +318,38 @@ short = Number.format(1200000, "compact")   # "1.2M"
 long  = Number.format(1200000, "grouped")   # "1,200,000"
 ```
 
+### Number.sum
+
+`Number.sum(list of number)` → `number`, always present, reads any order — the total. `0` over an empty list. Every member must be a number: convert text first (`map(xs, (x) => Number.parse(x))`). A list that may hold an absent member is refused: `List.compact` it first, or `filter(xs, (x) => x != null)`.
+
+```
+total = Number.sum(co-[o:Orders]->.Amount)
+```
+
+### Number.average
+
+`Number.average(list of number)` → `number | absent`, reads any order — the mean; absent over an empty list. Every member must be a number.
+
+```
+average = Number.average(co-[o:Orders]->.Amount) ?? 0
+```
+
+### Number.smallest
+
+`Number.smallest(list of number)` → `number | absent`, reads any order — the smallest member; absent over an empty list. Every member must be a number.
+
+```
+cheapest = Number.smallest(co-[o:Orders]->.Amount)
+```
+
+### Number.largest
+
+`Number.largest(list of number)` → `number | absent`, reads any order — the largest member; absent over an empty list. Every member must be a number.
+
+```
+biggest = Number.largest(co-[o:Orders]->.Amount)
+```
+
 ## Date
 
 ### Date.from

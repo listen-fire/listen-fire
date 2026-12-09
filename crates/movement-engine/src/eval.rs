@@ -729,7 +729,7 @@ impl<'a> Evaluator<'a> {
             return self.sort(values, order_by, direction, evaluated.prov).await;
         }
         let prov = self.union(&[&evaluated.prov]);
-        let sum = |values: &[Js]| values.iter().fold(0.0, |acc, v| acc + or_zero(v.to_number()));
+        let sum = |values: &[Js]| values.iter().fold(0.0, |acc, v| acc + stdlib::or_zero(v.to_number()));
         let value = match fn_ {
             AggregationFunction::First => values.first().cloned().unwrap_or(Js::Null),
             AggregationFunction::Last => values.last().cloned().unwrap_or(Js::Null),
@@ -754,9 +754,9 @@ impl<'a> Evaluator<'a> {
             AggregationFunction::Avg if values.is_empty() => Js::Null,
             AggregationFunction::Avg => Js::Number(sum(&values) / values.len() as f64),
             AggregationFunction::Min if values.is_empty() => Js::Null,
-            AggregationFunction::Min => Js::Number(math_min(values.iter().map(Js::to_number))),
+            AggregationFunction::Min => Js::Number(stdlib::math_min(values.iter().map(Js::to_number))),
             AggregationFunction::Max if values.is_empty() => Js::Null,
-            AggregationFunction::Max => Js::Number(math_max(values.iter().map(Js::to_number))),
+            AggregationFunction::Max => Js::Number(stdlib::math_max(values.iter().map(Js::to_number))),
             AggregationFunction::Join => Js::str(
                 values.iter().filter(|v| !v.is_nullish()).map(Js::to_text).collect::<Result<Vec<_>, _>>().map_err(thrown)?.join(&separator.map_or(", ".into(), crate::js_string::of_program)),
             ),
@@ -1140,39 +1140,6 @@ pub(crate) fn field_terminal(terminal: &Expression) -> Option<&str> {
     }
 }
 
-
-/// `Number(v) || 0`.
-fn or_zero(n: f64) -> f64 {
-    if n.is_nan() || n == 0.0 { 0.0 } else { n }
-}
-
-/// `Math.min(...numbers)` over at least one: NaN if any is, and -0 below 0.
-fn math_min(numbers: impl Iterator<Item = f64>) -> f64 {
-    let mut least = f64::INFINITY;
-    for n in numbers {
-        if n.is_nan() {
-            return f64::NAN;
-        }
-        if n < least || (n == 0.0 && least == 0.0 && n.is_sign_negative()) {
-            least = n;
-        }
-    }
-    least
-}
-
-/// `Math.max(...numbers)` over at least one: NaN if any is, and 0 above -0.
-fn math_max(numbers: impl Iterator<Item = f64>) -> f64 {
-    let mut most = f64::NEG_INFINITY;
-    for n in numbers {
-        if n.is_nan() {
-            return f64::NAN;
-        }
-        if n > most || (n == 0.0 && most == 0.0 && most.is_sign_negative()) {
-            most = n;
-        }
-    }
-    most
-}
 
 /// `membersOf`: nothing is no members, a list is its own, anything else one.
 fn members_of(value: &Js) -> Js {

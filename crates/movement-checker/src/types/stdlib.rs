@@ -18,6 +18,8 @@ pub enum ParamType {
     File,
     TextOrList,
     List,
+    /// A list whose members are numbers (`Number.sum`).
+    Numbers,
     Any,
     Record,
     /// A dict: what `List.groupBy` or `List.keyBy` answers, or a `{ … }` literal.
@@ -39,6 +41,7 @@ impl ParamType {
             ParamType::File => "file",
             ParamType::TextOrList => "textOrList",
             ParamType::List => "list",
+            ParamType::Numbers => "numberList",
             ParamType::Any => "any",
             ParamType::Record => "record",
             ParamType::Dict => "dict",
@@ -255,6 +258,10 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("DICT.KEYS", [p("dict", T::Dict)], R::Derived, "a dict's keys, as a list of text in no order — each key once; sort them before taking the first, joining or folding", family),
     b!("DICT.VALUES", [p("dict", T::Dict)], R::Derived, "a dict's values, as a list in no order — a dict of groups answers its groups", family),
     b!("DICT.ENTRIES", [p("dict", T::Dict)], R::Derived, "a dict's entries, each a `{ key, value }` dict, as a list in no order — sort them by their key before taking the first, joining or folding", family),
+    b!("NUMBER.SUM", [p("list", T::Numbers)], R::Number, "a list of numbers added up — NUMBER.SUM([3, 1, 2]) is 6; an empty list is 0", family),
+    b!("NUMBER.AVERAGE", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the mean of a list of numbers — NUMBER.AVERAGE([1, 2]) is 1.5; an empty list is absent", family),
+    b!("NUMBER.SMALLEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the smallest of a list of numbers — NUMBER.SMALLEST([3, 1, 2]) is 1; an empty list is absent", family),
+    b!("NUMBER.LARGEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the largest of a list of numbers — NUMBER.LARGEST([3, 1, 2]) is 3; an empty list is absent", family),
     b!("NUMBER.FORMAT", [p("number", T::Number), p("style", T::Text)], R::MaybeAbsentText, "a number written out — \"compact\" abbreviates with K/M/B/T (NUMBER.FORMAT(1200000, \"compact\") is \"1.2M\"); \"grouped\" adds thousands separators (NUMBER.FORMAT(1200000, \"grouped\") is \"1,200,000\")", family),
 ];
 
@@ -315,7 +322,7 @@ pub fn stdlib_function_by_id(id: &str) -> Option<&'static Builtin> {
 
 /// `readsAsValue`: whether a parameter reads its argument as a value.
 pub fn reads_as_value(param: ParamType) -> bool {
-    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List)
+    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Numbers)
 }
 
 /// `paramAccepts`: whether a value of `ty` is one `param` takes.
@@ -330,7 +337,9 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::Boolean => param == T::Scalar,
         Ty::Date | Ty::Datetime => matches!(param, T::Scalar | T::Temporal),
         Ty::File => param == T::File,
-        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::TextOrList),
+        // A list of numbers is a list here: its members are the member rule's
+        // (families::calls `check_member_type`).
+        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::TextOrList | T::Numbers),
         Ty::Dict { .. } => param == T::Dict,
         Ty::Json | Ty::Record(_) | Ty::HeldRecord(_) => false,
     }
@@ -346,6 +355,7 @@ pub fn describe_param_type(param: ParamType) -> &'static str {
         T::File => "a file",
         T::TextOrList => "text or a list",
         T::List => "a list",
+        T::Numbers => "a list of numbers",
         T::Any => "any value",
         T::Record => "a record or a dict",
         T::Dict => "a dict (what `List.groupBy` or `List.keyBy` answers, or a `{ … }` literal)",

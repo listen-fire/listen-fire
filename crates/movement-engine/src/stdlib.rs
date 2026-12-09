@@ -46,7 +46,7 @@ pub fn is_builtin(name: &str) -> bool {
     is_flat_builtin(name) || NAMESPACED.contains(&folded.as_str()) || folded == "error"
 }
 
-pub const NAMESPACED: [&str; 20] = [
+pub const NAMESPACED: [&str; 24] = [
     "currency.get_number_from_figure",
     "currency.get_code_from_figure",
     "currency.format_figure",
@@ -63,6 +63,10 @@ pub const NAMESPACED: [&str; 20] = [
     "text.serialise",
     "url.host",
     "number.format",
+    "number.sum",
+    "number.average",
+    "number.smallest",
+    "number.largest",
     "list.distinct",
     "dict.keys",
     "dict.values",
@@ -173,10 +177,80 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "text.serialise" => text_serialise(&a, &b),
         "url.host" => url_host(&a, around.services),
         "number.format" => Ok(number_format(&a, &b)),
+        "number.sum" => Ok(number_fold(NumberFold::Sum, &a)),
+        "number.average" => Ok(number_fold(NumberFold::Average, &a)),
+        "number.smallest" => Ok(number_fold(NumberFold::Smallest, &a)),
+        "number.largest" => Ok(number_fold(NumberFold::Largest, &a)),
         "list.distinct" => list_distinct(&a),
         "dict.keys" | "dict.values" | "dict.entries" => dict_view(id, &a),
         other => Err(EvalError::engine("MOVENG_RUNTIME", format!("unknown built-in function: {other}"))),
     }
+}
+
+// ── NUMBER folds ─────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+enum NumberFold {
+    Sum,
+    Average,
+    Smallest,
+    Largest,
+}
+
+/// `Number.sum`, `average`, `smallest`, `largest`: what `List.sum` and the
+/// rest answered over a list of numbers. An absent member reads 0; a member
+/// that reads as no number makes the answer absent, as arithmetic does.
+/// Nothing is no members, and anything not a list is one.
+fn number_fold(fold: NumberFold, list: &Js) -> Js {
+    let members: Vec<Js> = match list {
+        Js::Undefined | Js::Null => Vec::new(),
+        Js::Array(members) => members.items().clone(),
+        other => vec![other.clone()],
+    };
+    let numbers: Vec<f64> = members.iter().map(|m| if m.is_nullish() { 0.0 } else { m.to_number() }).collect();
+    // From 0, as JavaScript's sum starts: Rust's `Sum` starts at -0.
+    let sum = |numbers: &[f64]| numbers.iter().fold(0.0, |acc, n| acc + n);
+    let answer = match fold {
+        NumberFold::Sum => sum(&numbers),
+        _ if numbers.is_empty() => return Js::Null,
+        NumberFold::Average => sum(&numbers) / numbers.len() as f64,
+        NumberFold::Smallest => math_min(numbers.into_iter()),
+        NumberFold::Largest => math_max(numbers.into_iter()),
+    };
+    if answer.is_nan() { Js::Null } else { Js::Number(answer) }
+}
+
+/// `Number(v) || 0`.
+pub(crate) fn or_zero(n: f64) -> f64 {
+    if n.is_nan() || n == 0.0 { 0.0 } else { n }
+}
+
+/// `Math.min(...numbers)` over at least one: NaN if any is, and -0 below 0.
+pub(crate) fn math_min(numbers: impl Iterator<Item = f64>) -> f64 {
+    let mut least = f64::INFINITY;
+    for n in numbers {
+        if n.is_nan() {
+            return f64::NAN;
+        }
+        if n < least || (n == 0.0 && least == 0.0 && n.is_sign_negative()) {
+            least = n;
+        }
+    }
+    least
+}
+
+/// `Math.max(...numbers)` over at least one: NaN if any is, and 0 above -0.
+pub(crate) fn math_max(numbers: impl Iterator<Item = f64>) -> f64 {
+    let mut most = f64::NEG_INFINITY;
+    for n in numbers {
+        if n.is_nan() {
+            return f64::NAN;
+        }
+        if n > most || (n == 0.0 && most == 0.0 && most.is_sign_negative()) {
+            most = n;
+        }
+    }
+    most
 }
 
 // ── LIST, DICT ───────────────────────────────────────────────────────────────
@@ -981,6 +1055,25 @@ mod tests {
         });
         assert_eq!(lists, (LEVELS, "leaf".to_string()));
         assert_eq!(maps, (LEVELS, "leaf".to_string()));
+    }
+
+    /// `Js` has no `PartialEq` (`===` compares a list by identity), so two
+    /// plain answers are compared by how they print.
+    fn same(left: Js, right: Js) {
+        assert_eq!(format!("{left:?}"), format!("{right:?}"));
+    }
+
+    #[test]
+    fn number_folds_answer_todays_numbers() {
+        let n = |xs: &[f64]| Js::array(xs.iter().map(|x| Js::Number(*x)).collect());
+        same(call("number.sum", vec![n(&[3.0, 1.0, 2.0])]), Js::Number(6.0));
+        same(call("number.sum", vec![n(&[])]), Js::Number(0.0));
+        same(call("number.average", vec![n(&[1.0, 2.0])]), Js::Number(1.5));
+        same(call("number.average", vec![n(&[])]), Js::Null);
+        same(call("number.smallest", vec![n(&[3.0, 1.0, 2.0])]), Js::Number(1.0));
+        same(call("number.largest", vec![n(&[3.0, 1.0, 2.0])]), Js::Number(3.0));
+        same(call("number.smallest", vec![n(&[])]), Js::Null);
+        same(call("number.sum", vec![Js::array(vec![Js::Number(1.0), s("a")])]), Js::Null);
     }
 
     #[test]

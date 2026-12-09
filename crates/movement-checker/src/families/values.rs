@@ -134,15 +134,19 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
             let element = inner.map(unwrap_list);
             match fn_ {
                 AggregationFunction::Sum | AggregationFunction::Avg => {
-                    if !require_transparent(typing, element.as_ref(), "added up") {
-                        refuse_absent_members(typing, expression, inner, *fn_);
+                    if !require_transparent(typing, element.as_ref(), "added up")
+                        && let Some(builtin) = aggregate_builtin(*fn_)
+                    {
+                        refuse_absent_members(typing, expression, inner, builtin);
                     }
                 }
                 AggregationFunction::Join => {
                     require_transparent(typing, element.as_ref(), "joined into text");
                 }
                 AggregationFunction::Min | AggregationFunction::Max if !require_transparent(typing, element.as_ref(), "ordered") => {
-                    refuse_absent_members(typing, expression, inner, *fn_);
+                    if let Some(builtin) = aggregate_builtin(*fn_) {
+                        refuse_absent_members(typing, expression, inner, builtin);
+                    }
                 }
                 _ => {}
             }
@@ -364,10 +368,10 @@ fn literal_text(expr: &Expression) -> Option<String> {
 
 fn operand_source(expr: &Expression) -> Option<String> {
     match expr {
-        Expression::Property { property_type_id, .. } => Some(quote_name(property_type_id)),
+        // A nested call's binding (`f(x).Score`, or a `map(…)` handed to a
+        // function) is a name the author never wrote.
+        Expression::Property { property_type_id, .. } if !is_nested_call_name(property_type_id) => Some(quote_name(property_type_id)),
         Expression::Meta { key } => Some(format!("@{key}")),
-        // A nested call's binding (`f(x).Score`) is a name the author never
-        // wrote.
         Expression::AliasRef { name } if !is_nested_call_name(name) => Some(quote_name(name)),
         Expression::Traverse { alias_root: Some(root), steps, expression, .. } if steps.is_empty() && !is_nested_call_name(root) => match &**expression {
             Expression::Property { property_type_id, .. } => Some(format!("{}.{}", quote_name(root), quote_name(property_type_id))),
@@ -433,18 +437,23 @@ pub fn refuse_absent_number(typing: &mut Typing, operand: &Expression, ty: Optio
     report_absent_number(typing, message);
 }
 
-/// `refuseAbsentMembers`: `refuse_absent_number` for a fold over a list that
-/// may hold an absent member.
-fn refuse_absent_members(typing: &mut Typing, list: &Expression, ty: Option<&Ty>, fn_: AggregationFunction) {
-    let Some(ty) = ty.filter(|ty| crate::types::infer::may_hold_empty_item(ty)) else { return };
-    let Some(element) = collection_element_of(ty) else { return };
-    let builtin = match fn_ {
+/// The built-in an old fold is, by its canonical name.
+fn aggregate_builtin(fn_: AggregationFunction) -> Option<&'static str> {
+    Some(match fn_ {
         AggregationFunction::Sum => "SUM",
         AggregationFunction::Avg => "AVG",
         AggregationFunction::Min => "MIN",
         AggregationFunction::Max => "MAX",
-        _ => return,
-    };
+        _ => return None,
+    })
+}
+
+/// `refuseAbsentMembers`: `refuse_absent_number` for a fold over a list that
+/// may hold an absent member. `builtin` is the fold's canonical name, which
+/// the message names in the program's spelling (`NUMBER.SUM` is `Number.sum`).
+pub(crate) fn refuse_absent_members(typing: &mut Typing, list: &Expression, ty: Option<&Ty>, builtin: &str) {
+    let Some(ty) = ty.filter(|ty| crate::types::infer::may_hold_empty_item(ty)) else { return };
+    let Some(element) = collection_element_of(ty) else { return };
     let message = absent_members_message(&element, operand_source(list).as_deref(), builtin);
     report_absent_number(typing, message);
 }
