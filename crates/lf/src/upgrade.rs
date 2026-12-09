@@ -828,6 +828,22 @@ mod tests {
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
+    /// The older sort forms upgrade unasked to the typed sort, their
+    /// arguments as it takes them: `SORT(xs, DESC)`, the field key and the
+    /// tree's `SORTBY`, nested ones too, in passes to a fixed point.
+    #[test]
+    fn the_older_sort_forms_upgrade_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let sorts = |body: &str| format!("function go(xs: <number[]>, rows: <{{ score: number, Name: text }}[]>) {{\n{body}\n}}\n");
+        let source = sorts("  a = SORT(xs, DESC)\n  b = SORT(rows, `score`, DESC)\n  c = SORTBY(rows, { order: \"desc\" }, (r) => r.Name)\n  d = SORT(map(SORT(xs), (x) => x * 2), ASC)\n  return [a, b, c, d]");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(
+            upgraded.source,
+            sorts("  a = Number.sort(xs, { order: \"desc\" })\n  b = Number.sort(rows, (r) => r.score, { order: \"desc\" })\n  c = Text.sort(rows, (r) => r.Name, { order: \"desc\" })\n  d = Number.sort(map(Number.sort(xs), (x) => x * 2), { order: \"asc\" })\n  return [a, b, c, d]")
+        );
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+    }
+
     /// Members the checker does not know: what replaces the old sort is the
     /// author's to choose, even with `--all`.
     #[test]
