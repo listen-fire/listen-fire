@@ -3,17 +3,18 @@
 //! and pinned in `lf.lock` (docs/contracts/module-lock.md). The steps `install`
 //! and `update` share with it live here too.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
 use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{installed_modules, place_module, remove_partials, Lock, Locked, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{installed_modules, place_module, remove_partials, remove_unlocked, Installed, Lock, Locked, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::protocol::SPEAKS_MINOR;
-use crate::registry::{lf_address, pick, range_of, Address, Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
+use crate::registry::{is_digest, lf_address, pick, range_of, Address, Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
 
 /// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
 const SPEAKS_MAJOR: u64 = 2;
@@ -109,6 +110,99 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     Ok(0)
 }
 
+pub struct Installing<'a> {
+    /// For a build: the lock file is never written, and one this program would write differently is refused.
+    pub frozen: bool,
+    pub out: &'a mut dyn Write,
+}
+
+/// Makes `lf-modules/` match `lf.lock`: what verifies is left, the rest is fetched by the pinned digest,
+/// and folders the lock does not name are removed.
+pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i32, String> {
+    let Installing { frozen, out } = installing;
+    let Some(lock) = Lock::read(&project.root)? else {
+        return Err(Refusal {
+            code: "LOCK_MISSING",
+            message: format!("there is no {LOCK_FILE} in {}. Add a module first: listen-fire add <module>", project.root.display()),
+        }
+        .into());
+    };
+    let canonical = Lock::is_canonical(&project.root)?;
+    if frozen && !canonical {
+        return Err(Refusal {
+            code: "LOCK_WOULD_CHANGE",
+            message: format!("{LOCK_FILE} would change: it is not in the form this listen-fire writes. install --frozen changes nothing. Run listen-fire install, check the change, and commit {LOCK_FILE}."),
+        }
+        .into());
+    }
+    // Everything the lock supplies is checked before the first request: its text becomes URLs, paths and output.
+    let pinned = installed_modules(&project.root)?
+        .into_iter()
+        .map(|module| pinned_source(&module).map(|at| (module, at)))
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let mut client = Client::new();
+    for (module, at) in &pinned {
+        let Installed { name, locked, .. } = module;
+        if module.verify().is_ok() {
+            line(out, &format!("{name} {}: already installed", locked.version))?;
+            continue;
+        }
+        let entry = client.entry(Reference { at, reference: &locked.digest }).await.map_err(|failure| match failure {
+            FetchFailure::Refused(refusal) => refusal,
+            FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile }),
+        })?;
+        check_entry_is_the_lock_s(module, &entry, at)?;
+        fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile }).await?;
+        line(out, &format!("{name} {}: installed", locked.version))?;
+    }
+    let keep: BTreeSet<String> = lock.modules.keys().cloned().collect();
+    for name in remove_unlocked(&project.root, &keep)? {
+        line(out, &format!("removed {MODULES_DIR}/{name}"))?;
+    }
+    if !canonical {
+        lock.write(&project.root)?;
+    }
+    Ok(0)
+}
+
+fn lock_unreadable(what: String) -> Refusal {
+    Refusal { code: "LOCK_UNREADABLE", message: format!("{LOCK_FILE} cannot be read: {what}. Restore it from version control, or remove it and add the modules again.") }
+}
+
+/// The registry address a lock entry names, once its source, version, digest and checksum are known to be what they claim.
+fn pinned_source(module: &Installed) -> Result<Address, Refusal> {
+    let Installed { name, locked, .. } = module;
+    let at = Address::parse(&locked.source).map_err(|_| lock_unreadable(format!("{name} has a \"source\" that is not a registry address ({})", shown(&locked.source))))?;
+    if Version::parse(&locked.version).is_err() {
+        return Err(lock_unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))));
+    }
+    if !is_digest(&locked.digest) {
+        return Err(lock_unreadable(format!("{name} has a \"digest\" that is not a sha256 digest ({})", shown(&locked.digest))));
+    }
+    if let Some(checksum) = locked.checksum.as_deref().filter(|checksum| !is_digest(checksum)) {
+        return Err(lock_unreadable(format!("{name} has a \"checksum\" that is not a sha256 digest ({})", shown(checksum))));
+    }
+    Ok(at)
+}
+
+/// The entry the lock's digest names must be the module the lock records, down to its file.
+fn check_entry_is_the_lock_s(module: &Installed, entry: &Entry, at: &Address) -> Result<(), Refusal> {
+    let Installed { name, locked, .. } = module;
+    let held: serde_json::Value = serde_json::from_str(&entry.manifest_text).map_err(|e| lock_unreadable(format!("{at} holds a manifest for {name} that is not JSON ({e})")))?;
+    if held != locked.manifest {
+        return Err(lock_unreadable(format!("the manifest it holds for {name} is not the one {at} holds at {}", locked.digest)));
+    }
+    check_entry(entry, EntryCheck { at, name: Some(name), version: &locked.version })?;
+    if entry.component != locked.checksum {
+        let none = || "none".to_string();
+        return Err(checksum_refusal(
+            &Mismatch { expected: locked.checksum.clone().unwrap_or_else(none), received: entry.component.clone().unwrap_or_else(none) },
+            ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile },
+        ));
+    }
+    Ok(())
+}
+
 /// What a person reads before anything is fetched: the module, where from, and every host it may reach.
 fn reach_lines(entry: &Entry, at: &Address) -> Vec<String> {
     let manifest = &entry.manifest;
@@ -200,8 +294,7 @@ pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Re
 
 /// Who named the checksum the fetched bytes failed to match.
 pub(crate) enum NamedBy {
-    /// `install` fetches by what the lock pins; until it is built nothing else names the lock.
-    #[allow(dead_code)]
+    /// `install` fetches by what the lock pins.
     LockFile,
     RegistryEntry,
 }

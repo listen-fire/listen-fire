@@ -726,6 +726,15 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
                 Ok(2)
             }
         },
+        #[cfg(feature = "registry")]
+        "install" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("install")),
+            [] => install_cmd::install(&load()?, install_cmd::Installing { frozen: args.frozen, out: &mut out }).await,
+            _ => {
+                eprintln!("usage: listen-fire install [--frozen]");
+                Ok(2)
+            }
+        },
         #[cfg(not(feature = "serve"))]
         "serve" => Err(listener::NOT_BUILT.to_string()),
         #[cfg(feature = "serve")]

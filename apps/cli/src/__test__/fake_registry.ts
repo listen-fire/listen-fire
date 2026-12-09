@@ -41,6 +41,8 @@ export interface FakeRegistry {
   address: string;
   /** Points `tag` at the entry and returns the image manifest's digest. Pushing a tag again moves it. */
   push(repository: string, tag: string, entry: PushedEntry): string;
+  /** Answers a request for the entry `digest` names with another entry's bytes, as a registry that lost its integrity would. */
+  serveInstead(digest: string, entry: PushedEntry): void;
   requests: FakeRequest[];
   /** Every list of tags names this as its next page (an absolute address, or a path on the registry). */
   nextPage: string | undefined;
@@ -125,6 +127,10 @@ export async function startFakeRegistry(options: { private?: { password: string 
       repo.set(tag, digest);
       tags.set(repository, repo);
       return digest;
+    },
+    serveInstead(digest, entry) {
+      manifests.set(digest, imageManifest(entry));
+      if (entry.wasm !== undefined) files.set(sha(entry.wasm), entry.served ?? entry.wasm);
     },
     requests,
     nextPage: undefined,

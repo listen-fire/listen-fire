@@ -319,7 +319,7 @@ impl Lock {
 
     /// Whether the file's bytes are what this program would write for it.
     /// A project with no lock file is not canonical.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn is_canonical(root: &Path) -> Result<bool, Refusal> {
         let Some(lock) = Lock::read(root)? else {
             return Ok(false);
@@ -629,7 +629,7 @@ pub fn remove_partials(root: &Path) -> Result<(), String> {
 
 /// Removes every module folder `keep` does not name, and every `.partial-*`
 /// folder. Returns the module names removed.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<String>, String> {
     remove_partials(root)?;
     let mut removed = Vec::new();
@@ -644,7 +644,7 @@ pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<Strin
 }
 
 /// Removes a module's folder, and its scope folder when that is left empty.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 fn remove_module_folder(root: &Path, name: &str) -> std::io::Result<()> {
     let dir = module_dir(root, name);
     match std::fs::remove_dir_all(&dir) {

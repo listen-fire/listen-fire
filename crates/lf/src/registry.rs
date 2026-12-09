@@ -276,6 +276,10 @@ fn sha256_of(bytes: &[u8]) -> String {
 }
 
 /// The hex of a `sha256:<64 lower case hex>` digest; `None` for anything else, so a digest never names a path.
+pub(crate) fn is_digest(text: &str) -> bool {
+    digest_hex(text).is_some()
+}
+
 fn digest_hex(digest: &str) -> Option<&str> {
     let hex = digest.strip_prefix("sha256:")?;
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(hex)
