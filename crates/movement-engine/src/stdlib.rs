@@ -199,10 +199,13 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
 /// times ten to the places, rounded half away from zero, divided back (a
 /// negative `places` divides first and multiplies after). So 1.005 to two
 /// places is 1, as the binary value is below 1.005. `x` is read as
-/// `Number.round` reads it; a `places` that is no finite number, or an `x`
-/// that is absent or reads as no number, is absent.
+/// `Number.round` reads it; a `places` that is absent or no finite number,
+/// or an `x` that is absent or reads as no number, is absent. Where the scale
+/// (or `x` times it) is past what a number holds, there is nothing to round
+/// at that scale: places finer than `x` holds leave it as it is, and places
+/// coarser than any number answer 0.
 fn to_precision(x: &Js, places: &Js) -> Js {
-    if x.is_nullish() {
+    if x.is_nullish() || places.is_nullish() {
         return Js::Null;
     }
     let (x, places) = (x.to_number(), places.to_number());
@@ -212,9 +215,15 @@ fn to_precision(x: &Js, places: &Js) -> Js {
     let places = places.trunc();
     let answer = if places >= 0.0 {
         let scale = 10f64.powf(places);
+        if !(x * scale).is_finite() {
+            return Js::Number(x);
+        }
         (x * scale).round() / scale
     } else {
         let scale = 10f64.powf(-places);
+        if !scale.is_finite() {
+            return Js::Number(0.0);
+        }
         (x / scale).round() * scale
     };
     if answer.is_nan() { Js::Null } else { Js::Number(answer) }
@@ -1203,10 +1212,32 @@ mod tests {
         same(call("number.to_precision", vec![Js::Number(2.5)]), Js::Null);
     }
 
-    /// `x` is read as `Number.round` reads it (and so as `+` does); a
-    /// reading that is no number is absent.
+    /// Places that are absent answer absent, as places that are no finite
+    /// number do (a null was read as 0 places).
     #[test]
-    fn to_precision_reads_its_number_as_round_does() {
+    fn to_precision_of_absent_places_is_absent() {
+        for places in [Js::Null, Js::Undefined] {
+            same(call("number.to_precision", vec![Js::Number(2.5), places]), Js::Null);
+        }
+    }
+
+    /// Where ten to the places, or the number times it, is past what a
+    /// number holds there is nothing to round at that scale: finer places
+    /// leave the number as it is, coarser ones answer 0.
+    #[test]
+    fn to_precision_past_what_a_number_holds() {
+        let at = |x: f64, p: f64| call("number.to_precision", vec![Js::Number(x), Js::Number(p)]);
+        same(at(1e10, 300.0), Js::Number(1e10));
+        same(at(2.0, 400.0), Js::Number(2.0));
+        same(at(5.0, -400.0), Js::Number(0.0));
+        same(at(-5.0, -400.0), Js::Number(0.0));
+    }
+
+    /// A present `x` is read as `Number.round` reads it (and so as `+`
+    /// does), and a reading that is no number is absent. An absent `x` is
+    /// absent, where `Number.round` of null answers 0.
+    #[test]
+    fn to_precision_reads_a_present_number_as_round_does() {
         let record = Js::object(crate::js::JsObject::new());
         for x in [s("5"), Js::Bool(true), Js::Bool(false), s(" 2.5 "), s("a"), record, s("")] {
             let rounded = call("round", vec![x.clone()]);
@@ -1216,7 +1247,9 @@ mod tests {
             };
             same(call("number.to_precision", vec![x.clone(), Js::Number(0.0)]), expected);
         }
+        same(call("round", vec![Js::Null]), Js::Number(0.0));
         same(call("number.to_precision", vec![Js::Null, Js::Number(0.0)]), Js::Null);
+        same(call("number.to_precision", vec![Js::Undefined, Js::Number(0.0)]), Js::Null);
     }
 
     #[test]

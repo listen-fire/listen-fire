@@ -286,7 +286,7 @@ pct = Number.round(score * 100)
 
 ### Number.toPrecision
 
-`Number.toPrecision(number, places)` → `number` — a number rounded to `places` decimal places: it is multiplied by ten to the `places`, rounded to the nearest whole number (a half away from zero) and divided again, so `Number.toPrecision(2.345, 2)` is 2.35. A negative `places` rounds to tens, hundreds and so on (`Number.toPrecision(1234, -2)` is 1200), and `places` is cut to a whole number first. The number is held as a binary fraction, so one that looks like an exact half may sit just below it: `Number.toPrecision(1.005, 2)` is 1, not 1.01. Absent when `places` is not a finite number.
+`Number.toPrecision(number, places)` → `number` — a number rounded to `places` decimal places: it is multiplied by ten to the `places`, rounded to the nearest whole number (a half away from zero) and divided again, so `Number.toPrecision(2.345, 2)` is 2.35. A negative `places` rounds to tens, hundreds and so on (`Number.toPrecision(1234, -2)` is 1200), and `places` is cut to a whole number first. The number is held as a binary fraction, so one that looks like an exact half may sit just below it: `Number.toPrecision(1.005, 2)` is 1, not 1.01. Where ten to the `places`, or the number times it, is too large to hold, there is nothing to round at that scale: the number is unchanged for a positive `places` and 0 for a negative one (`Number.toPrecision(1e10, 300)` is 1e10, `Number.toPrecision(2, 400)` is 2, `Number.toPrecision(5, -400)` is 0). Absent when `places` is absent or not a finite number.
 
 ```
 price = Number.toPrecision(net * 1.2, 2)
