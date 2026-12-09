@@ -114,6 +114,10 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
     let component = lf_text("component").ok_or_else(|| {
         refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json names no lf.component. This listen-fire publishes WebAssembly modules only.", folder.display()))
     })?;
+    if Path::new(component).is_absolute() || component.split('/').any(|part| part.is_empty() || part == "..") {
+        // The file is uploaded, so a value that leaves the folder would publish any file on this machine.
+        return Err(refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json gives lf.component \"{}\". lf.component must name a file inside the module's folder.", folder.display(), shown(component))));
+    }
     let wasm = folder.join(component);
     let shown_path = format!("{}/{}", folder.display(), shown(component));
     let not_built = |lead: &str| refusal("PUBLISH_NOT_BUILT", format!("{shown_path} {lead} Build the module first (a module built with module-kit: pnpm build:component)."));
@@ -311,6 +315,19 @@ mod tests {
         }
         let invalid = made(Made { package: Some(&named("0.14.0", r#"{"name":"Airtable","component":"dist/m.wasm"}"#)), file: Some(8) });
         assert_eq!(read_module_folder(&invalid).unwrap_err().message, "\"Airtable\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".");
+    }
+
+    #[test]
+    fn a_component_outside_the_module_s_folder_is_refused_before_it_is_looked_at() {
+        let package = |component: &str| format!(r#"{{"version":"0.14.0","lf":{{"name":"@lf/airtable","component":"{component}"}}}}"#);
+        for outside in ["/etc/hosts", "../x.wasm", "dist/../../x.wasm", "dist//m.wasm", ""] {
+            let dir = made(Made { package: Some(&package(outside)), file: Some(8) });
+            let refusal = read_module_folder(&dir).unwrap_err();
+            assert_eq!(refusal.code, "PUBLISH_NOT_A_COMPONENT", "{outside}");
+            assert_eq!(refusal.message, format!("{}/package.json gives lf.component \"{outside}\". lf.component must name a file inside the module's folder.", dir.display()));
+        }
+        let inside = made(Made { package: Some(&package("dist/m.wasm")), file: Some(8) });
+        assert!(read_module_folder(&inside).is_ok());
     }
 
     #[test]
