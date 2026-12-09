@@ -189,6 +189,13 @@ resumeMovement(input: RunInput & {
 | an await (woken) | true | absent |
 | a limit suspension (operator resume) | true | absent |
 
+- **What a resume checks.** With `nativeCheck` on (the in-process shim always sets it), the engine checks the parked text against the live catalog, and refuses a resume only for an error in code the run could still reach:
+  - code the run has definitely passed is not held against it: statements before the parked position, in a body the run passes through, that is not a walk or collection closure body or a `race` arm, in a function no code that can still run names;
+  - a plain value the run holds is checked as the type it had when it parked (`declared.type`), not the type the live catalog would give it now;
+  - a record the run holds, and everything the later code can reach, is checked against the live catalog as before;
+  - a state without `heldTypes`, or one where later code names a held value whose type could not be saved, gets the whole text check, and a refusal then adds the line `the whole text was checked, because the run holds \`<name>\` and its type could not be saved` for that value.
+- **The forgiven log line.** A resume that forgave errors sends `log.write` one `info` line, `the resume's check forgave N error(s) in code the run has passed`, with `fields.forgiven`: each error's `code` and `line` (and `file` for a library). A refusal is still `MOVENG_CHECK`, naming each blocking error and its line.
+- **A host with `nativeCheck` off** gets no check on a resume from the engine: the host checks the text itself, whole, before it resumes.
 - The result says what became of the leaf: `parked` with `parkedAddress` (the same address: an await or `until` that re-armed; another: the branch parked further on), `cancelled`, or neither (the branch completed; see "Join closing").
 
 ### Race settlement

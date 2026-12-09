@@ -495,9 +495,12 @@ export interface ParkedScopeState<C extends ParkedCode = CodeAsTree> {
    *  (run-trace.md's value budget, which is the run's, not a segment's).
    *  Absent: none spent. */
   recordedValueBytes?: number;
-  /** Every name the state holds outside a file's own scope says where it
-   *  was declared and its type (`declared`), so a resume may check the run
-   *  by those types. Absent: some name does not, and the resume checks the
+  /** Every name the state holds outside a file's own scope that needs one
+   *  carries `declared`, so a resume may check the run by those types; a
+   *  name saved without `declared` under this marker MAY be read as one a
+   *  resume makes again from the program (a file's own function, node
+   *  declaration, connected system or import copied into a flat scope).
+   *  Absent: some name that needs one has none, and the resume checks the
    *  run as it always did. */
   heldTypes?: 1;
 }

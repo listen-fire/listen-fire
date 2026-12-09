@@ -366,6 +366,11 @@
   },
   {
     "chapter": "reviews",
+    "construct": "a function writes a message, waits on a reply raced against a sleep, then writes with a value read before the wait",
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme_main\nteam  = connect `@lf/slack` using team_workspace\n\nfunction Ask(m: <inbox-[:Emails]->>) {\n  ops = only(team-[ch:Channels WHERE ch.Name == \"ops\"]->)\n  if (ops == null) { fail(\"no #ops channel\") }\n  subject = m.Subject\n  msg = write ops-[:Messages]-> { Message: \"Pursue ${subject}?\" }\n\n  r = race(\n    () => {\n      reply = await msg-[:Replies]->\n      return reply.Message\n    },\n    () => { await sleep(14d) },\n  )\n  answer = r[0] ?? \"no answer\"\n  write crm-[:Companies]-> { unique by (Name), Name: \"${subject}: ${answer}\" }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire Ask\n"
+  },
+  {
+    "chapter": "reviews",
     "construct": "a function waits on a reply raced against a sleep, then fires the next function with a record and the answer",
     "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme_main\nteam  = connect `@lf/slack` using team_workspace\n\nfunction Ask(m: <inbox-[:Emails]->>) {\n  ops = only(team-[ch:Channels WHERE ch.Name == \"ops\"]->)\n  if (ops == null) { fail(\"no #ops channel\") }\n  msg = write ops-[:Messages]-> { Message: \"Pursue ${m.Subject}?\" }\n\n  r = race(\n    () => {\n      reply = await msg-[:Replies]->\n      return reply.Message\n    },\n    () => { await sleep(14d) },\n  )\n  fire Decide(m, r[0] ?? \"no answer\")\n}\n\nfunction Decide(m: <inbox-[:Emails]->>, answer: <text>) {\n  write crm-[:Companies]-> { unique by (Name), Name: \"${m.Subject}: ${answer}\" }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire Ask\n"
   },

@@ -324,6 +324,34 @@ if (r[0] == true) { … }
 
 What a person can act on lives as long as its system keeps it: a message's buttons, a form's link. The run waits only while it is parked on them: once its race settles or the run ends, a later press or answer wakes nothing, though a form answered then still records its answer. Something that must react at any time, forever, is a listen (\`buttons\`).
 
+### a-waiting-run-is-checked-when-it-resumes
+
+A run that waits is checked again when it resumes, against the systems as they are then.
+
+\`\`\`
+function Ask(m: <inbox-[:Emails]->>) {
+  ops = only(team-[ch:Channels WHERE ch.Name == "ops"]->)
+  if (ops == null) { fail("no #ops channel") }
+  subject = m.Subject
+  msg = write ops-[:Messages]-> { Message: "Pursue \${subject}?" }
+
+  r = race(
+    () => {
+      reply = await msg-[:Replies]->
+      return reply.Message
+    },
+    () => { await sleep(14d) },
+  )
+  answer = r[0] ?? "no answer"
+  write crm-[:Companies]-> { unique by (Name), Name: "\${subject}: \${answer}" }
+}
+\`\`\`
+
+- A line the run has already passed is not held against it. If the question's message could no longer be written today, the run still resumes.
+- A plain value the run holds (\`subject\`) keeps the type it had when the run waited, whatever the system's fields became since.
+- Code still ahead must check against the systems as they are now. A write after the wait that the system no longer takes refuses the resume, and the refusal names the line.
+- A run saved before this check existed is checked as a whole text, as it always was.
+
 ### hand-off-to-a-new-run
 
 A run that waits resumes on the text it started with, so after a wait of weeks it runs old text. To run the newest text after a wait, write the flow as a chain of functions: each waits, then fires the next.
@@ -360,6 +388,34 @@ function Decide(m: <inbox-[:Emails]->>, answer: <text>) {
 - A dry run fires nothing.
 - \`listen-fire runs show\` names the run a run was fired by and the runs it fired. \`listen-fire cancel <run> --fired\` cancels a run and every open run it fired.`,
   engineClaims: [
+    {
+      construct: 'a function writes a message, waits on a reply raced against a sleep, then writes with a value read before the wait',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/email\`
+crm   = connect \`@lf/attio\` using acme_main
+team  = connect \`@lf/slack\` using team_workspace
+
+function Ask(m: <inbox-[:Emails]->>) {
+  ops = only(team-[ch:Channels WHERE ch.Name == "ops"]->)
+  if (ops == null) { fail("no #ops channel") }
+  subject = m.Subject
+  msg = write ops-[:Messages]-> { Message: "Pursue \${subject}?" }
+
+  r = race(
+    () => {
+      reply = await msg-[:Replies]->
+      return reply.Message
+    },
+    () => { await sleep(14d) },
+  )
+  answer = r[0] ?? "no answer"
+  write crm-[:Companies]-> { unique by (Name), Name: "\${subject}: \${answer}" }
+}
+
+listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Ask
+`,
+    },
     {
       construct: 'a function waits on a reply raced against a sleep, then fires the next function with a record and the answer',
       status: 'runs',
