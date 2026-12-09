@@ -1,12 +1,20 @@
 //! A module's place in a container registry: the address a name maps to, the
-//! version range a person asks for, and which tag that range picks
-//! (docs/contracts/module-lock.md, "Names"). Nothing here touches the network.
+//! version range a person asks for, which tag that range picks
+//! (docs/contracts/module-lock.md, "Names"), and a small client for the
+//! registry's read endpoints, with a download cache checked by checksum.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use semver::Version;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use url::Url;
 
-use crate::installed::{is_module_name, Refusal};
+use crate::http_out::{base64, hex, random_bytes, send, Answer, Outgoing};
+use crate::installed::{is_module_name, ModuleManifest, Refusal, Runs};
 
 /// Where `@lf/<name>` modules live unless `LF_REGISTRY_BASE` says otherwise.
 #[allow(dead_code)]
@@ -75,7 +83,6 @@ impl Address {
     }
 
     /// Plain HTTP only for this machine (as Docker does); HTTPS for every other registry.
-    #[allow(dead_code)]
     pub fn base_url(&self) -> String {
         let local = split_registry(&self.registry).is_some_and(|(host, _)| matches!(host, "localhost" | "127.0.0.1" | "[::1]"));
         format!("{}://{}", if local { "http" } else { "https" }, self.registry)
@@ -209,10 +216,491 @@ pub fn range_of(picked: &Version) -> String {
 
 /// The environment variable holding a private registry's token: one per host,
 /// so a token for one registry is never sent to another.
-#[allow(dead_code)]
 pub fn token_variable(registry: &str) -> String {
     let host: String = registry.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
     format!("LF_REGISTRY_TOKEN_{host}")
+}
+
+// ── The registry's read endpoints ───────────────────────────────────────────
+//
+// A tag list, an image manifest and a file by digest (docs/contracts/module-lock.md,
+// "A registry entry"). Nothing is retried: a failed fetch fails the command, which a person runs again.
+
+/// The largest module file taken; a longer answer is refused, never buffered whole.
+pub const MOST_COMPONENT_BYTES: usize = 64 << 20;
+/// The largest image manifest, tag page or token answer taken.
+pub const MOST_MANIFEST_BYTES: usize = 4 << 20;
+/// The image manifest's annotation that holds the module manifest, as JSON text.
+pub const MODULE_ANNOTATION: &str = "io.github.listen-fire.module";
+
+const IMAGE_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+const WASM_CONFIG: &str = "application/vnd.wasm.config.v0+json";
+const WASM_FILE: &str = "application/wasm";
+const MODULE_ARTIFACT: &str = "application/vnd.listen-fire.module.v1+json";
+const EMPTY: &str = "application/vnd.oci.empty.v1+json";
+const REDIRECTS: usize = 5;
+/// A registry pages its tags a hundred or a thousand at a time; past this many pages something is looping.
+const MOST_TAG_PAGES: usize = 100;
+/// Long enough for the largest module file over a slow connection.
+const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+
+/// One module version as its registry entry holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// `sha256:<hex>` of the image manifest's bytes.
+    pub digest: String,
+    pub manifest: ModuleManifest,
+    /// The annotation's text, byte for byte: what `lf-module.json` holds.
+    pub manifest_text: String,
+    /// The `application/wasm` layer's digest; `None` for a kind with no file.
+    pub component: Option<String>,
+}
+
+fn sha256_of(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex(&Sha256::digest(bytes)))
+}
+
+/// The hex of a `sha256:<64 lower case hex>` digest; `None` for anything else, so a digest never names a path.
+fn digest_hex(digest: &str) -> Option<&str> {
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(hex)
+}
+
+/// A tag as the OCI distribution spec allows one.
+fn is_tag(text: &str) -> bool {
+    let first = text.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    first && text.len() <= 128 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+fn runs_name(runs: &Runs) -> &'static str {
+    match runs {
+        Runs::Component { .. } => "component",
+        Runs::Remote { .. } => "remote",
+        Runs::Mcp { .. } => "mcp",
+    }
+}
+
+impl Entry {
+    /// Reads the WebAssembly layout (one `application/wasm` layer, for `runs: component`) and the
+    /// layout other kinds take (the empty config and at most the empty layer, for `remote` and `mcp`).
+    pub fn of_image_manifest(bytes: &[u8]) -> Result<Entry, String> {
+        let raw: Value = serde_json::from_slice(bytes).map_err(|_| "its image manifest is not JSON".to_string())?;
+        let raw = raw.as_object().ok_or("its image manifest is not a JSON object")?;
+        let media_type = raw.get("mediaType").and_then(Value::as_str);
+        if raw.contains_key("manifests") || media_type.is_some_and(|t| t != IMAGE_MANIFEST) {
+            let kind = media_type.unwrap_or("an image index");
+            return Err(format!("it is {kind}, not an image manifest ({IMAGE_MANIFEST})"));
+        }
+        let manifest_text = raw
+            .get("annotations")
+            .and_then(|annotations| annotations.get(MODULE_ANNOTATION))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("it carries no module manifest (the annotation {MODULE_ANNOTATION})"))?
+            .to_string();
+        let manifest_json: Value = serde_json::from_str(&manifest_text).map_err(|_| format!("its module manifest (the annotation {MODULE_ANNOTATION}) is not JSON"))?;
+        let manifest = ModuleManifest::parse(&manifest_json).map_err(|why| format!("its module manifest is not valid: {why}"))?;
+        let config_type = raw.get("config").and_then(|config| config.get("mediaType")).and_then(Value::as_str).unwrap_or_default();
+        let layers = match raw.get("layers") {
+            None => &[][..],
+            Some(Value::Array(layers)) => layers.as_slice(),
+            Some(_) => return Err("its \"layers\" is not a list".into()),
+        };
+        let layer_type = |layer: &Value| layer.get("mediaType").and_then(Value::as_str).unwrap_or_default().to_string();
+        let kind = runs_name(&manifest.runs);
+        let component = if config_type == WASM_CONFIG {
+            let [layer] = layers else {
+                return Err(format!("it has {} layers, and a WebAssembly entry has exactly one", layers.len()));
+            };
+            if layer_type(layer) != WASM_FILE {
+                return Err(format!("its one layer is \"{}\", not {WASM_FILE}", layer_type(layer)));
+            }
+            let digest = layer.get("digest").and_then(Value::as_str).filter(|d| digest_hex(d).is_some()).ok_or("its application/wasm layer has no sha256 digest")?;
+            if !matches!(manifest.runs, Runs::Component { .. }) {
+                return Err(format!("it holds a WebAssembly file, but its module manifest says runs: {kind}"));
+            }
+            Some(digest.to_string())
+        } else if raw.get("artifactType").and_then(Value::as_str) == Some(MODULE_ARTIFACT) && config_type == EMPTY {
+            if layers.len() > 1 {
+                return Err(format!("it has {} layers, and a listen-fire module entry has at most one, the empty layer", layers.len()));
+            }
+            if let Some(other) = layers.iter().map(layer_type).find(|t| t != EMPTY) {
+                return Err(format!("its layer is \"{other}\", and a listen-fire module entry's one layer is the empty layer"));
+            }
+            if matches!(manifest.runs, Runs::Component { .. }) {
+                return Err("its module manifest says runs: component, but it holds no WebAssembly file".into());
+            }
+            None
+        } else {
+            return Err(format!(
+                "its config is \"{config_type}\", which is neither a WebAssembly component's ({WASM_CONFIG}) nor a listen-fire module's ({EMPTY} with artifactType {MODULE_ARTIFACT})"
+            ));
+        };
+        Ok(Entry { digest: sha256_of(bytes), manifest, manifest_text, component })
+    }
+}
+
+/// What a fetch names in a repository: a tag, or a digest `sha256:<hex>`.
+#[derive(Debug, Clone, Copy)]
+pub struct Reference<'a> {
+    pub at: &'a Address,
+    pub reference: &'a str,
+}
+
+/// Bytes whose SHA-256 is not the digest asked for. The caller words it: only it knows
+/// the module's name and who named the expected checksum.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mismatch {
+    pub expected: String,
+    pub received: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FetchFailure {
+    Refused(Refusal),
+    Mismatch(Mismatch),
+}
+
+impl From<Refusal> for FetchFailure {
+    fn from(refusal: Refusal) -> FetchFailure {
+        FetchFailure::Refused(refusal)
+    }
+}
+
+/// A `WWW-Authenticate` challenge this client answers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Challenge {
+    Bearer { realm: String, service: Option<String>, scope: Option<String> },
+    Basic,
+}
+
+/// `Bearer realm="…",service="…",scope="…"` or `Basic …`; `None` for any other scheme, or a bearer with no realm.
+pub fn challenge(header: &str) -> Option<Challenge> {
+    let header = header.trim();
+    let (scheme, rest) = header.split_once(char::is_whitespace).unwrap_or((header, ""));
+    if scheme.eq_ignore_ascii_case("basic") {
+        return Some(Challenge::Basic);
+    }
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let params = auth_params(rest);
+    let param = |name: &str| params.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone());
+    Some(Challenge::Bearer { realm: param("realm")?, service: param("service"), scope: param("scope") })
+}
+
+/// `name=value` or `name="quoted, value"` pairs, comma separated (RFC 9110, "auth-param").
+fn auth_params(text: &str) -> Vec<(String, String)> {
+    let mut params = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if(|c| *c == ',' || c.is_whitespace()).is_some() {}
+        let name: String = std::iter::from_fn(|| chars.next_if(|c| *c != '=' && *c != ',' && !c.is_whitespace())).collect();
+        if name.is_empty() {
+            return params;
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        if chars.next_if_eq(&'=').is_none() {
+            continue;
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let value = if chars.next_if_eq(&'"').is_some() {
+            let mut value = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => value.extend(chars.next()),
+                    c => value.push(c),
+                }
+            }
+            value
+        } else {
+            std::iter::from_fn(|| chars.next_if(|c| *c != ',' && !c.is_whitespace())).collect()
+        };
+        params.push((name, value));
+    }
+}
+
+/// A registry's credential goes to its token address only over HTTPS or on this machine.
+fn carries_credentials(realm: &Url) -> bool {
+    match realm.scheme() {
+        "https" => true,
+        "http" => matches!(realm.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    }
+}
+
+/// A redirect keeps the `Authorization` header only when scheme, host and port all stay the same.
+fn keeps_authorization(from: &Url, to: &Url) -> bool {
+    from.origin() == to.origin()
+}
+
+/// Where a `Location` or `Link` leads: HTTP or HTTPS only, and never from HTTPS down to plain HTTP.
+fn next_hop(from: &Url, location: &str) -> Result<Url, String> {
+    let to = from.join(location).map_err(|e| format!("{from} pointed to \"{location}\", which is not an address ({e})"))?;
+    match (from.scheme(), to.scheme()) {
+        (_, "https") | ("http", "http") => Ok(to),
+        ("https", "http") => Err(format!("{from} pointed from HTTPS to plain HTTP ({to})")),
+        (_, other) => Err(format!("{from} pointed to a {other} address, not HTTP or HTTPS")),
+    }
+}
+
+/// The `rel="next"` target of a `Link` header (RFC 8288), as the tag list pages.
+fn next_page(link: &str) -> Option<&str> {
+    let mut rest = link;
+    while let Some(start) = rest.find('<') {
+        let end = start + rest[start..].find('>')?;
+        let target = &rest[start + 1..end];
+        let params_end = rest[end..].find('<').map_or(rest.len(), |at| end + at);
+        let is_next = rest[end + 1..params_end].split([';', ',']).any(|param| {
+            let param = param.trim();
+            param.strip_prefix("rel=").is_some_and(|rel| rel.trim_matches('"').split_whitespace().any(|r| r.eq_ignore_ascii_case("next")))
+        });
+        if is_next {
+            return Some(target);
+        }
+        rest = &rest[params_end..];
+    }
+    None
+}
+
+/// A token endpoint's answer names its token `token`, or, the OAuth way, `access_token`.
+fn token_of(body: &[u8]) -> Option<String> {
+    let answer: Value = serde_json::from_slice(body).ok()?;
+    ["token", "access_token"].iter().find_map(|field| answer.get(field).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string))
+}
+
+// ── The download cache: one file per checksum, checked against its name on every read ──
+
+fn cache_path(dir: &Path, digest: &str) -> Option<PathBuf> {
+    Some(dir.join("registry").join("sha256").join(digest_hex(digest)?))
+}
+
+fn cached(dir: &Path, digest: &str) -> Option<Vec<u8>> {
+    let path = cache_path(dir, digest)?;
+    let bytes = std::fs::read(&path).ok()?;
+    if sha256_of(&bytes) == digest {
+        return Some(bytes);
+    }
+    let _ = std::fs::remove_file(&path);
+    None
+}
+
+/// Best effort: a cache that cannot be written only means the next install fetches again.
+fn store(dir: &Path, digest: &str, bytes: &[u8]) {
+    let (Some(path), true) = (cache_path(dir, digest), sha256_of(bytes) == digest) else {
+        return;
+    };
+    let (Some(folder), Ok(random)) = (path.parent(), random_bytes(6)) else {
+        return;
+    };
+    // Each writer its own partial file, so two installs at once never rename each other's half.
+    let partial = path.with_extension(format!("partial-{}", hex(&random)));
+    let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&partial, bytes)).and_then(|()| std::fs::rename(&partial, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+}
+
+// ── The client ──────────────────────────────────────────────────────────────
+
+fn refused(at: &Address, status: u16) -> Refusal {
+    Refusal {
+        code: "REGISTRY_REFUSED",
+        message: format!(
+            "the registry at {} refused to let listen-fire read {} (HTTP {status}). If it is private, set {} to a token that can read it.",
+            at.registry,
+            at.repository,
+            token_variable(&at.registry)
+        ),
+    }
+}
+
+fn unreachable(at: &Address, error: impl fmt::Display) -> Refusal {
+    Refusal { code: "REGISTRY_UNREACHABLE", message: format!("listen-fire could not reach the registry at {}: {error}.", at.registry) }
+}
+
+fn entry_unreadable(of: Reference<'_>, why: impl fmt::Display) -> Refusal {
+    Refusal { code: "MODULE_ENTRY_UNREADABLE", message: format!("{} {} is not a listen-fire module: {why}.", of.at, of.reference) }
+}
+
+fn header<'a>(answer: &'a Answer, name: &str) -> Option<&'a str> {
+    answer.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+}
+
+/// One GET, within `ANSWER_WITHIN`; a connection that fails or stalls is `REGISTRY_UNREACHABLE`.
+async fn fetched(at: &Address, url: &Url, headers: &[(String, String)], most_answer_bytes: usize) -> Result<Answer, Refusal> {
+    let sending = send(Outgoing { method: "GET", url: url.as_str(), headers, body: Vec::new(), most_answer_bytes });
+    tokio::time::timeout(ANSWER_WITHIN, sending)
+        .await
+        .map_err(|_| unreachable(at, format!("{url} gave no answer within {} s", ANSWER_WITHIN.as_secs())))?
+        .map_err(|why| unreachable(at, why))
+}
+
+/// GET `url`, following up to five redirects. The `Authorization` header is dropped at the first
+/// redirect that leaves its origin and is not sent again. The bool says whether a redirect was followed.
+async fn followed(at: &Address, url: &Url, accept: Option<&str>, authorization: Option<String>, most_answer_bytes: usize) -> Result<(Answer, bool), Refusal> {
+    let mut url = url.clone();
+    let mut authorization = authorization;
+    for hop in 0..=REDIRECTS {
+        let headers: Vec<(String, String)> = [accept.map(|a| ("accept", a.to_string())), authorization.clone().map(|a| ("authorization", a))]
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect();
+        let answer = fetched(at, &url, &headers, most_answer_bytes).await?;
+        if !matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
+            return Ok((answer, hop > 0));
+        }
+        let location = header(&answer, "location").ok_or_else(|| unreachable(at, format!("{url} answered {} with no location", answer.status)))?;
+        let next = next_hop(&url, location).map_err(|why| unreachable(at, why))?;
+        if !keeps_authorization(&url, &next) {
+            authorization = None;
+        }
+        url = next;
+    }
+    Err(unreachable(at, format!("it redirected more than {REDIRECTS} times")))
+}
+
+/// Reads a registry's tags, entries and files. It keeps, for its life, the `Authorization`
+/// each registry and repository accepted, and sends it to nowhere else.
+pub struct Client {
+    authorizations: HashMap<(String, String), String>,
+    cache: Option<PathBuf>,
+}
+
+impl Client {
+    #[allow(dead_code)]
+    pub fn new() -> Client {
+        Client { authorizations: HashMap::new(), cache: crate::externals::cache_dir() }
+    }
+
+    fn v2(at: &Address, path: &str) -> Result<Url, Refusal> {
+        Url::parse(&format!("{}/v2/{}/{path}", at.base_url(), at.repository)).map_err(|e| unreachable(at, e))
+    }
+
+    /// GET `url`, answered 2xx: first with no token, then once with whatever the registry's challenge asks for.
+    async fn get(&mut self, at: &Address, url: &Url, accept: Option<&str>, most_answer_bytes: usize) -> Result<Answer, Refusal> {
+        let key = (at.registry.clone(), at.repository.clone());
+        let registry = Url::parse(&at.base_url()).map_err(|e| unreachable(at, e))?;
+        let mut challenged = false;
+        loop {
+            let authorization = self.authorizations.get(&key).filter(|_| keeps_authorization(&registry, url)).cloned();
+            let (answer, redirected) = followed(at, url, accept, authorization, most_answer_bytes).await?;
+            match answer.status {
+                200..=299 => return Ok(answer),
+                401 if !challenged && !redirected => {
+                    challenged = true;
+                    let asked = answer.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("www-authenticate")).find_map(|(_, value)| challenge(value));
+                    let authorization = self.authorization(at, asked.ok_or_else(|| refused(at, 401))?).await?;
+                    self.authorizations.insert(key.clone(), authorization);
+                }
+                status => return Err(refused(at, status)),
+            }
+        }
+    }
+
+    /// The `Authorization` a challenge asks for. The token variable's value goes only to this
+    /// registry, or to the token address it names when that is HTTPS or this machine, and never into a message.
+    async fn authorization(&self, at: &Address, asked: Challenge) -> Result<String, Refusal> {
+        let basic = std::env::var(token_variable(&at.registry))
+            .ok()
+            .filter(|token| !token.is_empty())
+            .map(|token| format!("Basic {}", base64(format!("listen-fire:{token}").as_bytes())));
+        match asked {
+            Challenge::Basic => basic.ok_or_else(|| refused(at, 401)),
+            Challenge::Bearer { realm, service, scope: _ } => {
+                let mut address = Url::parse(&realm).map_err(|_| unreachable(at, format!("its token address \"{realm}\" is not an address")))?;
+                if !matches!(address.scheme(), "http" | "https") {
+                    return Err(unreachable(at, format!("its token address \"{realm}\" is not HTTP or HTTPS")));
+                }
+                {
+                    let mut query = address.query_pairs_mut();
+                    if let Some(service) = &service {
+                        query.append_pair("service", service);
+                    }
+                    query.append_pair("scope", &format!("repository:{}:pull", at.repository));
+                }
+                let headers: Vec<(String, String)> = basic.filter(|_| carries_credentials(&address)).map(|basic| ("authorization".to_string(), basic)).into_iter().collect();
+                let answer = fetched(at, &address, &headers, MOST_MANIFEST_BYTES).await?;
+                if !(200..=299).contains(&answer.status) {
+                    return Err(refused(at, answer.status));
+                }
+                let token = token_of(&answer.body).ok_or_else(|| unreachable(at, "its token address answered with no token"))?;
+                Ok(format!("Bearer {token}"))
+            }
+        }
+    }
+
+    /// Every tag the repository holds, following the `Link` header's next page.
+    #[allow(dead_code)]
+    pub async fn tags(&mut self, at: &Address) -> Result<Vec<String>, Refusal> {
+        let mut page = Client::v2(at, "tags/list")?;
+        let mut seen = HashSet::from([page.to_string()]);
+        let mut tags = Vec::new();
+        for _ in 0..MOST_TAG_PAGES {
+            let answer = self.get(at, &page, Some("application/json"), MOST_MANIFEST_BYTES).await?;
+            let list: Value = serde_json::from_slice(&answer.body).map_err(|_| unreachable(at, "its list of tags is not JSON"))?;
+            match list.get("tags") {
+                Some(Value::Array(items)) => tags.extend(items.iter().filter_map(Value::as_str).map(str::to_string)),
+                Some(Value::Null) | None => {}
+                Some(_) => return Err(unreachable(at, "its list of tags is not a list")),
+            }
+            let Some(next) = header(&answer, "link").and_then(next_page) else {
+                return Ok(tags);
+            };
+            page = next_hop(&page, next).map_err(|why| unreachable(at, why))?;
+            if !seen.insert(page.to_string()) {
+                return Err(unreachable(at, "its list of tags leads back to a page it already gave"));
+            }
+        }
+        Err(unreachable(at, format!("its list of tags runs past {MOST_TAG_PAGES} pages")))
+    }
+
+    /// The entry a tag or a digest names. By digest it is read from the cache first, and bytes
+    /// whose SHA-256 is not the digest are a `Mismatch`.
+    #[allow(dead_code)]
+    pub async fn entry(&mut self, of: Reference<'_>) -> Result<Entry, FetchFailure> {
+        let Reference { at, reference } = of;
+        let by_digest = reference.starts_with("sha256:");
+        if (by_digest && digest_hex(reference).is_none()) || (!by_digest && !is_tag(reference)) {
+            return Err(entry_unreadable(of, "it is neither a tag nor a sha256 digest").into());
+        }
+        if let Some(bytes) = self.cache.as_deref().filter(|_| by_digest).and_then(|dir| cached(dir, reference)) {
+            return Entry::of_image_manifest(&bytes).map_err(|why| entry_unreadable(of, why).into());
+        }
+        let answer = self.get(at, &Client::v2(at, &format!("manifests/{reference}"))?, Some(IMAGE_MANIFEST), MOST_MANIFEST_BYTES).await?;
+        let received = sha256_of(&answer.body);
+        if by_digest && received != reference {
+            return Err(FetchFailure::Mismatch(Mismatch { expected: reference.to_string(), received }));
+        }
+        let entry = Entry::of_image_manifest(&answer.body).map_err(|why| entry_unreadable(of, why))?;
+        if let Some(dir) = &self.cache {
+            store(dir, &entry.digest, &answer.body);
+        }
+        Ok(entry)
+    }
+
+    /// The file a digest names: from the cache first, else fetched through up to five redirects.
+    /// Bytes whose SHA-256 is not the digest are a `Mismatch`, and are neither returned nor kept.
+    #[allow(dead_code)]
+    pub async fn file(&mut self, of: Reference<'_>) -> Result<Vec<u8>, FetchFailure> {
+        let Reference { at, reference } = of;
+        if digest_hex(reference).is_none() {
+            return Err(entry_unreadable(of, "a file is fetched by its sha256 digest").into());
+        }
+        if let Some(bytes) = self.cache.as_deref().and_then(|dir| cached(dir, reference)) {
+            return Ok(bytes);
+        }
+        let answer = self.get(at, &Client::v2(at, &format!("blobs/{reference}"))?, None, MOST_COMPONENT_BYTES).await?;
+        let received = sha256_of(&answer.body);
+        if received != reference {
+            return Err(FetchFailure::Mismatch(Mismatch { expected: reference.to_string(), received }));
+        }
+        if let Some(dir) = &self.cache {
+            store(dir, reference, &answer.body);
+        }
+        Ok(answer.body)
+    }
 }
 
 #[cfg(test)]
@@ -340,6 +828,176 @@ mod tests {
     fn the_range_recorded_for_no_range_is_the_compatibility_key() {
         assert_eq!(range_of(&semver::Version::parse("0.14.2").unwrap()), "0.14");
         assert_eq!(range_of(&semver::Version::parse("1.3.0").unwrap()), "1");
+    }
+
+    const WASM_LAYER: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn component_manifest() -> &'static str {
+        r#"{"name":"@lf/airtable","version":"0.14.0","protocol":2,"runs":"component","reaches":["api.airtable.com"]}"#
+    }
+
+    fn wasm_entry(annotation: Option<&str>, layers: serde_json::Value) -> Vec<u8> {
+        let mut entry = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": { "mediaType": "application/vnd.wasm.config.v0+json", "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222", "size": 2 },
+            "layers": layers,
+        });
+        if let Some(text) = annotation {
+            entry["annotations"] = serde_json::json!({ MODULE_ANNOTATION: text });
+        }
+        serde_json::to_vec(&entry).unwrap()
+    }
+
+    fn wasm_layer() -> serde_json::Value {
+        serde_json::json!({ "mediaType": "application/wasm", "digest": WASM_LAYER, "size": 1024 })
+    }
+
+    #[test]
+    fn a_bearer_challenge_names_its_realm_service_and_scope() {
+        let header = r#"Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:listen-fire/modules/airtable:pull""#;
+        assert_eq!(
+            challenge(header),
+            Some(Challenge::Bearer {
+                realm: "https://ghcr.io/token".into(),
+                service: Some("ghcr.io".into()),
+                scope: Some("repository:listen-fire/modules/airtable:pull".into()),
+            })
+        );
+        assert_eq!(
+            challenge(r#"bearer realm="https://auth.example/t", scope="repository:a:pull,push""#),
+            Some(Challenge::Bearer { realm: "https://auth.example/t".into(), service: None, scope: Some("repository:a:pull,push".into()) })
+        );
+        assert_eq!(challenge(r#"Basic realm="registry""#), Some(Challenge::Basic));
+        assert_eq!(challenge("Bearer service=\"x\""), None, "a bearer challenge with no realm says nowhere to ask");
+        assert_eq!(challenge("Negotiate abc"), None);
+    }
+
+    #[test]
+    fn a_wasm_image_manifest_is_a_module_entry() {
+        let bytes = wasm_entry(Some(component_manifest()), serde_json::json!([wasm_layer()]));
+        let entry = Entry::of_image_manifest(&bytes).unwrap();
+        assert_eq!(entry.component.as_deref(), Some(WASM_LAYER));
+        assert_eq!(entry.manifest.name, "@lf/airtable");
+        assert_eq!(entry.manifest_text, component_manifest());
+        assert_eq!(entry.digest, format!("sha256:{}", hex(&Sha256::digest(&bytes))));
+    }
+
+    #[test]
+    fn a_remote_entry_has_no_file() {
+        let annotation = r#"{"name":"@acme/crm","version":"1.0.0","protocol":2,"runs":"remote","url":"https://crm.example/lf"}"#;
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "artifactType": "application/vnd.listen-fire.module.v1+json",
+            "config": { "mediaType": "application/vnd.oci.empty.v1+json", "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "size": 2 },
+            "layers": [{ "mediaType": "application/vnd.oci.empty.v1+json", "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "size": 2 }],
+            "annotations": { MODULE_ANNOTATION: annotation },
+        }))
+        .unwrap();
+        let entry = Entry::of_image_manifest(&bytes).unwrap();
+        assert_eq!(entry.component, None);
+        assert_eq!(entry.manifest.runs, Runs::Remote { url: "https://crm.example/lf".into(), reaches: vec![] });
+    }
+
+    #[test]
+    fn an_entry_whose_layout_and_kind_disagree_is_not_a_module() {
+        let annotation = r#"{"name":"@acme/crm","version":"1.0.0","protocol":2,"runs":"remote","url":"https://crm.example/lf"}"#;
+        let err = Entry::of_image_manifest(&wasm_entry(Some(annotation), serde_json::json!([wasm_layer()]))).unwrap_err();
+        assert!(err.contains("runs: remote"), "{err}");
+    }
+
+    #[test]
+    fn an_entry_without_the_annotation_is_not_a_module() {
+        let err = Entry::of_image_manifest(&wasm_entry(None, serde_json::json!([wasm_layer()]))).unwrap_err();
+        assert!(err.contains("carries no module manifest"), "{err}");
+    }
+
+    #[test]
+    fn an_entry_with_two_layers_is_not_a_module() {
+        let err = Entry::of_image_manifest(&wasm_entry(Some(component_manifest()), serde_json::json!([wasm_layer(), wasm_layer()]))).unwrap_err();
+        assert!(err.contains("2 layers"), "{err}");
+    }
+
+    #[test]
+    fn an_image_index_is_not_a_module() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [],
+        }))
+        .unwrap();
+        let err = Entry::of_image_manifest(&bytes).unwrap_err();
+        assert!(err.contains("application/vnd.oci.image.index.v1+json"), "{err}");
+    }
+
+    #[test]
+    fn a_layer_digest_that_is_not_a_sha256_is_not_a_module() {
+        let layer = serde_json::json!({ "mediaType": "application/wasm", "digest": "sha256:../../etc/passwd", "size": 1 });
+        assert!(Entry::of_image_manifest(&wasm_entry(Some(component_manifest()), serde_json::json!([layer]))).is_err());
+    }
+
+    #[test]
+    fn a_cached_file_that_differs_from_its_name_is_not_used() {
+        let dir = std::env::temp_dir().join(format!("lf-registry-{}", uuid::Uuid::new_v4()));
+        let bytes = b"the module".to_vec();
+        let digest = format!("sha256:{}", hex(&Sha256::digest(&bytes)));
+        store(&dir, &digest, &bytes);
+        assert_eq!(cached(&dir, &digest), Some(bytes));
+        let path = cache_path(&dir, &digest).unwrap();
+        assert!(path.starts_with(dir.join("registry/sha256")));
+        std::fs::write(&path, b"something else").unwrap();
+        assert_eq!(cached(&dir, &digest), None);
+        assert!(!path.exists(), "the wrong file is removed");
+        assert_eq!(cache_path(&dir, "sha256:../../x"), None, "a digest never names a path outside the cache");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn credentials_go_to_a_realm_only_over_https_or_on_this_machine() {
+        let url = |text: &str| url::Url::parse(text).unwrap();
+        assert!(carries_credentials(&url("https://ghcr.io/token")));
+        assert!(carries_credentials(&url("http://127.0.0.1:5000/token")));
+        assert!(carries_credentials(&url("http://localhost:5000/token")));
+        assert!(carries_credentials(&url("http://[::1]:5000/token")));
+        assert!(!carries_credentials(&url("http://auth.example/token")));
+        assert!(!carries_credentials(&url("http://127.0.0.2/token")));
+    }
+
+    #[test]
+    fn authorization_is_dropped_when_a_redirect_leaves_the_origin() {
+        let url = |text: &str| url::Url::parse(text).unwrap();
+        let from = url("https://ghcr.io/v2/a/blobs/sha256:1");
+        assert!(keeps_authorization(&from, &url("https://ghcr.io/v2/other")));
+        assert!(!keeps_authorization(&from, &url("https://pkg-containers.githubusercontent.com/x")));
+        assert!(!keeps_authorization(&from, &url("https://ghcr.io:444/x")));
+        assert!(!keeps_authorization(&from, &url("http://ghcr.io/x")));
+    }
+
+    #[test]
+    fn a_redirect_goes_only_to_http_or_https_and_never_down_to_plain_http() {
+        let from = url::Url::parse("https://ghcr.io/v2/a/blobs/sha256:1").unwrap();
+        assert_eq!(next_hop(&from, "/elsewhere").unwrap().as_str(), "https://ghcr.io/elsewhere");
+        assert_eq!(next_hop(&from, "https://cdn.example/x?sig=1").unwrap().as_str(), "https://cdn.example/x?sig=1");
+        assert!(next_hop(&from, "http://cdn.example/x").is_err());
+        assert!(next_hop(&from, "file:///etc/passwd").is_err());
+        let local = url::Url::parse("http://127.0.0.1:5000/v2/a").unwrap();
+        assert_eq!(next_hop(&local, "http://127.0.0.1:5001/x").unwrap().as_str(), "http://127.0.0.1:5001/x");
+    }
+
+    #[test]
+    fn a_link_header_names_the_next_page() {
+        assert_eq!(next_page(r#"</v2/a/tags/list?n=2&last=b>; rel="next""#), Some("/v2/a/tags/list?n=2&last=b"));
+        assert_eq!(next_page(r#"<https://x/p1>; rel="prev", <https://x/p3>; rel=next"#), Some("https://x/p3"));
+        assert_eq!(next_page(r#"</v2/a/tags/list?n=2&last=b>; rel="prev""#), None);
+    }
+
+    #[test]
+    fn a_token_answer_names_its_token_in_either_field() {
+        assert_eq!(token_of(br#"{"token":"abc"}"#).as_deref(), Some("abc"));
+        assert_eq!(token_of(br#"{"access_token":"xyz"}"#).as_deref(), Some("xyz"));
+        assert_eq!(token_of(br#"{"token":""}"#), None);
+        assert_eq!(token_of(b"not json"), None);
     }
 
     #[test]
