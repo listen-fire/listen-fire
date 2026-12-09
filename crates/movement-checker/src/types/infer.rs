@@ -1148,7 +1148,15 @@ impl<'a> Typing<'a> {
         }
         let record = record_head_position(ty.as_ref());
         let destination = self.walk_steps(record, steps, false);
-        Some(self.infer_at(expression, destination.as_ref()))
+        Some(self.read_member_off(expression, destination.as_ref()))
+    }
+
+    /// A member of a read (`.x` of `j.x`, of `d.a.x`, of `-[:_resources]->.x`)
+    /// is a field of where the read landed, never an expression of its own:
+    /// inferred alone, a member is a bare name, and would be typed from
+    /// whatever binding spells the same. With nowhere known it reads nothing.
+    fn read_member_off(&mut self, member: &Expression, landed: Option<&Position>) -> Option<Ty> {
+        landed.and_then(|landed| self.infer_at(member, Some(landed)))
     }
 
     // ── One node ──
@@ -1253,23 +1261,16 @@ impl<'a> Typing<'a> {
                 if !steps.is_empty() && is_position_terminal(expression) {
                     return (Some(list_of(Ty::record(destination), self.last_ordering)), Vec::new());
                 }
-                // The member is read off where the walk landed, never as an
-                // expression of its own: with nowhere known, `j.x` reads
-                // nothing, and its `x` is a field, not a name in scope.
-                let Some(destination) = destination else {
-                    self.step_root = None;
-                    return (None, Vec::new());
-                };
                 // `exists(a-[:E]->)`, `a.F`: the walk or the read is off the name.
                 if steps.is_empty() {
                     self.step_root = alias_root.as_deref().map(crate::families::names::spell_name);
                 }
-                let typed = self.infer_at(expression, Some(&destination));
+                let typed = self.read_member_off(expression, destination.as_ref());
                 self.step_root = None;
                 (typed, Vec::new())
             }
             Expression::ResourceTraverse { expression, .. } => {
-                self.infer_at(expression, None);
+                self.read_member_off(expression, None);
                 (None, Vec::new())
             }
             Expression::Exists { steps, where_ } => {

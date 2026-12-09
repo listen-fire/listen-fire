@@ -21,7 +21,7 @@ fn options() -> CheckOptions<'static> {
 
 fn source(params: &str, body: &str) -> String {
     format!(
-        "import {{ shop }} from adapters\nco = connect shop\ntype S = <\"a\" | \"b\">\nfunction answersJson(): <json> {{\n  return 1\n}}\nfunction go({params}) {{\n{body}\n  return 1\n}}\n"
+        "import {{ shop }} from adapters\nnode Note {{\n  Body: <text>\n}}\nco = connect shop\ntype S = <\"a\" | \"b\">\nfunction answersJson(): <json> {{\n  return 1\n}}\nfunction answersRecord(): <{{ n: number }}> {{\n  return {{ n: 1 }}\n}}\nfunction go({params}) {{\n{body}\n  return 1\n}}\n"
     )
 }
 
@@ -47,7 +47,7 @@ fn checked(params: &str, body: &str) -> (Option<String>, Vec<(String, String)>) 
 /// to a number and to text.
 fn ignores_x(params: &str, body: &str) -> (Option<String>, Vec<(String, String)>) {
     let control = checked(params, body);
-    for bound in ["  x = 5\n", "  x = \"a\"\n"] {
+    for bound in ["  x = 5\n", "  x = \"a\"\n", "  x = { n: 1 }\n", "  x = List.keyBy([{ n: 1 }], (row) => \"k\")\n"] {
         assert_eq!(checked(params, &format!("{bound}{body}")), control, "{bound}{body}");
     }
     control
@@ -129,4 +129,80 @@ fn a_field_in_a_walk_s_brackets_reads_the_hop() {
     let (_, told) = ignores_x("", "  y = co-[o:Orders WHERE Text.upper(Amount) == \"A\"]->");
     let codes: Vec<&str> = told.iter().map(|(code, _)| code.as_str()).collect();
     assert_eq!(codes, ["MOV_V5_SPELLING", "MOV_BUILTIN_ARG_TYPE"], "{told:#?}");
+}
+
+/// Reads through a record parameter's field, and through a dictionary's
+/// value, that land on no record.
+const NO_RECORD_BEHIND_A_KEY: &[(&str, &str, &str)] = &[
+    ("a record's json field", "d: <{ a: json }>", "  y = d.a.x"),
+    ("a record's number field", "d: <{ a: number }>", "  y = d.a.x"),
+    ("a record's date field", "d: <{ a: date }>", "  y = d.a.x"),
+    ("a record's list field", "d: <{ a: number[] }>", "  y = d.a.x"),
+    ("a dictionary of numbers", "", "  by = List.keyBy([1, 2], (n) => \"k\")\n  y = by.key.x"),
+    ("a dictionary of json", "items: <json[]>", "  by = List.keyBy(items, (e) => \"k\")\n  y = by.key.x"),
+    ("an optional read through a record's field", "d: <{ a: json }>", "  y = d.a?.x"),
+];
+
+#[test]
+fn a_field_read_through_a_key_that_lands_on_no_record_is_not_a_name_in_scope() {
+    let mut typed_from_a_binding = Vec::new();
+    for (kind, params, body) in NO_RECORD_BEHIND_A_KEY {
+        let control = checked(params, body);
+        assert_eq!(control.0, None, "{kind}");
+        for bound in ["  x = 5\n", "  x = \"a\"\n", "  x = { n: 1 }\n", "  x = List.keyBy([{ n: 1 }], (row) => \"k\")\n"] {
+            let found = checked(params, &format!("{bound}{body}"));
+            if found != control {
+                typed_from_a_binding.push(format!("{kind}, x = {}: {:?}", bound.trim().trim_start_matches("x = "), found.0));
+            }
+        }
+    }
+    assert_eq!(typed_from_a_binding, Vec::<String>::new());
+}
+
+#[test]
+fn an_optional_read_and_a_quoted_field_ignore_the_binding() {
+    for (params, body) in [("j: <json>", "  y = j?.x"), ("j: <json>", "  y = j.`x y`"), ("j: <json>", "  y = j.`Close Date`")] {
+        let (y, _) = ignores_x(params, body);
+        assert_eq!(y, None, "{body}");
+    }
+}
+
+/// A typed read stays typed, whatever else is bound.
+#[test]
+fn a_read_with_a_record_to_read_from_stays_typed() {
+    let number = Some("number".to_string());
+    for (kind, params, body) in [
+        ("a literal record", "", "  r = { n: 1 }\n  y = r.n"),
+        ("a walk row", "", "  o = co-[:Orders]->\n  y = o.Amount"),
+        ("an inline shape parameter", "", "  k = (p: <{ n: number }>) => p.n\n  y = k({ n: 1 })"),
+        ("a shape parameter", "p: <{ n: number }>", "  y = p.n"),
+        ("a built node", "", "  r = graph<Note> { Body: \"a\" }\n  y = r.Body"),
+        ("a record a function answers", "", "  y = answersRecord().n"),
+        ("a dictionary of records", "", "  by = List.keyBy([{ n: 1 }], (r) => \"k\")\n  y = by.key.n"),
+        ("a record behind a record's field", "d: <{ a: { n: number } }>", "  y = d.a.n"),
+    ] {
+        let (y, told) = ignores_x(params, body);
+        let told: Vec<_> = told.into_iter().filter(|(code, _)| code != "MOV_ABSENT_REQUIRED").collect();
+        let expected = if kind == "a built node" { Some("text".to_string()) } else { number.clone() };
+        assert_eq!((y, told), (expected, Vec::new()), "{kind}");
+    }
+}
+
+/// A resource hop's terminal (`-[:_resources]->.content`) is a field of the
+/// resource row, read where no record is known: never a name in scope.
+#[test]
+fn a_resource_terminal_is_not_a_name_in_scope() {
+    let extract = "  found = extract([\"t\"], node D: \"each company\" { name: <text> \"a name\" })\n";
+    let mut typed_from_a_binding = Vec::new();
+    for terminal in ["x", "content", "name", "bogus.x"] {
+        let body = format!("{extract}  y = found-[:_resources]->.{terminal}");
+        let control = checked("", &body);
+        for bound in ["  x = 5\n", "  x = \"a\"\n", "  x = { n: 1 }\n"] {
+            let found = checked("", &format!("{bound}{body}"));
+            if found != control {
+                typed_from_a_binding.push(format!(".{terminal}, x = {}: {:?} (control {:?})", bound.trim().trim_start_matches("x = "), found, control));
+            }
+        }
+    }
+    assert_eq!(typed_from_a_binding, Vec::<String>::new());
 }
