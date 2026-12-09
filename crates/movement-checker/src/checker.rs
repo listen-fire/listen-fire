@@ -127,6 +127,9 @@ pub struct Checker<'c> {
     /// Each scope a body of the program checked opens, with the text it
     /// covers (crate::query): what a position in the file can see.
     pub extents: Vec<(Span, ScopeId)>,
+    /// The names called `fire` the checked file declares, for their rename
+    /// (crate::families::fire_name).
+    pub fire_names: crate::families::fire_name::FireNames,
     /// What the walk resolved, noted for the story analysis (crate::story);
     /// `None`, and nothing noted, unless a story was asked for.
     pub story: Option<Box<crate::story::Recording>>,
@@ -310,6 +313,7 @@ impl<'c> Checker<'c> {
             file_names: Default::default(),
             packages: Default::default(),
             extents: Vec::new(),
+            fire_names: Default::default(),
             story: None,
             walks: None,
             declared: None,
@@ -730,6 +734,7 @@ impl<'c> Checker<'c> {
             }
         };
         let names = collect_expression_names(&parsed);
+        self.refuse_expression_aliases(&names.aliases, slot.span);
         for name in names.distinct_refs() {
             if !names.aliases.contains(name) {
                 self.resolve_name_with_fields(name, slot.span, scope, fields);
@@ -913,6 +918,7 @@ impl<'c> Checker<'c> {
             }
             MovementCondition::Expr { expr } => {
                 let names = collect_expression_names(expr);
+                self.refuse_expression_aliases(&names.aliases, slot.span);
                 for name in names.distinct_refs() {
                     if !names.aliases.contains(name) {
                         self.resolve_name(name, slot.span, scope);

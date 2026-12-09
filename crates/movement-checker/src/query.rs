@@ -195,7 +195,16 @@ impl TypeEnv for EnvAt<'_> {
     }
 }
 
-impl Analysis {
+/// The scopes a check settled, as a place in the file is answered from them:
+/// the language service's `Analysis` and the checker's own rename of a name
+/// called `fire` (crate::families::fire_name) ask the same.
+pub(crate) struct Places<'a> {
+    pub scopes: &'a Scopes,
+    pub extents: &'a [(Span, ScopeId)],
+    pub file_scope: ScopeId,
+}
+
+impl<'a> Places<'a> {
     /// The innermost scope whose text holds `at` (1-based line and column).
     pub fn scope_at(&self, at: Loc) -> ScopeId {
         self.extents
@@ -209,10 +218,10 @@ impl Analysis {
     /// declaration hoisted to its list's top (a function, a node, a type,
     /// a host unit) is seen from anywhere in it; any other binding from where
     /// it is written on.
-    pub fn visible(&self, at: Loc) -> Vec<Visible<'_>> {
-        let mut seen: Vec<Visible<'_>> = Vec::new();
+    pub fn visible(&self, at: Loc) -> Vec<Visible<'a>> {
+        let mut seen: Vec<Visible<'a>> = Vec::new();
         for scope in self.scopes.chain(self.scope_at(at)) {
-            let mut here: Vec<Visible<'_>> = Vec::new();
+            let mut here: Vec<Visible<'a>> = Vec::new();
             for id in self.scopes.scope(scope).declared.iter().copied() {
                 let symbol = self.scopes.symbol(id);
                 if !is_hoisted(symbol) && !before(symbol.span.start, at) {
@@ -240,6 +249,27 @@ impl Analysis {
             Resolution::Found(id) => Some(id),
             _ => None,
         }
+    }
+}
+
+impl Analysis {
+    fn places(&self) -> Places<'_> {
+        Places { scopes: &self.scopes, extents: &self.extents, file_scope: self.file_scope }
+    }
+
+    /// The innermost scope whose text holds `at` (1-based line and column).
+    pub fn scope_at(&self, at: Loc) -> ScopeId {
+        self.places().scope_at(at)
+    }
+
+    /// Every symbol `at` sees (`Places::visible`).
+    pub fn visible(&self, at: Loc) -> Vec<Visible<'_>> {
+        self.places().visible(at)
+    }
+
+    /// The symbol `name` is at `at`.
+    pub fn resolve(&self, at: Loc, name: &str) -> Option<SymbolId> {
+        self.places().resolve(at, name)
     }
 
     /// `resolve`, of what is bound above `at` alone: a binding further down
