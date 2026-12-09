@@ -2220,6 +2220,8 @@ The command needs the full `listen-fire`: the light build refuses it by name.
 
 The module must be an `@lf/` module in the modules folder `listen-fire` ships with. Point `LF_MODULES_DIR` at another folder of modules to test your own. A module that is not in that folder has nothing for the kit to read.
 
+The kit runs the module's fake and its programs as they are: it does not sandbox them. Run it on a module you trust, or in a CI job, which is then the sandbox. The proxy refuses a request or an answer longer than 64 MiB, and gives up on a vendor that has not answered within 120 seconds.
+
 ### What you declare: `lf.kit`
 
 The kit needs a few facts from you. Put them in your module's `package.json`, under `lf.kit`, beside `lf.reaches`. This is the whole of the kit's own test module:
@@ -2241,16 +2243,16 @@ The kit needs a few facts from you. Put them in your module's `package.json`, un
 
 The kit refuses a key it does not know, and says which.
 
-- `fake` (required): the command line that starts your fake, run in the module's folder. The fake prints one line, `listening <address>` (the address includes any path prefix the vendor's API has), and keeps running. The kit starts a new fake for each run.
+- `fake` (required): the command line that starts your fake, run in the module's folder. The fake prints one line, `listening <address>` (the address includes any path prefix the vendor's API has), and keeps running. The address must be on this machine: 127.0.0.1 (or another 127 address), `localhost` or `[::1]`. The kit refuses any other. The kit starts a new fake for each run.
   - The kit starts the fake as the leader of its own process group. It stops the fake by killing that whole group, so a helper process the fake starts stops with it. The kit stops the fake, with its helper processes, when the kit ends, when you interrupt it with Ctrl-C, and when it is sent SIGTERM (as a CI job's timeout does). A kit killed outright (SIGKILL) leaves the fake running, and in live mode its temporary project too.
   - The kit keeps what the fake prints to itself. It shows it only when the fake fails to start, or exits before the kit is done with it.
 - `credential` (required): `answers` lists what the kit types when `listen-fire connect` asks for the credential. `declared` names the credential's kind when the module has more than one.
 - `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks. When the vendor refuses the module's sign in, the module must refresh it exactly once, and then give the clean result ([not signed in](#the-passes)). A fresh fake knows none of the tokens an earlier fake gave, so the kit signs in again on each fresh fake, before the run. Your fake may refuse a refresh token it did not give.
-- `writes`: the folder of write programs, relative to the module. The default is `kit-writes`.
+- `writes`: the folder of write programs, relative to the module. The default is `kit-writes`. It must be inside the module's folder: the kit refuses an absolute path and one with `..`.
 - `description`: where the vendor's own description of its API is (`url`) and its checksum (`sha256`, 64 hex characters). It must be an OpenAPI 3 file, in YAML or JSON. Without it, the kit cannot check your messages, and the report says the fake rests on documentation only.
 - `repeatHeader`: the header the vendor uses to apply the same write once when it is sent twice, such as `Idempotency-Key`. Declare it when the vendor has one. It changes what the kit expects (below).
 - `onlyReads`: requests that look like writes but only read, such as a search sent as POST. Each is `{ "method": "POST", "path": "/v2/objects/{object}/records/query" }`. `{name}` stands for any one path segment, and the path may be the end of the whole path. The path must name at least one fixed word: one with none would match every request of its method, and the kit refuses it.
-- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable's answer names no wait, but its documentation says to wait 30 seconds, so its module declares `waitSeconds: 30`.
+- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable's answer names no wait, but its documentation says to wait 30 seconds, so its module declares `waitSeconds: 30`. The `status` is 400 to 599, and `waitSeconds` is from 0 to 300.
   - With `{seconds}` in the answer, or with the plain 429, the kit slows the first read and the first write of each program, and asks for 1 second each time. It slows nothing else.
   - A `waitSeconds` with no `{seconds}` anywhere slows one request of each program: the first read of the kit's read program, and the first write of each of your write programs.
 - `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
@@ -2359,7 +2361,7 @@ A person reviewing the module still reads what a program cannot check.
 
 ### The vendor's description
 
-The kit reads the description from `lf.kit.description.url` once, checks it against the checksum, and keeps it in a cache folder named by the checksum. It does not touch the network again while the cached file matches. The cache is `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere. In CI, put the file at `$LF_CACHE_DIR/descriptions/<sha256>` first and the command needs no network.
+The kit reads the description from `lf.kit.description.url` once, checks it against the checksum, and keeps it in a cache folder named by the checksum. It fetches only an `http` or `https` address, and refuses a file longer than 32 MiB. It does not touch the network again while the cached file matches. The cache is `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere. In CI, put the file at `$LF_CACHE_DIR/descriptions/<sha256>` first and the command needs no network.
 
 When the vendor changes its file, the checksum no longer matches. The kit fails, the report says the description changed and names both checksums, and the exit is 1. The kit fails the same way when it cannot fetch the file and has no cached copy. Read the change, update the fake and the module if they need it, and then update the checksum.
 

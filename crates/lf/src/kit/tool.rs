@@ -318,7 +318,7 @@ async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: 
                 break url;
             }
         };
-        let answer = send(Outgoing { method: "GET", url: &url, headers: &[], body: vec![] }).await?;
+        let answer = send(Outgoing { method: "GET", url: &url, headers: &[], body: vec![], most_answer_bytes: 1 << 20 }).await?;
         let location = answer.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("location")).map(|(_, value)| value.clone()).ok_or_else(|| format!("the fake's authorize page answered {} with no location to send the browser to", answer.status))?;
         stdin.write_all(format!("{location}\n").as_bytes()).await.map_err(|e| e.to_string())?;
         drop(stdin);

@@ -1,6 +1,7 @@
 //! The vendor's own description of its API (OpenAPI 3): fetched once, kept in the
 //! cache under its checksum, and held against every request and answer of the clean run.
 
+use super::paths::{ends_at_segment, is_sign_in, segment_prefix_removed};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -63,12 +64,18 @@ async fn load_with_cache(declared: &DescriptionFacts, cache: Option<PathBuf>) ->
     Ok(description)
 }
 
+/// The largest vendor descriptions are a few MiB; past this the address is not a description.
+const MOST_DESCRIPTION_BYTES: usize = 32 << 20;
+
 async fn fetched(url: &str) -> Result<Vec<u8>, String> {
     let mut at = url::Url::parse(url).map_err(|e| e.to_string())?;
     let headers = [("accept".to_string(), "application/json, application/yaml, text/yaml, */*".to_string())];
     for _ in 0..=REDIRECTS {
         let address = at.to_string();
-        let sending = send(Outgoing { method: "GET", url: &address, headers: &headers, body: Vec::new() });
+        if !matches!(at.scheme(), "http" | "https") {
+            return Err(format!("{address} is not an http or https address"));
+        }
+        let sending = send(Outgoing { method: "GET", url: &address, headers: &headers, body: Vec::new(), most_answer_bytes: MOST_DESCRIPTION_BYTES });
         let answer = tokio::time::timeout(FETCH_WITHIN, sending)
             .await
             .map_err(|_| format!("no answer within {} s", FETCH_WITHIN.as_secs()))?
@@ -621,22 +628,6 @@ fn is_json(media: &str) -> bool {
     media == "application/json" || media.ends_with("+json")
 }
 
-/// Whether `path` ends with `suffix` where a segment begins: `/xv1` does not end with `/v1`.
-pub(super) fn ends_at_segment(path: &str, suffix: &str) -> bool {
-    let (path, suffix) = (path.trim_end_matches('/'), suffix.trim_end_matches('/'));
-    path.strip_suffix(suffix).is_some_and(|rest| suffix.starts_with('/') || rest.is_empty() || rest.ends_with('/'))
-}
-
-/// `path` without `prefix`, when the prefix ends where a segment ends; `/` when nothing is left.
-pub(super) fn segment_prefix_removed<'p>(path: &'p str, prefix: &str) -> Option<&'p str> {
-    let prefix = prefix.trim_end_matches('/');
-    match path.strip_prefix(prefix)? {
-        "" => Some("/"),
-        rest if rest.starts_with('/') => Some(rest),
-        _ => None,
-    }
-}
-
 fn percent_decoded(segment: &str) -> String {
     let bytes = segment.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -663,7 +654,7 @@ pub fn messages_of<'e>(description: &Description, exchanges: impl IntoIterator<I
     let mut failures: Vec<MessageFailure> = Vec::new();
     let mut unchecked: BTreeSet<(String, String)> = BTreeSet::new();
     for exchange in exchanges {
-        if skip.iter().any(|path| !path.trim_end_matches('/').is_empty() && ends_at_segment(&exchange.path, path)) {
+        if is_sign_in(&exchange.path, skip) {
             continue;
         }
         let (findings, examined) = description.examine(exchange, fake_path);
@@ -740,6 +731,12 @@ paths:
       responses:
         200: { description: found }
 "#;
+
+    #[tokio::test]
+    async fn a_description_address_that_is_not_http_is_refused_before_any_fetch() {
+        let error = fetched("file:///etc/passwd").await.err().expect("an error");
+        assert_eq!(error, "file:///etc/passwd is not an http or https address");
+    }
 
     #[test]
     fn a_fixed_path_wins_over_a_template() {

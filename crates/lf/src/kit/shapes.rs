@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
-use super::description::segment_prefix_removed;
+use super::paths::{is_sign_in, segment_prefix_removed};
 use super::proxy::{Answered, Exchange};
 use super::report::{MessageFailure, Messages, Unchecked};
 
@@ -232,7 +232,7 @@ pub fn messages_of<'e>(shapes: &Shapes, exchanges: impl IntoIterator<Item = &'e 
     let mut failures: Vec<MessageFailure> = Vec::new();
     let mut unchecked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for exchange in exchanges {
-        if skip.iter().any(|path| !path.trim_end_matches('/').is_empty() && super::description::ends_at_segment(&exchange.path, path)) {
+        if is_sign_in(&exchange.path, skip) {
             continue;
         }
         let Some(value) = json_answer(exchange) else { continue };

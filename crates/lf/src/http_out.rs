@@ -16,7 +16,13 @@ mod request {
         pub url: &'a str,
         pub headers: &'a [(String, String)],
         pub body: Vec<u8>,
+        /// The longest answer body taken; a longer one is an error, never kept whole in memory.
+        pub most_answer_bytes: usize,
     }
+
+    /// What a token endpoint answers is small; this only stops a runaway one.
+    #[cfg(feature = "oauth")]
+    const MOST_TOKEN_ANSWER_BYTES: usize = 1 << 20;
 
     pub struct Answer {
         pub status: u16,
@@ -27,12 +33,12 @@ mod request {
     /// POST `body` to `url` with `headers`; the answer whatever its status.
     #[cfg(feature = "oauth")]
     pub async fn post(url: &str, headers: &[(String, String)], body: String) -> Result<Answer, String> {
-        send(Outgoing { method: "POST", url, headers, body: body.into_bytes() }).await
+        send(Outgoing { method: "POST", url, headers, body: body.into_bytes(), most_answer_bytes: MOST_TOKEN_ANSWER_BYTES }).await
     }
 
     /// One request out; the answer whatever its status. No redirect is followed.
     pub async fn send(outgoing: Outgoing<'_>) -> Result<Answer, String> {
-        let Outgoing { method, url, headers, body } = outgoing;
+        let Outgoing { method, url, headers, body, most_answer_bytes } = outgoing;
         let target = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
         let host = target.host_str().ok_or_else(|| format!("{url}: no host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
         let port = target.port_or_known_default().ok_or_else(|| format!("{url}: no port"))?;
@@ -51,18 +57,18 @@ mod request {
         let request = request.body(Full::new(Bytes::from(body))).map_err(|e| e.to_string())?;
         let stream = TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("{url}: {e}"))?;
         match target.scheme() {
-            "http" => exchange(stream, request).await,
+            "http" => exchange(stream, request, most_answer_bytes).await,
             "https" => {
                 let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| format!("{url}: {e}"))?;
                 let tls = tls_connector().connect(name, stream).await.map_err(|e| format!("{url}: {e}"))?;
-                exchange(tls, request).await
+                exchange(tls, request, most_answer_bytes).await
             }
             other => Err(format!("{url}: {other} is not http(s)")),
         }
         .map_err(|e| format!("{url}: {e}"))
     }
 
-    async fn exchange<S>(stream: S, request: Request<Full<Bytes>>) -> Result<Answer, String>
+    async fn exchange<S>(stream: S, request: Request<Full<Bytes>>, most_answer_bytes: usize) -> Result<Answer, String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -73,7 +79,12 @@ mod request {
         let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
         let headers = response.headers().iter().map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
-        let body = response.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes().to_vec();
+        let body = http_body_util::Limited::new(response.into_body(), most_answer_bytes)
+            .collect()
+            .await
+            .map_err(|e| if e.is::<http_body_util::LengthLimitError>() { format!("the answer was longer than {} MiB", most_answer_bytes >> 20) } else { e.to_string() })?
+            .to_bytes()
+            .to_vec();
         Ok(Answer { status, headers, body })
     }
 }

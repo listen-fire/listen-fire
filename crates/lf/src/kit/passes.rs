@@ -174,7 +174,7 @@ fn clean_pass(observed: &Observed<'_>) -> Judged {
 
 /// The module's OAuth token request: a request of the module's own, never one of its writes.
 fn signs_in(observed: &Observed<'_>, exchange: &Exchange) -> bool {
-    observed.refresh_path.is_some_and(|path| exchange.path.trim_end_matches('/').ends_with(path.trim_end_matches('/')))
+    observed.refresh_path.is_some_and(|path| super::paths::ends_at_segment(&exchange.path, path))
 }
 
 fn without_repeat_header(name: &str) -> String {
@@ -398,7 +398,7 @@ fn fails_every_time(observed: &Observed<'_>, at: usize) -> Judged {
 fn not_signed_in(observed: &Observed<'_>, at: usize) -> Judged {
     let run = observed.run;
     if let Some(refresh_path) = observed.refresh_path {
-        let refreshes = observed.exchanges[at + 1..].iter().filter(|e| e.path.trim_end_matches('/').ends_with(refresh_path.trim_end_matches('/'))).count();
+        let refreshes = observed.exchanges[at + 1..].iter().filter(|e| super::paths::ends_at_segment(&e.path, refresh_path)).count();
         let refreshed_once = (refreshes != 1).then(|| format!("refreshed the sign in {} after \"not signed in\", 1 expected", times(refreshes)));
         return Judged { failures: refreshed_once.into_iter().chain(clean_result(observed)).collect(), note: None };
     }

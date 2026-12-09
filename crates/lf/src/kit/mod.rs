@@ -7,6 +7,7 @@ pub mod description;
 pub mod fake;
 pub mod facts;
 pub mod passes;
+pub mod paths;
 pub mod programs;
 pub mod proxy;
 pub mod report;
@@ -204,13 +205,9 @@ fn refused_without_live(options: &KitOptions) -> Result<(), String> {
     }
 }
 
-/// What the fake's own sign in paths are: never troubled, and in a normal run the token exchange is the one write the proxy would pass while only reading.
+/// The fake's own sign in paths, which no trouble touches.
 fn classify_of(facts: &Facts) -> Classify {
-    Classify {
-        only_reads: facts.only_reads.clone(),
-        exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default(),
-        token_exchange: facts.oauth.as_ref().map(|o| o.token_path.clone()),
-    }
+    Classify { only_reads: facts.only_reads.clone(), exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default() }
 }
 
 /// A module's failure goes back as an error, which exits 1; the kit's own trouble is said here and exits 2.
@@ -390,7 +387,7 @@ async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, Stop> {
     if let Err(no_run) = &run.result {
         return Err(Stop::Module(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why())));
     }
-    Ok(run.exchanges.iter().map(|e| description::segment_prefix_removed(&e.path, &fake_path).unwrap_or(&e.path).to_string()).collect())
+    Ok(run.exchanges.iter().map(|e| paths::segment_prefix_removed(&e.path, &fake_path).unwrap_or(&e.path).to_string()).collect())
 }
 
 /// `--live`: one read of the person's real account, through a proxy that passes no write on. Only the shapes of the answers are kept.
@@ -398,7 +395,7 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     let connect_with = connect_argument(facts.connect_with.as_deref(), options).map_err(Stop::Kit)?;
     let origin = vendor_origin(&facts, options).map_err(Stop::Kit)?;
     // A module's sign in addresses are absolute (`credentials.oauth2.tokenUrl`) and live mode does not move them, so the token exchange goes straight to the vendor, never through this proxy: no write is passed on.
-    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new(), token_exchange: None };
+    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new() };
     let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
     proxy.reads_only(true);
     // The project holds the person's credential; it is removed when this ends, by an error, by Ctrl-C and by SIGTERM too.
