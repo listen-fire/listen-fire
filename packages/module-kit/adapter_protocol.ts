@@ -406,7 +406,7 @@ export function thrownFor(error: RpcErrorShape): Error {
  *  as a structured envelope, not a 500). */
 export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (err instanceof AdapterBadRequestError) return errorEnvelope('bad_request', `${method}: ${err.message}`, false);
-  if (err instanceof CredentialRefusedError) return errorEnvelope(CREDENTIAL_REFUSED_CODE, err.message, false);
+  if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, err.message, false);
   const write = writeErrorUnder(err);
   if (write !== undefined) return errorEnvelope(write.code, err instanceof Error ? err.message : String(err), false);
   return errorEnvelope('adapter_error', err instanceof Error ? err.message : String(err), true);
@@ -417,10 +417,17 @@ export function errorAnswer(method: string, err: unknown): RpcResponseShape {
  *  own keeps the distinction. */
 function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE } | undefined {
   for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
-    if (e instanceof WriteNotAppliedError) return { code: WRITE_NOT_APPLIED_CODE };
-    if (e instanceof WriteMayHaveAppliedError) return { code: WRITE_MAY_HAVE_APPLIED_CODE };
+    if (isError(e, { kind: WriteNotAppliedError, name: 'WriteNotAppliedError' })) return { code: WRITE_NOT_APPLIED_CODE };
+    if (isError(e, { kind: WriteMayHaveAppliedError, name: 'WriteMayHaveAppliedError' })) return { code: WRITE_MAY_HAVE_APPLIED_CODE };
   }
   return undefined;
+}
+
+/** `instanceof`, or an error of the same name: a module that loads its own
+ *  copy of module-kit throws classes this copy does not know. The name is
+ *  spelled out, since a bundler may rename a class. */
+function isError(e: unknown, of: { kind: abstract new (...args: never[]) => Error; name: string }): e is Error {
+  return e instanceof of.kind || (e instanceof Error && e.name === of.name);
 }
 
 /**

@@ -38,6 +38,20 @@ test('a write error four causes down is not mapped', () => {
   expect(errorAnswer('createRecord', wrappedTimes(4))).toMatchObject({ ok: false, error: { code: 'adapter_error' } });
 });
 
+// A module that loads its own copy of module-kit throws classes the host's copy does not know.
+function lookAlike(name: string, message: string): Error {
+  const error = new Error(message);
+  error.name = name;
+  return error;
+}
+
+test('an error from another copy of module-kit is told apart by its name', () => {
+  expect(errorAnswer('createRecord', lookAlike('WriteNotAppliedError', 'x'))).toMatchObject({ ok: false, error: { code: 'write_not_applied', message: 'x' } });
+  expect(errorAnswer('createRecord', new Error('wrapper', { cause: lookAlike('WriteMayHaveAppliedError', 'y') }))).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', message: 'wrapper' } });
+  expect(errorAnswer('createRecord', lookAlike('CredentialRefusedError', 'z'))).toMatchObject({ ok: false, error: { code: 'credential_refused', message: 'z' } });
+  expect(errorAnswer('createRecord', lookAlike('SomeOtherError', 'w'))).toMatchObject({ ok: false, error: { code: 'adapter_error' } });
+});
+
 test('each code becomes its class again in process', () => {
   const notApplied = thrownFor({ code: 'write_not_applied', message: 'm', retryable: false });
   expect(notApplied).toBeInstanceOf(WriteNotAppliedError);
