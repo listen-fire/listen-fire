@@ -232,6 +232,23 @@ Every entry answers the segment's result (`MovementRunResult`, `movement_engine/
 - **`writes`** is every write, link, unlink and delete the segment made, in program order: as the program's text orders them, and the writes of concurrent branches (a collection op's members, a `race`'s or `parallel`'s arms) by branch index, each branch's writes together at the place of the fork. It is never the order the writes landed in, so two hosts that answer at different speeds get the same ledger. A write that cites another (`origin.writeIndex`; a provenance origin `{ kind: 'write', write }`) names its position in this list.
 - **`trace`** is in the same order: each branch's entries together, in branch order.
 
+### Waiting runs against a changed project (`waiting_fires`)
+
+A call into the engine beside the three entries, which starts no run. A run that waits keeps the text it was started on; the `fire` it reaches later starts a run of a function as the project's current text declares it, and fails if that function is gone or no longer takes what the run holds. `waiting_fires` tells the host, ahead of time, which waiting runs may fail at a `fire`. It is an exported function of the artifact (`waiting_fires`, JSON in and JSON out, as `landing_misfits` is; `callWaitingFires` in `movement-lang/wasm/loader.ts`) and not an `EngineHost` method: the host passes everything it needs, and the engine asks the host nothing.
+
+- **What the host supplies.** `{ catalog, runs }`: the project's current catalog (its `files` the current library texts), and one entry per waiting run and place it waits at, each:
+  - `id`: the run's id, any JSON value, echoed back;
+  - `source`: the run's saved root text;
+  - `movementName`: the function it was asked to run (absent: the root's only function);
+  - `libraries`: the library texts the run is pinned to, `{ path: text }`, resolved to text by the host (a parked state may hold only a hash of a library's text, `park.sources.load`);
+  - `state`: one parked state, as the host stores it (a run parked at several places has one state per place, so the same `id` may appear more than once);
+  - `own`: the current text of the run's own file, or `null` when the project no longer has it.
+- **What comes back.** `{ findings, compared, unjudged, skipped }`.
+  - Each finding is one `fire` the run can still reach whose arguments, typed as the run really holds them, may not fit the function now: `{ at: [line, col], file?, function, fails, target, parameter?, argument?, message, runs }`. `fails` is `MOVENG_FIRE_MISSING` or `MOVENG_FIRE_MISFIT`, the codes the fire itself fails with. `file` is the library the fire stands in, when it stands in one. `target` points at the function's declaration in the current text, and is empty when the function is gone. `runs` lists the ids the finding holds for, each once, in the order first seen; findings equal in everything but the run are one finding.
+  - `compared` counts the fires judged, with or without a finding. `unjudged` counts what could not be compared (a type the comparison cannot establish either way, a run it could not read), never guessed and never dropped. `skipped` is how many runs could not be read at all (a text that does not parse, a state that does not decode, a library the host did not supply); each also adds 1 to `unjudged`.
+  - A request or catalog that does not read answers `{ error: { message } }`. One unreadable run never fails the call.
+- **What it is, and is not.** The comparison is of types, so a finding says the fire may fail: a run holding `"yes"` passes a parameter that stopped taking `"maybe"`. Only fires the run can still reach are compared (a statement the run has passed is not); where the engine cannot follow the state, every `fire` of the text counts as reachable. The entry only reads: it writes nothing and refuses nothing, and a host that never calls it loses only the warning.
+
 ## The families
 
 | Family | Methods | Optional for an embedder |

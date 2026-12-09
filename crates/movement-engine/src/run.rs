@@ -570,7 +570,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     };
     // A resume is checked only where its run can still go (crate::still_runs).
     let check = match &input.resume {
-        Some(resume) if input.native_check => resume_check(input, &resume.state, &root.program, &catalog),
+        Some(resume) if input.native_check => resume_check(input.movement_name.as_deref(), &resume.state, &root.program, &catalog),
         _ => ResumeCheck::Whole { unsaved: Vec::new() },
     };
     let mut forgiven = Vec::new();
@@ -686,7 +686,7 @@ async fn pin_libraries(host: &Host, input: &SegmentInput, state: &Json, catalog:
 }
 
 /// How much of the text a run's check holds it to.
-enum ResumeCheck {
+pub(crate) enum ResumeCheck {
     /// The whole text: a first start, or a resume that cannot be shown safe
     /// any other way. `unsaved`: the values the run holds, named by code it
     /// can still run, whose type the park could not save, which are why.
@@ -701,18 +701,29 @@ enum ResumeCheck {
 /// holds there, and the type each held value was saved with. A state that
 /// does not say every held value's type, or a held value with no saved type
 /// that code ahead names, gets the whole text check.
-fn resume_check(input: &SegmentInput, state: &Json, root: &ast::Program, catalog: &CatalogSnapshot) -> ResumeCheck {
-    use crate::park::{at, items, text};
-    use crate::still_runs::Place;
-    use movement_checker::resume_view::{HeldDeclaration, ResumeView, TextPlace};
-    let whole = ResumeCheck::Whole { unsaved: Vec::new() };
-    let Ok(decoded) = env::decode(state) else { return whole };
-    if !matches!(at(&decoded, "heldTypes"), Some(Js::Number(n)) if *n == 1.0) {
-        return whole;
+pub(crate) fn resume_check(function: Option<&str>, state: &Json, root: &ast::Program, catalog: &CatalogSnapshot) -> ResumeCheck {
+    let Ok(decoded) = env::decode(state) else { return ResumeCheck::Whole { unsaved: Vec::new() } };
+    if !types_saved(&decoded) {
+        return ResumeCheck::Whole { unsaved: Vec::new() };
     }
-    // Each library as the checker parses it, so places agree with its own.
+    let libraries = pinned_libraries(&decoded, catalog);
+    let parked = crate::still_runs::Parked { function, state };
+    let still = crate::still_runs::still_runs(root, &libraries, &parked);
+    resume_view(&still, state)
+}
+
+/// Whether the park saved the type of every value it holds (`heldTypes: 1`).
+pub(crate) fn types_saved(decoded: &Js) -> bool {
+    matches!(crate::park::at(decoded, "heldTypes"), Some(Js::Number(n)) if *n == 1.0)
+}
+
+/// Each library the state names, as the checker parses it, so places agree
+/// with its own. The text is the catalog's `files` entry under that path,
+/// where a resume's `pin_libraries` has put the pinned one.
+pub(crate) fn pinned_libraries(decoded: &Js, catalog: &CatalogSnapshot) -> crate::still_runs::Libraries {
+    use crate::park::{at, items, text};
     let files = catalog.files.as_ref().map(|files| &files.0);
-    let libraries: crate::still_runs::Libraries = items(at(&decoded, "libraries"))
+    items(at(decoded, "libraries"))
         .into_iter()
         .filter_map(|library| {
             let path = text(at(&library, "path"))?.to_string();
@@ -720,10 +731,15 @@ fn resume_check(input: &SegmentInput, state: &Json, root: &ast::Program, catalog
             let program = movement_parser::stmt::parse_program(&movement_parser::util::form::form_of_text(source), false).ok()?;
             Some((path, program))
         })
-        .collect();
-    let parked = crate::still_runs::Parked { function: input.movement_name.as_deref(), state };
-    let still = crate::still_runs::still_runs(root, &libraries, &parked);
+        .collect()
+}
 
+/// The decision rule from the held declarations on, given what the run can
+/// still run (`resume_check` is this after reading the state and its
+/// libraries).
+pub(crate) fn resume_view(still: &crate::still_runs::StillRuns, state: &Json) -> ResumeCheck {
+    use crate::still_runs::Place;
+    use movement_checker::resume_view::{HeldDeclaration, ResumeView, TextPlace};
     let held = crate::park::held_declarations(state);
     let named = |name: &str| still.names.contains(name);
     let mut unsaved: Vec<String> = held.iter().filter(|h| matches!(saved_as(&h.written), Saved::Unsaved) && named(&h.name)).map(|h| h.name.clone()).collect();

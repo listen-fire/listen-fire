@@ -72,6 +72,7 @@ pub mod traverse;
 pub mod unique;
 pub mod verbs;
 mod waits;
+pub mod waiting_fires;
 pub mod write;
 
 use serde_json::Value as Json;

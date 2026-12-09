@@ -3327,7 +3327,7 @@ mod relaxed {
 
     /// The world's catalog with a `Stage` on a monster, a note and a ticket,
     /// and a plugin `grade` that takes one, each one of `options`.
-    fn staged(options: &str) -> String {
+    pub(super) fn staged(options: &str) -> String {
         let stage = format!(r#"{{ "kind": "enum", "options": {options} }}"#);
         let replaced = [
             (r#""Monster": { "properties": { "Name": "text","#.to_string(), format!(r#""Monster": {{ "properties": {{ "Stage": {stage}, "Name": "text","#)),
@@ -3372,7 +3372,7 @@ mod relaxed {
         world: World,
     }
 
-    fn park(source: &str, libraries: &[(&str, &str)]) -> (ParkedState, World, Parks) {
+    pub(super) fn park(source: &str, libraries: &[(&str, &str)]) -> (ParkedState, World, Parks) {
         park_under(source, libraries, OLD)
     }
 
@@ -3628,5 +3628,165 @@ mod relaxed {
         let forgiven: Vec<(&Json, &Json)> =
             logged.0.iter().filter(|line| line.message.contains("forgave")).flat_map(|line| line.fields["forgiven"].as_array().unwrap()).map(|note| (&note["code"], &note["file"])).collect();
         assert_eq!(forgiven, vec![(&json!("MOV_ENUM_UNKNOWN_VALUE"), &json!("lib/slow"))], "{:?}", logged.0);
+    }
+}
+
+/// `waiting_fires`: a parked run's `fire` statements the run can still reach,
+/// held to the project's current text. Each state here is a real park's; where
+/// a fire stands before the wait (which the typed hosts cannot run, as they
+/// serve no `runs.fire`) the run parked a text with an assignment in its place,
+/// and the saved text it is asked about has the fire there (the state names
+/// its position by statement, not by text).
+mod waiting_fires {
+    use super::relaxed::{park, staged};
+    use super::*;
+
+    const DECIDE_FN: &str = "function Decide(name: <text>) {\n  x = 1\n}\n";
+
+    /// Where `marker` first stands in `source`, as (line, column), 1 based.
+    fn place(source: &str, marker: &str) -> Json {
+        let start = source.find(marker).unwrap_or_else(|| panic!("{marker} is not in the text"));
+        let before = &source[..start];
+        let line = before.matches('\n').count() + 1;
+        let col = start - before.rfind('\n').map_or(0, |at| at + 1) + 1;
+        json!([line, col])
+    }
+
+    fn entry(id: &str, saved: &str, state: &ParkedState, own: Option<&str>) -> Json {
+        json!({ "id": id, "source": saved, "movementName": "m", "libraries": {}, "state": state.0, "own": own })
+    }
+
+    fn ask(runs: Vec<Json>) -> Json {
+        crate::waiting_fires::waiting_fires(&json!({ "catalog": serde_json::from_str::<Json>(&staged(NEW_STAGES)).unwrap(), "runs": runs }))
+    }
+
+    const NEW_STAGES: &str = r#"["b", "c"]"#;
+
+    /// The run of `parked_text` parked, and what `saved` (the same text with
+    /// a fire in a slot the parked one has an assignment in) says of it.
+    fn waiting(parked_text: &str) -> ParkedState {
+        park(parked_text, &[]).0
+    }
+
+    fn findings(answer: &Json) -> &Vec<Json> {
+        answer["findings"].as_array().unwrap_or_else(|| panic!("{answer}"))
+    }
+
+    #[test]
+    fn a_fire_after_the_wait_is_reported_when_its_function_is_gone() {
+        let source = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        let state = waiting(&source);
+        let gone = movement_with("", "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        assert_eq!(findings(&answer).len(), 1, "{answer}");
+        let finding = &findings(&answer)[0];
+        assert_eq!((&finding["fails"], &finding["function"], &finding["runs"]), (&json!("MOVENG_FIRE_MISSING"), &json!("Decide"), &json!(["r1"])), "{answer}");
+        assert_eq!(finding["at"], place(&source, "fire Decide"));
+        assert_eq!((&answer["compared"], &answer["unjudged"]), (&json!(1), &json!(0)));
+    }
+
+    #[test]
+    fn a_fire_before_the_wait_is_not_reported() {
+        let parked = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  b = 2\n");
+        let state = waiting(&parked);
+        let saved = movement_with(DECIDE_FN, "  fire Decide(monster.Name)\n  await sleep(1h)\n  b = 2\n");
+        let gone = movement_with("", "  fire Decide(monster.Name)\n  await sleep(1h)\n  b = 2\n");
+        let answer = ask(vec![entry("r1", &saved, &state, Some(&gone))]);
+        assert_eq!((findings(&answer).len(), &answer["compared"], &answer["unjudged"]), (0, &json!(0), &json!(0)), "{answer}");
+    }
+
+    #[test]
+    fn a_fire_in_an_if_arm_the_run_did_not_take_is_not_reported() {
+        // The `if` is before the wait: the run took one arm and is past the
+        // whole statement, so neither arm's fire can run again.
+        let parked = movement_with(DECIDE_FN, "  if (monster.Name == \"Dragon\") {\n    a = 1\n  } else {\n    b = 1\n  }\n  await sleep(1h)\n  c = 1\n");
+        let state = waiting(&parked);
+        let body = "  if (monster.Name == \"Dragon\") {\n    fire Decide(\"then\")\n  } else {\n    fire Decide(\"else\")\n  }\n  await sleep(1h)\n  c = 1\n";
+        let (saved, gone) = (movement_with(DECIDE_FN, body), movement_with("", body));
+        let answer = ask(vec![entry("r1", &saved, &state, Some(&gone))]);
+        assert_eq!((findings(&answer).len(), &answer["compared"], &answer["unjudged"]), (0, &json!(0), &json!(0)), "{answer}");
+    }
+
+    /// Where the wait is inside an arm, the analysis reads the sibling arm as
+    /// part of the statement the run is in (it errs toward "can still run"), so its fire is reported though this run will never reach it.
+    /// Pinned so that narrowing the analysis changes this test on purpose.
+    #[test]
+    fn a_fire_in_the_untaken_sibling_arm_of_the_waiting_if_is_still_reported() {
+        let body = "  if (monster.Name == \"Dragon\") {\n    await sleep(1h)\n    fire Decide(\"then\")\n  } else {\n    fire Decide(\"else\")\n  }\n";
+        let source = movement_with(DECIDE_FN, body);
+        let state = waiting(&source);
+        let gone = movement_with("", body);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&source, "fire Decide(\"then\")"), &place(&source, "fire Decide(\"else\")")], "{answer}");
+    }
+
+    #[test]
+    fn a_fire_inside_a_loop_body_is_reported() {
+        // The body is entered again, so a fire before its wait can still run.
+        let parked = movement_with(DECIDE_FN, "  r = map([1, 2], (x) => {\n    y = x\n    await sleep(1h)\n    return y\n  })\n");
+        let state = waiting(&parked);
+        let saved = movement_with(DECIDE_FN, "  r = map([1, 2], (x) => {\n    fire Decide(\"loop\")\n    await sleep(1h)\n    return x\n  })\n");
+        let gone = movement_with("", "  r = map([1, 2], (x) => {\n    fire Decide(\"loop\")\n    await sleep(1h)\n    return x\n  })\n");
+        let answer = ask(vec![entry("r1", &saved, &state, Some(&gone))]);
+        let at: Vec<&Json> = findings(&answer).iter().map(|f| &f["at"]).collect();
+        assert_eq!(at, vec![&place(&saved, "fire Decide(\"loop\")")], "{answer}");
+    }
+
+    #[test]
+    fn two_runs_with_the_same_mismatch_share_one_finding() {
+        let source = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        let (one, two) = (waiting(&source), waiting(&source));
+        let gone = movement_with("", "  a = 1\n  await sleep(1h)\n  fire Decide(monster.Name)\n");
+        // r1 waits at two places, so it is asked twice; r2 once.
+        let answer = ask(vec![entry("r1", &source, &one, Some(&gone)), entry("r2", &source, &two, Some(&gone)), entry("r1", &source, &one, Some(&gone))]);
+        assert_eq!(findings(&answer).len(), 1, "{answer}");
+        assert_eq!(findings(&answer)[0]["runs"], json!(["r1", "r2"]));
+        assert_eq!((&answer["compared"], &answer["unjudged"]), (&json!(3), &json!(0)));
+    }
+
+    #[test]
+    fn a_state_the_engine_cannot_follow_reports_every_fire_of_the_text() {
+        let source = movement_with(DECIDE_FN, "  fire Decide(\"first\")\n  await sleep(1h)\n  fire Decide(\"second\")\n");
+        let parked = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  fire Decide(\"second\")\n");
+        let mut state = plain(&waiting(&parked));
+        state["frames"] = json!([{ "kind": "unknown", "index": 0 }]);
+        state["address"] = json!("s1.c0.s0");
+        let state = ParkedState(wire(state));
+        let gone = movement_with("", "  fire Decide(\"first\")\n  await sleep(1h)\n  fire Decide(\"second\")\n");
+        let answer = ask(vec![entry("r1", &source, &state, Some(&gone))]);
+        assert_eq!(findings(&answer).len(), 2, "{answer}");
+    }
+
+    #[test]
+    fn a_state_without_saved_types_is_still_compared() {
+        let source = movement_with(DECIDE_FN, "  s = monster.Name\n  await sleep(1h)\n  fire Decide(s)\n");
+        let mut raw = plain(&waiting(&source));
+        raw.as_object_mut().unwrap().remove("heldTypes");
+        fn strip(value: &mut Json) {
+            match value {
+                Json::Object(members) => {
+                    members.remove("declared");
+                    members.values_mut().for_each(strip);
+                }
+                Json::Array(items) => items.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut raw);
+        let state = ParkedState(wire(raw));
+        // The current Decide takes a number: what the run holds is text.
+        let current = movement_with("function Decide(name: <number>) {\n  x = 1\n}\n", "  s = monster.Name\n  await sleep(1h)\n  fire Decide(s)\n");
+        let answer = ask(vec![entry("r1", &source, &state, Some(&current))]);
+        assert_eq!(findings(&answer).len(), 1, "{answer}");
+        assert_eq!(findings(&answer)[0]["fails"], json!("MOVENG_FIRE_MISFIT"));
+    }
+
+    #[test]
+    fn a_run_whose_text_has_no_fire_asks_the_checker_nothing() {
+        let source = movement_with(DECIDE_FN, "  a = 1\n  await sleep(1h)\n  b = 2\n");
+        let state = waiting(&source);
+        let answer = ask(vec![entry("r1", &source, &state, Some(&source))]);
+        assert_eq!(answer, json!({ "findings": [], "compared": 0, "unjudged": 0, "skipped": 0 }));
     }
 }

@@ -79,7 +79,8 @@ type CheckerFunction =
   | 'explain_arrival'
   | 'listen_identity'
   | 'landing_node'
-  | 'landing_misfits';
+  | 'landing_misfits'
+  | 'waiting_fires';
 
 interface ParserExports extends BufferExports {
   call(fn: WasmFunction, args: number[]): number;
@@ -371,6 +372,20 @@ export function callLandingNode(inputJson: string): { ok: boolean; json: unknown
  */
 export function callLandingMisfits(inputJson: string): { ok: boolean; json: unknown } {
   return callChecker('landing_misfits', [inputJson], []);
+}
+
+/**
+ * The `fire` statements each waiting run can still reach, held to the
+ * project's current text (crates/movement-engine/src/abi.rs
+ * `waiting_fires`): `{catalog, runs: [{id, source, movementName, libraries,
+ * state, own}]}` as JSON, and the reply — `{findings, compared, unjudged,
+ * skipped}` — or `{error}` for an input that does not read. Throws, naming
+ * the export, when the artifact is older than the entry.
+ *
+ * @internal Used by a host that reports a deploy's effect on waiting runs.
+ */
+export function callWaitingFires(inputJson: string): { ok: boolean; json: unknown } {
+  return callChecker('waiting_fires', [inputJson], []);
 }
 
 function callChecker(fn: CheckerFunction, inputs: string[], extra: number[]): { ok: boolean; json: unknown } {
@@ -673,6 +688,7 @@ function readExports(raw: Record<string, unknown>): ParserExports {
     'listen_identity',
     'landing_node',
     'landing_misfits',
+    'waiting_fires',
   ] as const) {
     if (typeof raw[fn] !== 'function') continue;
     const call = exported(fn);
