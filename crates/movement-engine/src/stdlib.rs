@@ -203,7 +203,8 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
 /// or an `x` that is absent or reads as no number, is absent. Where the scale
 /// (or `x` times it) is past what a number holds, there is nothing to round
 /// at that scale: places finer than `x` holds leave it as it is, and places
-/// coarser than any number answer 0.
+/// coarser than any number answer 0; a rounding that would pass the largest
+/// number leaves it as it is too.
 fn to_precision(x: &Js, places: &Js) -> Js {
     if x.is_nullish() || places.is_nullish() {
         return Js::Null;
@@ -226,6 +227,11 @@ fn to_precision(x: &Js, places: &Js) -> Js {
         }
         (x / scale).round() * scale
     };
+    // Rounding up at a scale near the largest number can pass it
+    // (1.7e308 to -308 places is 2e308): there is nothing to round there.
+    if x.is_finite() && !answer.is_finite() {
+        return Js::Number(x);
+    }
     if answer.is_nan() { Js::Null } else { Js::Number(answer) }
 }
 
@@ -1235,6 +1241,9 @@ mod tests {
         same(at(2.0, 400.0), Js::Number(2.0));
         same(at(5.0, -400.0), Js::Number(0.0));
         same(at(-5.0, -400.0), Js::Number(0.0));
+        same(at(1.7e308, -308.0), Js::Number(1.7e308));
+        same(at(-1.7e308, -308.0), Js::Number(-1.7e308));
+        same(at(1.2e308, -308.0), Js::Number(1e308));
     }
 
     /// A present `x` is read as `Number.round` reads it (and so as `+`
