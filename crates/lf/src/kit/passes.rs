@@ -161,14 +161,13 @@ fn clean_pass(observed: &Observed<'_>) -> Judged {
     }
     let said = writes_said(run);
     let groups: Vec<usize> = writes_reached_as_requests(&writes, observed.repeat_header).into_values().collect();
-    let largest = groups.iter().copied().max().unwrap_or(0);
     // A record write may take several different requests, and two identical records may be made on purpose,
     // so only the requests that repeat another one count against the run's own account.
     let repeated: usize = groups.iter().filter(|&&n| n > 1).sum();
-    if said == 0 && largest > 0 {
+    if said == 0 && !groups.is_empty() {
         failures.push("a write reached the vendor that the run does not name".into());
     } else if repeated > said {
-        failures.push(format!("the same write reached the vendor {}, but the run says it made {}", times(largest), count_writes(said)));
+        failures.push(format!("identical writes reached the vendor {}, but the run says it made {}", times(repeated), count_writes(said)));
     }
     Judged { failures, note: None }
 }
@@ -966,9 +965,9 @@ pub(crate) mod tests {
     #[test]
     fn a_module_that_sends_every_write_twice_fails_the_clean_run() {
         let case = writes(created(), vec![sent("POST", 0, passed(201)), sent("POST", 10, passed(201))]);
-        assert_eq!(case.judged(Pass::Clean), fails(&["the same write reached the vendor 2 times, but the run says it made 1 write"]));
+        assert_eq!(case.judged(Pass::Clean), fails(&["identical writes reached the vendor 2 times, but the run says it made 1 write"]));
         let by_header = writes(created(), vec![keyed(sent("POST", 0, passed(201)), "k1"), keyed(sent("POST", 10, passed(201)), "k1")]).with_header();
-        assert_eq!(by_header.judged(Pass::Clean), fails(&["the same write reached the vendor 2 times, but the run says it made 1 write"]));
+        assert_eq!(by_header.judged(Pass::Clean), fails(&["identical writes reached the vendor 2 times, but the run says it made 1 write"]));
     }
 
     #[test]
@@ -988,7 +987,23 @@ pub(crate) mod tests {
     fn two_different_writes_each_sent_twice_fail_when_the_run_names_two() {
         let other = |at| Exchange { path: "/v1/others".into(), ..sent("POST", at, passed(201)) };
         let case = writes(created_twice(), vec![sent("POST", 0, passed(201)), sent("POST", 10, passed(201)), other(20), other(30)]);
-        assert_eq!(case.judged(Pass::Clean), fails(&["the same write reached the vendor 2 times, but the run says it made 2 writes"]));
+        assert_eq!(case.judged(Pass::Clean), fails(&["identical writes reached the vendor 4 times, but the run says it made 2 writes"]));
+    }
+
+    // Not caught, and pinned so a change to it is seen: without mapping requests to records no sound rule tells this
+    // module from one whose program makes two identical creates on purpose. The docs advise one write per program.
+    #[test]
+    fn a_create_sent_twice_beside_another_write_passes_the_clean_run() {
+        let created_then_updated = RunResult {
+            write_records: vec![
+                created().write_records[0].clone(),
+                Js::parse(br#"{"recordType":"Thing","recordId":"1000","action":"update","committed":true}"#).unwrap(),
+            ],
+            ..run_returning("null")
+        };
+        let update = Exchange { path: "/v1/things/1000".into(), ..sent("PATCH", 20, passed(200)) };
+        let case = writes(created_then_updated, vec![sent("POST", 0, passed(201)), sent("POST", 10, passed(201)), update]);
+        assert_eq!(case.judged(Pass::Clean), passes(None));
     }
 
     #[test]

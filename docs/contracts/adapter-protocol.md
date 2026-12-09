@@ -2312,7 +2312,7 @@ In every pass with trouble, no write may reach the vendor more often than it did
 
 A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it: `the write was sent without the <header> header`.
 
-The clean run holds a module to two rules: a declared repeat header must be on every write, and the same write may not reach the vendor more often than the run says it made writes. The second fails like this: `the same write reached the vendor 2 times, but the run says it made 1 write`.
+The clean run holds a module to two rules: a declared repeat header must be on every write, and the same write may not reach the vendor more often than the run says it made writes. The second counts every request that repeats another one, and fails like this: `identical writes reached the vendor 2 times, but the run says it made 1 write`.
 
 When something fails, the report names it. This is the report of the kit's test module with a fault added, one that sends a write again after a server error:
 
@@ -2353,6 +2353,7 @@ Without the fault, every line says `pass` and the last line reads `no failures.`
 - Coverage counts only the kinds of record a program created. It does not count updates or deletes.
 - A wrong field or link in a record after the third of a list, when the count holds. A trouble pass compares only the count and the first three records.
 - A retry that returns the first page again in place of the second, when both pages hold the same number of records.
+- A write sent twice in a program that makes other writes too. A program that creates a record and then updates it names two writes; a module that sends the create twice also passes, and every pass with trouble compares with that run. Give each write program one write, as the test module does.
 
 A person reviewing the module still reads what a program cannot check.
 
