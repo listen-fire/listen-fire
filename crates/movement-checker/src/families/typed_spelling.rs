@@ -482,6 +482,19 @@ fn parentheses(src: &Utf16, callee: At, at: At) -> Option<(usize, usize)> {
     Some((open, close))
 }
 
+/// The edits that leave a call's one argument where the call was (its
+/// callee and the whole call): its parentheses go too, where nothing around
+/// it reads it otherwise and they hold no line break, which outside them
+/// ends the slot; otherwise the callee alone.
+pub(crate) fn unwrapped(src: &Utf16, (callee, at): (At, At), arg: &MExpr) -> Option<Vec<(At, String)>> {
+    let (open, close) = parentheses(src, callee, at)?;
+    Some(if (is_primary(arg) || whole(src, at)) && !over_lines(src, at) {
+        vec![(At { start: callee.start, end: open }, String::new()), (At { start: close, end: at.end }, String::new())]
+    } else {
+        vec![(callee, String::new())]
+    })
+}
+
 /// Whether the text at `at` holds a line break.
 fn over_lines(src: &Utf16, at: At) -> bool {
     src.units()[at.start..at.end].iter().any(|&u| u == u16::from(b'\n') || u == u16::from(b'\r'))
@@ -744,17 +757,13 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
         return respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None);
     };
     let successor = retirement.successor(of)?;
-    let (open, close) = parentheses(src, call.callee, call.at)?;
-    let (head, tail) = (At { start: call.callee.start, end: open }, At { start: close, end: call.at.end });
+    parentheses(src, call.callee, call.at)?;
     let edits: Vec<(At, String)> = match successor.now {
         Now::Function(f) => vec![(call.callee, movement_parser::surface::table::spell(f))],
         // After the argument (its end is the call's even where the check
         // hoisted it), so a call over lines closes as it was written.
         Now::FunctionThen(f, then) => vec![(call.callee, movement_parser::surface::table::spell(f)), (At { start: call.arg.at().end, end: call.arg.at().end }, format!(", {then}"))],
-        // Its parentheses go too, where nothing around it reads it otherwise
-        // and they hold no line break, which outside them ends the slot.
-        Now::Itself if (is_primary(call.arg) || whole(src, call.at)) && !over_lines(src, call.at) => vec![(head, String::new()), (tail, String::new())],
-        Now::Itself => vec![(call.callee, String::new())],
+        Now::Itself => unwrapped(src, (call.callee, call.at), call.arg)?,
     };
     let printed = quoted.as_ref().map(|_| edited(src, call.at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()));
     let kept = kept.filter(|_| successor.now == Now::Itself);

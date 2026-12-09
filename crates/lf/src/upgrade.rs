@@ -855,6 +855,23 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    /// `DateTime.toIso(x)` answers text: compared with a date and time, or
+    /// handed to a parameter that takes one, the value itself is written,
+    /// asked (the call wrote it in UTC); `--all` rewrites, and the pin moves.
+    #[test]
+    fn a_to_iso_answer_where_a_date_and_time_is_wanted_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let program = |body: &str| format!("function g(at: <datetime>) {{\n  return at\n}}\n{}", as_text(body));
+        let source = program("  if (DateTime.toIso(dt) > dt) {\n    return 1\n  }\n  x = g(DateTime.toIso(\n    dt\n  ))\n  return x");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 2, .. }));
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, program("  if (dt > dt) {\n    return 1\n  }\n  x = g((\n    dt\n  ))\n  return x"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
     const KEPT: &str = r#"{"adapters":{
       "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
         "Order":{"properties":{"Status":{"kind":"enum","options":["open","paid"]},"Note":"text",

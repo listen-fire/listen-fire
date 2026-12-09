@@ -92,7 +92,7 @@ fn an_answer_is_typed_by_the_node_its_field_names() {
         let compared = "  if (s.Note == 1) { return 1 }\n";
         assert_eq!(
             check(shape, "Refund", compared),
-            ["MOV_COMPARE_TYPE_MISMATCH 10:7-10:18 Can't compare a text to a number — wrap one side in Date.from(…), DateTime.from(…), or Number.parse(…) to coerce it."],
+            ["MOV_COMPARE_TYPE_MISMATCH 10:7-10:18 Can't compare a text to a number — read the text as a number first: `Number.parse(…)`"],
             "{}",
             shape.field
         );
@@ -153,7 +153,7 @@ fn the_mechanism_is_not_forms_specific() {
     // written through an edge rather than a root collection: the same rule.
     assert_eq!(
         check(&SURVEY, "Refund", "  if (s.Approve == \"yes\") { return 1 }\n"),
-        ["MOV_COMPARE_TYPE_MISMATCH 10:7-10:25 Can't compare a boolean to a text — wrap one side in Date.from(…), DateTime.from(…), or Number.parse(…) to coerce it."]
+        ["MOV_COMPARE_TYPE_MISMATCH 10:7-10:25 Can't compare a boolean to a text."]
     );
 }
 

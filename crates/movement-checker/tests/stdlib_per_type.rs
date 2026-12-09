@@ -346,6 +346,14 @@ fn no_message_offers_a_retired_name() {
             assert!(!names_current && !names_word(&spelled, row.canonical), "{file}: {literal:?} names {}", row.current);
         }
     }
+    // The conversions' tree names are never written as a remedy's call:
+    // they spell as the retired `Date.from` and `DateTime.from`.
+    for (file, literal) in found.iter().filter(|(_, l)| l.contains(' ')) {
+        for word in ["DATE(", "DATETIME(", "NUMBER("] {
+            let called = literal.match_indices(word).any(|(at, _)| !literal[..at].chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+            assert!(!called, "{file}: {literal:?} calls {word}…)");
+        }
+    }
     // The table holds `sort` and its tree names as retired.
     assert!(["sort", "SORT", "SORTBY"].iter().all(|w| movement_parser::surface::table::by_canonical(w).is_some_and(|row| row.retired)));
     // The two messages that named them, as a program meets them.

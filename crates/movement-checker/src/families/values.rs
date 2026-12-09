@@ -333,7 +333,7 @@ fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expr
 fn arithmetic_hint(op: ArithmeticOp, whole: &Expression, offending: &[BaseKind]) -> String {
     if offending.contains(&BaseKind::Text) {
         if op != ArithmeticOp::Add {
-            return " Wrap it in NUMBER(…) if it holds a number.".to_string();
+            return " Read it with `(Number.parse(…) ?? 0)` if it holds a number.".to_string();
         }
         return match interpolation_rewrite(whole) {
             Some(rewritten) => format!(" Build the string with \"${{…}}\" interpolation instead: {rewritten}."),
@@ -382,7 +382,7 @@ fn literal_text(expr: &Expression) -> Option<String> {
 }
 
 
-fn operand_source(expr: &Expression) -> Option<String> {
+pub(crate) fn operand_source(expr: &Expression) -> Option<String> {
     match expr {
         // A nested call's binding (`f(x).Score`, or a `map(…)` handed to a
         // function) is a name the author never wrote.
@@ -449,7 +449,7 @@ fn negate_operand_message(ty: Option<&Ty>) -> Option<String> {
         return None;
     }
     let hint = if kinds.contains(&BaseKind::Text) {
-        " Wrap it in NUMBER(…) if it holds a number."
+        " Read it with `(Number.parse(…) ?? 0)` if it holds a number."
     } else if kinds.contains(&BaseKind::Date) || kinds.contains(&BaseKind::Datetime) {
         " Shift a date with DATE.ADD_DAYS(date, days) instead."
     } else {
@@ -513,7 +513,7 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
         CompareRule::ElementWise => {
             let lu = l.map(unwrap_list);
             let ru = r.map(unwrap_list);
-            check_comparable(typing, lu.as_ref(), ru.as_ref(), true);
+            check_comparable(typing, lu.as_ref(), ru.as_ref(), Compared { left, right, overlap: true, ordered: false });
             check_enum_literal_operand(typing, left, lu.as_ref(), ru.as_ref());
             check_enum_literal_operand(typing, right, ru.as_ref(), lu.as_ref());
             check_enum_list_operand(typing, left, ru.as_ref());
@@ -529,7 +529,7 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
             if let Some(r) = r.filter(|r| is_maybe_absent(Some(r))) {
                 report_absent_in_comparison(typing, r);
             }
-            check_comparable(typing, l, r, false);
+            check_comparable(typing, l, r, Compared { left, right, overlap: false, ordered: true });
             check_enum_literal_operand(typing, left, l, r);
             check_enum_literal_operand(typing, right, r, l);
         }
@@ -587,13 +587,25 @@ pub fn with_article(noun: &str) -> String {
     format!("{article} {noun}")
 }
 
+/// The two sides of a comparison as written, whether a union on either
+/// side need only share one member with the other (`overlap`), and whether
+/// it orders them.
+#[derive(Clone, Copy)]
+struct Compared<'e> {
+    left: &'e Expression,
+    right: &'e Expression,
+    overlap: bool,
+    ordered: bool,
+}
+
 /// `checkComparable`: `overlap` for equality and membership, otherwise every
 /// pair must order alike.
-fn check_comparable(typing: &mut Typing, left: Option<&Ty>, right: Option<&Ty>, overlap: bool) {
+fn check_comparable(typing: &mut Typing, left: Option<&Ty>, right: Option<&Ty>, compared: Compared<'_>) {
+    let overlap = compared.overlap;
     let (Some(left), Some(right)) = (left, right) else { return };
     if is_record(Some(left)) || is_record(Some(right)) {
         if !is_record(Some(left)) || !is_record(Some(right)) {
-            report_compare_mismatch(typing, left, right);
+            report_compare_mismatch(typing, left, right, compared);
         }
         return;
     }
@@ -606,7 +618,7 @@ fn check_comparable(typing: &mut Typing, left: Option<&Ty>, right: Option<&Ty>, 
         let pairs: Vec<bool> = left_members.iter().flat_map(|l| right_members.iter().map(move |r| members_comparable(l, r))).collect();
         let fits = if overlap { pairs.iter().any(|p| *p) } else { pairs.iter().all(|p| *p) };
         if !fits {
-            report_compare_mismatch(typing, left, right);
+            report_compare_mismatch(typing, left, right, compared);
         }
         return;
     }
@@ -614,24 +626,55 @@ fn check_comparable(typing: &mut Typing, left: Option<&Ty>, right: Option<&Ty>, 
     let right_category = comparison_category(right);
     if left_category == ComparisonCategory::Structural || right_category == ComparisonCategory::Structural {
         if !field_type_equals(left, right) {
-            report_compare_mismatch(typing, left, right);
+            report_compare_mismatch(typing, left, right, compared);
         }
         return;
     }
     if left_category != right_category {
-        report_compare_mismatch(typing, left, right);
+        report_compare_mismatch(typing, left, right, compared);
     }
 }
 
-fn report_compare_mismatch(typing: &mut Typing, left: &Ty, right: &Ty) {
-    typing.report(
-        codes::COMPARE_TYPE_MISMATCH,
-        format!(
-            "Can't compare a {} to a {} — wrap one side in DATE(…), DATETIME(…), or NUMBER(…) to coerce it.",
-            spell_type(left),
-            spell_type(right)
-        ),
-    );
+/// The mismatch, and its remedy: where one side is a value written as text
+/// whose value itself compares with the other, that value
+/// (families::value_itself); where one side is text, reading it as the
+/// other's type.
+fn report_compare_mismatch(typing: &mut Typing, left: &Ty, right: &Ty, compared: Compared<'_>) {
+    let said = format!("Can't compare a {} to a {}", spell_type(left), spell_type(right));
+    let (env, span) = (typing.env, typing.span);
+    let mut type_of = |e: &Expression| Typing::new(env, span).infer(e);
+    for (side, other) in [(compared.left, right), (compared.right, left)] {
+        if let Some(found) = crate::families::value_itself::text_of(side, &mut type_of).filter(|found| members_comparable(strip_absent(&found.ty), strip_absent(other))) {
+            let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::COMPARE_TYPE_MISMATCH, format!("{said}: {}", found.said()), span);
+            found.mark(&mut diagnostic, side);
+            typing.diagnostics.push(diagnostic);
+            return;
+        }
+    }
+    typing.report(codes::COMPARE_TYPE_MISMATCH, format!("{said}{}", read_as_the_other(left, right, compared.ordered)));
+}
+
+/// Text compared with a number, a date or a date and time: read as one
+/// first, its parse function named, with a fallback where the comparison
+/// orders (a parse is absent where the text reads as none).
+fn read_as_the_other(left: &Ty, right: &Ty, ordered: bool) -> String {
+    let other = match (strip_absent(left), strip_absent(right)) {
+        (Ty::Text, other) | (other, Ty::Text) => other,
+        _ => return ".".to_string(),
+    };
+    let parse = match other {
+        Ty::Number => "NUMBER",
+        Ty::Date => "DATE.PARSE",
+        Ty::Datetime => "DATETIME.PARSE",
+        _ => return ".".to_string(),
+    };
+    let parse = movement_parser::surface::table::spell(parse);
+    let what = with_article(&spell_type(other));
+    if ordered {
+        format!(" — read the text as {what} first, with a fallback where it reads as none: `({parse}(…) ?? …)`")
+    } else {
+        format!(" — read the text as {what} first: `{parse}(…)`")
+    }
 }
 
 fn report_absent_in_comparison(typing: &mut Typing, ty: &Ty) {

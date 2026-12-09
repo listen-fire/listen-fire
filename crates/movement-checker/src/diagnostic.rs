@@ -53,6 +53,10 @@ pub struct Diagnostic {
     /// through one binding are folded into one report (`fold_absent_reads`).
     #[serde(skip)]
     pub absent_read: Option<AbsentRead>,
+    /// The call whose value is the remedy (`families::value_itself`), as
+    /// lowered, until the slot it was raised in places its fix.
+    #[serde(skip)]
+    pub value_itself: Option<movement_parser::lowering::expression::Expression>,
 }
 
 /// What `MOV_ABSENT_REQUIRED` refused a read through: the binding its root
@@ -67,7 +71,7 @@ pub struct AbsentRead {
 
 impl Diagnostic {
     pub fn error(code: &str, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None }
+        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None }
     }
 
     pub fn is_error(&self) -> bool {

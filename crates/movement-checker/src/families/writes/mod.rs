@@ -369,7 +369,7 @@ impl Checker<'_> {
                 &root_description,
                 target_type.as_ref(),
                 value_type.as_ref(),
-                field.value.span,
+                (&field.value, scope),
                 FieldFit { relationship, declared: declared_target, held: held.as_ref() },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));
@@ -1277,7 +1277,9 @@ impl Checker<'_> {
         }
     }
 
-    fn report_field_value_type(&mut self, field_name: &str, subject: &str, target: Option<&Ty>, value: Option<&Ty>, span: Span, fit: FieldFit) {
+    /// `written` is the value as written and the scope it is written in.
+    fn report_field_value_type(&mut self, field_name: &str, subject: &str, target: Option<&Ty>, value: Option<&Ty>, written: (&movement_parser::ast::ExprSlot, ScopeId), fit: FieldFit) {
+        let span = written.0.span;
         if may_be_closure(value) || may_be_closure(fit.held.map(|h| &h.handle)) {
             self.report(
                 codes::CLOSURE_NOT_DATA,
@@ -1303,6 +1305,11 @@ impl Checker<'_> {
             if field_assignable(value, target) {
                 return;
             }
+            let said = format!("'{field_name}' on {subject} is {}, and this is {}", spell_type(target), spell_type(value));
+            if let Some(refused) = self.value_itself_refusal(written.0, written.1, &|ty| field_assignable(ty, target), (codes::WRITE_FIELD_TYPE, &said)) {
+                self.push(refused);
+                return;
+            }
             self.report(
                 codes::WRITE_FIELD_TYPE,
                 format!("'{field_name}' on {subject} is {}, and this is {}{}", spell_type(target), spell_type(value), crate::types::declared::text_repair(value, target)),
@@ -1316,6 +1323,11 @@ impl Checker<'_> {
         if is_record {
             let held = HeldHandle { steps: Vec::new(), handle: value.clone(), may: false };
             self.report(codes::WRITE_FIELD_TYPE, record_in_field_message(field_name, subject, target, Some(value), &held), span);
+            return;
+        }
+        let said = format!("'{field_name}' on {subject} is {}, but this expression produces {}", spell_type(target), spell_type(value));
+        if let Some(refused) = self.value_itself_refusal(written.0, written.1, &|ty| field_type_compatible(ty, target), (codes::WRITE_FIELD_TYPE, &said)) {
+            self.push(refused);
             return;
         }
         self.report(
@@ -1400,7 +1412,7 @@ impl Checker<'_> {
                 &root_description,
                 target_type.as_ref(),
                 value_type.as_ref(),
-                field.value.span,
+                (&field.value, scope),
                 FieldFit { relationship: false, declared: false, held: held.as_ref() },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));

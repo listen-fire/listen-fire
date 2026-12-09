@@ -116,7 +116,8 @@ struct ValueArg<'a> {
     span: Span,
     literal: bool,
     parsed: Option<&'a Expression>,
-    slot: Option<&'a ExprSlot>,
+    /// The argument as written, and the scope it is written in.
+    slot: Option<(&'a ExprSlot, ScopeId)>,
 }
 
 impl ValueArg<'_> {
@@ -373,7 +374,7 @@ impl Checker<'_> {
                 self.refuse_maybe_record_for_value(fit, param, typed.ty.as_ref(), typed.may_hold.as_ref(), expr.span, expr.raw.trim());
             }
             let value = arg_type.clone().map(record_of).or(typed.ty);
-            let options = ValueArg { span: expr.span, literal: is_record_literal_slot(expr), parsed: typed.expr.as_ref(), slot: Some(expr) };
+            let options = ValueArg { span: expr.span, literal: is_record_literal_slot(expr), parsed: typed.expr.as_ref(), slot: Some((expr, scope)) };
             self.check_value_arg_fit(fit, param, value.as_ref(), options);
             return handed;
         }
@@ -595,9 +596,14 @@ impl Checker<'_> {
             return;
         }
         let as_list = match (options.slot, param) {
-            (Some(slot), Ty::List { of, .. }) if field_assignable(arg, of) => Some((slot.span, list_argument_rewrite(slot))),
+            (Some((slot, _)), Ty::List { of, .. }) if field_assignable(arg, of) => Some((slot.span, list_argument_rewrite(slot))),
             _ => None,
         };
+        let said = format!("{expected}, but {argument} is {}", spell_type(arg));
+        if let Some(refused) = options.slot.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, &|ty| field_assignable(ty, param), (codes::CALL_ARG_TYPE, &said))) {
+            self.push(refused);
+            return;
+        }
         let message = match &as_list {
             Some((_, text)) => format!("{expected}, but {argument} is {} — pass it as a list: '{text}'", spell_type(arg)),
             None => format!("{expected}, but {argument} is {}", spell_type(arg)),
