@@ -287,7 +287,7 @@ test('a write answered 429 and then 500 stops after two sends and may have been 
   const { impl, sent } = script([{ status: 429, retryAfter: '1' }, { status: 500 }, { status: 201 }]);
   const error = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
   expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
-  expect(error).toMatchObject({ message: 'POST /x: HTTP 500; the write may have been applied, so it was not sent again' });
+  expect(error).toMatchObject({ message: 'POST /x: HTTP 500: {}; the write may have been applied, so it was not sent again' });
   expect(sent).toHaveLength(2);
 });
 
@@ -303,4 +303,35 @@ test.each(['UND_ERR_SOCKET', 'ECONNRESET', 'ETIMEDOUT'])('a failure coded %s may
 test('a failure with no code may have reached the vendor', () => {
   expect(neverConnected(new Error('x'))).toBe(false);
   expect(neverConnected('x')).toBe(false);
+});
+
+test('a write with a repeat header answered 500 and then 429 until spent may have been applied: the 500 may have reached the vendor', async () => {
+  const { impl, sent } = script([{ status: 500 }, { status: 429 }, { status: 429 }, { status: 429 }]);
+  const error = await retryingFetch(impl, { ...clock(), baseDelayMs: 10, declared: { repeatHeader: 'Idempotency-Key' } })(URL_, { method: 'POST', headers: { 'Idempotency-Key': 'k' } }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect(sent).toHaveLength(4);
+});
+
+test('a write with a repeat header whose connection was reset and then refused until spent may have been applied', async () => {
+  const { impl, sent } = script([{ error: connectionReset }, { error: connectionRefused }, { error: connectionRefused }, { error: connectionRefused }]);
+  const error = await retryingFetch(impl, { ...clock(), baseDelayMs: 10, declared: { repeatHeader: 'Idempotency-Key' } })(URL_, { method: 'POST', headers: { 'Idempotency-Key': 'k' } }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect(sent).toHaveLength(4);
+});
+
+test('a write stopped after a server error keeps the vendor’s answer in its message, and its status as a field', async () => {
+  const { impl } = script([{ status: 500, body: '{"message":"Server Error"}' }]);
+  const error = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect(error).toMatchObject({ status: 500, message: 'POST /x: HTTP 500: {"message":"Server Error"}; the write may have been applied, so it was not sent again' });
+  const long = script([{ status: 502, body: 'x'.repeat(1000) }]);
+  const cut = await retryingFetch(long.impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(cut).toMatchObject({ status: 502, message: `POST /x: HTTP 502: ${'x'.repeat(300)}; the write may have been applied, so it was not sent again` });
+});
+
+test('a write refused 429 until spent keeps its status as a field', async () => {
+  const { impl } = script([{ status: 429 }, { status: 429 }]);
+  const error = await retryingFetch(impl, { ...clock(), attempts: 2, baseDelayMs: 10 })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteNotAppliedError);
+  expect(error).toMatchObject({ status: 429 });
 });

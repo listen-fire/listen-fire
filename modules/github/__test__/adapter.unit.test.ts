@@ -252,7 +252,8 @@ describe('GithubAdapter writes', () => {
     adapter = new GithubAdapter(async () => new GithubClient({ token: 'ghp_test', baseUrl: fake.url, fetch: failing, log, retry: { sleep: async () => undefined } }));
     const error = await adapter.createRecord(await along('Comments', 'Comment', { Body: 'Looking at this today.' })).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
-    expect((error as Error).message).toMatch(/POST \/repos\/acme\/api\/issues\/42\/comments: HTTP 500; the write may have been applied/);
+    expect((error as Error).message).toMatch(/POST \/repos\/acme\/api\/issues\/42\/comments: HTTP 500: {"message":"Server Error"}; the write may have been applied/);
+    expect(error).toMatchObject({ status: 500 });
     expect(posts).toBe(1);
   });
 

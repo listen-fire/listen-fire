@@ -11,8 +11,10 @@
 // `mayRetry` the standard (`resendsSafely`) decides: a write is sent again only
 // when the vendor refused it (429), when the connection was never made, or when
 // it carries the repeat header the module declares in its package.json; any
-// other failure stops it with `WriteMayHaveAppliedError`. A caller's own
-// `mayRetry` replaces the standard entirely.
+// other failure stops it with `WriteMayHaveAppliedError`, the vendor's answer
+// (up to 300 characters) in its message and its status as a field. A write
+// whose retries are spent says "not applied" only if no attempt could have
+// reached the vendor. A caller's own `mayRetry` replaces the standard entirely.
 //
 // An error carrying `POLICY_REFUSAL_CODE` is a refusal, not a network error,
 // and is thrown at once.
@@ -172,10 +174,19 @@ export function neverConnected(error: unknown): boolean {
   return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'connection-refused' || code === 'DNS-error' || code === 'destination-not-found';
 }
 
+/** The vendor refused the attempt (429) or never received it, so it changed nothing there. */
+function changedNothing(failure: AttemptFailure): boolean {
+  return failure.kind === 'status' ? failure.status === 429 : neverConnected(failure.error);
+}
+
 /** The standard: a read is sent again on any passing failure; a write only when the vendor refused it (429) or never received it, or it carries the declared repeat header. */
 export function resendsSafely(failure: AttemptFailure, request: { read: boolean; repeatable: boolean }): boolean {
-  if (request.read || request.repeatable) return true;
-  return failure.kind === 'status' ? failure.status === 429 : neverConnected(failure.error);
+  return request.read || request.repeatable || changedNothing(failure);
+}
+
+/** Up to 300 characters of a failed answer's body, read before it is let go. */
+async function answerText(response: Response | undefined): Promise<string> {
+  return response === undefined ? '' : (await response.text().catch(() => '')).slice(0, 300);
 }
 
 function describeRequest(input: Parameters<typeof fetch>[0], init: RequestInit | undefined, declared: DeclaredRequests): { method: string; path: string; read: boolean; repeatable: boolean } {
@@ -224,6 +235,9 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
   return async (input, init) => {
     const request = describeRequest(input, init, declared);
     let waited = 0;
+    // Any attempt that may have reached the vendor makes the whole write "may have been applied",
+    // whatever the last attempt's failure was.
+    let mayHaveReached = false;
     for (let attempt = 1; ; attempt++) {
       let failure: AttemptFailure;
       let response: Response | undefined;
@@ -240,10 +254,12 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
         failure = { kind: 'network', error };
       }
       const because = failure.kind === 'status' ? `HTTP ${failure.status}` : `network error (${describeNetwork(failure.error)})`;
+      const status = failure.kind === 'status' ? { status: failure.status } : { cause: failure.error };
+      if (!changedNothing(failure)) mayHaveReached = true;
       if (options.mayRetry === undefined) {
         if (!resendsSafely(failure, request)) {
-          await response?.body?.cancel().catch(() => undefined);
-          throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: ${because}; the write may have been applied, so it was not sent again`, failure.kind === 'network' ? { cause: failure.error } : undefined);
+          const body = await answerText(response);
+          throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: ${because}${body === '' ? '' : `: ${body}`}; the write may have been applied, so it was not sent again`, status);
         }
       } else if (options.mayRetry(failure, init) === false) {
         if (response !== undefined) return response;
@@ -251,17 +267,12 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
       }
 
       const exhausted = async (why: string): Promise<never> => {
-        const body = response === undefined ? '' : (await response.text().catch(() => '')).slice(0, 300);
-        const spent = new RetriesExhaustedError(`${because} ${why}${body === '' ? '' : `: ${body}`}`, {
-          ...(failure.kind === 'status' ? { status: failure.status } : { cause: failure.error }),
-          attempts: attempt,
-          waitedMs: waited,
-        });
+        const body = await answerText(response);
+        const spent = new RetriesExhaustedError(`${because} ${why}${body === '' ? '' : `: ${body}`}`, { ...status, attempts: attempt, waitedMs: waited });
         if (options.mayRetry !== undefined || request.read) throw spent;
-        // The last failure says whether the vendor could have applied the write.
-        const notApplied = failure.kind === 'status' ? failure.status === 429 : neverConnected(failure.error);
-        if (notApplied) throw new WriteNotAppliedError(`${request.method} ${request.path}: ${spent.message}; the write was not applied`, { cause: spent });
-        throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: ${spent.message}; the write may have been applied`, { cause: spent });
+        const outcome = { cause: spent, ...(failure.kind === 'status' ? { status: failure.status } : {}) };
+        if (!mayHaveReached) throw new WriteNotAppliedError(`${request.method} ${request.path}: ${spent.message}; the write was not applied`, outcome);
+        throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: ${spent.message}; the write may have been applied`, outcome);
       };
       if (attempt >= attempts) return exhausted(`after ${attempt} attempts (waited ${seconds(waited)})`);
 
