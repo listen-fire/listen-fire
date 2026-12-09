@@ -161,6 +161,7 @@ test('nothing in the engine or checker names forms', () => {
     { file: 'movement-checker/src/families/listens.rs', line: "\"'callback(…)' is retired in 0.13. For a form a person opens, connect `@lf/forms`" },
     { file: 'movement-checker/src/codes.rs', line: '/// `callback(…)`, retired at 0.13: a form from `@lf/forms`, or buttons on a' },
     { file: 'lf/src/serve.rs', line: 'a run waits on a form from the @lf/forms adapter' },
+    { file: 'lf/src/kit/description.rs', line: 'style == "form"' },
   ];
   const excused = new Set<(typeof unrelated)[number]>();
   const read: string[] = [];

@@ -1,6 +1,5 @@
 // The module test kit's own tests, run against the fixture module
 // (test-modules/kit-fixture) and its fake, with the real `listen-fire` binary.
-// Run with LF_MODULES_DIR set to test-modules.
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -16,6 +15,9 @@ import { lf, ok } from './interactive';
 
 const REPO = resolve(__dirname, '../../../..');
 const FIXTURE = join(REPO, 'test-modules/kit-fixture');
+// The fixture lives outside the shipped modules, and the rest of this package's tests are run
+// with LF_MODULES_DIR naming those: this file's commands must find the fixture whatever it says.
+process.env.LF_MODULES_DIR = join(REPO, 'test-modules');
 const TOKEN = 'kit-fixture-token';
 
 interface RunningFake {
