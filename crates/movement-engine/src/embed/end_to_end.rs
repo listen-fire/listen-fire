@@ -385,6 +385,8 @@ pub(super) struct Parks {
     /// Replies `(identity, body)` that land on the next record a wait opens
     /// on, as the wait opens: after the mark, before anything reads them.
     landing_as_it_opens: Vec<(String, String)>,
+    /// How many times a wait was asked to open, a wait already open included.
+    opened: usize,
 }
 
 /// One arrival on a record's edge.
@@ -479,6 +481,7 @@ impl Store for Parks {
     }
     fn open_wait(&mut self, wait: OpenWait) -> HostFuture<String> {
         assert_eq!(wait.adapter_type, "world");
+        self.opened += 1;
         if let Some(open) = self.waits.iter().find(|w| w.edge == wait.edge && w.key.is_some() && w.key == wait.key) {
             return ready(Ok(open.id.clone()));
         }
@@ -2752,4 +2755,56 @@ fn a_fired_run_walks_with_a_rootless_exists() {
     finished(block_on(run(&mut Hosts::new().adapters(&mut by_args), &fired)));
     assert_eq!(titles(&by_event), vec!["Cave"], "the event's run keeps the one note commented on");
     assert_eq!(titles(&by_args), titles(&by_event));
+}
+
+/// `watch`, which a fire starts with a note: it waits on the note's comments.
+const WATCHED: &str = "function watch(n: <game-[:Note]->>) {\n  c = await new n-[:Comments]->\n  write game-[:notes]-> { Title: \"comment ${c.Body}\" }\n}\n";
+
+/// A run of `watch` started from `args`, as the runner starts one a fire
+/// asked for, with the note `note-7`.
+fn watching(source: &str) -> RunInput {
+    let note = o(vec![
+        ("kind", json!("sourcePosition")),
+        ("position", o(vec![("recordType", json!("Note")), ("identity", o(vec![("kind", json!("stable")), ("recordId", json!("note-7")), ("data", o(vec![("Title", json!("Cave"))]))]))])),
+        ("read", o(vec![("instanceName", json!("game")), ("instance", o(vec![("name", json!("game")), ("adapterSlug", json!("world"))]))])),
+    ]);
+    let mut asked = input(source).function("watch");
+    asked.args = Some(vec![note]);
+    asked
+}
+
+/// A fired function's record argument enters the run as a call's does: the
+/// waits the function awaits off it open as the run starts, so it parks on
+/// the edge and resumes when a comment arrives.
+#[test]
+fn a_fired_function_awaits_an_edge_of_its_record_argument() {
+    let source = movement_with(WATCHED, "  x = 1\n");
+    assert_eq!(errors(&source), vec![]);
+    let asked = watching(&source);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)).unwrap();
+    assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+    let (_, key) = parks.wait_on("Comments");
+    assert_eq!(key, "ticket:note-7");
+    let park = parks.wait_parks.remove(0);
+    parks.arrives("Comments", &key, "comment-1", "hi");
+    let resumed = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked, &park.state, Wake::Arrival)).unwrap();
+    assert!(matches!(resumed, Outcome::Finished(_)), "{resumed:?}");
+    assert_eq!(titles(&world), vec!["comment hi"]);
+}
+
+/// The waits open on the run's first entry only: a resume, entered with the
+/// same arguments, reads the wait the record parked with.
+#[test]
+fn a_resumed_fired_function_opens_its_argument_s_wait_once() {
+    let source = movement_with(WATCHED, "  x = 1\n");
+    let asked = watching(&source);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked)).unwrap();
+    assert_eq!(parks.opened, 1);
+    let park = parks.wait_parks.remove(0);
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &asked, &park.state, Wake::Arrival)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    assert_eq!(parks.opened, 1, "the resume opened no wait");
+    assert!(world.notes.is_empty());
 }

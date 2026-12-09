@@ -888,11 +888,15 @@ impl Run<'_> {
         let ran = match &self.input.resume {
             None => {
                 self.trace_fired(&movement, &scope);
-                // A run started from arguments has no trigger record to open
-                // waits for: each argument holds what its descriptor held.
+                // A run started from arguments enters them as a call enters
+                // its arguments; a resume finds their waits in what it parked.
                 let entered = match (&self.input.args, movement.params.first()) {
                     (None, Some(param)) => self.enter_trigger(&declaration, param, &scope).await,
-                    _ => Ok(()),
+                    (None, None) => Ok(()),
+                    (Some(_), _) => match self.parameter_entries(&declaration, movement.params.len()).await {
+                        Ok(entries) => self.enter_parameters(entries, &movement.params, &scope).await,
+                        Err(stop) => Err(stop),
+                    },
                 };
                 match entered {
                     Ok(()) => self.body(&movement.body, &scope, &Address::default(), &path, 0).await.map(|flow| matches!(flow, Flow::Returned)),
