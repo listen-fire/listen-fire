@@ -112,6 +112,16 @@ export const CONTROL_FORMS: readonly ControlForm[] = [
     anchor: 'reviews#await-and-await-new',
   },
   {
+    name: 'fire',
+    signature: 'fire Name(arguments)  # a new run of a top level function, on the text the project holds now',
+    purpose: 'hand off to a new run on the current text after a wait; the firing run does not wait for it',
+    example: {
+      program:
+        'function Ask(m: <inbox-[:Emails]->>) {\n  ops = only(chat-[c:Channels WHERE c.Name == "ops"]->)\n  if (ops == null) { fail("no #ops channel") }\n  msg = write ops-[:Messages]-> { Message: "Who takes ${m.Subject}?" }\n  r = race(\n    () => {\n      reply = await msg-[:Replies]->\n      return reply.Message\n    },\n    () => { await sleep(7d) },\n  )\n  fire Assign(m.Subject, r[0] ?? "nobody")\n}\nfunction Assign(subject: <text>, taker: <text>) {\n  write crm-[:Companies]-> { unique by (Name), Name: "${subject}: ${taker}" }\n}',
+    },
+    anchor: 'reviews#hand-off-to-a-new-run',
+  },
+  {
     name: 'until',
     signature: 'await until(() => { … return condition }, { every: duration })',
     purpose: 're-check a condition on a cadence and resume the run once it holds',

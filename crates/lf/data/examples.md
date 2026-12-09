@@ -714,6 +714,24 @@ write m-[:Replies]-> { Body: "Following up." }
 
 A parked run costs nothing while it waits.
 
+### hand-off-to-a-new-run
+
+Carry on in a new run on the current version, after a wait
+search: fire handoff hand off new run latest current version after wait chain next step stage continue
+
+```program
+function `Ask`(m: <mail-[:Message]->>) {
+  await sleep(7d)
+  fire Follow(m)
+}
+
+function `Follow`(m: <mail-[:Message]->>) {
+  write m-[:Replies]-> { Body: "Following up." }
+}
+```
+
+`fire` starts a new run of `Follow` on the text the project holds now, where a call, `Follow(m)`, stays in this run's saved text.
+
 ### do-several-at-once
 
 Do several things at once and wait for all of them

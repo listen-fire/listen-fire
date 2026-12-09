@@ -20,6 +20,19 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+A release of the 0.16 key: it only adds. **Which pins it reads:** `0.16.x`; every program that checked and ran before checks and runs the same. It drops no pins.
+
+- `fire Name(arguments)` starts a new run of a top level function on the text the project holds now, for the file that declares it. The firing run does not wait for it and carries on with its next statement. A call (`Name(arguments)`) stays inside the run and the text it was saved with. Why: a waiting run resumes on the text it started with, so a flow that waits weeks for a person ran old text after the wait. Written as a chain of functions, each waiting with `await` and then firing the next, every step after a wait runs on the newest text ([handbook](packages/handbook/chapters/asks.ts), `hand-off-to-a-new-run`).
+- The target is a function declared with `function`, in the firing file or one it imports (then the new run starts in the file that declares it); a listen's own block cannot be fired. Arguments are values, records and files: a record is read live by the new run, and a closure cannot be an argument. The arguments are checked against the function's parameters on the current text when the fire happens. A fire tried again after a crash starts one run. A fired run stands if the run that fired it fails later. A dry run fires nothing.
+- Four checker codes: `MOV_FIRE_NOT_FUNCTION`, `MOV_FIRE_NOT_TOP_LEVEL`, `MOV_FIRE_CLOSURE_ARG` and `MOV_FIRE_OUTSIDE_FUNCTION` (a `fire` written outside a function body).
+- Four engine failure codes, each failing the firing run: `MOVENG_FIRE_CAP` (the project already holds `fireLimit` fired runs open), `MOVENG_FIRE_MISSING` (the function is gone), `MOVENG_FIRE_MISFIT` (the arguments no longer fit its parameters) and `MOVENG_FIRE_UNSERVED` (the host does not serve fires).
+- `fireLimit` in `lf.yaml`: the most fired runs a project may have open at once, `10000` by default. A fire at the cap fails. It guards against a runaway chain; it is not a quota.
+- `listen-fire runs show <run>` prints `fired by run <id> at <address>` and a `fired run <id> (<function>)` line for each run it fired; `--json` has `firedBy: { run, at }` and `fired: [{ run, function }]`. `listen-fire cancel <run> --fired` cancels a run and every open run reachable from it. `listen-fire runs rerun` works for a failed run that was fired.
+- For hosts: a new optional host family, `runs`, with the method `fire` (request `{ file, function, imported, args, key }`; answer `{ run }` or `{ refused: "cap" | "missing" | "misfit", message }`). A host that does not serve `runs` fails a fire with `MOVENG_FIRE_UNSERVED`. A run's input gains `args`, the arguments of a run a `fire` started ([host-families.md](docs/contracts/host-families.md)).
+- The run trace gains the kind `fired` (the function, the run it started, and at `values` its arguments), so the trace version moves from 1 to 2: a version 1 reader refuses the new kind by name ([run-trace.md](docs/contracts/run-trace.md)).
+- For store modules ([store-slot.md](docs/contracts/store-slot.md)): `runs.start` takes `firedBy`; new methods `runs.openFired` and `runs.firedBy`; a new work kind `fired_run`; `runs.lapsed` leaves out a fired run whose lease was never taken. `@lf/postgres-store` gains migration 19. A store without them still works: it keeps no `firedBy`, and a `fire` against it fails.
+- Deprecated: `fire` as a name. It is not reserved under 0.16, so `fire = 1` and a function named `fire` still parse. From 0.17 onwards `fire` is a reserved word, as `listen` is: rename any binding or function called `fire` before moving a movement to 0.17.
+
 ## [0.16.5] - 2026-12-05
 
 A patch of the 0.16 key: it only adds, and refuses at check only writes that could not have run. **Which pins it reads:** `0.16.x`. It drops no pins.
