@@ -360,23 +360,27 @@ pub const RETIREMENTS: &[Retirement] = &[
         // Text has a successor of its own.
         over_text: OverText::Converted,
     },
-    Retirement {
-        canonical: "TOSTRING",
-        reads: Reads::Value,
-        successors: &[
-            Successor { members: MemberType::Text, now: Now::Itself, keeps: Keeps::Always },
-            Successor { members: MemberType::Number, now: Now::Function("NUMBER.TO_TEXT"), keeps: Keeps::Always },
-            Successor { members: MemberType::Boolean, now: Now::Function("BOOLEAN.TO_TEXT"), keeps: Keeps::Always },
-            Successor { members: MemberType::Date, now: Now::FunctionThen("DATE.FORMAT", "\"YYYY-MM-DD\""), keeps: Keeps::Always },
-            Successor {
-                members: MemberType::Datetime,
-                now: Now::Function("DATE.FORMAT_ISO"),
-                keeps: Keeps::Never { did: "kept the text as it was held, where `DateTime.toIso` writes it in UTC" },
-            },
-        ],
-        over_text: OverText::Converted,
-    },
+    TEXT_FROM,
 ];
+
+/// `Text.from`'s row: how one value of each type is written as text, read
+/// by name (`as_text`), never by where it is listed or by what it reads.
+const TEXT_FROM: Retirement = Retirement {
+    canonical: "TOSTRING",
+    reads: Reads::Value,
+    successors: &[
+        Successor { members: MemberType::Text, now: Now::Itself, keeps: Keeps::Always },
+        Successor { members: MemberType::Number, now: Now::Function("NUMBER.TO_TEXT"), keeps: Keeps::Always },
+        Successor { members: MemberType::Boolean, now: Now::Function("BOOLEAN.TO_TEXT"), keeps: Keeps::Always },
+        Successor { members: MemberType::Date, now: Now::FunctionThen("DATE.FORMAT", "\"YYYY-MM-DD\""), keeps: Keeps::Always },
+        Successor {
+            members: MemberType::Datetime,
+            now: Now::Function("DATE.FORMAT_ISO"),
+            keeps: Keeps::Never { did: "kept the text as it was held, where `DateTime.toIso` writes it in UTC" },
+        },
+    ],
+    over_text: OverText::Converted,
+};
 
 /// How one value of `of` is written as text: what the retired `Text.from`
 /// of it is now. The one place that says it (`Text.from`'s rewrite, and the
@@ -385,7 +389,7 @@ pub const RETIREMENTS: &[Retirement] = &[
 /// its `Date.format` with that pattern; a date and time's text in UTC is
 /// not the text it was held as (`Keeps::Never`).
 pub fn as_text(of: MemberType) -> &'static Successor {
-    RETIREMENTS.iter().find(|r| r.reads == Reads::Value).and_then(|r| r.successor(of)).expect("a text for one value of each type")
+    TEXT_FROM.successor(of).expect("a text for one value of each type")
 }
 
 const NEVER_A_DATE: &str = "never answered a date";
@@ -948,5 +952,17 @@ mod tests {
         let written: Vec<String> = [MemberType::Text, MemberType::Number, MemberType::Boolean, MemberType::Date, MemberType::Datetime].into_iter().map(|of| as_text(of).now.over("x")).collect();
         assert_eq!(written, ["x", "Number.toText(x)", "Boolean.toText(x)", "Date.format(x, \"YYYY-MM-DD\")", "DateTime.toIso(x)"]);
         assert_eq!(as_text(MemberType::Datetime).keeps.change("Text.from", false).is_some(), true);
+    }
+
+    /// `as_text` answers `Text.from`'s own row, found by its name, for every
+    /// type: a row that also reads one value (`Date.from`, next) listed
+    /// before it is not its answer.
+    #[test]
+    fn as_text_is_text_from_s_row_wherever_it_is_listed() {
+        let from = retirement("TOSTRING").unwrap();
+        for of in [MemberType::Text, MemberType::Number, MemberType::Boolean, MemberType::Date, MemberType::Datetime] {
+            let (named, answered) = (from.successor(of).unwrap(), as_text(of));
+            assert_eq!((named.now, named.keeps), (answered.now, answered.keeps), "{of:?}");
+        }
     }
 }
