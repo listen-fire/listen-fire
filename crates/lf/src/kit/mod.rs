@@ -239,8 +239,27 @@ async fn stopped_or_done(module: &str, options: &KitOptions) -> Result<i32, Stop
     // A fake leads its own process group, so Ctrl-C at the terminal never reaches it: the kit stops it as it stops itself.
     tokio::select! {
         tested = tested(module, facts, options) => tested,
-        _ = tokio::signal::ctrl_c() => Err(Stop::Kit("stopped".into())),
+        () = interrupted() => Err(Stop::Kit("stopped".into())),
     }
+}
+
+/// Ctrl-C at the terminal, or SIGTERM, which a CI job's timeout sends. Either drops what the kit was doing, and with it the fake and the temporary project.
+async fn interrupted() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else { return ctrl_c.await };
+        tokio::select! {
+            () = ctrl_c => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await;
 }
 
 async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
@@ -377,7 +396,7 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new(), token_exchange: None };
     let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
     proxy.reads_only(true);
-    // The project holds the person's credential; it is removed when this ends, by an error and by Ctrl-C too.
+    // The project holds the person's credential; it is removed when this ends, by an error, by Ctrl-C and by SIGTERM too.
     let tool = Tool::in_temp_project()?.withholding_output();
     let account = Account { module, facts: &facts, options, proxy: &proxy, origin: &origin, tool: &tool, connect_with: connect_with.as_deref() };
     let recording = async {
@@ -386,7 +405,7 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     };
     let (answers, count) = tokio::select! {
         recorded = recording => recorded?,
-        _ = tokio::signal::ctrl_c() => return Err(Stop::Kit("stopped; the temporary project that held your credential was removed".into())),
+        () = interrupted() => return Err(Stop::Kit("stopped; the temporary project that held your credential was removed".into())),
     };
     drop(tool);
     let written_to = facts.folder.join(shapes::FILE_NAME);

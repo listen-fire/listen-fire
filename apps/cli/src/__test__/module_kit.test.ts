@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -287,4 +287,49 @@ test('--connect-with is refused by name without --live, as the kit\'s own error'
   const ran = kit(['--connect-with', "{ base: 'x' }"]);
   assert.equal(ran.code, 2, ran.out);
   assert.match(ran.out, /the kit's own error, not a verdict on the module: --connect-with goes with --live/);
+});
+
+test('SIGTERM stops the kit as its own error, with its fake and its temporary project', async () => {
+  const { modules, folder } = fixtureCopy();
+  const pids = join(modules, 'fake-pids');
+  const manifest = join(folder, 'package.json');
+  const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
+  assert.ok(typeof parsed === 'object' && parsed !== null);
+  Reflect.set(Reflect.get(Reflect.get(parsed, 'lf'), 'kit'), 'fake', ['sh', '-c', `echo $$ >> ${pids}; exec node --require tsx/cjs fake.ts`]);
+  writeFileSync(manifest, `${JSON.stringify(parsed, null, 2)}\n`);
+  const cache = mkdtempSync(join(tmpdir(), 'lf-kit-cache-'));
+  try {
+    const [bin, argv] = lfCommand(['modules', 'test', '@lf/kit-fixture']);
+    const child = spawn(bin, argv, { cwd: folder, env: { ...process.env, NODE_NO_WARNINGS: '1', LF_MODULES_DIR: modules, LF_CACHE_DIR: cache } });
+    let out = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString()));
+    const exited = new Promise<number | null>((done) => child.once('exit', (code) => done(code)));
+    const started = Date.now();
+    while (!existsSync(pids) || readFileSync(pids, 'utf8').trim() === '') {
+      assert.ok(Date.now() - started < 30_000, `the fake never started: ${out}`);
+      await new Promise((wait) => setTimeout(wait, 50));
+    }
+    child.kill('SIGTERM');
+    assert.equal(await exited, 2, out);
+    assert.match(out, /the kit's own error, not a verdict on the module: stopped/);
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const fakes = readFileSync(pids, 'utf8').trim().split('\n').map(Number);
+    const gone = Date.now();
+    while (fakes.some(alive)) {
+      assert.ok(Date.now() - gone < 2_000, `a fake still runs after SIGTERM: ${fakes.filter(alive).join(', ')}`);
+      await new Promise((wait) => setTimeout(wait, 50));
+    }
+    assert.ok(!readdirSync(tmpdir()).some((name) => name.startsWith(`lf-kit-${child.pid}-`)), 'the temporary project was left behind');
+  } finally {
+    rmSync(modules, { recursive: true, force: true });
+    rmSync(cache, { recursive: true, force: true });
+  }
 });
