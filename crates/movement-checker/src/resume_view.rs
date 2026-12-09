@@ -23,21 +23,23 @@
 //!   reached from a past statement;
 //! - a diagnostic is marked only when its own span lies inside the past
 //!   place it was raised in;
-//! - at the top of a file only a function declaration can be past, and of a
-//!   `listen`, only the block it declares (the parser gives that block the
-//!   listen statement's own span);
+//! - a statement can be past only inside a function's body, a closure's
+//!   body or a `listen`'s block; at the top of a file (a walk's block or an
+//!   `if` there included) only a function declaration can be;
+//! - of a `listen`, only its block's statements can be past, never its head
+//!   or its parameter;
 //! - what the check reports after its walk is never marked.
 
-use movement_parser::ast::{Span, Statement};
+use movement_parser::ast::{MovementDeclaration, Span, Statement};
 use serde::Deserialize;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use crate::checker::Checker;
 use crate::diagnostic::Diagnostic;
 use crate::scope::SymbolId;
-use crate::types::field::{Ty, value_union};
+use crate::types::field::{Ty, spell_type, value_union};
 use crate::types::scope_env::SymbolTypes;
-use crate::written_type::{Place, Written, declared_place, read_field};
+use crate::written_type::{Place, declared_place, read_field};
 
 /// `resume`: `{ held?, past?, live? }`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -81,32 +83,35 @@ enum Saved {
     /// A plain value of this type (`None`: untyped), the union of every
     /// saved type.
     Field(Option<Ty>),
-    /// Typed again from the program. A mix of `live` and `field` is read
-    /// as this too: the type the program gives, as a check without a
-    /// resume would.
+    /// Typed again from the program.
     Live,
-    /// A saved type that does not read.
+    /// Saved types no one type covers: a plain value and one the program
+    /// types (two frames holding the declaration, written differently), or
+    /// plain types no union joins.
+    Disagreeing,
+    /// A saved type that does not read, or none at all.
     Unreadable,
 }
 
 impl Saved {
-    fn of(types: &[Json]) -> Option<Saved> {
-        if types.is_empty() {
-            return None;
-        }
-        let Some(written) = types.iter().map(Written::from_json).collect::<Option<Vec<_>>>() else { return Some(Saved::Unreadable) };
-        if written.iter().any(|w| matches!(w, Written::Live)) {
-            return Some(Saved::Live);
-        }
-        let mut fields = Vec::new();
-        for written in &written {
-            match read_field(&written.to_json()) {
+    fn of(types: &[Json]) -> Saved {
+        let (mut fields, mut untyped, mut live) = (Vec::new(), false, false);
+        for written in types {
+            match read_field(written) {
                 Some(Some(ty)) => fields.push(ty),
-                Some(None) => return Some(Saved::Field(None)),
-                None => return Some(Saved::Unreadable),
+                Some(None) => untyped = true,
+                None if written == &json!({ "live": true }) => live = true,
+                None => return Saved::Unreadable,
             }
         }
-        Some(value_union(&fields).map_or(Saved::Unreadable, |ty| Saved::Field(Some(ty))))
+        let plain = untyped || !fields.is_empty();
+        match (plain, live) {
+            (false, false) => Saved::Unreadable,
+            (false, true) => Saved::Live,
+            (true, true) => Saved::Disagreeing,
+            (true, false) if untyped => Saved::Field(None),
+            (true, false) => value_union(&fields).map_or(Saved::Disagreeing, |ty| Saved::Field(Some(ty))),
+        }
     }
 }
 
@@ -135,6 +140,9 @@ struct Holding {
     file: Option<String>,
     /// Declared by a walk that reports (not one made only to learn types).
     reported: bool,
+    /// A plain value whose line, able to run again, now gives a type its
+    /// saved one cannot be joined with.
+    changed: bool,
 }
 
 /// The check's reading of a `ResumeView`, and where its walk is.
@@ -153,7 +161,7 @@ impl Resume {
         Resume {
             past: view.past.iter().map(start).collect(),
             live: view.live.iter().map(start).collect(),
-            held: view.held.iter().filter_map(|h| Some(((h.file.clone(), h.at, h.name.clone()), Saved::of(&h.types)?))).collect(),
+            held: view.held.iter().map(|h| ((h.file.clone(), h.at, h.name.clone()), Saved::of(&h.types))).collect(),
             frames: Vec::new(),
             holdings: Vec::new(),
         }
@@ -191,9 +199,14 @@ fn contains(outer: Span, inner: Span) -> bool {
 }
 
 /// The message of `MOV_RESUME_LOST_TYPE`.
-fn lost_type_message(name: &str, saved: &Saved) -> String {
+fn lost_type_message(name: &str, saved: &Saved, changed: bool) -> String {
     match saved {
         Saved::Unreadable => format!("the run still holds `{name}`, and the type it was saved with does not read"),
+        Saved::Disagreeing => format!("the run still holds `{name}`, saved under types that no one type covers"),
+        Saved::Field(ty) if changed => {
+            let ty = ty.as_ref().map_or_else(|| "an untyped value".to_string(), spell_type);
+            format!("the run still holds `{name}` as {ty}, and the line that made it now makes a different kind of value")
+        }
         Saved::Field(_) | Saved::Live => format!("the run still holds `{name}`, and the line that made it no longer checks"),
     }
 }
@@ -215,11 +228,15 @@ impl Checker<'_> {
         answer
     }
 
-    /// `statement`, one of a statement list's, checked inside its frame. At
-    /// the top of a file only a function declaration can be past.
+    /// `statement`, one of a statement list's, checked inside its frame. A
+    /// statement can be past only inside a function's body, a closure's or
+    /// a `listen`'s block (each walks in a return collector that is not a
+    /// walk's block); at the very top of a file only a function
+    /// declaration can be.
     pub(crate) fn check_statement_framed(&mut self, statement: &Statement, scope: crate::scope::ScopeId) {
+        let in_body = self.return_stack.iter().any(|collector| !collector.block);
         let at_file = self.return_stack.is_empty();
-        let may_be_past = !at_file || matches!(statement, Statement::Movement(m) if !m.listen_handler);
+        let may_be_past = in_body || (at_file && matches!(statement, Statement::Movement(m) if !m.listen_handler));
         let span = statement.span();
         self.in_frame(
             span,
@@ -228,10 +245,15 @@ impl Checker<'_> {
         );
     }
 
-    /// The block a `listen` declares (`handler`, spanned as the listen is),
-    /// walked inside its frame: past when its listen's start is.
-    pub(crate) fn in_listen_block<T>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> T) -> T {
-        self.in_frame(span, |resume, file| if resume.listed(&resume.past, file, span) { FrameKind::Past } else { FrameKind::Plain }, f)
+    /// The block `listen` declares, walked inside its frame: past when the
+    /// listen's start is. The frame spans the block's statements alone (the
+    /// parser spans the block as the whole listen), so nothing located in
+    /// the head or the parameter is ever inside it.
+    pub(crate) fn in_listen_block<T>(&mut self, listen: &MovementDeclaration, f: impl FnOnce(&mut Self) -> T) -> T {
+        let (Some(first), Some(last)) = (listen.body.first(), listen.body.last()) else { return f(self) };
+        let block = Span { start: first.span().start, end: last.span().end };
+        let at = listen.span;
+        self.in_frame(block, |resume, file| if resume.listed(&resume.past, file, at) { FrameKind::Past } else { FrameKind::Plain }, f)
     }
 
     /// A closure literal at `span`, walked inside its frame: live when the
@@ -265,16 +287,18 @@ impl Checker<'_> {
         }
         let reported = self.type_only == 0;
         if let Some(resume) = self.resume.as_mut() {
-            resume.holdings.push(Holding { id, saved, in_past, file, reported });
+            resume.holdings.push(Holding { id, saved, in_past, file, reported, changed: false });
         }
     }
 
     /// The types `inferred` set on `id`, as a held declaration takes them:
     /// a plain value's saved type, joined by `inferred` where its line can
-    /// run again. Where `inferred` is not a plain value's, it stands: that
-    /// is what a check without a resume holds the line to.
-    pub(crate) fn held_types(&self, id: SymbolId, inferred: SymbolTypes) -> SymbolTypes {
-        let Some(holding) = self.resume.as_ref().and_then(|r| r.holdings.iter().rev().find(|h| h.id == id)) else { return inferred };
+    /// run again. Where the two cannot be joined (`inferred` is not a plain
+    /// value's, or no union holds both), the declaration is noted changed
+    /// and refused after the walk: later code checked against `inferred`
+    /// alone would not hold for what the run holds.
+    pub(crate) fn held_types(&mut self, id: SymbolId, inferred: SymbolTypes) -> SymbolTypes {
+        let Some(holding) = self.resume.as_mut().and_then(|r| r.holdings.iter_mut().rev().find(|h| h.id == id)) else { return inferred };
         let Saved::Field(saved) = &holding.saved else { return inferred };
         if holding.in_past {
             return SymbolTypes { field: saved.clone(), ..SymbolTypes::default() };
@@ -287,20 +311,26 @@ impl Checker<'_> {
             && inferred.arm_returns.is_none()
             && inferred.arms_each_return.is_none();
         if !plain {
+            holding.changed = true;
             return inferred;
         }
         // An untyped side, saved or fresh, leaves the whole untyped.
         let (Some(saved), Some(fresh)) = (saved, &inferred.field) else { return SymbolTypes::default() };
         match value_union(&[saved.clone(), fresh.clone()]) {
             Some(ty) => SymbolTypes { field: Some(ty), ..SymbolTypes::default() },
-            None => inferred,
+            None => {
+                holding.changed = true;
+                inferred
+            }
         }
     }
 
     /// `MOV_RESUME_LOST_TYPE` for each held declaration of `file` (`None`
-    /// for every one left) that the program no longer types: the run holds
-    /// a value only the program's text could type. Raised after the walk,
-    /// so never marked past.
+    /// for every one left) that cannot be typed for what the run holds: its
+    /// line no longer types a value only the text could type, it now makes
+    /// a value its saved type cannot be joined with, or its saved types do
+    /// not read or do not agree. Raised after the walk, so never marked
+    /// past.
     pub(crate) fn report_lost_types(&mut self, file: Option<Option<&str>>) {
         let Some(resume) = self.resume.as_mut() else { return };
         let (mine, rest): (Vec<Holding>, Vec<Holding>) = std::mem::take(&mut resume.holdings).into_iter().partition(|h| file.is_none_or(|f| h.file.as_deref() == f));
@@ -309,12 +339,12 @@ impl Checker<'_> {
             let symbol = self.scopes.symbol(holding.id);
             let types = &symbol.types;
             let lost = match holding.saved {
-                Saved::Unreadable => true,
+                Saved::Unreadable | Saved::Disagreeing => true,
                 Saved::Live => types.pos.is_none() && types.field.is_none() && !types.is_record && !symbol.is_closure,
-                Saved::Field(_) => false,
+                Saved::Field(_) => holding.changed,
             };
             if lost {
-                let diagnostic = Diagnostic::error(crate::codes::RESUME_LOST_TYPE, lost_type_message(&symbol.name, &holding.saved), symbol.span);
+                let diagnostic = Diagnostic::error(crate::codes::RESUME_LOST_TYPE, lost_type_message(&symbol.name, &holding.saved, holding.changed), symbol.span);
                 if self.type_only == 0 {
                     self.diagnostics.push(diagnostic);
                 }
@@ -432,6 +462,96 @@ mod tests {
         assert_eq!(on_line(&found, 4), [true], "{found:#}");
         let file_level = answer("x = nosuch\n", Some(past(&[[3, 1]])));
         assert_eq!(on_line(&file_level, 3), [false], "no other file level statement is past: {file_level:#}");
+
+        // A diagnostic located in the head, raised while the block is
+        // walked, is still not past: the block's frame covers its
+        // statements alone, not the order its errors happen to come in.
+        let catalog = CatalogSnapshot::load(&CATALOG.replace("FILES", "{}")).unwrap();
+        let program = movement_parser::stmt::parse_program(&form_of_text(&format!("{HEAD}{source}")), false).unwrap();
+        let listen = program
+            .statements
+            .iter()
+            .find_map(|s| match s {
+                movement_parser::ast::Statement::Movement(m) if m.listen_handler => Some(m),
+                _ => None,
+            })
+            .expect("a listen's block");
+        let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::host::native::NativeZones };
+        let mut checker = crate::checker::Checker::new(&catalog, &options, false);
+        let view: ResumeView = serde_json::from_value(past(&[[3, 1]])).unwrap();
+        checker.resume = Some(Box::new(super::Resume::of(&view)));
+        let head = movement_parser::ast::Span { start: listen.span.start, end: listen.span.start };
+        let block = listen.body[0].span();
+        let raised = |span| crate::diagnostic::Diagnostic::error("MOV_TEST", "raised", span);
+        let marks = checker.in_listen_block(listen, |this| (this.marked(raised(head)).past, this.marked(raised(block)).past));
+        assert_eq!(marks, (false, true), "the head is not past, the block is");
+    }
+
+    /// A file level walk's block is at the top of the file: no statement in
+    /// it is past, whatever the view lists; inside a function it is.
+    #[test]
+    fn a_statement_in_a_file_level_walk_block_is_never_past() {
+        let file_level = answer("c-[co:Companies]-> {\n  x = nosuch\n}\n", Some(past(&[[4, 3]])));
+        assert_eq!(on_line(&file_level, 4), [false], "{file_level:#}");
+        let in_body = answer("function m() {\n  c-[co:Companies]-> {\n    x = nosuch\n  }\n}\n", Some(past(&[[5, 5]])));
+        assert_eq!(on_line(&in_body, 5), [true], "{in_body:#}");
+    }
+
+    /// Each `MOV_RESUME_LOST_TYPE` as `(line, past, message)`.
+    fn lost(answer: &Json) -> Vec<(usize, bool, String)> {
+        answer["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["code"] == crate::codes::RESUME_LOST_TYPE)
+            .map(|d| (d["span"]["start"]["line"].as_u64().unwrap() as usize, d.get("past") == Some(&json!(true)), d["message"].as_str().unwrap().to_string()))
+            .collect()
+    }
+
+    /// The written form of a record value with no position named.
+    fn record_field() -> Json {
+        json!({ "field": crate::types::Ty::Record(None).to_schema() })
+    }
+
+    #[test]
+    fn a_held_plain_value_whose_line_now_makes_a_record_refuses() {
+        let source = "function m() {\n  r = only(c-[:Companies]->)\n  return r\n}\n";
+        assert!(errors(&answer(source, None)).is_empty());
+        let found = answer(source, Some(json!({ "held": [held([4, 3], "r", json!([{ "field": "text" }]))] })));
+        let refused = lost(&found);
+        assert_eq!(refused.iter().map(|(line, past, _)| (*line, *past)).collect::<Vec<_>>(), [(4, false)], "{found:#}");
+        assert!(refused[0].2.contains("the run still holds `r` as text, and the line that made it now makes a different kind of value"), "{}", refused[0].2);
+    }
+
+    #[test]
+    fn saved_types_that_cannot_be_joined_refuse() {
+        let source = "function m() {\n  name = 1\n  return name\n}\n";
+        assert!(errors(&answer(source, None)).is_empty());
+        // The saved types cannot be joined with each other.
+        let saved = answer(source, Some(json!({ "held": [held([4, 3], "name", json!([{ "field": "text" }, record_field()]))] })));
+        assert_eq!(lost(&saved).iter().map(|(line, past, _)| (*line, *past)).collect::<Vec<_>>(), [(4, false)], "{saved:#}");
+        // The saved type cannot be joined with the one the line now gives.
+        let fresh = answer(source, Some(json!({ "held": [held([4, 3], "name", json!([record_field()]))] })));
+        assert_eq!(lost(&fresh).iter().map(|(line, past, _)| (*line, *past)).collect::<Vec<_>>(), [(4, false)], "{fresh:#}");
+    }
+
+    #[test]
+    fn a_declaration_saved_both_plain_and_live_refuses() {
+        let source = "function m() {\n  name = \"a\"\n  return name\n}\n";
+        let both = json!([held([4, 3], "name", json!([{ "field": "text" }, { "live": true }]))]);
+        let live = answer(source, Some(json!({ "held": both.clone() })));
+        assert_eq!(lost(&live).iter().map(|(line, past, _)| (*line, *past)).collect::<Vec<_>>(), [(4, false)], "its line runs again: {live:#}");
+        let mut view = past(&[[4, 3]]);
+        view["held"] = both;
+        let in_past = answer(source, Some(view));
+        assert_eq!(lost(&in_past).iter().map(|(line, past, _)| (*line, *past)).collect::<Vec<_>>(), [(4, false)], "its line is past: {in_past:#}");
+    }
+
+    #[test]
+    fn a_held_declaration_saved_with_no_types_refuses() {
+        let source = "function m() {\n  name = \"a\"\n  return name\n}\n";
+        let found = answer(source, Some(json!({ "held": [held([4, 3], "name", json!([]))] })));
+        assert_eq!(lost(&found).iter().map(|(line, past, _)| (*line, *past)).collect::<Vec<_>>(), [(4, false)], "{found:#}");
     }
 
     fn held(at: [usize; 2], name: &str, types: Json) -> Json {
@@ -510,8 +630,11 @@ mod tests {
         assert!(library.iter().any(|(m, past)| m.starts_with("\"lib/a\" line 5:") && !*past), "{library:#?}");
     }
 
-    /// Every example program answers the same with no resume view and with
-    /// an empty one, and no diagnostic says `past`.
+    /// Every example program, and a few that check clean against this
+    /// module's catalog (so the walk reaches past `connect`), answers
+    /// through the JSON entry with no `resume` exactly as `check_answer`
+    /// (the entry from before resumes) does; an empty view changes nothing
+    /// either; and no diagnostic says `past`.
     #[test]
     fn no_resume_view_changes_nothing() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -528,16 +651,31 @@ mod tests {
             }
         }
         assert!(!programs.is_empty(), "no example programs found");
-        let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+        let no_catalog = r#"{"adapters":{},"credentials":{},"plugins":{}}"#.to_string();
+        let mut cases: Vec<(String, String, String)> =
+            programs.iter().map(|path| (path.display().to_string(), std::fs::read_to_string(path).unwrap(), no_catalog.clone())).collect();
+        let clean = [
+            "function m() {\n  r = c-[:Companies]->\n  return r.Name\n}\n",
+            "function g(x: <text>) {\n  return x\n}\nfunction m() {\n  name = \"a\"\n  return g(name)\n}\n",
+            "function m() {\n  f = (n: <number>) => {\n    return n\n  }\n  return f(1)\n}\n",
+        ];
+        for source in clean {
+            let found = answer(source, None);
+            assert!(errors(&found).is_empty(), "{source} checks clean: {found:#}");
+            cases.push((source.to_string(), format!("{HEAD}{source}"), CATALOG.replace("FILES", "{}")));
+        }
         let empty = ResumeView::default();
-        for path in programs {
-            let source = std::fs::read_to_string(&path).unwrap();
-            let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        for (name, source, catalog_json) in cases {
+            let catalog = CatalogSnapshot::load(&catalog_json).unwrap();
+            let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::host::native::NativeZones };
-            let without = check_answer_with(&program, &catalog, options, Asked::default()).to_json().to_string();
-            let with = check_answer_with(&program, &catalog, options, Asked { resume: Some(&empty), ..Asked::default() }).to_json().to_string();
-            assert_eq!(without, with, "{}", path.display());
-            assert!(!without.contains("\"past\""), "{}", path.display());
+            let before = crate::answer::check_answer(&program, &catalog, options).to_json();
+            let without = crate::check_answer_json(&source, &catalog_json, options, Asked::default());
+            assert_eq!(without, before, "{name}: no `resume` answers as before");
+            let with_empty = check_answer_with(&program, &catalog, options, Asked { resume: Some(&empty), ..Asked::default() }).to_json();
+            assert_eq!(with_empty["diagnostics"], before["diagnostics"], "{name}: an empty view gives the same diagnostics");
+            assert_eq!(with_empty, before, "{name}: an empty view answers as before");
+            assert!(!before.to_string().contains("\"past\""), "{name}");
         }
     }
 }

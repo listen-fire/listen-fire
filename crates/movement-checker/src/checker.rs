@@ -949,7 +949,7 @@ impl<'c> Checker<'c> {
     /// block can be past (crate::resume_view).
     fn check_movement_body(&mut self, movement: &MovementDeclaration, body: ScopeId, what: String) -> Body {
         if movement.listen_handler {
-            return self.in_listen_block(movement.span, |this| this.check_body(&movement.body, body, what));
+            return self.in_listen_block(movement, |this| this.check_body(&movement.body, body, what));
         }
         self.check_body(&movement.body, body, what)
     }

@@ -52,15 +52,6 @@ impl Written {
             Written::Live => json!({ "live": true }),
         }
     }
-
-    /// The inverse of `to_json`; `None` for anything else.
-    pub fn from_json(written: &Json) -> Option<Written> {
-        if read_field(written).is_some() {
-            let field = written.get("field").cloned().unwrap_or(Json::Null);
-            return Some(Written::Field(field));
-        }
-        (written == &json!({ "live": true })).then_some(Written::Live)
-    }
 }
 
 /// Whether a node the program declares, by its symbol, is typed by the
