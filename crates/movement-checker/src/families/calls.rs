@@ -87,7 +87,7 @@ use crate::types::position::{ClosureParam, ClosureType, PlaneType, Position, Ret
 /// (`checkBuiltinArgs`). True when a closure was refused: the call then has
 /// no type, and no later rule reads it.
 pub fn check_call_operands(typing: &mut Typing, call: &Expression, function: &str, args: &[Expression], operands: &[Option<Ty>]) -> bool {
-    let Some(builtin) = lookup_builtin(function) else { return false };
+    let Some(builtin) = crate::types::stdlib::value_builtin(function) else { return false };
     if refuse_closure_operands(typing, builtin, call, args, operands) {
         return true;
     }
@@ -138,7 +138,7 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
         // The typed rewrite's refusal names the call that takes a list and
         // has the fix: one diagnostic, not two (nor the record or opaque
         // value rule's over what the list holds).
-        if param.list_respelled && exprs.get(index).is_some_and(|expr| crate::families::members::is_list_value(expr, ty.as_ref())) {
+        if exprs.get(index).is_some_and(|expr| left_to_the_rewrite(typing, param.respelled, expr, ty.as_ref())) {
             continue;
         }
         // A dict is read for its keys and values, whose shapes it carries: it
@@ -182,6 +182,17 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
                 builtin.describe()
             ),
         );
+    }
+}
+
+/// Whether the typed rewrite refuses `arg` handed to a parameter that
+/// leaves it `respelled`: the test it reads too (families::members).
+fn left_to_the_rewrite(typing: &Typing, respelled: crate::types::stdlib::Respelled, arg: &Expression, ty: Option<&Ty>) -> bool {
+    use crate::types::stdlib::Respelled;
+    match respelled {
+        Respelled::No => false,
+        Respelled::List => crate::families::members::is_list_value(arg, ty),
+        Respelled::NotText { .. } => crate::families::members::is_written_as_text(&crate::families::members::one_value(typing.env, arg, ty)),
     }
 }
 

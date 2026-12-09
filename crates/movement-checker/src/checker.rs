@@ -564,8 +564,45 @@ impl<'c> Checker<'c> {
             Statement::Collection(statement) => {
                 self.check_collection_op(&statement.collection, scope, None);
             }
-            Statement::Error(statement) => self.check_expr_slot(&statement.message, scope),
+            Statement::Error(statement) => self.check_fail_statement(statement, scope),
         }
+    }
+
+    /// The statement `fail(message)`: its message is held to text as the
+    /// expression `fail`'s is (`stdlib::FAIL`'s parameter): a value of
+    /// another type is refused once, with the call that writes it as text
+    /// (`typed_spelling::not_text`), and a JSON value by the opaque value
+    /// rule. The statement's slot is the message alone, so the fix's edits
+    /// go either side of it.
+    fn check_fail_statement(&mut self, statement: &movement_parser::ast::ErrorStatement, scope: ScopeId) {
+        let message = &statement.message;
+        let typed = self.check_expr_slot_as(message, scope, false);
+        // A bare name's slot is typed without its expression.
+        let Some(expr) = typed.expr.clone().or_else(|| expression_of_slot(message).ok()) else { return };
+        let one = crate::families::members::one_value(&self.typing_env(scope), &expr, typed.ty.as_ref());
+        if one == crate::families::members::OneValue::Json {
+            if let Some(json) = crate::families::values::json_opaque_message(typed.ty.as_ref(), "handed to ERROR") {
+                self.push(Diagnostic::error(crate::codes::JSON_OPAQUE, json, message.span));
+            }
+            return;
+        }
+        if !crate::families::members::is_written_as_text(&one) {
+            return;
+        }
+        let crate::types::stdlib::Respelled::NotText { joined_by } = crate::types::stdlib::FAIL.params[0].respelled else { return };
+        let callee = movement_parser::surface::table::spell(crate::types::stdlib::FAIL.name);
+        let raw = message.raw.trim();
+        // The slot is the message as written; a retired call in it is never
+        // printed (it has its own refusal).
+        let quoted = movement_parser::expr::parse_expression(raw).is_ok_and(|tree| !crate::families::typed_spelling::calls_retired(&tree));
+        let whole = |before: &str, after: &str| quoted.then(|| format!("{callee}({before}{raw}{after})"));
+        let (said, fix) = crate::families::typed_spelling::not_text(&callee, &one, joined_by, &whole);
+        let at = |loc: movement_parser::ast::Loc| Span { start: loc, end: loc };
+        let fix = fix.map(|(before, after, safe)| {
+            let edits = serde_json::json!([{ "span": at(message.span.start), "text": before }, { "span": at(message.span.end), "text": after }]);
+            if safe { serde_json::json!({ "edits": edits, "safe": true }) } else { serde_json::json!({ "edits": edits }) }
+        });
+        self.push(Diagnostic { fix, ..Diagnostic::error(crate::codes::BUILTIN_ARG_TYPE, said, statement.span) });
     }
 
     /// `checkRValue`: the right-hand side of a binding or a `return`.

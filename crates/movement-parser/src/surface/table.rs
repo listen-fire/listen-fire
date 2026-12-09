@@ -114,6 +114,7 @@ pub fn retired_message(row: &Spelling, written: &str) -> String {
 pub enum MemberType {
     Number,
     Text,
+    Boolean,
     Date,
     Datetime,
 }
@@ -124,6 +125,7 @@ impl MemberType {
         match self {
             MemberType::Number => "numbers",
             MemberType::Text => "text",
+            MemberType::Boolean => "booleans",
             MemberType::Date => "dates",
             MemberType::Datetime => "date and times",
         }
@@ -139,6 +141,7 @@ impl MemberType {
         match self {
             MemberType::Number => "a number",
             MemberType::Text => "text",
+            MemberType::Boolean => "a boolean",
             MemberType::Date => "a date",
             MemberType::Datetime => "a date and time",
         }
@@ -183,26 +186,94 @@ pub enum OverText {
     Ordered { descending: bool },
 }
 
+/// How a successor is written in the retired call's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Now {
+    /// The function of this canonical name (`NUMBER.SUM`; `spell` gives the
+    /// program's), over the arguments as written.
+    Function(&'static str),
+    /// The function of this canonical name, with these arguments written
+    /// after the one given: `Date.format(d, "YYYY-MM-DD")`.
+    FunctionThen(&'static str, &'static str),
+    /// The argument itself, the call dropped: text is its own text.
+    Itself,
+}
+
+impl Now {
+    /// The function it calls, by its canonical name.
+    pub fn function(self) -> Option<&'static str> {
+        match self {
+            Now::Function(f) | Now::FunctionThen(f, _) => Some(f),
+            Now::Itself => None,
+        }
+    }
+
+    /// What is written before and after the value it is given:
+    /// (`Number.toText(`, `)`), (`Date.format(`, `, "YYYY-MM-DD")`), or
+    /// nothing either side.
+    pub fn around(self) -> (String, String) {
+        match self {
+            Now::Function(f) => (format!("{}(", spell(f)), ")".into()),
+            Now::FunctionThen(f, then) => (format!("{}(", spell(f)), format!(", {then})")),
+            Now::Itself => (String::new(), String::new()),
+        }
+    }
+
+    /// It written over `value`, as written: `Number.toText(x)`,
+    /// `Date.format(x, "YYYY-MM-DD")`, `x`.
+    pub fn over(self, value: &str) -> String {
+        let (before, after) = self.around();
+        format!("{before}{value}{after}")
+    }
+
+    /// As a message names it: "`Number.sum`", "`Date.format(…,
+    /// "YYYY-MM-DD")`", "the value itself".
+    pub fn named(self) -> String {
+        match self {
+            Now::Itself => "the value itself".into(),
+            Now::Function(f) => format!("`{}`", spell(f)),
+            Now::FunctionThen(..) => format!("`{}`", self.over("…")),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Successor {
     pub members: MemberType,
-    /// Its canonical name (`NUMBER.SUM`): `spell` gives the program's.
-    pub now: &'static str,
+    pub now: Now,
     pub keeps: Keeps,
+}
+
+/// What a retired call reads: a list, for its members' type (`List.sum`),
+/// or one value, for its own (`Text.from`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    Members,
+    Value,
 }
 
 #[derive(Debug)]
 pub struct Retirement {
     /// The retired row's canonical name (`SUM`).
     pub canonical: &'static str,
+    pub reads: Reads,
     pub successors: &'static [Successor],
     pub over_text: OverText,
 }
 
 impl Retirement {
-    /// The successor for a list of `members`.
+    /// The successor for a list of `members`, or (`Reads::Value`) for one
+    /// value of that type.
     pub fn successor(&self, members: MemberType) -> Option<&'static Successor> {
         self.successors.iter().find(|s| s.members == members)
+    }
+
+    /// What it reads of `members`: "a list of numbers", or "a number".
+    fn of(&self, members: MemberType) -> String {
+        match self.reads {
+            Reads::Members => members.list(),
+            Reads::Value => members.one().to_string(),
+        }
     }
 
     /// "replaced by `Number.sum`, which takes a list of numbers"; with more
@@ -210,9 +281,9 @@ impl Retirement {
     /// numbers, `Date.earliest` for a list of dates or …".
     pub fn replaced_by(&self) -> String {
         let named = match self.successors {
-            [one] => format!("`{}`, which takes {}", spell(one.now), one.members.list()),
+            [one] => format!("{}, which takes {}", one.now.named(), self.of(one.members)),
             many => {
-                let each: Vec<String> = many.iter().map(|s| format!("`{}` for {}", spell(s.now), s.members.list())).collect();
+                let each: Vec<String> = many.iter().map(|s| format!("{} for {}", s.now.named(), self.of(s.members))).collect();
                 match each.split_last() {
                     Some((last, [])) => last.clone(),
                     Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
@@ -226,7 +297,7 @@ impl Retirement {
     /// Its successors by name alone: "`Number.sort`, `Text.sort`,
     /// `Date.sort` or `DateTime.sort`".
     pub fn named(&self) -> String {
-        let each: Vec<String> = self.successors.iter().map(|s| format!("`{}`", spell(s.now))).collect();
+        let each: Vec<String> = self.successors.iter().map(|s| s.now.named()).collect();
         match each.split_last() {
             Some((last, [])) => last.clone(),
             Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
@@ -247,44 +318,75 @@ impl Retirement {
 pub const RETIREMENTS: &[Retirement] = &[
     Retirement {
         canonical: "SUM",
-        successors: &[Successor { members: MemberType::Number, now: "NUMBER.SUM", keeps: Keeps::Always }],
+        reads: Reads::Members,
+        successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.SUM"), keeps: Keeps::Always }],
         over_text: OverText::Converted,
     },
     Retirement {
         canonical: "AVG",
-        successors: &[Successor { members: MemberType::Number, now: "NUMBER.AVERAGE", keeps: Keeps::UnlessAbsent { did: "counted it as 0, and in the divisor" } }],
+        reads: Reads::Members,
+        successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.AVERAGE"), keeps: Keeps::UnlessAbsent { did: "counted it as 0, and in the divisor" } }],
         over_text: OverText::Converted,
     },
     Retirement {
         canonical: "MIN",
+        reads: Reads::Members,
         successors: &[
-            Successor { members: MemberType::Number, now: "NUMBER.SMALLEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
-            Successor { members: MemberType::Date, now: "DATE.EARLIEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
-            Successor { members: MemberType::Datetime, now: "DATETIME.EARLIEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
+            Successor { members: MemberType::Number, now: Now::Function("NUMBER.SMALLEST"), keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
+            Successor { members: MemberType::Date, now: Now::Function("DATE.EARLIEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
+            Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.EARLIEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
         over_text: OverText::Ordered { descending: false },
     },
     Retirement {
         canonical: "MAX",
+        reads: Reads::Members,
         successors: &[
-            Successor { members: MemberType::Number, now: "NUMBER.LARGEST", keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
-            Successor { members: MemberType::Date, now: "DATE.LATEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
-            Successor { members: MemberType::Datetime, now: "DATETIME.LATEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
+            Successor { members: MemberType::Number, now: Now::Function("NUMBER.LARGEST"), keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
+            Successor { members: MemberType::Date, now: Now::Function("DATE.LATEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
+            Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.LATEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
         over_text: OverText::Ordered { descending: true },
     },
     Retirement {
         canonical: "SORT",
+        reads: Reads::Members,
         successors: &[
-            Successor { members: MemberType::Number, now: "NUMBER.SORT", keeps: Keeps::Always },
-            Successor { members: MemberType::Text, now: "TEXT.SORT", keeps: Keeps::Always },
-            Successor { members: MemberType::Date, now: "DATE.SORT", keeps: Keeps::Always },
-            Successor { members: MemberType::Datetime, now: "DATETIME.SORT", keeps: Keeps::Never { did: "compared them as text, which can order them differently" } },
+            Successor { members: MemberType::Number, now: Now::Function("NUMBER.SORT"), keeps: Keeps::Always },
+            Successor { members: MemberType::Text, now: Now::Function("TEXT.SORT"), keeps: Keeps::Always },
+            Successor { members: MemberType::Date, now: Now::Function("DATE.SORT"), keeps: Keeps::Always },
+            Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.SORT"), keeps: Keeps::Never { did: "compared them as text, which can order them differently" } },
         ],
         // Text has a successor of its own.
         over_text: OverText::Converted,
     },
+    Retirement {
+        canonical: "TOSTRING",
+        reads: Reads::Value,
+        successors: &[
+            Successor { members: MemberType::Text, now: Now::Itself, keeps: Keeps::Always },
+            Successor { members: MemberType::Number, now: Now::Function("NUMBER.TO_TEXT"), keeps: Keeps::Always },
+            Successor { members: MemberType::Boolean, now: Now::Function("BOOLEAN.TO_TEXT"), keeps: Keeps::Always },
+            Successor { members: MemberType::Date, now: Now::FunctionThen("DATE.FORMAT", "\"YYYY-MM-DD\""), keeps: Keeps::Always },
+            Successor {
+                members: MemberType::Datetime,
+                now: Now::Function("DATE.FORMAT_ISO"),
+                keeps: Keeps::Never { did: "kept the text as it was held, where `DateTime.toIso` writes it in UTC" },
+            },
+        ],
+        over_text: OverText::Converted,
+    },
 ];
+
+/// How one value of `of` is written as text: what the retired `Text.from`
+/// of it is now. The one place that says it (`Text.from`'s rewrite, and the
+/// remedy of every function that takes text and is given another type).
+/// Text is its own; a date is ten characters of ISO text, so its text is
+/// its `Date.format` with that pattern; a date and time's text in UTC is
+/// not the text it was held as (`Keeps::Never`).
+pub fn as_text(of: MemberType) -> &'static Successor {
+    RETIREMENTS.iter().find(|r| r.reads == Reads::Value).and_then(|r| r.successor(of)).expect("a text for one value of each type")
+}
 
 const NEVER_A_DATE: &str = "never answered a date";
 
@@ -296,8 +398,8 @@ pub fn sibling(function: &str, members: MemberType) -> Option<&'static str> {
     if TYPED_SORTS.iter().any(|s| s.plain.eq_ignore_ascii_case(function)) {
         return TYPED_SORTS.iter().find(|s| s.members == members).map(|s| s.plain);
     }
-    let family = RETIREMENTS.iter().find(|r| r.successors.iter().any(|s| s.now.eq_ignore_ascii_case(function)))?;
-    family.successor(members).map(|s| s.now)
+    let family = RETIREMENTS.iter().find(|r| r.successors.iter().any(|s| s.now.function().is_some_and(|f| f.eq_ignore_ascii_case(function))))?;
+    family.successor(members).and_then(|s| s.now.function())
 }
 
 /// What replaces the retired built-in the tree calls `canonical`, in any
@@ -410,7 +512,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("SPLIT", "Text.split", Same),
     row("CONCAT", "Text.concat", Same),
     row("JOIN", "Text.join", Same),
-    row("TOSTRING", "Text.from", Same),
+    retired("TOSTRING", "Text.from", Same),
     row("CHUNKS", "Text.chunks", Same),
     row("TEXT.REGEX_EXTRACT", "Text.regexExtract", Same),
     row("TEXT.SLUG", "Text.slug", Same),
@@ -822,8 +924,9 @@ mod tests {
             let retirement = retirement(row.canonical).unwrap_or_else(|| panic!("{} has no successors", row.canonical));
             assert!(!retirement.successors.is_empty(), "{}", row.canonical);
             for s in retirement.successors {
-                let now = by_canonical(s.now).unwrap_or_else(|| panic!("{} has no row", s.now));
-                assert!(!now.retired && !now.old_only, "{}", s.now);
+                let Some(function) = s.now.function() else { continue };
+                let now = by_canonical(function).unwrap_or_else(|| panic!("{function} has no row"));
+                assert!(!now.retired && !now.old_only, "{function}");
             }
         }
         for r in RETIREMENTS {
@@ -831,5 +934,19 @@ mod tests {
         }
         let sum = by_canonical("SUM").unwrap();
         assert_eq!(retired_message(sum, "List.sum"), "the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers");
+        let from = by_canonical("TOSTRING").unwrap();
+        assert_eq!(
+            retired_message(from, "Text.from"),
+            "the retired spelling `Text.from` is replaced by the value itself for text, `Number.toText` for a number, `Boolean.toText` for a boolean, `Date.format(…, \"YYYY-MM-DD\")` for a date or `DateTime.toIso` for a date and time"
+        );
+    }
+
+    /// One value of each type is written as text one way, which the retired
+    /// `Text.from` is rewritten to.
+    #[test]
+    fn each_type_is_written_as_text_one_way() {
+        let written: Vec<String> = [MemberType::Text, MemberType::Number, MemberType::Boolean, MemberType::Date, MemberType::Datetime].into_iter().map(|of| as_text(of).now.over("x")).collect();
+        assert_eq!(written, ["x", "Number.toText(x)", "Boolean.toText(x)", "Date.format(x, \"YYYY-MM-DD\")", "DateTime.toIso(x)"]);
+        assert_eq!(as_text(MemberType::Datetime).keeps.change("Text.from", false).is_some(), true);
     }
 }

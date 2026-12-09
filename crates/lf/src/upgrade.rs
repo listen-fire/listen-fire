@@ -791,6 +791,90 @@ mod tests {
 
     const NO_SYSTEMS: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
 
+    fn as_text(body: &str) -> String {
+        format!("function go(t: <text>, n: <number>, b: <boolean>, d: <date>, dt: <datetime>, ys: <text[]>) {{\n{body}\n}}\n")
+    }
+
+    /// The retired `Text.from` of a value whose type has a text of its own
+    /// is rewritten to it unasked, in every spelling of the old name, in as
+    /// many rounds as the spelling needs; the pin moves.
+    #[test]
+    fn text_from_of_a_number_is_rewritten_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let cases: [(&str, &str, usize); 9] = [
+            ("Text.from(n)", "Number.toText(n)", 1),
+            ("TOSTRING(n)", "Number.toText(n)", 1),
+            ("tostring(n)", "Number.toText(n)", 1),
+            ("ToString(n)", "Number.toText(n)", 1),
+            ("text.from(n)", "Number.toText(n)", 1),
+            ("TEXT.FROM(n)", "Number.toText(n)", 1),
+            ("Text.from(b)", "Boolean.toText(b)", 1),
+            ("Text.from(d)", "Date.format(d, \"YYYY-MM-DD\")", 1),
+            ("Text.from(t)", "t", 1),
+        ];
+        for (written, rewritten, passes) in cases {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}, all: {all}");
+                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+                assert_eq!(rounds(&source, &catalog, all), passes, "{written}");
+            }
+        }
+    }
+
+    /// Across CRLF line endings, characters of two UTF-16 units before the
+    /// call, two on one line, one inside another and a call over lines.
+    #[test]
+    fn text_from_is_rewritten_across_crlf_and_wide_characters() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Text.from(n), Text.from(Text.from(b))]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  return [s, f, u]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        let want = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Date.format(\r\n    d, \"YYYY-MM-DD\"\r\n  )\r\n  return [s, f, u]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        assert_eq!(upgraded.source, want);
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        let fail = as_text("  if (n > 1) {\r\n    fail(\"é😀\" == t ? n : 2)\r\n  }\r\n  return 1").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let fixed = upgrade_source(&fail, &catalog, false, "0.16.5");
+        assert_eq!(fixed.source, fail.replace("fail(\"é😀\" == t ? n : 2)", "fail(Number.toText(\"é😀\" == t ? n : 2))"));
+        assert!(fixed.remaining.is_empty(), "{:?}", fixed.remaining);
+    }
+
+    /// A date and time's text in UTC is not the text it was held as: the
+    /// rewrite waits for `--all`, and holds the pin until then.
+    #[test]
+    fn text_from_of_a_date_and_time_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = Text.from(dt)\n  return s");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, as_text("  s = DateTime.toIso(dt)\n  return s"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// A list given to `File.from` is joined by hand: nothing is rewritten
+    /// and the pin holds.
+    #[test]
+    fn file_from_of_a_list_is_left_for_the_author() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  f = File.from(ys, \"text\")\n  return f");
+        for all in [false, true] {
+            let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(left, ["File.from takes text, and this is a list: join it first — `File.from(Text.join(ys, \"\\n\"), \"text\")`"], "all: {all}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        }
+        // A number given to either is written as text unasked.
+        let source = as_text("  f = File.from(n, \"text\")\n  if (n > 1) {\n    fail(n)\n  }\n  return f");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, as_text("  f = File.from(Number.toText(n), \"text\")\n  if (n > 1) {\n    fail(Number.toText(n))\n  }\n  return f"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+    }
+
     fn folds(body: &str) -> String {
         format!("function go(t: <text>, ys: <text[]>) {{\n  xs = [1, 2]\n{body}\n}}\n")
     }

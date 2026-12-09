@@ -294,7 +294,7 @@ pub fn text_repair(have: &Ty, want: &Ty) -> String {
         return String::new();
     }
     match strip_absent(have) {
-        Ty::Number => " — write the text it should be: `TOSTRING(…)`".to_string(),
+        Ty::Number => " — write the text it should be: `NUMBER.TO_TEXT(…)`".to_string(),
         Ty::Boolean => format!(
             " — write the text it should be: `{}`",
             movement_parser::surface::phrase::spell_code("IF … THEN \"Yes\" ELSE \"No\" END")

@@ -250,7 +250,6 @@ fn namespaces() {
         ("Text.split(t, \",\")", "SPLIT(t, \",\")"),
         ("Text.concat(a, b)", "CONCAT(a, b)"),
         ("Text.join(xs, \", \")", "JOIN(xs, \", \")"),
-        ("Text.from(v)", "TOSTRING(v)"),
         ("Text.chunks(t, { size: 10, overlap: 2 })", "CHUNKS(t, { size: 10, overlap: 2 })"),
         ("Text.regexExtract(t, \"a+\")", "TEXT.REGEX_EXTRACT(t, \"a+\")"),
         ("Text.slug(t)", "TEXT.SLUG(t)"),
@@ -305,7 +304,7 @@ fn namespaces() {
     // A retired spelling still reads into the tree it named, so the checker
     // can type its argument; refused, with no rewrite the parser can know
     // (the checker writes the one its argument's type allows).
-    for (retired, canonical) in [("List.sum(xs)", "SUM(xs)"), ("List.avg(xs)", "AVG(xs)"), ("List.min(xs)", "MIN(xs)"), ("List.max(xs)", "MAX(xs)")] {
+    for (retired, canonical) in [("List.sum(xs)", "SUM(xs)"), ("List.avg(xs)", "AVG(xs)"), ("List.min(xs)", "MIN(xs)"), ("List.max(xs)", "MAX(xs)"), ("Text.from(v)", "TOSTRING(v)")] {
         assert_eq!(lowered(retired), lowered(canonical), "{retired} vs {canonical}");
         for written in [retired, canonical] {
             let found = findings(written);

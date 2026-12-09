@@ -22,10 +22,11 @@ use crate::families::members::Conversion;
 use crate::families::calls::{Callee, TreeAt, expression_children};
 use crate::scope::ScopeId;
 use crate::types::Typing;
-use crate::families::members::{MemberKind, Members};
+use crate::families::members::{MemberKind, Members, OneValue};
+use movement_parser::surface::table::MemberType;
 use crate::types::field::{Ty, strip_absent};
 use movement_parser::surface::canonical::SortArguments;
-use movement_parser::surface::table::{Retirement, Successor};
+use movement_parser::surface::table::{Now, Reads, Retirement, Successor};
 use crate::families::members::{WrittenKey, WrittenSort};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -35,6 +36,9 @@ pub enum ValueKind {
     Text,
     /// A number that is never absent.
     Number,
+    /// One value, as a function named for one type reads it
+    /// (`Reading::One`).
+    One(OneValue),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,6 +101,9 @@ pub enum Reading {
     /// (`ValueKind::List`). Untyped where the list or its members are; `None`
     /// where its members are no records, or have no such field.
     KeyOfEach,
+    /// One value, for its own type (`members::one_value`): what the retired
+    /// `Text.from` and a parameter that takes text read.
+    One,
 }
 
 /// What an operand is, where the checker can tell.
@@ -233,6 +240,9 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &m
         let Some(ValueKind::List(members)) = kind_of(list, Reading::Members { walk_values: false }) else { return None };
         return retired_fold(retirement, &members, &call, sort.as_ref());
     }
+    if let Some(found) = as_text_calls(e, Some(scope), (src, builtin), kind_of) {
+        return Some(found);
+    }
     let [arg] = args.as_slice() else { return None };
     if !name.text.eq_ignore_ascii_case("LENGTH") {
         return None;
@@ -336,7 +346,7 @@ fn round_with_places((found, at): (Found, At), (call, callee): (At, At), (number
 /// its arguments as the typed sorts take them (the parser's
 /// `sort_arguments`, an order and the older field key among them).
 fn retired_list<'e>(name: &str, args: &'e [movement_parser::tree::CallArg], src: &Utf16) -> Option<(&'static Retirement, &'e MExpr, Option<SortArguments<'e>>)> {
-    let retirement = movement_parser::surface::table::retirement(name).filter(|r| r.canonical.eq_ignore_ascii_case(name))?;
+    let retirement = movement_parser::surface::table::retirement(name).filter(|r| r.canonical.eq_ignore_ascii_case(name) && r.reads == Reads::Members)?;
     if name.eq_ignore_ascii_case("SORT") {
         let sort = movement_parser::surface::canonical::sort_arguments(args, src)?;
         return Some((retirement, sort.list, Some(sort)));
@@ -367,6 +377,9 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
         }
         let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
         return retired_fold(retirement, &members, &call, sort.as_ref());
+    }
+    if let Some(found) = as_text_calls(e, None, (src, builtin), kind_of) {
+        return Some(found);
     }
     match e {
         MExpr::Call { callee, args, at } if args.len() == 2 => {
@@ -426,6 +439,213 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
     }
 }
 
+// ── A value written as text ──
+//
+// The retired `Text.from(x)` is rewritten to `x`'s own type's text
+// (`table::as_text`); a function that takes text (`File.from`, `fail`)
+// given another value writes it as text first, with the same call. Each
+// fix is made of edits around the argument, never of its text (a call the
+// check hoisted out of the slot holds only its name there).
+
+/// A call's parentheses as written: just after its `(`, and its `)`.
+fn parentheses(src: &Utf16, callee: At, at: At) -> Option<(usize, usize)> {
+    let units = src.units();
+    let open = (callee.end..at.end).find(|&i| units[i] == u16::from(b'('))? + 1;
+    let close = at.end.checked_sub(1).filter(|&i| i >= open && units[i] == u16::from(b')'))?;
+    Some((open, close))
+}
+
+/// `text` (the call at `at`) with `edits` made, each an extent inside it.
+fn edited(src: &Utf16, at: At, edits: &[(At, &str)]) -> String {
+    let mut edits = edits.to_vec();
+    edits.sort_by_key(|(e, _)| std::cmp::Reverse(e.start));
+    let mut units = src.units()[at.start..at.end].to_vec();
+    for (e, text) in edits {
+        units.splice(e.start - at.start..e.end - at.start, text.encode_utf16());
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// The argument as written, for a message to print a call over: `None`
+/// where it cannot be quoted (`list_as_written`), or where it calls a
+/// retired spelling itself, which a message never offers (that call has
+/// its own refusal and fix).
+fn quotable(arg: &MExpr, src: &Utf16) -> Option<String> {
+    list_as_written(arg, src).filter(|_| !calls_retired(arg))
+}
+
+/// Whether `e` calls a retired spelling anywhere in it.
+pub fn calls_retired(e: &MExpr) -> bool {
+    let retired = matches!(e, MExpr::Call { callee, .. } if matches!(callee.as_ref(), MExpr::Name { name, .. } if movement_parser::surface::table::by_canonical(&name.text).is_some_and(|row| row.retired)));
+    retired || expression_children(e).into_iter().any(calls_retired)
+}
+
+/// An expression a call can be dropped from around and still read as it
+/// did: one that binds tighter than any operator.
+fn is_primary(e: &MExpr) -> bool {
+    matches!(e, MExpr::Literal { .. } | MExpr::String { .. } | MExpr::Name { .. } | MExpr::Special { .. } | MExpr::Paren { .. } | MExpr::List { .. } | MExpr::Map { .. } | MExpr::Member { .. } | MExpr::Index { .. } | MExpr::Call { .. } | MExpr::Path { .. })
+}
+
+/// The retired `Text.from(x)`, and a call whose parameter takes text given
+/// another value (`Param::respelled`): each judged by what the value is.
+/// `walk` is the scope inside walk brackets.
+fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+    let MExpr::Call { callee, args, at } = e else { return None };
+    let MExpr::Name { name, .. } = callee.as_ref() else { return None };
+    let one_of = |arg: &MExpr, kind_of: &mut KindOf<'_>| {
+        let typed = walk.and_then(|scope| read_off_hop(arg, scope));
+        match kind_of(typed.as_ref().unwrap_or(arg), Reading::One) {
+            Some(ValueKind::One(one)) => one,
+            _ => OneValue::Untyped,
+        }
+    };
+    if let Some(retirement) = movement_parser::surface::table::retirement(&name.text).filter(|r| r.reads == Reads::Value && r.canonical.eq_ignore_ascii_case(&name.text))
+        && let [arg] = args.as_slice()
+    {
+        let one = one_of(&arg.value, kind_of);
+        return retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some() });
+    }
+    if movement_parser::surface::table::by_canonical(&name.text).is_some_and(|row| row.retired) || !builtin(&name.text) {
+        return None;
+    }
+    let function = crate::types::stdlib::builtin_under(&name.text.to_ascii_uppercase()).or_else(|| crate::types::stdlib::builtin_under(&name.text))?;
+    let (index, joined_by) = function.params.iter().enumerate().find_map(|(i, p)| match p.respelled {
+        crate::types::stdlib::Respelled::NotText { joined_by } => Some((i, joined_by)),
+        _ => None,
+    })?;
+    let arg = &args.get(index)?.value;
+    let one = one_of(arg, kind_of);
+    if !crate::families::members::is_written_as_text(&one) {
+        return None;
+    }
+    let written = AsWritten { src, at: *at, callee: callee.at(), arg, in_brackets: walk.is_some() };
+    let start = if index == 0 { parentheses(src, callee.at(), *at).map(|(open, _)| open) } else { Some(arg.at().start).filter(|_| list_as_written(arg, src).is_some()) };
+    let callee_said = movement_parser::surface::table::spell(function.name);
+    let wrap = |before: &str, after: &str| {
+        let start = start?;
+        let end = arg.at().end;
+        Some(((At { start, end: start }, before.to_string()), (At { start: end, end }, after.to_string())))
+    };
+    let quoted = quotable(arg, src).is_some();
+    let whole = |before: &str, after: &str| {
+        let (b, a) = wrap(before, after)?;
+        quoted.then(|| edited(src, written.at, &[(b.0, &b.1), (a.0, &a.1)]))
+    };
+    let (message, fix) = not_text(&callee_said, &one, joined_by, &whole);
+    let fix = fix.and_then(|(before, after, safe)| {
+        let (b, a) = wrap(&before, &after)?;
+        Some(TypedFix { at: b.0, text: b.1, also: vec![movement_parser::surface::Edit { at: a.0, text: a.1 }], safe })
+    });
+    Some(TypedSpelling { found: Found::Misuse, at: *at, message, fix, replaces_arity_of: None })
+}
+
+/// A call as written, and its one argument.
+struct AsWritten<'a> {
+    src: &'a Utf16,
+    at: At,
+    callee: At,
+    arg: &'a MExpr,
+    in_brackets: bool,
+}
+
+/// The retired `Text.from(x)`, by what `x` is: where its type has a text
+/// (`table::as_text`), that, the call's parentheses kept where `x` is no
+/// primary expression; otherwise what is true of it, and for a value the
+/// checker cannot type the text of each type it may hold.
+fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) -> Option<TypedSpelling> {
+    let src = call.src;
+    let written = src.text(call.callee.start, call.callee.end);
+    let quoted = quotable(call.arg, src);
+    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None });
+    let OneValue::Of { of, may_be_absent } = *one else {
+        if *one == OneValue::Nothing {
+            return None;
+        }
+        let explained = crate::families::members::value_explained(one, quoted.as_deref());
+        return respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None);
+    };
+    let successor = retirement.successor(of)?;
+    let (open, close) = parentheses(src, call.callee, call.at)?;
+    let (head, tail) = (At { start: call.callee.start, end: open }, At { start: close, end: call.at.end });
+    let edits: Vec<(At, String)> = match successor.now {
+        Now::Function(f) => vec![(call.callee, movement_parser::surface::table::spell(f))],
+        // After the argument (its end is the call's even where the check
+        // hoisted it), so a call over lines closes as it was written.
+        Now::FunctionThen(f, then) => vec![(call.callee, movement_parser::surface::table::spell(f)), (At { start: call.arg.at().end, end: call.arg.at().end }, format!(", {then}"))],
+        // Its parentheses go too, where nothing around it reads it otherwise.
+        Now::Itself if is_primary(call.arg) || whole(src, call.at) => vec![(head, String::new()), (tail, String::new())],
+        Now::Itself => vec![(call.callee, String::new())],
+    };
+    let printed = quoted.as_ref().map(|_| edited(src, call.at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()));
+    let (mut message, mut safe) = successor_said(&written, &format!("of {}", of.one()), successor, may_be_absent, printed.as_deref());
+    // A field read alone inside walk brackets can be handed to the module
+    // that lists the records, which may compare it as the run does not; a
+    // call never is (`walks::is_pure_predicate`).
+    if call.in_brackets && successor.now == Now::Itself && safe {
+        message.push_str("; inside walk brackets the field alone may be filtered by the module itself, which can compare text otherwise, so `listen-fire upgrade --all` applies it");
+        safe = false;
+    }
+    let mut edits = edits.into_iter();
+    let (at, text) = edits.next()?;
+    let also = edits.map(|(at, text)| movement_parser::surface::Edit { at, text }).collect();
+    respell(message, Some(TypedFix { at, text, also, safe }))
+}
+
+/// What a message says of a value handed to `callee` (as the table spells
+/// it) where it takes text, and the fix where its type has a text (what
+/// goes before and after the value, and whether unasked): the same text the
+/// retired `Text.from` of it is now (`table::as_text`). `whole` writes the
+/// call with the value between two texts, `None` where it cannot be quoted.
+/// A list is joined by `joined_by` (its members written as text first), a
+/// record written out with `Json.stringify`.
+pub fn not_text(callee: &str, one: &OneValue, joined_by: &str, whole: &dyn Fn(&str, &str) -> Option<String>) -> (String, Option<(String, String, bool)>) {
+    let refused = format!("{callee} takes text, and this is {}", one.described());
+    let remedy = |what: &str, around: Option<(String, String)>| match around.and_then(|(before, after)| whole(&before, &after)) {
+        Some(call) => format!("{refused}: {what} — `{call}`"),
+        None => refused.clone(),
+    };
+    match one {
+        OneValue::Of { of, .. } => {
+            let successor = movement_parser::surface::table::as_text(*of);
+            let (before, after) = successor.now.around();
+            let change = successor.keeps.change(callee, false);
+            let message = match whole(&before, &after) {
+                Some(call) => format!("{refused}: write it as text first — `{call}`"),
+                None => format!("{refused}: write it as text first, with {}", successor.now.named()),
+            };
+            match change {
+                Some(change) => (format!("{message}; {change}"), Some((before, after, false))),
+                None => (message, Some((before, after, true))),
+            }
+        }
+        OneValue::List(members) => {
+            let join = movement_parser::surface::table::spell("JOIN");
+            let each = match members.kind {
+                MemberKind::Of(MemberType::Text) => Some(String::new()),
+                MemberKind::Of(of) if !members.walk_read => Some(movement_parser::surface::table::as_text(of).now.over("x")),
+                _ => None,
+            };
+            let around = each.map(|each| match each.is_empty() {
+                true => (format!("{join}("), format!(", {joined_by})")),
+                false => (format!("{join}(map("), format!(", (x) => {each}), {joined_by})")),
+            });
+            (remedy("join it first", around), None)
+        }
+        // `Json.stringify` writes out a dict, and a record only where the
+        // program spells its fields out (families::records): a record from
+        // a module is written out as a dict of the fields it should hold.
+        OneValue::Record { dict: true } => {
+            let stringify = movement_parser::surface::table::spell("TEXT.SERIALISE");
+            (remedy("write it out first", Some((format!("{stringify}("), ")".to_string()))), None)
+        }
+        OneValue::Record { dict: false } => {
+            let stringify = movement_parser::surface::table::spell("TEXT.SERIALISE");
+            (format!("{refused}: write out the fields it should hold first, with `{stringify}` of a dict of them"), None)
+        }
+        OneValue::Other(_) | OneValue::Json | OneValue::Nothing | OneValue::Untyped => (refused, None),
+    }
+}
+
 /// What a retired spelling is now where one successor takes what it reads
 /// (`of`: "of a list of numbers", "by a function that answers numbers"):
 /// the message, and whether the old call answered alike, so that its fix is
@@ -433,8 +653,12 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
 /// more than its name changes (`SORT(xs, DESC)`). Every retired spelling's
 /// rename is said here.
 pub fn successor_said(written: &str, of: &str, successor: &Successor, may_be_absent: bool, call: Option<&str>) -> (String, bool) {
-    let now = movement_parser::surface::table::spell(successor.now);
-    let said = format!("the retired spelling `{written}` {of} is written `{}`", call.unwrap_or(&now));
+    let now = match (call, successor.now) {
+        (Some(call), _) => format!("is written `{call}`"),
+        (None, Now::Itself) => format!("is {}", successor.now.named()),
+        (None, now) => format!("is written {}", now.named()),
+    };
+    let said = format!("the retired spelling `{written}` {of} {now}");
     match successor.keeps.change(written, may_be_absent) {
         Some(change) => (format!("{said}; {change}"), false),
         None => (said, true),
@@ -498,7 +722,7 @@ fn retired_fold(retirement: &Retirement, members: &Members, call: &Call<'_>, sor
         MemberKind::Other(_) | MemberKind::Unknown | MemberKind::Untyped => None,
     };
     if let Some(successor) = successor {
-        let now = movement_parser::surface::table::spell(successor.now);
+        let now = movement_parser::surface::table::spell(successor.now.function()?);
         let (fix, whole) = call.renamed(&now, sort.map_or(&[], |s| s.edits.as_slice()), true);
         let (message, safe) = successor_said(call.written, &format!("of {}", successor.members.list()), successor, members.may_be_absent, whole.as_deref());
         return respell(message, Some(TypedFix { safe, ..fix }));
@@ -506,7 +730,7 @@ fn retired_fold(retirement: &Retirement, members: &Members, call: &Call<'_>, sor
     // Each successor is offered over the list as written, with the
     // settings after it.
     let then = sort.and_then(|s| s.settings.clone());
-    let each: Vec<Conversion> = retirement.successors.iter().map(|s| Conversion { then: then.clone(), ..Conversion::to(s.members, Some(movement_parser::surface::table::spell(s.now))) }).collect();
+    let each: Vec<Conversion> = retirement.successors.iter().filter_map(|s| Some(Conversion { then: then.clone(), ..Conversion::to(s.members, Some(movement_parser::surface::table::spell(s.now.function()?))) })).collect();
     let explained = crate::families::members::explained(members, &each, call.list.as_deref(), retirement.over_text);
     respell(format!("the retired spelling `{}` is {}, and {explained}", call.written, retirement.replaced_by()), None)
 }
@@ -576,8 +800,9 @@ impl KeyWritten {
 /// key, with the key converted for each successor where the checker cannot
 /// type it (`written_sort`, where a remedy can be written).
 pub fn retired_by_key(retirement: &Retirement, answers: &Members, written: &str, by: KeyWritten, rewrite: impl FnOnce(&str) -> Rewrite, written_sort: Option<&WrittenSort<'_>>) -> (String, Option<KeyedFix>) {
+    // A sort's every successor is a function.
     let successor = match answers.kind {
-        MemberKind::Of(of) => retirement.successor(of),
+        MemberKind::Of(of) => retirement.successor(of).filter(|s| s.now.function().is_some()),
         _ => None,
     };
     let Some(successor) = successor else {
@@ -585,7 +810,7 @@ pub fn retired_by_key(retirement: &Retirement, answers: &Members, written: &str,
         let explained = crate::families::members::key_explained(answers, &takes, written_sort);
         return (format!("the retired spelling `{written}` is replaced by {}, the sort of what {} answers, and {explained}", retirement.named(), by.its()), None);
     };
-    let rewrite = rewrite(&movement_parser::surface::table::spell(successor.now));
+    let rewrite = rewrite(&movement_parser::surface::table::spell(successor.now.function().unwrap_or_default()));
     let call = match &rewrite {
         Rewrite::Whole(text) => Some(text.as_str()),
         Rewrite::Callee(_) | Rewrite::Unwritten => None,
@@ -648,6 +873,7 @@ impl Checker<'_> {
                     Reading::Members { walk_values } => members(walk_values),
                     // Read above, off a field read.
                     Reading::KeyOfEach => None,
+                    Reading::One => Some(ValueKind::One(crate::families::members::one_value(&env, &lowered, ty.as_ref()))),
                     // A length or a membership reads a list as a list, text as
                     // text; a round's places, a number that is never absent.
                     Reading::Value if matches!(ty, Some(Ty::Number)) => Some(ValueKind::Number),

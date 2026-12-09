@@ -176,14 +176,6 @@ urgent = Text.includes(Text.lower(msg.Subject), "urgent")
 big = Text.length(msg.Body) > 500
 ```
 
-### Text.from
-
-`Text.from(value)` → `text`, and `text | absent` when `value` may be absent (null in, null out) — the value's text form: a number, date, or boolean prints as its usual text; a record or list is refused (write a field off it instead).
-
-```
-label = Text.from(amount)
-```
-
 ### Text.split
 
 `Text.split(text, separator?)` → a list of text, always present (empty when the text is empty). Each piece is trimmed and empty pieces are dropped; `separator` defaults to `","`.
@@ -234,7 +226,7 @@ slug = Text.slug("Acme Corp Ltd.")   # "acme-corp-ltd"
 
 ### Text.pairs
 
-`Text.pairs(record, separator?)` → `text`, and `text | absent` when `record` may be absent — a record or a dict rendered as `key=value` pairs, keys in the order they were written (a dict literal's own order; a declared or extracted record's field order), joined by `separator` (default `" | "`). It takes a record from a walk or a name — `Text.pairs(e)` inside `deduped-[e:entries]-> { … }`, an extracted node, a `first(…)` answer — as well as a literal. Each value renders exactly as `${…}` interpolation would: absent is empty, a boolean is `true`/`false`, a number is `Text.from`'s form. A nested node or edge field is SKIPPED, not stringified — only scalar fields make it into the line. Refused on `<json>`: it looks keyed but the checker cannot see its keys, so name the fields into a dict first.
+`Text.pairs(record, separator?)` → `text`, and `text | absent` when `record` may be absent — a record or a dict rendered as `key=value` pairs, keys in the order they were written (a dict literal's own order; a declared or extracted record's field order), joined by `separator` (default `" | "`). It takes a record from a walk or a name — `Text.pairs(e)` inside `deduped-[e:entries]-> { … }`, an extracted node, a `first(…)` answer — as well as a literal. Each value renders exactly as `${…}` interpolation would: absent is empty, a boolean is `true`/`false`, a number is `Number.toText`'s form. A nested node or edge field is SKIPPED, not stringified — only scalar fields make it into the line. Refused on `<json>`: it looks keyed but the checker cannot see its keys, so name the fields into a dict first.
 
 Project A's composer posts one Slack line per candidate row:
 
@@ -668,7 +660,7 @@ lines = map(Text.sort(Dict.entries(by), (e) => e.key), (e) => "${e.key}: ${count
 
 ### File.from
 
-`File.from(content, "text")` → a `file` value, always present — turns a composed string into a text file for a file-typed field. The content is kept as written, line breaks preserved.
+`File.from(content, "text")` → a `file` value, always present — turns text into a text file for a file-typed field. The content is kept as written, line breaks preserved. It takes text: a number is written as text first (`File.from(Number.toText(n), "text")`), a list joined (`File.from(Text.join(lines, "\n"), "text")`).
 
 ```
 File: File.from(digest, "text")

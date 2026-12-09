@@ -17,7 +17,7 @@ const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":false,"constructionArgs"
   "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
 },"credentials":{},"plugins":{}}"#;
 
-const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>, jl: <json[]>, rows: <{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]>) {\n";
+const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>, jl: <json[]>, rows: <{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]>, flag: <boolean>, day: <date>, stamp: <datetime>, rec: <{ a: number }>) {\n";
 
 fn source(body: &str) -> String {
     format!("{HEAD}{body}\n  return 1\n}}\n")
@@ -170,7 +170,7 @@ fn a_member_that_may_be_absent_is_accepted_by_every_route() {
 #[test]
 fn every_fold_holds_its_members_to_numbers() {
     for (_, fold) in FOLDS {
-        for (arg, members) in [("bs", "boolean"), ("ds", "dates"), ("ls", "number[]"), ("rs", "{ ys: number[] }"), ("co-[o:Orders]->.Note", "text"), ("co-[o:Orders]->.Status", "text")] {
+        for (arg, members) in [("bs", "booleans"), ("ds", "dates"), ("ls", "number[]"), ("rs", "{ ys: number[] }"), ("co-[o:Orders]->.Note", "text"), ("co-[o:Orders]->.Status", "text")] {
             // No remedy where converting is no answer, nor where `map` cannot
             // take the list (a walk read for a field). The function of the
             // family that takes the list is named.
@@ -253,7 +253,7 @@ fn the_old_folds_are_refused_with_their_rewrite() {
     );
     assert_eq!(
         refused("  m = List.min(bs)").message,
-        "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and this list's members are boolean"
+        "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and this list's members are booleans"
     );
     let unknown = refused("  m = List.max(j.items)");
     assert!(unknown.fix.is_none());
@@ -363,6 +363,33 @@ fn no_message_offers_a_retired_name() {
             assert!(!d.message.contains("'SUM'") && !d.message.contains("'List.sum'"), "{d:?}");
         }
     }
+    // `Text.from` is refused by name and never offered: not in its own
+    // rewrite's call, nor in a remedy, nor where the value it is given
+    // calls it again.
+    assert!(by_canonical_retired("TOSTRING") && by_canonical_retired("tostring"));
+    for body in [
+        "  s = Text.from(n)",
+        "  s = Text.from(Text.from(n))",
+        "  s = TOSTRING(TOSTRING(t))",
+        "  s = Text.from(xs)",
+        "  s = Text.from(j)",
+        "  w = ai(\"a word\")\n  s = Text.from(w)",
+        "  f = File.from(Text.from(n) == \"1\", \"text\")",
+        "  f = File.from(2, \"text\")",
+        "  if (n > 1) {\n    fail(Text.from(2) == \"2\")\n  }",
+        "  s = co-[o:Orders WHERE Text.from(o.Amount) == \"5\"]->",
+    ] {
+        for d in check(body) {
+            assert!(!d.message.contains("Text.from(") && !d.message.contains("TOSTRING(") && !d.message.contains("tostring("), "{body}: {d:?}");
+        }
+    }
+    // The number's repair names its own function.
+    let found = errors("  s = co-[o:Orders]->.Note\n  r = s ?? n");
+    assert!(found.iter().all(|(_, m)| !m.contains("TOSTRING")), "{found:?}");
+}
+
+fn by_canonical_retired(name: &str) -> bool {
+    movement_parser::surface::table::by_canonical(name).is_some_and(|row| row.retired)
 }
 
 /// The lists every agreement and remedy test runs over.
@@ -792,7 +819,7 @@ fn a_list_of_the_other_date_type_names_the_sibling_that_takes_it() {
     // The number folds name the date function for dates, and nothing for
     // text, which no function of their family takes.
     assert!(errors("  d = Number.smallest(dts)")[0].1.ends_with("; `DateTime.earliest` takes such a list"));
-    assert!(errors("  d = Date.earliest(bs)")[0].1.ends_with("this list's members are boolean"));
+    assert!(errors("  d = Date.earliest(bs)")[0].1.ends_with("this list's members are booleans"));
     assert!(errors("  d = Number.sum(ds)")[0].1.ends_with("this list's members are dates"));
 }
 
@@ -933,7 +960,7 @@ fn typed_sorts_check_their_type() {
         errors("  s = first(Date.sort(rows, (r) => r.At)) ?? 0"),
         vec![("MOV_BUILTIN_ARG_TYPE", "Date.sort ranks the members by what its function answers, and it answers a date and time — write `DateTime.sort(rows, (r) => r.At)`".into())]
     );
-    assert_eq!(errors("  s = Number.sort(rows, (r) => r.Done)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers boolean".into())]);
+    assert_eq!(errors("  s = Number.sort(rows, (r) => r.Done)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers a boolean".into())]);
     assert_eq!(
         errors("  s = Number.sort(rows, (r) => j)"),
         vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers a JSON value: each is a structured value and nothing describes its shape, so it must be given a type before a sort can rank by it".into())]
@@ -954,7 +981,7 @@ fn typed_sorts_check_their_type() {
     assert_eq!(errors("  s = Number.sort(dts)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are date and times; `DateTime.sort` takes such a list".into())]);
     // Text the family has a sort for is named, not converted.
     assert_eq!(errors("  s = Number.sort(ys)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are text; `Text.sort` takes such a list".into())]);
-    assert_eq!(errors("  s = Number.sort(bs)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are boolean".into())]);
+    assert_eq!(errors("  s = Number.sort(bs)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are booleans".into())]);
     // Unknown members are converted, written out as text for a text sort.
     assert_eq!(
         errors("  s = Text.sort(j.items)"),
@@ -1213,7 +1240,7 @@ fn plain_sorts_are_respelled_by_their_members() {
     assert_eq!(message, format!("{replaced}, and this list's members are JSON values: each is a structured value and nothing describes its shape, so they must be given a type before a function can read them"));
     // Members no sort ranks by themselves.
     let (fixed, _, message) = respelled("  s = sort(bs)");
-    assert_eq!((fixed, message), (None, format!("{replaced}, and this list's members are boolean")));
+    assert_eq!((fixed, message), (None, format!("{replaced}, and this list's members are booleans")));
     assert_eq!(respelled("  s = sort(rows)").0, None);
     // A typed sort of members that are not its type says so (Task 5.4's
     // member rule), and no sort of a member that does not read is said to
@@ -1252,7 +1279,7 @@ fn a_keyed_sort_is_respelled_by_what_its_function_answers() {
     // A key no sort ranks by, a JSON key and one the checker cannot type:
     // what replaces it, and for the last the key converted for each.
     let replaced = "the retired spelling `sort` is replaced by `Number.sort`, `Text.sort`, `Date.sort` or `DateTime.sort`, the sort of what its function answers";
-    assert_eq!(respelled("  ranked = sort(rows, (r) => r.Done)"), (None, false, format!("{replaced}, and it answers boolean")));
+    assert_eq!(respelled("  ranked = sort(rows, (r) => r.Done)"), (None, false, format!("{replaced}, and it answers a boolean")));
     assert_eq!(
         respelled("  ranked = sort(rows, (r) => j)"),
         (None, false, format!("{replaced}, and it answers a JSON value: each is a structured value and nothing describes its shape, so it must be given a type before a sort can rank by it"))
@@ -1577,3 +1604,215 @@ fn a_typed_sort_of_one_value_or_of_a_walk_is_refused() {
     assert_eq!(codes("  s = Number.sort(co-[o:Orders]->, (r) => r.Amount)"), ["MOV_SORT_KEY_ON_WALK"]);
 }
 
+
+// ── A value written as text (0.17): `Text.from` retired, `File.from` and `fail` take text ──
+
+/// `body` with every fix the check offers made at once, as one pass of
+/// `listen-fire upgrade --all` makes them.
+fn all_applied(body: &str) -> String {
+    let source = source(body);
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let mut starts = vec![0usize];
+    starts.extend(units.iter().enumerate().filter(|(_, u)| **u == u16::from(b'\n')).map(|(i, _)| i + 1));
+    let offset = |at: &serde_json::Value| starts[at["line"].as_u64().unwrap() as usize - 1] + at["col"].as_u64().unwrap() as usize - 1;
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for d in check(body) {
+        for e in d.fix.as_ref().map_or(&Vec::new(), |f| f["edits"].as_array().unwrap()).clone() {
+            edits.push((offset(&e["span"]["start"]), offset(&e["span"]["end"]), e["text"].as_str().unwrap().to_string()));
+        }
+    }
+    edits.sort_by_key(|(from, to, _)| std::cmp::Reverse((*from, *to)));
+    let mut result = units;
+    for (from, to, text) in edits {
+        result.splice(from..to, text.encode_utf16());
+    }
+    let whole = String::from_utf16(&result).unwrap();
+    whole.strip_prefix(HEAD).and_then(|rest| rest.strip_suffix("\n  return 1\n}\n")).unwrap_or_else(|| panic!("{whole}")).to_string()
+}
+
+fn is_safe(d: &Diagnostic) -> bool {
+    d.fix.as_ref().is_some_and(|f| f.get("safe") == Some(&serde_json::Value::Bool(true)))
+}
+
+/// Each call a message prints between backquotes after "write", put in
+/// the program after `before`, checks clean.
+fn printed_calls_check_clean(message: &str, before: &str) -> usize {
+    let Some((_, printed)) = message.split_once(": write") else { return 0 };
+    let printed = printed.split("; the old call").next().unwrap();
+    let calls: Vec<&str> = printed.split('`').skip(1).step_by(2).collect();
+    for call in &calls {
+        let body = format!("{before}  s = {call}");
+        assert_eq!(errors(&body), vec![], "{message}\n{body}");
+    }
+    calls.len()
+}
+
+#[test]
+fn text_from_is_respelled_by_what_it_is_given() {
+    for (before, after, safe) in [
+        ("  s = Text.from(\"a\")", "  s = \"a\"", true),
+        ("  s = Text.from(t)", "  s = t", true),
+        ("  s = Text.from(2)", "  s = Number.toText(2)", true),
+        ("  s = Text.from(n)", "  s = Number.toText(n)", true),
+        ("  s = Text.from(true)", "  s = Boolean.toText(true)", true),
+        ("  s = Text.from(flag)", "  s = Boolean.toText(flag)", true),
+        ("  s = Text.from(@current_date)", "  s = Date.format(@current_date, \"YYYY-MM-DD\")", true),
+        ("  s = Text.from(day)", "  s = Date.format(day, \"YYYY-MM-DD\")", true),
+        ("  s = Text.from(@current_timestamp)", "  s = DateTime.toIso(@current_timestamp)", false),
+        ("  s = Text.from(stamp)", "  s = DateTime.toIso(stamp)", false),
+        // A nested call as the argument is left as it is written.
+        ("  s = Text.from(Number.sum(xs))", "  s = Number.toText(Number.sum(xs))", true),
+        ("  s = Text.from(Text.upper(t))", "  s = Text.upper(t)", true),
+        // Parentheses stay where an operator around the call would read the
+        // argument otherwise.
+        ("  s = Text.from(t ?? \"a\") == \"b\"", "  s = (t ?? \"a\") == \"b\"", true),
+        ("  s = Text.from(t ?? \"a\")", "  s = t ?? \"a\"", true),
+        // A multi-byte character before the call, and a call over lines.
+        ("  s = [\"é😀\", Text.from(n)]", "  s = [\"é😀\", Number.toText(n)]", true),
+        ("  s = Text.from(\n    n\n  )", "  s = Number.toText(\n    n\n  )", true),
+        ("  s = Text.from(\n    day\n  )", "  s = Date.format(\n    day, \"YYYY-MM-DD\"\n  )", true),
+    ] {
+        let d = refused(before);
+        assert_eq!(told(before).len(), 1, "{before}: one diagnostic");
+        assert_eq!(is_safe(&d), safe, "{before}: {d:?}");
+        assert_eq!(applied(before, &d), after, "{before}");
+        assert_eq!(errors(after), vec![], "{before}");
+    }
+    assert_eq!(refused("  s = Text.from(2)").message, "the retired spelling `Text.from` of a number is written `Number.toText(2)`");
+    assert_eq!(refused("  s = Text.from(t)").message, "the retired spelling `Text.from` of text is written `t`");
+    assert_eq!(refused("  s = Text.from(day)").message, "the retired spelling `Text.from` of a date is written `Date.format(day, \"YYYY-MM-DD\")`");
+    assert_eq!(
+        refused("  s = Text.from(stamp)").message,
+        "the retired spelling `Text.from` of a date and time is written `DateTime.toIso(stamp)`; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it"
+    );
+}
+
+#[test]
+fn a_text_from_of_a_value_that_may_be_absent_upgrades_clean() {
+    for (before, after) in [
+        ("  s = Text.from(Number.smallest(xs)) ?? \"\"", "  s = Number.toText(Number.smallest(xs)) ?? \"\""),
+        ("  s = Text.from(Date.earliest(ds)) ?? \"\"", "  s = Date.format(Date.earliest(ds), \"YYYY-MM-DD\") ?? \"\""),
+        ("  s = Text.from(Number.average(xs)) ?? \"\"", "  s = Number.toText(Number.average(xs)) ?? \"\""),
+    ] {
+        let d = refused(before);
+        assert!(is_safe(&d), "{before}: an absent value is absent both ways");
+        assert_eq!(applied(before, &d), after);
+        assert_eq!(errors(after), vec![], "{after}");
+    }
+    assert_eq!(type_of("  s = Text.from(Number.smallest(xs))", "s"), type_of("  s = Number.toText(Number.smallest(xs))", "s"));
+}
+
+/// Two on one line, and one inside another: each its own fix, made together.
+#[test]
+fn text_from_twice_and_nested_upgrade_together() {
+    for (before, after) in [
+        ("  s = [Text.from(n), Text.from(flag)]", "  s = [Number.toText(n), Boolean.toText(flag)]"),
+        ("  s = Text.from(Text.from(n))", "  s = Number.toText(n)"),
+        ("  s = Text.from(Text.from(Text.from(day)))", "  s = Date.format(day, \"YYYY-MM-DD\")"),
+        ("  s = map(xs, (x) => Text.from(x))", "  s = map(xs, (x) => Number.toText(x))"),
+    ] {
+        assert_eq!(all_applied(before), after, "{before}");
+        assert_eq!(errors(after), vec![], "{after}");
+    }
+}
+
+#[test]
+fn text_from_of_what_has_no_text_of_its_own_is_said_with_no_fix() {
+    let replaced = "the retired spelling `Text.from` is replaced by the value itself for text, `Number.toText` for a number, `Boolean.toText` for a boolean, `Date.format(…, \"YYYY-MM-DD\")` for a date or `DateTime.toIso` for a date and time";
+    for (body, what) in [
+        ("  s = Text.from(xs)", "this is a list"),
+        ("  s = Text.from(rec)", "this is a dict"),
+        ("  s = Text.from(only(co-[o:Orders]->))", "this is a record"),
+        ("  s = Text.from(n > 1 ? t : n)", "this is number | text"),
+    ] {
+        let found = told(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(found[0].message, format!("{replaced}, and {what}"), "{body}");
+        assert!(found[0].fix.is_none(), "{body}");
+    }
+    // A JSON value is given a type first: the opaque value rule says so too.
+    assert_eq!(codes("  s = Text.from(j)"), vec!["MOV_V5_SPELLING", "MOV_JSON_OPAQUE"]);
+    assert!(refused("  s = Text.from(j)").message.ends_with("and this is a JSON value: it is a plain value, a list or a record, so it must be given a type before a function can read it") || refused("  s = Text.from(j)").message.contains("must be given a type"));
+    // `ai`'s answer has no type: the text of each type it may hold.
+    let body = "  w = ai(\"a word\")\n  s = Text.from(w)";
+    let d = refused(body);
+    assert!(d.fix.is_none());
+    assert_eq!(
+        d.message,
+        format!("{replaced}, and the checker does not know what this value is: write `Number.toText(w)`, `Boolean.toText(w)`, `Date.format(w, \"YYYY-MM-DD\")` or `DateTime.toIso(w)` for what it holds, or `\"${{w}}\"`, which writes an absent value as empty text")
+    );
+    assert_eq!(printed_calls_check_clean(&d.message, "  w = ai(\"a word\")\n"), 5);
+}
+
+#[test]
+fn file_from_and_fail_take_text() {
+    for body in [
+        "  f = File.from(\"a\", \"text\")",
+        "  f = File.from(t, \"text\")",
+        "  f = File.from(only(co-[o:Orders]->.Status) ?? \"x\", \"text\")",
+        "  f = File.from(\"${n} items\", \"text\")",
+        "  s = Number.smallest(xs) ?? fail(\"none\")",
+        "  s = Number.smallest(xs) ?? fail(\"${n} none\")",
+        "  if (n > 1) {\n    fail(\"no\")\n  }",
+        "  if (n > 1) {\n    fail(t)\n  }",
+        "  w = ai(\"a word\")\n  if (n > 1) {\n    fail(w)\n  }",
+        "  w = ai(\"a word\")\n  f = File.from(w, \"text\")",
+    ] {
+        assert_eq!(errors(body), vec![], "{body}");
+    }
+    for (before, after, message, safe) in [
+        ("  f = File.from(2, \"text\")", "  f = File.from(Number.toText(2), \"text\")", "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(2), \"text\")`", true),
+        ("  f = File.from(day, \"text\")", "  f = File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")", "File.from takes text, and this is a date: write it as text first — `File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")`", true),
+        ("  s = Number.smallest(xs) ?? fail(2)", "  s = Number.smallest(xs) ?? fail(Number.toText(2))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(2))`", true),
+        ("  s = map(xs, (x) => x > 1 ? x : fail(x))", "  s = map(xs, (x) => x > 1 ? x : fail(Number.toText(x)))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(x))`", true),
+        ("  if (n > 1) {\n    fail(n)\n  }", "  if (n > 1) {\n    fail(Number.toText(n))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(n))`", true),
+        ("  if (n > 1) {\n    fail(flag)\n  }", "  if (n > 1) {\n    fail(Boolean.toText(flag))\n  }", "fail takes text, and this is a boolean: write it as text first — `fail(Boolean.toText(flag))`", true),
+        (
+            "  if (n > 1) {\n    fail(stamp)\n  }",
+            "  if (n > 1) {\n    fail(DateTime.toIso(stamp))\n  }",
+            "fail takes text, and this is a date and time: write it as text first — `fail(DateTime.toIso(stamp))`; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it",
+            false,
+        ),
+        ("  if (n > 1) {\n    fail(Number.smallest(xs))\n  }", "  if (n > 1) {\n    fail(Number.toText(Number.smallest(xs)))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(Number.smallest(xs)))`", true),
+    ] {
+        let found = told(before);
+        assert_eq!(found.len(), 1, "{before}: {found:#?}");
+        let d = &found[0];
+        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message), "{before}");
+        assert_eq!(is_safe(d), safe, "{before}");
+        assert_eq!(applied(before, d), after, "{before}");
+        // `DateTime.toIso` is declared to answer a date until Task 6.5 makes
+        // it text: its rewrite (applied only with `--all`) is refused until then.
+        if after.contains("DateTime.toIso") {
+            assert_eq!(codes(after), vec!["MOV_BUILTIN_ARG_TYPE"], "{after}");
+            continue;
+        }
+        assert_eq!(errors(after), vec![], "{after}");
+    }
+    for (body, message) in [
+        ("  f = File.from(ys, \"text\")", "File.from takes text, and this is a list: join it first — `File.from(Text.join(ys, \"\\n\"), \"text\")`"),
+        ("  f = File.from(xs, \"text\")", "File.from takes text, and this is a list: join it first — `File.from(Text.join(map(xs, (x) => Number.toText(x)), \"\\n\"), \"text\")`"),
+        ("  f = File.from(rec, \"text\")", "File.from takes text, and this is a dict: write it out first — `File.from(Json.stringify(rec), \"text\")`"),
+        ("  f = File.from(only(co-[o:Orders]->), \"text\")", "File.from takes text, and this is a record: write out the fields it should hold first, with `Json.stringify` of a dict of them"),
+        ("  f = File.from({ a: 1 }, \"text\")", "File.from takes text, and this is a dict: write it out first — `File.from(Json.stringify({ a: 1 }), \"text\")`"),
+        ("  f = File.from(n > 1 ? t : n, \"text\")", "File.from takes text, and this is number | text"),
+        ("  f = File.from(rs, \"text\")", "File.from takes text, and this is a list"),
+        ("  if (n > 1) {\n    fail(ys)\n  }", "fail takes text, and this is a list: join it first — `fail(Text.join(ys, \", \"))`"),
+        ("  if (n > 1) {\n    fail(rec)\n  }", "fail takes text, and this is a dict: write it out first — `fail(Json.stringify(rec))`"),
+        ("  s = Number.smallest(xs) ?? fail(ds)", "fail takes text, and this is a list: join it first — `fail(Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \"))`"),
+    ] {
+        let found = told(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!((found[0].code.as_str(), found[0].message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message), "{body}");
+        assert!(found[0].fix.is_none(), "{body}");
+        if let Some((_, call)) = message.rsplit_once(" — `") {
+            let call = call.trim_end_matches('`');
+            let check = if call.starts_with("fail(") { format!("  if (n > 1) {{\n    {call}\n  }}") } else { format!("  f = {call}") };
+            assert_eq!(errors(&check), vec![], "{check}");
+        }
+    }
+    // A JSON value is the opaque value rule's, in both forms of `fail`.
+    for body in ["  f = File.from(j, \"text\")", "  s = Number.smallest(xs) ?? fail(j)", "  if (n > 1) {\n    fail(j)\n  }"] {
+        assert_eq!(codes(body), vec!["MOV_JSON_OPAQUE"], "{body}");
+    }
+}

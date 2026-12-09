@@ -28,7 +28,7 @@ const MAY_BE_ABSENT: &[(&str, &str)] = &[
     ("Text.trim(i.Note)", "\"m\""),
     ("Text.lower(i.Note)", "\"m\""),
     ("Text.upper(i.Note)", "\"m\""),
-    ("Text.from(i.Day)", "\"m\""),
+    ("Date.format(i.Day, \"YYYY-MM-DD\")", "\"m\""),
     ("Text.slug(i.Note)", "\"m\""),
     ("Text.regexExtract(i.Text, \"(\\\\d+)\")", "\"m\""),
     ("Currency.codeFromFigure(i.Text)", "\"m\""),
@@ -48,7 +48,7 @@ const MAY_BE_ABSENT: &[(&str, &str)] = &[
 const ALWAYS_THERE: &[(&str, &str)] = &[
     ("Text.trim(i.Text)", "\"m\""),
     ("Text.upper(i.Text)", "\"m\""),
-    ("Text.from(i.At)", "\"m\""),
+    ("Boolean.toText(i.Text == \"a\")", "\"m\""),
     ("Text.slug(i.Text)", "\"m\""),
     ("Date.from(i.At)", "Date.today(\"UTC\")"),
     ("DateTime.from(Date.today(\"UTC\"))", "i.At"),

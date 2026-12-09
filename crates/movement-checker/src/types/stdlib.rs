@@ -82,10 +82,22 @@ pub struct Param {
     pub name: &'static str,
     pub ty: ParamType,
     pub arity: Arity,
-    /// A list handed here is the typed rewrite's to refuse, which names the
-    /// call that takes one (`Text.length(xs)` is `count(xs)`): the argument
-    /// check says nothing of it, so the call draws one diagnostic.
-    pub list_respelled: bool,
+    /// What handed here is the typed rewrite's to refuse, with the call
+    /// that takes it: the argument check says nothing of it, so the call
+    /// draws one diagnostic.
+    pub respelled: Respelled,
+}
+
+/// What a parameter leaves to the typed rewrite (families::typed_spelling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Respelled {
+    No,
+    /// A list (`Text.length(xs)` is `count(xs)`: `members::is_list_value`).
+    List,
+    /// Any value that is not text (`members::is_written_as_text`): the
+    /// rewrite writes it as text first (`fail(Number.toText(n))`), a list
+    /// joined by `joined_by` as the call's remedy prints it.
+    NotText { joined_by: &'static str },
 }
 
 /// What a built-in returns: a fixed type, or one derived from its arguments.
@@ -186,17 +198,21 @@ impl Builtin {
 }
 
 const fn p(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::One, list_respelled: false }
+    Param { name, ty, arity: Arity::One, respelled: Respelled::No }
 }
 const fn opt(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::Optional, list_respelled: false }
+    Param { name, ty, arity: Arity::Optional, respelled: Respelled::No }
 }
 const fn rest(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::Rest, list_respelled: false }
+    Param { name, ty, arity: Arity::Rest, respelled: Respelled::No }
 }
-/// Text whose list is respelled (`Param::list_respelled`).
+/// Text whose list is respelled (`Respelled::List`).
 const fn text_not_list(name: &'static str) -> Param {
-    Param { name, ty: ParamType::Text, arity: Arity::One, list_respelled: true }
+    Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::List }
+}
+/// Text, any other value respelled as text (`Respelled::NotText`).
+const fn text_only(name: &'static str, joined_by: &'static str) -> Param {
+    Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::NotText { joined_by } }
 }
 
 use ParamType as T;
@@ -228,7 +244,9 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("ROUND", [p("number", T::Number)], R::Number, "a number rounded to a whole one"),
     b!("FLOOR", [p("number", T::Number)], R::Number, "a number rounded down"),
     b!("CEIL", [p("number", T::Number)], R::Number, "a number rounded up"),
-    b!("TOSTRING", [p("value", T::Scalar)], R::Text, "a value written as text"),
+    // Retired: every value the checker knows is the typed rewrite's, which
+    // writes it as its type's own text (`table::as_text`).
+    b!("TOSTRING", [Param { respelled: Respelled::NotText { joined_by: ", " }, ..p("value", T::Scalar) }], R::Text, "RETIRED — a value written as text (a number is NUMBER.TO_TEXT's, a boolean BOOLEAN.TO_TEXT's)"),
     b!("TONUMBER", [p("value", T::Scalar)], R::Number, "a value read as a number"),
     b!("MULTI", [rest("values", T::Any)], R::Derived, "the present arguments as one list, lists flattened one level"),
     b!("SPLIT", [p("text", T::Text), opt("separator", T::Text)], R::ListOfText, "text cut into its trimmed, non-empty parts"),
@@ -253,7 +271,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("EXTRACT_VALUE", [rest("values", T::Any)], R::Derived, "RETIRED — a scalar extracted by a model", effects: AI_ROW),
     b!("AT", [p("collection", T::Any), p("index", T::Any)], R::Derived, "a list's member by position, or a dict's by key"),
     b!("SORT", [p("collection", T::Any), opt("key", T::Any), opt("direction", T::Any)], R::Derived, "the members in order"),
-    b!("FILE", [p("content", T::Any), p("type", T::Text)], R::File, "content rendered as a file — FILE(content, \"pdf\" | \"text\")"),
+    b!("FILE", [text_only("content", "\"\\n\""), p("type", T::Text)], R::File, "content rendered as a file — FILE(content, \"pdf\" | \"text\")"),
     b!("READ", [p("file", T::File)], R::Text, "a file's text", effects: reads(&["files"])),
     b!("CHUNKS", [p("text", T::Text), p("options", T::Options)], R::Derived, "text cut into pieces — CHUNKS(text, { size | entities, overlap })"),
     b!("EXISTS", [p("walk", T::Any)], R::Boolean, "whether a walk lands anywhere"),
@@ -307,7 +325,16 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
 
 /// `fail("…")` inside an expression: its canonical call is `ERROR(…)`, the
 /// statement's word — no member of the library (`builtin_under`).
-pub static FAIL: Builtin = b!("ERROR", [p("message", T::Scalar)], R::Never, "fails the run with the message; never returns");
+pub static FAIL: Builtin = b!("ERROR", [text_only("message", "\", \"")], R::Never, "fails the run with the message; never returns");
+
+/// The built-in a call in a value names: the library's, or `fail`'s, whose
+/// message is held to its parameter as any argument is.
+pub fn value_builtin(name: &str) -> Option<&'static Builtin> {
+    if name.eq_ignore_ascii_case(FAIL.name) {
+        return Some(&FAIL);
+    }
+    lookup_builtin(name)
+}
 
 /// `sort(xs, f, settings)` by a function key: the tree calls it
 /// `SORTBY(xs, settings, f)` (movement_parser::surface::table::SORT_BY), a

@@ -78,6 +78,112 @@ pub fn is_list_value(arg: &Expression, ty: Option<&Ty>) -> bool {
     }
 }
 
+/// What one value is, as a function named for one type reads it: the
+/// single value reading beside `members_of`'s, through the same member
+/// classification (`member_of`), so a value and a list's members are never
+/// read two ways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OneValue {
+    /// Of one type the table names, and whether it may be absent.
+    Of { of: MemberType, may_be_absent: bool },
+    /// A list (`is_list_value`), and what its members are.
+    List(Members),
+    /// A record, a held record, or (`dict`) a dict.
+    Record { dict: bool },
+    /// Known, and none of these (a union of two types, a file): its type
+    /// as a message spells it.
+    Other(String),
+    /// A JSON value, or one that may be: the opaque value rule's
+    /// (MOV_JSON_OPAQUE), not converted.
+    Json,
+    /// Never present (`null`).
+    Nothing,
+    /// The checker could not type it.
+    Untyped,
+}
+
+impl OneValue {
+    /// As a message says it is: "a number", "a list", "text | number".
+    pub fn described(&self) -> String {
+        match self {
+            OneValue::Of { of, .. } => of.one().to_string(),
+            OneValue::List(_) => "a list".into(),
+            OneValue::Record { dict: false } => "a record".into(),
+            OneValue::Record { dict: true } => "a dict".into(),
+            OneValue::Other(spelled) => spelled.clone(),
+            OneValue::Json => "a JSON value".into(),
+            OneValue::Nothing => "absent".into(),
+            OneValue::Untyped => "a value the checker cannot type".into(),
+        }
+    }
+}
+
+/// What `arg` is as one value, `ty` its type.
+pub fn one_value(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>) -> OneValue {
+    if is_list_value(arg, ty) {
+        return OneValue::List(members_of(env, arg, ty, false).unwrap_or(Members { kind: MemberKind::Untyped, may_be_absent: false, walk_read: false }));
+    }
+    let Some(ty) = ty else { return OneValue::Untyped };
+    let ty = unbranded(ty);
+    match strip_absent(&ty) {
+        Ty::Record(_) | Ty::HeldRecord(_) => return OneValue::Record { dict: false },
+        Ty::Dict { .. } => return OneValue::Record { dict: true },
+        _ => {}
+    }
+    let one = of_member(&ty);
+    match one.kind {
+        MemberKind::Of(of) => OneValue::Of { of, may_be_absent: one.may_be_absent },
+        MemberKind::Other(spelled) => OneValue::Other(spelled),
+        MemberKind::Unknown => OneValue::Json,
+        MemberKind::Nothing => OneValue::Nothing,
+        MemberKind::Untyped => OneValue::Untyped,
+    }
+}
+
+/// Whether a parameter that takes text (`File.from`'s content, `fail`'s
+/// message) leaves `arg` to the typed rewrite, which refuses it with the
+/// call that writes it as text: any value the checker knows that is not
+/// text, short of JSON (the opaque value rule's) and of a value never
+/// present. The one test of it, which the call's argument check and the
+/// typed rewrite both read, so a call draws one diagnostic.
+pub fn is_written_as_text(one: &OneValue) -> bool {
+    match one {
+        OneValue::Of { of, .. } => *of != MemberType::Text,
+        OneValue::List(_) | OneValue::Record { .. } | OneValue::Other(_) => true,
+        OneValue::Json | OneValue::Nothing | OneValue::Untyped => false,
+    }
+}
+
+/// What a message says of one value a function named for its type cannot
+/// take (the retired `Text.from` of it): what it is, and for a value the
+/// checker cannot type, the text of each type it may hold
+/// (`table::as_text`), written over `value` as the author wrote it where it
+/// can be quoted.
+pub fn value_explained(one: &OneValue, value: Option<&str>) -> String {
+    use movement_parser::surface::table::as_text;
+    match one {
+        OneValue::Json => format!("this is a JSON value: it is {JSON_SHAPELESS}, so it must be given a type before a function can read it"),
+        OneValue::Untyped => {
+            let what = "the checker does not know what this value is";
+            let each: Vec<String> = [MemberType::Number, MemberType::Boolean, MemberType::Date, MemberType::Datetime]
+                .into_iter()
+                .map(|of| as_text(of).now)
+                .map(|now| match value {
+                    Some(value) => format!("`{}`", now.over(value)),
+                    None => now.named(),
+                })
+                .collect();
+            let (last, rest) = each.split_last().expect("four types");
+            let named = format!("{} or {last}", rest.join(", "));
+            match value.filter(|v| !v.contains('"')) {
+                Some(value) => format!("{what}: write {named} for what it holds, or `\"${{{value}}}\"`, which writes an absent value as empty text"),
+                None => format!("{what}: write it with {named} for what it holds"),
+            }
+        }
+        other => format!("this is {}", other.described()),
+    }
+}
+
 /// One member's type, read for what the folds take.
 fn of_member(member: &Ty) -> Members {
     let member = unbranded(member);
@@ -85,6 +191,7 @@ fn of_member(member: &Ty) -> Members {
     let kind = match strip_absent(&member) {
         Ty::Absent | Ty::Never => MemberKind::Nothing,
         Ty::Number => MemberKind::Of(MemberType::Number),
+        Ty::Boolean => MemberKind::Of(MemberType::Boolean),
         Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => MemberKind::Of(MemberType::Text),
         Ty::Date => MemberKind::Of(MemberType::Date),
         Ty::Datetime => MemberKind::Of(MemberType::Datetime),
@@ -101,7 +208,7 @@ fn of_member(member: &Ty) -> Members {
             return Members { kind, may_be_absent: absent, walk_read: false };
         }
         Ty::Json => MemberKind::Unknown,
-        other @ (Ty::Boolean | Ty::File | Ty::List { .. } | Ty::Tuple { .. } | Ty::Dict { .. } | Ty::Record(_) | Ty::HeldRecord(_) | Ty::MaybeAbsent(_) | Ty::Branded { .. }) => {
+        other @ (Ty::File | Ty::List { .. } | Ty::Tuple { .. } | Ty::Dict { .. } | Ty::Record(_) | Ty::HeldRecord(_) | Ty::MaybeAbsent(_) | Ty::Branded { .. }) => {
             MemberKind::Other(spell_type(other))
         }
     };
@@ -193,7 +300,9 @@ fn parse_of(takes: MemberType) -> Option<&'static str> {
         MemberType::Number => Some("Number.parse"),
         MemberType::Date => Some("Date.parse"),
         MemberType::Datetime => Some("DateTime.parse"),
-        MemberType::Text => None,
+        // No function reads a value as a boolean, and no list of one type
+        // takes booleans: no conversion is offered.
+        MemberType::Text | MemberType::Boolean => None,
     }
 }
 
