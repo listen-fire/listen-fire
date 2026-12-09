@@ -50,10 +50,10 @@ fn length_and_exists_of_a_list_rewrite_to_count_marked_safe() {
         .filter_map(|d| d.fix)
         .filter_map(|fix| {
             let text: String = fix["edits"].as_array()?.iter().filter_map(|e| e["text"].as_str()).collect();
-            text.starts_with("count(").then(|| (text, fix["safe"].as_bool() == Some(true)))
+            text.starts_with("count").then(|| (text, fix["safe"].as_bool() == Some(true)))
         })
         .collect();
-    assert_eq!(fixes, vec![("count(xs)".to_string(), true), ("count(xs) > 0".to_string(), true)]);
+    assert_eq!(fixes, vec![("count".to_string(), true), ("count(xs) > 0".to_string(), true)]);
 }
 
 #[test]

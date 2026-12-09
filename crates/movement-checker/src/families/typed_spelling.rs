@@ -242,12 +242,58 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &m
     if !is_list(kind_of(typed.as_ref().unwrap_or(arg), Reading::Value)) {
         return None;
     }
-    let fix = Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), also: Vec::new(), safe: false });
-    Some(if written == "Text.length" {
-        TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix, replaces_arity_of: None }
-    } else {
-        TypedSpelling { found: Found::Respell, at: callee.at(), message: format!("inside walk brackets `{written}` of a list is written `count(xs)`, as it is outside them"), fix, replaces_arity_of: None }
-    })
+    Some(list_length(&Length { at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) }, Place::InBrackets))
+}
+
+/// `Text.length(xs)` of a list, or an older spelling of a length (`LENGTH`)
+/// of one: its call, its callee as written, and the list as written (`None`
+/// where it cannot be quoted: a call the check hoisted out of the slot).
+struct Length<'l> {
+    at: At,
+    callee: At,
+    written: &'l str,
+    list: Option<String>,
+}
+
+enum Place {
+    Outside,
+    InBrackets,
+}
+
+/// The refusal of a list's length written as text's, and its remedy: the
+/// callee becomes `count`, the argument left as it is written (so the call
+/// printed is the author's own). `count` is a fold, which a walk's brackets
+/// do not push to a host, so inside them the fix is the author's to take; an
+/// older spelling there is the parser's finding at its name alone (a walk
+/// word), outside at the whole call.
+fn list_length(length: &Length<'_>, place: Place) -> TypedSpelling {
+    let Length { at, callee, written, list } = length;
+    let (at, callee) = (*at, *callee);
+    let fix = |safe| Some(TypedFix { at: callee, text: "count".into(), also: Vec::new(), safe });
+    let written_as = match list {
+        Some(list) => format!("is written `count({list})`"),
+        None => "is counted with `count`".to_string(),
+    };
+    match (*written == "Text.length", place) {
+        (true, place) => TypedSpelling {
+            found: Found::Misuse,
+            at,
+            message: match list {
+                Some(list) => format!("`Text.length` takes text; a list's length is `count({list})`"),
+                None => "`Text.length` takes text; a list is counted with `count`".to_string(),
+            },
+            fix: fix(matches!(place, Place::Outside)),
+            replaces_arity_of: None,
+        },
+        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}"), fix: fix(true), replaces_arity_of: None },
+        (false, Place::InBrackets) => TypedSpelling {
+            found: Found::Respell,
+            at: callee,
+            message: format!("inside walk brackets `{written}` of a list {written_as}, as it is outside them"),
+            fix: fix(false),
+            replaces_arity_of: None,
+        },
+    }
 }
 
 /// A field read off the hop's record (`o.Amount`, or the bare field the
@@ -336,12 +382,7 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
             let arg = &args[0].value;
             let written = text(callee.at());
             if canonical == "LENGTH" && is_list(kind_of(arg, Reading::Value)) {
-                let fix = |safe| Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), also: Vec::new(), safe });
-                return Some(if written == "Text.length" {
-                    TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix: fix(false), replaces_arity_of: None }
-                } else {
-                    TypedSpelling { found: Found::Respell, at: *at, message: format!("the retired spelling `{written}` of a list is written `count(xs)`"), fix: fix(true), replaces_arity_of: None }
-                });
+                return Some(list_length(&Length { at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) }, Place::Outside));
             }
             if canonical == "EXISTS" && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. }) && is_list(kind_of(arg, Reading::Value)) {
                 let fix = format!("count({}) > 0", text(arg.at()));
@@ -597,9 +638,8 @@ impl Checker<'_> {
                     // A length or a membership reads a list as a list, text as
                     // text; a round's places, a number that is never absent.
                     Reading::Value if matches!(ty, Some(Ty::Number)) => Some(ValueKind::Number),
+                    Reading::Value if crate::families::members::is_list_value(&lowered, ty.as_ref()) => members(false),
                     Reading::Value => match ty.as_ref().map(strip_absent) {
-                        Some(Ty::List { .. } | Ty::Tuple { .. }) => members(false),
-                        None if matches!(&lowered, movement_parser::lowering::expression::Expression::List { elements } if elements.is_empty()) => members(false),
                         Some(Ty::Text | Ty::Owned(_) | Ty::Enum { .. }) => Some(ValueKind::Text),
                         _ => None,
                     },

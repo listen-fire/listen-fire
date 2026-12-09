@@ -473,6 +473,25 @@ fn every_remedy_printed_checks_clean() {
         assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{}", d.message);
         tried += 1;
     }
+    // A list's length is `count(xs)`, written over the argument as written;
+    // where the argument cannot be quoted (a call the check hoists out of
+    // the slot) no call is printed. Inside walk brackets the same.
+    for list in ["ys", "xs", "ls", "rs", "[]", "[\"a\"]", "Text.sort(ys)", "co-[o:Orders]->", "co-[o:Orders]->.Tags"] {
+        let found: Vec<String> = told(&format!("  s = Text.length({list})")).into_iter().map(|d| d.message).collect();
+        let [message] = found.as_slice() else { panic!("{list}: {found:?}") };
+        let remedy = message.rsplit_once('`').and_then(|(rest, _)| rest.rsplit_once('`')).map(|(_, code)| code.to_string()).unwrap();
+        assert_eq!(remedy, format!("count({list})"), "{message}");
+        assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{message}");
+        tried += 1;
+    }
+    for list in ["map(ys, (y) => y)", "filter(ys, (y) => true)"] {
+        let found: Vec<String> = told(&format!("  s = Text.length({list})")).into_iter().map(|d| d.message).collect();
+        assert_eq!(found, ["`Text.length` takes text; a list is counted with `count`"], "{list}");
+    }
+    let found: Vec<String> = told("  s = co-[o:Orders WHERE Text.length(o.Tags) > 1]->").into_iter().map(|d| d.message).collect();
+    assert_eq!(found, ["`Text.length` takes text; a list's length is `count(o.Tags)`"]);
+    assert!(clean("  s = co-[o:Orders WHERE count(o.Tags) > 1]->"), "the remedy inside brackets checks clean");
+    tried += 1;
     // Each of the eight new folds over `ys`, `["a"]` and `j.items`; the
     // retired sum and average over the same three; the retired minimum and
     // maximum over `j.items`, one remedy per type of member (three each,
@@ -480,7 +499,7 @@ fn every_remedy_printed_checks_clean() {
     // a walk read of text, sorted (listed once per successor too); the four
     // sorts over `j.items` (a sort of text members names `Text.sort`, which
     // takes them, rather than converting them); and the round's.
-    assert_eq!(tried, 51 + 2 * 3 * 3 + 4, "every remedy of text and of unknown members, and of a round with places");
+    assert_eq!(tried, 51 + 2 * 3 * 3 + 4 + 10, "every remedy of text and of unknown members, of a round with places, and of a list's length");
 }
 
 #[test]

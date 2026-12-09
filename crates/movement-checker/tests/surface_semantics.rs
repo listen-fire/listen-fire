@@ -123,7 +123,7 @@ fn fixes_of(source: &str) -> Vec<String> {
 #[test]
 fn a_list_s_length_membership_and_presence_follow_the_operand_s_type() {
     let fn5 = |body: &str| format!("{HEAD5}function go(xs: <text[]>, t: <text>, s: <text>) {{\n{body}\n}}");
-    assert_eq!(fixes_of(&fn5("  a = LENGTH(xs)")), ["count(xs)"]);
+    assert_eq!(fixes_of(&fn5("  a = LENGTH(xs)")), ["count"]);
     assert_eq!(fixes_of(&fn5("  a = LENGTH(t)")), ["Text.length"]);
     assert_eq!(codes(&upgraded(&fn5("  a = LENGTH(xs)\n  b = LENGTH(t)"))), Vec::<String>::new());
     assert_eq!(fixes_of(&fn5("  c = xs CONTAINS s")), ["List.includes(xs, s)"]);
@@ -133,7 +133,7 @@ fn a_list_s_length_membership_and_presence_follow_the_operand_s_type() {
     assert_eq!(fixes_of(&fn5("  if (EXISTS(xs)) {\n    e = 1\n  }")), ["count(xs) > 0"]);
     assert_eq!(fixes_of(&fn5("  e = EXISTS(xs) && true")), ["(count(xs) > 0)"]);
     assert_eq!(fixes_of(&fn5("  if (EXISTS(t)) {\n    e = 1\n  }")), ["t != null"]);
-    assert_eq!(fixes_of(&fn5("  a = Text.length(xs)")), ["count(xs)"]);
+    assert_eq!(fixes_of(&fn5("  a = Text.length(xs)")), ["count"]);
     assert_eq!(fixes_of(&fn5("  c = Text.includes(xs, s)")), ["List.includes(xs, s)"]);
     assert_eq!(fixes_of(&fn5("  c = List.includes(t, s)")), ["Text.includes(t, s)"]);
     assert_eq!(codes(&fn5("  a = count(xs)\n  b = Text.length(t)\n  c = List.includes(xs, s)\n  d = Text.includes(t, s)")), Vec::<String>::new());
@@ -152,22 +152,22 @@ fn inside_a_walk_a_list_s_length_is_count() {
     let walk = |predicate: &str| format!("{HEAD5}function go(c: <chat-[:channel]->>, xs: <text[]>) {{\n  ms = c-[m:Messages WHERE {predicate}]->\n}}");
     let found = check(&walk("LENGTH(m.Tags) > 2"));
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_SPELLING"], "{found:?}");
-    assert_eq!(found[0].message, "inside walk brackets `LENGTH` of a list is written `count(xs)`, as it is outside them");
+    assert_eq!(found[0].message, "inside walk brackets `LENGTH` of a list is written `count(m.Tags)`, as it is outside them");
     let fix = found[0].fix.as_ref().unwrap();
-    assert_eq!(fix["edits"][0]["text"], "count(m.Tags)");
+    assert_eq!(fix["edits"][0]["text"], "count");
     assert_ne!(fix["safe"], serde_json::json!(true), "{fix}");
     // The diagnostic names the walk word, as the parser's does; the fix
-    // rewrites the whole call.
+    // renames it, and leaves the argument as it is written.
     assert_eq!(found[0].span.end.col - found[0].span.start.col, "LENGTH".len());
-    assert_eq!(fix["edits"][0]["span"]["end"]["col"].as_u64().unwrap() - fix["edits"][0]["span"]["start"]["col"].as_u64().unwrap(), "LENGTH(m.Tags)".len() as u64);
-    assert_eq!(fixes_of(&walk("length(m.Tags) > 2")), ["count(m.Tags)"]);
-    assert_eq!(fixes_of(&walk("LENGTH(xs) > 2")), ["count(xs)"]);
+    assert_eq!(fix["edits"][0]["span"]["end"]["col"].as_u64().unwrap() - fix["edits"][0]["span"]["start"]["col"].as_u64().unwrap(), "LENGTH".len() as u64);
+    assert_eq!(fixes_of(&walk("length(m.Tags) > 2")), ["count"]);
+    assert_eq!(fixes_of(&walk("LENGTH(xs) > 2")), ["count"]);
     assert_eq!(fixes_of(&walk("LENGTH(m.Text) > 2")), ["Text.length"]);
-    assert_eq!(fixes_of(&walk("Text.length(m.Tags) > 2")), ["count(m.Tags)"]);
+    assert_eq!(fixes_of(&walk("Text.length(m.Tags) > 2")), ["count"]);
     assert_eq!(codes(&walk("count(m.Tags) > 2 AND Text.length(m.Text) > 2")), Vec::<String>::new());
     // A field read through an earlier hop's alias is typed at that hop.
     let hops = |predicate: &str| format!("{HEAD5}function go() {{\n  ms = chat-[ch:Channels]->-[m:Messages WHERE {predicate}]->\n}}");
-    assert_eq!(fixes_of(&hops("LENGTH(ch.Name) > 2 AND LENGTH(m.Tags) > 0")), ["Text.length", "count(m.Tags)"]);
+    assert_eq!(fixes_of(&hops("LENGTH(ch.Name) > 2 AND LENGTH(m.Tags) > 0")), ["Text.length", "count"]);
 }
 
 #[test]

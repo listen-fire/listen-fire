@@ -16,7 +16,6 @@ pub enum ParamType {
     Number,
     Temporal,
     File,
-    TextOrList,
     List,
     /// A list whose members are numbers (`Number.sum`).
     Numbers,
@@ -37,7 +36,7 @@ pub enum ParamType {
 }
 
 impl ParamType {
-    /// `BuiltinParamType`'s spelling (`textOrList`).
+    /// `BuiltinParamType`'s spelling (`numberList`).
     pub fn spelling(self) -> &'static str {
         match self {
             ParamType::Scalar => "scalar",
@@ -45,7 +44,6 @@ impl ParamType {
             ParamType::Number => "number",
             ParamType::Temporal => "temporal",
             ParamType::File => "file",
-            ParamType::TextOrList => "textOrList",
             ParamType::List => "list",
             ParamType::Numbers => "numberList",
             ParamType::Dates => "dateList",
@@ -208,7 +206,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("TRIM", [p("text", T::Text)], R::Text, "text without its leading and trailing whitespace"),
     b!("LOWER", [p("text", T::Text)], R::Text, "text in lower case"),
     b!("UPPER", [p("text", T::Text)], R::Text, "text in upper case"),
-    b!("LENGTH", [p("value", T::TextOrList)], R::Number, "a text's characters, or a list's members, counted"),
+    b!("LENGTH", [p("text", T::Text)], R::Number, "a text's characters, counted"),
     b!("ABS", [p("number", T::Number)], R::Number, "a number without its sign"),
     b!("ROUND", [p("number", T::Number)], R::Number, "a number rounded to a whole one"),
     b!("FLOOR", [p("number", T::Number)], R::Number, "a number rounded down"),
@@ -363,13 +361,13 @@ impl ParamType {
             T::Dates => Some(movement_parser::surface::table::MemberType::Date),
             T::Datetimes => Some(movement_parser::surface::table::MemberType::Datetime),
             T::Texts => Some(movement_parser::surface::table::MemberType::Text),
-            T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
+            T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
         }
     }
 }
 
 pub fn reads_as_value(param: ParamType) -> bool {
-    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts)
+    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts)
 }
 
 /// `paramAccepts`: whether a value of `ty` is one `param` takes.
@@ -379,14 +377,14 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::Absent | Ty::Never => true,
         Ty::Union(members) => members.iter().all(|m| param_accepts(param, m)),
         Ty::Branded { of, .. } => param_accepts(param, of),
-        Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => matches!(param, T::Scalar | T::Text | T::Temporal | T::TextOrList),
+        Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => matches!(param, T::Scalar | T::Text | T::Temporal),
         Ty::Number => matches!(param, T::Scalar | T::Number),
         Ty::Boolean => param == T::Scalar,
         Ty::Date | Ty::Datetime => matches!(param, T::Scalar | T::Temporal),
         Ty::File => param == T::File,
         // A list of numbers is a list here: its members are the member rule's
         // (families::calls `check_member_type`).
-        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::TextOrList | T::Numbers | T::Dates | T::Datetimes | T::Texts),
+        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts),
         Ty::Dict { .. } => param == T::Dict,
         Ty::Json | Ty::Record(_) | Ty::HeldRecord(_) => false,
     }
@@ -400,7 +398,6 @@ pub fn describe_param_type(param: ParamType) -> &'static str {
         T::Number => "a number",
         T::Temporal => "a date, a datetime, or text that reads as one",
         T::File => "a file",
-        T::TextOrList => "text or a list",
         T::List => "a list",
         T::Numbers => "a list of numbers",
         T::Dates => "a list of dates",

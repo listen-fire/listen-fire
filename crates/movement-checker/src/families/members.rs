@@ -65,6 +65,19 @@ pub fn members_of(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>, walk_val
     }
 }
 
+/// Whether `arg` is a list as a length reads one (`count(xs)`), `ty` its
+/// type: a list or a tuple, present or not, or the empty literal `[]`
+/// (which widens to no type). The one test of it: `Text.length` of such a
+/// value is refused by the typed rewrite (families::typed_spelling), which
+/// the call's own argument check therefore leaves alone.
+pub fn is_list_value(arg: &Expression, ty: Option<&Ty>) -> bool {
+    match ty.map(|ty| strip_absent(&unbranded(ty)).clone()) {
+        Some(Ty::List { .. } | Ty::Tuple { .. }) => true,
+        None => matches!(arg, Expression::List { elements } if elements.is_empty()),
+        Some(_) => false,
+    }
+}
+
 /// One member's type, read for what the folds take.
 fn of_member(member: &Ty) -> Members {
     let member = unbranded(member);
