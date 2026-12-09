@@ -3630,6 +3630,26 @@ mod relaxed {
         assert!(refused.contains("(line 4)"), "the line that made the ticket: {refused}");
     }
 
+    /// A record a write to the system made is saved live: its type is worked
+    /// out again from the text, so the later line that names it needs no
+    /// whole text check, and the broken passed line is forgiven.
+    #[test]
+    fn a_held_record_a_write_made_resumes_past_a_broken_line_under_the_relaxed_check() {
+        let source = movement(
+            "",
+            "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  t = write game-[:tickets]-> { Subject: \"s\" }\n  await sleep(1h)\n  write game-[:notes]-> { Title: t.Subject }\n",
+        );
+        let (state, mut world, mut parks) = park(&source, &[]);
+        let mut logged = Logged::default();
+        let new = staged_input(&source, NEW, &[]);
+        let outcome = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut logged), &new, &state, Wake::Timer)).unwrap();
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "s"]);
+        let forgiven: Vec<&Json> = logged.0.iter().filter(|line| line.message.contains("forgave")).map(|line| &line.fields["forgiven"]).collect();
+        assert_eq!(forgiven, vec![&json!([{ "code": "MOV_ENUM_UNKNOWN_VALUE", "line": 4 }])], "{:?}", logged.0.iter().map(|l| &l.message).collect::<Vec<_>>());
+        assert!(!logged.0.iter().any(|line| line.message.contains("the whole text was checked")), "{:?}", logged.0.iter().map(|l| &l.message).collect::<Vec<_>>());
+    }
+
     #[test]
     fn a_held_record_whose_line_broke_resumes_when_nothing_names_it() {
         let source = movement("", &format!("{TICKET}  write game-[:notes]-> {{ Title: \"done\" }}\n"));

@@ -1123,6 +1123,36 @@ mod tests {
     }
 
     #[test]
+    fn the_untaken_arms_of_both_levels_of_nested_ifs_are_past_and_the_statements_after_each_are_not() {
+        let source = program("function m(msg: <inbox-[:message]->>) {\n  a = 1\n  if (a > 0) {\n    b = 2\n    if (b > 1) {\n      await sleep(1h)\n      c = 3\n    } else {\n      d = 4\n    }\n    e = 5\n  } else {\n    f = 6\n  }\n  g = 7\n}\n");
+        let run = parked(&source, &[]);
+        assert_eq!(run.address, "s1.b0.s1.b0.s0");
+        let still = run.still_runs();
+        // `a` and `b` ran before; `d` and `f` are in the arms not taken.
+        // `c`, `e` and `g` follow the wait, each at its own level.
+        assert_eq!(still.past, vec![root(4, 3), root(6, 5), root(11, 7), root(15, 5)], "{still:?}");
+    }
+
+    /// The wait is in the call the condition makes, so no arm has been
+    /// chosen yet. The checker refuses a waiting call inside a condition, so
+    /// no real park has this shape: the state is written by hand.
+    #[test]
+    fn a_wait_in_a_function_called_from_an_if_condition_leaves_both_arms_ahead() {
+        let source = program(&format!("{OTHER}function ask(x: <number>): <boolean> {{\n  await sleep(1h)\n  return x > 0\n}}\nfunction m(msg: <inbox-[:message]->>) {{\n  a = 1\n  if (ask(a)) {{\n    fire other(msg)\n  }} else {{\n    fire other(msg)\n  }}\n  c = a\n}}\n"));
+        let state = json!({
+            "version": 4,
+            "address": "s1.c0.s0",
+            "bindingName": null,
+            "frames": [{ "kind": "call", "index": 0, "callee": "ask" }],
+            "scopeChain": [{ "bindings": {} }, { "bindings": {} }, { "bindings": {} }]
+        });
+        let still = written(&source, state).still_runs();
+        assert_eq!(still.fires, vec![root(13, 5), root(15, 5)], "{still:?}");
+        assert!(!still.past.iter().any(|place| place.at.0 >= 12), "nothing of either arm, nor after, is past: {:?}", still.past);
+        assert!(still.past.contains(&root(11, 3)), "the statement before the `if` is: {:?}", still.past);
+    }
+
+    #[test]
     fn the_untaken_arms_of_an_if_inside_a_function_called_again_can_still_run() {
         let waits = format!("function waits(msg: <inbox-[:message]->>, a: <number>) {{\n{WAITS_IN_AN_ARM}}}\n");
         let run = parked(&program(&format!("{OTHER}{waits}function m(msg: <inbox-[:message]->>) {{\n  waits(msg, 1)\n  waits(msg, 2)\n}}\n")), &[]);

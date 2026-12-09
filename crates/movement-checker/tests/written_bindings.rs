@@ -106,6 +106,20 @@ fn records_of_a_system_however_held_write_live() {
     assert_eq!(entry(&bindings, None, [10, 3], "docs")["type"], live, "many files under one type");
 }
 
+/// A record a write to a system the catalog types binds is that system's
+/// record, so it is saved live like one read from it.
+#[test]
+fn a_record_a_write_to_a_catalog_typed_system_made_writes_live() {
+    let writable = ADAPTER.replace(r#""writableRoots":{}"#, r#""writableRoots":{"Table":{"fields":{"Name":"text"},"resultShape":{"externalId":"text"}}}"#);
+    assert_ne!(writable, ADAPTER);
+    let catalog = CatalogSnapshot::load(&format!(r#"{{"adapters":{{{writable}}},"credentials":{{}},"plugins":{{}},"files":{{}}}}"#)).unwrap();
+    let source = format!("{HEADER}function go(t: <text>) {{\n  x = write at-[:Tables]-> {{ Name: t }}\n  return 1\n}}\n");
+    let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap();
+    let answer = check_answer_with(&program, &catalog, options(), Asked { bindings: true, ..Asked::default() }).to_json();
+    let bindings = answer["bindings"].as_array().unwrap_or_else(|| panic!("no bindings in {answer:#}"));
+    assert_eq!(entry(bindings, None, [4, 3], "x")["type"], json!({ "live": true }), "{answer:#}");
+}
+
 /// Plain data beside a record is saved as data: its type must be written,
 /// and a written field cannot hold the record, so it writes nothing.
 #[test]
@@ -166,6 +180,21 @@ fn a_record_of_a_node_extending_a_base_with_a_catalog_field_type_writes_nothing(
     for (at, name) in [([5, 13], "n"), ([6, 3], "nl")] {
         let b = entry(&bindings, None, at, name);
         assert!(b.get("type").is_none(), "{name}, its base imported: {b}");
+    }
+}
+
+/// A base whose fields are all plain text types does not change what a node
+/// extending it saves: it is saved as the same node written without
+/// `extends`.
+#[test]
+fn a_record_of_a_node_extending_a_plain_base_writes_what_the_node_without_extends_writes() {
+    let extending = format!("{HEADER}node Base {{\n  Body: <text>\n}}\nnode Note extends Base {{\n  Extra: <text>\n}}\nfunction go(n: <Note>) {{\n  nl = [n]\n  return 1\n}}\n");
+    let flat = format!("{HEADER}node Note {{\n  Body: <text>\n  Extra: <text>\n}}\nfunction go(n: <Note>) {{\n  nl = [n]\n  return 1\n}}\n");
+    let (with, without) = (bindings_of(&extending, "{}"), bindings_of(&flat, "{}"));
+    for (name, at_with, at_without) in [("n", [9, 13], [7, 13]), ("nl", [10, 3], [8, 3])] {
+        let (a, b) = (entry(&with, None, at_with, name), entry(&without, None, at_without, name));
+        assert_eq!(a["type"], json!({ "live": true }), "{name} extending: {a}");
+        assert_eq!(a["type"], b["type"], "{name}: the same as the node without extends");
     }
 }
 

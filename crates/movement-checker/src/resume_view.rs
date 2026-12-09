@@ -664,11 +664,37 @@ mod tests {
         assert!(!codes_on(&resumed, 11).is_empty(), "{resumed:#}");
     }
 
+    /// The arguments' types and count are skipped at a resume, but each
+    /// argument is still an expression the text writes: a name nothing
+    /// declares is an error either way.
+    #[test]
+    fn a_fire_s_argument_naming_nothing_is_refused_at_a_resume_too() {
+        let source = "type S = <\"a\" | \"b\">\nfunction Decide(x: <S>) {\n  return x\n}\nfunction m() {\n  fire Decide(nosuch)\n}\n";
+        let ordinary = answer(source, None);
+        let resumed = answer(source, Some(past(&[])));
+        let unknown = |found: &Json| errors(found).into_iter().filter(|(_, line, _)| *line == 8).collect::<Vec<_>>();
+        assert!(!unknown(&ordinary).is_empty(), "{ordinary:#}");
+        assert_eq!(unknown(&resumed), unknown(&ordinary), "{resumed:#}");
+    }
+
     /// Every example program, and a few that check clean against this
     /// module's catalog (so the walk reaches past `connect`), answers
     /// through the JSON entry with no `resume` exactly as `check_answer`
-    /// (the entry from before resumes) does; an empty view changes nothing
-    /// either; and no diagnostic says `past`.
+    /// (the entry from before resumes) does, and no diagnostic says `past`.
+    /// An empty view gives the same answer too, except that a fire's
+    /// argument types and count are not checked wherever a view is present
+    /// (`an_empty_view_still_skips_a_misfitting_fire`).
+    /// The skip of a fire's argument types and count follows the view being
+    /// there, not the view naming any past statement.
+    #[test]
+    fn an_empty_view_still_skips_a_misfitting_fire() {
+        let ordinary = answer(FIRE_STAGE, None);
+        let empty = answer(FIRE_STAGE, Some(json!({})));
+        let on_line = |found: &Json, line: usize| errors(found).into_iter().filter(|(_, l, _)| *l == line).count();
+        assert!(on_line(&ordinary, 9) > 0 && on_line(&ordinary, 10) > 0, "{ordinary:#}");
+        assert_eq!((on_line(&empty, 9), on_line(&empty, 10)), (0, 0), "{empty:#}");
+    }
+
     #[test]
     fn no_resume_view_changes_nothing() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");

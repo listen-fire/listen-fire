@@ -40,7 +40,6 @@ use crate::js::{Js, JsObject};
 use crate::park::Leaf;
 use crate::program::Stamp;
 use crate::run::{Address, Failure, Flow, Run, Stop};
-use crate::trace::TraceEntry;
 use crate::waits::Unwaitable;
 
 /// `UNTIL_DEFAULT_EVERY_MS`: an `until`'s cadence when none is written.
