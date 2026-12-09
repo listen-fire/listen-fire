@@ -355,7 +355,8 @@ function Decide(m: <inbox-[:Emails]->>, answer: <text>) {
 - Arguments are values, records and files. A record is read live by the new run. A closure cannot be an argument.
 - The arguments are checked against the function's parameters on the current text. If the function is gone or the arguments no longer fit, the fire fails, and so does the run that fired (\`MOVENG_FIRE_MISSING\`, \`MOVENG_FIRE_MISFIT\`).
 - A fired run stands if the run that fired it fails later. A fire that is tried again starts one run.
-- A project holds at most \`fireLimit\` fired runs open at once (10000 by default, set in \`lf.yaml\`). A fire past it fails (\`MOVENG_FIRE_CAP\`). It guards against a chain that never ends.
+- A project holds at most \`fireLimit\` fired runs open at once (10000 by default, set in \`lf.yaml\`). A fire past it fails (\`MOVENG_FIRE_CAP\`). It guards against fires that multiply, each run firing several more, as a limit on processes guards against a fork bomb. A chain of one run firing the next never reaches it.
+- A \`fire\` is written inside a function. Outside one, a walk at the top of a file included, it is an error (\`MOV_FIRE_OUTSIDE_FUNCTION\`).
 - A dry run fires nothing.
 - \`listen-fire runs show\` names the run a run was fired by and the runs it fired. \`listen-fire cancel <run> --fired\` cancels a run and every open run it fired.`,
   engineClaims: [
