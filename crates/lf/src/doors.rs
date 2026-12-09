@@ -2779,6 +2779,30 @@ pub(crate) mod tests {
         });
     }
 
+    /// A fired run whose first stretch took its lease and then lost its
+    /// worker is failed as lost, as an event run in that state is. (A run
+    /// that parked stays `parked` through every later stretch: its leaf's
+    /// own row resumes it, for a fired run as for any other.)
+    #[test]
+    fn a_fired_run_lost_after_its_stretch_began_is_failed_as_lost() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let kinds = vec![crate::store::FIRED_RUN_WORK_KIND.to_string()];
+            let due = crate::store::ClaimDue { limit: 10, lease_ms: 60_000, due_by: None, kinds: Some(&kinds) };
+            let [claimed] = session.store.claim_due(&due).unwrap().try_into().unwrap_or_else(|_| panic!("one fired_run row"));
+            crate::segment::DIES_BEFORE_COMMIT.with(|dies| dies.set(true));
+            session.work_row(&claimed.kind, &claimed.payload).await.unwrap();
+            assert_eq!(status(&session, &child), "running", "the dead stretch left its run to the sweep");
+            project.started_ago(&child, 10 * crate::run_host::RUN_LEASE_TTL_MS);
+            assert_eq!(crate::run_host::fail_lost_runs(&*session.store, 10).await.unwrap(), [child.clone()]);
+            assert_eq!(status(&session, &child), "failed");
+            assert!(session.store.run(&child).unwrap().unwrap().outcome.unwrap_or_default().contains(crate::run_host::WORKER_LOST));
+        });
+    }
+
     /// The runs `go` fired that are still open.
     fn open_children(session: &Session, run: &str) -> Vec<(String, String)> {
         fired_by(session, run).into_iter().map(|child| (status(session, &child), child)).filter(|(s, _)| s == "running" || s == "parked").map(|(s, c)| (c, s)).collect()

@@ -137,7 +137,8 @@ pub trait RunHostStore {
     fn start_event_run(&self, receipt: &EventReceipt<'_>, run: &RunStart<'_>) -> Result<bool>;
     /// Runs still `running` whose lease lapsed, or which hold none, started
     /// more than `stale_ms` ago: their worker is gone (a live first firing
-    /// holds its lease and renews it). Oldest first.
+    /// holds its lease and renews it). A fired run whose lease was never
+    /// taken is not among them: it waits for its `fired_run` row. Oldest first.
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>>;
     /// How many runs another run fired are still `running` or `parked`
     /// (`runs.openFired`): what the cap on fired runs counts.

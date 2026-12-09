@@ -595,7 +595,8 @@ slot! {
             delivery_id: Option<String>,
         }) -> bool;
         /// Runs still `running` whose lease lapsed or was never taken,
-        /// started more than `stale_ms` ago; oldest first.
+        /// started more than `stale_ms` ago, less the fired runs whose lease
+        /// was never taken; oldest first.
         "runs.lapsed" => fn lapsed_runs(RunsLapsed { stale_ms: i64, limit: i64 }) -> Vec<String>;
         /// `status`: `completed`, `parked`, `running` or `failed`.
         "runs.settle" => fn settle_run(RunsSettle { run_id: String, status: String, outcome: Js, at: String }) -> ();

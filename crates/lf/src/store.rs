@@ -975,12 +975,14 @@ impl Store {
         })
     }
 
-    /// crate::backend::RunHostStore::lapsed_runs.
+    /// crate::backend::RunHostStore::lapsed_runs. A lease's claim keeps its
+    /// mark, which its release leaves: a fired run with none has never begun.
     pub fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         let now = iso(0);
         let mut statement = self.db.prepare(
             "select id from run
              where status = 'running' and (lease_until is null or lease_until < ?) and started_at < ?
+               and (fired_by is null or lease_mark is not null)
              order by started_at limit ?",
         )?;
         Ok(statement.query_map(params![now, iso(-stale_ms), limit], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -2195,6 +2197,21 @@ mod tests {
         start("parked", &long_ago);
         store.mark_parked("parked").unwrap();
         assert_eq!(store.lapsed_runs(60_000, 10).unwrap(), ["lapsed", "never-leased"]);
+    }
+
+    /// A fired run waits for its row with no lease, however long: it is
+    /// lapsed only once a stretch has taken its lease, and the waiting ones
+    /// never fill the list ahead of a lost run.
+    #[test]
+    fn a_fired_run_is_lapsed_only_once_a_stretch_has_taken_its_lease() {
+        let (store, _) = state_file();
+        start_fired(&store, "waiting-1", Some("parent"), &iso(-150_000));
+        start_fired(&store, "waiting-2", Some("parent"), &iso(-140_000));
+        start_fired(&store, "begun", Some("parent"), &iso(-130_000));
+        let token = store.claim_lease("begun", 60_000).unwrap().unwrap();
+        store.release_lease("begun", &token).unwrap();
+        start_fired(&store, "event", None, &iso(-120_000));
+        assert_eq!(store.lapsed_runs(60_000, 2).unwrap(), ["begun", "event"]);
     }
 
     #[test]

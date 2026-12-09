@@ -97,15 +97,15 @@ pub const WORKER_LOST: &str = "worker lost: lease lapsed";
 /// `settleOrphanedRunningRuns`): still `running` while its lease lapsed, or
 /// never taken, a lease's length after it started. Each is failed under its
 /// own lease, which a live run's worker holds and renews every third of it,
-/// so a live run is never touched. A fired run waits for its `fired_run`
-/// row with no lease, so it is that row's to start, or to fail when the row
-/// gives up (`runs_of_work`). The runs it failed.
+/// so a live run is never touched. A fired run that has not begun waits for
+/// its `fired_run` row with no lease, so the store lists it only once a
+/// stretch has taken its lease. The runs it failed.
 pub async fn fail_lost_runs(store_: &dyn RunHostStore, limit: i64) -> Result<Vec<String>> {
     let mut failed = Vec::new();
     for run_id in store(store_.lapsed_runs(RUN_LEASE_TTL_MS, limit))? {
         let settled = with_run_lease(store_, &run_id, async |lease: &Lease| -> Result<bool> {
             // Settled meanwhile, by its worker or by another sweep.
-            if store(store_.run(&run_id))?.is_none_or(|r| r.status != "running" || r.fired_by.is_some()) {
+            if store(store_.run(&run_id))?.is_none_or(|r| r.status != "running") {
                 return Ok(false);
             }
             fail_run(store_, &run_id, WORKER_LOST, Some(&lease.token))
@@ -495,6 +495,23 @@ mod tests {
         assert!(store_.renew_lease("live", &token, RUN_LEASE_TTL_MS).unwrap(), "the live run's lease is still its worker's");
         assert_eq!(store_.run("just-started").unwrap().unwrap().status, "running");
         assert!(fail_lost_runs(&store_, 100).await.unwrap().is_empty(), "a failed run is not failed again");
+    }
+
+    /// However many fired runs wait for their rows ahead of it, a lost run
+    /// is failed in the sweep's first page.
+    #[tokio::test]
+    async fn fired_runs_waiting_for_their_rows_never_crowd_a_lost_run_out_of_the_sweep() {
+        let store_ = state_file();
+        let waiting: Vec<String> = (0..5).map(|i| format!("waiting-{i}")).collect();
+        for (i, run_id) in waiting.iter().enumerate() {
+            let at = iso(-10 * RUN_LEASE_TTL_MS + i as i64);
+            store_.start_run(&crate::store::RunStart { id: run_id, file: "f", movement: "m", started_at: &at, input: "{}", delivery_id: None, team_id: None, fired_by: Some("parent") }).unwrap();
+        }
+        started(&store_, "lost", &iso(-5 * RUN_LEASE_TTL_MS));
+        assert_eq!(fail_lost_runs(&store_, 2).await.unwrap(), ["lost"]);
+        for run_id in &waiting {
+            assert_eq!(store_.run(run_id).unwrap().unwrap().status, "running");
+        }
     }
 
     fn claim_one(store_: &Store) -> Option<ClaimedWork> {

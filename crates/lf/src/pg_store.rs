@@ -695,13 +695,16 @@ impl RunHostStore for PgStore {
             .collect())
     }
 
-    /// Judged by the database's clock, as the leases are.
+    /// Judged by the database's clock, as the leases are. A lease's claim
+    /// keeps its mark, which its release leaves: a fired run with none has
+    /// never begun.
     fn lapsed_runs(&self, stale_ms: i64, limit: i64) -> Result<Vec<String>> {
         Ok(self
             .query(
                 "select id::text from lf.trigger_run
                  where team_id = $1::text::uuid and status = 'running' and trigger_payload ? 'facts'
                    and (lease_until is null or lease_until < now()) and started_at < now() - $2::int8 * interval '1 millisecond'
+                   and (fired_by is null or lease_mark is not null)
                  order by started_at limit $3::int8",
                 &[&self.tenant, &stale_ms, &limit],
             )?
