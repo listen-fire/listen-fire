@@ -104,6 +104,24 @@ pub async fn send(
     signer: Option<&Credential>,
     sending: Sending<'_>,
 ) -> Result<Js, SendError> {
+    let name = credential.map(|c| c.name.clone());
+    let module = &target.external.manifest.name;
+    sent_as(target, credentials, credential, signer, sending).await.map_err(|error| match (error, name) {
+        // The module names its vendor, not the connection: a run's error must say which credential to fix.
+        (SendError::Rpc(RpcError::Protocol { code, message, method }), Some(name)) if code == "unauthorized" || code == CREDENTIAL_REFUSED_CODE => {
+            SendError::Rpc(RpcError::Protocol { code, message: format!("credential \"{name}\" was refused — module \"{module}\" says: {message}"), method })
+        }
+        (error, _) => error,
+    })
+}
+
+async fn sent_as(
+    target: &Target<'_>,
+    credentials: &Credentials,
+    credential: Option<&Credential>,
+    signer: Option<&Credential>,
+    sending: Sending<'_>,
+) -> Result<Js, SendError> {
     let Some(credential) = credential else {
         let bearer = bearer_of(target.external, signer.map(|s| (s.name.as_str(), current_fields(s)))).map_err(SendError::Before)?;
         return post(target, credentials, &sending, bearer.as_deref(), Presented::default()).await.answer.map_err(SendError::Rpc);

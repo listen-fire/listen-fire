@@ -136,3 +136,26 @@ test('an unseeded cache and an address that cannot be fetched fail by name', () 
   assert.match(ran.out, /could not fetch the vendor's description from https:\/\/kit-fixture\.invalid\/openapi\.yaml/);
   assert.match(ran.out, /clean run\s+pass/);
 });
+
+test('the fixture passes every pass with no failure', () => {
+  const ran = kit([]);
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /slow down\s+pass \(waited 1\.0 s, as asked\)/);
+  assert.match(ran.out, /server error on writes\s+pass/);
+  assert.match(ran.out, /lost answer on writes\s+pass/);
+  assert.match(ran.out, /fails every time on reads\s+pass \(gave up after \d+ tries/);
+  assert.match(ran.out, /not signed in\s+pass/);
+  assert.match(ran.out, /no failures\./);
+});
+
+test('a module that resends a write after a server error fails by name', () => {
+  const ran = kit(['--setting', 'fault=resend-write']);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /server error on writes[\s\S]*FAIL  create_thing: the write was sent again after a server error/);
+});
+
+test('a module that ignores the wait it was asked for fails by name', () => {
+  const ran = kit(['--setting', 'fault=ignore-wait']);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /FAIL  kit_reads: waited 0\.\d s, the vendor asked for 1\.0 s/);
+});

@@ -11,7 +11,8 @@ use crate::json::Js;
 /// One program's run, with every message it sent through the proxy.
 pub struct ProgramRun {
     pub program: String,
-    pub result: RunResult,
+    /// Why the kit has no run to read back: it never started, printed no JSON, or ran past its limit.
+    pub result: Result<RunResult, String>,
     pub exchanges: Vec<Exchange>,
 }
 
@@ -38,7 +39,8 @@ pub struct Count {
 impl Coverage {
     pub fn of(plan: &ReadPlan, clean: &CleanRun) -> Coverage {
         let mut failures = Vec::new();
-        let returned = &clean.reads.result.returned;
+        let nothing = Js::Null;
+        let returned = clean.reads.result.as_ref().map_or(&nothing, |run| &run.returned);
 
         let mut collections_done = 0;
         let mut links = Links::default();
@@ -63,7 +65,8 @@ impl Coverage {
         let created: BTreeSet<&str> = clean
             .writes
             .iter()
-            .flat_map(|run| &run.result.write_records)
+            .filter_map(|run| run.result.as_ref().ok())
+            .flat_map(|result| &result.write_records)
             .filter(|record| Js::is_true(record.get("committed")) && record.get("action").and_then(Js::as_str) == Some("create"))
             .filter_map(|record| record.get("recordType").and_then(Js::as_str))
             .collect();
@@ -145,7 +148,7 @@ mod tests {
     }
 
     fn program(name: &str, result: RunResult, exchanges: Vec<Exchange>) -> ProgramRun {
-        ProgramRun { program: name.into(), result, exchanges }
+        ProgramRun { program: name.into(), result: Ok(result), exchanges }
     }
 
     fn paging() -> Vec<Exchange> {
@@ -217,7 +220,7 @@ mod tests {
     #[test]
     fn requests_of_two_runs_are_not_one_runs_pages() {
         let reads = vec![exchange("GET", "/v1/things", "", passed(200))];
-        let write = program("create_thing", created_thing().result, vec![exchange("GET", "/v1/things", "cursor=2", passed(200))]);
+        let write = program("create_thing", created_thing().result.unwrap(), vec![exchange("GET", "/v1/things", "cursor=2", passed(200))]);
         assert!(!Coverage::of(&plan(), &clean(ALL_READ, reads, vec![write])).second_page);
     }
 }

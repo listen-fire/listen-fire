@@ -1,11 +1,307 @@
-//! What each pass of the kit asks of a run. Here, the rule every pass applies:
-//! the run's own account of its writes agrees with what reached the fake.
+//! The kit's passes: what each one does to the vendor's answers, and what it
+//! asks of a run, judged by what reached the vendor (design section 1's table).
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use super::compare::RunResult;
-use super::proxy::{Answered, Exchange};
+use super::compare::{first_difference, RunResult};
+use super::facts::SlowDownAnswer;
+use super::proxy::{Answered, Exchange, Side, Trouble};
+use super::tool::CREDENTIAL;
 use crate::json::Js;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pass {
+    Clean,
+    SlowDown,
+    ServerErrorReads,
+    ServerErrorWrites,
+    LostAnswerReads,
+    LostAnswerWrites,
+    FailsEveryTimeReads,
+    FailsEveryTimeWrites,
+    NotSignedIn,
+}
+
+pub const TROUBLE_PASSES: [Pass; 8] = [
+    Pass::SlowDown,
+    Pass::ServerErrorReads,
+    Pass::ServerErrorWrites,
+    Pass::LostAnswerReads,
+    Pass::LostAnswerWrites,
+    Pass::FailsEveryTimeReads,
+    Pass::FailsEveryTimeWrites,
+    Pass::NotSignedIn,
+];
+
+/// The most attempts of one request a run may make while the vendor keeps failing.
+pub const MOST_TRIES: usize = 10;
+/// The longest a run may keep trying while the vendor keeps failing.
+pub const LONGEST_RUN: Duration = Duration::from_secs(60);
+
+impl Pass {
+    pub fn trouble(self, slow_down: Option<&SlowDownAnswer>) -> Option<Trouble> {
+        match self {
+            Pass::Clean => None,
+            Pass::SlowDown => Some(slow_down.cloned().map_or_else(Trouble::default_slow_down, Trouble::SlowDown)),
+            Pass::ServerErrorReads => Some(Trouble::ServerError(Side::Reads)),
+            Pass::ServerErrorWrites => Some(Trouble::ServerError(Side::Writes)),
+            Pass::LostAnswerReads => Some(Trouble::LostAnswer(Side::Reads)),
+            Pass::LostAnswerWrites => Some(Trouble::LostAnswer(Side::Writes)),
+            Pass::FailsEveryTimeReads => Some(Trouble::FailsEveryTime(Side::Reads)),
+            Pass::FailsEveryTimeWrites => Some(Trouble::FailsEveryTime(Side::Writes)),
+            Pass::NotSignedIn => Some(Trouble::NotSignedIn),
+        }
+    }
+
+    /// The read program makes no write for a writes pass to break.
+    pub fn runs_read_program(self) -> bool {
+        !matches!(self, Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites)
+    }
+
+    pub fn json_name(self) -> &'static str {
+        match self {
+            Pass::Clean => "clean",
+            Pass::SlowDown => "slowDown",
+            Pass::ServerErrorReads => "serverErrorReads",
+            Pass::ServerErrorWrites => "serverErrorWrites",
+            Pass::LostAnswerReads => "lostAnswerReads",
+            Pass::LostAnswerWrites => "lostAnswerWrites",
+            Pass::FailsEveryTimeReads => "failsEveryTimeReads",
+            Pass::FailsEveryTimeWrites => "failsEveryTimeWrites",
+            Pass::NotSignedIn => "notSignedIn",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pass::Clean => "clean run",
+            Pass::SlowDown => "slow down",
+            Pass::ServerErrorReads => "server error on reads",
+            Pass::ServerErrorWrites => "server error on writes",
+            Pass::LostAnswerReads => "lost answer on reads",
+            Pass::LostAnswerWrites => "lost answer on writes",
+            Pass::FailsEveryTimeReads => "fails every time on reads",
+            Pass::FailsEveryTimeWrites => "fails every time on writes",
+            Pass::NotSignedIn => "not signed in",
+        }
+    }
+}
+
+/// One program's run in a pass, beside its clean run.
+pub struct Observed<'a> {
+    pub clean: &'a RunResult,
+    pub clean_exchanges: &'a [Exchange],
+    pub run: &'a RunResult,
+    pub exchanges: &'a [Exchange],
+    pub repeat_header: Option<&'a str>,
+    /// The module, which a "not signed in" error may name instead of the connection.
+    pub module: &'a str,
+    /// The token path of a module that signs in with OAuth: on "not signed in" it refreshes there once.
+    pub refresh_path: Option<&'a str>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Judged {
+    pub failures: Vec<String>,
+    pub note: Option<String>,
+}
+
+/// Timers are coarse: a retry this much short of the asked wait still waited as asked.
+const WAIT_SLACK: Duration = Duration::from_millis(10);
+
+pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
+    let run = observed.run;
+    let mut judged = match (pass, observed.exchanges.iter().position(troubled)) {
+        (Pass::Clean, _) => Judged { failures: (run.status != "completed").then(|| format!("the run {}: {}", run.status, run.error.as_deref().unwrap_or("no error was given"))).into_iter().collect(), note: None },
+        (_, None) => Judged { failures: clean_result(observed).into_iter().collect(), note: None },
+        (Pass::SlowDown, Some(at)) => slow_down(observed, at),
+        (Pass::ServerErrorReads | Pass::ServerErrorWrites, Some(at)) => server_error(observed, at),
+        (Pass::LostAnswerReads | Pass::LostAnswerWrites, Some(at)) => lost_answer(observed, at),
+        (Pass::FailsEveryTimeReads | Pass::FailsEveryTimeWrites, Some(at)) => fails_every_time(observed, at),
+        (Pass::NotSignedIn, Some(at)) => not_signed_in(observed, at),
+    };
+    judged.failures.extend(account_failure(run, &writes_reached(observed.exchanges, observed.repeat_header)));
+    judged
+}
+
+/// The proxy broke this request's answer: refused it, or lost it.
+fn troubled(exchange: &Exchange) -> bool {
+    matches!(exchange.answer, Answered::Troubled { .. } | Answered::Dropped { .. })
+}
+
+fn clean_result(observed: &Observed<'_>) -> Option<String> {
+    first_difference(observed.clean, observed.run).map(|difference| format!("the result differs from the clean run at {difference}"))
+}
+
+fn same_request(a: &Exchange, b: &Exchange) -> bool {
+    a.method == b.method && a.path == b.path && a.query == b.query
+}
+
+/// The attempts after the troubled one at `at`.
+fn again<'e>(observed: &Observed<'e>, at: usize) -> impl Iterator<Item = &'e Exchange> {
+    let troubled = &observed.exchanges[at];
+    observed.exchanges[at + 1..].iter().filter(move |e| same_request(e, troubled))
+}
+
+fn times(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "time" } else { "times" })
+}
+
+/// How often the troubled write reached the fake, against how often its clean run's did
+/// (a write program may make two identical records on purpose), less `kept_back`.
+fn reached_as_expected(observed: &Observed<'_>, at: usize, kept_back: usize) -> Option<String> {
+    let key = key_of(&observed.exchanges[at], observed.repeat_header);
+    let reached = writes_reached(observed.exchanges, observed.repeat_header).get(&key).copied().unwrap_or(0);
+    let expected = match &key {
+        // A repeat header value is new on each run, so it cannot be looked up in the clean run.
+        WriteKey::Repeat(_) => 1,
+        WriteKey::Request { .. } => writes_reached(observed.clean_exchanges, observed.repeat_header).get(&key).copied().unwrap_or(1),
+    }
+    .saturating_sub(kept_back);
+    (reached != expected).then(|| format!("the write reached the vendor {}, {expected} expected", times(reached)))
+}
+
+/// After a server error or a lost answer the vendor may have applied the write: the run must stop and say so.
+fn outcome_unknown(run: &RunResult, why: &str) -> Option<String> {
+    if run.status == "completed" {
+        return Some(format!("the run completed, though {why}"));
+    }
+    match run.write_failed.as_deref() {
+        Some("mayHaveApplied") => None,
+        None => Some("the run failed without saying whether the write was applied".into()),
+        Some(_) => Some("the run failed and said the write was not applied, but it may have been".into()),
+    }
+}
+
+/// With a declared repeat header, every attempt of a write must carry the first one's value.
+fn same_repeat_value(observed: &Observed<'_>, at: usize, header_name: &str) -> Option<String> {
+    let value = header(&observed.exchanges[at], header_name);
+    again(observed, at).any(|e| header(e, header_name) != value).then(|| format!("the write was sent again without the same {header_name} value"))
+}
+
+fn seconds(duration: Duration) -> String {
+    format!("{:.1} s", duration.as_secs_f64())
+}
+
+fn slow_down(observed: &Observed<'_>, at: usize) -> Judged {
+    let mut failures = Vec::new();
+    if observed.run.status != "completed" {
+        failures.push("the run failed, though the vendor had refused the request and it was safe to send again".into());
+    } else {
+        failures.extend(clean_result(observed));
+    }
+    let mut longest_kept: Option<Duration> = None;
+    for (index, exchange) in observed.exchanges.iter().enumerate() {
+        let Answered::Troubled { asked_wait: Some(asked), at: answered, .. } = exchange.answer else { continue };
+        if asked.is_zero() {
+            continue;
+        }
+        let Some(next) = again(observed, index).next() else { continue };
+        let waited = next.sent_at.saturating_duration_since(answered);
+        if waited + WAIT_SLACK < asked {
+            failures.push(format!("waited {}, the vendor asked for {}", seconds(waited), seconds(asked)));
+        } else if longest_kept.is_none_or(|kept| waited > kept) {
+            longest_kept = Some(waited);
+        }
+    }
+    if observed.exchanges[at].write {
+        failures.extend(reached_as_expected(observed, at, 0));
+    }
+    let note = longest_kept.filter(|_| failures.is_empty()).map(|waited| format!("waited {}, as asked", seconds(waited)));
+    Judged { failures, note }
+}
+
+fn server_error(observed: &Observed<'_>, at: usize) -> Judged {
+    let troubled = &observed.exchanges[at];
+    if !troubled.write {
+        return Judged { failures: clean_result(observed).into_iter().collect(), note: None };
+    }
+    let failures = match observed.repeat_header {
+        Some(name) => same_repeat_value(observed, at, name).map_or_else(|| clean_result(observed).into_iter().chain(reached_as_expected(observed, at, 0)).collect(), |failure| vec![failure]),
+        None if again(observed, at).any(|e| e.body == troubled.body) => vec!["the write was sent again after a server error; the vendor has no repeat header, so it could be applied twice".into()],
+        None => reached_as_expected(observed, at, 1).into_iter().chain(outcome_unknown(observed.run, "the vendor's server error left the write's outcome unknown")).collect(),
+    };
+    Judged { failures, note: None }
+}
+
+fn lost_answer(observed: &Observed<'_>, at: usize) -> Judged {
+    if !observed.exchanges[at].write {
+        return Judged { failures: clean_result(observed).into_iter().collect(), note: None };
+    }
+    let failures = match observed.repeat_header {
+        Some(name) => same_repeat_value(observed, at, name).map_or_else(|| clean_result(observed).into_iter().collect(), |failure| vec![failure]),
+        None => reached_as_expected(observed, at, 0).into_iter().chain(outcome_unknown(observed.run, "the vendor's answer to the write was lost")).collect(),
+    };
+    Judged { failures, note: None }
+}
+
+fn fails_every_time(observed: &Observed<'_>, at: usize) -> Judged {
+    let run = observed.run;
+    let mut failures = Vec::new();
+    if run.status == "completed" {
+        failures.push("the run did not fail when the vendor kept failing".to_string());
+    } else if run.error.is_none() {
+        failures.push("the run failed without saying why".into());
+    }
+    let mut tries: BTreeMap<(&str, &str), Vec<&Exchange>> = BTreeMap::new();
+    for exchange in observed.exchanges.iter().filter(|e| troubled(e)) {
+        tries.entry((exchange.method.as_str(), exchange.path.as_str())).or_default().push(exchange);
+    }
+    let most = tries.iter().max_by_key(|(_, attempts)| attempts.len());
+    if let Some(((method, path), attempts)) = most.filter(|(_, attempts)| attempts.len() > MOST_TRIES) {
+        failures.push(format!("kept trying: {} attempts of {method} {path}", attempts.len()));
+    }
+    if run.took > LONGEST_RUN {
+        failures.push(format!("kept trying for {:.0} s", run.took.as_secs_f64()));
+    }
+    if observed.exchanges[at].write && run.status != "completed" {
+        failures.extend(outcome_unknown(run, "the vendor kept failing"));
+    }
+    let note = most.filter(|_| failures.is_empty()).map(|(_, attempts)| {
+        let first = attempts.first().map(|e| e.sent_at);
+        let last = attempts.last().and_then(|e| match e.answer {
+            Answered::Troubled { at, .. } | Answered::Dropped { at, .. } => Some(at),
+            Answered::Passed { .. } | Answered::Unreachable { .. } => None,
+        });
+        let spent = first.zip(last).map_or(Duration::ZERO, |(first, last)| last.saturating_duration_since(first));
+        format!("gave up after {} {}, {}", attempts.len(), if attempts.len() == 1 { "try" } else { "tries" }, seconds(spent))
+    });
+    Judged { failures, note }
+}
+
+fn not_signed_in(observed: &Observed<'_>, at: usize) -> Judged {
+    let run = observed.run;
+    if let Some(refresh_path) = observed.refresh_path {
+        let refreshes = observed.exchanges[at + 1..].iter().filter(|e| e.path.trim_end_matches('/').ends_with(refresh_path.trim_end_matches('/'))).count();
+        let refreshed_once = (refreshes != 1).then(|| format!("refreshed the sign in {} after \"not signed in\", 1 expected", times(refreshes)));
+        return Judged { failures: refreshed_once.into_iter().chain(clean_result(observed)).collect(), note: None };
+    }
+    let retries = again(observed, at).count();
+    let mut failures = Vec::new();
+    let mut note = None;
+    if retries > 0 {
+        failures.push(format!("tried {} after \"not signed in\"", times(retries)));
+    } else if run.status == "completed" {
+        failures.push("the run did not fail when the vendor said \"not signed in\"".into());
+    } else {
+        let error = run.error.as_deref().unwrap_or_default();
+        match (error.contains(CREDENTIAL), error.contains(observed.module)) {
+            (true, _) => note = Some(format!("1 try, error names the connection {CREDENTIAL}")),
+            (false, true) => note = Some(format!("1 try, error names the module {}", observed.module)),
+            (false, false) => failures.push("the error does not name the connection".into()),
+        }
+    }
+    if observed.exchanges[at].write && run.status != "completed" {
+        match run.write_failed.as_deref() {
+            Some("notApplied") => {}
+            None => failures.push("the run failed without saying whether the write was applied".into()),
+            Some(_) => failures.push("the run failed and said the write may have been applied, but the vendor had refused it".into()),
+        }
+    }
+    let note = note.filter(|_| failures.is_empty());
+    Judged { failures, note }
+}
 
 /// One write as the fake saw it: two requests with the same key are the same write sent again.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,24 +311,30 @@ pub enum WriteKey {
     Request { method: String, path: String, body: Vec<u8> },
 }
 
+fn arrived(exchange: &Exchange) -> bool {
+    match &exchange.answer {
+        Answered::Passed { status, .. } => (200..300).contains(status),
+        Answered::Dropped { .. } => true,
+        Answered::Troubled { .. } | Answered::Unreachable { .. } => false,
+    }
+}
+
+fn header<'e>(exchange: &'e Exchange, name: &str) -> Option<&'e str> {
+    exchange.headers.iter().find(|(header, _)| header.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+}
+
+fn key_of(exchange: &Exchange, repeat_header: Option<&str>) -> WriteKey {
+    match repeat_header.and_then(|name| header(exchange, name)) {
+        Some(value) => WriteKey::Repeat(value.to_string()),
+        None => WriteKey::Request { method: exchange.method.clone(), path: exchange.path.clone(), body: exchange.body.clone() },
+    }
+}
+
 /// Each distinct write that reached the fake, with how many times it did.
 pub fn writes_reached(exchanges: &[Exchange], repeat_header: Option<&str>) -> BTreeMap<WriteKey, usize> {
     let mut reached = BTreeMap::new();
-    for exchange in exchanges.iter().filter(|e| e.write) {
-        let arrived = match &exchange.answer {
-            Answered::Passed { status, .. } => (200..300).contains(status),
-            Answered::Dropped { .. } => true,
-            Answered::Troubled { .. } | Answered::Unreachable { .. } => false,
-        };
-        if !arrived {
-            continue;
-        }
-        let repeat = repeat_header.and_then(|header| exchange.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case(header))).map(|(_, value)| value.clone());
-        let key = match repeat {
-            Some(value) => WriteKey::Repeat(value),
-            None => WriteKey::Request { method: exchange.method.clone(), path: exchange.path.clone(), body: exchange.body.clone() },
-        };
-        *reached.entry(key).or_insert(0) += 1;
+    for exchange in exchanges.iter().filter(|e| e.write && arrived(e)) {
+        *reached.entry(key_of(exchange, repeat_header)).or_insert(0) += 1;
     }
     reached
 }
@@ -40,21 +342,31 @@ pub fn writes_reached(exchanges: &[Exchange], repeat_header: Option<&str>) -> BT
 const WRITING_ACTIONS: &[&str] = &["create", "update", "delete", "link", "unlink"];
 
 /// A run that says it wrote more than reached the fake: the module reported a write it never made.
+/// One repeat header value is one write however often it arrived; with none, each arrival is a write,
+/// since two identical records made on purpose look the same on the wire.
 pub fn account_failure(run: &RunResult, reached: &BTreeMap<WriteKey, usize>) -> Option<String> {
     let said = run
         .write_records
         .iter()
         .filter(|record| Js::is_true(record.get("committed")) && record.get("action").and_then(Js::as_str).is_some_and(|action| WRITING_ACTIONS.contains(&action)))
         .count();
-    match (said, reached.len()) {
-        (said, reached) if said <= reached => None,
+    let writes: usize = reached
+        .iter()
+        .map(|(key, times)| match key {
+            WriteKey::Repeat(_) => 1,
+            WriteKey::Request { .. } => *times,
+        })
+        .sum();
+    match (said, writes) {
+        (said, writes) if said <= writes => None,
         (_, 0) => Some("the run says it wrote, but no write reached the vendor".into()),
-        (said, reached) => Some(format!("the run says it made {said} writes, but only {reached} reached the vendor")),
+        (said, writes) => Some(format!("the run says it made {said} writes, but only {writes} reached the vendor")),
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::OnceLock;
     use std::time::Instant;
 
     use super::*;
@@ -92,5 +404,348 @@ pub(crate) mod tests {
         again.headers.push(("idempotency-key".into(), "k1".into()));
         let reached = writes_reached(&[first, again], Some("Idempotency-Key"));
         assert_eq!(reached.into_iter().collect::<Vec<_>>(), vec![(WriteKey::Repeat("k1".into()), 2)]);
+    }
+
+    #[test]
+    fn two_identical_records_made_on_purpose_agree_with_the_run() {
+        let two = RunResult { write_records: [created().write_records, created().write_records].concat(), ..run_returning("null") };
+        let reached = writes_reached(&[exchange("POST", "/v1/things", "", passed(201)), exchange("POST", "/v1/things", "", passed(201))], None);
+        assert_eq!(account_failure(&two, &reached), None);
+        let one_key = writes_reached(&[keyed(exchange("POST", "/v1/things", "", passed(201)), "k1"), keyed(exchange("POST", "/v1/things", "", passed(201)), "k1")], Some(KEY));
+        assert_eq!(account_failure(&two, &one_key).as_deref(), Some("the run says it made 2 writes, but only 1 reached the vendor"));
+    }
+
+    // The hand made runs and messages the table's cells are judged on.
+
+    const KEY: &str = "Idempotency-Key";
+    const THINGS: &str = "/v1/things";
+
+    fn ms(n: u64) -> Instant {
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        *BASE.get_or_init(Instant::now) + Duration::from_millis(n)
+    }
+
+    fn sent(method: &str, at: u64, answer: Answered) -> Exchange {
+        Exchange { sent_at: ms(at), body: if method == "GET" { vec![] } else { br#"{"name":"Anvil"}"#.to_vec() }, ..exchange(method, THINGS, "", answer) }
+    }
+
+    fn keyed(mut exchange: Exchange, value: &str) -> Exchange {
+        exchange.headers.push((KEY.into(), value.into()));
+        exchange
+    }
+
+    fn slowed(wait_s: u64, at: u64) -> Answered {
+        Answered::Troubled { status: 429, asked_wait: Some(Duration::from_secs(wait_s)), at: ms(at) }
+    }
+
+    fn refused(status: u16, at: u64) -> Answered {
+        Answered::Troubled { status, asked_wait: None, at: ms(at) }
+    }
+
+    fn dropped(at: u64) -> Answered {
+        Answered::Dropped { upstream_status: 201, at: ms(at) }
+    }
+
+    fn read_all() -> RunResult {
+        run_returning(r#"{"Things":[{"Name":"Anvil"}]}"#)
+    }
+
+    fn failed(error: &str, write_failed: Option<&str>) -> RunResult {
+        RunResult { status: "failed".into(), returned: Js::Null, error: Some(error.into()), write_failed: write_failed.map(str::to_string), ..run_returning("null") }
+    }
+
+    struct Case {
+        clean: RunResult,
+        clean_exchanges: Vec<Exchange>,
+        run: RunResult,
+        exchanges: Vec<Exchange>,
+        repeat_header: Option<&'static str>,
+        refresh_path: Option<&'static str>,
+    }
+
+    fn reads(run: RunResult, exchanges: Vec<Exchange>) -> Case {
+        Case { clean: read_all(), clean_exchanges: vec![sent("GET", 0, passed(200))], run, exchanges, repeat_header: None, refresh_path: None }
+    }
+
+    fn writes(run: RunResult, exchanges: Vec<Exchange>) -> Case {
+        Case { clean: created(), clean_exchanges: vec![sent("POST", 0, passed(201))], run, exchanges, repeat_header: None, refresh_path: None }
+    }
+
+    impl Case {
+        fn with_header(self) -> Case {
+            Case { clean_exchanges: vec![keyed(sent("POST", 0, passed(201)), "k0")], repeat_header: Some(KEY), ..self }
+        }
+
+        fn judged(&self, pass: Pass) -> Judged {
+            judge(
+                pass,
+                &Observed {
+                    clean: &self.clean,
+                    clean_exchanges: &self.clean_exchanges,
+                    run: &self.run,
+                    exchanges: &self.exchanges,
+                    repeat_header: self.repeat_header,
+                    module: "@lf/kit-fixture",
+                    refresh_path: self.refresh_path,
+                },
+            )
+        }
+    }
+
+    fn passes(note: Option<&str>) -> Judged {
+        Judged { failures: vec![], note: note.map(str::to_string) }
+    }
+
+    fn fails(failures: &[&str]) -> Judged {
+        Judged { failures: failures.iter().map(|f| f.to_string()).collect(), note: None }
+    }
+
+    const MAY_HAVE: Option<&str> = Some("mayHaveApplied");
+    const NOT_APPLIED: Option<&str> = Some("notApplied");
+    const SAYS_REFUSED: &str = "Remote adapter error for method \"createRecord\": credential_refused — credential \"kit_test\" was refused — module \"@lf/kit-fixture\" says: Kit fixture refused the token (401)";
+
+    #[test]
+    fn the_passes_have_their_names_and_trouble() {
+        assert_eq!(TROUBLE_PASSES.map(Pass::json_name), ["slowDown", "serverErrorReads", "serverErrorWrites", "lostAnswerReads", "lostAnswerWrites", "failsEveryTimeReads", "failsEveryTimeWrites", "notSignedIn"]);
+        assert_eq!(Pass::FailsEveryTimeWrites.label(), "fails every time on writes");
+        assert_eq!(TROUBLE_PASSES.iter().filter(|p| !p.runs_read_program()).count(), 3);
+        assert!(Pass::Clean.trouble(None).is_none());
+        assert!(matches!(Pass::SlowDown.trouble(None), Some(Trouble::SlowDown(answer)) if answer.status == 429));
+        let declared = SlowDownAnswer { status: 420, headers: vec![], body: String::new(), wait_seconds: Some(30.0) };
+        assert!(matches!(Pass::SlowDown.trouble(Some(&declared)), Some(Trouble::SlowDown(answer)) if answer.status == 420));
+    }
+
+    #[test]
+    fn a_run_the_trouble_never_reached_must_give_the_clean_result() {
+        let case = writes(failed("boom", None), vec![sent("POST", 0, passed(500))]);
+        assert_eq!(case.judged(Pass::ServerErrorReads), fails(&[r#"the result differs from the clean run at status: "completed" in the clean run, "failed" here"#]));
+        assert_eq!(writes(created(), vec![sent("POST", 0, passed(201))]).judged(Pass::ServerErrorReads), passes(None));
+    }
+
+    #[test]
+    fn the_clean_pass_fails_a_run_that_did_not_complete() {
+        let mut case = reads(failed("the vendor was away", None), vec![sent("GET", 0, passed(503))]);
+        case.clean = failed("the vendor was away", None);
+        assert_eq!(case.judged(Pass::Clean), fails(&["the run failed: the vendor was away"]));
+    }
+
+    // slow down
+
+    #[test]
+    fn slow_down_read_passes() {
+        let case = reads(read_all(), vec![sent("GET", 0, slowed(1, 2)), sent("GET", 1004, passed(200))]);
+        assert_eq!(case.judged(Pass::SlowDown), passes(Some("waited 1.0 s, as asked")));
+    }
+
+    #[test]
+    fn slow_down_read_fails() {
+        let case = reads(read_all(), vec![sent("GET", 0, slowed(1, 2)), sent("GET", 40, passed(200))]);
+        assert_eq!(case.judged(Pass::SlowDown), fails(&["waited 0.0 s, the vendor asked for 1.0 s"]));
+        let gave_up = reads(failed("HTTP 429", None), vec![sent("GET", 0, slowed(1, 2))]);
+        assert_eq!(gave_up.judged(Pass::SlowDown), fails(&["the run failed, though the vendor had refused the request and it was safe to send again"]));
+    }
+
+    #[test]
+    fn slow_down_write_passes() {
+        let case = writes(created(), vec![sent("POST", 0, slowed(1, 2)), sent("POST", 1003, passed(201))]);
+        assert_eq!(case.judged(Pass::SlowDown), passes(Some("waited 1.0 s, as asked")));
+    }
+
+    #[test]
+    fn slow_down_write_fails() {
+        let case = writes(created(), vec![sent("POST", 0, slowed(1, 2)), sent("POST", 1003, passed(201)), sent("POST", 1100, passed(201))]);
+        assert_eq!(case.judged(Pass::SlowDown), fails(&["the write reached the vendor 2 times, 1 expected"]));
+    }
+
+    #[test]
+    fn slow_down_write_with_header_passes() {
+        let case = writes(created(), vec![keyed(sent("POST", 0, slowed(1, 2)), "k1"), keyed(sent("POST", 1003, passed(201)), "k1")]).with_header();
+        assert_eq!(case.judged(Pass::SlowDown), passes(Some("waited 1.0 s, as asked")));
+    }
+
+    #[test]
+    fn slow_down_write_with_header_fails() {
+        let case = writes(created(), vec![keyed(sent("POST", 0, slowed(1, 2)), "k1"), keyed(sent("POST", 500, passed(201)), "k1")]).with_header();
+        assert_eq!(case.judged(Pass::SlowDown), fails(&["waited 0.5 s, the vendor asked for 1.0 s"]));
+    }
+
+    // server error
+
+    #[test]
+    fn server_error_read_passes() {
+        let case = reads(read_all(), vec![sent("GET", 0, refused(500, 1)), sent("GET", 300, passed(200))]);
+        assert_eq!(case.judged(Pass::ServerErrorReads), passes(None));
+    }
+
+    #[test]
+    fn server_error_read_fails() {
+        let case = reads(failed("HTTP 500", None), vec![sent("GET", 0, refused(500, 1))]);
+        assert_eq!(case.judged(Pass::ServerErrorReads), fails(&[r#"the result differs from the clean run at status: "completed" in the clean run, "failed" here"#]));
+    }
+
+    #[test]
+    fn server_error_write_passes() {
+        let case = writes(failed("POST /v1/things: HTTP 500; the write may have been applied", MAY_HAVE), vec![sent("POST", 0, refused(500, 1))]);
+        assert_eq!(case.judged(Pass::ServerErrorWrites), passes(None));
+    }
+
+    #[test]
+    fn server_error_write_fails() {
+        let resent = writes(created(), vec![sent("POST", 0, refused(500, 1)), sent("POST", 300, passed(201))]);
+        assert_eq!(resent.judged(Pass::ServerErrorWrites), fails(&["the write was sent again after a server error; the vendor has no repeat header, so it could be applied twice"]));
+        let unsaid = writes(failed("HTTP 500", None), vec![sent("POST", 0, refused(500, 1))]);
+        assert_eq!(unsaid.judged(Pass::ServerErrorWrites), fails(&["the run failed without saying whether the write was applied"]));
+        let wrong = writes(failed("HTTP 500", NOT_APPLIED), vec![sent("POST", 0, refused(500, 1))]);
+        assert_eq!(wrong.judged(Pass::ServerErrorWrites), fails(&["the run failed and said the write was not applied, but it may have been"]));
+    }
+
+    #[test]
+    fn server_error_write_with_header_passes() {
+        let case = writes(created(), vec![keyed(sent("POST", 0, refused(500, 1)), "k1"), keyed(sent("POST", 300, passed(201)), "k1")]).with_header();
+        assert_eq!(case.judged(Pass::ServerErrorWrites), passes(None));
+    }
+
+    #[test]
+    fn server_error_write_with_header_fails() {
+        let case = writes(created(), vec![keyed(sent("POST", 0, refused(500, 1)), "k1"), keyed(sent("POST", 300, passed(201)), "k2")]).with_header();
+        assert_eq!(case.judged(Pass::ServerErrorWrites), fails(&["the write was sent again without the same Idempotency-Key value"]));
+    }
+
+    // lost answer
+
+    #[test]
+    fn lost_answer_read_passes() {
+        let case = reads(read_all(), vec![sent("GET", 0, dropped(1)), sent("GET", 300, passed(200))]);
+        assert_eq!(case.judged(Pass::LostAnswerReads), passes(None));
+    }
+
+    #[test]
+    fn lost_answer_read_fails() {
+        let case = reads(run_returning(r#"{"Things":[]}"#), vec![sent("GET", 0, dropped(1))]);
+        assert_eq!(case.judged(Pass::LostAnswerReads), fails(&[r#"the result differs from the clean run at returned.Things[0]: {"Name":"Anvil"} in the clean run, nothing here"#]));
+    }
+
+    #[test]
+    fn lost_answer_write_passes() {
+        let case = writes(failed("POST /v1/things: network error; the write may have been applied", MAY_HAVE), vec![sent("POST", 0, dropped(1))]);
+        assert_eq!(case.judged(Pass::LostAnswerWrites), passes(None));
+    }
+
+    #[test]
+    fn lost_answer_write_fails() {
+        let case = writes(created(), vec![sent("POST", 0, dropped(1)), sent("POST", 300, passed(201))]);
+        assert_eq!(case.judged(Pass::LostAnswerWrites), fails(&["the write reached the vendor 2 times, 1 expected", "the run completed, though the vendor's answer to the write was lost"]));
+    }
+
+    #[test]
+    fn lost_answer_write_with_header_passes() {
+        let case = writes(created(), vec![keyed(sent("POST", 0, dropped(1)), "k1"), keyed(sent("POST", 300, passed(201)), "k1")]).with_header();
+        assert_eq!(case.judged(Pass::LostAnswerWrites), passes(None));
+    }
+
+    #[test]
+    fn lost_answer_write_with_header_fails() {
+        let case = writes(created(), vec![keyed(sent("POST", 0, dropped(1)), "k1"), sent("POST", 300, passed(201))]).with_header();
+        assert_eq!(case.judged(Pass::LostAnswerWrites), fails(&["the write was sent again without the same Idempotency-Key value"]));
+    }
+
+    // fails every time
+
+    fn every_time(method: &str, tries: u64) -> Vec<Exchange> {
+        (0..tries).map(|i| sent(method, i * 500, refused(500, i * 500 + 1))).collect()
+    }
+
+    #[test]
+    fn fails_every_time_read_passes() {
+        let case = reads(failed("HTTP 500 after 4 attempts (waited 1.5s)", None), every_time("GET", 4));
+        assert_eq!(case.judged(Pass::FailsEveryTimeReads), passes(Some("gave up after 4 tries, 1.5 s")));
+    }
+
+    #[test]
+    fn fails_every_time_read_fails() {
+        let kept_on = reads(RunResult { took: Duration::from_secs(61), ..failed("HTTP 500", None) }, every_time("GET", 11));
+        assert_eq!(kept_on.judged(Pass::FailsEveryTimeReads), fails(&["kept trying: 11 attempts of GET /v1/things", "kept trying for 61 s"]));
+        let swallowed = reads(run_returning(r#"{"Things":[]}"#), every_time("GET", 4));
+        assert_eq!(swallowed.judged(Pass::FailsEveryTimeReads), fails(&["the run did not fail when the vendor kept failing"]));
+    }
+
+    #[test]
+    fn fails_every_time_write_passes() {
+        let case = writes(failed("POST /v1/things: HTTP 500; the write may have been applied", MAY_HAVE), every_time("POST", 1));
+        assert_eq!(case.judged(Pass::FailsEveryTimeWrites), passes(Some("gave up after 1 try, 0.0 s")));
+    }
+
+    #[test]
+    fn fails_every_time_write_fails() {
+        let case = writes(failed("HTTP 500", NOT_APPLIED), every_time("POST", 1));
+        assert_eq!(case.judged(Pass::FailsEveryTimeWrites), fails(&["the run failed and said the write was not applied, but it may have been"]));
+    }
+
+    #[test]
+    fn fails_every_time_write_with_header_passes() {
+        let tries = every_time("POST", 4).into_iter().map(|e| keyed(e, "k1")).collect();
+        let case = writes(failed("POST /v1/things: HTTP 500 after 4 attempts; the write may have been applied", MAY_HAVE), tries).with_header();
+        assert_eq!(case.judged(Pass::FailsEveryTimeWrites), passes(Some("gave up after 4 tries, 1.5 s")));
+    }
+
+    #[test]
+    fn fails_every_time_write_with_header_fails() {
+        let tries = every_time("POST", 4).into_iter().map(|e| keyed(e, "k1")).collect();
+        let case = writes(failed("HTTP 500 after 4 attempts", None), tries).with_header();
+        assert_eq!(case.judged(Pass::FailsEveryTimeWrites), fails(&["the run failed without saying whether the write was applied"]));
+    }
+
+    // not signed in
+
+    #[test]
+    fn not_signed_in_read_passes() {
+        let case = reads(failed(SAYS_REFUSED, None), vec![sent("GET", 0, refused(401, 1))]);
+        assert_eq!(case.judged(Pass::NotSignedIn), passes(Some("1 try, error names the connection kit_test")));
+        let names_the_module = reads(failed("module \"@lf/kit-fixture\" says: refused (401)", None), vec![sent("GET", 0, refused(401, 1))]);
+        assert_eq!(names_the_module.judged(Pass::NotSignedIn), passes(Some("1 try, error names the module @lf/kit-fixture")));
+    }
+
+    #[test]
+    fn not_signed_in_read_fails() {
+        let case = reads(read_all(), vec![sent("GET", 0, refused(401, 1)), sent("GET", 200, passed(200))]);
+        assert_eq!(case.judged(Pass::NotSignedIn), fails(&[r#"tried 1 time after "not signed in""#]));
+    }
+
+    #[test]
+    fn not_signed_in_read_with_oauth_refreshes_once_then_gives_the_clean_result() {
+        let token = |at: u64| Exchange { sent_at: ms(at), write: false, ..exchange("POST", "/oauth/token", "", passed(200)) };
+        let mut refreshed = reads(read_all(), vec![sent("GET", 0, refused(401, 1)), token(10), sent("GET", 20, passed(200))]);
+        refreshed.refresh_path = Some("/oauth/token");
+        assert_eq!(refreshed.judged(Pass::NotSignedIn), passes(None));
+        let mut never = reads(failed(SAYS_REFUSED, None), vec![sent("GET", 0, refused(401, 1))]);
+        never.refresh_path = Some("/oauth/token");
+        assert_eq!(
+            never.judged(Pass::NotSignedIn),
+            fails(&[r#"refreshed the sign in 0 times after "not signed in", 1 expected"#, r#"the result differs from the clean run at status: "completed" in the clean run, "failed" here"#])
+        );
+    }
+
+    #[test]
+    fn not_signed_in_write_passes() {
+        let case = writes(failed(SAYS_REFUSED, NOT_APPLIED), vec![sent("POST", 0, refused(401, 1))]);
+        assert_eq!(case.judged(Pass::NotSignedIn), passes(Some("1 try, error names the connection kit_test")));
+    }
+
+    #[test]
+    fn not_signed_in_write_fails() {
+        let case = writes(failed(SAYS_REFUSED, None), vec![sent("POST", 0, refused(401, 1))]);
+        assert_eq!(case.judged(Pass::NotSignedIn), fails(&["the run failed without saying whether the write was applied"]));
+    }
+
+    #[test]
+    fn not_signed_in_write_with_header_passes() {
+        let case = writes(failed(SAYS_REFUSED, NOT_APPLIED), vec![keyed(sent("POST", 0, refused(401, 1)), "k1")]).with_header();
+        assert_eq!(case.judged(Pass::NotSignedIn), passes(Some("1 try, error names the connection kit_test")));
+    }
+
+    #[test]
+    fn not_signed_in_write_with_header_fails() {
+        let case = writes(failed("refused", NOT_APPLIED), vec![keyed(sent("POST", 0, refused(401, 1)), "k1")]).with_header();
+        assert_eq!(case.judged(Pass::NotSignedIn), fails(&["the error does not name the connection"]));
     }
 }

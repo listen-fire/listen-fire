@@ -19,7 +19,8 @@ use coverage::{CleanRun, Coverage, ProgramRun};
 use fake::start_fake;
 use facts::Facts;
 use programs::{ConnectLine, ReadPlan};
-use proxy::{Classify, Proxy, Upstream};
+use passes::{Observed, Pass, TROUBLE_PASSES};
+use proxy::{Classify, Proxy, Trouble, Upstream};
 use report::{Messages, PassReport, ProgramReport, Report, RestsOn};
 use tool::{Setup, Tool};
 
@@ -34,25 +35,49 @@ pub struct KitOptions {
 
 const FAKE_STARTS_WITHIN: Duration = Duration::from_secs(30);
 
-/// Each program runs on a freshly started fake, so record ids repeat between runs.
-async fn ran_on_a_fresh_fake(facts: &Facts, proxy: &Proxy, tool: &Tool, program: &str) -> Result<ProgramRun, String> {
-    let fake = start_fake(facts, FAKE_STARTS_WITHIN).await?;
-    proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new() });
-    proxy.trouble(None);
-    let result = tool::run_program(tool, program).await;
-    let exchanges = proxy.take();
-    fake.stop().await;
-    Ok(ProgramRun { program: program.to_string(), result: result?, exchanges })
+/// What every run of a program needs: the module's facts, the proxy it reaches its vendor through, and the project it runs in.
+struct Bench<'a> {
+    facts: &'a Facts,
+    proxy: &'a Proxy,
+    tool: &'a Tool,
 }
 
-fn program_report(run: &ProgramRun, repeat_header: Option<&str>) -> ProgramReport {
-    let result = &run.result;
-    let mut failures = Vec::new();
-    if result.status != "completed" {
-        failures.push(format!("the run {}: {}", result.status, result.error.as_deref().unwrap_or("no error was given")));
+impl Bench<'_> {
+    /// On a freshly started fake, so record ids repeat between runs; the proxy forgets what it has broken, so each run is troubled afresh.
+    async fn run(&self, program: &str, trouble: Option<Trouble>) -> ProgramRun {
+        let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
+        let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
+            Ok(fake) => fake,
+            Err(why) => return ran(Err(why), Vec::new()),
+        };
+        self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new() });
+        self.proxy.trouble(trouble);
+        let result = tool::run_program(self.tool, program).await;
+        let exchanges = self.proxy.take();
+        fake.stop().await;
+        ran(result, exchanges)
     }
-    failures.extend(passes::account_failure(result, &passes::writes_reached(&run.exchanges, repeat_header)));
-    ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), failures, note: None }
+
+    /// A run the kit could not read back is that program's failure in this pass; the kit goes on.
+    /// (A program whose clean run could not be read back is skipped before any trouble pass runs it.)
+    fn report(&self, pass: Pass, clean: &ProgramRun, run: &ProgramRun) -> ProgramReport {
+        let failed = |why: &String| ProgramReport { program: run.program.clone(), run_id: None, failures: vec![why.clone()], note: None };
+        let (clean_result, result) = match (&clean.result, &run.result) {
+            (_, Err(why)) | (Err(why), _) => return failed(why),
+            (Ok(clean_result), Ok(result)) => (clean_result, result),
+        };
+        let observed = Observed {
+            clean: clean_result,
+            clean_exchanges: &clean.exchanges,
+            run: result,
+            exchanges: &run.exchanges,
+            repeat_header: self.facts.repeat_header.as_deref(),
+            module: &self.facts.module,
+            refresh_path: self.facts.oauth.as_ref().map(|oauth| oauth.token_path.as_str()),
+        };
+        let judged = passes::judge(pass, &observed);
+        ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), failures: judged.failures, note: judged.note }
+    }
 }
 
 async fn read_plan(tool: &Tool, module: &str) -> Result<ReadPlan, String> {
@@ -109,22 +134,36 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     fake.stop().await;
     proxy.take();
 
+    let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool };
     let mut runs = Vec::new();
     for function in &functions {
-        runs.push(ran_on_a_fresh_fake(&facts, &proxy, &tool, function).await?);
+        runs.push(bench.run(function, None).await);
     }
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
     let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string() };
-    let repeat_header = facts.repeat_header.as_deref();
-    let programs = std::iter::once(&clean.reads).chain(&clean.writes).map(|run| program_report(run, repeat_header)).collect();
+    let every_program = || std::iter::once(&clean.reads).chain(&clean.writes);
+    let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| bench.report(Pass::Clean, run, run)).collect() }];
+    for pass in TROUBLE_PASSES {
+        let trouble = pass.trouble(facts.slow_down.as_ref());
+        let mut programs = Vec::new();
+        for clean_run in every_program().filter(|run| pass.runs_read_program() || run.program != programs::READ_FUNCTION) {
+            if !clean_run.result.as_ref().is_ok_and(|result| result.status == "completed") {
+                programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, failures: Vec::new(), note: Some("skipped: its clean run failed".into()) });
+                continue;
+            }
+            let run = bench.run(&clean_run.program, trouble.clone()).await;
+            programs.push(bench.report(pass, clean_run, &run));
+        }
+        passes.push(PassReport { pass, programs });
+    }
 
     let (rests_on, messages) = match &facts.description {
         None => (RestsOn::Documentation, None),
         Some(declared) => match description::load_description(declared).await {
             Ok(description) => {
                 // The sign in requests go to the vendor's sign in server, which its API description does not cover.
-                let exchanges = std::iter::once(&clean.reads).chain(&clean.writes).flat_map(|run| &run.exchanges);
+                let exchanges = every_program().flat_map(|run| &run.exchanges);
                 let messages = description::messages_of(&description, exchanges, &fake_path, &exempt);
                 (RestsOn::Description { url: declared.url.clone(), file_name: description.file_name, sha256: description.sha256 }, Some(messages))
             }
@@ -142,7 +181,7 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
         rests_on,
         coverage: Coverage::of(&plan, &clean),
         messages,
-        passes: vec![PassReport { pass: "clean".into(), programs }],
+        passes,
     };
     std::fs::write(&written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| format!("cannot write {}: {e}", written_to.display()))?;
     if options.json {

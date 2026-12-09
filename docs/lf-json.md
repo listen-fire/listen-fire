@@ -180,11 +180,11 @@ This runs the module test kit and prints its report, the same document it writes
   - `message` names one message, such as `GET /things answer`, and `says` what in it the description does not allow.
   - `couldNotCheck` lists what the kit cannot check, and where: a schema keyword it does not handle, a body that is not JSON, a parameter style it does not decode (such as a `deepObject` query parameter), a parameter or body with no schema, a reference it cannot follow, or a refusal's body the description declares no content for. These are never failures.
   - `error` says why the vendor's description could not be loaded: it could not be fetched, or its checksum is not the one the module declares. The messages then went unchecked, and that counts as one failure. It is `null` otherwise.
-- `passes` lists the runs, the clean run (`clean`) first. Each program is one run:
+- `passes` lists the runs: the clean run (`clean`) first, then one pass for each kind of trouble the kit causes, in this order: `slowDown`, `serverErrorReads`, `serverErrorWrites`, `lostAnswerReads`, `lostAnswerWrites`, `failsEveryTimeReads`, `failsEveryTimeWrites`, `notSignedIn`. Each trouble pass runs every program on a freshly started fake. The three writes passes leave out `kit_reads`, which writes nothing. Each program is one run:
   - `program` is its function: `kit_reads` is the program the kit writes to read every collection, and the others are the module's write programs.
-  - `runId` is the run, for `listen-fire runs show`. It is `null` for a program that did not run.
-  - `failures` says what went wrong, such as a failed run, or a run that says it wrote when no write reached the vendor. `ok` is true when it is empty.
-  - `note` says why a program was skipped, or `null`.
+  - `runId` is the run, for `listen-fire runs show`. It is `null` for a program that did not run: one skipped, or one whose run the kit could not read back (it never started, printed no JSON, or ran past its limit), which is then a failure.
+  - `failures` says what went wrong, judged by what reached the fake: for example a failed clean run, a run that says it wrote when no write reached the vendor, a result that differs from the clean run, a write sent again after a server error, or a wait shorter than the vendor asked for. `ok` is true when it is empty.
+  - `note` says what a passing program did under the trouble (`waited 1.0 s, as asked`, `gave up after 4 tries, 2.1 s`, `1 try, error names the connection kit_test`), or why it was skipped (`skipped: its clean run failed`). It is `null` otherwise.
 
 ## `listen-fire credential list --json`
 
