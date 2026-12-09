@@ -25,6 +25,19 @@ test("a write error under a module's own wrapping error keeps its code", () => {
   expect(errorAnswer('createRecord', wrapped)).toEqual({ ok: false, error: { code: 'write_may_have_applied', message: 'Airtable POST failed', retryable: false } });
 });
 
+// The walk looks at the error itself and three causes under it.
+function wrappedTimes(layers: number): Error {
+  return Array.from({ length: layers }).reduce<Error>((inner) => new Error('wrapper', { cause: inner }), new WriteMayHaveAppliedError('500'));
+}
+
+test('a write error three causes down is still found', () => {
+  expect(errorAnswer('createRecord', wrappedTimes(3))).toMatchObject({ ok: false, error: { code: 'write_may_have_applied' } });
+});
+
+test('a write error four causes down is not mapped', () => {
+  expect(errorAnswer('createRecord', wrappedTimes(4))).toMatchObject({ ok: false, error: { code: 'adapter_error' } });
+});
+
 test('each code becomes its class again in process', () => {
   const notApplied = thrownFor({ code: 'write_not_applied', message: 'm', retryable: false });
   expect(notApplied).toBeInstanceOf(WriteNotAppliedError);

@@ -4,7 +4,7 @@
 // budget with an error naming both, and never retries what the caller's rule
 // refuses or a status that is not transient.
 
-import { POLICY_REFUSAL_CODE, RetriesExhaustedError, declaredRequests, isRead, retryingFetch, networkErrorCode } from '../retry_fetch';
+import { POLICY_REFUSAL_CODE, RetriesExhaustedError, declaredRequests, isRead, neverConnected, retryingFetch, networkErrorCode } from '../retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
 
 const URL_ = 'https://api.example.com/x';
@@ -281,4 +281,26 @@ test('a pattern matches by method and path ending, as the kit does', () => {
   expect(isRead('GET', 'https://api.example.com/anything', {})).toBe(true);
   expect(isRead('head', 'https://api.example.com/anything', {})).toBe(true);
   expect(isRead('POST', 'https://api.example.com/anything', {})).toBe(false);
+});
+
+test('a write answered 429 and then 500 stops after two sends and may have been applied', async () => {
+  const { impl, sent } = script([{ status: 429, retryAfter: '1' }, { status: 500 }, { status: 201 }]);
+  const error = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect(error).toMatchObject({ message: 'POST /x: HTTP 500; the write may have been applied, so it was not sent again' });
+  expect(sent).toHaveLength(2);
+});
+
+test.each(['ECONNREFUSED', 'ENOTFOUND', 'connection-refused', 'DNS-error', 'destination-not-found'])('a failure coded %s never reached the vendor', (code) => {
+  expect(neverConnected(Object.assign(new Error('x'), { code }))).toBe(true);
+  expect(neverConnected(new TypeError('fetch failed', { cause: Object.assign(new Error('x'), { code }) }))).toBe(true);
+});
+
+test.each(['UND_ERR_SOCKET', 'ECONNRESET', 'ETIMEDOUT'])('a failure coded %s may have reached the vendor', (code) => {
+  expect(neverConnected(Object.assign(new Error('x'), { code }))).toBe(false);
+});
+
+test('a failure with no code may have reached the vendor', () => {
+  expect(neverConnected(new Error('x'))).toBe(false);
+  expect(neverConnected('x')).toBe(false);
 });

@@ -446,7 +446,23 @@ async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &s
 
 #[cfg(test)]
 mod tests {
-    use super::is_credential_channel;
+    use super::{SendError, is_credential_channel};
+    use crate::remote::CallFailure;
+    use crate::secrets_family::SecretError;
+
+    #[test]
+    fn a_refused_credential_that_could_not_be_refreshed_answers_credential_refused() {
+        let refused = SecretError::RefusedUnrefreshed { reference: "acme".into(), refusal: "token expired".into(), detail: "no refresh token".into() };
+        let message = refused.message();
+        let name = refused.name().to_string();
+        assert_eq!(
+            CallFailure::from(SendError::Secret(refused)),
+            CallFailure::Adapter { message, name: Some(name.clone()), status: None, code: Some("credential_refused".to_string()) }
+        );
+        assert_eq!(name, "SecretRefreshFailed");
+        let failed = SecretError::RefreshFailed { reference: "acme".into(), detail: "no refresh token".into() };
+        assert!(matches!(CallFailure::from(SendError::Secret(failed)), CallFailure::Adapter { code: None, .. }));
+    }
 
     #[cfg(feature = "wasm")]
     #[test]

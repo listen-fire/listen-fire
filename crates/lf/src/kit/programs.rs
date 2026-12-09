@@ -524,6 +524,17 @@ mod tests {
     }
 
     #[test]
+    fn an_account_typed_module_with_no_connect_argument_is_planned_as_before() {
+        let snapshot = r#"{"adapters":{"crm":{"package":"@lf/crm","schemas":{
+            "kit_test":{"positions":{"Deal":{"properties":{"Title":"text"},"edges":{}}},"collections":{"Deals":{"target":"Deal"}},"writableRoots":{"Deal":{"fields":{}}}}}}}}"#;
+        let plan = read_plan_of_catalog(&show(snapshot), "crm").unwrap();
+        assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Deals"]);
+        assert_eq!(plan.writable, vec!["Deal".to_string()]);
+        let without_credential = r#"{"adapters":{"crm":{"package":"@lf/crm","schemas":{}}}}"#;
+        assert_eq!(read_plan_of_catalog(&show(without_credential), "crm").err().unwrap(), "the catalog's crm has no schema for the credential kit_test");
+    }
+
+    #[test]
     fn the_connection_program_connects_as_the_read_program_will() {
         let program = connection_program(&ConnectLine { module: "@lf/airtable", with: Some("{ base: \"Ops\" }") });
         assert!(program.starts_with("c = connect `@lf/airtable` using kit_test { base: \"Ops\" }\n"), "{program}");
