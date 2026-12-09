@@ -14,6 +14,12 @@ pub enum ParamType {
     Scalar,
     Text,
     Number,
+    /// One boolean (`Boolean.toText`).
+    Boolean,
+    /// One date.
+    Date,
+    /// One date and time (`DateTime.toDate`).
+    Datetime,
     Temporal,
     File,
     List,
@@ -42,6 +48,9 @@ impl ParamType {
             ParamType::Scalar => "scalar",
             ParamType::Text => "text",
             ParamType::Number => "number",
+            ParamType::Boolean => "boolean",
+            ParamType::Date => "date",
+            ParamType::Datetime => "datetime",
             ParamType::Temporal => "temporal",
             ParamType::File => "file",
             ParamType::List => "list",
@@ -280,6 +289,11 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("NUMBER.LARGEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the largest of a list of numbers — NUMBER.LARGEST([3, 1, 2]) is 3; an empty list is absent", family),
     b!("NUMBER.TO_PRECISION", [p("number", T::Number), p("places", T::Number)], R::Number, "a number rounded to a number of decimal places — NUMBER.TO_PRECISION(2.345, 2) is 2.35; a negative number of places rounds to tens, hundreds and so on", family),
     b!("NUMBER.SORT", [p("list", T::Numbers), opt("order", T::Text)], R::Derived, "a list of numbers in order, smallest first, or largest first with { order: \"desc\" }; an absent member goes last. By a function key, the members in the order of the numbers it answers", family),
+    b!("NUMBER.TO_TEXT", [p("number", T::Number)], R::Text, "a number written as text, in its shortest digits — NUMBER.TO_TEXT(1.5) is \"1.5\", NUMBER.TO_TEXT(1e21) is \"1e+21\"; what interpolation writes", family),
+    b!("BOOLEAN.TO_TEXT", [p("boolean", T::Boolean)], R::Text, "a boolean written as text — \"true\" or \"false\"", family),
+    b!("DATETIME.PARSE", [p("text", T::Text)], R::MaybeAbsentDatetime, "a written date and time read as an instant, in UTC with milliseconds — DATETIME.PARSE(\"2026-03-12T10:00:00+01:00\") is \"2026-03-12T09:00:00.000Z\"; a date alone is midnight UTC, text with no offset is UTC, and unreadable text is absent", family),
+    b!("DATETIME.TO_DATE", [p("datetime", T::Datetime)], R::Date, "a date and time's calendar date in UTC — DATETIME.TO_DATE of \"2026-03-12T23:30:00-05:00\" is \"2026-03-13\"", family),
+    b!("DATETIME.FORMAT", [p("datetime", T::Datetime), p("pattern", T::Text)], R::Text, "a date and time written out from its UTC fields — the tokens of DATE.FORMAT; anything else is printed as written", family),
     b!("NUMBER.FORMAT", [p("number", T::Number), p("style", T::Text)], R::MaybeAbsentText, "a number written out — \"compact\" abbreviates with K/M/B/T (NUMBER.FORMAT(1200000, \"compact\") is \"1.2M\"); \"grouped\" adds thousands separators (NUMBER.FORMAT(1200000, \"grouped\") is \"1,200,000\")", family),
 ];
 
@@ -361,13 +375,13 @@ impl ParamType {
             T::Dates => Some(movement_parser::surface::table::MemberType::Date),
             T::Datetimes => Some(movement_parser::surface::table::MemberType::Datetime),
             T::Texts => Some(movement_parser::surface::table::MemberType::Text),
-            T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
+            T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::Temporal | T::File | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
         }
     }
 }
 
 pub fn reads_as_value(param: ParamType) -> bool {
-    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts)
+    matches!(param, T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::Temporal | T::File | T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts)
 }
 
 /// `paramAccepts`: whether a value of `ty` is one `param` takes.
@@ -379,8 +393,9 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::Branded { of, .. } => param_accepts(param, of),
         Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => matches!(param, T::Scalar | T::Text | T::Temporal),
         Ty::Number => matches!(param, T::Scalar | T::Number),
-        Ty::Boolean => param == T::Scalar,
-        Ty::Date | Ty::Datetime => matches!(param, T::Scalar | T::Temporal),
+        Ty::Boolean => matches!(param, T::Scalar | T::Boolean),
+        Ty::Date => matches!(param, T::Scalar | T::Temporal | T::Date),
+        Ty::Datetime => matches!(param, T::Scalar | T::Temporal | T::Datetime),
         Ty::File => param == T::File,
         // A list of numbers is a list here: its members are the member rule's
         // (families::calls `check_member_type`).
@@ -396,6 +411,9 @@ pub fn describe_param_type(param: ParamType) -> &'static str {
         T::Scalar => "one plain value (text, a number, a boolean or a date)",
         T::Text => "text",
         T::Number => "a number",
+        T::Boolean => "a boolean",
+        T::Date => "a date",
+        T::Datetime => "a date and time",
         T::Temporal => "a date, a datetime, or text that reads as one",
         T::File => "a file",
         T::List => "a list",
@@ -424,6 +442,7 @@ struct Absence {
 fn absence_of(name: &str) -> Option<Absence> {
     let (absent_in, read_as_day): (&'static [usize], &'static [usize]) = match name {
         "TRIM" | "LOWER" | "UPPER" | "TOSTRING" | "TEXT.SLUG" | "TEXT.PAIRS" => (&[0], &[]),
+        "NUMBER.TO_TEXT" | "BOOLEAN.TO_TEXT" | "DATETIME.TO_DATE" | "DATETIME.FORMAT" => (&[0], &[]),
         "DATE" | "DATETIME" | "DATE.FORMAT_ISO" | "DATE.ADD_DAYS" | "DATE.FORMAT" => (&[0], &[0]),
         "DATE.DAYS_BETWEEN" => (&[0, 1], &[0, 1]),
         // An unreadable day fails the run here rather than answering nothing.
@@ -431,6 +450,14 @@ fn absence_of(name: &str) -> Option<Absence> {
         _ => return None,
     };
     Some(Absence { absent_in, read_as_day })
+}
+
+/// Whether `builtin` answers absent for an absent argument at `index`
+/// rather than refusing it: `Number.toText(Number.smallest(xs)) ?? ""` is
+/// typed `text | null`, where `Number.abs` of a number that may be absent
+/// is refused.
+pub fn passes_absence_on(builtin: &Builtin, index: usize) -> bool {
+    absence_of(builtin.name).is_some_and(|rule| rule.absent_in.contains(&index))
 }
 
 /// Whether a call of `builtin` on arguments of these types may answer

@@ -83,6 +83,9 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "EARLIEST", id: "datetime.earliest", signature: "DATETIME.EARLIEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "LATEST", id: "datetime.latest", signature: "DATETIME.LATEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "SORT", id: "datetime.sort", signature: "DATETIME.SORT(list, order?)", arity: Arity { min: 1, max: 2 } },
+                FamilyFunction { name: "PARSE", id: "datetime.parse", signature: "DATETIME.PARSE(text)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "TO_DATE", id: "datetime.to_date", signature: "DATETIME.TO_DATE(datetime)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "FORMAT", id: "datetime.format", signature: "DATETIME.FORMAT(datetime, pattern)", arity: Arity { min: 2, max: 2 } },
             ],
         },
         Family {
@@ -111,6 +114,13 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "LARGEST", id: "number.largest", signature: "NUMBER.LARGEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "TO_PRECISION", id: "number.to_precision", signature: "NUMBER.TO_PRECISION(number, places)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "SORT", id: "number.sort", signature: "NUMBER.SORT(list, order?)", arity: Arity { min: 1, max: 2 } },
+                FamilyFunction { name: "TO_TEXT", id: "number.to_text", signature: "NUMBER.TO_TEXT(number)", arity: Arity { min: 1, max: 1 } },
+            ],
+        },
+        Family {
+            namespace: "BOOLEAN",
+            functions: &[
+                FamilyFunction { name: "TO_TEXT", id: "boolean.to_text", signature: "BOOLEAN.TO_TEXT(boolean)", arity: Arity { min: 1, max: 1 } },
             ],
         },
         Family {

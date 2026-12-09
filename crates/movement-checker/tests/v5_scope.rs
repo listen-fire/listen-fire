@@ -104,7 +104,7 @@ fn an_unbound_old_name_is_still_refused_under_5() {
 }
 
 /// Every word a binding cannot take, as both refusals list it.
-const WORDS: &str = "Words that can't be names: ai, all, and, await, callback, coalesce, contains, count, Currency, Date, DateTime, delete, Dict, edge, else, end, exists, export, extract, extractOne, fail, false, File, filter, fire, first, function, if, import, in, Json, link, List, listen, map, members, movement, not, null, Number, only, or, race, reduce, refresh, return, run, shape, sleep, sort, Text, then, true, unlink, until, Url, write";
+const WORDS: &str = "Words that can't be names: ai, all, and, await, Boolean, callback, coalesce, contains, count, Currency, Date, DateTime, delete, Dict, edge, else, end, exists, export, extract, extractOne, fail, false, File, filter, fire, first, function, if, import, in, Json, link, List, listen, map, members, movement, not, null, Number, only, or, race, reduce, refresh, return, run, shape, sleep, sort, Text, then, true, unlink, until, Url, write";
 
 #[test]
 fn a_name_that_hides_a_core_word_or_a_namespace_is_refused_under_5_for_now() {

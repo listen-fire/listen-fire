@@ -329,6 +329,14 @@ short = Number.format(1200000, "compact")   # "1.2M"
 long  = Number.format(1200000, "grouped")   # "1,200,000"
 ```
 
+### Number.toText
+
+`Number.toText(number)` → `text`, and `text | absent` when `number` may be absent — a number in its shortest digits, exactly as interpolation (`"${n}"`) writes it: `Number.toText(2)` is `"2"`, `Number.toText(1.5)` is `"1.5"`, `Number.toText(1e21)` is `"1e+21"`, and `-0` is `"0"`. It takes a number only; `Number.format` is the one that rounds and groups a number for a person to read.
+
+```
+label = Number.toText(1.5)   # "1.5"
+```
+
 ### Number.sum
 
 `Number.sum(list of number)` → `number`, always present, reads any order — the total. An absent member is skipped, and `0` is the total of an empty list or of one with no member present. Every member must be a number: convert text first (`map(xs, (x) => Number.parse(x))`; a member that does not read as a number is then absent, and skipped). At run time a member that is not a number (only a module that hands back other than it declares can make one) is read as `+` reads it: text that reads as a number is that number, `true` is 1, and anything else makes the answer absent; the same holds for `Number.average`, `Number.smallest` and `Number.largest`.
@@ -475,6 +483,30 @@ win_end = DateTime.at(today, "07:00", "Europe/Berlin")
 iso = DateTime.toIso(m.Date)
 ```
 
+### DateTime.parse
+
+`DateTime.parse(text)` → `datetime | absent` — a written date and time read as an instant, written in UTC with milliseconds: `DateTime.parse("2026-03-12T10:00:00+01:00")` is `"2026-03-12T09:00:00.000Z"`. A text with a time of day is read as ISO 8601 / RFC 3339 only, and with no offset it is UTC; a date alone (any form `Date.parse` reads, such as `"12 March 2026"`) is midnight UTC. Unreadable text is absent.
+
+```
+sent = DateTime.parse("2026-03-12T10:00:00+01:00")   # "2026-03-12T09:00:00.000Z"
+```
+
+### DateTime.toDate
+
+`DateTime.toDate(datetime)` → `date`, and `date | absent` when `datetime` may be absent — the calendar date of the instant in UTC, whatever offset it was written with: `"2026-03-12T23:30:00-05:00"` is `"2026-03-13"`.
+
+```
+day = DateTime.toDate(DateTime.parse("2026-03-12T23:30:00-05:00"))   # "2026-03-13"
+```
+
+### DateTime.format
+
+`DateTime.format(datetime, pattern)` → `text`, and `text | absent` when `datetime` may be absent — a date and time written out for a person to read, from its UTC fields, with the tokens of `Date.format` (`YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s`); anything that is not a letter prints as written. The pattern is a literal, checked when you save.
+
+```
+line = DateTime.format(DateTime.parse("2026-03-12T23:30:00-05:00"), "YYYY-MM-DD HH:mm")   # "2026-03-13 04:30"
+```
+
 ### DateTime.earliest
 
 `DateTime.earliest(list of datetime)` → `datetime | absent`, reads any order — the member at the earliest instant, as it was held (`"2026-01-01T09:30:00+00:00"` is earlier than `"2026-01-01T10:00:00Z"`, whatever their offsets). An absent member is skipped; absent over an empty list or one with no member present. Every member must be a datetime: convert text first (`map(xs, (x) => DateTime.from(x))`; a member that does not read as a date and time is then absent, and skipped). At run time a member that reads as no instant (text that is none, a boolean) is skipped too, and a member that is a number counts as epoch milliseconds. Of two members at the same instant the first in the list is answered, so for date and times read from an unordered walk the answer's text can differ while its instant is the same.
@@ -497,6 +529,16 @@ last_sent = DateTime.latest(inbox-[m:Messages]->.Date)
 
 ```
 newest_first = DateTime.sort(messages, (m) => m.Date, { order: "desc" })
+```
+
+## Boolean
+
+### Boolean.toText
+
+`Boolean.toText(boolean)` → `text`, and `text | absent` when `boolean` may be absent — `"true"` or `"false"`, exactly as interpolation writes a boolean.
+
+```
+shown = Boolean.toText(true)   # "true"
 ```
 
 ## Currency

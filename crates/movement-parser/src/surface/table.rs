@@ -433,6 +433,9 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER.LARGEST", "Number.largest", Same),
     row("NUMBER.TO_PRECISION", "Number.toPrecision", Same),
     row("NUMBER.SORT", "Number.sort", SortKey),
+    row("NUMBER.TO_TEXT", "Number.toText", Same),
+    // Boolean
+    row("BOOLEAN.TO_TEXT", "Boolean.toText", Same),
     // Date, DateTime
     row("DATE", "Date.from", Same),
     row("DATE.PARSE", "Date.parse", Same),
@@ -449,6 +452,9 @@ pub const SPELLINGS: &[Spelling] = &[
     row("DATETIME.LATEST", "DateTime.latest", Same),
     row("DATETIME.SORT", "DateTime.sort", SortKey),
     row("DATE.FORMAT_ISO", "DateTime.toIso", Same),
+    row("DATETIME.PARSE", "DateTime.parse", Same),
+    row("DATETIME.TO_DATE", "DateTime.toDate", Same),
+    row("DATETIME.FORMAT", "DateTime.format", Same),
     // Currency, Url
     row("CURRENCY.GET_NUMBER_FROM_FIGURE", "Currency.numberFromFigure", Same),
     row("CURRENCY.GET_CODE_FROM_FIGURE", "Currency.codeFromFigure", Same),
@@ -521,7 +527,7 @@ pub fn expression_words() -> impl Iterator<Item = String> {
 }
 
 /// The standard namespaces (§2.2): values that hold functions.
-pub const NAMESPACES: &[&str] = &["Text", "Number", "Date", "DateTime", "Currency", "Url", "Json", "List", "Dict", "File"];
+pub const NAMESPACES: &[&str] = &["Text", "Number", "Date", "DateTime", "Boolean", "Currency", "Url", "Json", "List", "Dict", "File"];
 
 /// The CAPS walk words 0.14 read inside walk brackets (§4.1): each the member
 /// name of one everyday function, upper-cased, namespace dropped, in any

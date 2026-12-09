@@ -442,7 +442,7 @@ fn a_namespace_member_call_is_its_stdlib_function() {
 
 #[test]
 fn an_unknown_all_caps_namespace_in_call_position_is_refused() {
-    let message = "Unknown function namespace 'NOPE' — the namespaced families are: CURRENCY, DATE, DATETIME, TEXT, URL, NUMBER, LIST, DICT";
+    let message = "Unknown function namespace 'NOPE' — the namespaced families are: CURRENCY, DATE, DATETIME, TEXT, URL, NUMBER, BOOLEAN, LIST, DICT";
     assert_eq!(refused("NOPE.F(x)"), message);
     assert_eq!(value("NOPE.x")["aliasRoot"], "NOPE");
 }

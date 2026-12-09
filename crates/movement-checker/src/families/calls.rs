@@ -163,6 +163,7 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
         let Some(ty) = ty else { continue };
         if param_accepts(param.ty, ty) {
             if param.ty == ParamType::Number
+                && !crate::types::stdlib::passes_absence_on(builtin, index)
                 && let Some(expr) = exprs.get(index)
             {
                 let reader = crate::families::values::NumberReader::Param { builtin: builtin.name, param: param.name };
@@ -301,6 +302,7 @@ fn literal_args_of(id: &str) -> Option<(&'static str, &'static [LiteralArg])> {
     const NUMBER_FORMAT: &[LiteralArg] = &[LiteralArg { index: 1, what: "the format style", check: check_number_format_style }];
     Some(match id.to_ascii_lowercase().as_str() {
         "date.format" => ("DATE.FORMAT(value, pattern)", FORMAT),
+        "datetime.format" => ("DATETIME.FORMAT(datetime, pattern)", FORMAT),
         "date.today" => ("DATE.TODAY(zone)", TODAY),
         "datetime.at" => ("DATETIME.AT(date, time, zone)", AT),
         "text.serialise" => ("TEXT.SERIALISE(value, format)", SERIALISE),

@@ -46,7 +46,7 @@ pub fn is_builtin(name: &str) -> bool {
     is_flat_builtin(name) || NAMESPACED.contains(&folded.as_str()) || folded == "error"
 }
 
-pub const NAMESPACED: [&str; 33] = [
+pub const NAMESPACED: [&str; 38] = [
     "currency.get_number_from_figure",
     "currency.get_code_from_figure",
     "currency.format_figure",
@@ -63,6 +63,9 @@ pub const NAMESPACED: [&str; 33] = [
     "datetime.earliest",
     "datetime.latest",
     "datetime.sort",
+    "datetime.parse",
+    "datetime.to_date",
+    "datetime.format",
     "text.regex_extract",
     "text.slug",
     "text.pairs",
@@ -76,6 +79,8 @@ pub const NAMESPACED: [&str; 33] = [
     "number.largest",
     "number.to_precision",
     "number.sort",
+    "number.to_text",
+    "boolean.to_text",
     "list.distinct",
     "dict.keys",
     "dict.values",
@@ -197,6 +202,16 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "text.sort" => Ok(typed_sort(SortCompare::Text, &a, &b)),
         "date.sort" => Ok(typed_sort(SortCompare::Date, &a, &b)),
         "datetime.sort" => Ok(typed_sort(SortCompare::Datetime, &a, &b)),
+        // Each conversion is the evaluation the older call ran: `Text.from`
+        // of a number or a boolean, `DateTime.from`, `Date.from` and
+        // `Date.format` of a date and time. A number is written as
+        // interpolation writes it; another type a module handed back is read
+        // as `+` reads an operand, or as `!!x`.
+        "number.to_text" => Ok(if a.is_nullish() { Js::Null } else { Js::str(js::number_to_string(a.to_number())) }),
+        "boolean.to_text" => Ok(if a.is_nullish() { Js::Null } else { Js::str(Js::Bool(a.truthy()).to_js_string()) }),
+        "datetime.parse" => apply_flat("datetime", args),
+        "datetime.to_date" => apply_flat("date", args),
+        "datetime.format" => Ok(date_format(&a, &b)),
         "list.distinct" => list_distinct(&a),
         "dict.keys" | "dict.values" | "dict.entries" => dict_view(id, &a),
         other => Err(EvalError::engine("MOVENG_RUNTIME", format!("unknown built-in function: {other}"))),
@@ -1779,5 +1794,110 @@ mod tests {
         };
         assert_eq!(flat.items().len(), 2);
         assert!(matches!(call("isnull", vec![]), Js::Bool(true)));
+    }
+
+    #[test]
+    fn the_new_conversions_answer_todays_values() {
+        same(call("number.to_text", vec![Js::Number(2.0)]), s("2"));
+        same(call("number.to_text", vec![Js::Number(1.5)]), s("1.5"));
+        same(call("number.to_text", vec![Js::Number(1e21)]), s("1e+21"));
+        same(call("number.to_text", vec![Js::Null]), Js::Null);
+        same(call("number.to_text", vec![Js::Undefined]), Js::Null);
+        same(call("boolean.to_text", vec![Js::Bool(true)]), s("true"));
+        same(call("boolean.to_text", vec![Js::Bool(false)]), s("false"));
+        same(call("boolean.to_text", vec![Js::Null]), Js::Null);
+        same(call("datetime.parse", vec![s("2026-03-12T10:00:00+01:00")]), s("2026-03-12T09:00:00.000Z"));
+        same(call("datetime.parse", vec![s("12 March 2026")]), s("2026-03-12T00:00:00.000Z"));
+        same(call("datetime.parse", vec![s("2026-03-12T10:00")]), s("2026-03-12T10:00:00.000Z"));
+        same(call("datetime.parse", vec![s("soon")]), Js::Null);
+        same(call("datetime.parse", vec![Js::Null]), Js::Null);
+        same(call("datetime.to_date", vec![s("2026-03-12T23:30:00-05:00")]), s("2026-03-13"));
+        same(call("datetime.to_date", vec![Js::Null]), Js::Null);
+        same(call("datetime.format", vec![s("2026-03-12T23:30:00-05:00"), s("YYYY-MM-DD HH:mm")]), s("2026-03-13 04:30"));
+        same(call("datetime.format", vec![Js::Null, s("YYYY")]), Js::Null);
+    }
+
+    /// A module that hands back another type than it declared: each new
+    /// function reads it as its family does. A number as `+` reads an
+    /// operand (`Number.sum`, `Number.toPrecision`), a boolean as `!!x`,
+    /// a date and time as the old `Date.from` and `Date.format` read one.
+    #[test]
+    fn a_wrong_type_at_run_time_is_read_as_the_family_reads_it() {
+        same(call("number.to_text", vec![s("7")]), s("7"));
+        same(call("number.to_text", vec![s("x")]), s("NaN"));
+        same(call("number.to_text", vec![Js::Bool(true)]), s("1"));
+        same(call("boolean.to_text", vec![Js::Number(0.0)]), s("false"));
+        same(call("boolean.to_text", vec![s("no")]), s("true"));
+        same(call("datetime.parse", vec![Js::Number(0.0)]), s("1970-01-01T00:00:00.000Z"));
+        same(call("datetime.to_date", vec![s("soon")]), Js::Null);
+        same(call("datetime.to_date", vec![s("2026-03-12")]), s("2026-03-12"));
+        same(call("datetime.format", vec![s("soon"), s("YYYY")]), Js::Null);
+    }
+
+    /// `Number.toText` writes what `"${n}"` writes, for every number: the
+    /// interpolation part's own `to_text`.
+    #[test]
+    fn number_to_text_is_what_interpolation_writes() {
+        for n in [2.0, 1.5, -0.0, 0.0, 1e21, 1e-7, 0.1 + 0.2, 123456789.125, 5.0, -3.25, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN_POSITIVE, 5e-324] {
+            let interpolated = Js::Number(n).to_text().unwrap();
+            same(call("number.to_text", vec![Js::Number(n)]), s(&interpolated));
+        }
+        same(call("number.to_text", vec![Js::Number(-0.0)]), s("0"));
+        same(call("number.to_text", vec![Js::Number(0.1 + 0.2)]), s("0.30000000000000004"));
+        same(call("number.to_text", vec![Js::Number(5.0)]), s("5"));
+        same(call("number.to_text", vec![Js::Number(f64::NAN)]), s("NaN"));
+        for b in [true, false] {
+            same(call("boolean.to_text", vec![Js::Bool(b)]), s(&Js::Bool(b).to_text().unwrap()));
+        }
+    }
+
+    /// Each new conversion is an evaluation the engine had: the upgrade's
+    /// unasked rewrites rest on this, not on reading.
+    #[test]
+    fn each_new_conversion_is_the_old_evaluation() {
+        for n in [2.0, 1.5, -0.0, 1e21, 1e-7, 123456789.125, f64::NAN] {
+            same(call("number.to_text", vec![Js::Number(n)]), call("tostring", vec![Js::Number(n)]));
+        }
+        for b in [true, false] {
+            same(call("boolean.to_text", vec![Js::Bool(b)]), call("tostring", vec![Js::Bool(b)]));
+        }
+        let texts = [
+            "2026-03-12",
+            "12 March 2026",
+            "March 12, 2026",
+            "2026/03/12",
+            "2026-03-12T23:30:00-05:00",
+            "2026-03-12T10:00",
+            "2026-03-12 10:00:30+01:00",
+            "2026-03-12T10:00:00.5Z",
+            " 2026-03-12T10:00:00Z ",
+            "2026-02-30T09:30",
+            "12/03/2026",
+            "soon",
+            "",
+        ];
+        let values = texts.iter().map(|t| s(t)).chain([Js::Number(0.0), Js::Number(1.7e12), Js::Number(8.64e15 + 1.0), Js::Bool(true), Js::Null, Js::Undefined]);
+        for value in values {
+            let parsed = call("datetime.parse", vec![value.clone()]);
+            same(parsed.clone(), call("datetime", vec![value.clone()]));
+            same(call("datetime.to_date", vec![parsed.clone()]), call("date", vec![value.clone()]));
+            same(call("datetime.to_date", vec![value.clone()]), call("date", vec![value.clone()]));
+            same(call("datetime.format", vec![parsed, s("YYYY-MM-DD HH:mm")]), call("date.format", vec![value.clone(), s("YYYY-MM-DD HH:mm")]));
+            same(call("datetime.format", vec![value.clone(), s("dddd D MMMM YYYY H:m:s")]), call("date.format", vec![value, s("dddd D MMMM YYYY H:m:s")]));
+        }
+    }
+
+    /// What `DateTime.toDate` and `DateTime.format` read a date and time
+    /// with (the old `Date.from` and `Date.format` reading) and what the date
+    /// and time folds and sorts read one with (`order_limit::member_instant`)
+    /// agree on every text a date and time is held as: ISO 8601 with an
+    /// offset or none, with or without milliseconds.
+    #[test]
+    fn a_date_and_time_is_one_instant_to_every_reader() {
+        for t in ["2026-03-12T23:30:00-05:00", "2026-03-12T10:00:00.000Z", "2026-03-12T10:00:00Z", "2026-03-12T10:00", "2026-03-12T10:00:00.5+01:00", "1969-12-31T23:59:59.999Z"] {
+            let read = coerce_to_datetime(&s(t)).map(|(_, ms)| ms);
+            assert_eq!(read, crate::order_limit::member_instant(&s(t)), "{t}");
+            assert!(read.is_some(), "{t}");
+        }
     }
 }

@@ -19,6 +19,8 @@
 //! does over the JSON route. The run is a plain future: any executor drives
 //! it, and a host that answers from memory finishes it on its first poll.
 
+#[cfg(test)]
+mod conversions;
 mod data;
 #[cfg(test)]
 mod earlier_hops;

@@ -53,7 +53,10 @@
         { "name": "AT", "params": ["date", "time", "zone"] },
         { "name": "EARLIEST", "params": ["list"] },
         { "name": "LATEST", "params": ["list"] },
-        { "name": "SORT", "params": ["list", "order?"] }
+        { "name": "SORT", "params": ["list", "order?"] },
+        { "name": "PARSE", "params": ["text"] },
+        { "name": "TO_DATE", "params": ["datetime"] },
+        { "name": "FORMAT", "params": ["datetime", "pattern"] }
       ]
     },
     {
@@ -79,8 +82,13 @@
         { "name": "SMALLEST", "params": ["list"] },
         { "name": "LARGEST", "params": ["list"] },
         { "name": "TO_PRECISION", "params": ["number", "places"] },
-        { "name": "SORT", "params": ["list", "order?"] }
+        { "name": "SORT", "params": ["list", "order?"] },
+        { "name": "TO_TEXT", "params": ["number"] }
       ]
+    },
+    {
+      "namespace": "BOOLEAN",
+      "functions": [{ "name": "TO_TEXT", "params": ["boolean"] }]
     },
     {
       "namespace": "LIST",
