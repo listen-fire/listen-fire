@@ -1411,3 +1411,55 @@ fn an_older_sort_form_inside_walk_brackets_is_written_whole() {
     assert_eq!(d.fix.as_ref().unwrap()["safe"], true);
     assert_eq!(errors(&fixed), vec![], "{fixed}");
 }
+
+/// `source` with the one retired-sort finding's fix made (lines and columns
+/// from 1, columns in UTF-16 units, as `listen-fire upgrade` reads them), and
+/// that fix's safe marker.
+fn fixed_whole(source: &str) -> (String, bool) {
+    let found: Vec<Diagnostic> = check_source(source, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap().into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+    assert_eq!(found.len(), 1, "{source:?}: {found:#?}");
+    let fix = found[0].fix.as_ref().unwrap_or_else(|| panic!("{source:?}: no fix: {}", found[0].message));
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let mut starts = vec![0usize];
+    starts.extend(units.iter().enumerate().filter(|(_, u)| **u == u16::from(b'\n')).map(|(i, _)| i + 1));
+    let offset = |at: &serde_json::Value| starts[at["line"].as_u64().unwrap() as usize - 1] + at["col"].as_u64().unwrap() as usize - 1;
+    let mut edits: Vec<(usize, usize, &str)> = fix["edits"].as_array().unwrap().iter().map(|e| (offset(&e["span"]["start"]), offset(&e["span"]["end"]), e["text"].as_str().unwrap())).collect();
+    edits.sort_by_key(|(from, _, _)| std::cmp::Reverse(*from));
+    let mut result = units;
+    for (from, to, text) in edits {
+        result.splice(from..to, text.encode_utf16());
+    }
+    (String::from_utf16(&result).unwrap(), fix["safe"] == true)
+}
+
+/// A keyed retired sort wherever a program can write one gets its fix, its
+/// callee read off the parser's tree: as a whole statement, a bound value,
+/// a returned value, inside `map`'s function and as another call's
+/// argument; with Windows line endings, a character of more than one UTF-16
+/// unit before it on its line, and its call split over lines. Each fixed
+/// program is compared whole and checks clean.
+#[test]
+fn a_keyed_sort_is_fixed_on_every_path_that_holds_one() {
+    let function = |body: &str| format!("{HEAD}{body}\n}}\n");
+    for (body, now) in [
+        ("  Number.sort(rows, (r) => r.score)\n  sort(rows, (r) => r.score)\n  return 1", "  Number.sort(rows, (r) => r.score)\n  Number.sort(rows, (r) => r.score)\n  return 1"),
+        ("  out = sort(rows, (r) => r.score)\n  return out", "  out = Number.sort(rows, (r) => r.score)\n  return out"),
+        ("  return sort(rows, (r) => r.score)", "  return Number.sort(rows, (r) => r.score)"),
+        ("  out = map([rows], (g) => sort(g, (r) => r.Name))\n  return out", "  out = map([rows], (g) => Text.sort(g, (r) => r.Name))\n  return out"),
+        ("  out = count(sort(rows, (r) => r.Close))\n  return out", "  out = count(Date.sort(rows, (r) => r.Close))\n  return out"),
+        ("  out = { \"\u{1F600}é\": sort(rows, (r) => r.score) }\n  return out", "  out = { \"\u{1F600}é\": Number.sort(rows, (r) => r.score) }\n  return out"),
+        ("  out = sort(\n    rows,\n    (r) => r.score,\n    { order: \"desc\" }\n  )\n  return out", "  out = Number.sort(\n    rows,\n    (r) => r.score,\n    { order: \"desc\" }\n  )\n  return out"),
+        ("  out = sort (rows, (r) => r.score)\n  return out", "  out = Number.sort (rows, (r) => r.score)\n  return out"),
+        ("  out = SORTBY(\n    rows,\n    { order: \"desc\" },\n    (r) => r.score\n  )\n  return out", "  out = Number.sort(rows, (r) => r.score, { order: \"desc\" })\n  return out"),
+        ("  out = \"\u{1F600}\" == t ? SORT(rows, `score`) : []\n  return out", "  out = \"\u{1F600}\" == t ? Number.sort(rows, (r) => r.score) : []\n  return out"),
+    ] {
+        for line_end in ["\n", "\r\n"] {
+            let source = function(body).replace('\n', line_end);
+            let (fixed, safe) = fixed_whole(&source);
+            assert_eq!(fixed, function(now).replace('\n', line_end), "{body:?}");
+            assert!(safe, "{body:?}");
+            let after: Vec<Diagnostic> = check_source(&fixed, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap().into_iter().filter(|d| d.severity != Some(Severity::Info)).collect();
+            assert!(after.is_empty(), "{fixed:?}: {after:#?}");
+        }
+    }
+}
