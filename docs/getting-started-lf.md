@@ -123,6 +123,32 @@ A step in an address can have a `WHERE` that compares with literal values. If yo
 
 To point a module at a fake or a proxy instead of the real provider, add `--base-url <url>`, and `--oauth-authorize-url` and `--oauth-token-url` for its sign in. [`examples/lf-attio`](../examples/lf-attio) walks through Attio end to end, against real Attio or a fake one.
 
+### Modules from a registry
+
+`listen-fire add` fetches a WebAssembly module from a container registry and pins it. The version after `@` is optional.
+
+```
+$ listen-fire add @lf/airtable@0.14
+@lf/airtable 0.14.0, from ghcr.io/listen-fire/modules/airtable
+It runs inside listen-fire as a WebAssembly module.
+It may send requests to: api.airtable.com
+Add it? [y/N] y
+added @lf/airtable 0.14.0 in lf-modules/@lf/airtable (lf.lock pins it)
+next: listen-fire connect @lf/airtable
+```
+
+- It shows what the module may reach before it fetches the file, and on a terminal it asks first (`--yes` skips the question).
+- `lf.lock` records the version and checksum. Commit it. `lf-modules/` holds the files. Do not commit it: `add` lists it in `.gitignore`.
+- A bundled module needs no `add`. Adding one pins that version instead.
+- A module that needs a newer adapter protocol than this listen-fire speaks is refused before it is fetched.
+- `listen-fire install` fetches what `lf.lock` pins. In CI or a Dockerfile, use `RUN listen-fire install --frozen`: it fails when `lf.lock` is not in the form listen-fire writes, and changes neither `lf.lock` nor `.gitignore`.
+- `listen-fire check` verifies `lf-modules/` against `lf.lock` with no network.
+- `listen-fire update` moves a module to the newest version in its range, and stops at a version that may reach a new host. `--dry-run` shows what would change. `listen-fire remove <module>` takes a module out.
+- A private registry needs a token in `LF_REGISTRY_TOKEN_<HOST>`: the registry's host in upper case, `.` written `_`, `-` written `__`, and the `:` before a port written `___`. For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`.
+- `LF_REGISTRY_BASE` names a mirror for `@lf/` modules. Set it wherever `install` runs, because a module under `@lf/` is accepted only from the address the variable gives.
+
+The file formats are in [the contract](contracts/module-lock.md).
+
 ### Plugins
 
 A plugin adds functions a program can call. `@lf/pdf` turns text into a PDF file and needs no credential. `listen-fire connect @lf/pdf` installs it:

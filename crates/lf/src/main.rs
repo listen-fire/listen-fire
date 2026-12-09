@@ -22,6 +22,10 @@
 //!   listen-fire lsp [--dir <project>]            the language server, over stdio (src/lsp.rs)
 //!   listen-fire modules [show <module>]          the modules this listen-fire can install; one module's summary (src/modules.rs)
 //!   listen-fire connect [<module>]               set a module up (src/connect.rs)
+//!   listen-fire add <module>[@<version>] [--yes]  fetch a module from a registry into lf-modules/ and pin it in lf.lock (src/install_cmd.rs)
+//!   listen-fire install [--frozen]               fetch what lf.lock pins; --frozen changes neither lf.lock nor .gitignore
+//!   listen-fire update [<module>] [--dry-run]    move a module to the newest version in its range
+//!   listen-fire remove <module>                  take a module out of lf-modules/ and lf.lock
 //!   listen-fire credential add|update|delete|list   user credentials (src/credential_cmd.rs)
 //!   listen-fire completion <bash|zsh|fish>       the shell's tab completion
 //!   listen-fire --contract-store <state.db|postgres://…> [--team <uuid>]  the run host's backend served as a store module
