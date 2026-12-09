@@ -11,7 +11,8 @@
 //! it) in exactly two situations:
 //!
 //! - (a) its data is not saved but read from the system when used: a record
-//!   of a system, a file, a connected system, a closure;
+//!   of a system whose position is known, a file, a connected system, a
+//!   closure;
 //! - (b) its type comes only from the program's text, never from the
 //!   catalog, because the run resumes on the text it parked on: a record of
 //!   a node the program declares and an extraction's result, unless one of
@@ -70,8 +71,11 @@ pub fn write_types(types: &SymbolTypes, text_only: TextOnly) -> Option<Written> 
     if let Some(position) = &types.pos {
         return live_position(position, text_only).then_some(Written::Live);
     }
+    // A record nobody could type: an untyped await's (a system's) or an
+    // `until`'s whose condition nobody could type, which may be plain data
+    // the run saved. The two are not told apart, so neither is written.
     if types.is_record {
-        return Some(Written::Live);
+        return None;
     }
     let Some(ty) = &types.field else { return (!types.many_valued).then_some(Written::Field(Json::Null)) };
     // Many values under one value's type: a written field would say one.
@@ -124,8 +128,10 @@ fn live_position(position: &Position, text_only: TextOnly) -> bool {
 
 /// An extraction's result is typed by what the extraction writes: no
 /// annotation, here or nested, borrows a type from a system.
+/// A node taking a declaration not known here (`declared`) reads untyped,
+/// which typed again would give less than was saved.
 fn extraction_from_text(node: &ExtractNode) -> bool {
-    node.properties.values().all(|field| !field.borrowed) && node.children.values().all(|child| extraction_from_text(child))
+    !node.declared && node.properties.values().all(|field| !field.borrowed) && node.children.values().all(|child| extraction_from_text(child))
 }
 
 /// A value made of nothing but records of a system and files, however
@@ -260,7 +266,9 @@ impl Checker<'_> {
     /// typed by every declaration made there; `None` unless asked for.
     pub(crate) fn bindings_json(&self) -> Option<Vec<Json>> {
         let declared = self.declared.as_ref()?;
-        let text_only = |id: SymbolId| self.nodes.declared(id).is_some_and(|d| shape_from_text(&d.declaration.root));
+        // A base is folded into the declaration once known (`extends` is then
+        // gone); one never folded in is a doubt, so not text alone.
+        let text_only = |id: SymbolId| self.nodes.declared(id).is_some_and(|d| d.declaration.extends.is_none() && shape_from_text(&d.declaration.root));
         let mut places: indexmap::IndexMap<Place, Vec<Option<Written>>> = indexmap::IndexMap::new();
         for (id, file) in &declared.symbols {
             let symbol = self.scopes.symbol(*id);
@@ -364,6 +372,23 @@ mod tests {
         assert_eq!(written(handle(Some(SymbolId(1)))), None, "a write to such a declaration");
         assert_eq!(written(Position::OneOf(vec![union(None), handle(Some(SymbolId(0)))])), Some(Written::Live));
         assert_eq!(written(Position::OneOf(vec![union(None), handle(Some(SymbolId(1)))])), None, "one member typed by the catalog");
+    }
+
+    /// A node taking a declaration whose schema is not known here reads
+    /// untyped: typed again from the text it would give less than was saved.
+    #[test]
+    fn an_extraction_of_a_declaration_not_known_here_writes_nothing() {
+        use std::rc::Rc;
+
+        use crate::types::position::{ExtractNode, Position};
+
+        let node = |declared: bool| Rc::new(ExtractNode { name: "entry".into(), properties: Default::default(), children: Default::default(), declared });
+        let written = |node: Rc<ExtractNode>| super::write_types(&crate::types::scope_env::SymbolTypes { pos: Some(Position::Extract { node, present: Default::default() }), ..Default::default() }, &|_| true);
+        assert_eq!(written(node(false)), Some(Written::Live));
+        assert_eq!(written(node(true)), None);
+        let mut outer = (*node(false)).clone();
+        outer.children.insert("inner".into(), node(true));
+        assert_eq!(written(Rc::new(outer)), None, "a nested one");
     }
 
     /// Every symbol in the checker's scopes, but the host's units, has an

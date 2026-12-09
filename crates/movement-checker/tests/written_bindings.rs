@@ -122,14 +122,18 @@ fn plain_data_beside_records_writes_nothing() {
 
 /// A record of a node the program declares is typed by the program's text
 /// alone, and the run resumes on the text it parked on, so its type is
-/// worked out again (`live`): a parameter, a list of it, a write's record.
+/// worked out again (`live`): a parameter, a list of it. A write's record
+/// binds a record nobody could type, which writes nothing
+/// (`a_record_nobody_could_type_writes_nothing`).
 #[test]
 fn a_record_of_a_declared_node_writes_live() {
     let source = "node Note {\n  Body: <text>\n}\nfunction go(n: <Note>, t: <text>) {\n  nn = n\n  nl = [n]\n  w = write Note-[:item]-> { Body: t }\n  return 1\n}\n";
     let bindings = bindings_of(source, "{}");
-    for (at, name) in [([4, 13], "n"), ([5, 3], "nn"), ([6, 3], "nl"), ([7, 3], "w")] {
+    for (at, name) in [([4, 13], "n"), ([5, 3], "nn"), ([6, 3], "nl")] {
         assert_eq!(entry(&bindings, None, at, name)["type"], json!({ "live": true }), "{name} holds a declared node's record");
     }
+    let w = entry(&bindings, None, [7, 3], "w");
+    assert!(w.get("type").is_none(), "{w}");
 }
 
 /// A declared node's field may borrow another system's field type
@@ -143,6 +147,35 @@ fn a_record_of_a_declared_node_with_a_catalog_field_type_writes_nothing() {
         let b = entry(&bindings, None, at, name);
         assert!(b.get("type").is_none(), "{name} holds a record whose field type the catalog defines: {b}");
     }
+}
+
+/// A declared node's base may borrow a system's field type: a node that
+/// extends it, here or through a library, takes that field, so its record is
+/// not retyped either.
+#[test]
+fn a_record_of_a_node_extending_a_base_with_a_catalog_field_type_writes_nothing() {
+    let source = format!("{HEADER}node Base {{\n  Body: <at-[:Table]->.`Name`>\n}}\nnode Note extends Base {{\n  Extra: <text>\n}}\nfunction go(n: <Note>) {{\n  nl = [n]\n  return 1\n}}\n");
+    let bindings = bindings_of(&source, "{}");
+    for (at, name) in [([9, 13], "n"), ([10, 3], "nl")] {
+        let b = entry(&bindings, None, at, name);
+        assert!(b.get("type").is_none(), "{name} holds a record whose base's field type the catalog defines: {b}");
+    }
+    let library = r#"{"lib/base":{"source":"import { at as m } from adapters\nat = connect m\nexport node Base {\n  Body: <at-[:Table]->.`Name`>\n}\n"}}"#;
+    let source = "import { Base } from \"lib/base\"\nnode Note extends Base {\n  Extra: <text>\n}\nfunction go(n: <Note>) {\n  nl = [n]\n  return 1\n}\n";
+    let bindings = bindings_of(source, library);
+    for (at, name) in [([5, 13], "n"), ([6, 3], "nl")] {
+        let b = entry(&bindings, None, at, name);
+        assert!(b.get("type").is_none(), "{name}, its base imported: {b}");
+    }
+}
+
+/// A record bound where nothing could type it (an `until` whose condition
+/// returns a value no one can type) may be plain data the run saved: its
+/// type is not worked out again from the text.
+#[test]
+fn a_record_nobody_could_type_writes_nothing() {
+    let types = movement_checker::types::scope_env::SymbolTypes { is_record: true, ..Default::default() };
+    assert_eq!(movement_checker::written_type::write_types(&types, &|_| false), None);
 }
 
 /// An extraction's result is typed by the extraction as the program writes
