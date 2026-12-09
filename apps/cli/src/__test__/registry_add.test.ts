@@ -53,8 +53,15 @@ function setup(fake: FakeRegistry, env: Record<string, string> = {}): Setup {
   return { dir: join(parent, 'proj'), cache, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: cache, ...env } };
 }
 
+/** Far longer than any add here takes, so an add that waits forever on another command fails its test instead of hanging it. */
+const ADD_LIMIT_MS = 60_000;
+
 async function add(at: Setup, ...args: string[]): Promise<{ code: number; out: string }> {
-  return lf(at.dir, ['add', ...args], { env: at.env }).done;
+  const running = lf(at.dir, ['add', ...args], { env: at.env });
+  const late = setTimeout(() => running.stop(), ADD_LIMIT_MS);
+  const result = await running.done;
+  clearTimeout(late);
+  return result;
 }
 
 function fileRequests(fake: FakeRegistry): string[] {
@@ -131,7 +138,8 @@ test('a command that finds the project\'s modules being changed says it waits, t
   fake.push('listen-fire/modules/affinity', '0.9.0', { manifest: manifest({ name: '@lf/affinity', version: '0.9.0' }), wasm: WASM });
   const at = setup(fake);
   const first = lf(at.dir, ['add', '@lf/airtable'], { env: at.env });
-  // The first command has asked the registry, so it holds the project's lock.
+  // `add` asks the registry first and takes the lock after. The second command starts one answer behind the
+  // first and asks as many, each as slow, so the first holds the lock by the time the second asks for it.
   await until(() => fake.requests.length > 0, 'the first command asked the registry');
   const second = lf(at.dir, ['add', '@lf/affinity'], { env: at.env });
   await second.line(/^Another listen-fire command is changing this project's modules\. Waiting for it to finish\.$/);
@@ -227,6 +235,10 @@ function addOnATerminal(at: Setup, module: string) {
       child.stdin.write(text);
       return closed;
     },
+    /** For a test that fails before it answers: the terminal and its command do not outlive it. */
+    stop: () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    },
   };
 }
 
@@ -269,16 +281,20 @@ test(
     fake.push('listen-fire/modules/affinity', '0.9.0', { manifest: manifest({ name: '@lf/affinity', version: '0.9.0' }), wasm: WASM });
     const at = setup(fake);
     const waiting = addOnATerminal(at, '@lf/airtable');
-    await waiting.asked();
-    const other = await add(at, '@lf/affinity', '--yes');
-    assert.equal(other.code, 0, other.out);
-    assert.ok(!other.out.includes('Waiting for it to finish'), other.out);
-    const code = await waiting.answer('y\n');
-    assert.equal(code, 0, waiting.seen.out);
-    assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), ['@lf/affinity', '@lf/airtable']);
-    const checked = lfNow(at.dir, 'check');
-    assert.equal(checked.code, 0, checked.out);
-    assert.ok(!checked.out.includes('MODULE_'), checked.out);
+    try {
+      await waiting.asked();
+      const other = await add(at, '@lf/affinity', '--yes');
+      assert.equal(other.code, 0, other.out);
+      assert.ok(!other.out.includes('Waiting for it to finish'), other.out);
+      const code = await waiting.answer('y\n');
+      assert.equal(code, 0, waiting.seen.out);
+      assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), ['@lf/affinity', '@lf/airtable']);
+      const checked = lfNow(at.dir, 'check');
+      assert.equal(checked.code, 0, checked.out);
+      assert.ok(!checked.out.includes('MODULE_'), checked.out);
+    } finally {
+      waiting.stop();
+    }
   },
 );
 
@@ -290,16 +306,20 @@ test(
     fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
     const at = setup(fake);
     const waiting = addOnATerminal(at, '@lf/airtable');
-    await waiting.asked();
-    const other = await add(at, '@lf/airtable', '--yes');
-    assert.equal(other.code, 0, other.out);
-    const lockBefore = readFileSync(join(at.dir, 'lf.lock'));
-    const filesBefore = fileRequests(fake).length;
-    const code = await waiting.answer('y\n');
-    assert.equal(code, 0, waiting.seen.out);
-    assert.match(waiting.seen.out, /@lf\/airtable 0\.14\.1 is already installed and pinned in lf\.lock\. Nothing changed\./);
-    assert.deepEqual(readFileSync(join(at.dir, 'lf.lock')), lockBefore, 'lf.lock is as the other command left it');
-    assert.equal(fileRequests(fake).length, filesBefore, 'no second file was fetched');
+    try {
+      await waiting.asked();
+      const other = await add(at, '@lf/airtable', '--yes');
+      assert.equal(other.code, 0, other.out);
+      const lockBefore = readFileSync(join(at.dir, 'lf.lock'));
+      const filesBefore = fileRequests(fake).length;
+      const code = await waiting.answer('y\n');
+      assert.equal(code, 0, waiting.seen.out);
+      assert.match(waiting.seen.out, /@lf\/airtable 0\.14\.1 is already installed and pinned in lf\.lock\. Nothing changed\./);
+      assert.deepEqual(readFileSync(join(at.dir, 'lf.lock')), lockBefore, 'lf.lock is as the other command left it');
+      assert.equal(fileRequests(fake).length, filesBefore, 'no second file was fetched');
+    } finally {
+      waiting.stop();
+    }
   },
 );
 

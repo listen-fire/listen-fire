@@ -3996,4 +3996,17 @@ mod tests {
         let hints = super::add_hints(std::slice::from_ref(&file), &parsed, &catalog).unwrap();
         assert_eq!(hints, vec!["If @acme/crm is a module from the registry, run listen-fire add @acme/crm.".to_string()]);
     }
+
+    #[test]
+    fn a_failed_run_whose_files_name_an_unknown_adapter_ends_its_error_with_the_hint() {
+        let source = format!("import {{ `@acme/crm` as crm }} from adapters\n\n{MANUAL_V1}");
+        let root = refresh_project(&[("hello.mvt", &source)]);
+        with_session(&root.clone(), async |session| {
+            let fired = session.run_manual("hello", None, false).await.unwrap();
+            let outcome = &fired.outcomes[0];
+            assert_eq!(outcome.status, "failed", "{:?}", outcome.error);
+            let error = outcome.error.as_deref().unwrap_or_default();
+            assert!(error.ends_with("\nIf @acme/crm is a module from the registry, run listen-fire add @acme/crm."), "{error}");
+        });
+    }
 }

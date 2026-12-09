@@ -411,20 +411,20 @@ function readEntry(name: string, entry: JsonValue): LockedModule {
     if (value === undefined) throw lockUnreadable(`${name} has no "${key}"`);
     return value;
   };
-  const notA = (key: string, what: string, value: string) => lockUnreadable(`${name} has a "${key}" that is not ${what} (${shown(value)})`);
-  const checked = (key: string, value: string, rule: { is: (text: string) => boolean; what: string }): string => {
-    if (!rule.is(value)) throw notA(key, rule.what, value);
-    return value;
+  const notA = (field: { key: string; value: string }, what: string) => lockUnreadable(`${name} has a "${field.key}" that is not ${what} (${shown(field.value)})`);
+  const checked = (field: { key: string; value: string }, rule: { is: (text: string) => boolean; what: string }): string => {
+    if (!rule.is(field.value)) throw notA(field, rule.what);
+    return field.value;
   };
   const sha256 = { is: isSha256, what: 'a sha256 digest' };
-  const version = checked('version', text('version'), { is: (value) => versionOf(value) !== undefined, what: 'a version' });
-  const source = checked('source', text('source'), { is: isRegistryAddress, what: 'a registry address' });
-  const digest = checked('digest', text('digest'), sha256);
+  const version = checked({ key: 'version', value: text('version') }, { is: (value) => versionOf(value) !== undefined, what: 'a version' });
+  const source = checked({ key: 'source', value: text('source') }, { is: isRegistryAddress, what: 'a registry address' });
+  const digest = checked({ key: 'digest', value: text('digest') }, sha256);
   const checksumText = optionalText('checksum');
-  const checksum = checksumText === undefined ? undefined : checked('checksum', checksumText, sha256);
+  const checksum = checksumText === undefined ? undefined : checked({ key: 'checksum', value: checksumText }, sha256);
   const rangeText = text('range');
   const range = rangeOf(rangeText);
-  if (range === undefined) throw notA('range', 'a version range', rangeText);
+  if (range === undefined) throw notA({ key: 'range', value: rangeText }, 'a version range');
   if (!rangeHolds(range, version)) {
     throw lockUnreadable(`${name} has the "range" ${rangeText}, which does not hold its "version" ${version}`);
   }

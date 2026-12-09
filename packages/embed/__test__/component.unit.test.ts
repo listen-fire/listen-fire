@@ -548,6 +548,7 @@ describe('a component from bytes', () => {
       () => 'loaded',
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     );
+    expect(refused).not.toBe('loaded');
     expect(refused).not.toMatch(/could not be read as a component/);
   });
 });

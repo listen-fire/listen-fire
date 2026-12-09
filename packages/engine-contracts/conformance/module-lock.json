@@ -1130,7 +1130,7 @@
       "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
     },
     {
-      "case": "lf-module.json with a lone surrogate escape is not JSON, so does not match the lock's U+FFFD, which a decoder that replaces it would produce",
+      "case": "lf-module.json with a lone surrogate escape does not match a lock holding U+FFFD, which a reader that recodes the text as UTF-8 would turn it into",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1", "zq": "\ufffd"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
         "lf-modules/@acme/crm/lf-module.json": {"text": "{\n  \"name\": \"@acme/crm\",\n  \"protocol\": 2,\n  \"reaches\": [\n    \"api.example.com\"\n  ],\n  \"runs\": \"component\",\n  \"version\": \"0.14.1\",\n  \"zq\": \"\\ud800\"\n}\n"},

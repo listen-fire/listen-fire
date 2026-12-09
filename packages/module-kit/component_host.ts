@@ -81,7 +81,7 @@ const CONFIGURATION_FIELDS: readonly string[] = [CREDENTIAL_BASE_URL_FIELD, CLIE
 
 /** A component's one instance, called as a module whose context is `ctx`. */
 export interface LoadedComponent {
-  /** The file's name without `.wasm`: how errors and logs name the module. */
+  /** How errors and logs name the module: a file's name without `.wasm`, or the name a caller of `loadComponentBytes` gave. */
   readonly name: string;
   /** `handle(ctx.config.tenant, envelope)`, lent `ctx`'s fetch and base URL. */
   call(ctx: ModuleContext, request: ComponentRequest): Promise<string>;
@@ -349,7 +349,7 @@ async function instantiated(source: ComponentSource, reaches: readonly string[])
   const component = await transpile(source);
   const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
   const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls });
-  const missing = component.imports.filter((name) => !Object.hasOwn(imports, name));
+  const missing = component.imports.filter((imported) => !Object.hasOwn(imports, imported));
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
   }

@@ -41,19 +41,35 @@ struct Started {
     state: String,
     url: String,
     attempt: Attempt,
-    /// For a public redirect: the marker `listen-fire serve` looks for. A browser sent back through serve may arrive the moment
-    /// the address is shown, so the marker is in place before the address exists to be shown.
-    waiting: Option<Waiting>,
+    comes_back: ComesBack,
 }
 
-fn start_signin(oauth2: &OAuth2Declaration, client_id: &str, redirect_uri: &str, mode: &RedirectMode) -> Result<Started, String> {
+/// How the browser comes back to this command, as its mode says.
+enum ComesBack {
+    Loopback { open_browser: bool },
+    Headless,
+    /// The marker `listen-fire serve` looks for. A browser sent back through serve may arrive the moment the address is
+    /// shown, so the marker is in place before the address exists to be shown.
+    Public(Waiting),
+}
+
+struct Signing<'a> {
+    oauth2: &'a OAuth2Declaration,
+    client_id: &'a str,
+    redirect_uri: &'a str,
+    mode: &'a RedirectMode,
+}
+
+fn start_signin(signing: Signing<'_>) -> Result<Started, String> {
+    let Signing { oauth2, client_id, redirect_uri, mode } = signing;
     let state = base64url(&random_bytes(STATE_BYTES)?);
-    let waiting = match mode {
-        RedirectMode::Public { lf_dir, .. } => Some(Waiting::begin(lf_dir, &state)?),
-        RedirectMode::Loopback { .. } | RedirectMode::Headless { .. } => None,
+    let comes_back = match mode {
+        RedirectMode::Public { lf_dir, .. } => ComesBack::Public(Waiting::begin(lf_dir, &state)?),
+        RedirectMode::Loopback { open_browser, .. } => ComesBack::Loopback { open_browser: *open_browser },
+        RedirectMode::Headless { .. } => ComesBack::Headless,
     };
     let (url, attempt) = begin(oauth2, client_id, redirect_uri, &state)?;
-    Ok(Started { state, url, attempt, waiting })
+    Ok(Started { state, url, attempt, comes_back })
 }
 
 /// Sign the person in at the provider and exchange the code: the token fields.
@@ -75,24 +91,24 @@ pub async fn authorize_at_provider(
         (RedirectMode::Loopback { port, .. } | RedirectMode::Headless { port }, _) => loopback_redirect_uri(*port),
         (RedirectMode::Public { redirect_uri, .. }, _) => redirect_uri.clone(),
     };
-    let Started { state, url, attempt, waiting } = start_signin(oauth2, &client.client_id, &redirect_uri, mode)?;
+    let Started { state, url, attempt, comes_back } = start_signin(Signing { oauth2, client_id: &client.client_id, redirect_uri: &redirect_uri, mode })?;
     prompter.print(&format!("open this URL to sign in for {label}:\n  {url}"));
-    let mut back = match mode {
-        RedirectMode::Loopback { open_browser, .. } => {
-            if *open_browser {
+    let mut back = match comes_back {
+        ComesBack::Loopback { open_browser } => {
+            if open_browser {
                 open_in_browser(&url);
             }
             let listener = listener.as_ref().ok_or("the loopback listener did not start")?;
             next_redirect(listener, DEFAULT_TIMEOUT).await?
         }
-        RedirectMode::Headless { .. } => {
+        ComesBack::Headless => {
             let pasted = prompter.ask("paste the URL your browser was sent back to (it will not load; copy it from the address bar)", Ask::default()).await?;
             let url = url::Url::parse(&pasted).map_err(|_| "that is not a URL; paste the whole address the browser was sent to".to_string())?;
             redirect_of(&url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect::<Vec<_>>(), None).await?
         }
-        RedirectMode::Public { .. } => {
+        ComesBack::Public(waiting) => {
             prompter.print(&format!("waiting for the provider to send you back to {redirect_uri} (listen-fire serve must be running there)"));
-            waiting.ok_or("the public sign-in was not made ready")?.pick_up(DEFAULT_TIMEOUT).await?
+            waiting.pick_up(DEFAULT_TIMEOUT).await?
         }
     };
     if back.state != state {
@@ -305,7 +321,7 @@ mod tests {
             authorize_params: Vec::new(),
         };
         let mode = RedirectMode::Public { redirect_uri: "https://lf.example/oauth/callback".into(), lf_dir: dir.clone() };
-        let started = start_signin(&oauth2, "client", "https://lf.example/oauth/callback", &mode).unwrap();
+        let started = start_signin(Signing { oauth2: &oauth2, client_id: "client", redirect_uri: "https://lf.example/oauth/callback", mode: &mode }).unwrap();
         // Nothing has been shown yet, and a redirect arriving now is already taken.
         assert_eq!(deliver_public_redirect(&dir, &format!("code=c&state={}", started.state)).0, 200);
         drop(started);
