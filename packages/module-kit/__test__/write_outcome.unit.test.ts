@@ -52,6 +52,13 @@ test('an error from another copy of module-kit is told apart by its name', () =>
   expect(errorAnswer('createRecord', lookAlike('SomeOtherError', 'w'))).toMatchObject({ ok: false, error: { code: 'adapter_error' } });
 });
 
+// A module may throw a plain object, or one made in another realm, that carries the name.
+test('a thrown object that is not an Error is told apart by its name', () => {
+  expect(errorAnswer('createRecord', { name: 'WriteNotAppliedError', message: 'x' })).toEqual({ ok: false, error: { code: 'write_not_applied', message: 'x', retryable: false } });
+  expect(errorAnswer('createRecord', new Error('wrapper', { cause: { name: 'WriteMayHaveAppliedError', message: 'y' } }))).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', message: 'wrapper' } });
+  expect(errorAnswer('createRecord', { name: 'CredentialRefusedError', message: 'z' })).toEqual({ ok: false, error: { code: 'credential_refused', message: 'z', retryable: false } });
+});
+
 test('each code becomes its class again in process', () => {
   const notApplied = thrownFor({ code: 'write_not_applied', message: 'm', retryable: false });
   expect(notApplied).toBeInstanceOf(WriteNotAppliedError);

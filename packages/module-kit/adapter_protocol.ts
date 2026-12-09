@@ -406,10 +406,16 @@ export function thrownFor(error: RpcErrorShape): Error {
  *  as a structured envelope, not a 500). */
 export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (err instanceof AdapterBadRequestError) return errorEnvelope('bad_request', `${method}: ${err.message}`, false);
-  if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, err.message, false);
+  if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, messageOf(err), false);
   const write = writeErrorUnder(err);
-  if (write !== undefined) return errorEnvelope(write.code, err instanceof Error ? err.message : String(err), false);
-  return errorEnvelope('adapter_error', err instanceof Error ? err.message : String(err), true);
+  if (write !== undefined) return errorEnvelope(write.code, messageOf(err), false);
+  return errorEnvelope('adapter_error', messageOf(err), true);
+}
+
+/** A thrown value's message, read from any object that carries one. */
+function messageOf(err: unknown): string {
+  const message: unknown = typeof err === 'object' && err !== null ? Reflect.get(err, 'message') : undefined;
+  return typeof message === 'string' ? message : String(err);
 }
 
 /** The first write error on `err` or its `cause` chain (as deep as
@@ -423,11 +429,12 @@ function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | 
   return undefined;
 }
 
-/** `instanceof`, or an error of the same name: a module that loads its own
- *  copy of module-kit throws classes this copy does not know. The name is
- *  spelled out, since a bundler may rename a class. */
-function isError(e: unknown, of: { kind: abstract new (...args: never[]) => Error; name: string }): e is Error {
-  return e instanceof of.kind || (e instanceof Error && e.name === of.name);
+/** `instanceof`, or any object of the same name: a module that loads its own
+ *  copy of module-kit throws classes this copy does not know, and one made in
+ *  another realm is not `instanceof Error` here. The name is spelled out,
+ *  since a bundler may rename a class. */
+function isError(e: unknown, of: { kind: abstract new (...args: never[]) => Error; name: string }): boolean {
+  return e instanceof of.kind || (typeof e === 'object' && e !== null && Reflect.get(e, 'name') === of.name);
 }
 
 /**
