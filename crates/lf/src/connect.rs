@@ -776,7 +776,7 @@ fn yaml_scalar(text: &str) -> String {
 
 /// The external's name for a module reference: the package's own name
 /// without its scope (`@acme/hubspot` → `hubspot`), or a URL's last part.
-fn external_name_of(reference: &str) -> String {
+pub(crate) fn external_name_of(reference: &str) -> String {
     let last = reference.split('/').rfind(|part| !part.is_empty()).unwrap_or(reference);
     last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }

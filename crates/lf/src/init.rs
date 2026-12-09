@@ -63,6 +63,22 @@ pub fn run(dir: &Path, out: &mut impl Write) -> Result<i32, String> {
     Ok(0)
 }
 
+/// Appends each entry `.gitignore` lacks, creating the file when absent.
+/// Returns the entries it added.
+pub(crate) fn ensure_ignored(root: &Path, entries: &[&str]) -> Result<Vec<String>, String> {
+    let gitignore = root.join(".gitignore");
+    let existing = fs::read_to_string(&gitignore).unwrap_or_default();
+    let present: Vec<&str> = existing.lines().map(str::trim).collect();
+    let missing: Vec<&str> = entries.iter().copied().filter(|entry| !present.contains(entry) && !present.contains(&entry.trim_end_matches('/'))).collect();
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lead = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
+    let appended = format!("{existing}{lead}{}\n", missing.join("\n"));
+    fs::write(&gitignore, appended).map_err(|e| format!("{}: {e}", gitignore.display()))?;
+    Ok(missing.iter().map(|entry| entry.to_string()).collect())
+}
+
 fn scaffold(root: &Path) -> Result<Scaffolded, String> {
     let mut made = Vec::new();
     // Loading the project (below) makes `.lf`, so what was there is noted first.
@@ -103,15 +119,9 @@ fn scaffold(root: &Path) -> Result<Scaffolded, String> {
             made.push(format!("{folder}/"));
         }
     }
-    let gitignore = root.join(".gitignore");
-    let existing = fs::read_to_string(&gitignore).unwrap_or_default();
-    let present: Vec<&str> = existing.lines().map(str::trim).collect();
-    let missing: Vec<&str> = IGNORED.iter().copied().filter(|entry| !present.contains(entry) && !present.contains(&entry.trim_end_matches('/'))).collect();
-    if !missing.is_empty() {
-        let lead = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
-        let appended = format!("{existing}{lead}{}\n", missing.join("\n"));
-        fs::write(&gitignore, appended).map_err(|e| format!("{}: {e}", gitignore.display()))?;
-        made.push(format!(".gitignore entries {}", missing.join(" ")));
+    let added = ensure_ignored(root, IGNORED)?;
+    if !added.is_empty() {
+        made.push(format!(".gitignore entries {}", added.join(" ")));
     }
     Ok(Scaffolded::Made(made))
 }
