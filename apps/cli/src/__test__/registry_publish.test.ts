@@ -186,7 +186,7 @@ test('publish refuses a version the registry already has, and sends nothing', as
   const again = await publish([folder], env);
   assert.equal(again.code, 1);
   assert.ok(
-    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. A published version is never replaced. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
+    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
     again.out,
   );
   assert.deepEqual(kinds(fake, after), ['HEAD manifest', 'HEAD manifest']);
@@ -199,7 +199,7 @@ test('a version hidden from a request with no token is still found, and nothing 
   const again = await publish([folder], env);
   assert.equal(again.code, 1, again.out);
   assert.ok(
-    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. A published version is never replaced. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
+    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
     again.out,
   );
   sentNothingWrong(fake);
@@ -216,7 +216,7 @@ test('a version hidden from a request with no token, where only a write is chall
   const again = await publish([folder], env);
   assert.equal(again.code, 1, again.out);
   assert.ok(
-    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. A published version is never replaced. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
+    again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
     again.out,
   );
   // The blobs went up: this registry told the push token's holder the truth only once a write had been challenged.

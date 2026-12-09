@@ -157,7 +157,7 @@ next: listen-fire connect @lf/airtable
 
 This is for the author of a module. A program never needs it.
 
-**Build the module.** Its `package.json` names its registry name (`lf.name`) and the built file (`lf.component`). The module's own file is `component.ts` beside it.
+**Build the module.** Its `package.json` gives the module's registry name in `lf.name` and the built file in `lf.component`. The module's source is `component.ts`, beside `package.json`. It wraps a module written with the module kit, as `test-modules/pipedrive/component.ts` does. [The embedding guide](embedding.md#1-your-product-as-a-module) shows how to write one, and [the adapter protocol](contracts/adapter-protocol.md#a-module-as-a-webassembly-component) how it runs as a component.
 
 ```json
 {
@@ -168,6 +168,9 @@ This is for the author of a module. A program never needs it.
     "component": "dist/pipedrive.wasm",
     "reaches": ["api.pipedrive.com"]
   },
+  "dependencies": {
+    "@listen-fire/module-kit": "<the module kit's current version>"
+  },
   "devDependencies": {
     "componentize-qjs": "0.6.1",
     "esbuild": "0.27.4"
@@ -175,7 +178,9 @@ This is for the author of a module. A program never needs it.
 }
 ```
 
-- `lf-build-component` comes with `@listen-fire/module-kit`. Run it in the module's folder, or give it the folder.
+The name rule: the module's manifest states an adapter type, and it must equal the name a program connects the module by. That name is the part of `lf.name` after the last `/`, with every character that is not a letter, a digit or `_` written `_`. For `@lf/pipedrive` it is `pipedrive`, so the module states the adapter type `pipedrive`, not `@lf/pipedrive`.
+
+- `lf-build-component` comes with `@listen-fire/module-kit`. Run it in the module's folder, or give it the folder. Put the kit's current version where the block shows it. This repository's own modules write `workspace:^` there.
 - It needs esbuild and componentize-qjs, which the kit does not install. Add both to the module's own `devDependencies`. If one is missing, the command names it and prints how to add it.
 
 **Check, then publish.** `--dry-run` reads the folder, starts the module once and prints what it would send. It sends nothing and needs no token.
@@ -191,19 +196,21 @@ Nothing was published (--dry-run).
 
 Leave out `--dry-run` to publish. It then prints `published <name> <version> to <address>`, the file's checksum, and the `add` command that fetches it.
 
-- The token goes in `LF_REGISTRY_TOKEN_<HOST>`, formed as for reading (above). For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`. The token must be able to write packages there. Without it, publish refuses before it sends anything.
-- A module named under `@lf/` goes to the address `@lf/` maps to, or under `LF_REGISTRY_BASE` when that is set, and to no other address. Set `LF_REGISTRY_BASE` to publish to a mirror.
+- The token goes in `LF_REGISTRY_TOKEN_<HOST>`, formed as for reading (above). For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`. The token must be one that registry accepts for writing to the module's repository. How to get one is the registry's own documentation's subject. Without it, publish refuses before it sends anything.
+- A module named under `@lf/` goes to the address `@lf/` maps to. When `LF_REGISTRY_BASE` is set, it goes under that address instead. It goes to no other address. Set `LF_REGISTRY_BASE` to publish to a mirror.
 - Any other name has no mapped address. Give one with `--to <registry>/<path>`.
-- With its token, publish checks that the version is not already in the registry. It refuses if it is: raise `version` in `package.json`. Two publishes of one version at the same moment are not told apart.
-- The version appears last. A publish that stops earlier leaves no version, and publishing again finishes it.
+- With its token, publish checks that the version is not already in the registry. It refuses if it is: raise `version` in `package.json`. Two publishes of one version at the same moment can both pass this check.
+- Publish puts the version's tag last. A publish that stops earlier leaves no version for `add` to find, and publishing again finishes it.
 
-Publish starts the module once, with no network, to read the adapter protocol it states. It refuses before it sends anything when:
+Publish starts the module once, with no network, to read the adapter protocol and the adapter type it states. It refuses before it sends anything when:
 
 - the version is not a semantic version, or cannot be a registry tag;
 - the module file is missing, is outside the module's folder, is reached through a link, or is over 64 MiB;
-- `repository` in `package.json` holds a user name or password;
-- the name the module calls itself by disagrees with `lf.name`;
+- `repository` in `package.json` is an `https` address that holds a user name or password;
+- the adapter type the module states is not the name programs connect it by (the name rule above);
 - the module does not start, or does not answer its manifest call within 30 seconds.
+
+A `repository` that is not an `https` address with a host, or that has a query or a fragment, is not refused. The entry then has no source link.
 
 The file formats are in [the contract](contracts/module-lock.md). To load the installed modules in your own Node program, see [the embedding guide](embedding.md#modules-from-a-registry).
 

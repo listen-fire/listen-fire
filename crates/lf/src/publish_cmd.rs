@@ -335,7 +335,7 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
 }
 
 fn not_built(shown_path: &str) -> Refusal {
-    refusal("PUBLISH_NOT_BUILT", format!("{shown_path} is not built. Build the module first (a module built with module-kit: pnpm build:component)."))
+    refusal("PUBLISH_NOT_BUILT", format!("{shown_path} is not built. Build the module first, with lf-build-component from the module kit."))
 }
 
 fn cannot_publish(shown_path: &str, why: &str) -> Refusal {
@@ -540,7 +540,7 @@ pub async fn publish(publishing: Publishing<'_>) -> Result<i32, String> {
     let exists = || {
         refusal(
             "PUBLISH_VERSION_EXISTS",
-            format!("{at} already has {version}. A published version is never replaced. Raise the version in {}/package.json and publish again.", in_folder(folder)),
+            format!("{at} already has {version}. Publish does not replace a version it finds there. Raise the version in {}/package.json and publish again.", in_folder(folder)),
         )
     };
     let mut client = Client::new();
@@ -826,7 +826,7 @@ mod tests {
             // A semantic version that is longer than a tag can be.
             (Some(named(&format!("0.14.0-{}", "a".repeat(130)), full)), Some(8), "PUBLISH_VERSION_INVALID", "package.json gives version \"0.14.0-aaaa"),
             (Some(named("0.14.0", r#"{"name":"@lf/airtable"}"#)), None, "PUBLISH_NOT_A_COMPONENT", "package.json names no lf.component. This listen-fire publishes WebAssembly modules only."),
-            (Some(named("0.14.0", full)), None, "PUBLISH_NOT_BUILT", "dist/m.wasm is not built. Build the module first (a module built with module-kit: pnpm build:component)."),
+            (Some(named("0.14.0", full)), None, "PUBLISH_NOT_BUILT", "dist/m.wasm is not built. Build the module first, with lf-build-component from the module kit."),
             (Some(named("0.14.0", full)), Some(too_large), "PUBLISH_TOO_LARGE", "dist/m.wasm is 67.1 MB. listen-fire add takes a module file of at most 67.1 MB."),
         ];
         for (package, file, code, start) in cases {
@@ -890,7 +890,7 @@ mod tests {
         let refusal = read_module_folder(&folder_file).unwrap_err();
         assert_eq!(refusal.message, format!("{}/dist/m.wasm cannot be published: it is not a regular file.", folder_file.display()));
         let missing = made(Made { package: Some(package), file: None });
-        assert!(read_module_folder(&missing).unwrap_err().message.ends_with("Build the module first (a module built with module-kit: pnpm build:component)."));
+        assert!(read_module_folder(&missing).unwrap_err().message.ends_with("Build the module first, with lf-build-component from the module kit."));
     }
 
     #[test]
