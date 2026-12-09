@@ -99,6 +99,7 @@ import {
 import { createMemoryVault, createSecretsFamily, type SecretFields, type SecretsBackend } from 'movement-engine/public/secrets';
 
 import { MANUAL, MANUAL_MANIFEST, invocationOf, manualAdapter } from './manual';
+import { shown } from './installed_lock';
 
 type CatalogSnapshot = RunInput['catalog'];
 
@@ -354,7 +355,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const adapterType = module.manifest.adapterType;
     const holder = name ?? adapterType;
     const earlier = holders.get(adapterType);
-    if (earlier !== undefined) throw new Error(`two modules have the adapter type "${adapterType}": ${earlier} and ${holder}. Keep one of them.`);
+    // A loaded module wrote its own adapter type, and its bytes may come from a registry.
+    if (earlier !== undefined) throw new Error(`two modules have the adapter type "${shown(adapterType)}": ${shown(earlier)} and ${shown(holder)}. Keep one of them.`);
     holders.set(adapterType, holder);
     modules.set(adapterType, module);
   }

@@ -320,8 +320,26 @@ impl Locked {
     }
 }
 
+/// A lock as read, with the text it was read from, so a check of its form needs no second read.
+pub struct ReadLock {
+    pub lock: Lock,
+    text: String,
+}
+
+impl ReadLock {
+    /// Whether the file's bytes are what this program would write for it, line endings aside:
+    /// a checkout on Windows may hold `\r\n`.
+    pub fn is_canonical(&self) -> bool {
+        self.text.replace("\r\n", "\n") == self.lock.to_text()
+    }
+}
+
 impl Lock {
     pub fn read(root: &Path) -> Result<Option<Lock>, Refusal> {
+        Ok(Lock::read_with_text(root)?.map(|read| read.lock))
+    }
+
+    pub fn read_with_text(root: &Path) -> Result<Option<ReadLock>, Refusal> {
         let path = root.join(LOCK_FILE);
         // Through a link, a project cloned from a stranger could have every writer read a lock from anywhere.
         match std::fs::symlink_metadata(&path) {
@@ -339,7 +357,8 @@ impl Lock {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(unreadable(e)),
         };
-        Lock::parse(&text).map(Some)
+        let lock = Lock::parse(&text)?;
+        Ok(Some(ReadLock { lock, text }))
     }
 
     fn parse(text: &str) -> Result<Lock, Refusal> {
@@ -421,15 +440,6 @@ impl Lock {
         written.map_err(not_written)
     }
 
-    /// Whether the file's bytes are what this program would write for it, line endings aside:
-    /// a checkout on Windows may hold `\r\n`. A project with no lock file is not canonical.
-    pub fn is_canonical(root: &Path) -> Result<bool, Refusal> {
-        let Some(lock) = Lock::read(root)? else {
-            return Ok(false);
-        };
-        let on_disk = std::fs::read_to_string(root.join(LOCK_FILE)).map_err(unreadable)?;
-        Ok(on_disk.replace("\r\n", "\n") == lock.to_text())
-    }
 }
 
 /// One lock entry and where its folder is, before anything is checked.
@@ -750,7 +760,7 @@ fn name_clashes(modules: &[Installed]) -> Vec<Refusal> {
 /// Held while a command changes the project's modules, so that two commands cannot each read
 /// `lf.lock` and then each write it without the other's entry. It is the operating system's own
 /// file lock, so a command that is killed leaves nothing behind. None when the lock could not be
-/// made: a cache folder that cannot be written must never stop an install.
+/// made: a cache folder that cannot be written must never stop an install, but the command says so.
 #[must_use = "the lock is held until this is dropped"]
 pub struct ModulesLock {
     _held: Option<std::fs::File>,
@@ -760,20 +770,29 @@ const WAITING: &str = "Another listen-fire command is changing this project's mo
 
 /// Waits, with no time limit, until no other command is changing the modules of the project at `root`.
 pub fn lock_modules(root: &Path) -> ModulesLock {
-    match cache_folder() {
-        Some(cache) => lock_modules_in(&cache, root),
-        None => ModulesLock { _held: None },
+    match cache_folder().and_then(|cache| lock_modules_in(&cache, root)) {
+        Ok(file) => ModulesLock { _held: Some(file) },
+        Err(why) => {
+            // `add` can ask for the lock twice in one command; the person needs to read this once.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("{}", no_lock_line(&why)));
+            ModulesLock { _held: None }
+        }
     }
 }
 
+fn no_lock_line(why: &str) -> String {
+    format!("listen-fire cannot keep other commands out of this project's modules while this one runs, because {why}.")
+}
+
 #[cfg(any(feature = "wasm", feature = "kit", feature = "registry"))]
-fn cache_folder() -> Option<PathBuf> {
-    crate::externals::cache_dir()
+fn cache_folder() -> Result<PathBuf, String> {
+    crate::externals::cache_dir().ok_or_else(|| "no cache folder is set to keep its lock in (LF_CACHE_DIR, XDG_CACHE_HOME and HOME are all unset)".to_string())
 }
 
 #[cfg(not(any(feature = "wasm", feature = "kit", feature = "registry")))]
-fn cache_folder() -> Option<PathBuf> {
-    None
+fn cache_folder() -> Result<PathBuf, String> {
+    Err("this build of listen-fire has no cache folder to keep its lock in".to_string())
 }
 
 /// Kept in the cache, not in the project, so nothing new appears in a project. Named by the
@@ -784,27 +803,25 @@ fn lock_path(cache: &Path, root: &Path) -> PathBuf {
     cache.join("registry").join("locks").join(format!("{}.lock", hex(&digest)))
 }
 
-fn lock_modules_in(cache: &Path, root: &Path) -> ModulesLock {
+/// The held lock file, or why it could not be held.
+fn lock_modules_in(cache: &Path, root: &Path) -> Result<std::fs::File, String> {
     use std::fs::{create_dir_all, OpenOptions, TryLockError};
     let path = lock_path(cache, root);
-    let opened = path
+    let file = path
         .parent()
         .map(create_dir_all)
         .transpose()
-        .and_then(|_| OpenOptions::new().create(true).truncate(false).write(true).open(&path));
-    let Ok(file) = opened else {
-        return ModulesLock { _held: None };
-    };
+        .and_then(|_| OpenOptions::new().create(true).truncate(false).write(true).open(&path))
+        .map_err(|e| format!("its lock file in the cache folder cannot be opened: {}", shown(&e.to_string())))?;
+    let refused = |e: std::io::Error| format!("the file system refuses to lock its lock file: {}", shown(&e.to_string()));
     match file.try_lock() {
-        Ok(()) => ModulesLock { _held: Some(file) },
+        Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             eprintln!("{WAITING}");
-            match file.lock() {
-                Ok(()) => ModulesLock { _held: Some(file) },
-                Err(_) => ModulesLock { _held: None },
-            }
+            file.lock().map_err(refused)?;
+            Ok(file)
         }
-        Err(TryLockError::Error(_)) => ModulesLock { _held: None },
+        Err(TryLockError::Error(e)) => Err(refused(e)),
     }
 }
 
@@ -1102,7 +1119,7 @@ mod tests {
         let lock = two_modules();
         lock.write(&root).unwrap();
         assert_eq!(Lock::read(&root).unwrap(), Some(lock));
-        assert!(Lock::is_canonical(&root).unwrap());
+        assert!(Lock::read_with_text(&root).unwrap().unwrap().is_canonical());
     }
 
     #[test]
@@ -1257,7 +1274,7 @@ mod tests {
     fn a_lock_file_with_windows_line_endings_is_canonical() {
         let root = temp_project();
         std::fs::write(root.join(LOCK_FILE), two_modules().to_text().replace('\n', "\r\n")).unwrap();
-        assert!(Lock::is_canonical(&root).unwrap());
+        assert!(Lock::read_with_text(&root).unwrap().unwrap().is_canonical());
     }
 
     #[test]
@@ -1273,7 +1290,7 @@ mod tests {
         let compact: serde_json::Value = serde_json::from_str(&lock.to_text()).unwrap();
         std::fs::write(root.join(LOCK_FILE), compact.to_string()).unwrap();
         assert_eq!(Lock::read(&root).unwrap(), Some(lock));
-        assert!(!Lock::is_canonical(&root).unwrap());
+        assert!(!Lock::read_with_text(&root).unwrap().unwrap().is_canonical());
     }
 
     #[test]
@@ -1973,7 +1990,7 @@ mod tests {
         let cache = temp_project();
         let project = temp_project();
         let first = lock_modules_in(&cache, &project);
-        assert!(first._held.is_some());
+        assert!(first.is_ok());
         let (got, acquired) = std::sync::mpsc::channel();
         let (cache2, project2) = (cache.clone(), project.clone());
         let second = std::thread::spawn(move || {
@@ -1984,7 +2001,7 @@ mod tests {
         assert!(acquired.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "the second took the lock while the first held it");
         drop(first);
         assert!(acquired.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "the second never got the lock after the first dropped it");
-        assert!(second.join().unwrap()._held.is_some());
+        assert!(second.join().unwrap().is_ok());
     }
 
     #[test]
@@ -2004,7 +2021,22 @@ mod tests {
         let cache = temp_project();
         let blocked = cache.join("not-a-folder");
         std::fs::write(&blocked, b"a file where the cache folder should be").unwrap();
-        assert!(lock_modules_in(&blocked, &temp_project())._held.is_none());
+        let why = lock_modules_in(&blocked, &temp_project()).unwrap_err();
+        assert!(why.starts_with("its lock file in the cache folder cannot be opened: "), "{why}");
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_taken_is_said_in_one_line_with_why() {
+        let said = no_lock_line("no cache folder is set to keep its lock in (LF_CACHE_DIR, XDG_CACHE_HOME and HOME are all unset)");
+        assert_eq!(
+            said,
+            "listen-fire cannot keep other commands out of this project's modules while this one runs, because no cache folder is set to keep its lock in (LF_CACHE_DIR, XDG_CACHE_HOME and HOME are all unset)."
+        );
+        let cache = temp_project();
+        let blocked = cache.join("not-a-folder");
+        std::fs::write(&blocked, b"a file where the cache folder should be").unwrap();
+        let said = no_lock_line(&lock_modules_in(&blocked, &temp_project()).unwrap_err());
+        assert!(said.ends_with('.') && !said.contains('\n'), "{said}");
     }
 
     /// A file the case writes, in one of the three forms the cases file states.
@@ -2091,6 +2123,11 @@ mod tests {
         }
         let cases = table["cases"].as_array().unwrap();
         assert!(!cases.is_empty());
+        let mut names = BTreeSet::new();
+        for case in cases {
+            let name = case["case"].as_str().unwrap();
+            assert!(names.insert(name), "two of the shared cases are named {name:?}");
+        }
         let mut skipped = 0;
         for case in cases {
             if case.get("links").is_some() && !cfg!(unix) {

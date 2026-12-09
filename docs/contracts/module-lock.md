@@ -229,7 +229,7 @@ lf-modules/
 - **`lf-module.json` is read by the rules for the text of `lf.lock`** (The text must be JSON this contract reads, under The lock file). A file that is not such text is `MODULE_MANIFEST_MISMATCH`. The last of a repeated key counts.
 - **The same rules hold for what a registry sends.** The image manifest's bytes, and the text of the annotation `io.github.listen-fire.module`, are each read by them. `add`, `install` and `update` refuse one that is not JSON this contract reads (`MODULE_ENTRY_UNREADABLE`).
 - **Text a host does not control is escaped before a person sees it.** Some of it arrives in pull requests.
-  - A host shows a person text from four places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, and the command line.
+  - A host shows a person text from five places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, the command line, and an environment variable such as `LF_REGISTRY_BASE`.
   - A host that is a library has no command line. What its caller passes, such as the path of the `lf-modules` folder, counts as the command line.
   - Before showing any such text, the host escapes it and cuts it by the escape rule below.
   - One exception: text the host has already checked against a rule of this contract that admits none of the escaped characters may be shown as it is. Those rules are the module name rule, the version rule, the range rule, the registry address rule and the checksum form.

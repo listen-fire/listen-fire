@@ -76,6 +76,11 @@ function verdictName(verdict: ModuleVerdict): string {
 }
 
 describe('the shared lock cases', () => {
+  it('no two cases share a name', () => {
+    const names = CASES.cases.map((shared) => shared.case);
+    expect(names.filter((name, at) => names.indexOf(name) !== at)).toEqual([]);
+  });
+
   it.each(CASES.cases)('$case', async (shared) => {
     const dir = writeCase(shared);
     const expected = shared.expect;

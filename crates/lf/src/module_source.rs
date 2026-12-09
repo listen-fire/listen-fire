@@ -95,7 +95,7 @@ pub fn lf_address(name: &str, base: Option<&str>) -> Result<Address, Refusal> {
     let base = base.unwrap_or(LF_REGISTRY_BASE_DEFAULT);
     let at = Address::parse(base.trim_end_matches('/')).map_err(|_| Refusal {
         code: "REGISTRY_ADDRESS_INVALID",
-        message: format!("LF_REGISTRY_BASE is \"{base}\", which is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm."),
+        message: format!("LF_REGISTRY_BASE is \"{}\", which is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm.", crate::installed::shown(base)),
     })?;
     Ok(Address { registry: at.registry, repository: format!("{}/{short}", at.repository) })
 }
@@ -191,5 +191,11 @@ mod tests {
     fn a_version_that_is_not_one_is_quoted_escaped() {
         let err = Range::parse("0.14\u{7}").unwrap_err();
         assert!(err.starts_with("\"0.14\\u{7}\" is not a version this command reads."), "{err}");
+    }
+
+    #[test]
+    fn a_registry_base_that_is_not_an_address_is_quoted_escaped() {
+        let err = lf_address("@lf/a", Some("ghcr.io/acme\n[2K")).unwrap_err();
+        assert!(err.message.starts_with("LF_REGISTRY_BASE is \"ghcr.io/acme\\u{a}[2K\", which is not a registry address."), "{}", err.message);
     }
 }

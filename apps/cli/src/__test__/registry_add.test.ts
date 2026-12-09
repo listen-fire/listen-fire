@@ -143,6 +143,23 @@ test('a command that finds the project\'s modules being changed says it waits, t
   assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), ['@lf/affinity', '@lf/airtable']);
 });
 
+for (const args of [['install'], ['update'], ['remove', '@lf/airtable']]) {
+  test(`${args[0]} waits while an add holds the project's lock`, async () => {
+    // Each answer waits, so the add still holds the lock while the second command starts.
+    const fake = await registry({ delayMs: 1000 });
+    fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+    const at = setup(fake);
+    const first = lf(at.dir, ['add', '@lf/airtable'], { env: at.env });
+    // `add` takes the lock after the registry's entry is read, and before it asks for the file.
+    await until(() => fileRequests(fake).some((path) => path.includes('/blobs/')), 'the add asked for the file');
+    const second = lf(at.dir, args, { env: at.env });
+    await second.line(/^Another listen-fire command is changing this project's modules\. Waiting for it to finish\.$/);
+    const [one, two] = await Promise.all([first.done, second.done]);
+    assert.equal(one.code, 0, one.out);
+    assert.equal(two.code, 0, two.out);
+  });
+}
+
 async function until(done: () => boolean, what: string, limitMs = 20_000): Promise<void> {
   const stop = Date.now() + limitMs;
   while (!done()) {

@@ -18,6 +18,7 @@
     ".": "./index.ts",
     "./conformance": "./conformance/index.ts",
     "./slots": "./slots/index.ts",
+    "./conformance/module-lock.json": "./conformance/module-lock.json",
     "./package.json": "./package.json",
     "./*": "./*.ts"
   },
@@ -56,6 +57,7 @@
         "types": "./dist/slots/index.d.ts",
         "default": "./dist/slots/index.js"
       },
+      "./conformance/module-lock.json": "./dist/conformance/module-lock.json",
       "./*": {
         "types": "./dist/*.d.ts",
         "default": "./dist/*.js"

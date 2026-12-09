@@ -174,10 +174,11 @@ pub struct Installing<'a> {
 /// and folders the lock does not name are removed.
 pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i32, String> {
     let Installing { frozen, out } = installing;
-    let Some(lock) = Lock::read(&project.root)? else {
+    let Some(read) = Lock::read_with_text(&project.root)? else {
         return Err(lock_missing(project).into());
     };
-    let canonical = Lock::is_canonical(&project.root)?;
+    let canonical = read.is_canonical();
+    let lock = read.lock;
     if frozen && !canonical {
         return Err(Refusal {
             code: "LOCK_WOULD_CHANGE",

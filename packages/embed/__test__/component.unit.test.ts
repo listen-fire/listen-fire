@@ -478,6 +478,22 @@ describe('what a component hands its host', () => {
     expect(JSON.parse(String(read)).identity.data.fileRef).toEqual(onWire);
   });
 
+  it('the same bytes with two lists of allowed hosts are two modules, each held to its own list', async () => {
+    const bytes = readFileSync(reacher);
+    const seen: string[] = [];
+    const answering: typeof fetch = async (input) => (seen.push(String(input)), new Response('hi'));
+    const loaded = (reaches: string[]) => loadComponentBytes(bytes, { name: 'reacher', shown: 'lf-modules/@acme/reacher/module.wasm', reaches });
+    // The narrower list loads first, so a cache that ignored the list would hand its module to the wider one.
+    const narrow = await loaded(['elsewhere.example']);
+    const wide = await loaded(['files.example']);
+    expect(wide).not.toBe(narrow);
+    const at = file('https://files.example/report.pdf');
+    await expect(connected(narrow, {}, [], { fetch: answering }).resolveFileRef?.(at)).rejects.toThrow(/may not reach \(files\.example\)/);
+    expect(seen).toEqual([]);
+    await connected(wide, {}, [], { fetch: answering }).resolveFileRef?.(at);
+    expect(seen).toEqual(['https://files.example/report.pdf']);
+  });
+
   // Each a field this host reads as its user's configuration: the base URL, and the app a credential refreshes as.
   it.each(['baseUrl', 'client_id'])('refuses an update to its credential\'s %s, by name: nothing is stored, and the next call still cannot reach that host', async (field) => {
     const unlisted = await holding(1);
@@ -510,6 +526,13 @@ describe('a component from bytes', () => {
   it('the same bytes load once', async () => {
     const options = { name: 'airtable', shown: 'x', reaches: ['api.airtable.com'] };
     expect(await loadComponentBytes(readFileSync(AIRTABLE), options)).toBe(await loadComponentBytes(readFileSync(AIRTABLE), options));
+  });
+
+  it('bytes the caller overwrites once the call returns still load as the bytes that were hashed', async () => {
+    const bytes = new Uint8Array(readFileSync(AIRTABLE));
+    const loading = loadComponentBytes(bytes, { name: 'airtable-overwritten', shown: 'x', reaches: ['api.airtable.com'] });
+    bytes.fill(0);
+    expect((await loading).manifest.adapterType).toBe('airtable');
   });
 
   it('bytes that are not a component are refused naming what they are shown as', async () => {

@@ -544,9 +544,11 @@ export interface ComponentFromBytes extends ComponentLoading {
  * bytes that run. Loaded once per SHA-256 of the bytes, name and allowed hosts.
  */
 export function loadComponentBytes(bytes: Uint8Array, options: ComponentFromBytes): Promise<AdapterModuleDefinition> {
-  const digest = createHash('sha256').update(bytes).digest('hex');
+  // The caller may refill its array once this returns, and the load reads the bytes later.
+  const held = new Uint8Array(bytes);
+  const digest = createHash('sha256').update(held).digest('hex');
   return loadModuleFrom(
-    { key: JSON.stringify(['sha256', digest, options.name]), name: options.name, shown: options.shown, namesJcoRefusal: true, bytes: async () => bytes },
+    { key: JSON.stringify(['sha256', digest, options.name]), name: options.name, shown: options.shown, namesJcoRefusal: true, bytes: async () => held },
     options,
   );
 }

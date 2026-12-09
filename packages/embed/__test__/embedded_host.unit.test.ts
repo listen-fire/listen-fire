@@ -565,4 +565,12 @@ listen to manual-[:Invocations]-> fire file
     );
     expect(() => createEmbeddedHost({ modules: [bare, bare] })).toThrow('two modules have the adapter type "notes": notes and notes. Keep one of them.');
   });
+
+  it('the adapter type two modules share is escaped in the refusal', () => {
+    const bare = notesModule([], new Map());
+    const forged = { ...bare, manifest: { ...bare.manifest, adapterType: 'a\nb' } };
+    expect(() => createEmbeddedHost({ modules: [forged, { module: forged, package: '@acme/notes' }] })).toThrow(
+      'two modules have the adapter type "a\\u{a}b": a\\u{a}b and @acme/notes. Keep one of them.',
+    );
+  });
 });

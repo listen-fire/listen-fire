@@ -160,6 +160,8 @@ test('install works with no cache folder', async () => {
   const filesBefore = fileRequests(fake).length;
   const run = await install({ ...clean, env: { ...clean.env, LF_CACHE_DIR: '', HOME: '', XDG_CACHE_HOME: '' } }, '--frozen');
   assert.equal(run.code, 0, run.out);
+  const unlocked = "listen-fire cannot keep other commands out of this project's modules while this one runs, because no cache folder is set to keep its lock in (LF_CACHE_DIR, XDG_CACHE_HOME and HOME are all unset).";
+  assert.equal(run.out.split('\n').filter((line) => line === unlocked).length, 1, run.out);
   assert.deepEqual(readFileSync(join(clean.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
   assert.ok(fileRequests(fake).length > filesBefore, 'the file came from the registry, though the earlier add had cached it');
   assert.deepEqual(cached(), cachedBefore, 'nothing was written to the cache folder');
