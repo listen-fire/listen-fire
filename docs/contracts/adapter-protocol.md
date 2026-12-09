@@ -2295,9 +2295,9 @@ Two more rules hold in every pass:
 - The run's own account must agree with the fake. A run that says it wrote must have written: if the write never reached the fake, the kit fails it.
 - A failed write says one of two things, in the run's JSON as `writeFailed`: `notApplied` or `mayHaveApplied`. A module says it with the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)). Your retry code does not need to; the shared retry helper in `module-kit` does it, and its default meets this table.
 
-A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it: `the write was sent without a <header> value`.
+A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it: `the write was sent without the <header> header`.
 
-The clean run has two more rules. It fails when the same write reaches the vendor more often than the run says it made writes: `the same write reached the vendor 2 times, but the run says it made 1 write`.
+The clean run holds a module to two rules: a declared repeat header must be on every write, and the same write may not reach the vendor more often than the run says it made writes. The second fails like this: `the same write reached the vendor 2 times, but the run says it made 1 write`.
 
 When something fails, the report names it. This is the report of the kit's test module with a fault added, one that sends a write again after a server error:
 

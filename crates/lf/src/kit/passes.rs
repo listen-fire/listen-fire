@@ -154,9 +154,15 @@ fn clean_pass(observed: &Observed<'_>) -> Judged {
         failures.push(without_repeat_header(name));
     }
     let said = writes_said(run);
-    let same_write = writes_reached_as_requests(&writes, observed.repeat_header).into_values().max().unwrap_or(0);
-    if same_write > said {
-        failures.push(format!("the same write reached the vendor {}, but the run says it made {}", times(same_write), count_writes(said)));
+    let groups: Vec<usize> = writes_reached_as_requests(&writes, observed.repeat_header).into_values().collect();
+    let largest = groups.iter().copied().max().unwrap_or(0);
+    // A record write may take several different requests, and two identical records may be made on purpose,
+    // so only the requests that repeat another one count against the run's own account.
+    let repeated: usize = groups.iter().filter(|&&n| n > 1).sum();
+    if said == 0 && largest > 0 {
+        failures.push("a write reached the vendor that the run does not name".into());
+    } else if repeated > said {
+        failures.push(format!("the same write reached the vendor {}, but the run says it made {}", times(largest), count_writes(said)));
     }
     Judged { failures, note: None }
 }
@@ -167,7 +173,7 @@ fn signs_in(observed: &Observed<'_>, exchange: &Exchange) -> bool {
 }
 
 fn without_repeat_header(name: &str) -> String {
-    format!("the write was sent without a {name} value")
+    format!("the write was sent without the {name} header")
 }
 
 /// With a declared repeat header, the write the trouble hit and every resend of it must carry the header.
@@ -839,19 +845,19 @@ pub(crate) mod tests {
     #[test]
     fn a_declared_repeat_header_that_is_never_sent_fails_after_a_server_error() {
         let case = writes(created(), vec![sent("POST", 0, refused(500, 1)), sent("POST", 300, passed(201))]).with_header();
-        assert_eq!(case.judged(Pass::ServerErrorWrites), fails(&["the write was sent without a Idempotency-Key value"]));
+        assert_eq!(case.judged(Pass::ServerErrorWrites), fails(&["the write was sent without the Idempotency-Key header"]));
     }
 
     #[test]
     fn a_declared_repeat_header_that_is_never_sent_fails_after_a_lost_answer() {
         let case = writes(created(), vec![sent("POST", 0, dropped(1)), sent("POST", 300, passed(201))]).with_header();
-        assert_eq!(case.judged(Pass::LostAnswerWrites), fails(&["the write was sent without a Idempotency-Key value"]));
+        assert_eq!(case.judged(Pass::LostAnswerWrites), fails(&["the write was sent without the Idempotency-Key header"]));
     }
 
     #[test]
     fn a_declared_repeat_header_that_is_never_sent_fails_in_the_clean_run() {
         let case = writes(created(), vec![sent("POST", 0, passed(201))]).with_header();
-        assert_eq!(case.judged(Pass::Clean), fails(&["the write was sent without a Idempotency-Key value"]));
+        assert_eq!(case.judged(Pass::Clean), fails(&["the write was sent without the Idempotency-Key header"]));
         let sent_with_it = writes(created(), vec![keyed(sent("POST", 0, passed(201)), "k1")]).with_header();
         assert_eq!(sent_with_it.judged(Pass::Clean), passes(None));
     }
@@ -914,6 +920,19 @@ pub(crate) mod tests {
         let set_fields = Exchange { sent_at: ms(10), path: "/v1/things/1".into(), ..sent("PATCH", 10, passed(200)) };
         let case = writes(created(), vec![sent("POST", 0, passed(201)), set_fields]);
         assert_eq!(case.judged(Pass::Clean), passes(None));
+    }
+
+    #[test]
+    fn two_different_writes_each_sent_twice_fail_when_the_run_names_two() {
+        let other = |at| Exchange { path: "/v1/others".into(), ..sent("POST", at, passed(201)) };
+        let case = writes(created_twice(), vec![sent("POST", 0, passed(201)), sent("POST", 10, passed(201)), other(20), other(30)]);
+        assert_eq!(case.judged(Pass::Clean), fails(&["the same write reached the vendor 2 times, but the run says it made 2 writes"]));
+    }
+
+    #[test]
+    fn a_write_that_reached_the_vendor_with_none_named_says_so_plainly() {
+        let case = writes(read_all(), vec![sent("POST", 0, passed(201))]);
+        assert_eq!(case.judged(Pass::Clean), fails(&["a write reached the vendor that the run does not name"]));
     }
 
     #[test]
