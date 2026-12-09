@@ -214,7 +214,7 @@ export const kitFixtureModule = defineModule({
   manifest: KIT_FIXTURE_MANIFEST,
   credentials: [{ name: 'kit_fixture', kind: 'static', fields: [{ name: 'token', label: 'Token (any text the fake accepts)' }] }],
   settings: [
-    { name: 'fault', label: 'A deliberate mistake to switch on, for the module test kit to catch (resend-write, phantom-write, ignore-wait, first-page-only, unknown-field)', optional: true },
+    { name: 'fault', label: 'A deliberate mistake to switch on, for the module test kit to catch (resend-write, phantom-write, ignore-wait, first-page-only, unknown-field, double-sized-write)', optional: true },
     { name: 'repeat_header', label: 'A header to send with each create, holding a key that makes it safe to send again; the fake honours it when KIT_FIXTURE_FAKE_REPEAT_HEADER names it', optional: true },
   ],
   create: (ctx) => new KitFixtureAdapter(kitFixtureClientFrom(ctx)),

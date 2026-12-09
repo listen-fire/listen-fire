@@ -238,6 +238,38 @@ test('a module whose creates carry the repeat header it declares passes every pa
   assert.match(ran.out, /no failures\./);
 });
 
+const TWO_WRITES = `fx = connect \`@lf/kit-fixture\` using kit_test
+
+function make_two_things(run: <manual-[:Invocations]->>) {
+  write fx-[:Things]-> { Name: "Made by the kit", Size: 3 }
+  write fx-[:Things]-> { Name: "Made without a size" }
+}
+
+listen to manual-[:Invocations]-> fire make_two_things
+`;
+
+test('a module that sends one of two writes twice fails by name, by the call that sent it', (t) => {
+  const { modules, folder } = fixtureCopy();
+  t.after(() => rmSync(modules, { recursive: true, force: true }));
+  rmSync(join(folder, 'kit-writes/create_thing.mvt'));
+  writeFileSync(join(folder, 'kit-writes/make_two_things.mvt'), TWO_WRITES);
+  const ran = kit(['--setting', 'fault=double-sized-write'], { modules });
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /clean run[\s\S]*FAIL  make_two_things: POST \S*\/things was sent 2 times by one createRecord call/);
+  // The count over the whole program passes it: the run names two writes, and only one request was repeated.
+  assert.doesNotMatch(ran.out, /identical writes reached the vendor/);
+});
+
+test('a program that makes two different writes passes every pass when the module sends each once', (t) => {
+  const { modules, folder } = fixtureCopy();
+  t.after(() => rmSync(modules, { recursive: true, force: true }));
+  rmSync(join(folder, 'kit-writes/create_thing.mvt'));
+  writeFileSync(join(folder, 'kit-writes/make_two_things.mvt'), TWO_WRITES);
+  const ran = kit([], { modules });
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /no failures\./);
+});
+
 test('a module that resends a write after a lost answer, with no repeat header, fails by name', () => {
   const ran = kit(['--setting', 'fault=resend-write']);
   assert.equal(ran.code, 1, ran.out);

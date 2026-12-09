@@ -8,7 +8,7 @@ import type { ModuleLog } from 'module-kit/define';
 
 export const KIT_FIXTURE_DEFAULT_BASE_URL = 'https://api.kit-fixture.invalid/v1';
 
-export const FAULTS = ['resend-write', 'phantom-write', 'ignore-wait', 'first-page-only', 'unknown-field'] as const;
+export const FAULTS = ['resend-write', 'phantom-write', 'ignore-wait', 'first-page-only', 'unknown-field', 'double-sized-write'] as const;
 export type Fault = (typeof FAULTS)[number];
 
 /** The fault a `fault` setting names, none when it is empty or unset. */
@@ -144,6 +144,8 @@ export class KitFixtureClient {
 
   async createThing(thing: { name: string; size?: number }): Promise<FixtureObject> {
     if (this.options.fault === 'phantom-write') return { id: '9999', name: thing.name, size: thing.size ?? null, status: 'active', owner_id: null };
+    // One kind of write sent twice: beside a create without a size, the program's own count of its writes still matches.
+    if (this.options.fault === 'double-sized-write' && thing.size !== undefined) await this.one('/things', { method: 'POST', body: thing });
     return this.one('/things', { method: 'POST', body: thing });
   }
 }
