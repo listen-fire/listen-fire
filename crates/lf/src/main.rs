@@ -138,6 +138,8 @@ mod plugin_answers;
 mod refinements;
 #[cfg(feature = "registry")]
 mod registry;
+#[cfg(feature = "registry")]
+mod install_cmd;
 /// Without the `registry` feature there is nothing to fetch a module with; `add`, `install` and `update` refuse.
 #[cfg(not(feature = "registry"))]
 mod install_cmd {
@@ -204,6 +206,12 @@ use std::io::Write;
 // The wire a module and listen-fire share (crates/module-wire), at the paths listen-fire names it by.
 pub(crate) use module_wire::{json, obj};
 use std::path::PathBuf;
+
+/// `add`, `install`, `update` and `remove` are read by a person; an agent reads lf.lock.
+#[cfg(feature = "registry")]
+fn no_json_form(command: &str) -> String {
+    format!("listen-fire {command} has no --json form yet. Leave out --json; an agent reads lf.lock.")
+}
 
 const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resume|runs|deliveries|drain|serve|cancel|upgrade|modules|connect|credential|completion|add|install|update|remove> [--dir <project folder>] [--ephemeral] [--store <state.db|postgres://…>] [--team <uuid>]
        listen-fire example [<words>…]
@@ -301,7 +309,7 @@ struct Args {
     #[allow(dead_code)]
     frozen: bool,
     /// `listen-fire add --yes`: do not ask before adding.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     yes: bool,
     subscription: Option<String>,
     since: Option<String>,
@@ -706,6 +714,18 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         }
         #[cfg(not(feature = "registry"))]
         "add" | "install" | "update" => Err(install_cmd::NOT_BUILT.to_string()),
+        #[cfg(feature = "registry")]
+        "add" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("add")),
+            [asked] => {
+                let mut prompter = prompt::Prompter::terminal();
+                install_cmd::add(&load()?, install_cmd::Adding { asked, yes: args.yes, prompter: &mut prompter, out: &mut out }).await
+            }
+            _ => {
+                eprintln!("usage: listen-fire add <module>[@<version>] [--yes]");
+                Ok(2)
+            }
+        },
         #[cfg(not(feature = "serve"))]
         "serve" => Err(listener::NOT_BUILT.to_string()),
         #[cfg(feature = "serve")]

@@ -17,7 +17,6 @@ use crate::http_out::{base64, hex, random_bytes, send, Answer, Outgoing};
 use crate::installed::{is_module_name, ModuleManifest, Refusal, Runs};
 
 /// Where `@lf/<name>` modules live unless `LF_REGISTRY_BASE` says otherwise.
-#[allow(dead_code)]
 pub const LF_REGISTRY_BASE_DEFAULT: &str = "ghcr.io/listen-fire/modules";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,7 +78,6 @@ fn is_repository_part(part: &str) -> bool {
 
 impl Address {
     /// `<registry>/<repository>`: the first part is a host, so it holds a dot or a port, or is `localhost`.
-    #[allow(dead_code)]
     pub fn parse(text: &str) -> Result<Address, String> {
         let invalid = || address_invalid(text);
         let (registry, repository) = text.split_once('/').ok_or_else(invalid)?;
@@ -111,7 +109,6 @@ pub struct Asked {
 
 impl Asked {
     /// `@lf/airtable@0.14`, `ghcr.io/acme/crm@1.2`, `127.0.0.1:5000/acme/crm`.
-    #[allow(dead_code)]
     pub fn parse(text: &str) -> Result<Asked, Refusal> {
         let invalid = || Refusal {
             code: "MODULE_NAME_INVALID",
@@ -145,7 +142,6 @@ impl Asked {
 
 /// `@lf/<name>` maps to `<base>/<name>` by rule: no list of modules is held anywhere.
 /// `base` is `LF_REGISTRY_BASE`, and is checked as any address is.
-#[allow(dead_code)]
 pub fn lf_address(name: &str, base: Option<&str>) -> Result<Address, Refusal> {
     let short = name.strip_prefix("@lf/").unwrap_or(name);
     let base = base.unwrap_or(LF_REGISTRY_BASE_DEFAULT);
@@ -172,7 +168,6 @@ pub struct Range {
 }
 
 impl Range {
-    #[allow(dead_code)]
     pub fn parse(text: &str) -> Result<Range, String> {
         let bad = || format!("\"{text}\" is not a version this command reads. Give a version such as 0.14 or 0.14.2.");
         if let Ok(version) = Version::parse(text) {
@@ -187,7 +182,6 @@ impl Range {
         Ok(Range { text: text.to_string(), spec: Spec::Prefix(numbers) })
     }
 
-    #[allow(dead_code)]
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -204,7 +198,6 @@ impl Range {
 
 /// The newest tag, among those that are versions, that the range holds. With no range, the newest release:
 /// a prerelease is taken only when a range names it exactly.
-#[allow(dead_code)]
 pub fn pick(tags: &[String], range: Option<&Range>) -> Option<Version> {
     tags.iter()
         .filter_map(|tag| Version::parse(tag).ok())
@@ -217,7 +210,6 @@ pub fn pick(tags: &[String], range: Option<&Range>) -> Option<Version> {
 
 /// The range recorded when none was given: the version's compatibility key,
 /// so an update never crosses a breaking change (the minor under 0.x, the major from 1.0).
-#[allow(dead_code)]
 pub fn range_of(picked: &Version) -> String {
     if picked.major == 0 { format!("0.{}", picked.minor) } else { picked.major.to_string() }
 }
@@ -700,7 +692,6 @@ pub struct Client {
 }
 
 impl Client {
-    #[allow(dead_code)]
     pub fn new() -> Client {
         Client { authorizations: HashMap::new(), cache: crate::externals::cache_dir() }
     }
@@ -733,7 +724,6 @@ impl Client {
     }
 
     /// Every tag the repository holds, following the `Link` header's next page on the registry's own origin.
-    #[allow(dead_code)]
     pub async fn tags(&mut self, at: &Address) -> Result<Vec<String>, Refusal> {
         let mut ask = Ask { at, url: Client::v2(at, "tags/list")?, reference: None, accept: Some("application/json"), most_answer_bytes: MOST_MANIFEST_BYTES, deadline: Deadline::after(LIST_WITHIN) };
         let mut seen = HashSet::from([ask.url.to_string()]);
@@ -762,7 +752,6 @@ impl Client {
 
     /// The entry a tag or a digest names. By digest it is read from the cache first, and bytes
     /// whose SHA-256 is not the digest are a `Mismatch`.
-    #[allow(dead_code)]
     pub async fn entry(&mut self, of: Reference<'_>) -> Result<Entry, FetchFailure> {
         let Reference { at, reference } = of;
         let by_digest = reference.starts_with("sha256:");
@@ -789,7 +778,6 @@ impl Client {
 
     /// The file a digest names: from the cache first, else fetched through up to five redirects.
     /// Bytes whose SHA-256 is not the digest are a `Mismatch`, and are neither returned nor kept.
-    #[allow(dead_code)]
     pub async fn file(&mut self, of: Reference<'_>) -> Result<Vec<u8>, FetchFailure> {
         let Reference { at, reference } = of;
         if digest_hex(reference).is_none() {

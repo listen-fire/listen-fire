@@ -1,0 +1,488 @@
+// `listen-fire add` end to end: the real binary against a container registry
+// in memory (fake_registry.ts). Each test has a fresh project, a fresh fake and a
+// fresh download cache. The `.wasm` is a few bytes: nothing loads it here.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { PROTOCOL_MINOR } from 'engine-contracts';
+
+import { lf as lfNow } from './example';
+import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
+import { lf } from './interactive';
+import { lfBinary } from './lf_bin';
+
+const REPOSITORY = 'listen-fire/modules/airtable';
+const WASM = Buffer.from('\0asm airtable component bytes');
+
+const sha = (bytes: Buffer): string => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+
+function manifest(fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { name: '@lf/airtable', version: '0.14.1', protocol: 2, protocolMinor: 0, runs: 'component', reaches: ['api.airtable.com'], ...fields };
+}
+
+function component(version: string, fields: Record<string, unknown> = {}): PushedEntry {
+  return { manifest: manifest({ version, ...fields }), wasm: WASM };
+}
+
+const opened: FakeRegistry[] = [];
+after(async () => {
+  await Promise.all(opened.map((r) => r.close()));
+});
+
+async function registry(options?: Parameters<typeof startFakeRegistry>[0]): Promise<FakeRegistry> {
+  const started = await startFakeRegistry(options);
+  opened.push(started);
+  return started;
+}
+
+interface Setup {
+  dir: string;
+  cache: string;
+  env: Record<string, string>;
+}
+
+function setup(fake: FakeRegistry, env: Record<string, string> = {}): Setup {
+  const parent = mkdtempSync(join(tmpdir(), 'lf-registry-add-'));
+  assert.equal(lfNow(parent, 'init', 'proj').code, 0);
+  const cache = join(parent, 'cache');
+  return { dir: join(parent, 'proj'), cache, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: cache, ...env } };
+}
+
+async function add(at: Setup, ...args: string[]): Promise<{ code: number; out: string }> {
+  return lf(at.dir, ['add', ...args], { env: at.env }).done;
+}
+
+function fileRequests(fake: FakeRegistry): string[] {
+  return fake.requests.filter((r) => r.path.includes('/blobs/') || r.path.startsWith('/hop/')).map((r) => r.path);
+}
+
+function lockOf(dir: string): { lockVersion: number; modules: Record<string, Record<string, unknown>> } {
+  return JSON.parse(readFileSync(join(dir, 'lf.lock'), 'utf8'));
+}
+
+function nothingAdded(dir: string): void {
+  assert.equal(existsSync(join(dir, 'lf-modules')), false, 'no lf-modules/');
+  assert.equal(existsSync(join(dir, 'lf.lock')), false, 'no lf.lock');
+}
+
+function settingsFile(dir: string, yaml: string): void {
+  mkdirSync(join(dir, 'externals/airtable'), { recursive: true });
+  writeFileSync(join(dir, 'externals/airtable/lf-external.yaml'), yaml);
+}
+
+/** Every file under `dir`, as paths relative to it. */
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((path) => statSync(join(dir, path)).isFile());
+}
+
+test('add fetches the newest version and pins it', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.13.0', component('0.13.0'));
+  const digest = fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
+  const lock = lockOf(at.dir);
+  assert.equal(lock.lockVersion, 1);
+  const pinned = lock.modules['@lf/airtable'];
+  assert.ok(pinned !== undefined, JSON.stringify(lock));
+  assert.equal(pinned.version, '0.14.1');
+  assert.equal(pinned.range, '0.14');
+  assert.equal(pinned.source, `${fake.address}/listen-fire/modules/airtable`);
+  assert.equal(pinned.digest, digest);
+  assert.equal(pinned.checksum, sha(WASM));
+  const lines = [
+    `@lf/airtable 0.14.1, from ${fake.address}/listen-fire/modules/airtable`,
+    'It runs inside listen-fire as a WebAssembly module.',
+    'It may send requests to: api.airtable.com',
+    'It may also send requests to any address you give it when you connect it.',
+  ];
+  assert.ok(run.out.includes(lines.join('\n')), run.out);
+  assert.match(run.out, /^added @lf\/airtable 0\.14\.1 in lf-modules\/@lf\/airtable \(lf\.lock pins it\)$/m);
+  assert.match(run.out, /^next: listen-fire connect @lf\/airtable$/m);
+  assert.match(readFileSync(join(at.dir, '.gitignore'), 'utf8'), /^lf-modules\/$/m);
+});
+
+/** A small runner on Python's standard pty module: a terminal for `listen-fire`, the input
+ *  given up front. `pty.spawn` itself never returns on macOS once its child has exited. */
+const ON_A_TERMINAL = `
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+os.write(fd, sys.stdin.buffer.read())
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    os.write(1, data)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
+
+function hasPython(): boolean {
+  return (process.env.PATH ?? '').split(':').some((dir) => dir !== '' && existsSync(join(dir, 'python3')));
+}
+
+test(
+  'add prints what the module may reach before it fetches anything, and a no adds nothing',
+  { skip: hasPython() ? false : 'python3 is not on the path, and its pty module is what gives listen-fire a terminal here' },
+  async () => {
+    const fake = await registry();
+    fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+    const at = setup(fake);
+    const child = spawn('python3', ['-c', ON_A_TERMINAL, lfBinary(), 'add', '@lf/airtable', '--dir', at.dir], { env: { ...process.env, ...at.env } });
+    let out = '';
+    child.stdout.on('data', (c) => (out += c));
+    child.stderr.on('data', (c) => (out += c));
+    child.stdin.end('n\n');
+    const code = await new Promise<number>((resolve) => child.on('close', (c) => resolve(c ?? -1)));
+    assert.equal(code, 1, out);
+    assert.match(out, /It may send requests to: api\.airtable\.com/);
+    assert.match(out, /Add it\? \[y\/N\]/);
+    assert.match(out, /Nothing was added\./);
+    assert.ok(fake.requests.some((r) => r.path.includes('/manifests/0.14.1')), JSON.stringify(fake.requests));
+    assert.deepEqual(fileRequests(fake), []);
+    nothingAdded(at.dir);
+  },
+);
+
+test('add with a range takes the newest in it', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.13.0', component('0.13.0'));
+  fake.push(REPOSITORY, '0.13.4', component('0.13.4'));
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable@0.13');
+  assert.equal(run.code, 0, run.out);
+  const pinned = lockOf(at.dir).modules['@lf/airtable'];
+  assert.equal(pinned?.version, '0.13.4');
+  assert.equal(pinned?.range, '0.13');
+});
+
+const TOKEN = 'the-private-token-value-1234';
+
+test('add follows the registry\'s redirect for the file and sends no token to the other host', async () => {
+  const fake = await registry({ private: { password: TOKEN } });
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const variable = `LF_REGISTRY_TOKEN_${fake.address.replaceAll('.', '_').replace(':', '___')}`;
+  const at = setup(fake, { [variable]: TOKEN });
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.ok(!run.out.includes(TOKEN), 'the token is never printed');
+  const registryPort = Number(fake.address.split(':')[1]);
+  const fileHost = fake.requests.filter((r) => r.port !== registryPort);
+  assert.equal(fileHost.length, 1, JSON.stringify(fake.requests));
+  assert.equal(fileHost[0]?.authorization, undefined, 'the file host is sent no authorization');
+  const tokenRequests = fake.requests.filter((r) => r.path.startsWith('/token'));
+  assert.ok(tokenRequests.length > 0);
+  for (const r of tokenRequests) assert.equal(r.authorization, `Basic ${Buffer.from(`listen-fire:${TOKEN}`).toString('base64')}`);
+
+  const refused = await add(at, '@lf/airtable@0.20');
+  assert.equal(refused.code, 1, refused.out);
+  assert.ok(!refused.out.includes(TOKEN), 'the token is never printed, also on a failure');
+});
+
+test('a private registry without a token is refused naming the variable', async () => {
+  const fake = await registry({ private: { password: TOKEN } });
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(REGISTRY_REFUSED\)/);
+  assert.match(run.out, /LF_REGISTRY_TOKEN_127_0_0_1_/);
+  nothingAdded(at.dir);
+});
+
+test('tags across pages are all seen', async () => {
+  const fake = await registry({ pageSize: 1 });
+  fake.push(REPOSITORY, '0.12.0', component('0.12.0'));
+  fake.push(REPOSITORY, '0.13.0', component('0.13.0'));
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(lockOf(at.dir).modules['@lf/airtable']?.version, '0.14.1');
+  assert.equal(fake.requests.filter((r) => r.path.includes('/tags/list') && r.authorization !== undefined).length, 3);
+});
+
+test('a list of tags whose next page is on another host is refused, and that host is sent nothing', async () => {
+  const fake = await registry();
+  const other = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  fake.nextPage = `http://${other.address}/v2/${REPOSITORY}/tags/list?last=0.14.1`;
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(REGISTRY_UNREACHABLE\)/);
+  assert.deepEqual(other.requests, [], 'neither the other host nor its token address is asked anything');
+  nothingAdded(at.dir);
+});
+
+test('a list of tags whose next page is itself is refused, not followed for ever', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  fake.nextPage = `/v2/${REPOSITORY}/tags/list`;
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /leads back to a page it already gave.*\(REGISTRY_UNREACHABLE\)/);
+  nothingAdded(at.dir);
+});
+
+test('a file that is not the one its entry names is refused, and nothing is kept', async () => {
+  const fake = await registry();
+  const other = Buffer.from('other bytes the registry should not have sent');
+  fake.push(REPOSITORY, '0.14.1', { ...component('0.14.1'), served: other });
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /but its registry entry names sha256:[0-9a-f]{12}\. Nothing was installed\..*\(REGISTRY_CHECKSUM_MISMATCH\)/);
+  nothingAdded(at.dir);
+  const cached = filesUnder(at.cache);
+  assert.ok(!cached.some((path) => path.includes('partial')), `no partial file: ${cached.join(', ')}`);
+  for (const bytes of [WASM, other]) {
+    const hex = sha(bytes).slice('sha256:'.length);
+    assert.ok(!cached.some((path) => path.endsWith(hex)), `the file is not cached: ${cached.join(', ')}`);
+  }
+});
+
+test('more than five redirects for a file are refused', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  fake.fileRedirects = 6;
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /redirected more than 5 times.*\(REGISTRY_UNREACHABLE\)/);
+  nothingAdded(at.dir);
+});
+
+test('a module the registry does not hold is refused as not found', async () => {
+  const fake = await registry();
+  const at = setup(fake);
+  const run = await add(at, '@lf/nothing');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes(`the registry at ${fake.address} has no listen-fire/modules/nothing. Check the module's name and version. (REGISTRY_NOT_FOUND)`), run.out);
+});
+
+test('an entry over the size limit is refused', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { padding: 'x'.repeat(5 << 20) }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /longer than 4 MiB.*\(REGISTRY_UNREACHABLE\)/);
+  nothingAdded(at.dir);
+});
+
+test('add refuses a remote module by its kind, before fetching anything', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', { manifest: manifest({ runs: 'remote', url: 'https://airtable.example.com/mcp' }) });
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_KIND_NOT_INSTALLABLE\)/);
+  assert.match(run.out, /runs: remote/);
+  assert.deepEqual(fileRequests(fake), []);
+  nothingAdded(at.dir);
+});
+
+test('add refuses an mcp entry by its kind', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', { manifest: { name: '@lf/airtable', version: '0.14.1', runs: 'mcp', url: 'https://airtable.example.com/mcp' } });
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /is settings for an MCP server \(runs: mcp\).*\(MODULE_KIND_NOT_INSTALLABLE\)/);
+  nothingAdded(at.dir);
+});
+
+test('add refuses a protocol this listen-fire does not speak', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { protocol: 3 }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_PROTOCOL_UNSPOKEN\)/);
+  assert.ok(run.out.includes('needs adapter protocol 3.0'), run.out);
+  assert.ok(run.out.includes(`speaks 2.0 to 2.${PROTOCOL_MINOR}`), run.out);
+  assert.deepEqual(fileRequests(fake), []);
+  nothingAdded(at.dir);
+});
+
+test('add refuses a minor above the one this listen-fire speaks, and fetches no file', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { protocolMinor: PROTOCOL_MINOR + 1 }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_PROTOCOL_UNSPOKEN\)/);
+  assert.ok(run.out.includes(`needs adapter protocol 2.${PROTOCOL_MINOR + 1}`), run.out);
+  assert.ok(run.out.includes(`speaks 2.0 to 2.${PROTOCOL_MINOR}`), run.out);
+  assert.ok(run.out.includes('add an earlier version of @lf/airtable'), run.out);
+  assert.deepEqual(fileRequests(fake), []);
+  nothingAdded(at.dir);
+});
+
+test('add accepts a minor equal to the one this listen-fire speaks', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { protocolMinor: PROTOCOL_MINOR }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  const pinnedManifest: unknown = lockOf(at.dir).modules['@lf/airtable']?.manifest;
+  assert.ok(typeof pinnedManifest === 'object' && pinnedManifest !== null && 'protocolMinor' in pinnedManifest);
+  assert.equal(pinnedManifest.protocolMinor, PROTOCOL_MINOR);
+});
+
+test('add refuses an entry that is not a module', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', { ...component('0.14.1'), annotation: false });
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_ENTRY_UNREADABLE\)/);
+  nothingAdded(at.dir);
+});
+
+test('add refuses an entry whose manifest names another version than its tag', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.0'));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /0\.14\.1 is not a listen-fire module: its manifest says version 0\.14\.0\. \(MODULE_ENTRY_UNREADABLE\)/);
+  nothingAdded(at.dir);
+});
+
+test('add refuses a version that does not exist', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.13.0', component('0.13.0'));
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable@0.20');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_NO_SUCH_VERSION\)/);
+  assert.ok(run.out.includes('its newest is 0.14.1'), run.out);
+  nothingAdded(at.dir);
+});
+
+test('add refuses an entry holding another module', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { name: '@lf/slack' }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes(`${fake.address}/listen-fire/modules/airtable holds @lf/slack, not @lf/airtable. (MODULE_NAME_MISMATCH)`), run.out);
+  nothingAdded(at.dir);
+});
+
+test('add takes a full registry address for a module outside @lf', async () => {
+  const fake = await registry();
+  fake.push('acme/crm', '1.2.0', { manifest: manifest({ name: '@acme/crm', version: '1.2.0', reaches: [] }), wasm: WASM });
+  const at = setup(fake);
+  const run = await add(at, `${fake.address}/acme/crm@1`);
+  assert.equal(run.code, 0, run.out);
+  assert.ok(existsSync(join(at.dir, 'lf-modules/@acme/crm/module.wasm')));
+  assert.match(run.out, /^It may send requests to no host of its own\.$/m);
+  const pinned = lockOf(at.dir).modules['@acme/crm'];
+  assert.equal(pinned?.range, '1');
+  assert.equal(pinned?.source, `${fake.address}/acme/crm`);
+
+  const byName = await add(at, '@acme/crm');
+  assert.equal(byName.code, 1, byName.out);
+  assert.match(byName.out, /\(MODULE_NAME_UNRESOLVED\)/);
+});
+
+test('add refuses a module whose connect name is taken', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const acme = Buffer.from('acme airtable bytes');
+  fake.push('acme/airtable', '1.0.0', { manifest: manifest({ name: '@acme/airtable', version: '1.0.0' }), wasm: acme });
+  const at = setup(fake);
+  assert.equal((await add(at, '@lf/airtable')).code, 0);
+  const run = await add(at, `${fake.address}/acme/airtable`);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('@acme/airtable would be connected as "airtable", a name @lf/airtable already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)'), run.out);
+  assert.ok(!fileRequests(fake).some((path) => path.includes(sha(acme))), JSON.stringify(fileRequests(fake)));
+});
+
+test('add refuses a module a settings file serves another way', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  settingsFile(at.dir, 'name: airtable\nmodule: "@lf/airtable"\n');
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /\(MODULE_TWO_SOURCES\)/);
+  assert.deepEqual(fileRequests(fake), []);
+  nothingAdded(at.dir);
+});
+
+test('add over a settings file that names the component says it now runs the pinned version', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  settingsFile(at.dir, 'name: airtable\ncomponent: "@lf/airtable"\n');
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^externals\/airtable now runs this version, not the one bundled with listen-fire$/m);
+  assert.doesNotMatch(run.out, /^next:/m);
+});
+
+test('add of the same version again changes nothing', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  assert.equal((await add(at, '@lf/airtable')).code, 0);
+  const lockPath = join(at.dir, 'lf.lock');
+  const before = { bytes: readFileSync(lockPath), modified: statSync(lockPath).mtimeMs };
+  const files = fileRequests(fake).length;
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable 0\.14\.1 is already installed and pinned in lf\.lock\. Nothing changed\.$/m);
+  assert.deepEqual(readFileSync(lockPath), before.bytes);
+  assert.equal(statSync(lockPath).mtimeMs, before.modified);
+  assert.equal(fileRequests(fake).length, files, 'no second file request');
+});
+
+test('add of a pinned version whose folder was altered fetches it again without asking', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  assert.equal((await add(at, '@lf/airtable')).code, 0);
+  writeFileSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm'), 'altered');
+  const run = await add(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^@lf\/airtable 0\.14\.1: installed$/m);
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
+});
+
+test('add --json is refused by name', async () => {
+  const fake = await registry();
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable', '--json');
+  assert.equal(run.code, 1, run.out);
+  assert.ok(run.out.includes('listen-fire add has no --json form yet. Leave out --json; an agent reads lf.lock.'), run.out);
+  assert.deepEqual(fake.requests, []);
+});
+
+test('add with no module, or two, prints its usage', async () => {
+  const fake = await registry();
+  const at = setup(fake);
+  for (const args of [[], ['@lf/airtable', '@lf/slack']]) {
+    const run = await add(at, ...args);
+    assert.equal(run.code, 2, run.out);
+    assert.match(run.out, /usage: listen-fire add <module>\[@<version>\] \[--yes\]/);
+  }
+});

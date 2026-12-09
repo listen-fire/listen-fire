@@ -1,0 +1,266 @@
+//! `listen-fire add`: a module read from its registry entry, what it may reach
+//! shown, and on a yes its file fetched, verified, written under `lf-modules/`
+//! and pinned in `lf.lock` (docs/contracts/module-lock.md). The steps `install`
+//! and `update` share with it live here too.
+
+use std::io::Write;
+
+use semver::Version;
+
+use crate::connect::external_name_of;
+use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
+use crate::installed::{installed_modules, place_module, remove_partials, Lock, Locked, Placing, Refusal, Runs, LOCK_FILE, MODULES_DIR};
+use crate::project::Project;
+use crate::prompt::Prompter;
+use crate::protocol::SPEAKS_MINOR;
+use crate::registry::{lf_address, pick, range_of, Address, Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
+
+/// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
+const SPEAKS_MAJOR: u64 = 2;
+
+pub struct Adding<'a> {
+    /// What the person typed: `@lf/airtable`, `@lf/airtable@0.14`, `ghcr.io/acme/crm@1`.
+    pub asked: &'a str,
+    pub yes: bool,
+    pub prompter: &'a mut Prompter,
+    pub out: &'a mut dyn Write,
+}
+
+/// Only a person at a terminal can answer; piped input or `--yes` proceeds after the lines are printed.
+fn should_ask(terminal: bool, yes: bool) -> bool {
+    terminal && !yes
+}
+
+fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
+    writeln!(out, "{text}").map_err(|e| e.to_string())
+}
+
+pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
+    let Adding { asked, yes, prompter, out } = adding;
+    let asked = Asked::parse(asked)?;
+    let (at, asked_name) = match asked.wanted {
+        Wanted::Lf { name } => {
+            let base = std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty());
+            (lf_address(&name, base.as_deref())?, Some(name))
+        }
+        Wanted::At { address } => (address, None),
+    };
+    let mut client = Client::new();
+    let tags = client.tags(&at).await?;
+    let Some(picked) = pick(&tags, asked.range.as_ref()) else {
+        return Err(no_such_version(&at, asked.range.as_ref().map(|r| r.text()), &tags).into());
+    };
+    let version = picked.to_string();
+    let entry = client.entry(Reference { at: &at, reference: &version }).await.map_err(|failure| match failure {
+        FetchFailure::Refused(refusal) => refusal,
+        FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name: asked_name.as_deref().unwrap_or(&at.repository), version: &version, named_by: NamedBy::RegistryEntry }),
+    })?;
+    check_entry(&entry, EntryCheck { at: &at, name: asked_name.as_deref(), version: &version })?;
+    let name = entry.manifest.name.clone();
+    let external_name = external_name_of(&name);
+    let settings = match settings_file_for(project, ModuleNames { name: &name, external_name: &external_name })? {
+        SettingsFile::Conflicts(refusal) => return Err(refusal.into()),
+        SettingsFile::PointsAt { folder } => Some(folder),
+        SettingsFile::Absent => None,
+    };
+    let mut lock = Lock::read(&project.root)?.unwrap_or_default();
+    if let Some(other) = lock.modules.keys().find(|other| **other != name && external_name_of(other) == external_name) {
+        return Err(Refusal {
+            code: "MODULE_NAME_TAKEN",
+            message: format!("{name} would be connected as \"{external_name}\", a name {other} already has in this project. Remove one of them first."),
+        }
+        .into());
+    }
+    let locked = Locked {
+        version: version.clone(),
+        range: asked.range.as_ref().map_or_else(|| range_of(&picked), |range| range.text().to_string()),
+        source: at.to_string(),
+        digest: entry.digest.clone(),
+        checksum: entry.component.clone(),
+        manifest: serde_json::from_str(&entry.manifest_text).map_err(|e| e.to_string())?,
+    };
+    if lock.modules.get(&name) == Some(&locked) {
+        let intact = installed_modules(&project.root)?.into_iter().find(|installed| installed.name == name).is_some_and(|installed| installed.verify().is_ok());
+        if intact {
+            line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
+        } else {
+            fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry }).await?;
+            line(out, &format!("{name} {version}: installed"))?;
+        }
+        return Ok(0);
+    }
+    for text in reach_lines(&entry, &at) {
+        line(out, &text)?;
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    if should_ask(prompter.is_terminal(), yes) && !prompter.confirm_no("Add it?").await? {
+        line(out, "Nothing was added.")?;
+        return Ok(1);
+    }
+    fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry }).await?;
+    lock.modules.insert(name.clone(), locked);
+    lock.write(&project.root)?;
+    line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
+    match settings {
+        Some(folder) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
+        None => line(out, &format!("next: listen-fire connect {name}")),
+    }?;
+    Ok(0)
+}
+
+/// What a person reads before anything is fetched: the module, where from, and every host it may reach.
+fn reach_lines(entry: &Entry, at: &Address) -> Vec<String> {
+    let manifest = &entry.manifest;
+    let reaches = match &manifest.runs {
+        Runs::Component { reaches } | Runs::Remote { reaches, .. } => reaches.as_slice(),
+        Runs::Mcp { .. } => &[],
+    };
+    let hosts = if reaches.is_empty() { "It may send requests to no host of its own.".to_string() } else { format!("It may send requests to: {}", reaches.join(", ")) };
+    vec![
+        format!("{} {}, from {at}", manifest.name, manifest.version),
+        "It runs inside listen-fire as a WebAssembly module.".to_string(),
+        hosts,
+        "It may also send requests to any address you give it when you connect it.".to_string(),
+    ]
+}
+
+fn no_such_version(at: &Address, range: Option<&str>, tags: &[String]) -> Refusal {
+    let newest = tags.iter().filter_map(|tag| Version::parse(tag).ok()).max();
+    let range = range.unwrap_or("any release");
+    let message = match newest {
+        Some(newest) => format!("{at} has no version matching {range} (its newest is {newest})."),
+        None => format!("{at} has no version matching {range} (it has no versions)."),
+    };
+    Refusal { code: "MODULE_NO_SUCH_VERSION", message }
+}
+
+pub(crate) struct EntryCheck<'a> {
+    /// Where the entry was read: the refusals name it.
+    pub at: &'a Address,
+    /// The name the module was asked for by; `None` when asked for by its address, whose entry names it.
+    pub name: Option<&'a str>,
+    /// The tag the entry was read by.
+    pub version: &'a str,
+}
+
+/// What `add` and `update` refuse in an entry, all before its file is fetched.
+pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Refusal> {
+    let manifest = &entry.manifest;
+    if let Some(name) = check.name.filter(|name| *name != manifest.name) {
+        return Err(Refusal { code: "MODULE_NAME_MISMATCH", message: format!("{} holds {}, not {name}.", check.at, manifest.name) });
+    }
+    if manifest.version != check.version {
+        return Err(Refusal {
+            code: "MODULE_ENTRY_UNREADABLE",
+            message: format!("{} {} is not a listen-fire module: its manifest says version {}.", check.at, check.version, manifest.version),
+        });
+    }
+    let not_installable = |kind: &str| Refusal {
+        code: "MODULE_KIND_NOT_INSTALLABLE",
+        message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", manifest.name, manifest.version),
+    };
+    match manifest.runs {
+        Runs::Component { .. } => {}
+        Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
+        Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
+    }
+    if manifest.protocol != Some(SPEAKS_MAJOR) || manifest.protocol_minor > SPEAKS_MINOR {
+        return Err(Refusal {
+            code: "MODULE_PROTOCOL_UNSPOKEN",
+            message: format!(
+                "{name} {version} needs adapter protocol {major}.{minor}. This listen-fire speaks {SPEAKS_MAJOR}.0 to {SPEAKS_MAJOR}.{SPEAKS_MINOR}. Upgrade listen-fire, or add an earlier version of {name}.",
+                name = manifest.name,
+                version = manifest.version,
+                major = manifest.protocol.unwrap_or(0),
+                minor = manifest.protocol_minor,
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Who named the checksum the fetched bytes failed to match.
+pub(crate) enum NamedBy {
+    /// `install` fetches by what the lock pins; until it is built nothing else names the lock.
+    #[allow(dead_code)]
+    LockFile,
+    RegistryEntry,
+}
+
+pub(crate) struct ChecksumAbout<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub named_by: NamedBy,
+}
+
+fn short(checksum: &str) -> &str {
+    let hex = checksum.strip_prefix("sha256:").unwrap_or(checksum);
+    hex.get(..12).unwrap_or(hex)
+}
+
+pub(crate) fn checksum_refusal(mismatch: &Mismatch, about: ChecksumAbout<'_>) -> Refusal {
+    let party = match about.named_by {
+        NamedBy::LockFile => LOCK_FILE,
+        NamedBy::RegistryEntry => "its registry entry",
+    };
+    Refusal {
+        code: "REGISTRY_CHECKSUM_MISMATCH",
+        message: format!(
+            "the registry sent {} {} with checksum sha256:{}, but {party} names sha256:{}. Nothing was installed. Find out why the registry's copy changed before you trust it.",
+            about.name,
+            about.version,
+            short(&mismatch.received),
+            short(&mismatch.expected)
+        ),
+    }
+}
+
+pub(crate) struct Fetching<'a> {
+    pub client: &'a mut Client,
+    pub at: &'a Address,
+    pub entry: &'a Entry,
+    pub named_by: NamedBy,
+}
+
+/// Fetches the entry's file, checked against its digest, and writes the module's folder whole.
+/// The lock is the caller's to write, after this.
+pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -> Result<(), Refusal> {
+    let Fetching { client, at, entry, named_by } = fetching;
+    let manifest = &entry.manifest;
+    let wasm = match &entry.component {
+        Some(digest) => Some(client.file(Reference { at, reference: digest }).await.map_err(|failure| match failure {
+            FetchFailure::Refused(refusal) => refusal,
+            FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name: &manifest.name, version: &manifest.version, named_by }),
+        })?),
+        None => None,
+    };
+    let not_written = |error: String| Refusal { code: "MODULE_NOT_WRITTEN", message: format!("{} could not be written to {MODULES_DIR}/: {error}.", manifest.name) };
+    place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref() }).map_err(not_written)?;
+    remove_partials(&project.root).map_err(not_written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_asks_only_on_a_terminal_without_yes() {
+        assert!(should_ask(true, false));
+        assert!(!should_ask(true, true));
+        assert!(!should_ask(false, false));
+        assert!(!should_ask(false, true));
+    }
+
+    #[test]
+    fn a_checksum_mismatch_names_who_named_the_checksum() {
+        let mismatch = Mismatch { expected: format!("sha256:{}", "a".repeat(64)), received: format!("sha256:{}", "b".repeat(64)) };
+        let about = |named_by| ChecksumAbout { name: "@lf/airtable", version: "0.14.1", named_by };
+        let by_lock = checksum_refusal(&mismatch, about(NamedBy::LockFile));
+        assert_eq!(by_lock.code, "REGISTRY_CHECKSUM_MISMATCH");
+        assert_eq!(
+            by_lock.message,
+            "the registry sent @lf/airtable 0.14.1 with checksum sha256:bbbbbbbbbbbb, but lf.lock names sha256:aaaaaaaaaaaa. Nothing was installed. Find out why the registry's copy changed before you trust it."
+        );
+        assert!(checksum_refusal(&mismatch, about(NamedBy::RegistryEntry)).message.contains("but its registry entry names sha256:aaaaaaaaaaaa"));
+    }
+}

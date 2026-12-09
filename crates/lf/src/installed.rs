@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::http_out::hex;
 
 pub const LOCK_FILE: &str = "lf.lock";
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub const LOCK_PARTIAL_FILE: &str = "lf.lock.partial";
 pub const MODULES_DIR: &str = "lf-modules";
 pub const MANIFEST_FILE: &str = "lf-module.json";
@@ -200,7 +200,7 @@ impl Locked {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     fn to_value(&self) -> Value {
         let mut entry = Map::new();
         if let Some(checksum) = &self.checksum {
@@ -258,7 +258,7 @@ impl Lock {
     }
 
     /// Keys sort because serde_json's maps do (its `preserve_order` is off).
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn to_text(&self) -> String {
         let modules: Map<String, Value> = self
             .modules
@@ -276,7 +276,7 @@ impl Lock {
 
     /// A reader only ever sees a whole `lf.lock`: the text goes to a partial
     /// file beside it, which is renamed into place.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "registry"), allow(dead_code))]
     pub fn write(&self, root: &Path) -> Result<(), String> {
         let partial = root.join(LOCK_PARTIAL_FILE);
         std::fs::write(&partial, self.to_text()).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
@@ -524,21 +524,21 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
     findings
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub struct Placing<'a> {
     pub name: &'a str,
     pub manifest_text: &'a [u8],
     pub wasm: Option<&'a [u8]>,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 fn io_error(what: &str, path: &Path, e: std::io::Error) -> String {
     format!("cannot {what} {}: {e}", path.display())
 }
 
 /// Writes the module's folder beside its place as `.partial-<random>`, then
 /// swaps it in, so a reader never sees half a module.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String> {
     if !is_module_name(placing.name) {
         return Err(Refusal {
@@ -581,7 +581,7 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String
 }
 
 /// Removes every `lf-modules/.partial-*` folder and nothing else.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn remove_partials(root: &Path) -> Result<(), String> {
     let base = root.join(MODULES_DIR);
     for (name, kind) in entries(&base, &format!("{MODULES_DIR}/")).map_err(|r| r.message)? {
