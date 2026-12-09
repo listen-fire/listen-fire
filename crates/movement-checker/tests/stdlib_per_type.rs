@@ -1517,3 +1517,23 @@ fn nested_retired_sorts_are_each_fixed() {
     }
 }
 
+
+/// What the deleted judgement of the old sort refused (a sort of one value,
+/// MOV_SORT_NOT_COLLECTION; a sort over a walk's records, MOV_SORT_KEY_ON_WALK)
+/// a typed sort refuses too, each with a true message: one value is no list
+/// of its type, a field read off one record inside walk brackets is one
+/// value, and a walk's records are no members a sort ranks by themselves.
+/// A walk read for a field is the list of its values, and sorts.
+#[test]
+fn a_typed_sort_of_one_value_or_of_a_walk_is_refused() {
+    let one = |sort: &str, of: &str, is: &str| vec![("MOV_BUILTIN_ARG_TYPE", format!("{sort}'s 'list' takes a list of {of}, and this is {is} — {sort}(list, order?)"))];
+    assert_eq!(errors("  s = Number.sort(5)"), one("Number.sort", "numbers", "number"));
+    assert_eq!(errors("  s = Number.sort(n)"), one("Number.sort", "numbers", "number"));
+    assert_eq!(errors("  s = Text.sort(t)"), one("Text.sort", "text", "text"));
+    assert_eq!(errors("  s = count(co-[o:Orders WHERE (first(Number.sort(o.Amount)) ?? 0) > 1]->)"), one("Number.sort", "numbers", "number"));
+    assert_eq!(errors("  s = Number.sort(co-[o:Orders]->.Amount)"), vec![]);
+    let records = vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are Order".to_string())];
+    assert_eq!(errors("  s = Number.sort(co-[o:Orders]->)"), records);
+    assert_eq!(errors("  orders = co-[o:Orders]->\n  s = Number.sort(orders)"), records);
+    assert_eq!(codes("  s = Number.sort(co-[o:Orders]->, (r) => r.Amount)"), ["MOV_SORT_KEY_ON_WALK"]);
+}

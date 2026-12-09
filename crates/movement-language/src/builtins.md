@@ -552,7 +552,7 @@ known = List.includes(["won", "lost"], deal.Stage)
 `List.last(list)` → `T | absent` — the same ordering requirement as `first`, reading the other end.
 
 ```
-oldest = List.last(DateTime.sort(co-[o:Orders]->.`Placed At`))
+newest = List.last(DateTime.sort(co-[o:Orders]->.`Placed At`))
 ```
 
 ### List.from
