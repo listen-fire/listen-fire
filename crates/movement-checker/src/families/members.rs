@@ -6,7 +6,7 @@
 //! the remedy a message prints for members of another type is `explained`.
 
 use movement_parser::lowering::expression::Expression;
-use movement_parser::surface::table::MemberType;
+use movement_parser::surface::table::{MemberType, OverText};
 
 use crate::families::values::JSON_SHAPELESS;
 use crate::types::field::{Ty, collection_element_of, holds_one_value, spell_type, strip_absent, unbranded};
@@ -121,9 +121,10 @@ pub struct Conversion {
 /// successor per type) one per type, each with its own remedy. `xs` is the
 /// list as the author wrote it, or `None` where no remedy can be written
 /// (inside walk brackets no closure is; nor where the written text is
-/// unknown). `converts_text`: a list of text is read as the type
-/// (`OverText::Converted`); otherwise its remedy is not this release's.
-pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, converts_text: bool) -> String {
+/// unknown). `over_text`: what a list of text is given: converted to the type
+/// (`OverText::Converted`), or sorted for its first (`OverText::Ordered`, the
+/// smallest or largest of text).
+pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, over_text: OverText) -> String {
     let what = match &members.kind {
         MemberKind::Of(of) => format!("this list's members are {}", of.plural()),
         MemberKind::Other(spelled) => format!("this list's members are {spelled}"),
@@ -133,8 +134,15 @@ pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, conve
         MemberKind::Untyped => "the checker does not know what this list's members are".to_string(),
         MemberKind::Nothing => return String::new(),
     };
+    // Text has no smallest or largest of its own: it is sorted, which a walk
+    // read is too (no `map` is written).
+    if let (MemberKind::Of(MemberType::Text), OverText::Ordered { descending }, Some(xs)) = (&members.kind, over_text, xs) {
+        let sort = movement_parser::surface::table::spell(movement_parser::surface::table::typed_sort_of(MemberType::Text).plain);
+        let sorted = if descending { format!("{sort}({xs}, {{ order: \"desc\" }})") } else { format!("{sort}({xs})") };
+        return format!("{what}: sort them and take the first — `first({sorted})`");
+    }
     let converts = match members.kind {
-        MemberKind::Of(MemberType::Text) => converts_text,
+        MemberKind::Of(MemberType::Text) => over_text == OverText::Converted,
         MemberKind::Untyped => true,
         _ => false,
     };
@@ -145,30 +153,112 @@ pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, conve
     }
 }
 
+/// The function that reads one value as `takes`, answering absent where it
+/// does not read as one; `None` for text, which every value is written out as.
+fn parse_of(takes: MemberType) -> Option<&'static str> {
+    match takes {
+        MemberType::Number => Some("Number.parse"),
+        MemberType::Date => Some("Date.parse"),
+        MemberType::Datetime => Some("DateTime.from"),
+        MemberType::Text => None,
+    }
+}
+
 /// The by hand conversion of each member: a member that does not read as the
-/// type is then absent, which every fold skips. `None` where this release has
-/// no conversion to offer.
+/// type is then absent, which every fold skips. Text is each member written
+/// out (`"${x}"`), which every value is. `None` where this release has no
+/// conversion to offer.
 fn remedy(each: &[Conversion], xs: &str) -> Option<String> {
     let written = |conversion: &Conversion| {
-        let (parse, one) = match conversion.takes {
-            MemberType::Number => ("Number.parse", "a number"),
-            MemberType::Date => ("Date.parse", "a date"),
-            MemberType::Datetime => ("DateTime.from", "a date and time"),
-            MemberType::Text => return None,
+        let converted = match parse_of(conversion.takes) {
+            Some(parse) => format!("map({xs}, (x) => {parse}(x))"),
+            None => format!("map({xs}, (x) => \"${{x}}\")"),
         };
-        let converted = format!("map({xs}, (x) => {parse}(x))");
-        Some((one, conversion.call.as_ref().map_or_else(|| converted.clone(), |call| format!("{call}({converted})"))))
+        conversion.call.as_ref().map_or_else(|| converted.clone(), |call| format!("{call}({converted})"))
     };
     match each {
-        [only] => {
-            let (one, written) = written(only)?;
-            Some(format!("convert them first; a member that does not read as {one} is skipped — `{written}`"))
-        }
+        [only] => Some(match only.takes {
+            MemberType::Text => format!("convert them first; each member is written out as text, an absent one as empty text — `{}`", written(only)),
+            takes => format!("convert them first; a member that does not read as {} is skipped — `{}`", takes.one(), written(only)),
+        }),
         many => {
-            let each: Vec<String> = many.iter().map(|c| written(c).map(|(_, written)| format!("for {} `{written}`", c.takes.plural()))).collect::<Option<_>>()?;
+            let each: Vec<String> = many.iter().map(|c| format!("for {} `{}`", c.takes.plural(), written(c))).collect();
             let (last, rest) = each.split_last()?;
             let named = if rest.is_empty() { last.clone() } else { format!("{} or {last}", rest.join(", ")) };
             Some(format!("convert them first; a member that does not read as one of them is skipped — {named}"))
         }
+    }
+}
+
+/// What one value is, read as a list's member is: what a typed sort's
+/// function answers for each member (`Number.sort(xs, (x) => x.Score)`),
+/// which the sort holds to its type as the member rule holds a list.
+pub fn member_of(ty: &Ty) -> Members {
+    of_member(ty)
+}
+
+/// A typed sort by a function key, as the author wrote it: the pieces its
+/// remedies rewrite the whole call from.
+pub struct WrittenSort<'w> {
+    pub list: &'w str,
+    pub key: WrittenKey<'w>,
+    /// The settings record, as written (`{ order: "desc" }`).
+    pub settings: Option<&'w str>,
+}
+
+pub enum WrittenKey<'w> {
+    /// `(r) => r.Name`: one untyped parameter, one expression answered.
+    Closure { param: &'w str, answers: &'w str },
+    /// A function named (`score`).
+    Named(&'w str),
+    /// Anything else (a body of statements, a typed parameter): no call is
+    /// rewritten from it.
+    Other,
+}
+
+impl WrittenSort<'_> {
+    /// The call `sort` (`Text.sort`) with this list, the key `key` and these
+    /// settings.
+    fn call(&self, sort: &str, key: &str) -> String {
+        match self.settings {
+            Some(settings) => format!("{sort}({}, {key}, {settings})", self.list),
+            None => format!("{sort}({}, {key})", self.list),
+        }
+    }
+}
+
+/// What a typed sort's message says of a function that answers `answers`
+/// for each member where it ranks by `takes`, and the remedy where one can be
+/// written: the whole call by the sort that takes what it answers, and, for
+/// text, the call with the key converted. `written` is `None` where the call
+/// is not known as written. An empty string where it fits.
+pub fn key_explained(answers: &Members, takes: MemberType, written: Option<&WrittenSort<'_>>) -> String {
+    let what = match &answers.kind {
+        MemberKind::Of(of) => format!("it answers {}", of.one()),
+        MemberKind::Other(spelled) => format!("it answers {spelled}"),
+        MemberKind::Unknown => format!("it answers a JSON value: each is {JSON_SHAPELESS}, so it must be given a type before a sort can rank by it"),
+        MemberKind::Untyped => "the checker does not know what it answers".to_string(),
+        MemberKind::Nothing => return String::new(),
+    };
+    let MemberKind::Of(of) = answers.kind else { return what };
+    let Some(sibling) = movement_parser::surface::table::sibling(movement_parser::surface::table::typed_sort_of(takes).plain, of) else { return what };
+    let sibling = movement_parser::surface::table::spell(sibling);
+    let whole = written.and_then(|w| match w.key {
+        WrittenKey::Closure { param, answers } => Some(w.call(&sibling, &format!("({param}) => {answers}"))),
+        WrittenKey::Named(name) => Some(w.call(&sibling, name)),
+        WrittenKey::Other => None,
+    });
+    let Some(whole) = whole else { return format!("{what}; `{sibling}` ranks by {}", of.plural()) };
+    // Text the key answers is converted to what the sort ranks by.
+    let converted = match (written, of, parse_of(takes)) {
+        (Some(w @ WrittenSort { key: WrittenKey::Closure { param, answers }, .. }), MemberType::Text, Some(parse)) => {
+            let sort = movement_parser::surface::table::spell(movement_parser::surface::table::typed_sort_of(takes).plain);
+            Some(w.call(&sort, &format!("({param}) => {parse}({answers})")))
+        }
+        _ => None,
+    };
+    match converted {
+        Some(converted) => format!("{what} — write `{whole}`, or convert the key: `{converted}`, where a member whose key does not read as {} goes last", takes.one()),
+        None => format!("{what} — write `{whole}`"),
     }
 }

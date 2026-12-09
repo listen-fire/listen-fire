@@ -229,9 +229,9 @@ pub(crate) enum Reading {
 }
 
 /// `lookupBuiltin(written)` for the forms this module runs, and `sort` by a function key, which the tree calls `SORTBY`
-/// (movement_parser::surface::table::SORT_BY).
+/// (movement_parser::surface::table::SORT_BY; a typed sort's `SORTBY_NUMBER` and the rest, `keyed_sort`).
 fn builtin_form(written: &str) -> Option<Option<CollectionOp>> {
-    if written == movement_parser::surface::table::SORT_BY {
+    if movement_parser::surface::table::keyed_sort(written).is_some() {
         return Some(Some(CollectionOp::Sort));
     }
     match crate::js::to_lower_case(written).as_str() {
@@ -257,10 +257,13 @@ pub(crate) fn spelling(op: CollectionOp) -> &'static str {
     }
 }
 
-/// The op as a program of this release writes it (`map`, `List.groupBy`):
-/// the name its recorded `block` carries.
-fn written(op: CollectionOp) -> &'static str {
-    let canonical = spelling(op);
+/// The op as a program of this release writes it (`map`, `List.groupBy`,
+/// `Number.sort`): the name its recorded `block` carries.
+fn written(op: &CollectionOpExpression) -> &'static str {
+    let canonical = match op.compare {
+        Some(compare) => movement_parser::surface::table::typed_sort(compare).plain,
+        None => spelling(op.op),
+    };
     movement_parser::surface::table::by_canonical(canonical).map_or(canonical, |row| row.current)
 }
 
@@ -320,7 +323,8 @@ pub(crate) fn reading(call: &CallStatement, binds: bool) -> Result<Option<Readin
         }
         _ => return Err(format!("The function for '{}' is a function's name, or a closure", call.callee)),
     };
-    Ok(Some(Reading::Collection(CollectionOpExpression { op, source, init, config, r#fn, span: call.span })))
+    let compare = movement_parser::surface::table::keyed_sort(&call.callee).flatten();
+    Ok(Some(Reading::Collection(CollectionOpExpression { op, source, init, config, r#fn, compare, span: call.span })))
 }
 
 /// A width the checker read as a positive whole number.
@@ -468,7 +472,7 @@ impl Run<'_> {
         // the trace follows, as a walk's block does: its members' entries
         // past the cap are not traced, and nothing else would say so.
         self.record_at(&run.address, |recorder| TraceEntry::Members {
-            root: written(expr.op),
+            root: written(expr),
             positions: run.members.len(),
             recorded: run.members.len().min(recorder.max_iterations()),
         });
@@ -757,7 +761,11 @@ impl Run<'_> {
                 })?;
                 let keys: Vec<Js> = answers.iter().map(|a| a.clone().unwrap_or(Js::Null)).collect();
                 let direction = if descending { movement_parser::lowering::expression::OrderDirection::Desc } else { movement_parser::lowering::expression::OrderDirection::Asc };
-                let order = crate::order_limit::sort_by_order_key(&keys, Some(direction));
+                // A typed sort (`Number.sort(xs, f)`) compares what `f` answers as its type.
+                let order = match expr.compare {
+                    Some(kind) => crate::order_limit::sort_by_order_key_as(kind, &keys, Some(direction)),
+                    None => crate::order_limit::sort_by_order_key(&keys, Some(direction)),
+                };
                 value(Js::array(order.into_iter().map(|i| members[i].clone()).collect()), source)
             }
             CollectionOp::Reduce => value(carried(answers, init), transformed),

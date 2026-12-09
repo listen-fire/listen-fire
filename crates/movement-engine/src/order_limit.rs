@@ -9,7 +9,9 @@
 //! built here exactly as the TypeScript builds it, key for key
 //! (tests/order_limit_pin.rs holds it to the TypeScript's own answers).
 
-use movement_parser::lowering::expression::{Cardinality, EdgeStep, Expression, ListElement, OrderDirection};
+use std::cmp::Ordering;
+
+use movement_parser::lowering::expression::{Cardinality, EdgeStep, Expression, ListElement, OrderDirection, SortCompare};
 
 use crate::env;
 use crate::js::{Js, JsObject};
@@ -207,6 +209,73 @@ pub fn sort_by_order_key(keys: &[Js], direction: Option<OrderDirection>) -> Vec<
             a as f64 - b as f64
         };
         if result.is_nan() { 0.0 } else { result }
+    };
+    let mut items: Vec<usize> = (0..keys.len()).collect();
+    v8_sort(&mut items, &compare);
+    items
+}
+
+/// What a typed sort ranks a member (or what its function answered for
+/// one) by; `None` where there is nothing to rank, which goes last as an
+/// absent member does.
+#[derive(PartialEq, PartialOrd)]
+enum Rank {
+    At(f64),
+    Text(String),
+}
+
+fn rank(kind: SortCompare, value: &Js) -> Option<Rank> {
+    if value.is_nullish() {
+        return None;
+    }
+    match kind {
+        // As the number folds read a member (`+`'s reading); one that reads
+        // as no number is ranked as an absent one.
+        SortCompare::Number => Some(value.to_number()).filter(|n| !n.is_nan()).map(Rank::At),
+        SortCompare::Text => Some(Rank::Text(value.to_js_string())),
+        SortCompare::Date | SortCompare::Datetime => member_instant(value).map(Rank::At),
+    }
+}
+
+/// The instant a date member names, as `Date.earliest` and `Date.sort` both
+/// read one: as `<` reads a date (`filter::to_epoch_ms`: a date is midnight
+/// UTC, a number that many milliseconds after the epoch), and `None` for an
+/// absent member, text that reads as no date, or a boolean (which the epoch
+/// reading would take for 0 or 1).
+pub(crate) fn member_instant(member: &Js) -> Option<f64> {
+    if matches!(member, Js::Bool(_)) {
+        return None;
+    }
+    crate::filter::to_epoch_ms(member)
+}
+
+/// How a typed sort (`Number.sort`, `Text.sort`, `Date.sort`,
+/// `DateTime.sort`) orders two members, ascending: by `kind`, and one with
+/// nothing to rank (absent, a number that reads as none, text that reads as
+/// no date) after every one that has, as `compare_order_values` puts an
+/// absent one.
+pub fn compare_as(kind: SortCompare, a: &Js, b: &Js) -> Ordering {
+    match (rank(kind, a), rank(kind, b)) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+    }
+}
+
+/// `sort_by_order_key` by a typed sort's comparison: stable, what has
+/// nothing to rank last whatever the direction, which reverses only the
+/// members that rank. The order of the indices into `keys`.
+pub fn sort_by_order_key_as(kind: SortCompare, keys: &[Js], direction: Option<OrderDirection>) -> Vec<usize> {
+    let descending = matches!(direction, Some(OrderDirection::Desc));
+    let compare = |a: usize, b: usize| -> f64 {
+        let ranked = |i: usize| rank(kind, &keys[i]).is_some();
+        let by_key = match compare_as(kind, &keys[a], &keys[b]) {
+            Ordering::Less => -1.0,
+            Ordering::Equal => return a as f64 - b as f64,
+            Ordering::Greater => 1.0,
+        };
+        if descending && ranked(a) && ranked(b) { -by_key } else { by_key }
     };
     let mut items: Vec<usize> = (0..keys.len()).collect();
     v8_sort(&mut items, &compare);
@@ -720,6 +789,30 @@ mod tests {
         assert_eq!(sort_by_order_key(&mixed, None)[..12], [0, 1, 2, 3, 4, 10, 11, 13, 16, 18, 20, 22]);
         let numbers: Vec<Js> = (0..100).map(|i| Js::Number(f64::from(100 - i))).chain([Js::Null]).collect();
         assert_eq!(sort_by_order_key(&numbers, None)[0], 99, "one kind and empties: a total order");
+    }
+
+    #[test]
+    fn typed_comparisons_rank_by_their_type_and_put_what_has_no_rank_last() {
+        let s = |t: &str| Js::str(t);
+        // Number: as numbers, text read as `+` reads it, what reads as no number last.
+        let numbers = [Js::Number(10.0), s("9"), Js::Null, s("x"), Js::Number(-1.0), Js::Undefined, Js::Bool(true)];
+        assert_eq!(sort_by_order_key_as(SortCompare::Number, &numbers, None), [4, 6, 1, 0, 2, 3, 5]);
+        assert_eq!(sort_by_order_key_as(SortCompare::Number, &numbers, Some(OrderDirection::Desc)), [0, 1, 6, 4, 2, 3, 5]);
+        // Text: character by character, a number as its text.
+        let texts = [s("10"), s("9"), Js::Number(100.0), Js::Null, s("")];
+        assert_eq!(sort_by_order_key_as(SortCompare::Text, &texts, None), [4, 0, 2, 1, 3]);
+        assert_eq!(sort_by_order_key_as(SortCompare::Text, &texts, Some(OrderDirection::Desc)), [1, 2, 0, 4, 3]);
+        // Date and date and time: as instants; no date, a boolean or absent last.
+        let dates = [s("2026-03-13"), s("bad"), s("2026-03-12T23:30:00-05:00"), Js::Bool(false), Js::Null, Js::Number(1.0)];
+        for kind in [SortCompare::Date, SortCompare::Datetime] {
+            assert_eq!(sort_by_order_key_as(kind, &dates, None), [5, 0, 2, 1, 3, 4]);
+            assert_eq!(sort_by_order_key_as(kind, &dates, Some(OrderDirection::Desc)), [2, 0, 5, 1, 3, 4]);
+        }
+        // Ties keep their order, in either direction.
+        let ties = [s("2026-03-01T00:00:00Z"), s("2026-03-01T01:00:00+01:00")];
+        assert_eq!(sort_by_order_key_as(SortCompare::Datetime, &ties, None), [0, 1]);
+        assert_eq!(sort_by_order_key_as(SortCompare::Datetime, &ties, Some(OrderDirection::Desc)), [0, 1]);
+        assert_eq!(compare_as(SortCompare::Number, &Js::Number(0.0), &Js::Number(-0.0)), Ordering::Equal);
     }
 
     #[test]

@@ -61,7 +61,8 @@ pub fn builtin_form(builtin: &Builtin) -> BuiltinForm {
     match builtin.name {
         "MEMBERS" => BuiltinForm::Members,
         "EXTRACT" | "EXTRACTONE" => BuiltinForm::Extract,
-        "MAP" | "FILTER" | "REDUCE" | "GROUPBY" | "KEYBY" | "SORTBY" => BuiltinForm::Collection,
+        "MAP" | "FILTER" | "REDUCE" | "GROUPBY" | "KEYBY" => BuiltinForm::Collection,
+        name if movement_parser::surface::table::keyed_sort(name).is_some() => BuiltinForm::Collection,
         _ => BuiltinForm::Value,
     }
 }
@@ -189,13 +190,14 @@ fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdl
     let Some(takes) = param.ty.members() else { return false };
     let Some(members) = crate::families::members::members_of(typing.env, arg, ty, true) else { return false };
     if !members.fit(takes) {
-        let written = written_argument(typing, arg);
-        let explained = crate::families::members::explained(&members, &[crate::families::members::Conversion { takes, call: None }], written.as_deref(), true);
-        // A list of another type the family has a function for names it.
+        // A list of another type the family has a function for names it, and
+        // is not converted (`Number.sort` of text names `Text.sort`).
         let sibling = match &members.kind {
             crate::families::members::MemberKind::Of(of) => movement_parser::surface::table::sibling(name, *of).map(|sibling| format!("; `{sibling}` takes such a list")),
             _ => None,
         };
+        let written = written_argument(typing, arg).filter(|_| sibling.is_none());
+        let explained = crate::families::members::explained(&members, &[crate::families::members::Conversion { takes, call: None }], written.as_deref(), movement_parser::surface::table::OverText::Converted);
         typing.report(codes::BUILTIN_ARG_TYPE, format!("{name} takes {}, and {explained}{}", describe_param_type(param.ty), sibling.unwrap_or_default()));
     }
     true
@@ -979,17 +981,21 @@ fn arm_of(arg: &CallArg, spelling: &str) -> Result<ArmExpression, String> {
 /// places the op reads them.
 fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
     let spelling = &call.callee;
+    let compare = movement_parser::surface::table::keyed_sort(builtin.name);
     let op = match builtin.name {
         "MAP" => CollectionOp::Map,
         "FILTER" => CollectionOp::Filter,
         "REDUCE" => CollectionOp::Reduce,
         "GROUPBY" => CollectionOp::Groupby,
-        "SORTBY" => CollectionOp::Sort,
+        _ if compare.is_some() => CollectionOp::Sort,
         _ => CollectionOp::Keyby,
     };
-    // `sort` by a function key is spelled `sort` wherever it is named: the
-    // tree's `SORTBY` is no spelling (movement_parser::surface::table::SORT_BY).
-    let spelling = if op == CollectionOp::Sort { "sort" } else { spelling.as_str() };
+    let compare = compare.flatten();
+    // `sort` by a function key is spelled `sort` (or `Number.sort`) wherever
+    // it is named: the tree's `SORTBY` is no spelling
+    // (movement_parser::surface::table::SORT_BY).
+    let sort_spelling = crate::families::closures::sort_spelling(compare);
+    let spelling = if op == CollectionOp::Sort { sort_spelling.as_str() } else { spelling.as_str() };
     let configurable = matches!(op, CollectionOp::Map | CollectionOp::Filter | CollectionOp::Sort);
     // The function comes second and the rest after it (`map(xs, f, { … })`,
     // `reduce(xs, f, start)`); the tree read here holds them with the
@@ -997,7 +1003,7 @@ fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
     let shape = if op == CollectionOp::Reduce {
         format!("{spelling}(<collection>, <function>, <starting value>)")
     } else if op == CollectionOp::Sort {
-        "sort(<collection>, <function>) or sort(<collection>, <function>, { order: \"desc\" })".to_string()
+        format!("{spelling}(<collection>, <function>) or {spelling}(<collection>, <function>, {{ order: \"desc\" }})")
     } else if configurable {
         format!("{spelling}(<collection>, <function>) or {spelling}(<collection>, <function>, {{ <settings> }})")
     } else {
@@ -1023,7 +1029,7 @@ fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
         match value_slot(&args[1]) {
             Ok(slot) if slot.raw.trim_start().starts_with('{') => config = Some(slot.clone()),
             _ if op == CollectionOp::Sort => {
-                return refused("'sort' takes its settings as a record written in place, after the function — `sort(xs, (x) => x.key, { order: \"desc\" })`".to_string());
+                return refused(format!("'{spelling}' takes its settings as a record written in place, after the function — `{spelling}(xs, (x) => x.key, {{ order: \"desc\" }})`"));
             }
             _ => {
                 return refused(format!(
@@ -1033,7 +1039,7 @@ fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
         }
     }
     match arm_of(&args[args.len() - 1], spelling) {
-        Ok(r#fn) => CallReading::Collection(CollectionOpExpression { op, source, init, config, r#fn, span: call.span }),
+        Ok(r#fn) => CallReading::Collection(CollectionOpExpression { op, source, init, config, r#fn, compare, span: call.span }),
         Err(why) => refused(why),
     }
 }

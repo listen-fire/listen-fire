@@ -21,6 +21,7 @@ use movement_parser::ast::{
     ArmExpression, ClosureExpression, CollectionOp, CollectionOpExpression, CombinatorArms, CombinatorExpression, CombinatorKind, Loc, RValue,
     Span, Statement,
 };
+use movement_parser::lowering::expression::SortCompare;
 use serde_json::json;
 
 use crate::checker::Checker;
@@ -51,16 +52,50 @@ fn kind_name(kind: CombinatorKind) -> &'static str {
     }
 }
 
-fn op_spelling(op: CollectionOp) -> &'static str {
-    match op {
-        CollectionOp::Map => "MAP",
-        CollectionOp::Filter => "FILTER",
-        CollectionOp::Reduce => "REDUCE",
-        CollectionOp::Groupby => "GROUPBY",
-        CollectionOp::Keyby => "KEYBY",
-        // No spelling of the tree's `SORTBY`: it exists only as `sort`.
-        CollectionOp::Sort => "sort",
+fn op_spelling(op: &CollectionOpExpression) -> String {
+    match op.op {
+        CollectionOp::Map => "MAP".into(),
+        CollectionOp::Filter => "FILTER".into(),
+        CollectionOp::Reduce => "REDUCE".into(),
+        CollectionOp::Groupby => "GROUPBY".into(),
+        CollectionOp::Keyby => "KEYBY".into(),
+        CollectionOp::Sort => sort_spelling(op.compare),
     }
+}
+
+/// No spelling of the tree's `SORTBY`: it exists only as `sort`, and a
+/// typed sort's (`SORTBY_NUMBER`) as `Number.sort`.
+pub fn sort_spelling(compare: Option<SortCompare>) -> String {
+    match compare {
+        None => "sort".into(),
+        Some(compare) => movement_parser::surface::table::spell(movement_parser::surface::table::typed_sort(compare).plain),
+    }
+}
+
+/// A typed sort by a function key as its author wrote it, for a remedy to
+/// rewrite: `None` where its list is not written in place.
+fn written_sort(op: &CollectionOpExpression) -> Option<crate::families::members::WrittenSort<'_>> {
+    use crate::families::members::{WrittenKey, WrittenSort};
+    let list = op.source.raw.trim();
+    if list.is_empty() {
+        return None;
+    }
+    let key = match &op.r#fn {
+        ArmExpression::Ref { name, .. } => WrittenKey::Named(name),
+        ArmExpression::Closure { closure, .. } => {
+            // One call is held as a call, with its text as an expression.
+            let answers = match closure.body.as_slice() {
+                [Statement::Return(movement_parser::ast::ReturnStatement { value: RValue::Expr { expr }, .. })] => Some(expr),
+                [Statement::Return(movement_parser::ast::ReturnStatement { value: RValue::Call { call }, .. })] => call.expression.as_ref(),
+                _ => None,
+            };
+            match (closure.params.as_slice(), answers) {
+                ([param], Some(answers)) if param.type_.is_none() && closure.return_type.is_none() => WrittenKey::Closure { param: &param.name, answers: answers.raw.trim() },
+                _ => WrittenKey::Other,
+            }
+        }
+    };
+    Some(WrittenSort { list, key, settings: op.config.as_ref().map(|c| c.raw.trim()) })
 }
 
 /// `shiftLoc`.
@@ -516,7 +551,7 @@ impl Checker<'_> {
     /// `checkCollectionOp`, and — for a `MAP` whose function hands back
     /// functions — what each of those returns (`collectionArmsReturn`).
     pub fn check_collection_op_arms(&mut self, op: &CollectionOpExpression, scope: ScopeId) -> (ReturnShape, Option<ReturnShape>) {
-        let spelling = op_spelling(op.op);
+        let spelling = &op_spelling(op);
         let source = self.check_expr_slot_with(&op.source, scope, crate::checker::SlotOptions::default());
         let init = op.init.as_ref().map(|init| self.check_expr_slot_with(init, scope, crate::checker::SlotOptions::default()));
         if let Some(config) = &op.config {
@@ -669,14 +704,17 @@ impl Checker<'_> {
     /// key)` was, the key being the function: a walk written inside the
     /// call, or a key read off members that are plain values. Past those,
     /// what the function answers for each member is what the members are
-    /// ranked by, so it is one value with an order.
+    /// ranked by, so it is one value with an order; a typed sort's
+    /// (`Number.sort`) is one of its type, as the member rule holds a plain
+    /// sort's members (an absent one goes last).
     fn check_sort_by(&mut self, op: &CollectionOpExpression, walk: Option<&movement_parser::lowering::expression::Expression>, element: Option<&Ty>, key: Option<&Ty>) {
         use crate::families::values::{is_bare_walk, is_plain_value};
         let span = arm_span(&op.r#fn);
+        let sort = sort_spelling(op.compare);
         if walk.is_some_and(is_bare_walk) {
             self.report(
                 codes::SORT_KEY_ON_WALK,
-                "sort reads a key off each record, and a walk written inside the call hands its records over without the graph they came from. Bind the walk first — `entries = … { return … }` — then sort the name.",
+                format!("{sort} reads a key off each record, and a walk written inside the call hands its records over without the graph they came from. Bind the walk first — `entries = … {{ return … }}` — then sort the name."),
                 op.source.span,
             );
             return;
@@ -690,7 +728,7 @@ impl Checker<'_> {
             self.diagnostics.retain(|d| d.code != codes::TEXT_HAS_NO_FIELDS || !within(d));
             self.report(
                 codes::SORT_KEY_ON_SCALAR,
-                "sort reads this key off each member, and these members are plain values — there is nothing to read it from. Order them by themselves: `sort(…)` or `sort(…, { order: \"desc\" })`.",
+                format!("{sort} reads this key off each member, and these members are plain values — there is nothing to read it from. Order them by themselves: `{sort}(…)` or `{sort}(…, {{ order: \"desc\" }})`."),
                 span,
             );
             return;
@@ -700,7 +738,7 @@ impl Checker<'_> {
             let what = if crate::types::field::records_alone(Some(key)).is_some() { "a record" } else { "a value with named parts" };
             self.report(
                 codes::SORT_NEEDS_KEY,
-                format!("sort ranks the members by what its function answers, and it answers {what}, which has no order of its own — answer one of its fields: `sort(xs, (x) => x.`Added At`)`."),
+                format!("{sort} ranks the members by what its function answers, and it answers {what}, which has no order of its own — answer one of its fields: `{sort}(xs, (x) => x.`Added At`)`."),
                 span,
             );
             return;
@@ -708,10 +746,20 @@ impl Checker<'_> {
         if crate::types::field::collection_element_of(key).is_some() {
             self.report(
                 codes::ORDER_KEY_MULTI,
-                "sort needs one value per member to rank it by, and this function answers with several. Fold them to one (Number.smallest(…), Number.largest(…), first(…)), or answer a single-valued field.",
+                format!("{sort} needs one value per member to rank it by, and this function answers with several. Fold them to one (Number.smallest(…), Number.largest(…), first(…)), or answer a single-valued field."),
                 span,
             );
+            return;
         }
+        let Some(compare) = op.compare else { return };
+        let takes = movement_parser::surface::table::typed_sort(compare).members;
+        let answers = crate::families::members::member_of(key);
+        if answers.fit(takes) {
+            return;
+        }
+        let written = written_sort(op);
+        let explained = crate::families::members::key_explained(&answers, takes, written.as_ref());
+        self.report(codes::BUILTIN_ARG_TYPE, format!("{sort} ranks the members by what its function answers, and {explained}"), span);
     }
 
     fn named_function_params(&mut self, written: &str, scope: ScopeId) -> Vec<ClosureParam> {

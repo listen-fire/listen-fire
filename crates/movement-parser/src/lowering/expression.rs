@@ -425,6 +425,18 @@ pub enum OrderDirection {
     Desc,
 }
 
+/// What a typed sort compares its members, or what its function answers
+/// for each, as: `Number.sort`, `Text.sort`, `Date.sort`, `DateTime.sort`
+/// (crate::surface::table::keyed_sort).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortCompare {
+    Number,
+    Text,
+    Date,
+    Datetime,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeDirection {

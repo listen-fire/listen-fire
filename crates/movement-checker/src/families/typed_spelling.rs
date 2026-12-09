@@ -24,7 +24,7 @@ use crate::scope::ScopeId;
 use crate::types::Typing;
 use crate::families::members::{MemberKind, Members};
 use crate::types::field::{Ty, strip_absent};
-use movement_parser::surface::table::{OverText, Retirement};
+use movement_parser::surface::table::Retirement;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum ValueKind {
@@ -352,7 +352,7 @@ fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, 
     // `None` inside walk brackets, where no remedy's closure can be written.
     // Each successor is offered over the argument as written.
     let each: Vec<Conversion> = retirement.successors.iter().map(|s| Conversion { takes: s.members, call: Some(movement_parser::surface::table::spell(s.now)) }).collect();
-    let explained = crate::families::members::explained(members, &each, arg, retirement.over_text == OverText::Converted);
+    let explained = crate::families::members::explained(members, &each, arg, retirement.over_text);
     respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None)
 }
 

@@ -73,6 +73,7 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "TODAY", id: "date.today", signature: "DATE.TODAY(zone)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "EARLIEST", id: "date.earliest", signature: "DATE.EARLIEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "LATEST", id: "date.latest", signature: "DATE.LATEST(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "SORT", id: "date.sort", signature: "DATE.SORT(list, order?)", arity: Arity { min: 1, max: 2 } },
             ],
         },
         Family {
@@ -81,6 +82,7 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "AT", id: "datetime.at", signature: "DATETIME.AT(date, time, zone)", arity: Arity { min: 3, max: 3 } },
                 FamilyFunction { name: "EARLIEST", id: "datetime.earliest", signature: "DATETIME.EARLIEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "LATEST", id: "datetime.latest", signature: "DATETIME.LATEST(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "SORT", id: "datetime.sort", signature: "DATETIME.SORT(list, order?)", arity: Arity { min: 1, max: 2 } },
             ],
         },
         Family {
@@ -90,6 +92,7 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "SLUG", id: "text.slug", signature: "TEXT.SLUG(text)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "PAIRS", id: "text.pairs", signature: "TEXT.PAIRS(record, separator?)", arity: Arity { min: 1, max: 2 } },
                 FamilyFunction { name: "SERIALISE", id: "text.serialise", signature: "TEXT.SERIALISE(value, format)", arity: Arity { min: 2, max: 2 } },
+                FamilyFunction { name: "SORT", id: "text.sort", signature: "TEXT.SORT(list, order?)", arity: Arity { min: 1, max: 2 } },
             ],
         },
         Family {
@@ -107,6 +110,7 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "SMALLEST", id: "number.smallest", signature: "NUMBER.SMALLEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "LARGEST", id: "number.largest", signature: "NUMBER.LARGEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "TO_PRECISION", id: "number.to_precision", signature: "NUMBER.TO_PRECISION(number, places)", arity: Arity { min: 2, max: 2 } },
+                FamilyFunction { name: "SORT", id: "number.sort", signature: "NUMBER.SORT(list, order?)", arity: Arity { min: 1, max: 2 } },
             ],
         },
         Family {

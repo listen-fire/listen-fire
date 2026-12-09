@@ -17,7 +17,7 @@ const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":false,"constructionArgs"
   "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
 },"credentials":{},"plugins":{}}"#;
 
-const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>, jl: <json[]>) {\n";
+const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>, jl: <json[]>, rows: <{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]>) {\n";
 
 fn source(body: &str) -> String {
     format!("{HEAD}{body}\n  return 1\n}}\n")
@@ -226,14 +226,20 @@ fn the_old_folds_are_refused_with_their_rewrite() {
         refused("  m = List.avg(ys)").message,
         format!("the retired spelling `List.avg` is replaced by `Number.average`, which takes a list of numbers, and this list's members are text: {CONVERT} — `Number.average(map(ys, (x) => Number.parse(x)))`")
     );
-    // The smallest of text is a sort's, which this release does not have.
+    // The smallest of text is the first of its sort, and the largest the
+    // first of the sort the other way. No fix: the answer is text, where
+    // the old call answered a number.
+    let min = refused("  m = List.min([\"b\", \"a\"])");
+    assert!(min.fix.is_none());
     assert_eq!(
-        refused("  m = List.min([\"b\", \"a\"])").message,
-        "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and this list's members are text"
+        min.message,
+        "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and this list's members are text: sort them and take the first — `first(Text.sort([\"b\", \"a\"]))`"
     );
+    let max = refused("  m = List.max(ys)");
+    assert!(max.fix.is_none());
     assert_eq!(
-        refused("  m = List.max(ys)").message,
-        "the retired spelling `List.max` is replaced by `Number.largest` for a list of numbers, `Date.latest` for a list of dates or `DateTime.latest` for a list of date and times, and this list's members are text"
+        max.message,
+        "the retired spelling `List.max` is replaced by `Number.largest` for a list of numbers, `Date.latest` for a list of dates or `DateTime.latest` for a list of date and times, and this list's members are text: sort them and take the first — `first(Text.sort(ys, { order: \"desc\" }))`"
     );
     assert_eq!(
         refused("  m = List.min(bs)").message,
@@ -395,21 +401,27 @@ fn the_new_folds_and_the_retired_rewrite_agree_on_every_list() {
 #[test]
 fn every_remedy_printed_checks_clean() {
     let mut tried = 0;
-    for (old, new) in every_fold() {
+    let folds = every_fold().into_iter().map(|(old, new)| (Some(old), new));
+    let sorts = SORTS.into_iter().map(|sort| (None, sort));
+    for (old, new) in folds.chain(sorts) {
         for list in LISTS {
-            let messages: Vec<String> = told(&format!("  s = {new}({list})")).into_iter().map(|d| d.message).chain([refused(&format!("  s = {old}({list})")).message]).collect();
+            let messages: Vec<String> = told(&format!("  s = {new}({list})")).into_iter().map(|d| d.message).chain(old.map(|old| refused(&format!("  s = {old}({list})")).message)).collect();
             for message in messages {
                 let remedies = remedies_of(&message);
                 // JSON members are given a type, not converted: no call is printed.
                 if ["jl", "j", "[j]", "[1, j]"].contains(&list) {
                     assert!(remedies.is_empty() && message.contains("members are JSON values") && message.contains("given a type"), "{message}");
                 }
-                if !remedies.is_empty() {
-                    assert!(message.contains("convert them first; a member that does not read as "), "{message}");
+                // A list of text has no smallest or largest of its own: it
+                // is sorted (`List.min`, `List.max`).
+                let sorted = message.contains("sort them and take the first — ");
+                if !remedies.is_empty() && !sorted {
+                    assert!(message.contains("convert them first; a member that does not read as ") || message.contains("convert them first; each member is written out as text"), "{message}");
                 }
                 for remedy in remedies {
                     // The list is quoted as the program writes it.
-                    assert!(remedy.contains(&format!("map({list},")), "{message}");
+                    let quoted = if sorted { remedy.starts_with(&format!("first(Text.sort({list}")) } else { remedy.contains(&format!("map({list},")) };
+                    assert!(quoted, "{message}");
                     let body = if remedy.starts_with("map(") { format!("  s = {new}({remedy})") } else { format!("  s = {remedy}") };
                     assert_eq!(errors(&body), vec![], "{message}\n{body}");
                     tried += 1;
@@ -446,8 +458,11 @@ fn every_remedy_printed_checks_clean() {
     // Each of the eight new folds over `ys`, `["a"]` and `j.items`; the
     // retired sum and average over the same three; the retired minimum and
     // maximum over `j.items`, one remedy per type of member (three each,
-    // listed once per successor they rename to); and the round's.
-    assert_eq!(tried, 51, "every remedy of text and of unknown members, and of a round with places");
+    // listed once per successor they rename to), and over `ys`, `["a"]` and
+    // a walk read of text, sorted (listed once per successor too); the four
+    // sorts over `j.items` (a sort of text members names `Text.sort`, which
+    // takes them, rather than converting them); and the round's.
+    assert_eq!(tried, 51 + 2 * 3 * 3 + 4, "every remedy of text and of unknown members, and of a round with places");
 }
 
 #[test]
@@ -738,11 +753,11 @@ fn a_retired_fold_over_unknown_members_offers_each_successor() {
     let d = refused("  m = List.max(j.items)");
     assert!(d.fix.is_none());
     assert!(d.message.contains("for dates `Date.latest(map(j.items, (x) => Date.parse(x)))`"), "{}", d.message);
-    // An argument that is no name is written out in each remedy.
+    // A list of text is no successor's: it is sorted, a walk read too (no
+    // `map` is written), its argument written out.
     let walked = refused("  m = List.min(co-[o:Orders]->.Note)");
-    assert!(walked.message.ends_with("this list's members are text"), "{}", walked.message);
-    // A list of text is no successor's.
-    assert!(refused("  m = List.min(ys)").message.ends_with("this list's members are text"));
+    assert!(walked.message.ends_with("this list's members are text: sort them and take the first — `first(Text.sort(co-[o:Orders]->.Note))`"), "{}", walked.message);
+    assert!(refused("  m = List.min(ys)").message.ends_with("this list's members are text: sort them and take the first — `first(Text.sort(ys))`"));
     // Inside walk brackets no closure is written, so no remedy.
     assert!(!refused("  s = co-[o:Orders WHERE List.min(o.Tags) != null]->").message.contains("convert them first"));
 }
@@ -812,3 +827,113 @@ fn a_remedy_quotes_the_argument_as_written() {
         format!("the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers, and this list's members are text: {CONVERT} — `Number.sum(map([\"a\"], (x) => Number.parse(x)))`")
     );
 }
+
+
+const SORTS: [&str; 4] = ["Number.sort", "Text.sort", "Date.sort", "DateTime.sort"];
+
+/// `Number.sort`, `Text.sort`, `Date.sort` and `DateTime.sort` take a list
+/// of their type, or rank any list by what a function answers for each
+/// member, which is held to their type as the members are; each answers an
+/// ordered list of the members.
+#[test]
+fn typed_sorts_check_their_type() {
+    for (body, ty) in [
+        ("  s = Number.sort([3, 1])", "number[]"),
+        ("  s = Text.sort(ys, { order: \"desc\" })", "text[]"),
+        ("  s = Date.sort(ds, { order: \"asc\" })", "date[]"),
+        ("  s = DateTime.sort(dts)", "datetime[]"),
+        ("  s = Number.sort(co-[o:Orders]->.Amount)", "number[]"),
+        ("  s = Date.sort(rows, (d) => d.Close)", "{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]"),
+        ("  s = Number.sort(rows, (r) => r.score, { order: \"desc\" })", "{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]"),
+        ("  s = DateTime.sort(rows, (r) => r.At)", "{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]"),
+        ("  s = Text.sort(rows, (r) => r.Name)", "{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]"),
+    ] {
+        assert_eq!(errors(body), vec![], "{body}");
+        assert_eq!(type_of(body, "s"), ty, "{body}");
+    }
+    // A member, or a key, that may be absent goes last: accepted.
+    for body in ["  s = Number.sort([1, null])", "  s = Number.sort(co-[o:Orders]->.Opt)", "  s = Number.sort(rows, (r) => Number.parse(r.Name))", "  s = Date.sort(rows, (r) => Date.parse(r.Name))"] {
+        assert_eq!(errors(body), vec![], "{body}");
+    }
+    // The answer is ordered: a fold that needs an order takes it.
+    let by = "  by = List.groupBy(rows, (r) => r.Name)\n";
+    assert_eq!(errors(&format!("{by}  s = Text.join(Text.sort(Dict.keys(by)), \", \")")), vec![]);
+    assert_eq!(errors(&format!("{by}  s = first(Text.sort(Dict.keys(by), {{ order: \"desc\" }})) ?? \"none\"")), vec![]);
+    assert_eq!(errors(&format!("{by}  s = first(Text.sort(Dict.keys(by), (k) => k)) ?? \"none\"")), vec![]);
+    assert_eq!(errors(&format!("{by}  s = first(Number.sort(Dict.values(by), (g) => count(g))) ?? []")), vec![]);
+    assert!(codes(&format!("{by}  s = first(Dict.keys(by)) ?? \"none\"")).contains(&"MOV_FOLD_NEEDS_ORDER"));
+    // A key that answers another type: the whole call by the sort of that
+    // type, and for text the call with the key converted.
+    assert_eq!(
+        errors("  s = Number.sort(rows, (r) => r.Name)"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers text — write `Text.sort(rows, (r) => r.Name)`, or convert the key: `Number.sort(rows, (r) => Number.parse(r.Name))`, where a member whose key does not read as a number goes last".into())]
+    );
+    assert_eq!(
+        errors("  s = Text.sort(rows, (r) => r.score, { order: \"desc\" })"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Text.sort ranks the members by what its function answers, and it answers a number — write `Number.sort(rows, (r) => r.score, { order: \"desc\" })`".into())]
+    );
+    assert_eq!(
+        errors("  s = first(Date.sort(rows, (r) => r.At)) ?? 0"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Date.sort ranks the members by what its function answers, and it answers a date and time — write `DateTime.sort(rows, (r) => r.At)`".into())]
+    );
+    assert_eq!(errors("  s = Number.sort(rows, (r) => r.Done)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers boolean".into())]);
+    assert_eq!(
+        errors("  s = Number.sort(rows, (r) => j)"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers a JSON value: each is a structured value and nothing describes its shape, so it must be given a type before a sort can rank by it".into())]
+    );
+    // A body that only returns is its expression; any other body is not
+    // rewritten: the sort that ranks what it answers is named.
+    assert_eq!(
+        errors("  s = Number.sort(rows, (r) => {\n    return r.Name\n  })"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers text — write `Text.sort(rows, (r) => r.Name)`, or convert the key: `Number.sort(rows, (r) => Number.parse(r.Name))`, where a member whose key does not read as a number goes last".into())]
+    );
+    assert_eq!(
+        errors("  s = Number.sort(rows, (r) => {\n    name = r.Name\n    return name\n  })"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers text; `Text.sort` ranks by text".into())]
+    );
+    // Plain members of another type: the member rule, which names the sort
+    // that takes them.
+    assert_eq!(errors("  s = Text.sort([1])"), vec![("MOV_BUILTIN_ARG_TYPE", "Text.sort takes a list of text, and this list's members are numbers; `Number.sort` takes such a list".into())]);
+    assert_eq!(errors("  s = Number.sort(dts)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are date and times; `DateTime.sort` takes such a list".into())]);
+    // Text the family has a sort for is named, not converted.
+    assert_eq!(errors("  s = Number.sort(ys)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are text; `Text.sort` takes such a list".into())]);
+    assert_eq!(errors("  s = Number.sort(bs)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort takes a list of numbers, and this list's members are boolean".into())]);
+    // Unknown members are converted, written out as text for a text sort.
+    assert_eq!(
+        errors("  s = Text.sort(j.items)"),
+        vec![("MOV_BUILTIN_ARG_TYPE", "Text.sort takes a list of text, and the checker does not know what this list's members are: convert them first; each member is written out as text, an absent one as empty text — `map(j.items, (x) => \"${x}\")`".into())]
+    );
+    assert_eq!(errors("  s = Text.sort(map(j.items, (x) => \"${x}\"))"), vec![]);
+    // A plain sort's members are themselves: a key read off one is refused
+    // under the sort's own name.
+    assert_eq!(
+        errors("  s = Number.sort(xs, (x) => x.score)"),
+        vec![("MOV_SORT_KEY_ON_SCALAR", "Number.sort reads this key off each member, and these members are plain values — there is nothing to read it from. Order them by themselves: `Number.sort(…)` or `Number.sort(…, { order: \"desc\" })`.".into())]
+    );
+}
+
+/// The keyed sorts' remedies, put in the program, check clean.
+#[test]
+fn every_sort_key_remedy_checks_clean() {
+    let mut tried = 0;
+    for sort in SORTS {
+        for key in ["r.score", "r.Name", "r.Close", "r.At", "Number.parse(r.Name)", "Date.parse(r.Name)"] {
+            for settings in ["", ", { order: \"desc\" }"] {
+                let body = format!("  s = {sort}(rows, (r) => {key}{settings})");
+                for (_, message) in errors(&body) {
+                    let remedies: Vec<String> = message.split('`').skip(1).step_by(2).map(str::to_string).collect();
+                    assert!(!remedies.is_empty(), "{body}: {message}");
+                    for remedy in remedies {
+                        assert!(remedy.starts_with(&format!("{}(rows, (r) => ", remedy.split('(').next().unwrap())) && remedy.ends_with(&format!("{settings})")), "{body}: {message}");
+                        assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{body}: {message}");
+                        tried += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Of 4 sorts × 6 keys, the 18 that do not fit, each with and without
+    // settings; a text key's three conversions add one each.
+    assert_eq!(tried, 2 * (18 + 3));
+}
+

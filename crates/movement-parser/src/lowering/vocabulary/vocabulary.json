@@ -43,7 +43,8 @@
         { "name": "FORMAT_ISO", "params": ["value"] },
         { "name": "TODAY", "params": ["zone"] },
         { "name": "EARLIEST", "params": ["list"] },
-        { "name": "LATEST", "params": ["list"] }
+        { "name": "LATEST", "params": ["list"] },
+        { "name": "SORT", "params": ["list", "order?"] }
       ]
     },
     {
@@ -51,7 +52,8 @@
       "functions": [
         { "name": "AT", "params": ["date", "time", "zone"] },
         { "name": "EARLIEST", "params": ["list"] },
-        { "name": "LATEST", "params": ["list"] }
+        { "name": "LATEST", "params": ["list"] },
+        { "name": "SORT", "params": ["list", "order?"] }
       ]
     },
     {
@@ -60,7 +62,8 @@
         { "name": "REGEX_EXTRACT", "params": ["text", "pattern", "group?"] },
         { "name": "SLUG", "params": ["text"] },
         { "name": "PAIRS", "params": ["record", "separator?"] },
-        { "name": "SERIALISE", "params": ["value", "format"] }
+        { "name": "SERIALISE", "params": ["value", "format"] },
+        { "name": "SORT", "params": ["list", "order?"] }
       ]
     },
     {
@@ -75,7 +78,8 @@
         { "name": "AVERAGE", "params": ["list"] },
         { "name": "SMALLEST", "params": ["list"] },
         { "name": "LARGEST", "params": ["list"] },
-        { "name": "TO_PRECISION", "params": ["number", "places"] }
+        { "name": "TO_PRECISION", "params": ["number", "places"] },
+        { "name": "SORT", "params": ["list", "order?"] }
       ]
     },
     {

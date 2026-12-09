@@ -5,16 +5,16 @@
 use super::test_time::block_on;
 use super::*;
 
-fn catalog() -> Catalog {
+pub(super) fn catalog() -> Catalog {
     let json = serde_json::json!({
         "adapters": { "shop": { "constructionArgs": [], "canFire": true, "schemas": { "": {
             "positions": {
                 "Customer": { "properties": { "Name": "text" }, "edges": { "Orders": { "target": "Order" } } },
                 "Order": { "properties": { "Amount": "number" }, "edges": {} },
-                "Total": { "properties": { "Sum": "number" }, "edges": {} }
+                "Total": { "properties": { "Sum": "number", "Note": "text" }, "edges": {} }
             },
             "collections": { "Customer": { "target": "Customer", "readable": false, "listenable": true, "delivery": "connection" }, "Totals": { "target": "Total" } },
-            "writableRoots": { "Total": { "fields": { "Sum": "number" }, "resultShape": { "externalId": "text" } } }
+            "writableRoots": { "Total": { "fields": { "Sum": "number", "Note": "text" }, "resultShape": { "externalId": "text" } } }
         } } } },
         "credentials": {},
         "plugins": {}
@@ -24,8 +24,8 @@ fn catalog() -> Catalog {
 
 /// A customer with three orders, of 1, 2 and 3.
 #[derive(Default)]
-struct Shop {
-    calls: Vec<(String, Data)>,
+pub(super) struct Shop {
+    pub(super) calls: Vec<(String, Data)>,
 }
 
 fn order(id: &str, amount: f64) -> Data {

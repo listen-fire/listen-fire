@@ -236,3 +236,30 @@ fn a_librarys_replaced_arity_error_is_its_own() {
     let own: Vec<&Diagnostic> = found.iter().filter(|d| d.file.is_none() && d.code == "MOV_BUILTIN_ARGS").collect();
     assert_eq!(own.len(), 1, "{found:#?}");
 }
+
+
+/// A typed sort inside a hop's brackets reads as outside them, in a slot and
+/// in a listen head alike: plain, it is clean (and evaluated: the engine's
+/// `a_typed_sort_in_walk_brackets_is_evaluated`); its members held to its
+/// type; by a function key, refused as any closure there is.
+#[test]
+fn a_typed_sort_in_brackets_reads_as_in_a_slot() {
+    // What each place says, but what the place itself refuses (this catalog's
+    // `Orders` announces nothing, so no listen on it fires).
+    let said = |source: &str| -> Vec<(String, String)> {
+        check(source).into_iter().filter(|d| d.code != "MOV_LISTEN_EDGE_NOT_LISTENABLE").map(|d| (d.code, d.message)).collect()
+    };
+    let cases: [(&str, &[(&str, &str)]); 4] = [
+        ("(first(Number.sort(o.Scores, { order: \"desc\" })) ?? 0) > 3", &[]),
+        ("(first(Text.sort([o.Note, \"m\"])) ?? \"\") == \"a\"", &[]),
+        ("(first(Text.sort(o.Scores)) ?? \"\") == \"a\"", &[("MOV_BUILTIN_ARG_TYPE", "Text.sort takes a list of text, and this list's members are numbers; `Number.sort` takes such a list")]),
+        ("(first(Number.sort(o.Scores, (x) => x * 2)) ?? 0) > 3", &[("MOV_EXPR_CLOSURE_POSITION", "a closure cannot be written here — bind it to a name first and pass the name")]),
+    ];
+    for (expression, expected) in cases {
+        let expected: Vec<(String, String)> = expected.iter().map(|(c, m)| (c.to_string(), m.to_string())).collect();
+        let all = places(&format!("co-[o:Orders WHERE {expression}]->"));
+        for (place, source) in all.iter().filter(|(place, _)| matches!(*place, "slot" | "listen")) {
+            assert_eq!(said(source), expected, "{place}: {expression}");
+        }
+    }
+}

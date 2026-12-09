@@ -31,6 +31,8 @@ mod library_records;
 mod list_entry_members;
 #[cfg(test)]
 mod number_folds;
+#[cfg(test)]
+mod typed_sorts;
 mod serve;
 #[cfg(test)]
 mod test_time;

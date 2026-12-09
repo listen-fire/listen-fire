@@ -663,6 +663,10 @@ pub struct CollectionOpExpression {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<ExprSlot>,
     pub r#fn: ArmExpression,
+    /// A typed sort's comparison (`Number.sort(xs, f)` compares what `f`
+    /// answers as numbers); `None` for `sort` and every other op.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compare: Option<crate::lowering::expression::SortCompare>,
     pub span: Span,
 }
 

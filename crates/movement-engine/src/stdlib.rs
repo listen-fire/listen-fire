@@ -11,7 +11,7 @@ use crate::eval::EvalError;
 use crate::js::{self, Js, JsObject};
 use crate::js_date;
 use crate::js_regex::{Regex, RegexError};
-use movement_parser::lowering::expression::FilterOperator;
+use movement_parser::lowering::expression::{FilterOperator, OrderDirection, SortCompare};
 
 /// The 17 flat built-ins `applyMovementFunction` runs (`coalesce` is the
 /// evaluator's, being branch selection), and the namespaced members.
@@ -46,7 +46,7 @@ pub fn is_builtin(name: &str) -> bool {
     is_flat_builtin(name) || NAMESPACED.contains(&folded.as_str()) || folded == "error"
 }
 
-pub const NAMESPACED: [&str; 29] = [
+pub const NAMESPACED: [&str; 33] = [
     "currency.get_number_from_figure",
     "currency.get_code_from_figure",
     "currency.format_figure",
@@ -58,13 +58,16 @@ pub const NAMESPACED: [&str; 29] = [
     "date.today",
     "date.earliest",
     "date.latest",
+    "date.sort",
     "datetime.at",
     "datetime.earliest",
     "datetime.latest",
+    "datetime.sort",
     "text.regex_extract",
     "text.slug",
     "text.pairs",
     "text.serialise",
+    "text.sort",
     "url.host",
     "number.format",
     "number.sum",
@@ -72,6 +75,7 @@ pub const NAMESPACED: [&str; 29] = [
     "number.smallest",
     "number.largest",
     "number.to_precision",
+    "number.sort",
     "list.distinct",
     "dict.keys",
     "dict.values",
@@ -189,6 +193,10 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "number.smallest" => Ok(number_fold(NumberFold::Smallest, &a)),
         "number.largest" => Ok(number_fold(NumberFold::Largest, &a)),
         "number.to_precision" => Ok(to_precision(&a, &b)),
+        "number.sort" => Ok(typed_sort(SortCompare::Number, &a, &b)),
+        "text.sort" => Ok(typed_sort(SortCompare::Text, &a, &b)),
+        "date.sort" => Ok(typed_sort(SortCompare::Date, &a, &b)),
+        "datetime.sort" => Ok(typed_sort(SortCompare::Datetime, &a, &b)),
         "list.distinct" => list_distinct(&a),
         "dict.keys" | "dict.values" | "dict.entries" => dict_view(id, &a),
         other => Err(EvalError::engine("MOVENG_RUNTIME", format!("unknown built-in function: {other}"))),
@@ -254,11 +262,7 @@ enum NumberFold {
 /// reads as no number makes the answer absent. Nothing is no members, and
 /// anything not a list is one.
 fn number_fold(fold: NumberFold, list: &Js) -> Js {
-    let members: Vec<Js> = match list {
-        Js::Undefined | Js::Null => Vec::new(),
-        Js::Array(members) => members.items().clone(),
-        other => vec![other.clone()],
-    };
+    let members = members_of(list);
     let numbers: Vec<f64> = members.iter().filter(|m| !m.is_nullish()).map(Js::to_number).collect();
     // From 0, as JavaScript's sum starts: Rust's `Sum` starts at -0.
     let sum = |numbers: &[f64]| numbers.iter().fold(0.0, |acc, n| acc + n);
@@ -300,26 +304,39 @@ fn math_max(numbers: impl Iterator<Item = f64>) -> f64 {
     most
 }
 
-/// `Date.earliest`, `Date.latest` and their `DateTime` twins: the member
-/// at the earliest or latest instant, as it was held (not written out
-/// again), compared as `<` compares two dates (`filter::to_epoch_ms`). An
-/// absent member, or one that reads as no date, is skipped, as `Date.sort`
-/// puts it last; a list with none left is absent. Of two at the same
-/// instant, the first, as a stable sort keeps it first. Nothing is no
-/// members, and anything not a list is one.
-fn date_extreme(list: &Js, latest: bool) -> Js {
-    let members: Vec<Js> = match list {
+/// What a function of a list reads as its members: nothing is none, and
+/// anything not a list is one.
+fn members_of(list: &Js) -> Vec<Js> {
+    match list {
         Js::Undefined | Js::Null => Vec::new(),
         Js::Array(members) => members.items().clone(),
         other => vec![other.clone()],
-    };
+    }
+}
+
+/// `Number.sort`, `Text.sort`, `Date.sort` and `DateTime.sort` with no
+/// function key: the members, as they were held, in the order
+/// `order_limit::compare_as` gives them, the other way when `order` is
+/// `"desc"`; a member with nothing to rank (absent, or one that reads as no
+/// number or no date) last either way, and ties in the order they came.
+fn typed_sort(kind: SortCompare, list: &Js, order: &Js) -> Js {
+    let members = members_of(list);
+    let direction = if matches!(order, Js::String(o) if o == "desc") { OrderDirection::Desc } else { OrderDirection::Asc };
+    let order = crate::order_limit::sort_by_order_key_as(kind, &members, Some(direction));
+    Js::array(order.into_iter().map(|i| members[i].clone()).collect())
+}
+
+/// `Date.earliest`, `Date.latest` and their `DateTime` twins: the member
+/// at the earliest or latest instant, as it was held (not written out
+/// again), read as `Date.sort` reads it (`order_limit::member_instant`). An
+/// absent member, or one that reads as no date (a boolean too), is skipped,
+/// as `Date.sort` puts it last; a list with none left is absent. Of two at the same
+/// instant, the first, as a stable sort keeps it first. Nothing is no
+/// members, and anything not a list is one.
+fn date_extreme(list: &Js, latest: bool) -> Js {
     let mut best: Option<(f64, Js)> = None;
-    for member in members {
-        // A boolean is no date, though the epoch reading takes it for 0 or 1.
-        if matches!(member, Js::Bool(_)) {
-            continue;
-        }
-        let Some(at) = crate::filter::to_epoch_ms(&member) else { continue };
+    for member in members_of(list) {
+        let Some(at) = crate::order_limit::member_instant(&member) else { continue };
         let better = best.as_ref().is_none_or(|(held, _)| if latest { at > *held } else { at < *held });
         if better {
             best = Some((at, member));
@@ -1319,6 +1336,61 @@ mod tests {
         let mixed = || Js::array(vec![s("2026-03-13"), Js::Number(1.0)]);
         same(call("date.earliest", vec![mixed()]), Js::Number(1.0));
         same(call("datetime.latest", vec![mixed()]), s("2026-03-13"));
+    }
+
+    fn texts(js: Js) -> Vec<String> {
+        match js {
+            Js::Array(items) => items.items().iter().map(|v| v.to_js_string()).collect(),
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typed_sorts_compare_their_type() {
+        let list = |items: Vec<Js>| Js::array(items);
+        let n = Js::Number;
+        assert_eq!(texts(call("number.sort", vec![list(vec![n(10.0), n(9.0), Js::Null])])), ["9", "10", "null"]);
+        assert_eq!(texts(call("text.sort", vec![list(vec![s("10"), s("9")])])), ["10", "9"]);
+        assert_eq!(texts(call("date.sort", vec![list(vec![s("2026-10-31"), s("2026-01-05")]), s("desc")])), ["2026-10-31", "2026-01-05"]);
+        assert_eq!(texts(call("datetime.sort", vec![list(vec![s("2026-01-01T10:00:00Z"), s("2026-01-01T10:00:00.5Z")])])), ["2026-01-01T10:00:00Z", "2026-01-01T10:00:00.5Z"]);
+        // Descending reverses the members that rank; the rest stay last, in
+        // the order they came. A number member of a text sort is its text.
+        assert_eq!(texts(call("number.sort", vec![list(vec![Js::Undefined, n(1.0), s("x"), n(3.0), s("2")]), s("desc")])), ["3", "2", "1", "undefined", "x"]);
+        assert_eq!(texts(call("text.sort", vec![list(vec![s("b"), Js::Null, n(10.0), s("a")]), s("desc")])), ["b", "a", "10", "null"]);
+        // Nothing is no members, and anything not a list is one.
+        assert_eq!(texts(call("text.sort", vec![Js::Null])), Vec::<String>::new());
+        assert_eq!(texts(call("number.sort", vec![n(4.0)])), ["4"]);
+    }
+
+    /// `Date.earliest` is the first present member of `Date.sort`, and
+    /// `Date.latest` the first of the descending sort: one reading of a
+    /// member's instant (`order_limit::member_instant`), whatever the list
+    /// holds.
+    #[test]
+    fn earliest_is_the_first_of_the_sorted_list() {
+        let lists = || {
+            vec![
+                Js::array(vec![s("2026-03-01"), s("bad"), Js::Null, s("2026-01-02"), s("2026-01-02")]),
+                Js::array(vec![s("2026-03-01"), Js::Bool(true), Js::Number(5.0), s("2026-01-02T00:00:00Z"), s("2026-01-02")]),
+                Js::array(vec![Js::Bool(false), s("bad"), Js::Undefined]),
+                Js::array(vec![s("2026-03-12T23:30:00-05:00"), s("2026-03-13"), s("2026-03-13T04:30:00Z")]),
+            ]
+        };
+        for (earliest, latest, sort) in [("date.earliest", "date.latest", "date.sort"), ("datetime.earliest", "datetime.latest", "datetime.sort")] {
+            for list in lists() {
+                let first = |sorted: Js| match sorted {
+                    Js::Array(items) => items.items().first().filter(|m| crate::order_limit::member_instant(m).is_some()).cloned().unwrap_or(Js::Null),
+                    other => panic!("not a list: {other:?}"),
+                };
+                same(call(earliest, vec![list.clone()]), first(call(sort, vec![list.clone()])));
+                same(call(latest, vec![list.clone()]), first(call(sort, vec![list.clone(), s("desc")])));
+            }
+        }
+        // The plan's list: the first of the two equal dates, and nothing
+        // unreadable before a date.
+        let plan = Js::array(vec![s("2026-03-01"), s("bad"), Js::Null, s("2026-01-02"), s("2026-01-02")]);
+        assert_eq!(texts(call("date.sort", vec![plan.clone()])), ["2026-01-02", "2026-01-02", "2026-03-01", "bad", "null"]);
+        assert_eq!(texts(call("date.sort", vec![plan, s("desc")])), ["2026-03-01", "2026-01-02", "2026-01-02", "bad", "null"]);
     }
 
     #[test]

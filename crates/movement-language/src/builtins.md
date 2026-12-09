@@ -255,6 +255,17 @@ line = "candidate — ${Text.pairs({ name: c.Name, url: c.Website }, ", ")}"
 # "candidate — name=Acme, url=acme.com"
 ```
 
+### Text.sort
+
+`Text.sort(list of text)` / `Text.sort(list, { order: "desc" })` / `Text.sort(list, (r) => r.name)` / `Text.sort(list, (r) => r.name, { order: "desc" })` → the same members in order, always present (reads any order in, answers an ordered list). Text is compared character by character, so `"10"` comes before `"9"`; rank numbers with `Number.sort`. An absent member goes last, in either order. By a function key the list may hold anything — records, dicts — and is ranked by the text the function answers for each member; an absent answer goes last. The settings record is last, and `"asc"` is the default order. Every member (or every answer) must be text: a list of numbers is `Number.sort`'s; one whose members the checker does not know is written out first (`map(xs, (x) => "${x}")`).
+
+```
+names = Text.join(Text.sort(Dict.keys(by_owner)), ", ")
+```
+```
+alphabetical = Text.sort(people, (p) => p.Name)
+```
+
 ## Json
 
 ### Json.stringify
@@ -358,6 +369,17 @@ cheapest = Number.smallest(co-[o:Orders]->.Amount)
 biggest = Number.largest(co-[o:Orders]->.Amount)
 ```
 
+### Number.sort
+
+`Number.sort(list of number)` / `Number.sort(list, { order: "desc" })` / `Number.sort(list, (r) => r.score)` / `Number.sort(list, (r) => r.score, { order: "desc" })` → the same members in order, always present (reads any order in, answers an ordered list): smallest first, or largest first with `{ order: "desc" }`. An absent member goes last, in either order, as does one that reads as no number at run time. By a function key the list may hold anything — records, dicts — and is ranked by the number the function answers for each member; an answer that is absent (`Number.parse` of text that is no number) goes last. The settings record is last, and `"asc"` is the default order. Every member (or every answer) must be a number: convert text in the key (`(r) => Number.parse(r.Score)`) or rank it as text with `Text.sort`.
+
+```
+ranked = Number.sort(rows, (r) => r.score, { order: "desc" })
+```
+```
+top_amount = first(Number.sort(co-[o:Orders]->.Amount, { order: "desc" })) ?? 0
+```
+
 ## Date
 
 ### Date.from
@@ -427,6 +449,14 @@ first_due = Date.earliest(crm-[d:Deals]->.CloseDate)
 last_due = Date.latest(crm-[d:Deals]->.CloseDate)
 ```
 
+### Date.sort
+
+`Date.sort(list of date)` / `Date.sort(list, { order: "desc" })` / `Date.sort(list, (r) => r.CloseDate)` / `Date.sort(list, (r) => r.CloseDate, { order: "desc" })` → the same members in order, always present (reads any order in, answers an ordered list): earliest first, or latest first with `{ order: "desc" }`. Members are compared as instants, a date counting as midnight UTC, and read as `Date.earliest` reads them: an absent member goes last in either order, as does one that reads as no date at run time (text that is none, a boolean), and a number counts as epoch milliseconds. So `Date.earliest(xs)` is the first of `Date.sort(xs)` that is a date, and `Date.latest(xs)` the first of `Date.sort(xs, { order: "desc" })`. Members at the same instant keep their order. By a function key the list may hold anything and is ranked by the date the function answers for each member; an absent answer goes last. The settings record is last, and `"asc"` is the default order. Every member (or every answer) must be a date: convert text in the key (`(r) => Date.parse(r.Due)`).
+
+```
+by_close = Date.sort(deals, (d) => d.CloseDate)
+```
+
 ## DateTime
 
 ### DateTime.from
@@ -467,6 +497,14 @@ first_sent = DateTime.earliest(inbox-[m:Messages]->.Date)
 
 ```
 last_sent = DateTime.latest(inbox-[m:Messages]->.Date)
+```
+
+### DateTime.sort
+
+`DateTime.sort(list of datetime)` / `DateTime.sort(list, { order: "desc" })` / `DateTime.sort(list, (m) => m.Date)` / `DateTime.sort(list, (m) => m.Date, { order: "desc" })` → the same members in order, always present (reads any order in, answers an ordered list): earliest first, or latest first with `{ order: "desc" }`. Members are compared as instants, whatever their offsets, and read as `DateTime.earliest` reads them: an absent member goes last in either order, as does one that reads as no instant at run time (text that is none, a boolean), and a number counts as epoch milliseconds. Members at the same instant keep their order. By a function key the list may hold anything and is ranked by the date and time the function answers for each member; an absent answer goes last. The settings record is last, and `"asc"` is the default order. Every member (or every answer) must be a datetime: convert text in the key (`(m) => DateTime.from(m.Sent)`).
+
+```
+newest_first = DateTime.sort(messages, (m) => m.Date, { order: "desc" })
 ```
 
 ## Currency

@@ -1575,6 +1575,10 @@ impl<'a> Typing<'a> {
             "multi" => return multi_type(args),
             "dict.keys" | "dict.values" | "dict.entries" => return dict_view_type(function, args.first().and_then(Option::as_ref)),
             "list.distinct" => return distinct_type(args.first().and_then(Option::as_ref)),
+            // The members themselves, now in an order, as `sort` answers them.
+            "number.sort" | "text.sort" | "date.sort" | "datetime.sort" => {
+                return args.first().and_then(Option::as_ref).map(|list| list_of(unwrap_list(list), CollectionOrder::Ordered));
+            }
             _ => {}
         }
         // `Number.parse` answers nothing for text that is no number.

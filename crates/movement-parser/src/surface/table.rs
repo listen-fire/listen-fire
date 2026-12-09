@@ -8,6 +8,8 @@
 
 use serde::Serialize;
 
+use crate::lowering::expression::SortCompare;
+
 /// How a current-spelling call's arguments map onto the canonical call's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +22,9 @@ pub enum Shape {
     ReduceOrder,
     /// `sort(xs, { order })` is `SORT(xs, DESC)`; with a key function,
     /// `sort(xs, f, { order })` is `SORTBY(xs, { order }, f)` (`SORT_BY`).
+    /// A typed sort's order is text: `Number.sort(xs, { order: "desc" })` is
+    /// `NUMBER.SORT(xs, "desc")`, and by a key function its op is
+    /// `SORTBY_NUMBER` (`TYPED_SORTS`).
     SortKey,
     /// `ai(p, { tier: t })` is `AI(p, t)`.
     AiTier,
@@ -122,6 +127,16 @@ impl MemberType {
     pub fn list(self) -> String {
         format!("a list of {}", self.plural())
     }
+
+    /// One member, as a message names it: "a number".
+    pub fn one(self) -> &'static str {
+        match self {
+            MemberType::Number => "a number",
+            MemberType::Text => "text",
+            MemberType::Date => "a date",
+            MemberType::Datetime => "a date and time",
+        }
+    }
 }
 
 /// Whether a successor answers what the retired call answered.
@@ -156,9 +171,10 @@ impl Keeps {
 pub enum OverText {
     /// The old call read each member as a number: the remedy converts them.
     Converted,
-    /// An ordering of text, which no function here answers yet: the message
-    /// says so and offers no remedy.
-    Ordered,
+    /// The smallest (or, `descending`, the largest) of text, which no fold
+    /// answers: the remedy sorts them (`Text.sort`) and takes the first. No
+    /// fix: the answer is text, where the old call answered a number.
+    Ordered { descending: bool },
 }
 
 #[derive(Debug)]
@@ -224,7 +240,7 @@ pub const RETIREMENTS: &[Retirement] = &[
             Successor { members: MemberType::Date, now: "DATE.EARLIEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
             Successor { members: MemberType::Datetime, now: "DATETIME.EARLIEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
-        over_text: OverText::Ordered,
+        over_text: OverText::Ordered { descending: false },
     },
     Retirement {
         canonical: "MAX",
@@ -233,16 +249,20 @@ pub const RETIREMENTS: &[Retirement] = &[
             Successor { members: MemberType::Date, now: "DATE.LATEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
             Successor { members: MemberType::Datetime, now: "DATETIME.LATEST", keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
-        over_text: OverText::Ordered,
+        over_text: OverText::Ordered { descending: true },
     },
 ];
 
 const NEVER_A_DATE: &str = "never answered a date";
 
 /// The function of the same family as `function` (a successor in
-/// `RETIREMENTS`, by its canonical name) that takes a list of `members`:
-/// `DATETIME.LATEST` for `DATE.LATEST` and date and times.
+/// `RETIREMENTS`, or a typed sort, by its canonical name) that takes a list
+/// of `members`: `DATETIME.LATEST` for `DATE.LATEST` and date and times,
+/// `NUMBER.SORT` for `TEXT.SORT` and numbers.
 pub fn sibling(function: &str, members: MemberType) -> Option<&'static str> {
+    if TYPED_SORTS.iter().any(|s| s.plain.eq_ignore_ascii_case(function)) {
+        return TYPED_SORTS.iter().find(|s| s.members == members).map(|s| s.plain);
+    }
     let family = RETIREMENTS.iter().find(|r| r.successors.iter().any(|s| s.now.eq_ignore_ascii_case(function)))?;
     family.successor(members).map(|s| s.now)
 }
@@ -260,6 +280,55 @@ use Shape::*;
 /// old spelling of `sort`.
 pub const SORT_BY: &str = "SORTBY";
 
+/// A sort named for the type it compares: `Number.sort(xs)` is the family
+/// function `NUMBER.SORT`; by a function key, `Number.sort(xs, f)` is the
+/// collection op the tree calls `SORTBY_NUMBER`, whose `compare` is
+/// `Number`.
+#[derive(Debug)]
+pub struct TypedSort {
+    /// The plain sort's canonical name (`NUMBER.SORT`).
+    pub plain: &'static str,
+    /// The tree's name for the sort by a function key (`SORTBY_NUMBER`),
+    /// which no program writes.
+    pub keyed: &'static str,
+    pub compare: SortCompare,
+    pub members: MemberType,
+}
+
+pub const TYPED_SORTS: &[TypedSort] = &[
+    TypedSort { plain: "NUMBER.SORT", keyed: "SORTBY_NUMBER", compare: SortCompare::Number, members: MemberType::Number },
+    TypedSort { plain: "TEXT.SORT", keyed: "SORTBY_TEXT", compare: SortCompare::Text, members: MemberType::Text },
+    TypedSort { plain: "DATE.SORT", keyed: "SORTBY_DATE", compare: SortCompare::Date, members: MemberType::Date },
+    TypedSort { plain: "DATETIME.SORT", keyed: "SORTBY_DATETIME", compare: SortCompare::Datetime, members: MemberType::Datetime },
+];
+
+/// Whether `callee` is a sort by a function key as the tree names it, and
+/// what it compares: `SORTBY` (`sort`) compares as it always has (`None`);
+/// `SORTBY_NUMBER` compares numbers. Exactly as written: the tree's names
+/// are never a program's.
+pub fn keyed_sort(callee: &str) -> Option<Option<SortCompare>> {
+    if callee == SORT_BY {
+        return Some(None);
+    }
+    TYPED_SORTS.iter().find(|s| s.keyed == callee).map(|s| Some(s.compare))
+}
+
+/// The tree's name for the sort by a function key of the sort row
+/// `canonical` (`SORT`, `NUMBER.SORT`).
+pub fn keyed_callee(canonical: &str) -> &'static str {
+    TYPED_SORTS.iter().find(|s| s.plain == canonical).map_or(SORT_BY, |s| s.keyed)
+}
+
+/// The typed sort of a list of `members`.
+pub fn typed_sort_of(members: MemberType) -> &'static TypedSort {
+    TYPED_SORTS.iter().find(|s| s.members == members).expect("a typed sort for each type of member")
+}
+
+/// The typed sort that compares `compare`.
+pub fn typed_sort(compare: SortCompare) -> &'static TypedSort {
+    TYPED_SORTS.iter().find(|s| s.compare == compare).expect("a typed sort for each comparison")
+}
+
 /// §2.1 core words and §2.2 namespaces, in the design's order.
 pub const SPELLINGS: &[Spelling] = &[
     // Core words: always there, never qualified.
@@ -273,6 +342,11 @@ pub const SPELLINGS: &[Spelling] = &[
     row("COALESCE", "coalesce", Same),
     row("SORT", "sort", SortKey),
     old(SORT_BY, "sort", SettingsLast),
+    // The typed sorts by a function key (`TYPED_SORTS`), as `SORTBY`.
+    old("SORTBY_NUMBER", "Number.sort", SettingsLast),
+    old("SORTBY_TEXT", "Text.sort", SettingsLast),
+    old("SORTBY_DATE", "Date.sort", SettingsLast),
+    old("SORTBY_DATETIME", "DateTime.sort", SettingsLast),
     row("MEMBERS", "members", Same),
     row("AI", "ai", AiTier),
     row("ERROR", "fail", Same),
@@ -290,6 +364,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("TEXT.REGEX_EXTRACT", "Text.regexExtract", Same),
     row("TEXT.SLUG", "Text.slug", Same),
     row("TEXT.PAIRS", "Text.pairs", Same),
+    row("TEXT.SORT", "Text.sort", SortKey),
     new("CONTAINS", "Text.includes", Contains),
     // Json
     row("TEXT.SERIALISE", "Json.stringify", JsonStringify),
@@ -306,6 +381,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER.SMALLEST", "Number.smallest", Same),
     row("NUMBER.LARGEST", "Number.largest", Same),
     row("NUMBER.TO_PRECISION", "Number.toPrecision", Same),
+    row("NUMBER.SORT", "Number.sort", SortKey),
     // Date, DateTime
     row("DATE", "Date.from", Same),
     row("DATE.PARSE", "Date.parse", Same),
@@ -315,10 +391,12 @@ pub const SPELLINGS: &[Spelling] = &[
     row("DATE.TODAY", "Date.today", Same),
     row("DATE.EARLIEST", "Date.earliest", Same),
     row("DATE.LATEST", "Date.latest", Same),
+    row("DATE.SORT", "Date.sort", SortKey),
     row("DATETIME", "DateTime.from", Same),
     row("DATETIME.AT", "DateTime.at", Same),
     row("DATETIME.EARLIEST", "DateTime.earliest", Same),
     row("DATETIME.LATEST", "DateTime.latest", Same),
+    row("DATETIME.SORT", "DateTime.sort", SortKey),
     row("DATE.FORMAT_ISO", "DateTime.toIso", Same),
     // Currency, Url
     row("CURRENCY.GET_NUMBER_FROM_FIGURE", "Currency.numberFromFigure", Same),

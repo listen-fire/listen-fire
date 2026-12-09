@@ -335,8 +335,10 @@ impl<'s> Canon<'s> {
         // `Text.includes(t, v)` and `List.includes(xs, v)` read inside the
         // brackets as they read outside: the `t CONTAINS v` and `v IN xs`
         // written there. So does any other namespaced built-in whose call
-        // keeps its shape (`Text.regexExtract(m.From, "@(.+)$", 1)`).
-        if let Some(row) = table::by_current(&written).filter(|row| matches!(row.shape, Shape::Contains | Shape::ListIncludes | Shape::Same)) {
+        // keeps its shape (`Text.regexExtract(m.From, "@(.+)$", 1)`), and a
+        // typed sort (`Number.sort(o.Scores, { order: "desc" })`).
+        let reads_here = |row: &&Spelling| matches!(row.shape, Shape::Contains | Shape::ListIncludes | Shape::Same) || (row.shape == Shape::SortKey && row.canonical.contains('.'));
+        if let Some(row) = table::by_current(&written).filter(reads_here) {
             if row.retired {
                 self.retired(row, &written, e.at());
             }
@@ -678,19 +680,21 @@ impl<'s> Canon<'s> {
                 return;
             }
             Shape::SettingsLast | Shape::ReduceOrder if args.len() == 3 => args.swap(1, 2),
-            Shape::SortKey => match self.sort_key(args) {
+            Shape::SortKey => match self.sort_key(args, row.canonical.contains('.')) {
                 SortReading::Plain => {}
                 // `sort(xs, f, settings)` is `SORTBY(xs, settings, f)`: a
-                // collection op, its function run once per member.
+                // collection op, its function run once per member
+                // (`Number.sort`'s is `SORTBY_NUMBER`).
                 SortReading::ByFunction => {
                     if args.len() == 3 {
                         args.swap(1, 2);
                     }
-                    **callee = canonical_callee(table::SORT_BY, callee_at);
+                    **callee = canonical_callee(table::keyed_callee(row.canonical), callee_at);
                     return;
                 }
                 SortReading::NotYet => {
-                    self.not_yet(at, "for now `sort` with no key takes its order written in place: `sort(xs, { order: \"asc\" | \"desc\" })`".into());
+                    let sort = row.current;
+                    self.not_yet(at, format!("for now `{sort}` with no key takes its order written in place: `{sort}(xs, {{ order: \"asc\" | \"desc\" }})`"));
                     return;
                 }
             },
@@ -739,8 +743,10 @@ impl<'s> Canon<'s> {
     /// themselves, as `SORT(xs)` and `SORT(xs, DESC)` do, and so does the key
     /// `(x) => x`; any other key is a function (`SORTBY`), run per member
     /// with the member bound to its parameter — never a name read in the
-    /// member's scope, where an outer variable would hide its field.
-    fn sort_key(&mut self, args: &mut Vec<CallArg>) -> SortReading {
+    /// member's scope, where an outer variable would hide its field. A typed
+    /// sort (`typed`) is a family function, whose order is the text `"desc"`
+    /// (`NUMBER.SORT(xs, "desc")`).
+    fn sort_key(&mut self, args: &mut Vec<CallArg>, typed: bool) -> SortReading {
         let is_settings = |e: &MExpr| matches!(e, MExpr::Map { .. });
         let keyed = match args.len() {
             0 | 1 => false,
@@ -771,7 +777,11 @@ impl<'s> Canon<'s> {
         };
         if let Some((direction, at)) = order {
             let last = args.len() - 1;
-            args[last].value = name_expr(&direction, at);
+            args[last].value = if typed {
+                MExpr::String { quote: Quote::Double, parts: vec![StringPart::Text(direction.to_ascii_lowercase())], at }
+            } else {
+                name_expr(&direction, at)
+            };
         }
         if keyed {
             args.remove(1);

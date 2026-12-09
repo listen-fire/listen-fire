@@ -24,6 +24,8 @@ pub enum ParamType {
     Dates,
     /// A list whose members are date and times (`DateTime.earliest`).
     Datetimes,
+    /// A list whose members are text (`Text.sort`).
+    Texts,
     Any,
     Record,
     /// A dict: what `List.groupBy` or `List.keyBy` answers, or a `{ … }` literal.
@@ -48,6 +50,7 @@ impl ParamType {
             ParamType::Numbers => "numberList",
             ParamType::Dates => "dateList",
             ParamType::Datetimes => "datetimeList",
+            ParamType::Texts => "textList",
             ParamType::Any => "any",
             ParamType::Record => "record",
             ParamType::Dict => "dict",
@@ -261,9 +264,12 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("DATETIME.AT", [p("date", T::Temporal), p("time", T::Text), p("zone", T::Text)], R::Datetime, "the instant a wall-clock time on a date names in a place — DATETIME.AT(\"2026-06-15\", \"07:00\", \"Europe/Berlin\") is 05:00 UTC. Move days with DATE.ADD_DAYS on the date and anchor each end separately, and a daylight-saving change takes care of itself", family),
     b!("DATETIME.EARLIEST", [p("list", T::Datetimes)], R::MaybeAbsentDatetime, "the earliest of a list of date and times, as it was held; an absent member is skipped, and an empty list is absent", family),
     b!("DATETIME.LATEST", [p("list", T::Datetimes)], R::MaybeAbsentDatetime, "the latest of a list of date and times, as it was held; an absent member is skipped, and an empty list is absent", family),
+    b!("DATE.SORT", [p("list", T::Dates), opt("order", T::Text)], R::Derived, "a list of dates in order, earliest first, or latest first with { order: \"desc\" }; an absent member, or one that reads as no date, goes last. By a function key, the members in the order of the dates it answers", family),
+    b!("DATETIME.SORT", [p("list", T::Datetimes), opt("order", T::Text)], R::Derived, "a list of date and times in order, earliest first, or latest first with { order: \"desc\" }; an absent member, or one that reads as no date and time, goes last. By a function key, the members in the order of the date and times it answers", family),
     b!("TEXT.REGEX_EXTRACT", [p("text", T::Text), p("pattern", T::Text), opt("group", T::Number)], R::MaybeAbsentText, "the first regex match (the first capture group when the pattern has one) — absent when nothing matches", family),
     b!("TEXT.SLUG", [p("text", T::Text)], R::Text, "a lowercase-hyphen slug — TEXT.SLUG(\"Acme Corp Ltd.\") is \"acme-corp-ltd\"", family),
     b!("TEXT.PAIRS", [p("record", T::Record), opt("separator", T::Text)], R::Text, "a record or dict rendered as key=value pairs, keys in written order, joined by `separator` (default \" | \") — TEXT.PAIRS({ name: \"Acme\", url: \"acme.com\" }) is \"name=Acme | url=acme.com\"; a nested node/edge field is skipped, not stringified", family),
+    b!("TEXT.SORT", [p("list", T::Texts), opt("order", T::Text)], R::Derived, "a list of text in order, character by character (\"10\" before \"9\"), or the other way with { order: \"desc\" }; an absent member goes last. By a function key, the members in the order of the text it answers", family),
     b!("TEXT.SERIALISE", [p("value", T::Any), p("format", T::Text)], R::Text, "any value written out as text for a prompt, the same bytes every time it is the same value — TEXT.SERIALISE(deal, \"JSON\") is the record's fields as indented JSON with keys sorted, its nested nodes under their edge names as lists; an absent value is null, a file is its name/type/size and never its contents. The format is written down; \"JSON\" is the only one so far", family),
     b!("URL.HOST", [p("text", T::Text)], R::MaybeAbsentText, "the host of a URL or a scheme-less address, lowercased and otherwise verbatim (`www.` kept, no port, no path) — URL.HOST(\"https://WWW.Acme.com:8080/x\") is \"www.acme.com\", URL.HOST(\"acme.com:8080\") is \"acme.com\"; an email (`joe@acme.com`) is not a host, and text that names no address at all is absent", family),
     b!("LIST.DISTINCT", [p("list", T::List)], R::Derived, "a list of plain values with repeats removed (equal as `==` compares them), each kept where it first appears — an ordered list stays in order, one in no order stays in none", family),
@@ -275,6 +281,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("NUMBER.SMALLEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the smallest of a list of numbers — NUMBER.SMALLEST([3, 1, 2]) is 1; an empty list is absent", family),
     b!("NUMBER.LARGEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the largest of a list of numbers — NUMBER.LARGEST([3, 1, 2]) is 3; an empty list is absent", family),
     b!("NUMBER.TO_PRECISION", [p("number", T::Number), p("places", T::Number)], R::Number, "a number rounded to a number of decimal places — NUMBER.TO_PRECISION(2.345, 2) is 2.35; a negative number of places rounds to tens, hundreds and so on", family),
+    b!("NUMBER.SORT", [p("list", T::Numbers), opt("order", T::Text)], R::Derived, "a list of numbers in order, smallest first, or largest first with { order: \"desc\" }; an absent member goes last. By a function key, the members in the order of the numbers it answers", family),
     b!("NUMBER.FORMAT", [p("number", T::Number), p("style", T::Text)], R::MaybeAbsentText, "a number written out — \"compact\" abbreviates with K/M/B/T (NUMBER.FORMAT(1200000, \"compact\") is \"1.2M\"); \"grouped\" adds thousands separators (NUMBER.FORMAT(1200000, \"grouped\") is \"1,200,000\")", family),
 ];
 
@@ -287,14 +294,27 @@ pub static FAIL: Builtin = b!("ERROR", [p("message", T::Scalar)], R::Never, "fai
 /// collection op like `GROUPBY`.
 pub static SORT_BY: Builtin = b!("SORTBY", [p("collection", T::List), opt("settings", T::Options), p("key", T::Function)], R::Derived, "the members in the order of what a function answers for each");
 
+/// A typed sort by a function key (`Number.sort(xs, f)`): the tree calls it
+/// `SORTBY_NUMBER(xs, settings, f)` and the rest
+/// (movement_parser::surface::table::TYPED_SORTS), as `SORT_BY`.
+pub static TYPED_SORTS_BY: [Builtin; 4] = [
+    b!("SORTBY_NUMBER", [p("collection", T::List), opt("settings", T::Options), p("key", T::Function)], R::Derived, "the members in the order of the numbers a function answers for each"),
+    b!("SORTBY_TEXT", [p("collection", T::List), opt("settings", T::Options), p("key", T::Function)], R::Derived, "the members in the order of the text a function answers for each"),
+    b!("SORTBY_DATE", [p("collection", T::List), opt("settings", T::Options), p("key", T::Function)], R::Derived, "the members in the order of the dates a function answers for each"),
+    b!("SORTBY_DATETIME", [p("collection", T::List), opt("settings", T::Options), p("key", T::Function)], R::Derived, "the members in the order of the date and times a function answers for each"),
+];
+
 /// The built-in `name` calls: the library's, the `fail` of an expression and
-/// `sort` by a function key.
+/// `sort` (or a typed sort) by a function key.
 pub fn builtin_under(name: &str) -> Option<&'static Builtin> {
     if name == FAIL.name {
         return Some(&FAIL);
     }
     if name == SORT_BY.name {
         return Some(&SORT_BY);
+    }
+    if let Some(keyed) = TYPED_SORTS_BY.iter().find(|b| b.name == name) {
+        return Some(keyed);
     }
     lookup_builtin(name)
 }
@@ -342,13 +362,14 @@ impl ParamType {
             T::Numbers => Some(movement_parser::surface::table::MemberType::Number),
             T::Dates => Some(movement_parser::surface::table::MemberType::Date),
             T::Datetimes => Some(movement_parser::surface::table::MemberType::Datetime),
+            T::Texts => Some(movement_parser::surface::table::MemberType::Text),
             T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
         }
     }
 }
 
 pub fn reads_as_value(param: ParamType) -> bool {
-    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Numbers | T::Dates | T::Datetimes)
+    matches!(param, T::Scalar | T::Text | T::Number | T::Temporal | T::File | T::TextOrList | T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts)
 }
 
 /// `paramAccepts`: whether a value of `ty` is one `param` takes.
@@ -365,7 +386,7 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::File => param == T::File,
         // A list of numbers is a list here: its members are the member rule's
         // (families::calls `check_member_type`).
-        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::TextOrList | T::Numbers | T::Dates | T::Datetimes),
+        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::TextOrList | T::Numbers | T::Dates | T::Datetimes | T::Texts),
         Ty::Dict { .. } => param == T::Dict,
         Ty::Json | Ty::Record(_) | Ty::HeldRecord(_) => false,
     }
@@ -384,6 +405,7 @@ pub fn describe_param_type(param: ParamType) -> &'static str {
         T::Numbers => "a list of numbers",
         T::Dates => "a list of dates",
         T::Datetimes => "a list of date and times",
+        T::Texts => "a list of text",
         T::Any => "any value",
         T::Record => "a record or a dict",
         T::Dict => "a dict (what `List.groupBy` or `List.keyBy` answers, or a `{ … }` literal)",

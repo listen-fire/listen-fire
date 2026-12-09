@@ -2717,12 +2717,13 @@ impl Parser {
         use crate::surface::table::{Shape, by_current};
         let Some(row) = by_current(&callee) else { return callee };
         match row.shape {
-            // Only by a function key (`try_parse_invocation_call`): `SORTBY`.
+            // Only by a function key (`try_parse_invocation_call`): `SORTBY`,
+            // or a typed sort's (`SORTBY_NUMBER`).
             Shape::SortKey => {
                 if args.len() == 3 {
                     args.swap(1, 2);
                 }
-                return crate::surface::table::SORT_BY.to_string();
+                return crate::surface::table::keyed_callee(row.canonical).to_string();
             }
             Shape::SettingsLast | Shape::ReduceOrder if args.len() == 3 => args.swap(1, 2),
             Shape::Same | Shape::SettingsLast | Shape::ReduceOrder => {}
@@ -5183,14 +5184,14 @@ pub fn local_name_for_tag(tag: &str) -> String {
     if out.is_empty() { "pkg".to_string() } else { out }
 }
 
-/// `sort` in its current spelling.
+/// `sort`, or a typed sort (`Number.sort`), in its current spelling.
 fn is_sort(callee: &str) -> bool {
     crate::surface::table::by_current(callee).is_some_and(|row| row.shape == crate::surface::table::Shape::SortKey)
 }
 
 /// `sort(xs, f)` / `sort(xs, f, settings)` with `f` no settings record and
-/// not the member itself (`(x) => x`): the tree's `SORTBY`, as the
-/// expression's rewrite reads it (crate::surface::canonical `sort_key`).
+/// not the member itself (`(x) => x`): the tree's `SORTBY` (a typed sort's
+/// `SORTBY_NUMBER` and the rest), as the expression's rewrite reads it (crate::surface::canonical `sort_key`).
 fn sort_by_function(args: &[CallArg]) -> bool {
     let settings = |arg: &CallArg| matches!(arg, CallArg::Expr { expr, .. } if expr.raw.trim_start().starts_with('{'));
     let identity = |arg: &CallArg| match arg {

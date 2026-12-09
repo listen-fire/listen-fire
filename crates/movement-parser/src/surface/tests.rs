@@ -103,6 +103,51 @@ fn core_words() {
     assert_eq!(lowered("sort(xs, (x) => x, { order: \"desc\" })"), lowered("SORT(xs, DESC)"));
 }
 
+/// A typed sort with no key is its family function, its order the text
+/// `"desc"`; by a function key it is the op its table row names
+/// (`SORTBY_NUMBER`), its settings where `sort`'s go; the tree's name is no
+/// spelling, refused as the typed sort's.
+#[test]
+fn typed_sorts_read_as_family_functions_or_keyed_ops() {
+    use crate::lowering::expression::SortCompare;
+    use crate::surface::table::{keyed_callee, keyed_sort};
+    let function = |text: &str| {
+        let lowered = lowered(text);
+        (lowered["fn"].as_str().map(str::to_string), lowered["args"].as_array().map(|a| a.iter().map(|a| a["value"].clone()).collect::<Vec<_>>()))
+    };
+    for (sort, id) in [("Number.sort", "number.sort"), ("Text.sort", "text.sort"), ("Date.sort", "date.sort"), ("DateTime.sort", "datetime.sort")] {
+        let plain = format!("{sort}(xs)");
+        assert!(findings(&plain).is_empty(), "{plain}");
+        assert_eq!(function(&plain).0.as_deref(), Some(id));
+        for order in ["asc", "desc"] {
+            let ordered = format!("{sort}(xs, {{ order: \"{order}\" }})");
+            assert!(findings(&ordered).is_empty(), "{ordered}");
+            assert_eq!(function(&ordered), (Some(id.to_string()), Some(vec![Value::Null, Value::String(order.into())])), "{ordered}");
+        }
+        // Keyed by the member itself: the plain sort.
+        assert_eq!(lowered(&format!("{sort}(xs, (x) => x, {{ order: \"desc\" }})")), lowered(&format!("{sort}(xs, {{ order: \"desc\" }})")));
+        // Settings other than an order written in place wait.
+        assert_eq!(findings(&format!("{sort}(xs, {{ order: o }})"))[0].code, super::NOT_YET_CODE);
+    }
+    for (new, canonical) in [
+        ("Number.sort(rows, (r) => r.score, { order: \"desc\" })", "SORTBY_NUMBER(rows, { order: \"desc\" }, (r) => r.score)"),
+        ("Text.sort(rows, (r) => r.name)", "SORTBY_TEXT(rows, (r) => r.name)"),
+        ("first(Date.sort(rows, key))", "FIRST(SORTBY_DATE(rows, key))"),
+        ("DateTime.sort(rows, (r) => r.at)", "SORTBY_DATETIME(rows, (r) => r.at)"),
+    ] {
+        assert!(findings(new).is_empty(), "{new}: {:?}", findings(new));
+        assert_eq!(lowered(new), lowered(canonical), "{new}");
+    }
+    assert_eq!(upgraded("SORTBY_NUMBER(rows, { order: \"desc\" }, (r) => r.score)"), "Number.sort(rows, (r) => r.score, { order: \"desc\" })");
+    assert_eq!(keyed_sort("SORTBY"), Some(None));
+    assert_eq!(keyed_sort("SORTBY_NUMBER"), Some(Some(SortCompare::Number)));
+    assert_eq!(keyed_sort("SORTBY_DATETIME"), Some(Some(SortCompare::Datetime)));
+    assert_eq!(keyed_sort("sortby_number"), None);
+    assert_eq!(keyed_sort("SORT"), None);
+    assert_eq!(keyed_callee("SORT"), "SORTBY");
+    assert_eq!(keyed_callee("TEXT.SORT"), "SORTBY_TEXT");
+}
+
 /// `sort` by a function key reads as the collection op `SORTBY`, its
 /// settings where `MAP`'s go; the old field key is rewritten to a function,
 /// its fix safe only where no variable of the field's name is in scope.
