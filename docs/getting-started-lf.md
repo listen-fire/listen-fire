@@ -153,6 +153,58 @@ next: listen-fire connect @lf/airtable
 - A private registry needs a token in `LF_REGISTRY_TOKEN_<HOST>`: the registry's host in upper case, with `.` written `_`, `-` written `__`, and the `:` before a port written `___`. For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`.
 - Modules under `@lf/` come from `ghcr.io/listen-fire/modules`. To take them from your own copy of that registry, set `LF_REGISTRY_BASE` to its address wherever `add`, `install` or `update` run. A module under `@lf/` is accepted from no other address.
 
+#### Publishing a module
+
+This is for the author of a module. A program never needs it.
+
+**Build the module.** Its `package.json` names its registry name (`lf.name`) and the built file (`lf.component`). The module's own file is `component.ts` beside it.
+
+```json
+{
+  "version": "0.14.0",
+  "scripts": { "build:component": "lf-build-component" },
+  "lf": {
+    "name": "@lf/pipedrive",
+    "component": "dist/pipedrive.wasm",
+    "reaches": ["api.pipedrive.com"]
+  },
+  "devDependencies": {
+    "componentize-qjs": "0.6.1",
+    "esbuild": "0.27.4"
+  }
+}
+```
+
+- `lf-build-component` comes with `@listen-fire/module-kit`. Run it in the module's folder, or give it the folder.
+- It needs esbuild and componentize-qjs, which the kit does not install. Add both to the module's own `devDependencies`. If one is missing, the command names it and prints how to add it.
+
+**Check, then publish.** `--dry-run` reads the folder, starts the module once and prints what it would send. It sends nothing and needs no token.
+
+```
+$ listen-fire modules publish pipedrive --dry-run
+@lf/pipedrive 0.14.0, to ghcr.io/listen-fire/modules/pipedrive
+It runs inside listen-fire as a WebAssembly module. It needs adapter protocol 2.<minor>.
+It may send requests to: api.pipedrive.com
+Its file is <size> MB, checksum sha256:<first 12 hex characters>.
+Nothing was published (--dry-run).
+```
+
+Leave out `--dry-run` to publish. It then prints `published <name> <version> to <address>`, the file's checksum, and the `add` command that fetches it.
+
+- The token goes in `LF_REGISTRY_TOKEN_<HOST>`, formed as for reading (above). For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`. The token must be able to write packages there. Without it, publish refuses before it sends anything.
+- A module named under `@lf/` goes to the address `@lf/` maps to, or under `LF_REGISTRY_BASE` when that is set, and to no other address. Set `LF_REGISTRY_BASE` to publish to a mirror.
+- Any other name has no mapped address. Give one with `--to <registry>/<path>`.
+- With its token, publish checks that the version is not already in the registry. It refuses if it is: raise `version` in `package.json`. Two publishes of one version at the same moment are not told apart.
+- The version appears last. A publish that stops earlier leaves no version, and publishing again finishes it.
+
+Publish starts the module once, with no network, to read the adapter protocol it states. It refuses before it sends anything when:
+
+- the version is not a semantic version, or cannot be a registry tag;
+- the module file is missing, is outside the module's folder, is reached through a link, or is over 64 MiB;
+- `repository` in `package.json` holds a user name or password;
+- the name the module calls itself by disagrees with `lf.name`;
+- the module does not start, or does not answer its manifest call within 30 seconds.
+
 The file formats are in [the contract](contracts/module-lock.md). To load the installed modules in your own Node program, see [the embedding guide](embedding.md#modules-from-a-registry).
 
 ### Plugins

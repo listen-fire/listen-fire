@@ -2222,6 +2222,8 @@ The command needs the full `listen-fire`: the light build refuses it by name.
 
 The module must be an `@lf/` module in the modules folder `listen-fire` ships with. Point `LF_MODULES_DIR` at another folder of modules to test your own. A module that is not in that folder has nothing for the kit to read.
 
+`listen-fire modules publish` starts a built module once and reads the `protocolMinor` its `manifest` answer states. It writes that minor into the registry entry, so the minor a module states is the minor `add` checks against.
+
 The kit runs the module's fake and its programs as they are: it does not sandbox them. Run it on a module you trust, or in a CI job, which is then the sandbox. The proxy refuses a request or an answer longer than 64 MiB, and gives up on a vendor that has not answered within 120 seconds.
 
 ### What you declare: `lf.kit`

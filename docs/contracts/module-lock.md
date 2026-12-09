@@ -7,7 +7,7 @@ A project can pin the modules it runs against. `listen-fire add` fetches a modul
 - **The version is an integer**, stated at the top of this document and held by `MODULE_LOCK_VERSION`. It is written as `lockVersion` in `lf.lock`.
 - **Refusal:** a reader handed another `lockVersion` refuses the lock file by name. It never reads it as though it were version 1.
 - **Who reads this:** `listen-fire` (every command that starts a module, and `check`) and `@listen-fire/embed` (`loadInstalledModules`). A reader handed the `lf-modules` folder reads `lf.lock` from the folder's parent. Any other host that runs a project's installed modules follows this document.
-- **What is not here:** how a module is built or published, and how a host starts a module. The module's protocol is [adapter-protocol.md](adapter-protocol.md).
+- **What is not here:** how a module is built, and how a host starts a module. The module's protocol is [adapter-protocol.md](adapter-protocol.md). What `listen-fire modules publish` writes is under [A registry entry](#a-registry-entry).
 
 ## The module manifest
 
@@ -66,6 +66,19 @@ A module version is one entry in a container registry. The entry follows the Web
   - A reader rejects one whose module manifest says `runs: component`.
 - **A reader rejects an image index**, a manifest whose `mediaType` is present and is not the image manifest type, and an entry whose config is neither of the two above.
 - **The entry's `layers` may be absent.** It then reads as no layers.
+
+### What a writer writes
+
+`listen-fire modules publish` writes a component's entry as follows. Another writer that does the same makes an entry `add` reads.
+
+- **The tag is the module's `version`.** It is a semantic version with no build part (nothing after `+`). It is also a registry tag: at most 128 characters, each a letter, a digit, `_`, `.` or `-`, and the first not `.` or `-`.
+- **The config blob** is the text `{"architecture":"wasm","layerDigests":["sha256:<hex of the layer>"],"os":"wasip2"}`. The image manifest's `config` names its digest, its size and the media type above.
+- **The image manifest** has `schemaVersion` 2, `mediaType` `application/vnd.oci.image.manifest.v1+json`, the `config`, one layer (`application/wasm`, with its digest and size) and the annotations.
+- **The module manifest** is the annotation `io.github.listen-fire.module`. It holds `name`, `protocol`, `protocolMinor`, `reaches`, `runs` (`component`) and `version`. A writer always writes `protocolMinor`, 0 included, and `reaches`, an empty list included.
+- **The source annotation** is `org.opencontainers.image.source`. A writer writes it only when the package's `repository` is an `https` address with a host and with no user name, password, query or fragment. It drops one trailing `.git`. Any other address writes no annotation.
+- **Every JSON text a writer sends** (the config blob, the image manifest, the module manifest) has its keys sorted at every level and no spaces. It holds no time stamp, so the same module file and the same package make the same bytes.
+
+A reader does not require the sorted keys or the missing spaces: it reads keys in any order and with spaces. It ignores an annotation or a field it does not know, the source annotation among them. It never reads the config blob's content. What a reader requires is the list under A registry entry, above.
 
 ## Names
 
@@ -286,3 +299,4 @@ A module's allowed hosts are its manifest's `reaches`, plus whatever the host's 
 
 - **Version 1:** first version (0.16.x, the release that ships `listen-fire add`).
 - **Version 1, next release:** the rules a second reader needs, written down; no lock file changes meaning.
+- **Version 1, the release that ships `listen-fire modules publish`:** a registry entry may carry the annotation `org.opencontainers.image.source`, and a writer's config blob and JSON texts are as What a writer writes states. A reader reads every entry as it did, and `lockVersion` stays 1.
