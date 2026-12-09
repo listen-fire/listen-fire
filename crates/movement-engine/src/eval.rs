@@ -23,7 +23,7 @@ use std::pin::Pin;
 
 use movement_parser::lowering::POSITION_SENTINEL;
 use movement_parser::lowering::expression::{
-    AggregationFunction, Expression, FilterOperator, ListElement, LogicalOp, ObjectMember, OrderDirection, StaticValue,
+    AggregationFunction, Expression, FilterOperator, ListElement, LogicalOp, ObjectMember, StaticValue,
 };
 
 use crate::bindings::Binding;
@@ -550,8 +550,8 @@ impl<'a> Evaluator<'a> {
             Expression::Traverse { alias_root: None, .. } => {
                 Err(EvalError::unsupported("relative traversal (no alias root)", "E1 expressions read from named bindings only"))
             }
-            Expression::Aggregate { fn_, expression, separator, order_by, order_direction, written, .. } => {
-                self.aggregate(*fn_, expression, separator.as_deref(), order_by.as_deref(), *order_direction, written.as_deref()).await
+            Expression::Aggregate { fn_, expression, separator, written, .. } => {
+                self.aggregate(*fn_, expression, separator.as_deref(), written.as_deref()).await
             }
             // A rootless `EXISTS(-[…]->)`: the landed record a hop's WHERE
             // is scoped at is its subject (the run walks off it); anywhere
@@ -715,8 +715,6 @@ impl<'a> Evaluator<'a> {
         fn_: AggregationFunction,
         inner: &Expression,
         separator: Option<&str>,
-        order_by: Option<&Expression>,
-        direction: Option<OrderDirection>,
         written: Option<&str>,
     ) -> Eval {
         let evaluated = self.eval(inner).await?;
@@ -725,9 +723,6 @@ impl<'a> Evaluator<'a> {
             Js::Array(list) => list.items().clone(),
             other => vec![other.clone()],
         };
-        if fn_ == AggregationFunction::Sort {
-            return self.sort(values, order_by, direction, evaluated.prov).await;
-        }
         let prov = self.union(&[&evaluated.prov]);
         let value = match fn_ {
             AggregationFunction::First => values.first().cloned().unwrap_or(Js::Null),
@@ -749,66 +744,19 @@ impl<'a> Evaluator<'a> {
             // A list's count is TypeScript's `.length`: every item, an empty
             // one included.
             AggregationFunction::Count => Js::Number(values.len() as f64),
-            // Retired in 0.17 (`Number.sum` and the rest answer them): the
-            // checker refuses every call that lowers here, and a program
-            // pinned before then is refused before it runs.
-            AggregationFunction::Sum | AggregationFunction::Avg | AggregationFunction::Min | AggregationFunction::Max => return Err(retired_fold(fn_)),
+            // Retired in 0.17 (`Number.sum`, `Number.sort` and the rest
+            // answer them): the checker refuses every call that lowers here,
+            // and a program pinned before then is refused before it runs.
+            AggregationFunction::Sum | AggregationFunction::Avg | AggregationFunction::Min | AggregationFunction::Max | AggregationFunction::Sort => {
+                return Err(retired_fold(fn_));
+            }
             AggregationFunction::Join => Js::str(
                 values.iter().filter(|v| !v.is_nullish()).map(Js::to_text).collect::<Result<Vec<_>, _>>().map_err(thrown)?.join(&separator.map_or(", ".into(), crate::js_string::of_program)),
             ),
             AggregationFunction::Collect => Js::array(values),
-            AggregationFunction::Sort => unreachable!("SORT answered above"),
             AggregationFunction::Llm => return Err(EvalError::unsupported_bare("the 'llm' aggregation")),
         };
         Ok(Evaluated { value, prov })
-    }
-
-    /// `evaluateSort`: the members in the order of their keys (`sortByOrderKey`),
-    /// a plain value its own key, a map's read off it by name; the trail the
-    /// collection arrived with, unchanged.
-    async fn sort(&self, members: Vec<Js>, key: Option<&Expression>, direction: Option<OrderDirection>, prov: Prov) -> Eval {
-        // Every key is read at once, each settling before the earliest
-        // failure by position is thrown (`sortByOrderKey`).
-        let reads: Vec<_> = members.iter().map(|member| self.sort_key(member, key)).collect();
-        let keys = crate::executor::join_all(reads).await.into_iter().collect::<Result<Vec<Js>, EvalError>>()?;
-        let order = crate::order_limit::sort_by_order_key(&keys, direction);
-        Ok(Evaluated { value: Js::array(order.into_iter().map(|i| members[i].clone()).collect()), prov })
-    }
-
-    /// One member's SORT key (`memberScope`): a record reads its key in its
-    /// own scope, a map reads its keys; a plain value has nothing to read one
-    /// off, and with no key is its own.
-    async fn sort_key(&self, member: &Js, key: Option<&Expression>) -> Result<Js, EvalError> {
-        let record = crate::record::binding_of(member).is_some();
-        let dict = record || matches!(member, Js::Object(_));
-        let Some(key) = key else {
-            if dict {
-                return Err(EvalError::unsupported("sorting records with no key", "say what to rank them by — `SORT(xs, `Added At`, DESC)`"));
-            }
-            return Ok(member.clone());
-        };
-        if !dict {
-            return Err(EvalError::unsupported(
-                "reading SORT's key off this member",
-                "the key is read off a RECORD — bind the walk first (`entries = … { return e }`) and sort that, or sort plain values by themselves (`SORT(xs)`)",
-            ));
-        }
-        match self.member_key(member, key) {
-            Some(value) if !record => Ok(value),
-            _ => Ok(self.ask_run(Ask::ScopedAt { expr: key.clone(), subject: member.clone() }).await?.value),
-        }
-    }
-
-    /// A SORT key over one map that is a bare name, read here: a value
-    /// binding of that name first (`scopedBinding`), else the map's key
-    /// (`readBindingField`). Any other key is the run's to read in the map's
-    /// scope.
-    fn member_key(&self, member: &Js, key: &Expression) -> Option<Js> {
-        let (Expression::Property { property_type_id: name, field_only: false } | Expression::AliasRef { name }) = key else { return None };
-        if let Some(bound) = self.env.value(name) {
-            return Some(bound.value);
-        }
-        Some(crate::record::project(member, name))
     }
 
     /// `read`: an `Ask::ScopedField`.
@@ -1119,8 +1067,12 @@ pub(crate) fn has_no_typescript_case(expr: &Expression) -> bool {
 /// A retired fold reached at run time: the program was not checked under
 /// this release.
 fn retired_fold(fn_: AggregationFunction) -> EvalError {
-    let written = movement_parser::surface::table::spell(&fn_.id().to_ascii_uppercase());
-    EvalError::engine("MOVENG_RUNTIME", format!("`{written}` is retired: the checker refuses it, so this program was not checked under this release (run `listen-fire check`)"))
+    EvalError::engine("MOVENG_RUNTIME", retired(&movement_parser::surface::table::spell(&fn_.id().to_ascii_uppercase())))
+}
+
+/// What a retired built-in says when a program reaches it at run time.
+pub(crate) fn retired(written: &str) -> String {
+    format!("`{written}` is retired: the checker refuses it, so this program was not checked under this release (run `listen-fire check`)")
 }
 
 /// `unsupported('rootless EXISTS()', …)`: no position scope to walk from.
@@ -1288,7 +1240,13 @@ mod tests {
     /// the engine anyway was never checked here.
     #[test]
     fn a_retired_fold_is_refused_at_run_time() {
-        for (fn_, written) in [(AggregationFunction::Sum, "List.sum"), (AggregationFunction::Avg, "List.avg"), (AggregationFunction::Min, "List.min"), (AggregationFunction::Max, "List.max")] {
+        for (fn_, written) in [
+            (AggregationFunction::Sum, "List.sum"),
+            (AggregationFunction::Avg, "List.avg"),
+            (AggregationFunction::Min, "List.min"),
+            (AggregationFunction::Max, "List.max"),
+            (AggregationFunction::Sort, "sort"),
+        ] {
             let fold = Expression::Aggregate {
                 fn_,
                 expression: Box::new(expression("[1, 2]")),

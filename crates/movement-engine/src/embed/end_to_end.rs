@@ -2356,12 +2356,12 @@ fn a_write_from_a_collection_function_names_the_graph_it_fills() {
     assert_eq!(bound(&json, "s"), vec![("s2.c0.i0".to_string(), json!({"value": "a"})), ("s2.c0.i1".to_string(), json!({"value": "b"}))]);
 }
 
-/// `sort` and `groupby` bind their function's parameter at each member too.
+/// A typed sort and `groupby` bind their function's parameter at each member too.
 #[test]
 fn sort_and_groupby_bind_their_function_s_parameter_at_each_member() {
     let at = |address: &str, value: Json| (address.to_string(), json!({"value": value}));
     let members = vec![at("s1.c0.i0", json!(3)), at("s1.c0.i1", json!(1)), at("s1.c0.i2", json!(2))];
-    for (op, answer) in [("sort", "x"), ("List.groupBy", "x > 1 ? \"big\" : \"small\"")] {
+    for (op, answer) in [("Number.sort", "x"), ("List.groupBy", "x > 1 ? \"big\" : \"small\"")] {
         let source = over_members("3, 1, 2", op, "x", answer, "");
         assert_eq!(bound(&traced_with(&source, Recording::values()).0, "x"), members, "{op}");
         assert!(traced_with(&source, Recording::places()).0.iter().all(|e| e["name"] != "x"), "{op}");
@@ -2441,7 +2441,7 @@ fn a_collection_built_in_counts_its_members_as_a_walk_counts_its_landings() {
         ("reduce", "acc, x", "acc + x", ", 0"),
         ("List.groupBy", "x", "x > 1 ? \"big\" : \"small\"", ""),
         ("List.keyBy", "x", "\"k${x}\"", ""),
-        ("sort", "x", "x", ""),
+        ("Number.sort", "x", "x", ""),
     ] {
         let (json, _) = traced_with(&over_members("3, 1, 2", op, params, answer, after), Recording::places());
         let blocks: Vec<(&Json, &Json, &Json)> = json.iter().filter(|e| e["kind"] == "block").map(|e| (&e["root"], &e["positions"], &e["recorded"])).collect();

@@ -228,6 +228,12 @@ pub(crate) enum Reading {
     Members(MembersExpression),
 }
 
+/// The retired `sort` by a function key (the tree's `SORTBY`, no typed
+/// sort's compare), reached at run time: refused before its members are read.
+fn retired_sort(spelling: &str) -> Stop {
+    Stop::Thrown(Failure::engine("MOVENG_RUNTIME", crate::eval::retired(spelling)))
+}
+
 /// `lookupBuiltin(written)` for the forms this module runs, and `sort` by a function key, which the tree calls `SORTBY`
 /// (movement_parser::surface::table::SORT_BY; a typed sort's `SORTBY_NUMBER` and the rest, `keyed_sort`).
 fn builtin_form(written: &str) -> Option<Option<CollectionOp>> {
@@ -432,6 +438,9 @@ impl Run<'_> {
 
     async fn run_collection(&self, expr: &CollectionOpExpression, scope: &Rc<Scope>, at: &Address, origin: &OpOrigin, event: &crate::call::CallEvent) -> Result<Binding, Stop> {
         let spelling = spelling(expr);
+        if expr.op == CollectionOp::Sort && expr.compare.is_none() {
+            return Err(retired_sort(spelling));
+        }
         let function = self.collection_function(&expr.r#fn, spelling, scope, &origin.fn_path(expr))?;
         let entries = self.parameter_entries(function.declaration_path(), function.params.len()).await?;
         let source = self.evaluate_slot(&expr.source, scope).await?;
@@ -755,19 +764,16 @@ impl Run<'_> {
         let value = |value: Js, trail: Trail| Ok(Binding::Value(ValueBinding { value, trail: Some(trail), many: false }));
         match op {
             // The members in the order of what the function answered for
-            // each (`sortByOrderKey`, as `SORT` orders): stable, a missing key
+            // each, compared as the typed sort's type: stable, a missing key
             // last whichever the order. The members keep their own trail.
             CollectionOp::Sort => {
+                let Some(kind) = expr.compare else { return Err(retired_sort(spelling)) };
                 let descending = sort_descending(expr.config.as_ref()).map_err(|problem| {
                     Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{spelling}' was given settings it cannot run with — the checker should have caught this: {problem}")))
                 })?;
                 let keys: Vec<Js> = answers.iter().map(|a| a.clone().unwrap_or(Js::Null)).collect();
                 let direction = if descending { movement_parser::lowering::expression::OrderDirection::Desc } else { movement_parser::lowering::expression::OrderDirection::Asc };
-                // A typed sort (`Number.sort(xs, f)`) compares what `f` answers as its type.
-                let order = match expr.compare {
-                    Some(kind) => crate::order_limit::sort_by_order_key_as(kind, &keys, Some(direction)),
-                    None => crate::order_limit::sort_by_order_key(&keys, Some(direction)),
-                };
+                let order = crate::order_limit::sort_by_order_key_as(kind, &keys, Some(direction));
                 value(Js::array(order.into_iter().map(|i| members[i].clone()).collect()), source)
             }
             CollectionOp::Reduce => value(carried(answers, init), transformed),

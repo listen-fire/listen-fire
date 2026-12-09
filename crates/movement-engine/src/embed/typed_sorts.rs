@@ -90,3 +90,25 @@ fn an_empty_or_one_member_list_sorts_to_itself() {
         assert_eq!(noted("", &none), Data::text(""), "{sort}");
     }
 }
+
+/// The retired `sort`, plain and by a function key, is refused before the
+/// run starts, by name and with the typed sort of its members (the engine
+/// arms it lowered to refuse it too, should an unchecked program reach
+/// them: `eval`'s and `collection`'s).
+#[test]
+fn the_retired_sort_does_not_run() {
+    for (line, written) in [
+        ("  ranked = sort([3, 1, 2])", "the retired spelling `sort` of a list of numbers is written `Number.sort`"),
+        ("  orders = c-[o:Orders]-> { return o }\n  ranked = sort(orders, (o) => o.Amount)", "the retired spelling `sort` by a function that answers numbers is written `Number.sort`"),
+    ] {
+        let source = format!("import {{ shop }} from adapters\nstore = connect shop\nfunction m(c: <store-[:Customer]->>) {{\n{line}\n  write store-[:Totals]-> {{ Sum: count(ranked) }}\n}}\nlisten to store-[:Customer]-> fire m\n");
+        let event = Event::new("shop", Data::map([("Name", Data::text("Ada"))])).of_type("customer").about("Customer", "c1");
+        let input = RunInput::new(&source, event, "2026-12-09T12:00:00.000Z").function("m").catalog(catalog());
+        let mut shop = Shop::default();
+        match block_on(run(&mut Hosts::new().adapters(&mut shop), &input)).unwrap() {
+            Outcome::Failed(failure) if failure.code.as_deref() == Some("MOVENG_CHECK") => assert!(failure.message.contains(written), "{}", failure.message),
+            other => panic!("{line}: {other:?}"),
+        }
+        assert!(shop.calls.iter().all(|(method, _)| method != "createRecord"), "{line}");
+    }
+}
