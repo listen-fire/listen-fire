@@ -2,6 +2,7 @@
 //! The entry it builds is held by a test to be what `Entry::of_image_manifest` reads back; the
 //! protocol the module states of itself is read by starting it, with no network.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,13 +11,13 @@ use serde_json::{json, Map, Value};
 
 use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
-use crate::installed::{escaped, is_module_name, shown, ModuleManifest, Refusal};
+use crate::installed::{escaped, is_module_name, short, shown, ModuleManifest, Refusal};
 use crate::json::Js;
+use crate::module_source::{lf_address, Address};
 use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, RpcError, Speaker};
-use crate::registry::{sha256_of, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
+use crate::registry::{sha256_of, token_variable, Blob, Client, Reference, Tagged, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
 
 /// A module's folder as its `package.json` states it.
-#[allow(dead_code)] // used by modules publish (Task A5)
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleFolder {
     pub folder: PathBuf,
@@ -28,7 +29,6 @@ pub struct ModuleFolder {
 }
 
 /// What the module says of itself when started, which no file in its folder can say.
-#[allow(dead_code)] // used by modules publish (Task A5)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stated {
     pub protocol: u64,
@@ -60,8 +60,7 @@ fn whole_number(answer: &Js, field: &str) -> Result<Option<u64>, Refusal> {
 impl Stated {
     /// The reason is the whole of the message: the row's `<path>` is not known here, so the caller words the refusal around it.
     /// It reads each field by its own type, so the result does not depend on the protocol standing having been checked first.
-    #[allow(dead_code)] // used by modules publish (Task A5)
-    pub fn of_answer(answer: &Js) -> Result<Stated, Refusal> {
+        pub fn of_answer(answer: &Js) -> Result<Stated, Refusal> {
         let protocol = whole_number(answer, "protocolVersion")?.ok_or_else(|| missing_from_manifest("protocolVersion"))?;
         let protocol_minor = whole_number(answer, "protocolMinor")?.unwrap_or(0);
         let adapter_type = match answer.get("adapterType") {
@@ -76,7 +75,6 @@ impl Stated {
 }
 
 /// The module's adapter type is the name its programs connect it by, or every install fails at its first start.
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub fn name_agrees(module: &ModuleFolder, stated: &Stated) -> Result<(), Refusal> {
     let external = external_name_of(&module.name);
     if stated.adapter_type == external {
@@ -95,7 +93,6 @@ pub fn name_agrees(module: &ModuleFolder, stated: &Stated) -> Result<(), Refusal
 }
 
 /// What publish starts: the file's bytes as read once, and the folder they came from.
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub struct Starting<'a> {
     pub module: &'a ModuleFolder,
     pub bytes: &'a [u8],
@@ -127,7 +124,6 @@ fn starting_loading(limit: Duration) -> Loading {
 /// - `Ours`: listen-fire's own sentence, with every value of the module's or the package's that it
 ///   embeds escaped, and never cut. Print it whole; passing it through `shown` again would cut the
 ///   advice at its end ("Upgrade listen-fire...").
-#[allow(dead_code)] // used by modules publish (Task A5)
 #[derive(Debug, Clone, PartialEq)]
 pub enum ManifestFault {
     ModuleSaid(String),
@@ -159,7 +155,6 @@ fn standing_of(answer: &Js, module: &ModuleFolder) -> Result<(), ManifestFault> 
 /// When the call runs out of time it is let go, not stopped: the instance carries on as a task of the
 /// `LocalSet` until the runtime is dropped, so a caller that is refused here must return at once and
 /// let the process end, not await anything else on the same `LocalSet`.
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub async fn manifest_answer_of(starting: Starting<'_>) -> Result<Js, ManifestFault> {
     manifest_answer_within(starting, MANIFEST_CALL_LIMIT).await
 }
@@ -195,12 +190,15 @@ fn outside_the_folder(folder: &Path, component: &str) -> Refusal {
     )
 }
 
+const A_LINK: &str = "it is a link, and listen-fire publishes only a real file";
+const NOT_REGULAR: &str = "it is not a regular file";
+
 /// Looks at a path without following it: through a link, a folder cloned from a stranger could make
 /// publish read any file, and a pipe or a device would wait for a writer or never end.
 fn regular_file_size(path: &Path) -> Result<Option<u64>, String> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err("it is a link, and listen-fire publishes only a real file".into()),
-        Ok(meta) if !meta.is_file() => Err("it is not a regular file".into()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(A_LINK.into()),
+        Ok(meta) if !meta.is_file() => Err(NOT_REGULAR.into()),
         Ok(meta) => Ok(Some(meta.len())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(shown(&e.to_string())),
@@ -266,7 +264,6 @@ fn most_component_bytes() -> u64 {
     u64::try_from(MOST_COMPONENT_BYTES).unwrap_or(u64::MAX)
 }
 
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
     let package = read_package(folder)?;
     let lf = package.get("lf").and_then(Value::as_object);
@@ -318,16 +315,11 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
     let shown_path = format!("{}/{}", in_folder(folder), shown(component));
     let size = match regular_file_size(&wasm) {
         Ok(Some(size)) => size,
-        Ok(None) => {
-            return Err(refusal("PUBLISH_NOT_BUILT", format!("{shown_path} is not built. Build the module first (a module built with module-kit: pnpm build:component).")));
-        }
-        Err(why) => return Err(refusal("PUBLISH_NOT_BUILT", format!("{shown_path} cannot be published: {why}."))),
+        Ok(None) => return Err(not_built(&shown_path)),
+        Err(why) => return Err(cannot_publish(&shown_path, &why)),
     };
     if size > most_component_bytes() {
-        return Err(refusal(
-            "PUBLISH_TOO_LARGE",
-            format!("{shown_path} is {} MB. listen-fire add takes a module file of at most {} MB.", megabytes(size), megabytes(most_component_bytes())),
-        ));
+        return Err(too_large(&shown_path, size));
     }
     let reaches = match lf.and_then(|lf| lf.get("reaches")) {
         None => Vec::new(),
@@ -341,11 +333,59 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
     Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, source_url: source_url_of(folder, &package)? })
 }
 
+fn not_built(shown_path: &str) -> Refusal {
+    refusal("PUBLISH_NOT_BUILT", format!("{shown_path} is not built. Build the module first (a module built with module-kit: pnpm build:component)."))
+}
+
+fn cannot_publish(shown_path: &str, why: &str) -> Refusal {
+    refusal("PUBLISH_NOT_BUILT", format!("{shown_path} cannot be published: {why}."))
+}
+
+fn too_large(shown_path: &str, size: u64) -> Refusal {
+    refusal("PUBLISH_TOO_LARGE", format!("{shown_path} is {} MB. listen-fire add takes a module file of at most {} MB.", megabytes(size), megabytes(most_component_bytes())))
+}
+
+/// The module file's path as a message names it, as `read_module_folder` named it.
+fn file_shown(module: &ModuleFolder) -> String {
+    let component = module.wasm.strip_prefix(&module.folder).unwrap_or(&module.wasm);
+    format!("{}/{}", in_folder(&module.folder), shown(&component.display().to_string()))
+}
+
+/// The module file, read once: these bytes are what starts, what is hashed and what is uploaded.
+/// The file was looked at when the folder was read, but what is at its path now may have changed
+/// since: it is opened without following a link there (nor waiting on a pipe), its size is taken
+/// from the open file, and no more than the limit and one byte is read, however much it has grown.
+fn read_module_file(module: &ModuleFolder) -> Result<Vec<u8>, Refusal> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let shown_path = file_shown(module);
+    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&module.wasm);
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(cannot_publish(&shown_path, A_LINK)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(not_built(&shown_path)),
+        Err(e) => return Err(cannot_publish(&shown_path, &shown(&e.to_string()))),
+    };
+    let meta = file.metadata().map_err(|e| cannot_publish(&shown_path, &shown(&e.to_string())))?;
+    if !meta.is_file() {
+        return Err(cannot_publish(&shown_path, NOT_REGULAR));
+    }
+    if meta.len() > most_component_bytes() {
+        return Err(too_large(&shown_path, meta.len()));
+    }
+    let mut bytes = Vec::new();
+    file.take(most_component_bytes() + 1).read_to_end(&mut bytes).map_err(|e| cannot_publish(&shown_path, &shown(&e.to_string())))?;
+    let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if read > most_component_bytes() {
+        return Err(too_large(&shown_path, read));
+    }
+    Ok(bytes)
+}
+
 fn not_valid(name: &str, why: &str) -> Refusal {
     refusal("PUBLISH_MANIFEST_INVALID", format!("the manifest for {} would not be valid: {why}.", shown(name)))
 }
 
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub struct ManifestParts<'a> {
     pub module: &'a ModuleFolder,
     pub stated: &'a Stated,
@@ -353,7 +393,6 @@ pub struct ManifestParts<'a> {
 
 /// The module manifest as JSON text, keys sorted and no spaces (this crate's serde_json keeps objects
 /// sorted), so the same parts always give the same bytes. It is parsed as `add` parses it.
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
     let ManifestParts { module, stated } = parts;
     let manifest = json!({
@@ -368,7 +407,6 @@ pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
     Ok(manifest.to_string())
 }
 
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub struct EntryParts<'a> {
     pub manifest_text: &'a str,
     pub wasm: &'a [u8],
@@ -376,7 +414,6 @@ pub struct EntryParts<'a> {
 }
 
 /// The bytes a push sends and the digests it names them by.
-#[allow(dead_code)] // used by modules publish (Task A5)
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuiltEntry {
     pub config: Vec<u8>,
@@ -389,7 +426,6 @@ pub struct BuiltEntry {
 }
 
 /// No time stamp goes in, so the same parts give the same bytes.
-#[allow(dead_code)] // used by modules publish (Task A5)
 pub fn build_entry(parts: EntryParts<'_>) -> BuiltEntry {
     let checksum = sha256_of(parts.wasm);
     let config = json!({ "architecture": "wasm", "layerDigests": [checksum], "os": "wasip2" }).to_string().into_bytes();
@@ -410,6 +446,113 @@ pub fn build_entry(parts: EntryParts<'_>) -> BuiltEntry {
     .into_bytes();
     let digest = sha256_of(&image_manifest);
     BuiltEntry { config, config_digest, image_manifest, digest, checksum }
+}
+
+/// What decides where a module goes: its name, the `--to` given, and `LF_REGISTRY_BASE`.
+struct Destination<'a> {
+    name: &'a str,
+    /// Only to name in the advice of a refusal.
+    folder: &'a Path,
+    to: Option<&'a str>,
+    base: Option<&'a str>,
+}
+
+/// An `@lf/` name goes where `add` looks for it and nowhere else, or a settings file naming
+/// `@lf/<name>` could be served a stranger's module; any other name goes where `--to` says.
+fn destination(of: Destination<'_>) -> Result<Address, Refusal> {
+    let Destination { name, folder, to, base } = of;
+    let to = to.map(|to| Address::parse(to).map_err(|message| refusal("REGISTRY_ADDRESS_INVALID", message))).transpose()?;
+    if !name.starts_with("@lf/") {
+        return to.ok_or_else(|| {
+            refusal(
+                "PUBLISH_ADDRESS_NEEDED",
+                format!(
+                    "{} is not under @lf/, so listen-fire cannot tell where it goes. Give its registry address: listen-fire modules publish {} --to <registry>/<path>",
+                    shown(name),
+                    in_folder(folder)
+                ),
+            )
+        });
+    }
+    let mapped = lf_address(name, base)?;
+    match to {
+        Some(to) if to != mapped => Err(refusal(
+            "MODULE_NAME_RESERVED",
+            format!("names under @lf/ go only to {mapped}, so {} was not published to {to}. To publish to a mirror, set LF_REGISTRY_BASE to the mirror's address.", shown(name)),
+        )),
+        Some(_) | None => Ok(mapped),
+    }
+}
+
+/// `listen-fire modules publish`, as the command line asked for it.
+pub struct Publishing<'a> {
+    pub folder: &'a Path,
+    pub to: Option<&'a str>,
+    pub dry_run: bool,
+    pub out: &'a mut dyn Write,
+}
+
+fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
+    writeln!(out, "{text}").map_err(|e| e.to_string())
+}
+
+/// Everything that can refuse the module is done before the first request, so nothing is sent for a
+/// module that will be refused; the token is read only once there is something to send.
+pub async fn publish(publishing: Publishing<'_>) -> Result<i32, String> {
+    let Publishing { folder, to, dry_run, out } = publishing;
+    let module = read_module_folder(folder)?;
+    let base = std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty());
+    let at = destination(Destination { name: &module.name, folder, to, base: base.as_deref() })?;
+    let wasm = read_module_file(&module)?;
+    let file = file_shown(&module);
+    let not_started = |why: &str| refusal("PUBLISH_COMPONENT_REFUSED", format!("{file} did not start, so it was not published: {}.", why.strip_suffix('.').unwrap_or(why)));
+    // Returned at once: a module that ran out of time is still running, until the process ends.
+    let answer = manifest_answer_of(Starting { module: &module, bytes: &wasm }).await.map_err(|fault| match fault {
+        ManifestFault::ModuleSaid(text) | ManifestFault::Ours(text) => not_started(&text),
+    })?;
+    let stated = Stated::of_answer(&answer).map_err(|refused| not_started(&refused.message))?;
+    name_agrees(&module, &stated)?;
+    let manifest = manifest_text(ManifestParts { module: &module, stated: &stated })?;
+    let built = build_entry(EntryParts { manifest_text: &manifest, wasm: &wasm, source_url: module.source_url.as_deref() });
+    let version = module.version.to_string();
+    let name = &module.name;
+    let reaches = match module.reaches.as_slice() {
+        [] => "It may send requests to no host of its own.".to_string(),
+        hosts => format!("It may send requests to: {}", hosts.join(", ")),
+    };
+    line(out, &format!("{name} {version}, to {at}"))?;
+    line(out, &format!("It runs inside listen-fire as a WebAssembly module. It needs adapter protocol {}.{}.", stated.protocol, stated.protocol_minor))?;
+    line(out, &reaches)?;
+    line(out, &format!("Its file is {} MB, checksum sha256:{}.", megabytes(u64::try_from(wasm.len()).unwrap_or(u64::MAX)), short(&built.checksum)))?;
+    if dry_run {
+        line(out, "Nothing was published (--dry-run).")?;
+        return Ok(0);
+    }
+    let variable = token_variable(&at.registry);
+    if std::env::var(&variable).map_or(true, |token| token.is_empty()) {
+        return Err(refusal(
+            "PUBLISH_NO_TOKEN",
+            format!("{variable} is not set. Publishing to {} needs a token that can write there, in {variable}.", at.registry),
+        )
+        .into());
+    }
+    let mut client = Client::new();
+    if client.has_tag(Reference { at: &at, reference: &version }).await? {
+        return Err(refusal(
+            "PUBLISH_VERSION_EXISTS",
+            format!("{at} already has {version}. A published version is never replaced. Raise the version in {}/package.json and publish again.", in_folder(folder)),
+        )
+        .into());
+    }
+    // The tag is put last: until it is, the registry has no version a reader could find half made.
+    client.upload(Blob { at: &at, digest: &built.config_digest, bytes: &built.config }).await?;
+    client.upload(Blob { at: &at, digest: &built.checksum, bytes: &wasm }).await?;
+    client.put_manifest(Tagged { at: &at, tag: &version, image_manifest: &built.image_manifest }).await?;
+    line(out, &format!("published {name} {version} to {at}"))?;
+    line(out, &format!("checksum {}", built.checksum))?;
+    let next = if name.starts_with("@lf/") { name.clone() } else { at.to_string() };
+    line(out, &format!("next: listen-fire add {next}@{version}"))?;
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -814,6 +957,74 @@ mod tests {
     fn a_prerelease_version_is_accepted_and_is_the_tag_as_written() {
         let dir = made(Made { package: Some(r#"{"version":"0.14.0-beta.1","lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#), file: Some(8) });
         assert_eq!(read_module_folder(&dir).unwrap().version.to_string(), "0.14.0-beta.1");
+    }
+
+    fn address_of(of: Destination<'_>) -> Result<String, Refusal> {
+        destination(of).map(|at| at.to_string())
+    }
+
+    #[test]
+    fn an_lf_module_goes_only_where_lf_maps() {
+        let at = |to: Option<&str>, base: Option<&str>| address_of(Destination { name: "@lf/airtable", folder: Path::new("m"), to, base });
+        assert_eq!(at(None, None).unwrap(), "ghcr.io/listen-fire/modules/airtable");
+        assert_eq!(at(None, Some("127.0.0.1:5000/mirror")).unwrap(), "127.0.0.1:5000/mirror/airtable");
+        assert_eq!(at(Some("ghcr.io/listen-fire/modules/airtable"), None).unwrap(), "ghcr.io/listen-fire/modules/airtable");
+        let elsewhere = at(Some("ghcr.io/acme/airtable"), None).unwrap_err();
+        assert_eq!(elsewhere.code, "MODULE_NAME_RESERVED");
+        assert_eq!(
+            elsewhere.message,
+            "names under @lf/ go only to ghcr.io/listen-fire/modules/airtable, so @lf/airtable was not published to ghcr.io/acme/airtable. To publish to a mirror, set LF_REGISTRY_BASE to the mirror's address."
+        );
+        assert_eq!(at(Some("not an address"), None).unwrap_err().code, "REGISTRY_ADDRESS_INVALID");
+        assert_eq!(at(None, Some("nonsense")).unwrap_err().code, "REGISTRY_ADDRESS_INVALID");
+    }
+
+    #[test]
+    fn a_module_outside_lf_goes_where_to_says() {
+        let at = |to: Option<&str>| address_of(Destination { name: "@acme/crm", folder: Path::new("m"), to, base: Some("127.0.0.1:5000/mirror") });
+        assert_eq!(at(Some("ghcr.io/acme/crm")).unwrap(), "ghcr.io/acme/crm");
+        let needed = at(None).unwrap_err();
+        assert_eq!(needed.code, "PUBLISH_ADDRESS_NEEDED");
+        assert_eq!(
+            needed.message,
+            "@acme/crm is not under @lf/, so listen-fire cannot tell where it goes. Give its registry address: listen-fire modules publish m --to <registry>/<path>"
+        );
+    }
+
+    fn in_made(dir: &Folder) -> ModuleFolder {
+        ModuleFolder { folder: dir.to_path_buf(), wasm: dir.join("dist/m.wasm"), ..airtable() }
+    }
+
+    #[test]
+    fn the_module_file_is_read_whole_and_once() {
+        let dir = made(Made { package: None, file: None });
+        std::fs::write(dir.join("dist/m.wasm"), b"\0asm bytes").unwrap();
+        assert_eq!(read_module_file(&in_made(&dir)).unwrap(), b"\0asm bytes");
+    }
+
+    #[test]
+    fn a_link_or_a_pipe_put_at_the_module_file_after_it_was_looked_at_is_not_read() {
+        let elsewhere = made(Made { package: None, file: Some(8) });
+        let linked = made(Made { package: None, file: None });
+        std::os::unix::fs::symlink(elsewhere.join("dist/m.wasm"), linked.join("dist/m.wasm")).unwrap();
+        let refused = read_module_file(&in_made(&linked)).unwrap_err();
+        assert_eq!(refused.code, "PUBLISH_NOT_BUILT");
+        assert_eq!(refused.message, format!("{}/dist/m.wasm cannot be published: it is a link, and listen-fire publishes only a real file.", linked.display()));
+
+        let piped = made(Made { package: None, file: None });
+        assert!(std::process::Command::new("mkfifo").arg(piped.join("dist/m.wasm")).status().unwrap().success());
+        assert_eq!(read_module_file(&in_made(&piped)).unwrap_err().message, format!("{}/dist/m.wasm cannot be published: it is not a regular file.", piped.display()));
+
+        let gone = made(Made { package: None, file: None });
+        assert_eq!(read_module_file(&in_made(&gone)).unwrap_err().code, "PUBLISH_NOT_BUILT");
+    }
+
+    #[test]
+    fn a_module_file_that_grew_past_the_limit_is_refused_unread() {
+        let dir = made(Made { package: None, file: Some(most_component_bytes() + 1) });
+        let refused = read_module_file(&in_made(&dir)).unwrap_err();
+        assert_eq!(refused.code, "PUBLISH_TOO_LARGE");
+        assert!(refused.message.starts_with(&format!("{}/dist/m.wasm is 67.1 MB.", dir.display())), "{}", refused.message);
     }
 
     #[test]

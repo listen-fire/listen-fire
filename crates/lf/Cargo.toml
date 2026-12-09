@@ -62,7 +62,8 @@ pdf = ["cli", "dep:lopdf", "dep:libc"]
 # that crate's.
 wasm = ["cli", "tls", "dep:module-component"]
 # `listen-fire add`, `install` and `update`: a module fetched from a container registry into lf-modules/ (src/registry.rs). The light build refuses them by name.
-registry = ["cli", "tls"]
+# libc: `modules publish` opens the module file without following a link.
+registry = ["cli", "tls", "dep:libc"]
 
 # `cargo binstall listen-fire` fetches the release tarball (lf-release.yml's
 # Archive step) instead of compiling; the tarball nests everything in one directory.

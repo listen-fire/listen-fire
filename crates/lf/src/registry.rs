@@ -756,7 +756,6 @@ impl Client {
     }
 
     /// Whether the repository has a tag, asked with push access so the token is ready for the writes after it.
-    #[allow(dead_code)] // used by modules publish (Task A5)
     pub async fn has_tag(&mut self, of: Reference<'_>) -> Result<bool, Refusal> {
         let Reference { at, reference: tag } = of;
         if !is_tag(tag) {
@@ -774,7 +773,6 @@ impl Client {
     }
 
     /// A blob, unless the repository already has it: a check, then an upload begun and finished in one request each.
-    #[allow(dead_code)] // used by modules publish (Task A5)
     pub async fn upload(&mut self, blob: Blob<'_>) -> Result<Uploaded, Refusal> {
         let Blob { at, digest, bytes } = blob;
         let deadline = Deadline::after(FILE_WITHIN);
@@ -804,7 +802,6 @@ impl Client {
     }
 
     /// The image manifest under its tag: the step that makes a version exist, so it comes last.
-    #[allow(dead_code)] // used by modules publish (Task A5)
     pub async fn put_manifest(&mut self, tagged: Tagged<'_>) -> Result<(), Refusal> {
         let Tagged { at, tag, image_manifest } = tagged;
         if !is_tag(tag) {

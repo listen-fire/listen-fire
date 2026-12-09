@@ -146,6 +146,23 @@ mod registry;
 mod install_cmd;
 #[cfg(all(feature = "registry", feature = "wasm"))]
 mod publish_cmd;
+/// Publishing needs the registry client to send the module and wasmtime to start it once; without
+/// either, `listen-fire modules publish` refuses.
+#[cfg(not(all(feature = "registry", feature = "wasm")))]
+mod publish_cmd {
+    pub const NOT_BUILT: &str = "this listen-fire was built without the `registry` and `wasm` features, so it cannot publish modules (install the full listen-fire)";
+
+    pub struct Publishing<'a> {
+        pub folder: &'a std::path::Path,
+        pub to: Option<&'a str>,
+        pub dry_run: bool,
+        pub out: &'a mut dyn std::io::Write,
+    }
+
+    pub async fn publish(_: Publishing<'_>) -> Result<i32, String> {
+        Err(NOT_BUILT.to_string())
+    }
+}
 /// Without the `registry` feature there is nothing to fetch a module with; `add`, `install` and `update` refuse.
 #[cfg(not(feature = "registry"))]
 mod install_cmd {

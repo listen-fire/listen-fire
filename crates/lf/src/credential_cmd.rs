@@ -353,6 +353,7 @@ pub const COMMANDS: &[&str] = &["connect", "credential", "completion", "modules"
 pub const USAGE: &str = "  listen-fire modules [--json]                  the modules this listen-fire can install (the bundled @lf/* ones, each with a line on what it is) and the ones this project has
   listen-fire modules show <module> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so)
   listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
+  listen-fire modules publish <module folder> [--to <registry address>] [--dry-run]   push a built WebAssembly module to a container registry, as listen-fire add reads it; a version already there is never replaced (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
     --yes asks nothing: each answer comes from a flag or its default, else the command names the flag it needs and writes nothing
     the answers as flags: --setting <name>=<value> (repeat)  --server-secret <secret>  --webhook-secret <secret>  --client-id <id>  --client-secret <secret>  --redirect-port <port>  (a secret on a command line shows in the process list)
@@ -390,6 +391,8 @@ struct Line {
     connect_with: Option<String>,
     json: bool,
     yes: bool,
+    to: Option<String>,
+    dry_run: bool,
 }
 
 fn parse(argv: &[String]) -> Result<Line, String> {
@@ -429,6 +432,8 @@ fn parse(argv: &[String]) -> Result<Line, String> {
             "--connect-with" => line.connect_with = Some(value("--connect-with")?),
             "--json" => line.json = true,
             "--yes" => line.yes = true,
+            "--to" => line.to = Some(value("--to")?),
+            "--dry-run" => line.dry_run = true,
             "--ephemeral" => {}
             flag if flag.starts_with('-') && flag != "-" => return Err(format!("unknown option \"{flag}\"")),
             positional => line.positionals.push(positional.to_string()),
@@ -458,6 +463,13 @@ fn project_at(line: &Line) -> Result<Project, String> {
 async fn run(argv: &[String]) -> Result<i32, String> {
     let line = parse(argv)?;
     let (command, rest) = line.positionals.split_first().ok_or("no command")?;
+    let publishing = command == "modules" && rest.first().map(String::as_str) == Some("publish");
+    // These belong to publish; to any other command they are as unknown as they were before.
+    for (flag, given) in [("--to", line.to.is_some()), ("--dry-run", line.dry_run)] {
+        if given && !publishing {
+            return Err(format!("unknown option \"{flag}\""));
+        }
+    }
     match command.as_str() {
         "completion" => completion::run(rest.first().map(String::as_str), line.list.as_deref(), line.dir.as_deref()),
         "modules" if rest.first().map(String::as_str) == Some("test") => {
@@ -467,6 +479,19 @@ async fn run(argv: &[String]) -> Result<i32, String> {
             };
             let options = crate::kit::KitOptions { json: line.json, live: line.live, vendor_url: line.vendor_url.clone(), connect_with: line.connect_with.clone(), settings: line.settings.clone() };
             crate::kit::command(module, &options).await
+        }
+        "modules" if publishing => {
+            const USAGE: &str = "usage: listen-fire modules publish <module folder> [--to <registry address>] [--dry-run]";
+            if line.json {
+                return Err("listen-fire modules publish has no --json form yet. Leave out --json.".to_string());
+            }
+            let [_, folder] = rest else {
+                eprintln!("{USAGE}");
+                return Ok(2);
+            };
+            let mut out = std::io::stdout().lock();
+            let publishing = crate::publish_cmd::Publishing { folder: std::path::Path::new(folder), to: line.to.as_deref(), dry_run: line.dry_run, out: &mut out };
+            crate::publish_cmd::publish(publishing).await
         }
         "modules" => crate::modules::run(&project_at(&line)?, rest, line.json).await,
         "connect" => {

@@ -69,6 +69,8 @@ jobs:
       # bytes differ a little from build to build, so they are never compared.
       - name: Airtable's WebAssembly component
         run: corepack pnpm --filter @listen-fire/airtable build:component
+      - name: Pipedrive's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/pipedrive build:component
       # The module test kit, run on its own fixture: the real command, no network.
       # The fixture's fake and the served module run from TypeScript sources (tsx),
       # so the workspace install above is all they need. The description's cache is
