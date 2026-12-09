@@ -1,13 +1,22 @@
 //! Starting a module's fake vendor server and finding where it listens.
+//!
+//! A fake leads its own process group, and the kit stops the whole group, so a
+//! helper process the fake started goes with it. What a fake prints is kept
+//! quiet unless it fails to start or exits before the kit is done with it.
 
+use std::collections::VecDeque;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 use super::facts::Facts;
+
+/// The most lines of what a fake printed that the kit keeps to show.
+const KEPT_LINES: usize = 200;
 
 pub struct Fake {
     /// `http://127.0.0.1:<port>`
@@ -15,11 +24,30 @@ pub struct Fake {
     /// Whatever path the printed URL carries (`/v1`), or empty.
     pub path: String,
     child: Child,
-    _drain: Drain,
+    said: Said,
+    _drains: [Drain; 2],
 }
 
-/// Keeps the fake's stdout read for its whole life: a closed pipe would make a
-/// fake that logs after it starts listening fail on write.
+/// The last lines a fake printed, on either output.
+#[derive(Clone, Default)]
+struct Said(Arc<Mutex<VecDeque<String>>>);
+
+impl Said {
+    fn push(&self, line: String) {
+        let Ok(mut lines) = self.0.lock() else { return };
+        if lines.len() == KEPT_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line);
+    }
+
+    fn text(&self) -> String {
+        self.0.lock().map(|lines| lines.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default()
+    }
+}
+
+/// Keeps one of the fake's outputs read for its whole life: a closed pipe would
+/// make a fake that logs after it starts listening fail on write.
 struct Drain(JoinHandle<()>);
 
 impl Drop for Drain {
@@ -28,32 +56,67 @@ impl Drop for Drain {
     }
 }
 
+fn drained(output: impl AsyncRead + Unpin + Send + 'static, said: Said) -> Drain {
+    Drain(tokio::spawn(async move {
+        let mut lines = BufReader::new(output).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            said.push(line);
+        }
+    }))
+}
+
+/// The fake and every process it started, which share its process group.
+fn kill_group(child: &Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: kill(2) takes no pointers; a group that is already gone only makes it fail.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        kill_group(&self.child);
+    }
+}
+
 impl Fake {
-    pub async fn stop(mut self) {
+    /// Shows what the fake said when it had already exited: the kit was not done with it.
+    pub async fn stop(self) {
+        if let Some(said) = self.stopped().await {
+            eprintln!("{said}");
+        }
+    }
+
+    async fn stopped(mut self) -> Option<String> {
+        let exited = self.child.try_wait().ok().flatten();
+        kill_group(&self.child);
         let _ = self.child.kill().await;
+        let status = exited?;
+        let code = status.code().map_or("no status".to_string(), |code| format!("status {code}"));
+        Some(format!("the fake exited ({code}) before the kit was done with it; it said:\n{}", self.said.text()))
     }
 }
 
 pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> {
     let (program, args) = facts.fake.split_first().ok_or("the module's fake command is empty")?;
-    let mut child = Command::new(program)
-        .args(args)
-        .current_dir(&facts.folder)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("cannot start the fake ({}): {e}", facts.fake.join(" ")))?;
+    let mut command = Command::new(program);
+    command.args(args).current_dir(&facts.folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().map_err(|e| format!("cannot start the fake ({}): {e}", facts.fake.join(" ")))?;
+    let said = Said::default();
+    let stderr = drained(child.stderr.take().ok_or("the fake has no error output to read")?, said.clone());
     let stdout = child.stdout.take().ok_or("the fake has no output to read")?;
     let mut lines = BufReader::new(stdout).lines();
-    let mut seen = Vec::new();
     let listening = async {
         loop {
             match lines.next_line().await {
                 Ok(Some(line)) => match line.strip_prefix("listening ") {
                     Some(url) => return Ok(url.trim().to_string()),
-                    None => seen.push(line),
+                    None => said.push(line),
                 },
                 Ok(None) | Err(_) => return Err(()),
             }
@@ -63,24 +126,33 @@ pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> 
         Ok(Ok(url)) => url,
         Ok(Err(())) => {
             let status = child.wait().await.ok().and_then(|s| s.code()).map_or("no status".to_string(), |code| format!("status {code}"));
-            let said = if seen.is_empty() { String::new() } else { format!("; it said:\n{}", seen.join("\n")) };
-            return Err(format!("the fake exited ({status}) before printing \"listening <url>\"{said}"));
+            // Its error output may still be arriving.
+            let mut stderr = stderr;
+            let _ = tokio::time::timeout(Duration::from_millis(200), &mut stderr.0).await;
+            let text = said.text();
+            let shown = if text.is_empty() { String::new() } else { format!("; it said:\n{text}") };
+            return Err(format!("the fake exited ({status}) before printing \"listening <url>\"{shown}"));
         }
-        Err(_) => return Err(format!("the fake did not print \"listening <url>\" within {} ms", limit.as_millis())),
+        Err(_) => {
+            kill_group(&child);
+            let text = said.text();
+            let shown = if text.is_empty() { String::new() } else { format!("; it said:\n{text}") };
+            return Err(format!("the fake did not print \"listening <url>\" within {} ms{shown}", limit.as_millis()));
+        }
     };
-    let parsed = url::Url::parse(&url).map_err(|e| format!("the fake printed \"listening {url}\", which is not a URL: {e}"))?;
-    let host = parsed.host_str().ok_or_else(|| format!("the fake's URL \"{url}\" has no host"))?;
+    let fails = |why: String| {
+        kill_group(&child);
+        why
+    };
+    let parsed = url::Url::parse(&url).map_err(|e| fails(format!("the fake printed \"listening {url}\", which is not a URL: {e}")))?;
+    let host = parsed.host_str().ok_or_else(|| fails(format!("the fake's URL \"{url}\" has no host")))?;
     let origin = match parsed.port() {
         Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
         None => format!("{}://{host}", parsed.scheme()),
     };
     let path = parsed.path().trim_end_matches('/').to_string();
-    let drain = Drain(tokio::spawn(async move {
-        while let Ok(Some(line)) = lines.next_line().await {
-            eprintln!("{line}");
-        }
-    }));
-    Ok(Fake { origin, path, child, _drain: drain })
+    let stdout = drained(lines.into_inner().into_inner(), said.clone());
+    Ok(Fake { origin, path, child, said, _drains: [stdout, stderr] })
 }
 
 #[cfg(test)]
@@ -141,6 +213,55 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(1), "the fake still runs after being dropped");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
+    }
+
+    async fn gone_within_a_second(pid: &str) {
+        let started = std::time::Instant::now();
+        while alive(pid) {
+            assert!(started.elapsed() < Duration::from_secs(1), "process {pid} still runs");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A fake that starts a helper process and writes the helper's pid to `file`.
+    fn with_helper(file: &std::path::Path) -> Facts {
+        let script = format!("sleep 30 & echo $! > {}; echo listening http://127.0.0.1:1; wait", file.display());
+        facts_running(&["sh", "-c", &script])
+    }
+
+    #[tokio::test]
+    async fn a_helper_process_a_fake_started_is_stopped_with_it() {
+        for drop_it in [false, true] {
+            let file = std::env::temp_dir().join(format!("lf-kit-helper-{}", uuid::Uuid::new_v4()));
+            let fake = start_fake(&with_helper(&file), Duration::from_secs(10)).await.unwrap();
+            let helper = std::fs::read_to_string(&file).unwrap().trim().to_string();
+            assert!(alive(&helper));
+            if drop_it { drop(fake) } else { fake.stop().await }
+            gone_within_a_second(&helper).await;
+            let _ = std::fs::remove_file(&file);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fake_that_exits_before_listening_shows_what_it_wrote_to_either_output() {
+        let error = start_fake(&facts_running(&["sh", "-c", "echo oops >&2; exit 3"]), Duration::from_secs(10)).await.err().unwrap();
+        assert!(error.contains("oops"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn what_a_fake_says_is_shown_only_when_it_exits_before_the_kit_is_done_with_it() {
+        let quiet = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:1; echo seeding >&2; echo seeded; sleep 30"]), Duration::from_secs(10)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(quiet.stopped().await, None);
+        let early = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:1; echo out of memory >&2; exit 7"]), Duration::from_secs(10)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let said = early.stopped().await.unwrap();
+        assert!(said.starts_with("the fake exited (status 7) before the kit was done with it; it said:\n"), "{said}");
+        assert!(said.contains("out of memory"), "{said}");
     }
 
     #[tokio::test]

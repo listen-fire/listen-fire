@@ -188,6 +188,14 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     if options.live {
         return live(module, facts, options).await;
     }
+    // A fake leads its own process group, so Ctrl-C at the terminal never reaches it: the kit stops it as it stops itself.
+    tokio::select! {
+        tested = tested(module, facts, options) => tested,
+        _ = tokio::signal::ctrl_c() => Err("stopped".into()),
+    }
+}
+
+async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, String> {
     // A description the module declares stays what the fake rests on; the recorded shapes serve only where there is none.
     let recorded = if facts.description.is_none() { Shapes::read(&facts.folder)? } else { None };
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
