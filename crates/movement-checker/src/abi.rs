@@ -149,6 +149,21 @@ pub unsafe fn check_compatible_with(request_ptr: *const u8, request_len: u32, ou
     write_answer(&answer, out_ptr_ptr, out_len_ptr)
 }
 
+/// `fires_fit(request JSON)`: a waiting run's fires against the current
+/// text (crate::fires_fit), answered `{findings, compared, unjudged}` and
+/// 0, or `{error}` and 1.
+///
+/// # Safety
+/// The input range must be readable; the out slots writable.
+pub unsafe fn fires_fit_with(request_ptr: *const u8, request_len: u32, out_ptr_ptr: *mut usize, out_len_ptr: *mut usize) -> u32 {
+    install_panic_hook();
+    let answer = match unsafe { utf8(request_ptr, request_len, "request") } {
+        Ok(request) => crate::fires_fit::fires_fit_json(request),
+        Err(error) => serde_json::json!({ "error": error }),
+    };
+    write_answer(&answer, out_ptr_ptr, out_len_ptr)
+}
+
 /// `standard_library()`: the built-in table (crate::types::stdlib::
 /// standard_library_json) and 0. Takes no input: the table is the same under
 /// every language version this release reads.

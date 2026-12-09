@@ -140,6 +140,9 @@ pub struct Checker<'c> {
     /// What a resumed run knows (crate::resume_view); `None` for any other
     /// check, which then marks nothing and types every binding as written.
     pub(crate) resume: Option<Box<crate::resume_view::Resume>>,
+    /// The fires asked about and what each was found to hand its function
+    /// (crate::fires_fit); `None`, and nothing noted, unless asked for.
+    pub(crate) fires: Option<Box<crate::fires_fit::FireNotes>>,
 }
 
 /// What a closure's caller supplies (`checkClosure`'s `suppliedParams`): the
@@ -311,6 +314,7 @@ impl<'c> Checker<'c> {
             walks: None,
             declared: None,
             resume: None,
+            fires: None,
         }
     }
 

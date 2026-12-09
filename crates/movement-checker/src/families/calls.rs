@@ -1596,7 +1596,8 @@ impl Checker<'_> {
         if self.return_stack.iter().all(|collector| collector.block) {
             self.report_fire_outside_function(&call.callee, call.span);
         }
-        self.check_call_as(call, scope, Reach::Fired);
+        let (_, handed) = self.check_call_as(call, scope, Reach::Fired);
+        self.note_fire(fire, scope, handed);
         match self.scopes.resolve(scope, &call.callee) {
             Resolution::Found(id) => {
                 let symbol = self.scopes.symbol(id);
@@ -1622,6 +1623,50 @@ impl Checker<'_> {
             }
             // Reported where the call was checked.
             Resolution::Unknown | Resolution::Pending | Resolution::Escaped { .. } => {}
+        }
+    }
+
+    /// When the check notes this fire (crate::fires_fit): the function it
+    /// names, the file that declares it, and what it hands each of the
+    /// function's parameters, in the order they are declared (a run is
+    /// started on its arguments in that order). Noted in the walk that
+    /// reports, once.
+    fn note_fire(&mut self, fire: &FireStatement, scope: ScopeId, handed: Vec<Option<crate::families::arg_fit::Handed>>) {
+        let file = self.current_file();
+        if self.type_only != 0 || !self.fires.as_ref().is_some_and(|fires| fires.asks(&file, fire.span)) {
+            return;
+        }
+        let call = &fire.call;
+        let fired = match self.scopes.resolve(scope, &call.callee) {
+            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Movement && !self.scopes.symbol(id).listen_handler => {
+                let target = match self.scopes.symbol(id).imported_name.is_some() {
+                    // A file's own functions are its own; any other's are imported.
+                    false => Some(crate::fires_fit::FiredTarget { file: file.clone(), function: call.callee.clone(), imported: false }),
+                    true => self.imports.link().and_then(|link| {
+                        let imports = match &file {
+                            None => &link.imports,
+                            Some(path) => &link.files.get(path)?.imports,
+                        };
+                        let export = imports.get(&call.callee).filter(|export| export.is_movement)?;
+                        Some(crate::fires_fit::FiredTarget { file: Some(export.file.clone()), function: export.name.clone(), imported: true })
+                    }),
+                };
+                target.map(|target| {
+                    let params = self.movement_declared_params(id);
+                    let in_order = params.map(|params| {
+                        let bound = |index: usize, arg: &CallArg| arg.name().map(str::to_string).or_else(|| params.get(index).map(|p| p.name.clone()));
+                        params
+                            .iter()
+                            .map(|param| call.args.iter().enumerate().position(|(index, arg)| bound(index, arg).as_deref() == Some(param.name.as_str())).and_then(|at| handed.get(at).cloned().flatten()))
+                            .collect()
+                    });
+                    crate::fires_fit::NotedFire { target, handed: in_order }
+                })
+            }
+            _ => None,
+        };
+        if let Some(fires) = self.fires.as_mut() {
+            fires.note(&file, fire.span, fired);
         }
     }
 
@@ -1701,10 +1746,12 @@ impl Checker<'_> {
     /// `checkCall`: a function's call — its callee, its arity, and its
     /// arguments against the parameters they bind.
     pub fn check_call(&mut self, call: &CallStatement, scope: ScopeId) -> crate::types::position::ReturnShape {
-        self.check_call_as(call, scope, Reach::Called)
+        self.check_call_as(call, scope, Reach::Called).0
     }
 
-    fn check_call_as(&mut self, call: &CallStatement, scope: ScopeId, reach: Reach) -> crate::types::position::ReturnShape {
+    /// `check_call`, and what each argument hands over when the check notes
+    /// fires.
+    fn check_call_as(&mut self, call: &CallStatement, scope: ScopeId, reach: Reach) -> (crate::types::position::ReturnShape, Vec<Option<crate::families::arg_fit::Handed>>) {
         let bound = self.bind_plugin_call(call, scope);
         let call = bound.as_ref().unwrap_or(call);
         let mut params = None;
@@ -1757,8 +1804,8 @@ impl Checker<'_> {
             _ => None,
         };
         let plugin = plugin.as_ref().map(|declared| crate::families::plugin_calls::PluginArgTypes { declared: declared.as_ref() });
-        self.check_call_args(&call.callee, &call.args, params.as_deref(), plugin.as_ref(), scope);
-        value
+        let handed = self.check_call_args(&call.callee, &call.args, params.as_deref(), plugin.as_ref(), scope);
+        (value, handed)
     }
 
     /// `checkCallbackNamed`'s arguments: bound partially, as the rest are

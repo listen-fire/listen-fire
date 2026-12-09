@@ -15,6 +15,7 @@ mod cron;
 pub mod description;
 mod diagnostic;
 pub mod families;
+pub mod fires_fit;
 pub mod host;
 mod meta;
 pub mod query;
@@ -73,6 +74,9 @@ pub(crate) struct Noting<'r> {
     /// What a resumed run knows (crate::resume_view): marks diagnostics
     /// raised in past code, and types the values the run holds.
     pub resume: Option<&'r resume_view::ResumeView>,
+    /// For each fire at these places, its function and the type of each
+    /// value it hands over (crate::fires_fit).
+    pub fires: Option<&'r [resume_view::TextPlace]>,
 }
 
 /// `run_check`, noting what `noting` asks for.
@@ -86,6 +90,7 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
     checker.walks = noting.walks.then(Vec::new);
     checker.declared = noting.bindings.then(Default::default);
     checker.resume = noting.resume.map(|view| Box::new(resume_view::Resume::of(view)));
+    checker.fires = noting.fires.map(|places| Box::new(fires_fit::FireNotes::asking(places)));
     checker.last_import = program.statements.iter().rev().find_map(|s| match s {
         movement_parser::ast::Statement::Import(import) => Some(import.span),
         _ => None,

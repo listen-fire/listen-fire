@@ -204,7 +204,7 @@ pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: Check
 
 /// `check_answer`, with what `asked` asks for (`bindings?`, `resume?`).
 pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions, asked: Asked<'_>) -> Answer {
-    let noting = crate::Noting { story: false, walks: true, bindings: asked.bindings, resume: asked.resume };
+    let noting = crate::Noting { story: false, walks: true, bindings: asked.bindings, resume: asked.resume, fires: None };
     let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, noting);
     checker.stamp_wait_entries();
     let listens = checker.listens.take_plans();

@@ -57,6 +57,40 @@ impl ArgFit<'_> {
     }
 }
 
+/// What an argument hands over, as the call check typed it before holding
+/// it to its parameter: a record it holds (a bound record, a node, a
+/// write, a call's record), else a value's type, what the value may hold
+/// where its type cannot say, and a string literal written in place (the
+/// literal judged against a closed option set). Neither a record nor a
+/// type: code, a type, or what the check could not type.
+#[derive(Debug, Clone, Default)]
+pub struct Handed {
+    pub record: Option<Position>,
+    pub value: Option<Ty>,
+    pub may_hold: Option<Ty>,
+    pub literal: Option<String>,
+}
+
+impl Handed {
+    fn record(position: Option<Position>) -> Handed {
+        Handed { record: position, ..Handed::default() }
+    }
+
+    pub fn is_typed(&self) -> bool {
+        self.record.is_some() || self.value.is_some()
+    }
+}
+
+/// Whether a value handed over stands where a parameter asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandedFit {
+    Fits,
+    Misfit,
+    /// The checker cannot say: a record whose identity the two checks
+    /// cannot compare, or one the comparison does not reach.
+    CannotSay,
+}
+
 /// What a record falls short of a parameter's need by (`fieldsInHandShortfall`).
 pub struct Shortfall {
     pub what: String,
@@ -171,24 +205,33 @@ impl Checker<'_> {
     }
 
     /// Each argument checked, and held to the parameter it binds — by name,
-    /// or by its place among `params`.
-    pub fn check_call_args(&mut self, callee: &str, args: &[CallArg], params: Option<&[ClosureParam]>, plugin: Option<&PluginArgTypes>, scope: ScopeId) {
+    /// or by its place among `params`. When a check notes fires, what each
+    /// argument hands over (`None`: nothing noted).
+    pub fn check_call_args(&mut self, callee: &str, args: &[CallArg], params: Option<&[ClosureParam]>, plugin: Option<&PluginArgTypes>, scope: ScopeId) -> Vec<Option<Handed>> {
+        let mut handed = Vec::new();
         for (index, arg) in args.iter().enumerate() {
             let param = params.and_then(|params| {
                 let name = arg.name().or_else(|| params.get(index).map(|p| p.name.as_str()))?;
                 params.iter().find(|p| p.name == name)
             });
             let fit = ArgFit { callee, param, index, positional: arg.name().is_none(), plugin, caller: None };
-            self.check_call_arg(&fit, arg, scope);
+            handed.push(self.check_call_arg(&fit, arg, scope));
         }
+        handed
+    }
+
+    /// What an argument hands over, when the check notes fires.
+    fn noting_handed(&self, handed: impl FnOnce() -> Handed) -> Option<Handed> {
+        self.fires.is_some().then(handed)
     }
 
     /// `checkCallArg`: one argument, in its own right and against its parameter.
-    fn check_call_arg(&mut self, fit: &ArgFit, arg: &CallArg, scope: ScopeId) {
+    fn check_call_arg(&mut self, fit: &ArgFit, arg: &CallArg, scope: ScopeId) -> Option<Handed> {
         match arg {
             CallArg::Expr { expr, name } => self.check_expr_arg(fit, name.as_deref(), expr, scope),
             CallArg::Write { write, .. } => {
                 let handle = self.check_write(write, scope, true);
+                let handed = self.noting_handed(|| Handed::record(handle.clone()));
                 match fit.field_type() {
                     Some(param) => self.check_value_arg_fit(fit, param, handle.map(record_of).as_ref(), ValueArg::at(write.span)),
                     None => {
@@ -196,9 +239,11 @@ impl Checker<'_> {
                         self.check_arg_fields_in_hand(fit, handle.as_ref(), write.span);
                     }
                 }
+                handed
             }
             CallArg::Node { node, .. } => {
                 let synthesised = self.check_node_literal(node, scope);
+                let handed = self.noting_handed(|| Handed::record(synthesised.clone()));
                 match fit.field_type() {
                     Some(param) => self.check_value_arg_fit(fit, param, synthesised.map(record_of).as_ref(), ValueArg::at(node.span)),
                     None => {
@@ -206,6 +251,7 @@ impl Checker<'_> {
                         self.check_arg_fields_in_hand(fit, synthesised.as_ref(), node.span);
                     }
                 }
+                handed
             }
             CallArg::Closure { closure, span, .. } => {
                 // A plugin's argument is never closure-typed: the mismatch is
@@ -216,7 +262,7 @@ impl Checker<'_> {
                         format!("The argument{} to '{}' is a function written in place, and a plugin takes a value, not a function", describe_arg_place(fit), fit.callee),
                         *span,
                     );
-                    return;
+                    return None;
                 }
                 let label = format!("the argument{} to '{}'", describe_arg_place(fit), fit.callee);
                 // The parameter's closure type supplies the types its
@@ -240,6 +286,8 @@ impl Checker<'_> {
                         *span,
                     );
                 }
+                // Code: no value a run can be started on.
+                self.noting_handed(Handed::default)
             }
             CallArg::Type { span, .. } => {
                 self.report(
@@ -251,22 +299,32 @@ impl Checker<'_> {
                     ),
                     *span,
                 );
+                self.noting_handed(Handed::default)
             }
             CallArg::Call { call, .. } => match self.read_call_recorded(call, scope) {
                 // A built-in called here is the value it computes.
                 CallReading::Value(expr) => self.check_expr_arg(fit, arg.name(), &expr, scope),
-                CallReading::Refused { code, message, span } => self.report(code, message, span),
+                CallReading::Refused { code, message, span } => {
+                    self.report(code, message, span);
+                    self.noting_handed(Handed::default)
+                }
                 _ => {
                     let value = self.check_call(call, scope);
                     // (A plugin's own argument is refused where its type is
                     // checked, `report_plugin_arg_type`.)
                     if fit.plugin.is_none() && self.plugin_without_output(&call.callee, scope) {
                         self.report_plugin_hands_back_nothing(&call.callee, call.span);
-                        return;
+                        return self.noting_handed(Handed::default);
                     }
+                    let handed = self.noting_handed(|| Handed {
+                        record: value.plane.pos.as_deref().cloned(),
+                        value: value.plane.field.clone(),
+                        may_hold: value.may_hold.clone(),
+                        literal: None,
+                    });
                     if let Some(param) = fit.field_type() {
                         self.check_value_arg_fit(fit, param, value_of_return(&value).as_ref(), ValueArg::at(call.span));
-                        return;
+                        return handed;
                     }
                     let pos = value.plane.pos.as_deref();
                     self.refuse_value_for_position(fit, if pos.is_none() { value.plane.field.as_ref() } else { None }, call.span);
@@ -275,17 +333,24 @@ impl Checker<'_> {
                     }
                     self.check_call_arg_fit(fit, pos, fit.pos_type(), call.span);
                     self.check_arg_fields_in_hand(fit, pos, call.span);
+                    handed
                 }
             },
         }
     }
 
     /// `checkCallArg`'s expression case.
-    fn check_expr_arg(&mut self, fit: &ArgFit, name: Option<&str>, expr: &ExprSlot, scope: ScopeId) {
+    fn check_expr_arg(&mut self, fit: &ArgFit, name: Option<&str>, expr: &ExprSlot, scope: ScopeId) -> Option<Handed> {
         let plugin_declared = fit.plugin.and_then(|plugin| name.and_then(|name| plugin.declared.and_then(|d| d.0.get(name))));
         let held_takes = fit.plugin.map(|_| crate::families::plugin_calls::plugin_arg_held_takes(plugin_declared));
         let typed = self.check_expr_slot_with(expr, scope, crate::checker::SlotOptions { held_takes, ..crate::checker::SlotOptions::default() });
         let arg_type = self.bare_slot_position_type(expr, scope);
+        let handed = self.noting_handed(|| Handed {
+            record: arg_type.clone(),
+            value: typed.ty.clone(),
+            may_hold: typed.may_hold.clone(),
+            literal: string_literal_of(typed.expr.as_ref()).map(str::to_string),
+        });
         // A plugin's named argument: a value against what the plugin takes
         // (a positional one is refused where the call is checked).
         if let (Some(_), Some(name)) = (fit.plugin, name) {
@@ -301,7 +366,7 @@ impl Checker<'_> {
                 literal: string_literal_of(typed.expr.as_ref()),
                 span: expr.span,
             });
-            return;
+            return handed;
         }
         if let Some(param) = fit.field_type() {
             if arg_type.is_none() {
@@ -310,7 +375,7 @@ impl Checker<'_> {
             let value = arg_type.clone().map(record_of).or(typed.ty);
             let options = ValueArg { span: expr.span, literal: is_record_literal_slot(expr), parsed: typed.expr.as_ref(), slot: Some(expr) };
             self.check_value_arg_fit(fit, param, value.as_ref(), options);
-            return;
+            return handed;
         }
         self.refuse_value_for_position(fit, if arg_type.is_none() { typed.ty.as_ref() } else { None }, expr.span);
         if arg_type.is_none() {
@@ -319,6 +384,7 @@ impl Checker<'_> {
         self.check_call_arg_fit(fit, arg_type.as_ref(), fit.pos_type(), expr.span);
         let arg = arg_type.or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
         self.check_arg_fields_in_hand(fit, arg.as_ref(), expr.span);
+        handed
     }
 
     /// `checkArgFieldsInHand`: a record argument against what the callee's
@@ -490,6 +556,47 @@ impl Checker<'_> {
     /// `checkCallArgFit` for a record no author wrote.
     pub(crate) fn check_call_arg_fit_at(&mut self, fit: &ArgFit, arg: Option<&Position>, param: &Position, span: Span) {
         self.check_call_arg_fit(fit, arg, Some(param), span);
+    }
+
+    /// Whether `handed`, typed by another check, stands where `fit`'s
+    /// parameter, typed by this one, asks for it: the call check's own
+    /// judgement of an argument of that type, with two exceptions. A record
+    /// against a record parameter is `record_arg_fit`, as the engine judges
+    /// a fire that arrives; whether its fields are in hand is a matter of
+    /// the callee's body, which a fire does not refuse on. A record handed
+    /// as a value where a record is asked for, which the call check leaves
+    /// alone, cannot be said.
+    pub(crate) fn judge_handed(&mut self, fit: &ArgFit, handed: &Handed, span: Span) -> HandedFit {
+        let before = self.diagnostics.len();
+        if let Some(param) = fit.field_type() {
+            if handed.record.is_none() {
+                self.refuse_maybe_record_for_value(fit, param, handed.value.as_ref(), handed.may_hold.as_ref(), span, "the value");
+            }
+            let value = handed.record.clone().map(record_of).or_else(|| handed.value.clone());
+            let parsed = handed.literal.clone().map(|text| Expression::Static { value: StaticValue::String(text) });
+            self.check_value_arg_fit(fit, param, value.as_ref(), ValueArg { span, literal: false, parsed: parsed.as_ref(), slot: None });
+            let refused = self.diagnostics.len() > before;
+            self.diagnostics.truncate(before);
+            return match refused {
+                false => HandedFit::Fits,
+                true if value.as_ref().is_some_and(ty_rests_on_identity) || ty_rests_on_identity(param) => HandedFit::CannotSay,
+                true => HandedFit::Misfit,
+            };
+        }
+        let Some(param) = fit.pos_type() else { return HandedFit::CannotSay };
+        if let Some(record) = &handed.record {
+            return match record_arg_fit(record, param) {
+                Some(Ok(())) => HandedFit::Fits,
+                Some(Err(RecordMisfit::Position)) if rests_on_identity(record) || rests_on_identity(param) => HandedFit::CannotSay,
+                Some(Err(_)) => HandedFit::Misfit,
+                None => HandedFit::CannotSay,
+            };
+        }
+        self.refuse_value_for_position(fit, handed.value.as_ref(), span);
+        self.refuse_maybe_record_for_position(fit, &[handed.may_hold.as_ref(), handed.value.as_ref()], span, "the value");
+        let refused = self.diagnostics.len() > before;
+        self.diagnostics.truncate(before);
+        if refused { HandedFit::Misfit } else { HandedFit::CannotSay }
     }
 
     /// `checkValueArgFit`: a value argument against a value parameter.
@@ -674,12 +781,48 @@ pub fn record_arg_fit(arg: &Position, param: &Position) -> Option<Result<(), Rec
 /// declares, typed where it is declared, as a call's arguments are held to
 /// them; `None` when the program declares no such function.
 pub fn function_params(program: &Program, catalog: &CatalogSnapshot, options: crate::CheckOptions, function: &str) -> Option<Vec<ClosureParam>> {
+    checked_function(program, catalog, options, function).map(|(_, params)| params)
+}
+
+/// `function_params`, with the check that typed them.
+pub(crate) fn checked_function<'c>(program: &Program, catalog: &'c CatalogSnapshot, options: crate::CheckOptions<'c>, function: &str) -> Option<(Checker<'c>, Vec<ClosureParam>)> {
     let (_, checker) = crate::run_check(program, catalog, options);
     let Resolution::Found(id) = checker.scopes.resolve(ScopeId(0), function) else { return None };
     if checker.scopes.symbol(id).kind != crate::scope::SymbolKind::Movement || checker.movement_declaration(id).is_none_or(|(movement, _)| movement.listen_handler) {
         return None;
     }
-    checker.movement_declared_params(id)
+    let params = checker.movement_declared_params(id)?;
+    Some((checker, params))
+}
+
+/// Whether a record at `position` is of a system known only within one
+/// check: one constructed with an argument that is not a literal, or a
+/// node declaration's own (its identity is a symbol of that check). Two
+/// checks cannot tell whether two such records are of one system.
+fn rests_on_identity(position: &Position) -> bool {
+    let unaddressed = |instance: &crate::types::position::InstanceRef| instance.address.is_none();
+    match position {
+        Position::Meta { instance } => unaddressed(instance),
+        Position::Position(p) => unaddressed(&p.instance),
+        Position::Union(u) => unaddressed(&u.instance),
+        Position::Handle(h) => unaddressed(&h.instance),
+        Position::MaybeEmpty(of) => rests_on_identity(of),
+        Position::OneOf(members) => members.iter().any(rests_on_identity),
+        Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => false,
+    }
+}
+
+/// `rests_on_identity` for any record a value type holds.
+fn ty_rests_on_identity(ty: &Ty) -> bool {
+    match ty {
+        Ty::List { of, .. } | Ty::MaybeAbsent(of) | Ty::Branded { of, .. } => ty_rests_on_identity(of),
+        Ty::Dict { of, shape } => ty_rests_on_identity(of) || shape.as_ref().is_some_and(|keys| keys.0.values().flatten().any(ty_rests_on_identity)),
+        Ty::Tuple { of, rest } => of.iter().flatten().any(ty_rests_on_identity) || rest.as_ref().and_then(|r| r.of.as_deref()).is_some_and(ty_rests_on_identity),
+        Ty::Union(members) => members.iter().any(ty_rests_on_identity),
+        Ty::Record(Some(position)) => rests_on_identity(position),
+        Ty::HeldRecord(held) => rests_on_identity(&held.position),
+        Ty::Text | Ty::Number | Ty::Boolean | Ty::Date | Ty::Datetime | Ty::File | Ty::Json | Ty::Absent | Ty::Never | Ty::Enum { .. } | Ty::Owned(_) | Ty::Record(None) => false,
+    }
 }
 
 /// `closureOfValue`: the closure a value type is (every member of a union one).
