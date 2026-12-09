@@ -734,7 +734,9 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             _ if args.json => Err(no_json_form("add")),
             [asked] => {
                 let mut prompter = prompt::Prompter::terminal();
-                install_cmd::add(&load()?, install_cmd::Adding { asked, yes: args.yes, prompter: &mut prompter, out: &mut out }).await
+                let project = load()?;
+                let _modules = installed::lock_modules(&project.root);
+                install_cmd::add(&project, install_cmd::Adding { asked, yes: args.yes, prompter: &mut prompter, out: &mut out }).await
             }
             _ => {
                 eprintln!("usage: listen-fire add <module>[@<version>] [--yes]");
@@ -744,7 +746,11 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         #[cfg(feature = "registry")]
         "update" => match args.rest.as_slice() {
             _ if args.json => Err(no_json_form("update")),
-            [] | [_] => install_cmd::update(&load()?, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, out: &mut out }).await,
+            [] | [_] => {
+                let project = load()?;
+                let _modules = (!args.dry_run).then(|| installed::lock_modules(&project.root));
+                install_cmd::update(&project, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, out: &mut out }).await
+            }
             _ => {
                 eprintln!("usage: listen-fire update [<module>] [--dry-run]");
                 Ok(2)
@@ -752,7 +758,11 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         },
         "remove" => match args.rest.as_slice() {
             _ if args.json => Err(no_json_form("remove")),
-            [name] => installed::remove_command(&load()?, installed::Removing { name, out: &mut out }),
+            [name] => {
+                let project = load()?;
+                let _modules = installed::lock_modules(&project.root);
+                installed::remove_command(&project, installed::Removing { name, out: &mut out })
+            }
             _ => {
                 eprintln!("usage: listen-fire remove <module>");
                 Ok(2)
@@ -761,7 +771,11 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         #[cfg(feature = "registry")]
         "install" => match args.rest.as_slice() {
             _ if args.json => Err(no_json_form("install")),
-            [] => install_cmd::install(&load()?, install_cmd::Installing { frozen: args.frozen, out: &mut out }).await,
+            [] => {
+                let project = load()?;
+                let _modules = installed::lock_modules(&project.root);
+                install_cmd::install(&project, install_cmd::Installing { frozen: args.frozen, out: &mut out }).await
+            }
             _ => {
                 eprintln!("usage: listen-fire install [--frozen]");
                 Ok(2)

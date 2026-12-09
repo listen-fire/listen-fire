@@ -110,6 +110,39 @@ test('add fetches the newest version and pins it', async () => {
   assert.match(readFileSync(join(at.dir, '.gitignore'), 'utf8'), /^lf-modules\/$/m);
 });
 
+test('two adds of two modules at the same moment keep both pins', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  fake.push('listen-fire/modules/affinity', '0.9.0', { manifest: manifest({ name: '@lf/affinity', version: '0.9.0' }), wasm: WASM });
+  const at = setup(fake);
+  const [airtable, affinity] = await Promise.all([add(at, '@lf/airtable'), add(at, '@lf/affinity')]);
+  assert.equal(airtable.code, 0, airtable.out);
+  assert.equal(affinity.code, 0, affinity.out);
+  assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), ['@lf/affinity', '@lf/airtable']);
+  for (const name of ['@lf/airtable', '@lf/affinity']) assert.deepEqual(readFileSync(join(at.dir, 'lf-modules', name, 'module.wasm')), WASM);
+  const checked = lfNow(at.dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  assert.ok(!checked.out.includes('MODULE_'), checked.out);
+});
+
+test('a command that finds the project\'s modules being changed says it waits, then goes on', async () => {
+  const fake = await registry({ delayMs: 400 });
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  fake.push('listen-fire/modules/affinity', '0.9.0', { manifest: manifest({ name: '@lf/affinity', version: '0.9.0' }), wasm: WASM });
+  const at = setup(fake);
+  const first = lf(at.dir, ['add', '@lf/airtable'], { env: at.env });
+  // The first command has asked the registry, so it holds the project's lock.
+  while (fake.requests.length === 0) await new Promise((later) => setTimeout(later, 20));
+  const second = lf(at.dir, ['add', '@lf/affinity'], { env: at.env });
+  await second.line(/^Another listen-fire command is changing this project's modules\. Waiting for it to finish\.$/);
+  const [one, two] = await Promise.all([first.done, second.done]);
+  assert.equal(one.code, 0, one.out);
+  assert.equal(two.code, 0, two.out);
+  assert.ok(!one.out.includes('Waiting for it to finish'), 'the first command did not wait');
+  assert.equal(two.out.split('Waiting for it to finish').length - 1, 1, 'the line is printed once');
+  assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), ['@lf/affinity', '@lf/airtable']);
+});
+
 /** A small runner on Python's standard pty module: a terminal for `listen-fire`, the input
  *  given up front. `pty.spawn` itself never returns on macOS once its child has exited. */
 const ON_A_TERMINAL = `

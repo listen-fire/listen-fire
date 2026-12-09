@@ -655,6 +655,68 @@ fn name_clashes(modules: &[Installed]) -> Vec<Refusal> {
     clashes
 }
 
+/// Held while a command changes the project's modules, so that two commands cannot each read
+/// `lf.lock` and then each write it without the other's entry. It is the operating system's own
+/// file lock, so a command that is killed leaves nothing behind. None when the lock could not be
+/// made: a cache folder that cannot be written must never stop an install.
+#[must_use = "the lock is held until this is dropped"]
+pub struct ModulesLock {
+    _held: Option<std::fs::File>,
+}
+
+const WAITING: &str = "Another listen-fire command is changing this project's modules. Waiting for it to finish.";
+
+/// Waits, with no time limit, until no other command is changing the modules of the project at `root`.
+pub fn lock_modules(root: &Path) -> ModulesLock {
+    match cache_folder() {
+        Some(cache) => lock_modules_in(&cache, root),
+        None => ModulesLock { _held: None },
+    }
+}
+
+#[cfg(any(feature = "wasm", feature = "kit", feature = "registry"))]
+fn cache_folder() -> Option<PathBuf> {
+    crate::externals::cache_dir()
+}
+
+#[cfg(not(any(feature = "wasm", feature = "kit", feature = "registry")))]
+fn cache_folder() -> Option<PathBuf> {
+    None
+}
+
+/// Kept in the cache, not in the project, so nothing new appears in a project. Named by the
+/// project's canonical path, so `.` and its absolute path are one project.
+fn lock_path(cache: &Path, root: &Path) -> PathBuf {
+    let project = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let digest = Sha256::digest(project.as_os_str().as_encoded_bytes());
+    cache.join("registry").join("locks").join(format!("{}.lock", hex(&digest)))
+}
+
+fn lock_modules_in(cache: &Path, root: &Path) -> ModulesLock {
+    use std::fs::{create_dir_all, OpenOptions};
+    use std::fs::TryLockError;
+    let path = lock_path(cache, root);
+    let opened = path
+        .parent()
+        .map(create_dir_all)
+        .transpose()
+        .and_then(|_| OpenOptions::new().create(true).truncate(false).write(true).open(&path));
+    let Ok(file) = opened else {
+        return ModulesLock { _held: None };
+    };
+    match file.try_lock() {
+        Ok(()) => ModulesLock { _held: Some(file) },
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("{WAITING}");
+            match file.lock() {
+                Ok(()) => ModulesLock { _held: Some(file) },
+                Err(_) => ModulesLock { _held: None },
+            }
+        }
+        Err(TryLockError::Error(_)) => ModulesLock { _held: None },
+    }
+}
+
 /// A module a program connects that was never added.
 pub fn not_added(name: &str) -> Refusal {
     let name = shown(name);
@@ -1731,5 +1793,44 @@ mod tests {
         assert_eq!(refusal.code, "MODULE_NOT_ADDED");
         assert_eq!(refusal.message, "lf.json connects @acme/crm, and no module of that name is installed or built into this listen-fire. Run listen-fire add @acme/crm.");
         assert!(!not_added("x\ny").message.contains('\n'));
+    }
+
+    #[test]
+    fn a_second_command_waits_for_the_first_to_drop_its_lock() {
+        let cache = temp_project();
+        let project = temp_project();
+        let first = lock_modules_in(&cache, &project);
+        assert!(first._held.is_some());
+        let (got, acquired) = std::sync::mpsc::channel();
+        let (cache2, project2) = (cache.clone(), project.clone());
+        let second = std::thread::spawn(move || {
+            let held = lock_modules_in(&cache2, &project2);
+            got.send(()).unwrap();
+            held
+        });
+        assert!(acquired.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "the second took the lock while the first held it");
+        drop(first);
+        assert!(acquired.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "the second never got the lock after the first dropped it");
+        assert!(second.join().unwrap()._held.is_some());
+    }
+
+    #[test]
+    fn two_spellings_of_one_project_share_a_lock_and_two_projects_do_not() {
+        let cache = temp_project();
+        let one = temp_project();
+        let other = temp_project();
+        let dotted = one.join("sub").join("..");
+        std::fs::create_dir_all(one.join("sub")).unwrap();
+        assert_eq!(lock_path(&cache, &one), lock_path(&cache, &dotted));
+        assert_ne!(lock_path(&cache, &one), lock_path(&cache, &other));
+        assert!(lock_path(&cache, &one).starts_with(cache.join("registry").join("locks")));
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_written_means_no_lock_and_no_failure() {
+        let cache = temp_project();
+        let blocked = cache.join("not-a-folder");
+        std::fs::write(&blocked, b"a file where the cache folder should be").unwrap();
+        assert!(lock_modules_in(&blocked, &temp_project())._held.is_none());
     }
 }

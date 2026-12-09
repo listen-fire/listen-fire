@@ -87,7 +87,7 @@ async function listen(server: Server): Promise<number> {
   return address.port;
 }
 
-export async function startFakeRegistry(options: { private?: { password: string }; pageSize?: number } = {}): Promise<FakeRegistry> {
+export async function startFakeRegistry(options: { private?: { password: string }; pageSize?: number; /** Each answer of the registry waits this long, so a command is still running while a test starts another. */ delayMs?: number } = {}): Promise<FakeRegistry> {
   const tags = new Map<string, Map<string, string>>();
   const manifests = new Map<string, Buffer>();
   const files = new Map<string, Buffer>();
@@ -179,8 +179,9 @@ export async function startFakeRegistry(options: { private?: { password: string 
     response.end(JSON.stringify({ name: repository, tags: page }));
   };
 
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const url = record(request, registryPort);
+    if (options.delayMs !== undefined) await new Promise((later) => setTimeout(later, options.delayMs));
     if (url.pathname === '/token') return token(request, response);
     if (url.pathname === '/v2/' || url.pathname === '/v2') return authorized(request) ? answer(response, 200, {}) : challenge(response, '');
     const route = /^\/v2\/(.+)\/(tags\/list|manifests\/[^/]+|blobs\/[^/]+)$/.exec(url.pathname);
