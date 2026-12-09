@@ -10,6 +10,13 @@ Gates everything accumulated on local main since the last gate.
 
 ## Procedure
 
+0. First, one after the other, build the two WebAssembly modules the
+   `listen-fire` crate's tests and the `lf-cli` end to end tests load:
+   `corepack pnpm --filter @listen-fire/airtable build:component` (gives
+   `modules/airtable/dist/airtable.wasm`), then
+   `corepack pnpm --filter @listen-fire/pipedrive build:component` (gives
+   `test-modules/pipedrive/dist/pipedrive.wasm`). No CI step needs them, so
+   nothing else builds them before the gate.
 1. Run these in parallel, in the background (independent processes):
    - Typecheck: `NODE_OPTIONS=--max-old-space-size=8192 pnpm -r code:type-check`.
      NEVER `pnpm -r tsc --noEmit` — no package defines a `tsc` script, so it

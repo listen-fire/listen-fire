@@ -1,6 +1,6 @@
 // What `listen-fire install` writes is what the embedded host loads: the
-// Airtable component is installed from the in-memory registry
-// (fake_registry.ts) into a clean project, loaded by `loadInstalledModules`,
+// Airtable component is published to the in-memory registry (fake_registry.ts)
+// by `listen-fire modules publish`, installed from it into a clean project, loaded by `loadInstalledModules`,
 // and run against fake Airtable. `LF_MODULES_DIR` names an empty folder for
 // the listen-fire commands, so they find no bundled Airtable. The embedded host
 // never reads it: it loads only what the project's lf-modules/ holds.
@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import { createEmbeddedHost, loadInstalledModules, type PackagedModule } from 'embed';
 import type { ModuleLog } from 'module-kit';
 
-import { companies, fakeChannels, ok, pushAirtable, WASM_PATH, type Fake } from './fake_airtable';
+import { companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, type Fake } from './fake_airtable';
 import { startFakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -51,12 +51,11 @@ async function tag(fake: Fake, modules: PackagedModule[], text: string): Promise
 
 test('installed by listen-fire, loaded by the embedded host', async () => {
   assert.ok(existsSync(WASM_PATH), `${WASM_PATH} is not built: build it: corepack pnpm --filter @listen-fire/airtable build:component`);
-  const registry = await startFakeRegistry();
+  const registry = await startFakeRegistry({ pushPassword: PUBLISH_TOKEN });
   let fake: Fake | undefined;
   const made: string[] = [];
   try {
     fake = await fakeChannels();
-    pushAirtable(registry);
 
     const parent = mkdtempSync(join(tmpdir(), 'lf-embedded-'));
     const noBundled = mkdtempSync(join(tmpdir(), 'lf-no-bundled-modules-'));
@@ -64,6 +63,7 @@ test('installed by listen-fire, loaded by the embedded host', async () => {
     const env = { LF_MODULES_DIR: noBundled, LF_REGISTRY_BASE: `${registry.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') };
     await ok('init', lf(parent, ['init', 'proj'], { env }));
     const source = join(parent, 'proj');
+    await publishAirtable(registry, { workDir: source, env });
     await ok('add', lf(source, ['add', '@lf/airtable@0.14', '--yes'], { env }));
 
     const clean = join(mkdtempSync(join(tmpdir(), 'lf-embedded-clean-')), 'proj');

@@ -1,9 +1,9 @@
 // What the Airtable end to end tests share: fake Airtable (packages/fake-channels)
-// and the built Airtable component, pushed to the in-memory registry.
+// and the built Airtable component, published to the in-memory registry by `listen-fire modules publish`.
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -15,14 +15,6 @@ import { lf, ok as okUntimed, type Running } from './interactive';
 const SERVE_MODULE = resolve(__dirname, '../../../../packages/module-kit/bin/serve-module.cjs');
 const AIRTABLE_FOLDER = resolve(__dirname, '../../../../modules/airtable');
 export const WASM_PATH = join(AIRTABLE_FOLDER, 'dist/airtable.wasm');
-const REPOSITORY = 'listen-fire/modules/airtable';
-
-export function pushAirtable(registry: FakeRegistry): void {
-  registry.push(REPOSITORY, '0.14.0', {
-    manifest: { name: '@lf/airtable', version: '0.14.0', protocol: 2, runs: 'component', reaches: ['api.airtable.com'] },
-    wasm: readFileSync(WASM_PATH),
-  });
-}
 
 /** Long and unlike anything else printed, so finding it in the output can only be a leak. */
 export const PUBLISH_TOKEN = 'airtable-publish-token-3b8e1f6d40';
@@ -42,9 +34,15 @@ export async function publishAirtable(registry: FakeRegistry, options: { workDir
     cpSync(WASM_PATH, join(folder, 'dist/airtable.wasm'));
     const port = registry.address.split(':')[1] ?? '';
     const env = { ...options.env, [`LF_REGISTRY_TOKEN_127_0_0_1___${port}`]: PUBLISH_TOKEN };
-    const published = await ok('modules publish', lf(options.workDir, ['modules', 'publish', folder], { env }));
+    const running = lf(options.workDir, ['modules', 'publish', folder], { env });
+    const { code, out: published } = await within('modules publish', running.done).catch((e: unknown) => {
+      running.stop();
+      throw e;
+    });
+    // Checked before the exit code, so a publish that fails is checked too.
     const credentials = Buffer.from(`listen-fire:${PUBLISH_TOKEN}`).toString('base64');
     assert.ok(!published.includes(PUBLISH_TOKEN) && !published.includes(credentials), `the token was printed:\n${published}`);
+    assert.equal(code, 0, published);
 
     const shown = await ok('modules show', lf(options.workDir, ['modules', 'show', '@lf/airtable', '--json'], { env: { ...options.env, LF_MODULES_DIR: resolve(AIRTABLE_FOLDER, '..'), LF_SERVE_MODULE: SERVE_MODULE } }));
     const parsed: unknown = JSON.parse(shown);
