@@ -220,13 +220,8 @@ fn number_fold(fold: NumberFold, list: &Js) -> Js {
     if answer.is_nan() { Js::Null } else { Js::Number(answer) }
 }
 
-/// `Number(v) || 0`.
-pub(crate) fn or_zero(n: f64) -> f64 {
-    if n.is_nan() || n == 0.0 { 0.0 } else { n }
-}
-
 /// `Math.min(...numbers)` over at least one: NaN if any is, and -0 below 0.
-pub(crate) fn math_min(numbers: impl Iterator<Item = f64>) -> f64 {
+fn math_min(numbers: impl Iterator<Item = f64>) -> f64 {
     let mut least = f64::INFINITY;
     for n in numbers {
         if n.is_nan() {
@@ -240,7 +235,7 @@ pub(crate) fn math_min(numbers: impl Iterator<Item = f64>) -> f64 {
 }
 
 /// `Math.max(...numbers)` over at least one: NaN if any is, and 0 above -0.
-pub(crate) fn math_max(numbers: impl Iterator<Item = f64>) -> f64 {
+fn math_max(numbers: impl Iterator<Item = f64>) -> f64 {
     let mut most = f64::NEG_INFINITY;
     for n in numbers {
         if n.is_nan() {

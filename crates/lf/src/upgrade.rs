@@ -773,4 +773,52 @@ mod tests {
         assert_eq!(left.len(), 1, "{left:?}");
         assert!(left[0].ends_with("so rename this one by hand."), "{left:?}");
     }
+
+    const NO_SYSTEMS: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
+
+    fn folds(body: &str) -> String {
+        format!("function go(t: <text>, ys: <text[]>) {{\n  xs = [1, 2]\n{body}\n}}\n")
+    }
+
+    /// Over numbers the 0.17 names answer what the 0.16 folds did, so the
+    /// upgrade renames them unasked and moves the pin. (`Number.largest` is
+    /// typed absent for an empty list, so one fed to arithmetic would hold
+    /// the pin, as an average does below.)
+    #[test]
+    fn the_number_folds_are_renamed_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = folds("  s = List.sum(xs) + count(xs)\n  m = List.max(xs)\n  return [s, m]");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, folds("  s = Number.sum(xs) + count(xs)\n  m = Number.largest(xs)\n  return [s, m]"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// No function adds up text: the remedy is the author's.
+    #[test]
+    fn a_sum_of_text_is_left_with_its_remedy() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = folds("  s = List.sum(ys)\n  return s");
+        for all in [false, true] {
+            let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(left, ["the retired spelling `List.sum` adds up numbers, and this list's members are text: convert them first — `Number.sum(map(ys, (x) => Number.parse(x)))`"]);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        }
+    }
+
+    /// `List.avg` was typed always present though an empty list answered
+    /// absent; `Number.average` says so, so the upgraded call can no longer
+    /// feed arithmetic unguarded, and the pin waits for the author.
+    #[test]
+    fn an_average_that_feeds_arithmetic_is_upgraded_and_the_pin_is_held() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = folds("  m = List.avg(xs) + 1\n  return m");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, folds("  m = Number.average(xs) + 1\n  return m"));
+        let codes: Vec<&str> = upgraded.remaining.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["MOV_ABSENT_REQUIRED"], "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+    }
 }

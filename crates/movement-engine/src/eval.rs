@@ -729,7 +729,6 @@ impl<'a> Evaluator<'a> {
             return self.sort(values, order_by, direction, evaluated.prov).await;
         }
         let prov = self.union(&[&evaluated.prov]);
-        let sum = |values: &[Js]| values.iter().fold(0.0, |acc, v| acc + stdlib::or_zero(v.to_number()));
         let value = match fn_ {
             AggregationFunction::First => values.first().cloned().unwrap_or(Js::Null),
             AggregationFunction::Last => values.last().cloned().unwrap_or(Js::Null),
@@ -750,13 +749,10 @@ impl<'a> Evaluator<'a> {
             // A list's count is TypeScript's `.length`: every item, an empty
             // one included.
             AggregationFunction::Count => Js::Number(values.len() as f64),
-            AggregationFunction::Sum => Js::Number(sum(&values)),
-            AggregationFunction::Avg if values.is_empty() => Js::Null,
-            AggregationFunction::Avg => Js::Number(sum(&values) / values.len() as f64),
-            AggregationFunction::Min if values.is_empty() => Js::Null,
-            AggregationFunction::Min => Js::Number(stdlib::math_min(values.iter().map(Js::to_number))),
-            AggregationFunction::Max if values.is_empty() => Js::Null,
-            AggregationFunction::Max => Js::Number(stdlib::math_max(values.iter().map(Js::to_number))),
+            // Retired in 0.17 (`Number.sum` and the rest answer them): the
+            // checker refuses every call that lowers here, and a program
+            // pinned before then is refused before it runs.
+            AggregationFunction::Sum | AggregationFunction::Avg | AggregationFunction::Min | AggregationFunction::Max => return Err(retired_fold(fn_)),
             AggregationFunction::Join => Js::str(
                 values.iter().filter(|v| !v.is_nullish()).map(Js::to_text).collect::<Result<Vec<_>, _>>().map_err(thrown)?.join(&separator.map_or(", ".into(), crate::js_string::of_program)),
             ),
@@ -1120,6 +1116,13 @@ pub(crate) fn has_no_typescript_case(expr: &Expression) -> bool {
     )
 }
 
+/// A retired fold reached at run time: the program was not checked under
+/// this release.
+fn retired_fold(fn_: AggregationFunction) -> EvalError {
+    let written = movement_parser::surface::table::spell(&fn_.id().to_ascii_uppercase());
+    EvalError::engine("MOVENG_RUNTIME", format!("`{written}` is retired: the checker refuses it, so this program was not checked under this release (run `listen-fire check`)"))
+}
+
 /// `unsupported('rootless EXISTS()', …)`: no position scope to walk from.
 pub(crate) fn rootless_exists() -> EvalError {
     EvalError::unsupported("rootless EXISTS()", "root the traversal at a named binding — EXISTS(x-[:edge]->)")
@@ -1280,6 +1283,29 @@ mod tests {
         spread_keys(&Js::object(m), &mut spread).unwrap();
         assert!(matches!(spread.get("__proto__"), Some(Js::Number(n)) if *n == 5.0));
     }
+    /// The checker refuses every call that lowers to a retired fold, and a
+    /// program pinned before them is refused before it runs: one that reaches
+    /// the engine anyway was never checked here.
+    #[test]
+    fn a_retired_fold_is_refused_at_run_time() {
+        for (fn_, written) in [(AggregationFunction::Sum, "List.sum"), (AggregationFunction::Avg, "List.avg"), (AggregationFunction::Min, "List.min"), (AggregationFunction::Max, "List.max")] {
+            let fold = Expression::Aggregate {
+                fn_,
+                expression: Box::new(expression("[1, 2]")),
+                separator: None,
+                prompt: None,
+                order_by: None,
+                order_direction: None,
+                written: None,
+            };
+            let reader = Counting::default();
+            let (result, _) = drive(&in_run(&reader), &fold);
+            let Err(EvalError::Thrown { class: ErrorClass::Engine(code), message }) = result else { panic!("{written} is refused") };
+            assert_eq!(code, "MOVENG_RUNTIME");
+            assert_eq!(message, format!("`{written}` is retired: the checker refuses it, so this program was not checked under this release (run `listen-fire check`)"));
+        }
+    }
+
     #[test]
     fn only_quotes_its_argument_as_written() {
         let text = "ONLY( [msg.a,  msg.b] )";

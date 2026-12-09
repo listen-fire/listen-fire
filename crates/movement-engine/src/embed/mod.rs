@@ -29,6 +29,8 @@ mod hosts;
 mod library_records;
 #[cfg(test)]
 mod list_entry_members;
+#[cfg(test)]
+mod number_folds;
 mod serve;
 #[cfg(test)]
 mod test_time;
