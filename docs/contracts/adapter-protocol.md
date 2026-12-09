@@ -2330,13 +2330,22 @@ A fake is only as true as its author's reading of the vendor. Some vendors publi
 listen-fire modules test @lf/airtable --live
 ```
 
-This connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. The file holds the shape of each answer: field names and types, never a value. Later runs of `modules test` hold the fake to those shapes when the module declares no description. The report says the fake rests on shapes recorded from the real system.
+First it runs the kit's read program against the module's own fake, as a normal run does, and notes the paths the fake was asked for. Then it connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. It ends with two lines:
+
+```
+shapes of 8 answers written to modules/airtable/kit-shapes.json
+Read the file before you commit it: its field names and path words come from your account.
+```
+
+The file holds the shape of each answer: field names and types, never a value. Each answer is filed under its path. A word of that path is kept only when the fake was asked for the same word in the same place; every other word is written `{}`. So a table name, a handle or an id from your account never reaches the file. Field names do.
+
+Later runs of `modules test` hold the fake to those shapes when the module declares no description. Each of the fake's answers takes the shape of the recorded path it fits, `{}` fitting any one word. When several fit, the one with the most kept words wins. When none of the fake's answers fits any recorded path, the run fails: `none of the fake's answers matches an answer recorded from the real system (kit-shapes.json); record them again with --live`. The report says the fake rests on shapes recorded from the real system.
 
 - `--live` only reads. The proxy refuses any write, and the command fails by name.
 - It asks for the credential on your terminal, and keeps it in a temporary folder that is removed when the command ends. It keeps no value of an answer, and shows none of what the real system said.
 - `--vendor-url <url>` says where the real system is, when `lf.reaches` does not name one host.
+- `--connect-with <text>` says what your account connects with, for a module that declares `connectWith`. The declared text names something only the fake has, such as its base, so the command refuses to start without yours: `--connect-with '{ base: "My base" }'`.
 - It writes no `kit-report.json`.
-- Before you commit `kit-shapes.json`, read it. It holds field names and path words from your own account, such as the names of an Airtable base's columns.
 
 ## Changes
 

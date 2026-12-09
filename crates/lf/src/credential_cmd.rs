@@ -352,7 +352,7 @@ pub const COMMANDS: &[&str] = &["connect", "credential", "completion", "modules"
 
 pub const USAGE: &str = "  listen-fire modules [--json]                  the modules this listen-fire can install (the bundled @lf/* ones, each with a line on what it is) and the ones this project has
   listen-fire modules show <module> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so)
-  listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
+  listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
     --yes asks nothing: each answer comes from a flag or its default, else the command names the flag it needs and writes nothing
     the answers as flags: --setting <name>=<value> (repeat)  --server-secret <secret>  --webhook-secret <secret>  --client-id <id>  --client-secret <secret>  --redirect-port <port>  (a secret on a command line shows in the process list)
@@ -387,6 +387,7 @@ struct Line {
     no_reauthorize: bool,
     live: bool,
     vendor_url: Option<String>,
+    connect_with: Option<String>,
     json: bool,
     yes: bool,
 }
@@ -425,6 +426,7 @@ fn parse(argv: &[String]) -> Result<Line, String> {
             "--no-reauthorize" => line.no_reauthorize = true,
             "--live" => line.live = true,
             "--vendor-url" => line.vendor_url = Some(value("--vendor-url")?),
+            "--connect-with" => line.connect_with = Some(value("--connect-with")?),
             "--json" => line.json = true,
             "--yes" => line.yes = true,
             "--ephemeral" => {}
@@ -460,10 +462,10 @@ async fn run(argv: &[String]) -> Result<i32, String> {
         "completion" => completion::run(rest.first().map(String::as_str), line.list.as_deref(), line.dir.as_deref()),
         "modules" if rest.first().map(String::as_str) == Some("test") => {
             let [_, module] = rest else {
-                eprintln!("usage: listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>]] [--json]");
+                eprintln!("usage: listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
                 return Ok(2);
             };
-            let options = crate::kit::KitOptions { json: line.json, live: line.live, vendor_url: line.vendor_url.clone(), settings: line.settings.clone() };
+            let options = crate::kit::KitOptions { json: line.json, live: line.live, vendor_url: line.vendor_url.clone(), connect_with: line.connect_with.clone(), settings: line.settings.clone() };
             crate::kit::command(module, &options).await
         }
         "modules" => crate::modules::run(&project_at(&line)?, rest, line.json).await,

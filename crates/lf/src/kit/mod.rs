@@ -32,6 +32,8 @@ pub struct KitOptions {
     pub json: bool,
     pub live: bool,
     pub vendor_url: Option<String>,
+    /// `--live`: what the person's own account connects with, in place of the fake's `lf.kit.connectWith`.
+    pub connect_with: Option<String>,
     pub settings: Vec<(String, String)>,
 }
 
@@ -95,13 +97,23 @@ async fn read_plan(tool: &Tool, module: &str) -> Result<ReadPlan, String> {
     programs::read_plan_of_catalog(&snapshot, &adapter)
 }
 
+struct InPlace<'a> {
+    facts: &'a Facts,
+    plan: &'a ReadPlan,
+    /// What the read program connects with, after `using kit_test`.
+    connect_with: Option<&'a str>,
+    /// Leaves the author's write programs out.
+    only_reads: bool,
+}
+
 /// The read program, and unless `only_reads` the author's write programs, in the project, checked; the functions to run, reads first.
-async fn programs_in_place(tool: &Tool, facts: &Facts, plan: &ReadPlan, only_reads: bool) -> Result<Vec<String>, String> {
+async fn programs_in_place(tool: &Tool, in_place: &InPlace<'_>) -> Result<Vec<String>, String> {
+    let facts = in_place.facts;
     let movements = tool.dir().join("movements");
     let write = |name: &str, source: &str| std::fs::write(movements.join(format!("{name}.mvt")), source).map_err(|e| format!("cannot write the program {name}: {e}"));
-    write(programs::READ_FUNCTION, &programs::read_program(plan, &ConnectLine { module: &facts.module, with: facts.connect_with.as_deref() }))?;
+    write(programs::READ_FUNCTION, &programs::read_program(in_place.plan, &ConnectLine { module: &facts.module, with: in_place.connect_with }))?;
     let mut functions = vec![programs::READ_FUNCTION.to_string()];
-    let writes = if only_reads { Vec::new() } else { programs::write_programs(&facts.writes)? };
+    let writes = if in_place.only_reads { Vec::new() } else { programs::write_programs(&facts.writes)? };
     for program in writes {
         write(&program.function, &program.source)?;
         functions.push(program.function);
@@ -109,7 +121,8 @@ async fn programs_in_place(tool: &Tool, facts: &Facts, plan: &ReadPlan, only_rea
     let checked = tool.run(&["check"], &[], Duration::from_secs(120)).await?;
     if checked.code != 0 {
         let failing: Vec<&str> = functions.iter().map(String::as_str).filter(|f| checked.out.contains(&format!("{f}.mvt:")) || checked.err.contains(&format!("{f}.mvt:"))).collect();
-        let said = format!("{}{}", checked.out, checked.err);
+        // In live mode the read program is written from the account's own catalog, so what check printed can name its tables.
+        let said = tool.detail(&format!("{}{}", checked.out, checked.err));
         return Err(match failing.as_slice() {
             [] => format!("listen-fire check failed in the kit's project:\n{said}"),
             [one] => format!("the program {one} does not check ({}):\n{said}", whose(one, facts)),
@@ -123,24 +136,41 @@ fn whose(program: &str, facts: &Facts) -> String {
     if program == programs::READ_FUNCTION { "the kit wrote it from the module's description".into() } else { format!("from {}", facts.writes.display()) }
 }
 
+/// Flags that say something only about the real system.
+fn refused_without_live(options: &KitOptions) -> Result<(), String> {
+    match options {
+        KitOptions { live: true, .. } => Ok(()),
+        KitOptions { vendor_url: Some(_), .. } => Err("--vendor-url goes with --live: it says where the real system is".into()),
+        KitOptions { connect_with: Some(_), .. } => Err("--connect-with goes with --live: it is what your own account connects with".into()),
+        KitOptions { .. } => Ok(()),
+    }
+}
+
+/// What the fake's own sign in paths are: never troubled, and in a normal run the token exchange is the one write the proxy would pass while only reading.
+fn classify_of(facts: &Facts) -> Classify {
+    Classify {
+        only_reads: facts.only_reads.clone(),
+        exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default(),
+        token_exchange: facts.oauth.as_ref().map(|o| o.token_path.clone()),
+    }
+}
+
 pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> {
-    let mut facts = facts::facts_of(module)?;
+    refused_without_live(options)?;
+    let facts = facts::facts_of(module)?;
     if options.live {
         return live(module, facts, options).await;
-    }
-    if options.vendor_url.is_some() {
-        return Err("--vendor-url goes with --live: it says where the real system is".into());
     }
     // A description the module declares stays what the fake rests on; the recorded shapes serve only where there is none.
     let recorded = if facts.description.is_none() { Shapes::read(&facts.folder)? } else { None };
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
-    let exempt = facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default();
-    let classify = Classify { only_reads: std::mem::take(&mut facts.only_reads), exempt: exempt.clone() };
+    let classify = classify_of(&facts);
+    let exempt = classify.exempt.clone();
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await?;
     let tool = Tool::in_temp_project()?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
     let plan = read_plan(&tool, module).await?;
-    let functions = programs_in_place(&tool, &facts, &plan, false).await?;
+    let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
     proxy.take();
@@ -210,7 +240,7 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
 /// Where the real system is: `--vendor-url` (it may carry a path the vendor's root lives under), else the first host the module says it reaches.
 fn vendor_origin(facts: &Facts, options: &KitOptions) -> Result<String, String> {
     if let Some(url) = &options.vendor_url {
-        return url::Url::parse(url).map(|_| url.trim_end_matches('/').to_string()).map_err(|e| format!("--vendor-url {url}: {e}"));
+        return url::Url::parse(url).map(|_| url.trim_end_matches('/').to_string()).map_err(|e| format!("--vendor-url is not an address the kit can reach ({e})"));
     }
     match facts.reaches.first() {
         Some(host) if !host.contains('*') => Ok(format!("https://{host}")),
@@ -218,15 +248,59 @@ fn vendor_origin(facts: &Facts, options: &KitOptions) -> Result<String, String> 
     }
 }
 
+/// An address as a message shows it: without the user and password it may carry.
+fn shown_address(url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else { return "the --vendor-url address".into() };
+    // Both fail only for an address that cannot carry a user, which then has none to hide.
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    let shown = parsed.to_string();
+    if url.ends_with('/') { shown } else { shown.trim_end_matches('/').to_string() }
+}
+
+/// What the live read program connects with: the fake's declared argument names something only the fake has, so a module that declares one needs the person's own.
+fn connect_argument(declared: Option<&str>, options: &KitOptions) -> Result<Option<String>, String> {
+    match (declared, &options.connect_with) {
+        (_, Some(given)) => Ok(Some(given.clone())),
+        (Some(declared), None) => Err(format!("this module connects with an argument; pass yours with --connect-with, for example --connect-with '{declared}'")),
+        (None, None) => Ok(None),
+    }
+}
+
+/// The paths the read program asks of the module's own fake, the fake's printed path prefix taken off: the only path words a live recording keeps.
+/// It runs as a normal clean run does, with the module's declared answers and none of the person's.
+async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, String> {
+    let fake = start_fake(facts, FAKE_STARTS_WITHIN).await?;
+    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await?;
+    let tool = Tool::in_temp_project()?;
+    tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
+    let plan = read_plan(&tool, module).await?;
+    programs_in_place(&tool, &InPlace { facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: true }).await?;
+    let fake_path = fake.path.clone();
+    fake.stop().await;
+    proxy.take();
+    let run = Bench { facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await;
+    if let Err(why) = &run.result {
+        return Err(format!("the read program failed against the fake, so nothing was sent to the real system: {why}"));
+    }
+    Ok(run.exchanges.iter().map(|e| description::segment_prefix_removed(&e.path, &fake_path).unwrap_or(&e.path).to_string()).collect())
+}
+
 /// `--live`: one read of the person's real account, through a proxy that passes no write on. Only the shapes of the answers are kept.
-async fn live(module: &str, mut facts: Facts, options: &KitOptions) -> Result<i32, String> {
+async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, String> {
+    let connect_with = connect_argument(facts.connect_with.as_deref(), options)?;
     let origin = vendor_origin(&facts, options)?;
-    let exempt = facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default();
-    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, Classify { only_reads: std::mem::take(&mut facts.only_reads), exempt }).await?;
+    // A module's sign in addresses are absolute (`credentials.oauth2.tokenUrl`) and live mode does not move them, so the token exchange goes straight to the vendor, never through this proxy: no write is passed on.
+    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new(), token_exchange: None };
+    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await?;
     proxy.reads_only(true);
     // The project holds the person's credential; it is removed when this ends, by an error and by Ctrl-C too.
     let tool = Tool::in_temp_project()?.withholding_output();
-    let recording = record_shapes(module, &facts, options, &proxy, &origin, &tool);
+    let account = Account { module, facts: &facts, options, proxy: &proxy, origin: &origin, tool: &tool, connect_with: connect_with.as_deref() };
+    let recording = async {
+        let known = fake_paths(module, &facts).await?;
+        record_shapes(&account, &known).await
+    };
     let (answers, count) = tokio::select! {
         recorded = recording => recorded?,
         _ = tokio::signal::ctrl_c() => return Err("stopped; the temporary project that held your credential was removed".into()),
@@ -234,18 +308,33 @@ async fn live(module: &str, mut facts: Facts, options: &KitOptions) -> Result<i3
     drop(tool);
     let written_to = facts.folder.join(shapes::FILE_NAME);
     Shapes { recorded_at: jiff::Timestamp::now().to_string(), answers }.write(&facts.folder)?;
+    let reminder = "Read the file before you commit it: its field names and path words come from your account.";
     if options.json {
         println!("{}", crate::json::Js::Obj(crate::obj! { "module" => Js::str(module), "answers" => Js::Num(count.into()), "writtenTo" => Js::str(&written_to.display().to_string()) }).to_json());
+        eprintln!("{reminder}");
     } else {
-        println!("shapes of {count} {} written to {}; no value was kept", if count == 1 { "answer" } else { "answers" }, written_to.display());
+        println!("shapes of {count} {} written to {}", if count == 1 { "answer" } else { "answers" }, written_to.display());
+        println!("{reminder}");
     }
     Ok(0)
 }
 
-async fn record_shapes(module: &str, facts: &Facts, options: &KitOptions, proxy: &Proxy, origin: &str, tool: &Tool) -> Result<(std::collections::BTreeMap<String, shapes::Shape>, usize), String> {
+/// The person's account, as live mode reaches it.
+struct Account<'a> {
+    module: &'a str,
+    facts: &'a Facts,
+    options: &'a KitOptions,
+    proxy: &'a Proxy,
+    origin: &'a str,
+    tool: &'a Tool,
+    connect_with: Option<&'a str>,
+}
+
+async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(std::collections::BTreeMap<String, shapes::Shape>, usize), String> {
+    let Account { module, facts, options, proxy, origin, tool, connect_with } = *account;
     tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
     let plan = read_plan(tool, module).await?;
-    programs_in_place(tool, facts, &plan, true).await?;
+    programs_in_place(tool, &InPlace { facts, plan: &plan, connect_with, only_reads: true }).await?;
     proxy.take();
     let ran = tool::run_program(tool, programs::READ_FUNCTION).await;
     let exchanges = proxy.take();
@@ -253,9 +342,9 @@ async fn record_shapes(module: &str, facts: &Facts, options: &KitOptions, proxy:
         return Err(format!("refused to send {refused} to the real system: --live only reads"));
     }
     let result = ran?;
-    let (answers, count) = shapes::recorded(&exchanges);
+    let (answers, count) = shapes::recorded(&exchanges, fake_paths);
     if count == 0 && exchanges.iter().any(|e| matches!(e.answer, proxy::Answered::Unreachable { .. })) {
-        return Err(format!("could not reach the vendor at {origin}"));
+        return Err(format!("could not reach the vendor at {}", shown_address(origin)));
     }
     if count == 0 {
         let seen: Vec<String> = exchanges
@@ -269,4 +358,69 @@ async fn record_shapes(module: &str, facts: &Facts, options: &KitOptions, proxy:
         return Err(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status));
     }
     Ok((answers, count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(live: bool, connect_with: Option<&str>) -> KitOptions {
+        KitOptions { json: false, live, vendor_url: None, connect_with: connect_with.map(str::to_string), settings: Vec::new() }
+    }
+
+    #[test]
+    fn a_live_run_takes_the_persons_own_connect_argument_and_never_the_fakes() {
+        let declared = Some("{ base: \"Pipeline Tracker\" }");
+        assert_eq!(
+            connect_argument(declared, &options(true, None)),
+            Err("this module connects with an argument; pass yours with --connect-with, for example --connect-with '{ base: \"Pipeline Tracker\" }'".to_string())
+        );
+        assert_eq!(connect_argument(declared, &options(true, Some("{ base: \"Mine\" }"))), Ok(Some("{ base: \"Mine\" }".to_string())));
+        assert_eq!(connect_argument(None, &options(true, None)), Ok(None));
+    }
+
+    #[test]
+    fn connect_with_and_vendor_url_are_refused_by_name_without_live() {
+        assert_eq!(refused_without_live(&options(false, Some("x"))), Err("--connect-with goes with --live: it is what your own account connects with".to_string()));
+        let with_vendor = KitOptions { vendor_url: Some("http://x".into()), ..options(false, None) };
+        assert_eq!(refused_without_live(&with_vendor), Err("--vendor-url goes with --live: it says where the real system is".to_string()));
+        assert_eq!(refused_without_live(&options(true, Some("x"))), Ok(()));
+        assert_eq!(refused_without_live(&options(false, None)), Ok(()));
+    }
+
+    #[test]
+    fn a_vendor_address_is_shown_without_its_user_and_password() {
+        assert_eq!(shown_address("https://me:pa55@api.example.com/v1"), "https://api.example.com/v1");
+        assert_eq!(shown_address("https://me@api.example.com"), "https://api.example.com");
+        assert_eq!(shown_address("http://127.0.0.1:9/v1"), "http://127.0.0.1:9/v1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_live_program_that_does_not_check_does_not_repeat_what_check_printed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("lf-kit-check-{}", uuid::Uuid::new_v4()));
+        let (module, project) = (root.join("module"), root.join("project"));
+        std::fs::create_dir_all(project.join("movements")).unwrap();
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("package.json"), r#"{ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#).unwrap();
+        let exe = root.join("check.sh");
+        std::fs::write(&exe, "#!/bin/sh\necho 'movements/kit_reads.mvt:3: no type Pipeline Tracker' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let facts = facts::facts_in("@lf/x", &module).unwrap();
+        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new() };
+        let in_place = InPlace { facts: &facts, plan: &plan, connect_with: None, only_reads: true };
+
+        let live = Tool::of(exe.clone(), project.clone()).withholding_output();
+        let said = programs_in_place(&live, &in_place).await.unwrap_err();
+        assert!(said.starts_with("the program kit_reads does not check"), "{said}");
+        assert!(!said.contains("Pipeline Tracker"), "{said}");
+        drop(live);
+
+        std::fs::create_dir_all(project.join("movements")).unwrap();
+        let normal = Tool::of(exe, project);
+        assert!(programs_in_place(&normal, &in_place).await.unwrap_err().contains("Pipeline Tracker"));
+        drop(normal);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

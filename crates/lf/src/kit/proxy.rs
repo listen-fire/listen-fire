@@ -29,6 +29,8 @@ pub struct Classify {
     pub only_reads: Vec<RequestPattern>,
     /// OAuth paths: never troubled.
     pub exempt: Vec<String>,
+    /// The one write passed on while only reading: a `POST` to exactly this path, the sign in's token exchange.
+    pub token_exchange: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -182,6 +184,10 @@ fn is_exempt(classify: &Classify, path: &str) -> bool {
     classify.exempt.iter().map(|exempt| exempt.trim_end_matches('/')).any(|exempt| !exempt.is_empty() && super::description::ends_at_segment(path, exempt))
 }
 
+fn is_token_exchange(classify: &Classify, method: &str, path: &str) -> bool {
+    method.eq_ignore_ascii_case("POST") && classify.token_exchange.as_deref().is_some_and(|token| path.trim_end_matches('/') == token.trim_end_matches('/'))
+}
+
 fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict {
     let Some(trouble) = state.trouble.clone() else { return Verdict::Pass };
     if is_exempt(&state.classify, path) {
@@ -266,7 +272,7 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
     let (write, verdict, target, refused) = {
         let mut state = state.borrow_mut();
         let write = !matches!(method.as_str(), "GET" | "HEAD") && !state.classify.only_reads.iter().any(|pattern| pattern.matches(&method, &path));
-        let refused = write && state.reads_only && !is_exempt(&state.classify, &path);
+        let refused = write && state.reads_only && !is_token_exchange(&state.classify, &method, &path);
         if refused {
             state.refused.push(format!("{method} {path}"));
         }
@@ -377,7 +383,7 @@ mod tests {
     }
 
     fn plain() -> Classify {
-        Classify { only_reads: Vec::new(), exempt: Vec::new() }
+        Classify { only_reads: Vec::new(), exempt: Vec::new(), token_exchange: None }
     }
 
     async fn proxy_to(origin: &str, classify: Classify) -> Proxy {
@@ -423,7 +429,7 @@ mod tests {
         locally(async {
             let (origin, _) = upstream().await;
             let only_reads = vec![RequestPattern { method: "POST".into(), path: "/search".into() }];
-            let proxy = proxy_to(&origin, Classify { only_reads, exempt: Vec::new() }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads, exempt: Vec::new(), token_exchange: None }).await;
             call(&proxy, "POST", "/v1/things").await.unwrap();
             call(&proxy, "POST", "/v1/search").await.unwrap();
             let exchanges = proxy.take();
@@ -437,8 +443,7 @@ mod tests {
     async fn reads_only_answers_a_write_itself_and_never_passes_it_on() {
         locally(async {
             let (origin, count) = upstream().await;
-            let exempt = vec!["/oauth/token".to_string()];
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: Vec::new(), token_exchange: Some("/oauth/token".into()) }).await;
             proxy.reads_only(true);
             let refused = call(&proxy, "POST", "/v1/things?secret=1").await.unwrap();
             assert_eq!(refused.status, 403);
@@ -450,6 +455,22 @@ mod tests {
             assert_eq!(count.load(Ordering::SeqCst), 2);
             proxy.reads_only(false);
             assert_eq!(call(&proxy, "POST", "/v1/things").await.unwrap().status, 200);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_a_post_to_exactly_the_token_path_passes_while_reading_only() {
+        locally(async {
+            let (origin, count) = upstream().await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["/oauth/token".into()], token_exchange: Some("/oauth/token".into()) }).await;
+            proxy.reads_only(true);
+            assert_eq!(call(&proxy, "DELETE", "/oauth/token").await.unwrap().status, 403);
+            assert_eq!(call(&proxy, "PUT", "/oauth/token").await.unwrap().status, 403);
+            assert_eq!(call(&proxy, "POST", "/x/oauth/token").await.unwrap().status, 403);
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
+            assert_eq!(count.load(Ordering::SeqCst), 1);
         })
         .await;
     }
@@ -569,7 +590,7 @@ mod tests {
     async fn an_exempt_path_is_never_troubled() {
         locally(async {
             let (origin, _) = upstream().await;
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["/oauth/token".into()] }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["/oauth/token".into()], token_exchange: None }).await;
             proxy.trouble(Some(Trouble::NotSignedIn));
             assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
         })
@@ -580,7 +601,7 @@ mod tests {
     async fn an_exempt_path_matches_whole_segments() {
         locally(async {
             let (origin, _) = upstream().await;
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["token".into()] }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["token".into()], token_exchange: None }).await;
             proxy.trouble(Some(Trouble::NotSignedIn));
             assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
             assert_ne!(call(&proxy, "POST", "/mytoken").await.unwrap().status, 200);
@@ -668,7 +689,7 @@ mod tests {
     async fn an_empty_exempt_entry_exempts_nothing() {
         locally(async {
             let (origin, _) = upstream().await;
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec![String::new(), "/".into()] }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec![String::new(), "/".into()], token_exchange: None }).await;
             proxy.trouble(Some(Trouble::NotSignedIn));
             assert_eq!(call(&proxy, "GET", "/a").await.unwrap().status, 401);
         })

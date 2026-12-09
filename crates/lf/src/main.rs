@@ -113,6 +113,7 @@ mod kit {
         pub json: bool,
         pub live: bool,
         pub vendor_url: Option<String>,
+        pub connect_with: Option<String>,
         pub settings: Vec<(String, String)>,
     }
 

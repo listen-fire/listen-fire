@@ -167,10 +167,33 @@ fn mismatch(shape: &Shape, value: &Value, at: &str) -> String {
     format!("{} is {}, the real system answered {}", if at.is_empty() { "the answer" } else { at }, named_value(value), named_shape(shape))
 }
 
-/// The path with each segment that holds a digit (an id) as `{}`; a version such as `v0` is not an id.
-pub fn template_of(path: &str) -> String {
-    let is_version = |segment: &str| segment.strip_prefix('v').is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.'));
-    path.split('/').map(|segment| if segment.chars().any(|c| c.is_ascii_digit()) && !is_version(segment) { "{}" } else { segment }).collect::<Vec<_>>().join("/")
+/// What stands for any one segment in a template.
+const SLOT: &str = "{}";
+
+/// The path as the shape file keeps it: a segment stays only where the fake was asked for that same word in that same place; every other segment is `{}`.
+/// The fake's words are already public in the module's repository; any other word may be the person's own (a table name, a handle, an address, an id).
+pub fn template_of(path: &str, fake_paths: &[String]) -> String {
+    let segments: Vec<&str> = path.split('/').collect();
+    let fake_asked = |at: usize, segment: &str| fake_paths.iter().map(|fake| fake.split('/').collect::<Vec<_>>()).any(|fake| fake.len() == segments.len() && fake[at] == segment);
+    segments.iter().enumerate().map(|(at, segment)| if segment.is_empty() || fake_asked(at, segment) { *segment } else { SLOT }).collect::<Vec<_>>().join("/")
+}
+
+/// The recorded shape an answer to `method path` is held to: of the templates the path fits, `{}` taking any one segment, the one with the most fixed segments.
+pub fn shape_for<'s>(shapes: &'s Shapes, method: &str, path: &str) -> Option<&'s Shape> {
+    let segments: Vec<&str> = path.split('/').collect();
+    let mut best: Option<(usize, &Shape)> = None;
+    for (key, shape) in &shapes.answers {
+        let Some((recorded_method, template)) = key.split_once(' ') else { continue };
+        let parts: Vec<&str> = template.split('/').collect();
+        if !recorded_method.eq_ignore_ascii_case(method) || parts.len() != segments.len() || !parts.iter().zip(&segments).all(|(part, segment)| *part == SLOT || part == segment) {
+            continue;
+        }
+        let fixed = parts.iter().filter(|part| **part != SLOT).count();
+        if best.is_none_or(|(most, _)| fixed > most) {
+            best = Some((fixed, shape));
+        }
+    }
+    best.map(|(_, shape)| shape)
 }
 
 /// A 2xx answer whose body is JSON; the only answers shapes are recorded from and held to.
@@ -182,13 +205,17 @@ fn json_answer(exchange: &Exchange) -> Option<Value> {
 }
 
 /// What the real system answered: each answer's shape merged into the others of its `<METHOD> <template>`, and how many answers there were.
-pub fn recorded<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>) -> (BTreeMap<String, Shape>, usize) {
+/// An answer to a write (in live mode only the sign in's token exchange could pass) is not a read of the account, so it is not recorded.
+pub fn recorded<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>, fake_paths: &[String]) -> (BTreeMap<String, Shape>, usize) {
     let mut answers: BTreeMap<String, Shape> = BTreeMap::new();
     let mut count = 0;
     for exchange in exchanges {
+        if exchange.write {
+            continue;
+        }
         let Some(value) = json_answer(exchange) else { continue };
         count += 1;
-        let key = format!("{} {}", exchange.method.to_ascii_uppercase(), template_of(&exchange.path));
+        let key = format!("{} {}", exchange.method.to_ascii_uppercase(), template_of(&exchange.path, fake_paths));
         let shape = shape_of(&value);
         let combined = match answers.remove(&key) {
             Some(seen) => merged(seen, shape),
@@ -211,8 +238,8 @@ pub fn messages_of<'e>(shapes: &Shapes, exchanges: impl IntoIterator<Item = &'e 
         let Some(value) = json_answer(exchange) else { continue };
         let method = exchange.method.to_ascii_uppercase();
         let shown = segment_prefix_removed(&exchange.path, fake_path).unwrap_or(&exchange.path);
-        let key = format!("{method} {}", template_of(shown));
-        let Some(shape) = shapes.answers.get(&key) else {
+        let key = format!("{method} {shown}");
+        let Some(shape) = shape_for(shapes, &method, shown) else {
             unchecked.insert(key);
             continue;
         };
@@ -224,7 +251,9 @@ pub fn messages_of<'e>(shapes: &Shapes, exchanges: impl IntoIterator<Item = &'e 
             }
         }
     }
-    Messages { checked, failures, could_not_check: unchecked.into_iter().map(|at| Unchecked { what: "an answer no recorded shape covers".into(), at }).collect(), error: None }
+    // Resting on shapes none of which fits is resting on nothing.
+    let error = (checked == 0).then(|| format!("none of the fake's answers matches an answer recorded from the real system ({FILE_NAME}); record them again with --live"));
+    Messages { checked, failures, could_not_check: unchecked.into_iter().map(|at| Unchecked { what: "an answer no recorded shape covers".into(), at }).collect(), error }
 }
 
 pub struct Shapes {
@@ -340,11 +369,85 @@ mod tests {
         assert_eq!(merged(Shape::Text, Shape::Text), Shape::Text);
     }
 
+    fn paths(list: &[&str]) -> Vec<String> {
+        list.iter().map(|path| path.to_string()).collect()
+    }
+
     #[test]
-    fn a_segment_with_a_digit_is_a_template_slot() {
-        assert_eq!(template_of("/v0/app1x/tbl9/rec"), "/v0/{}/{}/rec");
-        assert_eq!(template_of("/things"), "/things");
-        assert_eq!(template_of("/"), "/");
+    fn a_path_word_is_kept_only_where_the_fake_was_asked_for_it() {
+        let fake = paths(&["/v0/appFake/Things", "/v0/appFake/Things/rec1", "/people/1", "/"]);
+        assert_eq!(template_of("/v0/appFake/Things", &fake), "/v0/appFake/Things");
+        assert_eq!(template_of("/v0/appReal/Pipeline%20Tracker", &fake), "/v0/{}/{}");
+        assert_eq!(template_of("/v0/appFake/Things/recXyz", &fake), "/v0/appFake/Things/{}");
+        assert_eq!(template_of("/people/ada", &fake), "/people/{}");
+        assert_eq!(template_of("/people/ada.lovelace@example.com", &fake), "/people/{}");
+        assert_eq!(template_of("/people/57", &fake), "/people/{}");
+        assert_eq!(template_of("/people/1", &fake), "/people/1");
+        assert_eq!(template_of("/", &fake), "/");
+    }
+
+    #[test]
+    fn a_path_word_is_kept_only_in_the_place_the_fake_was_asked_for_it() {
+        let fake = paths(&["/people/me", "/teams"]);
+        assert_eq!(template_of("/me/people", &fake), "/{}/{}");
+        assert_eq!(template_of("/teams/people", &fake), "/{}/{}");
+        assert_eq!(template_of("/people/me", &fake), "/people/me");
+    }
+
+    fn recorded_shapes(answers: &[(&str, Shape)]) -> Shapes {
+        Shapes { recorded_at: "2026-12-09T10:00:00Z".into(), answers: answers.iter().map(|(key, shape)| (key.to_string(), shape.clone())).collect() }
+    }
+
+    #[test]
+    fn an_answer_takes_the_shape_of_the_template_with_the_most_fixed_segments() {
+        let shapes = recorded_shapes(&[("GET /people/{}", Shape::Text), ("GET /people/me", Shape::Number), ("GET /{}/{}", Shape::Boolean), ("POST /people/{}", Shape::Null)]);
+        assert_eq!(shape_for(&shapes, "GET", "/people/me"), Some(&Shape::Number));
+        assert_eq!(shape_for(&shapes, "GET", "/people/7"), Some(&Shape::Text));
+        assert_eq!(shape_for(&shapes, "GET", "/things/7"), Some(&Shape::Boolean));
+        assert_eq!(shape_for(&shapes, "POST", "/people/7"), Some(&Shape::Null));
+        assert_eq!(shape_for(&shapes, "GET", "/people"), None);
+        assert_eq!(shape_for(&shapes, "DELETE", "/people/7"), None);
+        assert_eq!(shape_for(&shapes, "GET", "/people/7/teams"), None);
+    }
+
+    fn answered(method: &str, path: &str, write: bool, body: &str) -> Exchange {
+        let at = std::time::Instant::now();
+        Exchange {
+            method: method.into(),
+            path: path.into(),
+            query: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            write,
+            sent_at: at,
+            answer: Answered::Passed { status: 200, headers: Vec::new(), body: body.as_bytes().to_vec(), at },
+        }
+    }
+
+    #[test]
+    fn a_recording_keeps_no_path_word_the_fake_was_not_asked_for_and_no_answer_to_a_write() {
+        let exchanges = [
+            answered("GET", "/v0/appReal/Pipeline%20Tracker", false, r#"{"records":[{"id":"rec1","fields":{}}]}"#),
+            answered("GET", "/v0/appReal/Hiring", false, r#"{"records":[],"offset":"x"}"#),
+            answered("POST", "/oauth/token", true, r#"{"access_token":"t","refresh_token":"r"}"#),
+        ];
+        let (answers, count) = recorded(&exchanges, &paths(&["/v0/appFake/Things"]));
+        assert_eq!(count, 2);
+        assert_eq!(answers.keys().collect::<Vec<_>>(), vec!["GET /v0/{}/{}"]);
+        let Some(Shape::Fields(fields)) = answers.get("GET /v0/{}/{}") else { panic!("{answers:?}") };
+        assert_eq!(fields.keys().collect::<Vec<_>>(), vec!["offset", "records"]);
+    }
+
+    #[test]
+    fn a_fake_none_of_whose_answers_matches_a_recorded_template_fails() {
+        let shapes = recorded_shapes(&[("GET /people/{}", shape_of(&json!({ "data": { "id": "1" } })))]);
+        let unmatched = [answered("GET", "/v1/things", false, r#"{"data":[]}"#)];
+        let messages = messages_of(&shapes, &unmatched, "/v1", &[]);
+        assert_eq!(messages.checked, 0);
+        assert_eq!(messages.error.as_deref(), Some("none of the fake's answers matches an answer recorded from the real system (kit-shapes.json); record them again with --live"));
+        let matched = [answered("GET", "/v1/things", false, r#"{"data":[]}"#), answered("GET", "/v1/people/2", false, r#"{"data":{"id":"2"}}"#)];
+        let messages = messages_of(&shapes, &matched, "/v1", &[]);
+        assert_eq!((messages.checked, messages.error), (1, None));
     }
 
     #[test]

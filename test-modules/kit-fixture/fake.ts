@@ -2,7 +2,8 @@
 //   node --require tsx/cjs fake.ts [port]
 // Prints `listening http://127.0.0.1:<port>/v1` once it answers. Set
 // KIT_FIXTURE_FAKE_FAULT=extra-field to make every thing it answers carry a
-// field the vendor's description does not list.
+// field the vendor's description does not list. Set KIT_FIXTURE_FAKE_IDS=words to
+// give its records words for ids (`ada`, `anvil`), as a real account's names can be.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
@@ -17,17 +18,21 @@ interface Thing {
   owner_id: string | null;
 }
 
+const words = process.env['KIT_FIXTURE_FAKE_IDS'] === 'words';
+const ada = words ? 'ada' : '1';
+const grace = words ? 'grace' : '2';
+
 const people = [
-  { id: '1', name: 'Ada' },
-  { id: '2', name: 'Grace' },
+  { id: ada, name: 'Ada' },
+  { id: grace, name: 'Grace' },
 ];
 
 const things: Thing[] = [
-  { id: '1', name: 'Anvil', size: 5, status: 'active', owner_id: '1' },
-  { id: '2', name: 'Bellows', size: 3, status: 'active', owner_id: '1' },
-  { id: '3', name: 'Chisel', size: 1, status: 'active', owner_id: '2' },
-  { id: '4', name: 'Drill', size: 2, status: 'active', owner_id: null },
-  { id: '5', name: 'Ember', size: 4, status: 'active', owner_id: '2' },
+  { id: words ? 'anvil' : '1', name: 'Anvil', size: 5, status: 'active', owner_id: ada },
+  { id: words ? 'bellows' : '2', name: 'Bellows', size: 3, status: 'active', owner_id: ada },
+  { id: words ? 'chisel' : '3', name: 'Chisel', size: 1, status: 'active', owner_id: grace },
+  { id: words ? 'drill' : '4', name: 'Drill', size: 2, status: 'active', owner_id: null },
+  { id: words ? 'ember' : '5', name: 'Ember', size: 4, status: 'active', owner_id: grace },
 ];
 
 let nextId = 1000;

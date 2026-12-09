@@ -188,7 +188,7 @@ This runs the module test kit and prints its report, the same document it writes
 
 ## `listen-fire modules test <module> --live --json`
 
-This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` rests on that file when the module declares no description of the vendor.
+This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` rests on that file when the module declares no description of the vendor. Only the JSON goes to stdout: the questions about your account, and the reminder to read the file before you commit it, go to stderr.
 
 ## `listen-fire credential list --json`
 

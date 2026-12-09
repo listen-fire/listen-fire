@@ -42,7 +42,7 @@ pub struct DescriptionFacts {
     pub sha256: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestPattern {
     pub method: String,
     pub path: String,

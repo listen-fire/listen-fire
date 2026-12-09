@@ -39,27 +39,39 @@ impl Ran {
 
 const WITHHELD: &str = "(not shown: with --live it could hold what the real account answered)";
 
-/// A command line as an error shows it: the client secret is not shown.
-fn shown<S: AsRef<str>>(args: &[S]) -> String {
-    let mut hide_next = false;
+/// A command line as an error shows it: the client secret is not shown, and in live mode neither is the value of a setting or the connect argument, which describe the person's account.
+fn shown<S: AsRef<str>>(args: &[S], live: bool) -> String {
+    let mut hide_next: Option<fn(&str) -> String> = None;
+    let hidden = |_: &str| "<hidden>".to_string();
+    let setting_hidden = |value: &str| value.split_once('=').map_or_else(|| "<hidden>".to_string(), |(name, _)| format!("{name}=<hidden>"));
     let words: Vec<String> = args
         .iter()
         .map(|arg| {
             let arg = arg.as_ref();
-            if std::mem::take(&mut hide_next) {
-                return "<hidden>".to_string();
+            if let Some(hide) = hide_next.take() {
+                return hide(arg);
             }
             match arg {
-                "--client-secret" => {
-                    hide_next = true;
-                    arg.to_string()
-                }
-                _ if arg.starts_with("--client-secret=") => "--client-secret=<hidden>".to_string(),
-                _ => arg.to_string(),
+                "--client-secret" => hide_next = Some(hidden),
+                "--connect-with" if live => hide_next = Some(hidden),
+                "--setting" if live => hide_next = Some(setting_hidden),
+                _ if arg.starts_with("--client-secret=") => return "--client-secret=<hidden>".to_string(),
+                _ if live && arg.starts_with("--connect-with=") => return "--connect-with=<hidden>".to_string(),
+                _ if live && arg.starts_with("--setting=") => return format!("--setting={}", setting_hidden(&arg["--setting=".len()..])),
+                _ => {}
             }
+            arg.to_string()
         })
         .collect();
     words.join(" ")
+}
+
+/// The project will hold the person's credential in live mode: it is readable by its owner only from the moment it exists, and never a folder someone made beforehand.
+fn private_folder(dir: &std::path::Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))
 }
 
 impl Drop for Tool {
@@ -79,11 +91,14 @@ impl Tool {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this listen-fire: {e}"))?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let dir = std::env::temp_dir().join(format!("lf-kit-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-        // The project will hold the person's credential in live mode: nobody else on the machine reads it.
-        #[cfg(unix)]
-        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| format!("cannot protect {}: {e}", dir.display()))?;
+        private_folder(&dir)?;
         Ok(Tool { exe, dir, withholding: false })
+    }
+
+    /// Another program in place of this binary, in `dir`, which the tool then owns.
+    #[cfg(test)]
+    pub fn of(exe: PathBuf, dir: PathBuf) -> Tool {
+        Tool { exe, dir, withholding: false }
     }
 
     /// For `--live`: no error text repeats what a command printed.
@@ -105,10 +120,24 @@ impl Tool {
         &self.dir
     }
 
+    /// Its own secrets file, never the person's `~/.config/lf/secrets.yaml`: a credential added here goes when the folder goes.
+    fn secrets_file(&self) -> PathBuf {
+        self.dir.join(".lf").join("secrets.yaml")
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.exe);
-        command.args(args).current_dir(&self.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         command
+    }
+
+    /// `init`, and the secrets file every later command is pointed at.
+    async fn init(&self) -> Result<(), String> {
+        self.must(&["init"], &[]).await?;
+        let _ = std::fs::remove_file(self.dir.join("movements/hello.mvt"));
+        let secrets = self.secrets_file();
+        std::fs::create_dir_all(self.dir.join(".lf")).map_err(|e| format!("cannot make {}: {e}", self.dir.join(".lf").display()))?;
+        crate::secret_stores::write_staged(&secrets, "secrets", "# The module test kit's own; removed with its project.\n")
     }
 
     /// `listen-fire <args>` with `answers` on stdin, one per line; killed past `limit`.
@@ -128,22 +157,23 @@ impl Tool {
             let status = child.wait().await.map_err(|e| e.to_string())?;
             Ok::<_, String>(Ran { code: status.code().unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err: String::from_utf8_lossy(&err).into_owned() })
         };
-        tokio::time::timeout(limit, finished).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish within {} s", shown(args), limit.as_secs())))
+        tokio::time::timeout(limit, finished).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish within {} s", shown(args, self.withholding), limit.as_secs())))
     }
 
     /// `listen-fire <args>` on the person's own terminal: it asks its questions and gets their answers, and the kit captures nothing it prints.
     async fn attached(&self, args: &[&str]) -> Result<(), String> {
         let mut command = Command::new(&self.exe);
-        command.args(args).current_dir(&self.dir).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        // Its prompts go to the terminal by way of stderr: the kit's stdout carries only the kit's own result, which `--json` makes a document.
+        command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).stdin(Stdio::inherit()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
         let status = spawned(&mut command)?.wait().await.map_err(|e| e.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args), status.code().unwrap_or(-1))) }
+        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args, self.withholding), status.code().unwrap_or(-1))) }
     }
 
     /// `run` that must exit 0.
     async fn must(&self, args: &[&str], answers: &[String]) -> Result<Ran, String> {
         let ran = self.run(args, answers, SET_UP_LIMIT).await?;
         if ran.code != 0 {
-            return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args), ran.code, self.said(&ran)));
+            return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args, self.withholding), ran.code, self.said(&ran)));
         }
         Ok(ran)
     }
@@ -160,8 +190,7 @@ pub struct Setup<'a> {
 /// A project with the module connected to `base_url` and the credential `kit_test` added.
 pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), String> {
     let facts = setup.facts;
-    tool.must(&["init"], &[]).await?;
-    let _ = std::fs::remove_file(tool.dir.join("movements/hello.mvt"));
+    tool.init().await?;
 
     let mut settings: Vec<(String, String)> = facts.settings.clone();
     for (name, value) in setup.settings {
@@ -213,8 +242,7 @@ pub struct LiveSetup<'a> {
 
 /// A project with the module connected to `base_url` and the credential `kit_test` added, the person answering every question about their own account.
 pub async fn set_up_live(tool: &Tool, setup: &LiveSetup<'_>) -> Result<(), String> {
-    tool.must(&["init"], &[]).await?;
-    let _ = std::fs::remove_file(tool.dir.join("movements/hello.mvt"));
+    tool.init().await?;
 
     let mut connect: Vec<String> = vec!["connect".into(), setup.facts.module.clone(), "--base-url".into(), setup.base_url.clone()];
     for (name, value) in setup.settings {
@@ -281,15 +309,20 @@ async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: 
             said.push(line);
         }
         let status = child.wait().await.map_err(|e| e.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed:\n{}", shown(args), tool.detail(&said.join("\n")))) }
+        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed:\n{}", shown(args, tool.withholding), tool.detail(&said.join("\n")))) }
     };
-    tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", shown(args), SET_UP_LIMIT.as_secs())))
+    tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", shown(args, tool.withholding), SET_UP_LIMIT.as_secs())))
 }
 
-/// `run <function> --record values --json`, then `runs show <runId> --json`.
+/// A live run needs only the messages the proxy saw, so the real answers' values never reach the run store.
+fn run_arguments(function: &str, live: bool) -> Vec<&str> {
+    if live { vec!["run", function, "--json"] } else { vec!["run", function, "--record", "values", "--json"] }
+}
+
+/// `run <function> --json` (with `--record values` but in live mode), then `runs show <runId> --json`.
 pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, String> {
     let started = Instant::now();
-    let ran = tool.run(&["run", function, "--record", "values", "--json"], &[], RUN_LIMIT).await?;
+    let ran = tool.run(&run_arguments(function, tool.withholding), &[], RUN_LIMIT).await?;
     let took = started.elapsed();
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run {function} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
@@ -324,10 +357,35 @@ mod tests {
     #[test]
     fn an_error_that_shows_the_command_line_hides_the_client_secret() {
         let args = ["connect", "@lf/x", "--client-id", "the-id", "--client-secret", "sssh-value", "--redirect-port", "0"];
-        let said = shown(&args);
+        let said = shown(&args, false);
         assert_eq!(said, "connect @lf/x --client-id the-id --client-secret <hidden> --redirect-port 0");
         assert!(!said.contains("sssh-value"));
-        assert_eq!(shown(&["connect".to_string(), "--client-secret=abc".to_string()]), "connect --client-secret=<hidden>");
-        assert_eq!(shown(&["--client-secret"]), "--client-secret");
+        assert_eq!(shown(&["connect".to_string(), "--client-secret=abc".to_string()], false), "connect --client-secret=<hidden>");
+        assert_eq!(shown(&["--client-secret"], false), "--client-secret");
+    }
+
+    #[test]
+    fn a_live_error_that_shows_the_command_line_hides_each_setting_and_connect_argument() {
+        let args = ["connect", "@lf/x", "--setting", "base=appReal", "--setting=table=Hiring", "--connect-with", "{ base: \"Pipeline Tracker\" }", "--base-url", "http://127.0.0.1:9"];
+        assert_eq!(shown(&args, true), "connect @lf/x --setting base=<hidden> --setting=table=<hidden> --connect-with <hidden> --base-url http://127.0.0.1:9");
+        assert_eq!(shown(&["connect", "--setting", "fault=x"], false), "connect --setting fault=x");
+    }
+
+    #[test]
+    fn a_live_program_run_records_no_values() {
+        assert_eq!(run_arguments("kit_reads", true), vec!["run", "kit_reads", "--json"]);
+        assert_eq!(run_arguments("kit_reads", false), vec!["run", "kit_reads", "--record", "values", "--json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_project_folder_is_made_private_and_never_one_that_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lf-kit-private-{}", uuid::Uuid::new_v4()));
+        private_folder(&dir).unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        let again = private_folder(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(again.is_err(), "a folder that already exists was taken");
     }
 }
