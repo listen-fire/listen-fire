@@ -268,8 +268,41 @@ fn descend<'p>(text: &Text<'p>, entry: Function, state: &Js) -> Option<Position<
             _ => return None,
         }
     }
-    let deeper_callees = frames[next_frame.min(frames.len())..].iter().filter(|f| text_of(f, "kind") == Some("call")).filter_map(|f| text_of(f, "callee").map(String::from)).collect();
+    let mut deeper_callees = Vec::new();
+    for frame in &frames[next_frame.min(frames.len())..] {
+        match text_of(frame, "kind")? {
+            "call" => deeper_callees.extend(text_of(frame, "callee").map(String::from)),
+            "member" | "arm" => {}
+            _ => return None,
+        }
+    }
     Some(Position { levels, holding, deeper_callees })
+}
+
+/// Whether a statement executes once, in order, so that one the run is
+/// past has run and will not run again. A declaration does not: entering a
+/// body (a resume does it again) hoists a `node` for the whole body, and a
+/// function or type names something code reads whenever it is reached.
+fn runs_once(statement: &Statement) -> bool {
+    match statement {
+        Statement::Import(_) | Statement::Shape(_) | Statement::Type(_) | Statement::Movement(_) | Statement::Listen(_) => false,
+        Statement::Assign(_)
+        | Statement::Write(_)
+        | Statement::Match(_)
+        | Statement::Call(_)
+        | Statement::Fire(_)
+        | Statement::Block(_)
+        | Statement::Link(_)
+        | Statement::Unlink(_)
+        | Statement::Delete(_)
+        | Statement::Refresh(_)
+        | Statement::If(_)
+        | Statement::Await(_)
+        | Statement::Combinator(_)
+        | Statement::Collection(_)
+        | Statement::Return(_)
+        | Statement::Error(_) => true,
+    }
 }
 
 fn body_of<'p>(text: &Text<'p>, function: &Function) -> Option<&'p [Statement]> {
@@ -333,17 +366,31 @@ fn held_code(text: &Text<'_>, value: &Js, held: &mut Held) -> Option<()> {
                     }
                 }
                 Some("movement") => held.functions.push(function_of(text, value)?),
+                // A node declared in a body: its fields shape writes after a resume.
+                Some("localShape") => held_place(text, place("declaration")?, held)?,
                 _ => {}
             }
-            // A function bound by its own name is its file's declaration of
-            // it (a file's scope binds each it declares), which code calls
-            // only by naming it.
-            let declares = |name: &str, child: &Js| text_of(child, "kind") == Some("movement") && text_of(child, "name") == Some(name);
-            object.entries().iter().filter(|(name, child)| !declares(name, child)).try_for_each(|(_, child)| held_code(text, child, held))
+            object.entries().iter().try_for_each(|(name, child)| match (name.as_str(), child) {
+                ("scopeChain", Js::Array(chain)) => chain.items().iter().enumerate().try_for_each(|(depth, scope)| if depth == 0 { file_scope_code(text, scope, held) } else { held_code(text, scope, held) }),
+                _ => held_code(text, child, held),
+            })
         }
         Js::Array(list) => list.items().iter().try_for_each(|child| held_code(text, child, held)),
         _ => Some(()),
     }
+}
+
+/// The scope a chain starts from, which binds each function its file
+/// declares by that name: code calls such a function only by naming it, so
+/// the binding holds nothing. Anywhere else a function bound by its own name
+/// is held.
+fn file_scope_code(text: &Text<'_>, scope: &Js, held: &mut Held) -> Option<()> {
+    let Js::Object(object) = scope else { return held_code(text, scope, held) };
+    let declares = |name: &str, child: &Js| text_of(child, "kind") == Some("movement") && text_of(child, "name") == Some(name);
+    object.entries().iter().try_for_each(|(key, child)| match (key.as_str(), child) {
+        ("bindings", Js::Object(bindings)) => bindings.entries().iter().filter(|(name, binding)| !declares(name, binding)).try_for_each(|(_, binding)| held_code(text, binding, held)),
+        _ => held_code(text, child, held),
+    })
 }
 
 /// A code place (`/statements/2/body/0/value/closure`, `@lib~1x/…`): a
@@ -489,7 +536,10 @@ fn analyse(text: &Text<'_>, parked: &Parked<'_>) -> Option<StillRuns> {
         }
     }
     for level in &position.levels {
-        for index in level.index..level.statements.len() {
+        for (index, statement) in level.statements.iter().enumerate() {
+            if index < level.index && runs_once(statement) {
+                continue;
+            }
             let path = format!("{}/{index}", level.body);
             let node = text.node(&level.file, &path)?;
             let mut found = Found::default();
@@ -544,9 +594,9 @@ fn analyse(text: &Text<'_>, parked: &Parked<'_>) -> Option<StillRuns> {
 
     let mut past: Vec<Region> = Vec::new();
     for level in &position.levels {
-        for index in 0..level.index {
+        for (index, statement) in level.statements[..level.index].iter().enumerate() {
             let path = format!("{}/{index}", level.body);
-            if !runs_whole(&level.file, &path) {
+            if runs_once(statement) && !runs_whole(&level.file, &path) {
                 past.push((level.file.clone(), path));
             }
         }
@@ -877,5 +927,75 @@ mod tests {
         let still = written(&source, state).still_runs();
         assert_eq!(still.past, vec![]);
         assert!(still.names.contains("helper") && still.names.contains("b"), "{:?}", still.names);
+    }
+
+    #[test]
+    fn a_node_declared_in_a_body_before_the_wait_is_not_past() {
+        // Entering the body (and every resume) hoists the declaration, and
+        // the field shape it names writes after the resume.
+        let run = parked(&program("function m(msg: <inbox-[:message]->>) {\n  node N {\n    body: <text>\n  }\n  a = 1\n  await sleep(1h)\n  w = write N { body: \"x\" }\n}\n"), &[]);
+        let past = run.still_runs().past;
+        assert_eq!(past, vec![root(7, 3)]);
+    }
+
+    #[test]
+    fn a_function_declared_in_a_body_is_not_past() {
+        // The engine refuses such a program today, so the state is written.
+        let source = program("function m(msg: <inbox-[:message]->>) {\n  function inner(x: <number>) {\n    return x\n  }\n  a = 1\n  await sleep(1h)\n}\n");
+        let state = json!({ "version": 4, "address": "s2", "bindingName": null, "scopeChain": [{ "bindings": {} }] });
+        let past = written(&source, state).still_runs().past;
+        assert_eq!(past, vec![root(7, 3)]);
+    }
+
+    #[test]
+    fn a_closure_captured_by_a_held_closure_is_live() {
+        let run = parked(&program("function m(msg: <inbox-[:message]->>) {\n  g = (x: <number>) => {\n    return x\n  }\n  f = (x: <number>) => {\n    return g(x)\n  }\n  await sleep(1h)\n  b = f(1)\n}\n"), &[]);
+        let still = run.still_runs();
+        assert_eq!(still.past, vec![root(4, 3), root(7, 3)]);
+        assert_eq!(still.live_closures, vec![root(4, 7), root(7, 7)]);
+    }
+
+    #[test]
+    fn a_function_imported_under_an_alias_is_never_past() {
+        let source = format!("{HEAD}import {{ helper as h }} from \"lib/tools\"\nfunction m(msg: <inbox-[:message]->>) {{\n  a = h(1)\n  await sleep(1h)\n  c = a\n}}\n{LISTEN}");
+        let past = parked(&source, &[("lib/tools", TOOLS)]).still_runs().past;
+        assert_eq!(past, vec![root(5, 3)]);
+    }
+
+    #[test]
+    fn a_run_that_starts_in_a_library_function_has_its_earlier_statements_past() {
+        let source = format!("{HEAD}import {{ m }} from \"lib/m\"\n");
+        let library = format!("{HEAD}export function m(msg: <inbox-[:message]->>) {{\n  a = 1\n  await sleep(1h)\n  c = a\n}}\n");
+        let past = parked(&source, &[("lib/m", &library)]).still_runs().past;
+        assert_eq!(past, vec![in_library("lib/m", 4, 3)]);
+    }
+
+    #[test]
+    fn a_wait_inside_an_if_inside_a_called_function_makes_the_earlier_statements_past() {
+        let run = parked(&program("function waits(x: <number>) {\n  y = x\n  if (x > 0) {\n    z = 1\n    await sleep(1h)\n  }\n  return y\n}\nfunction m(msg: <inbox-[:message]->>) {\n  a = 1\n  b = waits(a)\n  c = b\n}\n"), &[]);
+        assert_eq!(run.address, "s1.c0.s1.b0.s1");
+        let past = run.still_runs().past;
+        assert!(past.contains(&root(4, 3)) && past.contains(&root(6, 5)) && past.contains(&root(12, 3)), "{past:?}");
+        assert!(!past.contains(&root(9, 3)) && !past.contains(&root(13, 3)), "{past:?}");
+    }
+
+    #[test]
+    fn an_unknown_frame_after_the_descent_stops_means_everything_can_still_run() {
+        let source = program("function m(msg: <inbox-[:message]->>) {\n  a = 1\n  inbox-[n:message]-> {\n    b = n\n    await sleep(1h)\n  }\n}\n");
+        let state = json!({ "version": 4, "address": "s1.i0.s1", "bindingName": null, "scopeChain": [{ "bindings": {} }], "frames": [{ "kind": "unknown" }] });
+        let still = written(&source, state).still_runs();
+        assert_eq!(still.past, vec![]);
+        assert!(still.names.contains("a") && still.names.contains("b"), "{:?}", still.names);
+    }
+
+    #[test]
+    fn a_function_held_under_its_own_name_outside_file_scope_counts_as_held() {
+        let source = program("function helper(x: <number>) {\n  return x\n}\nfunction m(msg: <inbox-[:message]->>) {\n  a = 1\n  await sleep(1h)\n}\n");
+        let held = json!({ "kind": "movement", "name": "helper" });
+        let state = |chain: Json| json!({ "version": 4, "address": "s1", "bindingName": null, "scopeChain": chain });
+        let in_file_scope = written(&source, state(json!([{ "bindings": { "helper": held.clone() } }]))).still_runs().past;
+        assert_eq!(in_file_scope, vec![root(3, 1), root(7, 3)]);
+        let in_a_body_scope = written(&source, state(json!([{ "bindings": {} }, { "bindings": { "helper": held } }]))).still_runs().past;
+        assert_eq!(in_a_body_scope, vec![root(7, 3)]);
     }
 }
