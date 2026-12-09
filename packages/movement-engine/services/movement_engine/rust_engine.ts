@@ -28,7 +28,7 @@ import type { SettleRaceInput } from 'engine-contracts';
 import type { RunContext } from './segment_context';
 import { serve, type RouteContext } from './rust_host';
 import { recordRunEngine, rustRunStats } from './rust_stats';
-import { filesInParkState, REFUSED, RustShimError, WireOut, plainJson, record, string } from './rust_wire';
+import { filesInFireArgs, filesInParkState, REFUSED, RustShimError, WireOut, plainJson, record, string } from './rust_wire';
 
 export { RustShimError, plainJson } from './rust_wire';
 
@@ -468,6 +468,10 @@ function segmentInput(
   // The answer a step-past resume binds is data, as the event is.
   const answer = resume?.answer !== undefined ? wire.value(resume.answer) : undefined;
   if (answer === REFUSED) return undefined;
+  // A fired run's arguments are handed on every entry, as its event is, each
+  // file made in this entry's file table.
+  const args = input.args !== undefined ? filesInFireArgs(input.args).map((arg) => wire.value(arg)) : undefined;
+  if (args?.includes(REFUSED) === true) return undefined;
   const resumed =
     resume === undefined
       ? undefined
@@ -499,6 +503,7 @@ function segmentInput(
       languageVersion: context.languageVersion,
       ...(input.movementName !== undefined ? { movementName: input.movementName } : {}),
       event,
+      ...(args !== undefined ? { args } : {}),
       // The segment the run host opened: every host request names it.
       segmentId: context.segmentId,
       ...(input.credentialIds !== undefined ? { credentialIds: input.credentialIds } : {}),

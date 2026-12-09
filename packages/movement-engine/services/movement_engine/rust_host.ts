@@ -547,10 +547,10 @@ const ROUTES: Record<string, Route> = {
     return (await sources.load({ hash: string(request.hash, 'park.sources.load hash'), segmentId: segmentOf(request) })) ?? {};
   },
   /** A new run of a top level function (`fire`): answered the run it
-   *  started, or why it started none. The arguments are saved descriptors
-   *  the new run is handed as they are, never read here. Asked only of a
-   *  host that serves it. */
-  async 'runs.fire'(request, { host }) {
+   *  started, or why it started none. The arguments are saved descriptors,
+   *  read off the wire as a park state is and never looked into here. Asked
+   *  only of a host that serves it. */
+  async 'runs.fire'(request, { host, wire }) {
     const runs = host.runs;
     if (runs === undefined) throw notServed('runs.fire');
     if (!Array.isArray(request.args)) throw new RustShimError('runs.fire args is a list');
@@ -559,7 +559,8 @@ const ROUTES: Record<string, Route> = {
       file: request.file === null ? null : string(request.file, 'runs.fire file'),
       function: string(request.function, 'runs.fire function'),
       imported: request.imported,
-      args: request.args,
+      // Kept as a park state is: a file as its descriptor, not this segment's handle.
+      args: request.args.map((arg: unknown) => wire.read(arg)),
       key: string(request.key, 'runs.fire key'),
       segmentId: segmentOf(request),
     });

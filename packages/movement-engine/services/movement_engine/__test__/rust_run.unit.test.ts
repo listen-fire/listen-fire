@@ -21,6 +21,7 @@ import { containerAssociation } from '../../translation_graph/adapter';
 import { makeStablePosition, positionData } from 'engine-contracts/catalog';
 import { openRunContext } from '../segment_context';
 import { credentialIdsFor, makeTestHost, endedInRust, type TestHostOverrides } from '../test_host';
+import type { FireRequest } from '../host';
 import { AdapterCallFailed } from '../host_adapter';
 import { MovementRunFailed, runFailureCause, runMovement, type RunMovementInput } from '../../../public/movement-engine';
 import { MovementEngineError, isCheckFailure } from '../errors';
@@ -139,6 +140,8 @@ interface Case {
   /** What the trace records; absent, today's trace (the cases that pin it
    *  pass none). */
   recording?: Recording;
+  /** A run a fire started: its arguments, as the fire's request carried them. */
+  args?: unknown[];
 }
 
 /** One run: what it returned or threw, what the adapters were asked, what
@@ -157,6 +160,7 @@ async function runOn(c: Case) {
     ...(c.movementName !== undefined ? { movementName: c.movementName } : {}),
     ...(c.firedAt !== undefined ? { firedAt: c.firedAt } : {}),
     ...(c.recording !== undefined ? { recording: c.recording } : {}),
+    ...(c.args !== undefined ? { args: c.args } : {}),
     host: makeTestHost({
       adapters: {
         resolve: (request) => {
@@ -668,6 +672,32 @@ describe('a helper the entry calls', () => {
       movementName: 'm',
     });
     expect(result?.movementName).toBe('m');
+  });
+});
+
+describe('a run a fire started', () => {
+  const FIRES = [
+    'function m(msg: <inbox-[:message]->>) {',
+    '  fire pair(msg, "left")',
+    '}',
+    'function pair(e: <inbox-[:message]->>, side: <text>) {',
+    '  line = "${side} ${e.`subject`}"',
+    '}',
+  ].join('\n');
+
+  it('a run started from arguments reads them', async () => {
+    const fires: FireRequest[] = [];
+    const firing = await runOn({ source: FIRES, event: webhook({ subject: 'Acme' }), movementName: 'm', host: () => ({ fires }) });
+    expect(firing.error).toBeUndefined();
+    expect(fires).toHaveLength(1);
+    const [fired] = fires;
+    if (fired === undefined) throw new Error('the run fired once');
+    expect(fired).toMatchObject({ file: null, function: 'pair', imported: false });
+
+    // The fired run's event is never read: it is started by its arguments.
+    const started = await runOn({ source: FIRES, event: webhook({ subject: 'Not this' }), movementName: 'pair', args: fired.args, recording: { level: 'values' } });
+    expect(started.error).toBeUndefined();
+    expect(started.result?.trace).toContainEqual(expect.objectContaining({ kind: 'assign', name: 'line', value: { value: 'left Acme' } }));
   });
 });
 

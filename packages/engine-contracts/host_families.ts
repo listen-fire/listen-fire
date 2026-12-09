@@ -265,8 +265,8 @@ export interface HostIds {
 /** A `fire`: a new run of a top level function, on the current text of the
  *  file that declares it. `file` is that file as an import names it, null
  *  for the run's own root file; `function` the name the file declares it by;
- *  `args` one saved descriptor per parameter in declared order, on the eval
- *  wire as a park state is, to hand the new run as its `args` untouched;
+ *  `args` one saved descriptor per parameter in declared order, kept as a
+ *  park state is (a file as its descriptor), to hand the new run as its `args`;
  *  `key` the fire's address (`s1.i0.s2`), the same each time one statement
  *  fires in one place. The run asking does not wait for the run. */
 export interface FireRequest {

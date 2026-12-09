@@ -27,10 +27,11 @@ export interface RunInput {
   /**
    * A run a `fire` started, rather than an event: the arguments its
    * function's parameters bind, in their declared order, each the descriptor
-   * a park writes of a value (park-state.md), on the eval wire as a park
-   * state is. Passed on every entry of the run, as `event` is. Absent ⇒ the
+   * a park writes of a value (park-state.md), kept as a park state is (a
+   * file as its descriptor; the shim makes it in each entry's file table).
+   * Passed on every entry of the run, as `event` is. Absent ⇒ the
    * run is started by `event`, whose function takes exactly one parameter.
-   * (The Rust engine.) Typed as the eval wire's other values are: hosts
+   * (The Rust engine.) Typed as a park state's values are: hosts keep and
    * forward them and never read them.
    */
   args?: unknown[];
