@@ -753,7 +753,9 @@ fn resume_check(input: &SegmentInput, state: &Json, root: &ast::Program, catalog
             kept.push(written);
         }
     }
-    // A place whose end is not known holds everything after it.
+    // A guard: `still_runs` gives every past place an end today, but a place
+    // an analysis ever returns without one holds everything after its start,
+    // which checks more.
     let makes_live = |place: &Place| {
         let end = still.past_ends.get(place);
         made_live.iter().any(|(file, at)| *file == place.file && place.at <= *at && end.is_none_or(|end| at <= end))
@@ -813,7 +815,7 @@ fn native_check(program: &ast::Program, catalog: &CatalogSnapshot, check: &Resum
     if !blocking.is_empty() {
         let mut lines: Vec<String> = blocking.iter().map(|d| format!("  {} (line {}): {}", d.code, d.span.start.line, d.message)).collect();
         if let ResumeCheck::Whole { unsaved } = check {
-            lines.extend(unsaved.iter().map(|name| format!("the whole text was checked, because the run holds `{name}` and its type could not be saved")));
+            lines.extend(unsaved.iter().map(|name| format!("  the whole text was checked, because the run holds `{name}` and its type could not be saved")));
         }
         return Err(Stop::Thrown(Failure::engine("MOVENG_CHECK", format!("the movement program failed checking:\n{}", lines.join("\n")))));
     }

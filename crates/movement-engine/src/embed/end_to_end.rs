@@ -3373,7 +3373,11 @@ mod relaxed {
     }
 
     fn park(source: &str, libraries: &[(&str, &str)]) -> (ParkedState, World, Parks) {
-        let old = staged_input(source, OLD, libraries);
+        park_under(source, libraries, OLD)
+    }
+
+    fn park_under(source: &str, libraries: &[(&str, &str)], options: &str) -> (ParkedState, World, Parks) {
+        let old = staged_input(source, options, libraries);
         let problems: Vec<Problem> = check(source, &old.catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
         assert_eq!(problems, vec![], "the program checks under the old stages");
         let (mut world, mut parks) = (World::default(), Parks::default());
@@ -3384,7 +3388,11 @@ mod relaxed {
     }
 
     fn resume_new(source: &str, libraries: &[(&str, &str)], state: &ParkedState, world: &mut World, parks: &mut Parks, dry_run: bool) -> Outcome {
-        let mut new = staged_input(source, NEW, libraries);
+        resume_under(source, libraries, NEW, (state, world, parks), dry_run)
+    }
+
+    fn resume_under(source: &str, libraries: &[(&str, &str)], options: &str, (state, world, parks): (&ParkedState, &mut World, &mut Parks), dry_run: bool) -> Outcome {
+        let mut new = staged_input(source, options, libraries);
         new.dry_run = dry_run;
         block_on(resume(&mut Hosts::new().adapters(world).store(parks).modules(&mut Graded), &new, state, Wake::Timer)).unwrap()
     }
@@ -3463,6 +3471,39 @@ mod relaxed {
         let Resumed { outcome, world, .. } = resumed(&source);
         went_on(&outcome);
         assert_eq!(titles(&world), vec!["a"]);
+    }
+
+    /// `f` calls itself before its wait, so a park inside the inner call holds
+    /// `v` in two frames, from one declaration. A real park saves both with
+    /// one type (both read `v` under one catalog), so the state is edited to
+    /// give one frame another type, the outer in one run and the inner in the
+    /// next. `pick` takes exactly the stages the catalog has, so a frame whose
+    /// `v` was saved as something else refuses the call: the checker has read
+    /// the type of each frame, not one of them.
+    #[test]
+    fn a_declaration_held_twice_with_different_types_is_checked_against_both() {
+        let functions = "type S = <\"b\" | \"c\">\nfunction pick(x: <S>) {\n  return x\n}\nfunction f(mo: <game-[:Monster]->>, n: <number>): <text> {\n  v = mo.Stage\n  if (n > 0) {\n    r = f(mo, n - 1)\n  }\n  await sleep(1h)\n  return pick(v)\n}\n";
+        let source = movement_with(functions, "  one = f(monster, 1)\n  write game-[:notes]-> { Title: one }\n");
+        let outer: &[&str] = &["frames", "1", "scopeChain", "1", "bindings", "v", "declared", "type", "field", "options"];
+        let inner: &[&str] = &["scopeChain", "1", "bindings", "v", "declared", "type", "field", "options"];
+        let edited = |path: &[&str]| {
+            let (state, mut world, mut parks) = park_under(&source, &[], NEW);
+            let mut json = plain(&state);
+            let options = path.iter().fold(&mut json, |at, key| match key.parse::<usize>() {
+                Ok(index) => &mut at[index],
+                Err(_) => &mut at[*key],
+            });
+            assert_eq!(*options, json!(["b", "c"]), "the frame holds v as the catalog has it");
+            *options = json!(["a", "b"]);
+            resume_under(&source, &[], NEW, (&ParkedState(wire(json)), &mut world, &mut parks), false)
+        };
+        let (state, mut world, mut parks) = park_under(&source, &[], NEW);
+        // The outer call's own wait comes next, so it parks again.
+        went_on(&resume_under(&source, &[], NEW, (&state, &mut world, &mut parks), false));
+        for (frame, path) in [("outer", outer), ("inner", inner)] {
+            let refused = refusal(&edited(path));
+            assert!(refused.contains("MOV_CALL_ARG_TYPE (line 13)"), "the {frame} frame's v was saved as a or b: {refused}");
+        }
     }
 
     #[test]
@@ -3544,6 +3585,7 @@ mod relaxed {
         let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"${{d.b}}\" }}\n"));
         let refused = refusal(&resumed(&source).outcome);
         assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(refused.contains("\n  the whole text was checked, because the run holds `d` and its type could not be saved"), "{refused}");
     }
 
     #[test]
@@ -3552,13 +3594,6 @@ mod relaxed {
         let Resumed { outcome, world, .. } = resumed(&source);
         went_on(&outcome);
         assert_eq!(titles(&world), vec!["first", "second"]);
-    }
-
-    #[test]
-    fn a_refusal_over_an_unsaved_type_names_the_value() {
-        let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"${{d.b}}\" }}\n"));
-        let refused = refusal(&resumed(&source).outcome);
-        assert!(refused.contains("the whole text was checked, because the run holds `d` and its type could not be saved"), "{refused}");
     }
 
     #[test]
@@ -3585,5 +3620,13 @@ mod relaxed {
         let Resumed { outcome, world, .. } = resumed_with(source, &libraries, |state| state);
         went_on(&outcome);
         assert_eq!(titles(&world), vec!["done"]);
+        // The log says whose file the forgiven line is in.
+        let (state, mut world, mut parks) = park(source, &libraries);
+        let mut logged = Logged::default();
+        let new = staged_input(source, NEW, &libraries);
+        went_on(&block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut Graded).trace(&mut logged), &new, &state, Wake::Timer)).unwrap());
+        let forgiven: Vec<(&Json, &Json)> =
+            logged.0.iter().filter(|line| line.message.contains("forgave")).flat_map(|line| line.fields["forgiven"].as_array().unwrap()).map(|note| (&note["code"], &note["file"])).collect();
+        assert_eq!(forgiven, vec![(&json!("MOV_ENUM_UNKNOWN_VALUE"), &json!("lib/slow"))], "{:?}", logged.0);
     }
 }
