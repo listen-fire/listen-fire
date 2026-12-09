@@ -367,3 +367,33 @@ fn a_line_break_between_hops_ends_the_head() {
     let refusal = check_source(&source, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap_err();
     assert_eq!(refusal.message, "Expected '{' to open the traversal block, found end of line at line 4, column 31");
 }
+
+/// A type written as an address takes a hop's WHERE (a narrowed type:
+/// `<co-[o:Orders WHERE o.Amount > 1]->>`), so its hops are read for old
+/// spellings as a walk's in a slot: a parameter's type, a union's later
+/// member, a node's declared edge. A retired fold there is refused with the
+/// parser's message and no fix: the typed pass does not type a type's WHERE.
+#[test]
+fn a_type_address_says_of_a_spelling_what_a_slot_says() {
+    let retired = "the retired spelling `List.sum` is replaced by `Number.sum`, which takes a list of numbers";
+    for expression in ["LOWER(o.Note) == \"a\"", "abs(o.Amount) > 1", "!o.Amount == 1", "number.sum(o.Scores) > 1", "text.lower(o.Note) == \"a\"", "List.sum(o.Scores) > 1"] {
+        let walk = format!("co-[o:Orders WHERE {expression}]->");
+        let slot: Vec<Fact> = if expression.starts_with("List.sum") {
+            vec![("MOV_V5_SPELLING".into(), retired.into(), vec![("@".into(), "List.sum(o.Scores)".into())], false)]
+        } else {
+            facts(&places(&walk)[0].1)
+        };
+        assert!(!slot.is_empty(), "{expression}");
+        for (place, source) in [
+            ("parameter", format!("{PRELUDE}function go(p: <{walk}>) {{\n  return 1\n}}\n")),
+            ("union member", format!("{PRELUDE}function go(p: <co-[:Orders]-> | {walk}>) {{\n  return 1\n}}\n")),
+            ("declared edge", format!("{PRELUDE}function go() {{\n  d = node {{\n    Title: \"t\"\n    os: <{walk}>\n  }}\n  return 1\n}}\n")),
+        ] {
+            assert_eq!(facts(&source), slot, "{expression} in a {place}");
+            if slot.iter().all(|f| f.3) {
+                let after = fixed(&source);
+                assert_eq!(facts(&after), vec![], "{expression} in a {place}: {after}");
+            }
+        }
+    }
+}

@@ -889,7 +889,8 @@ impl Parser {
     }
 
     /// The ADDRESS form's hop chain inside a type marker — the same `scan_hop`
-    /// the traversal grammar uses. An UNPINNED single hop also yields
+    /// the traversal grammar uses, its spellings read as a head's (a hop's
+    /// WHERE narrows the type). An UNPINNED single hop also yields
     /// `position`.
     fn read_type_address_hops(&mut self, text: &str, context: &str, allow_hops: bool) -> SResult<(String, Option<String>)> {
         if !allow_hops {
@@ -909,7 +910,7 @@ impl Parser {
                 break;
             }
         }
-        let hops_raw = self.text(hops_start, self.pos);
+        let (hops_raw, _) = self.head_hops(hops_start);
         let position = if hops == 1 { unpinned_hop_name(&hops_raw) } else { None };
         Ok((hops_raw, position))
     }
