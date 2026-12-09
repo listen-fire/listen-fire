@@ -14,6 +14,7 @@ import type { RpcResponseShape } from 'engine-contracts';
 
 import { adapterManifestResult, adapterProtocolMethods, answerAdapterRequest, checkEnvelope, malformedRequest, type CheckedRequest, type ProtocolAnswer } from './adapter_protocol';
 import type { ServedFile } from './served_files';
+import { kitCallLabel, underKitCall } from './kit_call';
 import { runScopes, type RunScopes } from './run_scopes';
 
 export * from './adapter_protocol';
@@ -108,7 +109,7 @@ export function createAdapterProtocolHandler(opts: {
     const request = read.request;
     sendAnswer(
       res,
-      await scopes.around(request.cacheScopeId, () =>
+      await underKitCall(kitCallLabel(req.headers), () => scopes.around(request.cacheScopeId, () =>
         answerAdapterRequest(
           {
             adapter,
@@ -118,7 +119,7 @@ export function createAdapterProtocolHandler(opts: {
           },
           request,
         ),
-      ),
+      )),
     );
   };
 }

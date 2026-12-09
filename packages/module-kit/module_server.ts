@@ -15,6 +15,7 @@ import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:
 import type { ModuleDefinition, ModuleFiles, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
 import { answerCheckedRequest } from './answer_envelope';
+import { kitCallLabel, labelledFetch, underKitCall } from './kit_call';
 import { runScopes, type RunScopes } from './run_scopes';
 import { servedFiles, type ServedFile, type ServedFiles } from './served_files';
 import { UNAUTHORIZED, readProtocolRequest, sendAnswer, type CheckedRequest, type ProtocolAnswer } from './server';
@@ -69,11 +70,13 @@ async function answer(
 ): Promise<ProtocolAnswer> {
   const { publicUrl } = options;
   const tenant = headerValue(req.headers, ADAPTER_TEAM_HEADER) ?? '';
+  const label = kitCallLabel(req.headers);
+  const ownFetch = options.fetch ?? fetch;
   return answerCheckedRequest(
     options.definition,
     { tenant, request },
     {
-      fetch: options.fetch ?? fetch,
+      fetch: label === undefined ? ownFetch : labelledFetch(ownFetch),
       log: options.log,
       files: options.files,
       kv: options.kvFor(tenant),
@@ -105,6 +108,6 @@ export function createModuleProtocolHandler(options: ModuleServerOptions): (req:
       return;
     }
     const request = read.request;
-    sendAnswer(res, await scopes.around(request.cacheScopeId, () => answer(options, req, request, files)));
+    sendAnswer(res, await underKitCall(kitCallLabel(req.headers), () => scopes.around(request.cacheScopeId, () => answer(options, req, request, files))));
   };
 }
