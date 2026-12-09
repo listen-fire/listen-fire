@@ -197,17 +197,21 @@ enum NumberFold {
     Largest,
 }
 
-/// `Number.sum`, `average`, `smallest`, `largest`: what `List.sum` and the
-/// rest answered over a list of numbers. An absent member reads 0; a member
-/// that reads as no number makes the answer absent, as arithmetic does.
-/// Nothing is no members, and anything not a list is one.
+/// `Number.sum`, `average`, `smallest`, `largest`. An absent member is
+/// skipped, so the average divides by the members present, and a list with
+/// none present is the empty list's answer (0 for the sum, absent for the
+/// rest). A member of another type (only a module that hands back other
+/// than it declared can make one) is read as `+` reads its operand
+/// (`Js::to_number`: `"5"` is 5, `true` 1, a record no number); a member that
+/// reads as no number makes the answer absent. Nothing is no members, and
+/// anything not a list is one.
 fn number_fold(fold: NumberFold, list: &Js) -> Js {
     let members: Vec<Js> = match list {
         Js::Undefined | Js::Null => Vec::new(),
         Js::Array(members) => members.items().clone(),
         other => vec![other.clone()],
     };
-    let numbers: Vec<f64> = members.iter().map(|m| if m.is_nullish() { 0.0 } else { m.to_number() }).collect();
+    let numbers: Vec<f64> = members.iter().filter(|m| !m.is_nullish()).map(Js::to_number).collect();
     // From 0, as JavaScript's sum starts: Rust's `Sum` starts at -0.
     let sum = |numbers: &[f64]| numbers.iter().fold(0.0, |acc, n| acc + n);
     let answer = match fold {
@@ -1069,6 +1073,57 @@ mod tests {
         same(call("number.largest", vec![n(&[3.0, 1.0, 2.0])]), Js::Number(3.0));
         same(call("number.smallest", vec![n(&[])]), Js::Null);
         same(call("number.sum", vec![Js::array(vec![Js::Number(1.0), s("a")])]), Js::Null);
+    }
+
+    /// An absent member is skipped: the average divides by the members
+    /// present, and a list with none present answers as an empty one.
+    #[test]
+    fn number_folds_skip_an_absent_member() {
+        let list = |items: Vec<Js>| Js::array(items);
+        let gappy = || list(vec![Js::Number(4.0), Js::Null, Js::Undefined, Js::Number(2.0)]);
+        same(call("number.sum", vec![gappy()]), Js::Number(6.0));
+        same(call("number.average", vec![gappy()]), Js::Number(3.0));
+        same(call("number.smallest", vec![gappy()]), Js::Number(2.0));
+        same(call("number.largest", vec![gappy()]), Js::Number(4.0));
+        // Below 0, a skipped member is not read as 0.
+        same(call("number.largest", vec![list(vec![Js::Number(-3.0), Js::Null])]), Js::Number(-3.0));
+        same(call("number.smallest", vec![list(vec![Js::Number(3.0), Js::Null])]), Js::Number(3.0));
+        let none = || list(vec![Js::Null, Js::Undefined]);
+        same(call("number.sum", vec![none()]), Js::Number(0.0));
+        for fold in ["number.average", "number.smallest", "number.largest"] {
+            same(call(fold, vec![none()]), Js::Null);
+        }
+    }
+
+    /// A member of another type is read as `+` reads its operand.
+    #[test]
+    fn number_folds_read_a_member_of_another_type_as_plus_does() {
+        let list = |items: Vec<Js>| Js::array(items);
+        let plus = |member: &Js| crate::filter::arithmetic(movement_parser::lowering::expression::ArithmeticOp::Add, 1.0, member.to_number());
+        for member in [s("5"), Js::Bool(true), Js::Bool(false), s(" 2 "), s("a"), Js::object(crate::js::JsObject::new())] {
+            let summed = call("number.sum", vec![list(vec![Js::Number(1.0), member.clone()])]);
+            match plus(&member) {
+                Js::Number(n) if n.is_nan() => same(summed, Js::Null),
+                answer => same(summed, answer),
+            }
+        }
+        same(call("number.largest", vec![list(vec![s("5"), Js::Number(2.0)])]), Js::Number(5.0));
+        same(call("number.average", vec![list(vec![Js::Bool(true), Js::Number(2.0)])]), Js::Number(1.5));
+    }
+
+    #[test]
+    fn number_folds_over_no_number_infinity_and_no_list() {
+        let list = |items: Vec<Js>| Js::array(items);
+        same(call("number.sum", vec![list(vec![Js::Number(1.0), Js::Number(f64::NAN)])]), Js::Null);
+        same(call("number.smallest", vec![list(vec![Js::Number(1.0), Js::Number(f64::NAN)])]), Js::Null);
+        same(call("number.largest", vec![list(vec![Js::Number(1.0), Js::Number(f64::INFINITY)])]), Js::Number(f64::INFINITY));
+        same(call("number.smallest", vec![list(vec![Js::Number(1.0), Js::Number(f64::NEG_INFINITY)])]), Js::Number(f64::NEG_INFINITY));
+        same(call("number.sum", vec![list(vec![Js::Number(f64::INFINITY), Js::Number(f64::NEG_INFINITY)])]), Js::Null);
+        // Anything not a list is one member, and nothing is none.
+        same(call("number.sum", vec![Js::Number(5.0)]), Js::Number(5.0));
+        same(call("number.average", vec![Js::Number(5.0)]), Js::Number(5.0));
+        same(call("number.sum", vec![Js::Null]), Js::Number(0.0));
+        same(call("number.largest", vec![Js::Undefined]), Js::Null);
     }
 
     #[test]

@@ -320,7 +320,7 @@ long  = Number.format(1200000, "grouped")   # "1,200,000"
 
 ### Number.sum
 
-`Number.sum(list of number)` → `number`, always present, reads any order — the total. `0` over an empty list. Every member must be a number: convert text first (`map(xs, (x) => Number.parse(x))`). A list that may hold an absent member is refused: `List.compact` it first, or `filter(xs, (x) => x != null)`.
+`Number.sum(list of number)` → `number`, always present, reads any order — the total. An absent member is skipped, and `0` is the total of an empty list or of one with no member present. Every member must be a number: convert text first, choosing what a member that does not read as a number counts as (`map(xs, (x) => coalesce(Number.parse(x), 0))`). At run time a member that is not a number (only a module that hands back other than it declares can make one) is read as `+` reads it: text that reads as a number is that number, `true` is 1, and anything else makes the answer absent; the same holds for `Number.average`, `Number.smallest` and `Number.largest`.
 
 ```
 total = Number.sum(co-[o:Orders]->.Amount)
@@ -328,7 +328,7 @@ total = Number.sum(co-[o:Orders]->.Amount)
 
 ### Number.average
 
-`Number.average(list of number)` → `number | absent`, reads any order — the mean; absent over an empty list. Every member must be a number.
+`Number.average(list of number)` → `number | absent`, reads any order — the mean of the members present. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a number.
 
 ```
 average = Number.average(co-[o:Orders]->.Amount) ?? 0
@@ -336,7 +336,7 @@ average = Number.average(co-[o:Orders]->.Amount) ?? 0
 
 ### Number.smallest
 
-`Number.smallest(list of number)` → `number | absent`, reads any order — the smallest member; absent over an empty list. Every member must be a number.
+`Number.smallest(list of number)` → `number | absent`, reads any order — the smallest member. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a number.
 
 ```
 cheapest = Number.smallest(co-[o:Orders]->.Amount)
@@ -344,7 +344,7 @@ cheapest = Number.smallest(co-[o:Orders]->.Amount)
 
 ### Number.largest
 
-`Number.largest(list of number)` → `number | absent`, reads any order — the largest member; absent over an empty list. Every member must be a number.
+`Number.largest(list of number)` → `number | absent`, reads any order — the largest member. An absent member is skipped; absent over an empty list or one with no member present. Every member must be a number.
 
 ```
 biggest = Number.largest(co-[o:Orders]->.Amount)
