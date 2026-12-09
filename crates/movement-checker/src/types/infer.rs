@@ -1253,11 +1253,18 @@ impl<'a> Typing<'a> {
                 if !steps.is_empty() && is_position_terminal(expression) {
                     return (Some(list_of(Ty::record(destination), self.last_ordering)), Vec::new());
                 }
+                // The member is read off where the walk landed, never as an
+                // expression of its own: with nowhere known, `j.x` reads
+                // nothing, and its `x` is a field, not a name in scope.
+                let Some(destination) = destination else {
+                    self.step_root = None;
+                    return (None, Vec::new());
+                };
                 // `exists(a-[:E]->)`, `a.F`: the walk or the read is off the name.
                 if steps.is_empty() {
                     self.step_root = alias_root.as_deref().map(crate::families::names::spell_name);
                 }
-                let typed = self.infer_at(expression, destination.as_ref());
+                let typed = self.infer_at(expression, Some(&destination));
                 self.step_root = None;
                 (typed, Vec::new())
             }
