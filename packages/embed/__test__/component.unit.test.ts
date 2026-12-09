@@ -9,14 +9,14 @@
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { fileValue } from 'engine-contracts';
-import { loadComponent, loadComponentModule } from 'module-kit/component_host';
+import { loadComponent, loadComponentBytes, loadComponentModule } from 'module-kit/component_host';
 import type { AdapterModuleDefinition, ModuleContext, ModuleLog } from 'module-kit';
 import { memoryKv, noCredential, refusingFiles, moduleContext } from 'module-kit';
 
@@ -493,5 +493,38 @@ describe('what a component hands its host', () => {
     } finally {
       unlisted.close();
     }
+  });
+});
+
+describe('a component from bytes', () => {
+  it('loads Airtable from bytes after its file is gone', async () => {
+    const copy = join(mkdtempSync(join(tmpdir(), 'lf-bytes-')), 'module.wasm');
+    copyFileSync(AIRTABLE, copy);
+    const bytes = readFileSync(copy);
+    rmSync(copy);
+    const module = await loadComponentBytes(bytes, { name: 'airtable', shown: 'lf-modules/@lf/airtable/module.wasm', reaches: ['api.airtable.com'] });
+    expect(module.name).toBe('airtable');
+    expect(module.manifest.adapterType).toBe('airtable');
+  });
+
+  it('the same bytes load once', async () => {
+    const options = { name: 'airtable', shown: 'x', reaches: ['api.airtable.com'] };
+    expect(await loadComponentBytes(readFileSync(AIRTABLE), options)).toBe(await loadComponentBytes(readFileSync(AIRTABLE), options));
+  });
+
+  it('bytes that are not a component are refused naming what they are shown as', async () => {
+    await expect(loadComponentBytes(new Uint8Array([0, 1, 2]), { name: 'x', shown: 'lf-modules/@acme/x/module.wasm' })).rejects.toThrow(
+      'the WebAssembly module lf-modules/@acme/x/module.wasm could not be read as a component: ',
+    );
+  });
+
+  it('a file that is not a component is refused as it was before', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'lf-bytes-')), 'broken.wasm');
+    writeFileSync(file, new Uint8Array([0, 1, 2]));
+    const refused = await loadComponentModule(file).then(
+      () => 'loaded',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    expect(refused).not.toMatch(/could not be read as a component/);
   });
 });

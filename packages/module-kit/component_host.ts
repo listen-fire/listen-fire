@@ -13,7 +13,7 @@
 // from Node 24.20. Nothing is installed or written while loading: jco
 // transpiles without its optimiser, the only step of it that writes files.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -258,6 +258,17 @@ interface Transpiled {
   instantiate(imports: Record<string, Record<string, unknown>>): Promise<unknown>;
 }
 
+/** Where a component's bytes come from, and how messages name it. */
+interface ComponentSource {
+  key: string;
+  name: string;
+  shown: string;
+  bytes: () => Promise<Uint8Array>;
+  /** Bytes a caller handed over were never a file on disk, so jco's refusal is
+   *  said as the module's, by the name the caller shows. */
+  namesJcoRefusal: boolean;
+}
+
 const transpiled = new Map<string, Promise<Transpiled>>();
 
 /** `make()` once per key; a failure is not kept, so the next asks again. */
@@ -270,18 +281,21 @@ function once<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promis
   return made;
 }
 
-/** The component at `file` as jco's JavaScript, its core modules compiled once. */
-function transpile(file: string): Promise<Transpiled> {
-  return once(transpiled, file, async () => {
-    const bytes = await readFile(file).catch((error: unknown) => {
-      throw new Error(`the WebAssembly module ${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
-    });
+/** The component from `source` as jco's JavaScript, its core modules compiled once. */
+function transpile(source: ComponentSource): Promise<Transpiled> {
+  const { shown } = source;
+  return once(transpiled, source.key, async () => {
+    const bytes = await source.bytes();
     const { transpile: run, importEsm, compileWasm } = await loadTools();
-    const { files, imports } = await run(bytes);
+    const { files, imports } = await (source.namesJcoRefusal
+      ? run(bytes).catch((error: unknown) => {
+          throw new Error(`the WebAssembly module ${shown} could not be read as a component: ${error instanceof Error ? error.message : String(error)}`);
+        })
+      : run(bytes));
     const code = files.get('component.js');
-    if (code === undefined) throw new Error(`jco wrote no JavaScript for ${file}`);
+    if (code === undefined) throw new Error(`jco wrote no JavaScript for ${shown}`);
     const generated = await importEsm(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
-    const instantiate = callable(generated, 'instantiate', `jco's JavaScript for ${file}`);
+    const instantiate = callable(generated, 'instantiate', `jco's JavaScript for ${shown}`);
     const cores = new Map<string, unknown>();
     const coreModule = (name: unknown): unknown => {
       const core = typeof name === 'string' ? files.get(name) : undefined;
@@ -301,32 +315,49 @@ const components = new Map<string, Promise<LoadedComponent>>();
  * host does not lend. Loaded once per path and allowed hosts.
  */
 export function loadComponent(path: string, options: ComponentLoading = {}): Promise<LoadedComponent> {
+  return loadComponentFrom(pathSource(path), options);
+}
+
+function pathSource(path: string): ComponentSource {
+  const file = resolve(path);
+  return {
+    key: file,
+    name: basename(file, '.wasm'),
+    shown: file,
+    namesJcoRefusal: false,
+    bytes: () =>
+      readFile(file).catch((error: unknown) => {
+        throw new Error(`the WebAssembly module ${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      }),
+  };
+}
+
+function loadComponentFrom(source: ComponentSource, options: ComponentLoading): Promise<LoadedComponent> {
   try {
     requireJspi();
   } catch (error) {
     return Promise.reject(error);
   }
-  const file = resolve(path);
   const reaches = [...(options.reaches ?? [])];
-  return once(components, JSON.stringify([file, reaches]), () => instantiated(file, reaches));
+  return once(components, JSON.stringify([source.key, reaches]), () => instantiated(source, reaches));
 }
 
 type Handle = (tenant: string, envelope: string) => Promise<unknown>;
 
-async function instantiated(file: string, reaches: readonly string[]): Promise<LoadedComponent> {
-  const component = await transpile(file);
+async function instantiated(source: ComponentSource, reaches: readonly string[]): Promise<LoadedComponent> {
+  const { name, shown } = source;
+  const component = await transpile(source);
   const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
   const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls });
   const missing = component.imports.filter((name) => !Object.hasOwn(imports, name));
   if (missing.length > 0) {
-    throw new Error(`the WebAssembly module ${file} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
+    throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
   }
-  const name = basename(file, '.wasm');
   const fresh = async (): Promise<Handle> => {
     const instance = await component.instantiate(imports).catch((error: unknown) => {
-      throw new Error(`the WebAssembly module ${file} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`the WebAssembly module ${shown} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);
     });
-    const handle = callable(member(instance, 'adapter', `the WebAssembly module ${file}`), 'handle', `the WebAssembly module ${file}'s adapter`);
+    const handle = callable(member(instance, 'adapter', `the WebAssembly module ${shown}`), 'handle', `the WebAssembly module ${shown}'s adapter`);
     return async (tenant, envelope) => handle(tenant, envelope);
   };
   let current: Promise<Handle> | undefined;
@@ -460,35 +491,64 @@ function adapterManifestOf(module: string, wire: WireManifestResultShape): Adapt
   };
 }
 
+/** The definition both loaders build from a loaded component and its manifest. */
+function adapterDefinition(component: LoadedComponent, manifest: WireManifestResultShape): AdapterModuleDefinition {
+  return {
+    kind: 'adapter',
+    name: component.name,
+    manifest: adapterManifestOf(component.name, manifest),
+    credentials: manifest.credentials ?? [],
+    ...(manifest.limits !== undefined ? { limits: manifest.limits } : {}),
+    ...(manifest.hostLimits === true ? { hostLimits: true } : {}),
+    ...(manifest.settings !== undefined ? { settings: manifest.settings } : {}),
+    ...(manifest.inbound !== undefined ? { inbound: manifest.inbound } : {}),
+    ...(manifest.poll !== undefined ? { poll: manifest.poll } : {}),
+    ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
+    ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
+    create: (ctx) => componentAdapter({ component, manifest, ctx }),
+  };
+}
+
+function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Promise<AdapterModuleDefinition> {
+  try {
+    requireJspi();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return once(modules, JSON.stringify([source.key, [...(options.reaches ?? [])]]), async () => {
+    const component = await loadComponentFrom(source, options);
+    return adapterDefinition(component, await readManifest(component));
+  });
+}
+
 /**
  * The module built as the WebAssembly component at `path`, as an adapter
  * module definition any host loads in process (`createEmbeddedHost`'s
  * `modules`). Its manifest is read once, as it loads.
  */
 export function loadComponentModule(path: string, options: ComponentLoading = {}): Promise<AdapterModuleDefinition> {
-  try {
-    requireJspi();
-  } catch (error) {
-    return Promise.reject(error);
-  }
-  return once(modules, JSON.stringify([resolve(path), [...(options.reaches ?? [])]]), async () => {
-    const component = await loadComponent(path, options);
-    const manifest = await readManifest(component);
-    return {
-      kind: 'adapter',
-      name: component.name,
-      manifest: adapterManifestOf(component.name, manifest),
-      credentials: manifest.credentials ?? [],
-      ...(manifest.limits !== undefined ? { limits: manifest.limits } : {}),
-      ...(manifest.hostLimits === true ? { hostLimits: true } : {}),
-      ...(manifest.settings !== undefined ? { settings: manifest.settings } : {}),
-      ...(manifest.inbound !== undefined ? { inbound: manifest.inbound } : {}),
-      ...(manifest.poll !== undefined ? { poll: manifest.poll } : {}),
-      ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
-      ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
-      create: (ctx) => componentAdapter({ component, manifest, ctx }),
-    };
-  });
+  return loadModuleFrom(pathSource(path), options);
+}
+
+export interface ComponentFromBytes extends ComponentLoading {
+  /** The definition's `name`. */
+  name: string;
+  /** How messages name the component: where the bytes came from. */
+  shown: string;
+}
+
+/**
+ * The module built from the component's `bytes`, as `loadComponentModule`
+ * builds one from a file. The caller checked these bytes (against a lock
+ * file); loading them directly means the bytes that were checked are the
+ * bytes that run. Loaded once per SHA-256 of the bytes, name and allowed hosts.
+ */
+export function loadComponentBytes(bytes: Uint8Array, options: ComponentFromBytes): Promise<AdapterModuleDefinition> {
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  return loadModuleFrom(
+    { key: JSON.stringify(['sha256', digest, options.name]), name: options.name, shown: options.shown, namesJcoRefusal: true, bytes: async () => bytes },
+    options,
+  );
 }
 
 /**
