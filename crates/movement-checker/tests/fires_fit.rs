@@ -388,3 +388,201 @@ fn a_request_that_does_not_read_is_refused() {
     let answer = fires_fit_json("{\"catalog\": 1}");
     assert!(answer["error"]["message"].as_str().is_some_and(|m| !m.is_empty()), "{answer:#}");
 }
+
+// ── what the engine's judgement does, arm by arm ──
+
+/// A run of `Go` holding `v` (typed `<was>`) fires `Decide(v)`; the
+/// current `Decide` takes `<is>`. `types` are declared in both texts.
+fn hands(types: &str, was: &str, is: &str) -> Json {
+    let old = format!("{types}function Decide(d: <{was}>) {{ }}\nfunction Go(v: <{was}>) {{\n  fire Decide(v)\n}}\n");
+    let now = format!("{types}function Decide(d: <{is}>) {{ }}\n");
+    let line = types.matches('\n').count() + 5;
+    ask(waiting(&old, vec![at(line, 3)]), Some(&now), json!({}))
+}
+
+/// (findings, compared, unjudged)
+fn verdict(answer: &Json) -> (usize, u64, u64) {
+    let (compared, unjudged) = counts(answer);
+    (findings(answer).len(), compared, unjudged)
+}
+
+const FITS: (usize, u64, u64) = (0, 1, 0);
+const REFUSED: (usize, u64, u64) = (1, 1, 0);
+const UNJUDGED: (usize, u64, u64) = (0, 0, 1);
+
+#[test]
+fn an_object_parameter_is_judged_key_by_key() {
+    // fire.rs `object_misfit`: a key left out is judged as null (540),
+    // which only `json` takes (477).
+    let answer = hands("", "{a: text}", "{a: text, b: number}");
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("`b`"), "{answer:#}");
+    // 539: a key left out where it may be.
+    assert_eq!(verdict(&hands("", "{a: text}", "{a: text, b?: number}")), FITS);
+    // A key that may be absent where it must be present: null at 540.
+    assert_eq!(verdict(&hands("", "{a: text, b?: number}", "{a: text, b: number}")), REFUSED);
+    // 539: null where the key is optional.
+    assert_eq!(verdict(&hands("", "{a: text, b?: number}", "{a: text, b?: number}")), FITS);
+    let old = "function Decide(d: <{a: text, b?: number}>) { }\nfunction Go() {\n  fire Decide({ a: \"x\", b: null })\n}\n";
+    let answer = ask(waiting(old, vec![at(5, 3)]), Some(old), json!({}));
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+    // Keys the parameter does not declare are not read (535-544).
+    assert_eq!(verdict(&hands("", "{a: text, z: boolean}", "{a: text}")), FITS);
+}
+
+#[test]
+fn a_map_with_no_known_keys_against_a_required_key_is_unjudged() {
+    // fire.rs 540: whether the map holds `a`, its type does not say.
+    let text = |param: &str| format!("function Decide(d: <{param}>) {{ }}\nfunction Go(xs: <text[]>) {{\n  m = List.keyBy(xs, (s) => s)\n  fire Decide(m)\n}}\n");
+    let old = text("{a: text}");
+    let answer = ask(waiting(&old, vec![at(6, 3)]), Some(&old), json!({}));
+    assert_eq!(verdict(&answer), UNJUDGED, "{answer:#}");
+    // 539, 541: every key optional, each value judged.
+    let optional = text("{a?: text}");
+    let answer = ask(waiting(&old, vec![at(6, 3)]), Some(&optional), json!({}));
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+    let numbers = text("{a?: number}");
+    let answer = ask(waiting(&old, vec![at(6, 3)]), Some(&numbers), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+}
+
+#[test]
+fn json_takes_any_data_and_no_file_or_systems_record() {
+    // listen_landing.rs `ValueKind::fits` 81: `Any` takes every value.
+    for was in ["text", "number", "{a: text, b?: number}", "number[]", "json"] {
+        assert_eq!(verdict(&hands("", was, "json")), FITS, "{was}");
+    }
+    // fire.rs 530: a file is no data.
+    assert_eq!(verdict(&hands("", "file", "json")), REFUSED);
+    // 530: a system's record meets no value type.
+    let old = "function Decide(co: <c-[:Companies]->>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide(co)\n  }\n}\n";
+    for now in ["function Decide(co: <json>) { }\n", "function Decide(co: <{Name: text}>) { }\n"] {
+        let answer = ask(waiting(old, vec![at(6, 5)]), Some(now), json!({}));
+        assert_eq!(verdict(&answer), REFUSED, "{now}: {answer:#}");
+    }
+}
+
+#[test]
+fn a_file_parameter_takes_only_a_file() {
+    // fire.rs 480: only a file fits; data falls to 530.
+    assert_eq!(verdict(&hands("", "file", "file")), FITS);
+    assert_eq!(verdict(&hands("", "text", "file")), REFUSED);
+    assert_eq!(verdict(&hands("", "file", "text")), REFUSED);
+}
+
+#[test]
+fn a_tuple_is_judged_item_by_item() {
+    // fire.rs 523: each item of the list that arrives judged on its own. A
+    // parameter is never a tuple, so a tuple meets only a list, which has
+    // no length to mismatch.
+    let text = |param: &str, items: &str| format!("function Decide(d: <{param}>) {{ }}\nfunction Go() {{\n  fire Decide([{items}])\n}}\n");
+    let old = text("json", "\"x\", 1");
+    let answer = ask(waiting(&old, vec![at(5, 3)]), Some(&text("text[]", "")), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("a list holding a number"), "{answer:#}");
+    let old = text("json", "\"x\", \"y\"");
+    let answer = ask(waiting(&old, vec![at(5, 3)]), Some(&text("text[]", "")), json!({}));
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+}
+
+// ── a node the run built, handed to a declared node ──
+
+/// `fire Decide(node { Name: "x" })`, `Decide` taking a `<Deal>` declared
+/// `node Deal { Name: <text> }`; `deal` is the current declaration's body.
+fn a_built_node_meets(deal: &str) -> Json {
+    let old = "node Deal {\n  Name: <text>\n}\nfunction Decide(d: <Deal>) { }\nfunction Go() {\n  fire Decide(node { Name: \"x\" })\n}\n";
+    let now = format!("node Deal {{\n{deal}}}\nfunction Decide(d: <Deal>) {{ }}\n");
+    ask(waiting(old, vec![at(8, 3)]), Some(&now), json!({}))
+}
+
+// The engine sends a node the run built as its fields (fire.rs 569), and
+// judges them against a declared node only by kind (listen_landing.rs
+// `PayloadNode::misfits` 115-137, `ValueKind::of` 60-67).
+
+#[test]
+fn a_node_the_run_built_meets_a_node_that_gained_an_optional_field() {
+    // 123: a nullable field may be missing.
+    let answer = a_built_node_meets("  Name: <text>\n  Amount: <number | null>\n");
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+}
+
+#[test]
+fn a_node_the_run_built_meets_a_node_whose_field_went_from_text_to_date() {
+    // 62: text, date and datetime are one kind.
+    let answer = a_built_node_meets("  Name: <date>\n");
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+}
+
+#[test]
+fn a_node_the_run_built_meets_a_node_that_gained_a_brand_on_a_field() {
+    // A node's field cannot be written with a brand: the current text does
+    // not parse, so neither the engine nor the comparison finds `Decide`.
+    let answer = a_built_node_meets("  Name: <text & Brand<\"claim:email/address\">>\n");
+    assert_eq!(findings(&answer)[0]["fails"], "MOVENG_FIRE_MISSING", "{answer:#}");
+    // The nearest case: listen_landing.rs 65, a field's type the kinds do
+    // not name takes any value, as a brand's would.
+    for any in ["json", "file"] {
+        let answer = a_built_node_meets(&format!("  Name: <{any}>\n"));
+        assert_eq!(verdict(&answer), FITS, "{any}: {answer:#}");
+    }
+}
+
+#[test]
+fn a_node_the_run_built_meets_a_node_that_gained_a_required_field() {
+    // 124: a field that is not nullable and is missing.
+    let answer = a_built_node_meets("  Name: <text>\n  Amount: <number>\n");
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("`Amount`"), "{answer:#}");
+}
+
+#[test]
+fn a_node_the_run_built_meets_a_node_whose_field_changed_kind() {
+    // 125: a field of another kind.
+    let answer = a_built_node_meets("  Name: <number>\n");
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("`Name`"), "{answer:#}");
+}
+
+#[test]
+fn a_shaped_value_meets_a_declared_node_by_kind() {
+    // fire.rs 481-484: data against a node, by the same rule.
+    let deal = |body: &str| format!("node Deal {{\n{body}}}\n");
+    let answer = hands(&deal("  Name: <text>\n"), "{Name: text}", "Deal");
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+    let old = "node Deal {\n  Name: <text>\n}\nfunction Decide(d: <{Name: text}>) { }\nfunction Go(v: <{Name: text}>) {\n  fire Decide(v)\n}\n";
+    let now = "node Deal {\n  Name: <date>\n  Amount: <number | null>\n}\nfunction Decide(d: <Deal>) { }\n";
+    assert_eq!(verdict(&ask(waiting(old, vec![at(8, 3)]), Some(now), json!({}))), FITS);
+    let now = "node Deal {\n  Name: <text>\n  Amount: <number>\n}\nfunction Decide(d: <Deal>) { }\n";
+    assert_eq!(verdict(&ask(waiting(old, vec![at(8, 3)]), Some(now), json!({}))), REFUSED);
+}
+
+#[test]
+fn a_quoted_and_an_unquoted_construction_argument_are_one_system() {
+    // fire.rs 424: `System::of` compares each construction argument
+    // unquoted (write.rs `unquote_construction_arg`).
+    let text = |region: &str| format!("d = connect crm_module {{ region: {region} }}\nfunction Decide(co: <d-[:Companies]->>) {{ }}\nfunction Go() {{\n  d-[co:Companies]-> {{\n    fire Decide(co)\n  }}\n}}\n");
+    let answer = ask(waiting(&text("1"), vec![at(7, 5)]), Some(&text("\"1\"")), json!({}));
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+    let answer = ask(waiting(&text("\"1\""), vec![at(7, 5)]), Some(&text("1")), json!({}));
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+    let answer = ask(waiting(&text("1"), vec![at(7, 5)]), Some(&text("\"2\"")), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    // The engine compares `1e3` and `"1e3"` as one; the checker reads the
+    // first as the number 1000, so it cannot say.
+    let answer = ask(waiting(&text("1e3"), vec![at(7, 5)]), Some(&text("\"1e3\"")), json!({}));
+    assert_eq!(verdict(&answer), UNJUDGED, "{answer:#}");
+}
+
+#[test]
+fn a_parameter_that_names_a_connection_with_no_walk_is_a_misfit() {
+    // fire.rs 282, 313-326: a type with no hops is read as a node's name,
+    // and a connection is none, so every fire to it is refused. (`<c.Company>`
+    // no longer parses, so `<c>` is the one such spelling.)
+    let old = "function Decide(co: <c-[:Companies]->>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide(co)\n  }\n}\n";
+    let answer = ask(waiting(old, vec![at(6, 5)]), Some("function Decide(co: <c>) { }\n"), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert_eq!(
+        message(&findings(&answer)[0]),
+        "the parameter `co` of `Decide` names the connection `c` without a walk to its records, and a fire can hand such a parameter nothing"
+    );
+}

@@ -383,6 +383,19 @@ mod tests {
         ("number", "d: <Deal>", Misfit, "[1]"),
         ("text", "d", Misfit, r#"["x"]"#),
         ("text", "d: <Nosuch>", Unjudged, r#"["x"]"#),
+        // Data against a declared node, by kind. The row form types the
+        // argument by a parameter, so the data is an object, judged as a
+        // node the run built is; a current node of another body is
+        // declared after `Decide`, by closing its parameter list early.
+        ("{Name: text}", "d: <Deal>", Fits, r#"[{"Name": "x"}]"#),
+        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <text>\n  Amount: <number | null>\n}\nfunction Unused(", Fits, r#"[{"Name": "x"}]"#),
+        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <date>\n}\nfunction Unused(", Fits, r#"[{"Name": "x"}]"#),
+        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <text>\n  Amount: <number>\n}\nfunction Unused(", Misfit, r#"[{"Name": "x"}]"#),
+        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <number>\n}\nfunction Unused(", Misfit, r#"[{"Name": "x"}]"#),
+        // An object with an optional key.
+        ("{a: text}", "d: <{a: text, b?: number}>", Fits, r#"[{"a": "x"}]"#),
+        ("{a: text, b?: number}", "d: <{a: text, b?: number}>", Fits, r#"[{"a": "x"}, {"a": "x", "b": null}, {"a": "x", "b": 1}]"#),
+        ("{a: text, b?: number}", "d: <{a: text, b: number}>", Misfit, r#"[{"a": "x"}, {"a": "x", "b": 1}]"#),
     ];
 
     /// Rows where the engine and the comparison are known to disagree, with

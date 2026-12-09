@@ -754,7 +754,7 @@ pub fn function_params(program: &Program, catalog: &CatalogSnapshot, options: cr
 /// (movement-engine `fire.rs`, `Wanted::misfit`), with what the engine
 /// decides otherwise. A node the run built arrives as data, and data never
 /// meets a parameter that takes only systems' records; a system is its
-/// address without a rehearsal's `dry_run`; and a misfit that rests on the
+/// address as the engine reads it (`as_the_engine_addresses`); and a misfit that rests on the
 /// identity of a system known only within one check cannot be said.
 pub(crate) fn judge_record_handed(record: &Position, param: &Position) -> HandedFit {
     if matches!(record, Position::Local(_)) && takes_only_systems_records(param) {
@@ -787,16 +787,20 @@ pub(crate) fn takes_only_systems_records(param: &Position) -> bool {
 
 /// `position` with each system's address as the engine compares two
 /// (movement-engine `fire.rs`, `System::of`): a rehearsal's `dry_run`
-/// argument is no part of it. The call check keeps it, so this is the
-/// fire comparison's alone.
+/// argument is no part of it, and each other argument is compared as the
+/// engine reads it (`as_the_engine_reads`). The call check keeps its
+/// address as it is, so this is the fire comparison's alone.
 fn as_the_engine_addresses(position: &Position) -> Position {
     use crate::families::systems::DRY_RUN_ARG;
-    use crate::types::position::{Instance, InstanceRef};
+    use crate::types::position::{Instance, InstanceRef, SystemAddress};
     let rebuilt = |instance: &InstanceRef| -> InstanceRef {
-        let Some(address) = instance.address.as_ref().filter(|a| a.args.iter().any(|(name, _)| name == DRY_RUN_ARG)) else { return instance.clone() };
-        let mut address = address.clone();
-        address.args.retain(|(name, _)| name != DRY_RUN_ARG);
-        std::rc::Rc::new(Instance { name: instance.name.clone(), schema: instance.schema.clone(), declared: instance.declared, adapter: instance.adapter.clone(), address: Some(address) })
+        let Some(address) = instance.address.as_ref() else { return instance.clone() };
+        let args: Option<Vec<(String, String)>> = address.args.iter().filter(|(name, _)| name != DRY_RUN_ARG).map(|(name, value)| as_the_engine_reads(value).map(|value| (name.clone(), value))).collect();
+        if args.as_ref() == Some(&address.args) {
+            return instance.clone();
+        }
+        let address = args.map(|args| SystemAddress { args, ..address.clone() });
+        std::rc::Rc::new(Instance { name: instance.name.clone(), schema: instance.schema.clone(), declared: instance.declared, adapter: instance.adapter.clone(), address })
     };
     match position {
         Position::Meta { instance } => Position::Meta { instance: rebuilt(instance) },
@@ -806,6 +810,28 @@ fn as_the_engine_addresses(position: &Position) -> Position {
         Position::MaybeEmpty(of) => Position::MaybeEmpty(Box::new(as_the_engine_addresses(of))),
         Position::OneOf(members) => Position::OneOf(members.iter().map(as_the_engine_addresses).collect()),
         other => other.clone(),
+    }
+}
+
+/// A construction argument's value as the engine compares it: the text
+/// written, one pair of double quotes taken off (movement-engine
+/// `write.rs`, `unquote_construction_arg`, which `fire.rs` `System::of`
+/// applies; re-implemented here, as the checker cannot depend on the
+/// engine). `spelled` is the JSON the checker's address holds, so `1` and
+/// `"1"` read as one value, as the engine reads them. None where the two
+/// readings may part: quoted text the language also reads as a number it
+/// spells otherwise (`"1e3"` against a written `1e3`, which the checker
+/// spells `1000`); such an address is then not compared.
+fn as_the_engine_reads(spelled: &str) -> Option<String> {
+    use movement_parser::lowering::expression::{Expression, StaticValue};
+    let t = spelled.trim();
+    if !(t.len() >= 2 && t.starts_with('"') && t.ends_with('"')) {
+        return Some(t.to_string());
+    }
+    let text = t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\");
+    match crate::slots::expression_of_text(&text) {
+        Ok(Expression::Static { value: StaticValue::Number(n) }) if serde_json::to_string(&n).ok().as_deref() != Some(text.as_str()) => None,
+        _ => Some(text),
     }
 }
 
