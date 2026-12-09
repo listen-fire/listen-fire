@@ -3681,14 +3681,13 @@ mod relaxed {
         let Resumed { outcome, world, .. } = resumed_with(source, &libraries, |state| state);
         went_on(&outcome);
         assert_eq!(titles(&world), vec!["done"]);
-        // The log says whose file the forgiven line is in.
+        // The log says whose file the forgiven line is in, and its line there.
         let (state, mut world, mut parks) = park(source, &libraries);
         let mut logged = Logged::default();
         let new = staged_input(source, NEW, &libraries);
         went_on(&block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut Graded).trace(&mut logged), &new, &state, Wake::Timer)).unwrap());
-        let forgiven: Vec<(&Json, &Json)> =
-            logged.0.iter().filter(|line| line.message.contains("forgave")).flat_map(|line| line.fields["forgiven"].as_array().unwrap()).map(|note| (&note["code"], &note["file"])).collect();
-        assert_eq!(forgiven, vec![(&json!("MOV_ENUM_UNKNOWN_VALUE"), &json!("lib/slow"))], "{:?}", logged.0);
+        let forgiven: Vec<&Json> = logged.0.iter().filter(|line| line.message.contains("forgave")).flat_map(|line| line.fields["forgiven"].as_array().unwrap()).collect();
+        assert_eq!(forgiven, vec![&json!({ "code": "MOV_ENUM_UNKNOWN_VALUE", "file": "lib/slow", "line": 3 })], "{:?}", logged.0);
     }
 }
 

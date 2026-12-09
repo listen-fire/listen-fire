@@ -187,7 +187,10 @@ impl Linker<'_> {
             Some(path) => (format!("\"{path}\" line {}: {message}", statement_span.start.line), site.root_span.unwrap_or(SPAN_FALLBACK)),
             None => (message, statement_span),
         };
-        self.problems.push(Diagnostic { file: site.imported.map(str::to_string), ..Diagnostic::error(code, message, span) });
+        // The statement's line is in `within`, which the file named is only
+        // when the problem is in the library the root imports itself.
+        let file_line = site.within.filter(|within| site.imported == Some(*within)).map(|_| statement_span.start.line);
+        self.problems.push(Diagnostic { file: site.imported.map(str::to_string), file_line, ..Diagnostic::error(code, message, span) });
     }
 
     fn load(&mut self, path: &str, site: Site<'_>, statement_span: Span, root_span: Span) -> Option<Rc<LinkedFile>> {
@@ -336,6 +339,7 @@ impl Checker<'_> {
         self.imports.checked.insert(file.path.clone(), symbols.clone());
         for mut diagnostic in surfaced.into_iter().filter(|d| d.severity != Some(Severity::Info)) {
             diagnostic.message = format!("\"{}\" line {}: {}", file.path, diagnostic.span.start.line, diagnostic.message);
+            diagnostic.file_line = Some(diagnostic.span.start.line);
             diagnostic.span = at;
             diagnostic.file = Some(file.path.clone());
             // A fix's edits are in the library file's text; applied to the
@@ -348,7 +352,7 @@ impl Checker<'_> {
         if self.type_only == 0 {
             for diagnostic in surfaced_spelling {
                 let message = format!("\"{}\" line {}: {}", file.path, diagnostic.span.start.line, diagnostic.message);
-                self.imports.spelling.push(Diagnostic { file: Some(file.path.clone()), ..Diagnostic::error(&diagnostic.code, message, at) });
+                self.imports.spelling.push(Diagnostic { file: Some(file.path.clone()), file_line: Some(diagnostic.span.start.line), ..Diagnostic::error(&diagnostic.code, message, at) });
             }
         }
         symbols

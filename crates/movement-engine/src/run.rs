@@ -825,11 +825,13 @@ fn native_check(program: &ast::Program, catalog: &CatalogSnapshot, check: &Resum
     let (passed, blocking): (Vec<_>, Vec<_>) =
         answer.diagnostics.iter().filter(|d| d.is_error() && d.code != movement_checker::codes::WRITE_SHAPE_RETIRED).partition(|d| d.past);
     forgiven.extend(passed.iter().map(|d| {
-        let mut note = json!({ "code": d.code, "line": d.span.start.line });
-        if let Some(file) = &d.file {
-            note["file"] = json!(file);
+        // A library's error: its line in that library (its span is the
+        // root's import). One whose line there is not known names no file,
+        // so the line it gives is read in the root.
+        match (&d.file, d.file_line) {
+            (Some(file), Some(line)) => json!({ "code": d.code, "line": line, "file": file }),
+            _ => json!({ "code": d.code, "line": d.span.start.line }),
         }
-        note
     }));
     if !blocking.is_empty() {
         let mut lines: Vec<String> = blocking.iter().map(|d| format!("  {} (line {}): {}", d.code, d.span.start.line, d.message)).collect();
