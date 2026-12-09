@@ -2075,7 +2075,9 @@ impl Session {
     fn rerun_facts(&self, set: &FileSet, row: &crate::store::RunRow) -> Result<RunFacts, String> {
         let first = Js::parse(row.input.as_bytes()).map_err(|e| format!("run {}: its facts are not JSON: {e}", row.id))?;
         let args = RunFacts::args_in(&row.id, &first)?;
-        let fired_by = RunFacts::fired_by_in(&row.id, &first)?;
+        // The old fire's mark would have the rerun's waits count from before
+        // the rerun, if its stored facts are ever started again.
+        let fired_by = RunFacts::fired_by_in(&row.id, &first)?.map(|by| FiredBy { mark: None, ..by });
         // A fired run has no listen: what it needs is its function, still
         // taking the arguments the fire handed it.
         match (&fired_by, &args) {

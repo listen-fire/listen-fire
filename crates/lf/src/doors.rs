@@ -3307,6 +3307,26 @@ pub(crate) mod tests {
         });
     }
 
+    /// A rerun counts its waits from the rerun, so the facts it stores, from
+    /// which a lost attempt is started again (its trigger mark is the fire's
+    /// mark), carry no mark of the old fire.
+    #[test]
+    fn a_rerun_of_a_fired_run_stores_no_mark_of_the_fire_it_reruns() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n").replace("return \"decided ${v}\"", "fail(\"broken ${v}\")"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert!(facts_of(&session, &child).get("firedBy").and_then(|by| by.get("mark")).is_some(), "the fire took a mark");
+            project.put("go.mvt", &firing("  fire Decide(\"x\")\n"));
+            project.refreshed(&session).await;
+            let crate::runs::Rerun::Ran { .. } = session.rerun(&child, false).await.unwrap() else { panic!("the rerun was refused") };
+            let facts = facts_of(&session, &child);
+            assert_eq!(facts.get("firedBy").and_then(|by| by.get("mark")), None, "{}", facts.to_json());
+        });
+    }
+
     #[test]
     fn a_fired_run_whose_arguments_no_longer_fit_refuses_its_rerun() {
         let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n").replace("return \"decided ${v}\"", "fail(\"broken ${v}\")"))], "");
