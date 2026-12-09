@@ -174,7 +174,7 @@ impl Report {
                         Js::Obj(obj! {
                             "program" => Js::str(&p.program),
                             "runId" => text_or_null(p.run_id.as_ref()),
-                            "ok" => Js::Bool(p.failures.is_empty()),
+                            "ok" => if p.skipped() { Js::Null } else { Js::Bool(p.failures.is_empty()) },
                             "failures" => Js::strings(&p.failures),
                             "note" => text_or_null(p.note.as_ref()),
                         })
@@ -329,5 +329,18 @@ mod tests {
         assert_eq!(coverage.to_json(), r#"{"collections":{"done":2,"of":2},"links":{"done":1,"of":1},"writes":{"done":1,"of":1},"secondPage":false,"failures":["x"]}"#);
         let program = &json.get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap()[1];
         assert_eq!(program.to_json(), r#"{"program":"create_thing","runId":"r2","ok":true,"failures":[],"note":null}"#);
+    }
+
+    #[test]
+    fn a_skipped_program_was_not_judged_so_its_ok_is_null_and_it_does_not_count_as_passing() {
+        let program = |name: &str, run_id: Option<&str>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), failures: vec![], note: note.map(str::to_string) };
+        let mut report = report(vec![], vec![]);
+        report.passes = vec![PassReport { pass: Pass::SlowDown, programs: vec![program("kit_reads", Some("r1"), None), program("create_thing", None, Some("skipped: its clean run failed"))] }];
+        let programs = report.to_json().get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap().to_vec();
+        assert_eq!(programs[0].get("ok"), Some(&Js::Bool(true)));
+        assert_eq!(programs[1].get("ok"), Some(&Js::Null));
+        let text = report.to_text();
+        assert!(text.contains("slow down                   pass\n  create_thing skipped: its clean run failed\n"), "{text}");
+        assert!(!text.contains("programs pass"), "{text}");
     }
 }

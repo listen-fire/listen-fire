@@ -104,7 +104,7 @@ pub async fn send(
     signer: Option<&Credential>,
     sending: Sending<'_>,
 ) -> Result<Js, SendError> {
-    let name = credential.map(|c| c.name.clone());
+    let name = credential.or(signer).map(|c| c.name.clone());
     let module = &target.external.manifest.name;
     sent_as(target, credentials, credential, signer, sending).await.map_err(|error| match (error, name) {
         // The module names its vendor, not the connection: a run's error must say which credential to fix.

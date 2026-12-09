@@ -186,7 +186,8 @@ fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict 
                 status: declared.status,
                 headers: declared.headers.iter().map(|(name, value)| (name.clone(), value.replace(SECONDS_SLOT, &text))).collect(),
                 body: declared.body.replace(SECONDS_SLOT, &text),
-                asked_wait: Some(Duration::from_secs_f64(declared.wait_seconds.unwrap_or(f64::from(seconds)))),
+                // An answer that names no wait asks for none: the vendor's own words are all the module is held to.
+                asked_wait: declared.wait_seconds.or_else(|| mentions_seconds(&declared).then(|| f64::from(seconds))).map(Duration::from_secs_f64),
             }
         }
         Trouble::ServerError(side) if on_side(&side) => if first_attempt(state) { server_error() } else { Verdict::Pass },
@@ -429,6 +430,18 @@ mod tests {
             assert_eq!(answer.status, 403);
             assert_eq!(header(&answer, "x-wait"), Some("1"));
             assert_eq!(answer.body, b"slow");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_declared_slow_down_answer_that_names_no_wait_records_no_asked_wait() {
+        locally(async {
+            let (origin, _) = upstream().await;
+            let proxy = proxy_to(&origin, plain()).await;
+            proxy.trouble(Some(Trouble::SlowDown(SlowDownAnswer { status: 503, headers: Vec::new(), body: "slow".into(), wait_seconds: None })));
+            assert_eq!(call(&proxy, "GET", "/a").await.unwrap().status, 503);
+            assert!(matches!(proxy.take()[0].answer, Answered::Troubled { status: 503, asked_wait: None, .. }));
         })
         .await;
     }
