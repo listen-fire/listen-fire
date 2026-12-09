@@ -33,19 +33,23 @@ const REDIRECTS: usize = 5;
 const FETCH_WITHIN: Duration = Duration::from_secs(60);
 /// How many `$ref` hops lead to a parameter, a response or a body before the kit gives up on a loop.
 const REFERENCE_HOPS: usize = 16;
+/// Parameter styles that spread one value over several names or separators; the kit does not decode them.
+const NOT_DECODED_STYLES: [&str; 3] = ["deepObject", "pipeDelimited", "spaceDelimited"];
 
 pub async fn load_description(declared: &DescriptionFacts) -> Result<Description, String> {
     load_with_cache(declared, crate::externals::cache_dir()).await
 }
 
 async fn load_with_cache(declared: &DescriptionFacts, cache: Option<PathBuf>) -> Result<Description, String> {
-    let kept = cache.map(|dir| dir.join("descriptions").join(&declared.sha256));
-    if let Some(bytes) = kept.as_ref().and_then(|path| std::fs::read(path).ok()).filter(|bytes| sha256_hex(bytes) == declared.sha256) {
+    // A checksum may be written in capitals; the computed one and the cache file name are always lowercase.
+    let wanted = declared.sha256.to_ascii_lowercase();
+    let kept = cache.map(|dir| dir.join("descriptions").join(&wanted));
+    if let Some(bytes) = kept.as_ref().and_then(|path| std::fs::read(path).ok()).filter(|bytes| sha256_hex(bytes) == wanted) {
         return description_from(&bytes, declared);
     }
     let bytes = fetched(&declared.url).await.map_err(|why| format!("could not fetch the vendor's description from {}: {why}", declared.url))?;
     let got = sha256_hex(&bytes);
-    if got != declared.sha256 {
+    if got != wanted {
         return Err(format!("the vendor's description at {} changed: its sha256 is {got}, the module declares {} (the vendor may have changed its API)", declared.url, declared.sha256));
     }
     let description = description_from(&bytes, declared)?;
@@ -153,6 +157,53 @@ fn key_text(key: serde_yaml::Value) -> Result<String, String> {
     }
 }
 
+/// How a template segment (`{id}`, `files`, `{name}.json`) matches a request's segment: the slots' values, and how specific the match is.
+fn match_segment<'t>(part: &'t str, segment: &str) -> Option<(Vec<(&'t str, String)>, usize)> {
+    // (is a slot, its name or its text)
+    let mut pieces: Vec<(bool, &str)> = Vec::new();
+    let mut rest = part;
+    while !rest.is_empty() {
+        match rest.find('{') {
+            Some(0) => {
+                let end = rest.find('}')?;
+                pieces.push((true, &rest[1..end]));
+                rest = &rest[end + 1..];
+            }
+            Some(open) => {
+                pieces.push((false, &rest[..open]));
+                rest = &rest[open..];
+            }
+            None => {
+                pieces.push((false, rest));
+                rest = "";
+            }
+        }
+    }
+    if pieces.iter().all(|(slot, _)| !slot) {
+        return (part == segment).then(|| (Vec::new(), 2));
+    }
+    let weight = usize::from(pieces.len() > 1);
+    let (mut bound, mut at) = (Vec::new(), segment);
+    for (i, (slot, text)) in pieces.iter().enumerate() {
+        if !slot {
+            at = at.strip_prefix(text)?;
+            continue;
+        }
+        let end = match pieces.get(i + 1) {
+            None => at.len(),
+            Some((true, _)) => return None,
+            Some((false, next)) if i + 2 == pieces.len() => at.strip_suffix(next)?.len(),
+            Some((false, next)) => at.match_indices(next).map(|(found, _)| found).find(|found| *found > 0)?,
+        };
+        if end == 0 {
+            return None;
+        }
+        bound.push((*text, percent_decoded(&at[..end])));
+        at = &at[end..];
+    }
+    at.is_empty().then_some((bound, weight))
+}
+
 /// The operation a request reached, with its path template's `{names}` bound to the request's segments.
 struct Operation<'d> {
     method: String,
@@ -193,27 +244,37 @@ struct Body<'b> {
     verb: &'b str,
     direction: Direction,
     at: String,
+    /// A body of another type than every declared one fails, rather than going unchecked: a successful answer is the one thing the description promises.
+    refuse_other_types: bool,
 }
 
 impl Description {
     /// `fake_path` is the path the fake printed; it is taken off the request's path first.
+    #[cfg(test)]
     pub fn check(&self, exchange: &Exchange, fake_path: &str) -> Vec<Finding> {
+        self.examine(exchange, fake_path).0
+    }
+
+    /// The findings, and how many of the exchange's messages were examined: the request only when it matched an operation, the answer only then too.
+    pub fn examine(&self, exchange: &Exchange, fake_path: &str) -> (Vec<Finding>, usize) {
         let method = exchange.method.to_ascii_uppercase();
         let shown = segment_prefix_removed(&exchange.path, fake_path).unwrap_or(&exchange.path);
         let mut findings = Vec::new();
         let mut request = Checking { message: format!("{method} {shown} request"), findings: &mut findings };
         // The fake's own path may already stand for the servers' prefix (the fixture's fake prints `/v1`); then nothing more comes off.
-        let relative = if self.prefix.is_empty() || fake_path.trim_end_matches('/').ends_with(&self.prefix) { Some(shown) } else { segment_prefix_removed(shown, &self.prefix) };
+        let relative = if self.prefix.is_empty() || ends_at_segment(fake_path, &self.prefix) { Some(shown) } else { segment_prefix_removed(shown, &self.prefix) };
         let Some(found) = relative.and_then(|relative| self.operation(&method, relative)) else {
             request.fails(format!("{method} {shown} is not a request the vendor's description lists"));
-            return findings;
+            return (findings, 0);
         };
         self.check_request(&found, exchange, &mut request);
+        let mut examined = 1;
         if let Answered::Passed { status, headers, body, .. } = &exchange.answer {
             let mut answer = Checking { message: format!("{method} {shown} answer"), findings: &mut findings };
             self.check_answer(&found, &Answer { status: *status, headers, body }, &mut answer);
+            examined += 1;
         }
-        findings
+        (findings, examined)
     }
 
     fn resolved<'v>(&'v self, mut value: &'v Value) -> Option<&'v Value> {
@@ -235,11 +296,9 @@ impl Description {
             }
             let (mut fixed, mut bound) = (0, Vec::new());
             for (part, segment) in parts.iter().zip(&segments) {
-                match part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
-                    Some(name) => bound.push((name, percent_decoded(segment))),
-                    None if part == segment => fixed += 1,
-                    None => continue 'templates,
-                }
+                let Some((slots, weight)) = match_segment(part, segment) else { continue 'templates };
+                fixed += weight;
+                bound.extend(slots);
             }
             if best.as_ref().is_none_or(|(most, ..)| fixed > *most) {
                 best = Some((fixed, template, item, bound));
@@ -268,6 +327,13 @@ impl Description {
 
     fn check_request(&self, found: &Operation, exchange: &Exchange, request: &mut Checking) {
         let parameters = self.parameters(found);
+        let mut unresolved_parameters = false;
+        for list in [found.item.get("parameters"), found.operation.get("parameters")].into_iter().flatten().filter_map(Value::as_array) {
+            for listed in list.iter().filter(|p| self.resolved(p).is_none()) {
+                unresolved_parameters = true;
+                request.could_not(unresolvable(listed), format!("{} request", found.named()));
+            }
+        }
         let declared = |place: &str, name: &str| parameters.iter().copied().find(|p| p.get("in").and_then(Value::as_str) == Some(place) && p.get("name").and_then(Value::as_str) == Some(name));
 
         for (name, text) in &found.bound {
@@ -283,21 +349,30 @@ impl Description {
                 None => query.push((name.into_owned(), vec![value.into_owned()])),
             }
         }
+        let deep_object = |name: &str| declared("query", name).filter(|p| p.get("style").and_then(Value::as_str) == Some("deepObject"));
         for (name, values) in &query {
             match declared("query", name) {
                 Some(parameter) => self.check_parameter(parameter, values, &format!("query parameter {name}"), request, found),
-                None => request.fails(format!("query parameter {name} is not in the vendor's description")),
+                None => match name.split_once('[').and_then(|(base, _)| deep_object(base)) {
+                    Some(parameter) => self.check_parameter(parameter, values, &format!("query parameter {name}"), request, found),
+                    // A parameter the kit cannot read may be the one this name belongs to; the line for it says so.
+                    None if unresolved_parameters => {}
+                    None => request.fails(format!("query parameter {name} is not in the vendor's description")),
+                },
             }
         }
         for parameter in parameters.iter().filter(|p| p.get("in").and_then(Value::as_str) == Some("query") && p.get("required") == Some(&Value::Bool(true))) {
             let name = parameter.get("name").and_then(Value::as_str).unwrap_or_default();
-            if !query.iter().any(|(seen, _)| seen == name) {
+            let spread = parameter.get("style").and_then(Value::as_str) == Some("deepObject") && query.iter().any(|(seen, _)| seen.starts_with(&format!("{name}[")));
+            if !spread && !unresolved_parameters && !query.iter().any(|(seen, _)| seen == name) {
                 request.fails(format!("query parameter {name} is missing, the vendor requires it"));
             }
         }
 
-        let request_body = found.operation.get("requestBody").and_then(|b| self.resolved(b));
+        let listed_body = found.operation.get("requestBody");
+        let request_body = listed_body.and_then(|b| self.resolved(b));
         match (exchange.body.is_empty(), request_body) {
+            _ if listed_body.is_some() && request_body.is_none() => request.could_not(unresolvable(listed_body.unwrap_or(&Value::Null)), format!("{} request", found.named())),
             (true, Some(body)) if body.get("required") == Some(&Value::Bool(true)) => request.fails("sends no body, though the vendor's description requires one".into()),
             (true, _) => {}
             (false, None) => request.fails("sends a body the vendor's description does not take".into()),
@@ -305,19 +380,31 @@ impl Description {
                 let empty = Map::new();
                 let declared = body.get("content").and_then(Value::as_object).unwrap_or(&empty);
                 let at = format!("{} request", found.named());
-                self.check_body(&Body { declared, content_type: content_type(&exchange.headers), bytes: &exchange.body, verb: "sends", direction: Direction::Request, at }, request);
+                self.check_body(&Body { declared, content_type: content_type(&exchange.headers), bytes: &exchange.body, verb: "sends", direction: Direction::Request, at, refuse_other_types: false }, request);
             }
         }
     }
 
     /// `values` are the texts sent under one name; a list parameter takes them all, split at commas too.
     fn check_parameter(&self, parameter: &Map<String, Value>, values: &[String], at: &str, request: &mut Checking, found: &Operation) {
+        let place = parameter.get("in").and_then(Value::as_str).unwrap_or("a");
+        let in_operation = format!("{} request", found.named());
+        if let Some(style) = parameter.get("style").and_then(Value::as_str).filter(|style| NOT_DECODED_STYLES.contains(style)) {
+            request.could_not(format!("{style} {place} parameter"), in_operation);
+            return;
+        }
         let Some(schema) = parameter.get("schema") else {
             if parameter.contains_key("content") {
-                request.could_not(format!("{} parameter content", parameter.get("in").and_then(Value::as_str).unwrap_or("a")), format!("{} request", found.named()));
+                request.could_not(format!("{place} parameter content"), in_operation);
+            } else {
+                request.could_not(format!("{place} parameter {} with no schema", parameter.get("name").and_then(Value::as_str).unwrap_or("")), in_operation);
             }
             return;
         };
+        if self.type_of(schema) == Some("object") {
+            request.could_not(format!("object {place} parameter"), in_operation);
+            return;
+        }
         let checked = if self.type_of(schema) == Some("array") {
             let items = self.resolved(schema).and_then(|s| s.get("items"));
             let list = values.iter().flat_map(|v| v.split(',')).map(|text| items.map_or_else(|| Value::String(text.to_string()), |items| self.coerced(text, items))).collect();
@@ -330,12 +417,24 @@ impl Description {
         }
     }
 
+    /// The schema's type word, read through `$ref` and through an `allOf` of one part.
     fn type_of<'v>(&'v self, schema: &'v Value) -> Option<&'v str> {
-        match self.resolved(schema)?.get("type")? {
-            Value::String(word) => Some(word),
-            Value::Array(words) => words.iter().filter_map(Value::as_str).find(|word| *word != "null"),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => None,
+        let mut at = schema;
+        for _ in 0..REFERENCE_HOPS {
+            let resolved = self.resolved(at)?;
+            match resolved.get("type") {
+                Some(Value::String(word)) => return Some(word),
+                Some(Value::Array(words)) => return words.iter().filter_map(Value::as_str).find(|word| *word != "null"),
+                Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_)) => return None,
+                None => {}
+            }
+            match resolved.get("allOf").and_then(Value::as_array).map(Vec::as_slice) {
+                Some([only]) => at = only,
+                _ if resolved.get("properties").is_some() => return Some("object"),
+                _ => return None,
+            }
         }
+        None
     }
 
     /// A parameter's text as the type its schema asks for; text that is not that type stays text, so the checker names it.
@@ -365,23 +464,36 @@ impl Description {
     }
 
     fn check_body(&self, body: &Body, into: &mut Checking) {
-        let json_declared = body.declared.iter().find(|(media, _)| is_json(media));
-        let sent = body.content_type.clone().or_else(|| json_declared.or_else(|| body.declared.iter().next()).map(|(media, _)| media.clone())).unwrap_or_else(|| "application/json".into());
+        let json_declared = body.declared.iter().find(|(media, _)| is_json(media)).or_else(|| body.declared.iter().find(|(media, _)| covers_json(media)));
+        let sent = match (&body.content_type, json_declared) {
+            (Some(sent), _) => sent.clone(),
+            (None, Some((media, _))) if is_json(media) => media.clone(),
+            (None, Some(_)) => "application/json".into(),
+            (None, None) => body.declared.keys().next().cloned().unwrap_or_else(|| "application/json".into()),
+        };
+        let declared_only = || {
+            let declared: Vec<&str> = body.declared.keys().map(String::as_str).collect();
+            format!("{} a body of type {sent}; the vendor's description declares only {}", body.verb, if declared.is_empty() { "no content".to_string() } else { declared.join(", ") })
+        };
         if !is_json(&sent) {
-            into.could_not(format!("{sent} body"), body.at.clone());
+            if body.refuse_other_types && body.content_type.is_some() && !body.declared.is_empty() && body.declared.keys().all(|media| is_json(media)) {
+                into.fails(declared_only());
+            } else {
+                into.could_not(format!("{sent} body"), body.at.clone());
+            }
             return;
         }
-        let Some((_, media)) = json_declared else {
-            let declared: Vec<&str> = body.declared.keys().map(String::as_str).collect();
-            into.fails(format!("{} a body of type {sent}; the vendor's description declares only {}", body.verb, if declared.is_empty() { "no content".to_string() } else { declared.join(", ") }));
+        let Some((name, media)) = json_declared else {
+            into.fails(declared_only());
             return;
         };
         let Ok(value) = serde_json::from_slice::<Value>(body.bytes) else {
             into.fails(format!("{} a body that is not JSON", body.verb));
             return;
         };
-        if let Some(schema) = media.get("schema") {
-            self.add_checked(schema, &value, body.direction, "body", into);
+        match media.get("schema") {
+            Some(schema) => self.add_checked(schema, &value, body.direction, "body", into),
+            None => into.could_not(format!("{name} body with no schema"), body.at.clone()),
         }
     }
 
@@ -389,11 +501,13 @@ impl Description {
         let status = answer.status;
         let responses = found.operation.get("responses").and_then(Value::as_object);
         let range = format!("{}XX", status / 100);
-        let response = responses
-            .and_then(|r| r.get(&status.to_string()).or_else(|| r.iter().find(|(code, _)| code.eq_ignore_ascii_case(&range)).map(|(_, v)| v)).or_else(|| r.get("default")))
-            .and_then(|r| self.resolved(r));
-        let Some(response) = response else {
+        let listed = responses.and_then(|r| r.get(&status.to_string()).or_else(|| r.iter().find(|(code, _)| code.eq_ignore_ascii_case(&range)).map(|(_, v)| v)).or_else(|| r.get("default")));
+        let Some(listed) = listed else {
             into.fails(format!("answered {status}, which the vendor's description does not list for {}", found.named()));
+            return;
+        };
+        let Some(response) = self.resolved(listed) else {
+            into.could_not(unresolvable(listed), format!("{} {status}", found.named()));
             return;
         };
         let declared = response.get("content").and_then(Value::as_object).filter(|content| !content.is_empty());
@@ -407,7 +521,7 @@ impl Description {
             (None, false) => into.could_not("a body on an answer for which the vendor's description declares none".into(), format!("{} {status}", found.named())),
             (Some(declared), false) => {
                 let at = format!("{} {status}", found.named());
-                self.check_body(&Body { declared, content_type: content_type(answer.headers), bytes: answer.body, verb: "answers", direction: Direction::Answer, at }, into);
+                self.check_body(&Body { declared, content_type: content_type(answer.headers), bytes: answer.body, verb: "answers", direction: Direction::Answer, at, refuse_other_types: success }, into);
             }
         }
     }
@@ -423,9 +537,24 @@ fn content_type(headers: &[(String, String)]) -> Option<String> {
     headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type")).map(|(_, value)| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase()).filter(|media| !media.is_empty())
 }
 
+/// A declared type written with a wildcard that includes JSON.
+fn covers_json(media: &str) -> bool {
+    matches!(media.split(';').next().unwrap_or("").trim().to_ascii_lowercase().as_str(), "*/*" | "application/*")
+}
+
+fn unresolvable(reference: &Value) -> String {
+    format!("reference {} cannot be followed", reference.get("$ref").and_then(Value::as_str).unwrap_or("(none)"))
+}
+
 fn is_json(media: &str) -> bool {
     let media = media.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     media == "application/json" || media.ends_with("+json")
+}
+
+/// Whether `path` ends with `suffix` where a segment begins: `/xv1` does not end with `/v1`.
+fn ends_at_segment(path: &str, suffix: &str) -> bool {
+    let (path, suffix) = (path.trim_end_matches('/'), suffix.trim_end_matches('/'));
+    path.strip_suffix(suffix).is_some_and(|rest| suffix.starts_with('/') || rest.is_empty() || rest.ends_with('/'))
 }
 
 /// `path` without `prefix`, when the prefix ends where a segment ends; `/` when nothing is left.
@@ -464,11 +593,12 @@ pub fn messages_of<'e>(description: &Description, exchanges: impl IntoIterator<I
     let mut failures: Vec<MessageFailure> = Vec::new();
     let mut unchecked: BTreeSet<(String, String)> = BTreeSet::new();
     for exchange in exchanges {
-        if skip.iter().map(|path| path.trim_end_matches('/')).any(|path| !path.is_empty() && exchange.path.trim_end_matches('/').ends_with(path)) {
+        if skip.iter().any(|path| !path.trim_end_matches('/').is_empty() && ends_at_segment(&exchange.path, path)) {
             continue;
         }
-        checked += 1 + usize::from(matches!(exchange.answer, Answered::Passed { .. }));
-        for finding in description.check(exchange, fake_path) {
+        let (findings, examined) = description.examine(exchange, fake_path);
+        checked += examined;
+        for finding in findings {
             match finding {
                 Finding::Fails { message, says } => {
                     let failure = MessageFailure { message, says };
@@ -833,6 +963,259 @@ paths:
         let cache = temp_cache();
         let error = load_with_cache(&declared("https://x.invalid/openapi.yaml", &"b".repeat(64)), Some(cache.clone())).await.err().unwrap();
         assert!(error.starts_with("could not fetch the vendor's description from https://x.invalid/openapi.yaml: "), "{error}");
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    fn answered_as(mut exchange: Exchange, media: &str) -> Exchange {
+        if let Answered::Passed { headers, .. } = &mut exchange.answer {
+            *headers = vec![("content-type".into(), media.into())];
+        }
+        exchange
+    }
+
+    fn sent_as(mut exchange: Exchange, media: &str) -> Exchange {
+        exchange.headers = vec![("content-type".into(), media.into())];
+        exchange
+    }
+
+    fn could_not(what: &str, at: &str) -> Finding {
+        Finding::CouldNotCheck { what: what.into(), at: at.into() }
+    }
+
+    const STYLES: &str = r##"
+openapi: 3.0.3
+paths:
+  /items:
+    get:
+      parameters:
+        - { name: filter, in: query, style: deepObject, required: true, schema: { type: object, properties: { a: { type: integer } } } }
+        - { name: box, in: query, schema: { type: object } }
+        - { name: ids, in: query, style: pipeDelimited, schema: { type: array, items: { type: integer } } }
+        - { name: q, in: query, content: { application/json: { schema: { type: object } } } }
+        - { name: bare, in: query }
+      responses:
+        200: { description: ok }
+"##;
+
+    #[test]
+    fn a_deep_object_parameter_is_could_not_check_not_a_failure() {
+        let description = described(STYLES);
+        assert_eq!(description.check(&exchange("GET", "/items?filter[a]=1", "", (200, "")), ""), vec![could_not("deepObject query parameter", "GET /items request")]);
+        assert_eq!(
+            description.check(&exchange("GET", "/items?filter%5Ba%5D=1&other[a]=1", "", (200, "")), ""),
+            vec![could_not("deepObject query parameter", "GET /items request"), fails("GET /items request", "query parameter other[a] is not in the vendor's description")]
+        );
+    }
+
+    #[test]
+    fn an_object_typed_parameter_is_could_not_check() {
+        assert_eq!(described(STYLES).check(&exchange("GET", "/items?filter[a]=1&box=x", "", (200, "")), ""), vec![could_not("deepObject query parameter", "GET /items request"), could_not("object query parameter", "GET /items request")]);
+    }
+
+    #[test]
+    fn a_pipe_delimited_parameter_is_could_not_check() {
+        assert_eq!(described(STYLES).check(&exchange("GET", "/items?filter[a]=1&ids=1|2", "", (200, "")), ""), vec![could_not("deepObject query parameter", "GET /items request"), could_not("pipeDelimited query parameter", "GET /items request")]);
+    }
+
+    #[test]
+    fn a_parameter_with_content_is_could_not_check() {
+        assert_eq!(described(STYLES).check(&exchange("GET", "/items?filter[a]=1&q=%7B%7D", "", (200, "")), ""), vec![could_not("deepObject query parameter", "GET /items request"), could_not("query parameter content", "GET /items request")]);
+    }
+
+    #[test]
+    fn a_parameter_with_no_schema_is_could_not_check() {
+        assert_eq!(
+            described(STYLES).check(&exchange("GET", "/items?filter[a]=1&bare=1", "", (200, "")), ""),
+            vec![could_not("deepObject query parameter", "GET /items request"), could_not("query parameter bare with no schema", "GET /items request")]
+        );
+    }
+
+    #[test]
+    fn an_unmatched_request_counts_nothing_as_checked() {
+        let description = described(THINGS);
+        let unmatched = exchange("GET", "/nowhere", "", (200, ""));
+        let messages = messages_of(&description, [&unmatched, &exchange("GET", "/other", "", (200, ""))], "", &[]);
+        assert_eq!((messages.checked, messages.failures.len()), (0, 2));
+        let matched = exchange("DELETE", "/things/1", "", (204, ""));
+        assert_eq!(messages_of(&description, [&matched], "", &[]).checked, 2);
+    }
+
+    #[test]
+    fn a_media_type_with_no_schema_is_could_not_check() {
+        let description = described("openapi: 3.0.3\npaths:\n  /w:\n    post:\n      requestBody: { content: { application/json: {} } }\n      responses:\n        200: { description: ok, content: { application/json: {} } }\n");
+        assert_eq!(
+            description.check(&exchange("POST", "/w", r#"{"a":1}"#, (200, "{}")), ""),
+            vec![could_not("application/json body with no schema", "POST /w request"), could_not("application/json body with no schema", "POST /w 200")]
+        );
+    }
+
+    fn wildcard(media: &str) -> Description {
+        described(&format!("openapi: 3.0.3\npaths:\n  /w:\n    post:\n      requestBody: {{ content: {{ \"{media}\": {{ schema: {{ type: object, properties: {{ name: {{ type: string }} }} }} }} }} }}\n      responses:\n        200: {{ description: ok }}\n"))
+    }
+
+    #[test]
+    fn a_wildcard_content_declaration_covers_a_json_body() {
+        for media in ["*/*", "application/*"] {
+            let description = wildcard(media);
+            assert_eq!(description.check(&exchange("POST", "/w", r#"{"name":"a"}"#, (200, "")), ""), vec![], "{media}");
+            assert_eq!(description.check(&exchange("POST", "/w", r#"{"name":1}"#, (200, "")), ""), vec![fails("POST /w request", "name is a whole number, the vendor says text")], "{media}");
+        }
+    }
+
+    #[test]
+    fn a_success_answer_of_another_type_than_the_only_json_declared_fails_naming_both() {
+        let description = described(THINGS);
+        let html = answered_as(exchange("GET", "/things", "", (200, "<html></html>")), "text/html; charset=utf-8");
+        assert_eq!(description.check(&html, ""), vec![fails("GET /things answer", "answers a body of type text/html; the vendor's description declares only application/json")]);
+        let refused = answered_as(exchange("DELETE", "/things/1", "", (503, "<html></html>")), "text/html");
+        assert_eq!(description.check(&refused, ""), vec![could_not("text/html body", "DELETE /things/{id} 503")]);
+    }
+
+    #[test]
+    fn a_path_segment_with_text_around_the_slot_matches_and_binds_the_slot() {
+        let description = described("openapi: 3.0.3\npaths:\n  /files/{name}.json:\n    get:\n      parameters:\n        - { name: name, in: path, required: true, schema: { type: integer } }\n      responses:\n        200: { description: ok }\n  /files/{id}:\n    get:\n      responses:\n        200: { description: ok }\n");
+        assert_eq!(description.check(&exchange("GET", "/files/12.json", "", (200, "")), ""), vec![]);
+        assert_eq!(description.check(&exchange("GET", "/files/abc.json", "", (200, "")), ""), vec![fails("GET /files/abc.json request", "path parameter name is text, the vendor says a whole number")]);
+        assert_eq!(description.check(&exchange("GET", "/files/abc", "", (200, "")), ""), vec![]);
+    }
+
+    #[test]
+    fn a_parameter_type_is_read_through_a_reference_and_a_single_part_all_of() {
+        let description = described(
+            r##"
+openapi: 3.0.3
+paths:
+  /ids/{id}:
+    get:
+      parameters:
+        - { name: id, in: path, required: true, schema: { allOf: [ { $ref: "#/components/schemas/Id" } ] } }
+      responses:
+        200: { description: ok }
+  /refs/{id}:
+    get:
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
+      responses:
+        200: { description: ok }
+components:
+  schemas:
+    Id: { type: integer }
+"##,
+        );
+        assert_eq!(description.check(&exchange("GET", "/ids/12", "", (200, "")), ""), vec![]);
+        assert_eq!(description.check(&exchange("GET", "/refs/12", "", (200, "")), ""), vec![]);
+        assert_eq!(description.check(&exchange("GET", "/ids/x", "", (200, "")), ""), vec![fails("GET /ids/x request", "path parameter id is text, the vendor says a whole number")]);
+    }
+
+    #[test]
+    fn a_skipped_path_ends_where_a_segment_ends() {
+        let description = described("openapi: 3.0.3\npaths:\n  /mytoken:\n    get:\n      responses:\n        200: { description: ok }\n  /token:\n    get:\n      responses:\n        200: { description: ok }\n");
+        let skip = ["token".to_string()];
+        assert_eq!(messages_of(&description, [&exchange("GET", "/mytoken", "", (200, ""))], "", &skip).checked, 2);
+        assert_eq!(messages_of(&description, [&exchange("GET", "/token", "", (200, ""))], "", &skip).checked, 0);
+    }
+
+    #[test]
+    fn an_unresolvable_reference_is_named_never_dropped_or_called_unlisted() {
+        let description = described(
+            r##"
+openapi: 3.0.3
+paths:
+  /a:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/Missing"
+      responses:
+        200: { $ref: "#/components/responses/Gone" }
+    post:
+      requestBody: { $ref: "#/components/requestBodies/Gone" }
+      responses:
+        200: { description: ok }
+"##,
+        );
+        assert_eq!(
+            description.check(&exchange("GET", "/a?x=1", "", (200, "")), ""),
+            vec![could_not("reference #/components/parameters/Missing cannot be followed", "GET /a request"), could_not("reference #/components/responses/Gone cannot be followed", "GET /a 200")]
+        );
+        assert_eq!(description.check(&exchange("POST", "/a", r#"{"a":1}"#, (200, "")), ""), vec![could_not("reference #/components/requestBodies/Gone cannot be followed", "POST /a request")]);
+    }
+
+    #[test]
+    fn a_percent_encoded_segment_matches_its_template_and_a_trailing_slash_is_ignored() {
+        let description = described(PERSONS);
+        assert_eq!(description.check(&exchange("GET", "/v2/persons/%37", "", (200, "")), ""), vec![]);
+        assert_eq!(description.check(&exchange("GET", "/v2/persons/7/", "", (200, "")), ""), vec![]);
+        assert_eq!(description.check(&exchange("GET", "/v2/persons/search/?term=a", "", (200, "")), ""), vec![]);
+    }
+
+    #[test]
+    fn a_vendor_json_media_type_is_read_as_json() {
+        let description = described("openapi: 3.0.3\npaths:\n  /w:\n    post:\n      requestBody: { content: { application/vnd.api+json: { schema: { type: object, properties: { name: { type: string } } } } } }\n      responses:\n        200: { description: ok }\n");
+        let bad = sent_as(exchange("POST", "/w", r#"{"name":1}"#, (200, "")), "application/vnd.api+json");
+        assert_eq!(description.check(&bad, ""), vec![fails("POST /w request", "name is a whole number, the vendor says text")]);
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_where_json_is_declared_fails() {
+        let description = described(THINGS);
+        assert_eq!(description.check(&exchange("PATCH", "/things/1", "{not json", (200, "")), ""), vec![fails("PATCH /things/1 request", "sends a body that is not JSON")]);
+        assert_eq!(description.check(&exchange("GET", "/things", "", (200, "not json")), ""), vec![fails("GET /things answer", "answers a body that is not JSON")]);
+    }
+
+    #[test]
+    fn an_unreadable_description_fails_by_name() {
+        let swagger = description_from(b"swagger: '2.0'\npaths: {}\n", &declared("https://x.invalid/openapi.yaml", &"0".repeat(64))).err().unwrap();
+        assert_eq!(swagger, "the vendor's description at https://x.invalid/openapi.yaml cannot be read: it is Swagger 2.0, and the kit reads OpenAPI 3");
+        let html = description_from(b"<!doctype html><html><body>Not found</body></html>", &declared("https://x.invalid/openapi.yaml", &"0".repeat(64))).err().unwrap();
+        assert!(html.starts_with("the vendor's description at https://x.invalid/openapi.yaml cannot be read: "), "{html}");
+    }
+
+    /// Answers every request with a redirect to itself.
+    async fn redirecting() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let again = origin.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer).await;
+                let _ = stream.write_all(format!("HTTP/1.1 302 Found\r\nlocation: {again}/again\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        origin
+    }
+
+    #[tokio::test]
+    async fn more_than_five_redirects_fail_by_name() {
+        let cache = temp_cache();
+        let url = format!("{}/openapi.yaml", redirecting().await);
+        let error = load_with_cache(&declared(&url, &"c".repeat(64)), Some(cache.clone())).await.err().unwrap();
+        assert_eq!(error, format!("could not fetch the vendor's description from {url}: it redirected more than 5 times"));
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cached_file_whose_checksum_does_not_match_is_fetched_again() {
+        let cache = temp_cache();
+        let sha = sha256_of(THINGS.as_bytes());
+        std::fs::write(cache.join("descriptions").join(&sha), "half a file").unwrap();
+        let origin = serving(THINGS).await;
+        load_with_cache(&declared(&format!("{origin}/openapi.yaml"), &sha), Some(cache.clone())).await.unwrap();
+        assert_eq!(std::fs::read_to_string(cache.join("descriptions").join(&sha)).unwrap(), THINGS);
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_uppercase_checksum_is_the_same_checksum() {
+        let cache = temp_cache();
+        let sha = sha256_of(THINGS.as_bytes());
+        let shouted = sha.to_ascii_uppercase();
+        let origin = serving(THINGS).await;
+        load_with_cache(&declared(&format!("{origin}/openapi.yaml"), &shouted), Some(cache.clone())).await.unwrap();
+        assert!(cache.join("descriptions").join(&sha).exists());
+        // The origin is unreachable now, so only the cache can answer.
+        load_with_cache(&declared("https://x.invalid/openapi.yaml", &shouted), Some(cache.clone())).await.unwrap();
         std::fs::remove_dir_all(cache).unwrap();
     }
 }

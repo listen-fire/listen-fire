@@ -101,6 +101,8 @@ struct Spot<'v> {
 struct Known {
     names: BTreeSet<String>,
     optional: BTreeSet<String>,
+    /// The enclosing object takes fields it does not name (`additionalProperties` true or a schema, which it checks itself).
+    takes_others: bool,
 }
 
 struct ObjectCheck<'v> {
@@ -279,6 +281,7 @@ impl<'d> Schemas<'d> {
         let mut known = spot.inherited.as_deref().cloned().unwrap_or_default();
         known.names.extend(merged.names.iter().map(|name| name.to_string()));
         known.optional.extend(merged.optional.iter().map(|name| name.to_string()));
+        known.takes_others |= merged.open || !merged.extra.is_empty();
         Some(Rc::new(known))
     }
 
@@ -314,6 +317,9 @@ impl<'d> Schemas<'d> {
             return;
         }
         let inherited = spot.inherited.as_deref();
+        if inherited.is_some_and(|known| known.takes_others) {
+            return;
+        }
         let known = |name: &str| merged.names.contains(name) || inherited.is_some_and(|known| known.names.contains(name));
         for (name, value) in fields.iter().filter(|(name, _)| !known(name)) {
             let path = format!("{}.{name}", spot.path);
@@ -711,6 +717,17 @@ mod tests {
         assert_eq!(failures(&document, "X", json!({ "id": "1", "b": "y" })), Vec::<String>::new());
         assert_eq!(failures(&document, "X", json!({ "id": "1", "c": "y" })), Vec::<String>::new());
         assert_eq!(failures(&document, "X", json!({ "id": "1", "zzz": "y" })), vec!["answer matches none of the forms the vendor allows"]);
+    }
+
+    #[test]
+    fn a_branch_under_an_open_object_lets_extra_fields_in() {
+        let document = schemas(json!({
+            "Open": { "properties": { "a": { "type": "string" } }, "additionalProperties": true, "oneOf": [ { "properties": { "b": { "type": "string" } } }, { "properties": { "c": { "type": "string" } } } ] },
+            "Typed": { "properties": { "a": { "type": "string" } }, "additionalProperties": { "type": "integer" }, "oneOf": [ { "properties": { "b": { "type": "string" } } }, { "properties": { "c": { "type": "string" } } } ] }
+        }));
+        assert_eq!(failures(&document, "Open", json!({ "a": "1", "b": "y", "zzz": 1 })), Vec::<String>::new());
+        assert_eq!(failures(&document, "Typed", json!({ "a": "1", "b": "y", "zzz": 1 })), Vec::<String>::new());
+        assert_eq!(failures(&document, "Typed", json!({ "a": "1", "b": "y", "zzz": "no" })), vec!["answer.zzz is text, the vendor says a whole number"]);
     }
 
     #[test]

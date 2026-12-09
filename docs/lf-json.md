@@ -176,9 +176,9 @@ This runs the module test kit and prints its report, the same document it writes
   - `writes` counts the record types a program can create, and how many a write program created.
   - `secondPage` is true when one run asked for the same list twice with different queries.
   - `failures` names each one missed, with what to do about it.
-- `messages` counts the requests and answers checked against the vendor's description: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }], "error" }`. It is `null` when there was nothing to check them against.
+- `messages` counts the requests and answers checked against the vendor's description: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }], "error" }`. `checked` counts a request only when it matched an operation the description lists, and an answer only when it was examined. It is `null` when there was nothing to check them against.
   - `message` names one message, such as `GET /things answer`, and `says` what in it the description does not allow.
-  - `couldNotCheck` lists what the kit cannot check, and where: a schema keyword it does not handle, a body that is not JSON, or a refusal's body the description declares no content for. These are never failures.
+  - `couldNotCheck` lists what the kit cannot check, and where: a schema keyword it does not handle, a body that is not JSON, a parameter style it does not decode (such as a `deepObject` query parameter), a parameter or body with no schema, a reference it cannot follow, or a refusal's body the description declares no content for. These are never failures.
   - `error` says why the vendor's description could not be loaded: it could not be fetched, or its checksum is not the one the module declares. The messages then went unchecked, and that counts as one failure. It is `null` otherwise.
 - `passes` lists the runs, the clean run (`clean`) first. Each program is one run:
   - `program` is its function: `kit_reads` is the program the kit writes to read every collection, and the others are the module's write programs.
