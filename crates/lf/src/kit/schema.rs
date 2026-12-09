@@ -836,7 +836,9 @@ mod tests {
         for name in ["A", "B"] {
             let started = std::time::Instant::now();
             let checked = check(&document, name, json!({ "a": 1 }));
-            assert!(started.elapsed() < std::time::Duration::from_millis(900), "{name} took {:?}", started.elapsed());
+            // The whole budget takes most of a second in a debug build, more while other tests run beside it;
+            // a cycle the budget did not end would take minutes.
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{name} took {:?}", started.elapsed());
             assert!(checked.could_not_check.iter().any(|(keyword, _)| keyword == "budget"), "{name}: {:?}", checked.could_not_check);
         }
     }
