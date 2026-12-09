@@ -10,45 +10,18 @@
 
 import './no_module_process';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { companies, fakeChannels, ok, pushAirtable, WASM_PATH, within } from './fake_airtable';
 import { startFakeRegistry } from './fake_registry';
-import { freePort, lf, ok as okUntimed, type Running } from './interactive';
+import { freePort, lf, type Running } from './interactive';
 
-const WASM_PATH = resolve(__dirname, '../../../../modules/airtable/dist/airtable.wasm');
 // The program names the adapter by its import name, not as @lf/airtable.
 const NO_MODULE_OUTPUT = /MOV_IMPORT_UNKNOWN .*Unknown adapter 'airtable'/;
 const NO_MODULE_HINT = 'If airtable is a module from the registry, run listen-fire add @lf/airtable.';
-const REPOSITORY = 'listen-fire/modules/airtable';
-
-interface Fake {
-  url: string;
-  json(path: string): Promise<unknown>;
-  stop(): Promise<void>;
-}
-
-async function fakeChannels(): Promise<Fake> {
-  const cwd = mkdtempSync(join(tmpdir(), 'lf-airtable-fake-'));
-  const child: ChildProcess = spawn(process.execPath, [require.resolve('@listen-fire/fake-channels/bin/fake-channels.cjs')], {
-    cwd,
-    env: { ...process.env, FAKE_CHANNELS_PORT: '0' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const exited = new Promise<void>((done) => child.once('exit', () => done()));
-  const url = await new Promise<string>((found, failed) => {
-    createInterface({ input: child.stdout! }).on('line', (line) => {
-      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
-      if (port !== undefined) found(`http://127.0.0.1:${port}`);
-    });
-    void exited.then(() => failed(new Error('fake-channels exited before listening')));
-  });
-  return { url, json: async (path) => (await fetch(`${url}${path}`)).json(), stop: async () => (child.kill('SIGTERM'), await exited, rmSync(cwd, { recursive: true, force: true })) };
-}
 
 const PROGRAM = `import { \`@lf/airtable\` as airtable } from adapters
 import { henry_airtable } from credentials
@@ -73,24 +46,6 @@ function cleanCopy(from: string): string {
   return dir;
 }
 
-/** Every wait on a child fails by naming its step, so a prompt that never comes cannot hang the run. */
-function within<T>(step: string, waiting: Promise<T>, ms = 60_000): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, failed) => {
-    timer = setTimeout(() => failed(new Error(`timed out after ${ms / 1000}s: ${step}`)), ms);
-  });
-  return Promise.race([waiting, late]).finally(() => clearTimeout(timer));
-}
-
-async function ok(step: string, running: Running): Promise<string> {
-  try {
-    return await within(step, okUntimed(running));
-  } catch (e) {
-    running.stop();
-    throw e;
-  }
-}
-
 async function refused(step: string, running: Running): Promise<{ code: number; out: string }> {
   try {
     return await within(step, running.done);
@@ -109,12 +64,6 @@ async function line(step: string, running: Running, pattern: RegExp): Promise<st
   }
 }
 
-async function companies(fake: Fake): Promise<string[]> {
-  const body = await fake.json('/airtable/v0/appTEST001/tblCOMPANIES');
-  assert.ok(typeof body === 'object' && body !== null && 'records' in body && Array.isArray(body.records), `fake Airtable listed no records array: ${JSON.stringify(body)}`);
-  return body.records.map((record) => JSON.stringify(record));
-}
-
 test('airtable from the registry: add, install --frozen in a clean copy, then a run that fetches nothing', async () => {
   assert.ok(existsSync(WASM_PATH), `${WASM_PATH} is not built: build it: corepack pnpm --filter @listen-fire/airtable build:component`);
   const registry = await startFakeRegistry();
@@ -122,10 +71,7 @@ test('airtable from the registry: add, install --frozen in a clean copy, then a 
   let registryOpen = true;
   const made: string[] = [];
   try {
-    registry.push(REPOSITORY, '0.14.0', {
-      manifest: { name: '@lf/airtable', version: '0.14.0', protocol: 2, runs: 'component', reaches: ['api.airtable.com'] },
-      wasm: readFileSync(WASM_PATH),
-    });
+    pushAirtable(registry);
 
     const parent = mkdtempSync(join(tmpdir(), 'lf-airtable-registry-'));
     const noBundled = mkdtempSync(join(tmpdir(), 'lf-no-bundled-modules-'));

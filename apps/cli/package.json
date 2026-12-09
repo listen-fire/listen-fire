@@ -3,7 +3,7 @@
   "private": true,
   "license": "Apache-2.0",
   "version": "0.0.1",
-  "description": "Test harness for the `listen-fire` binary (crates/lf): drives the built binary against the example project. Contains no listen-fire runtime.",
+  "description": "Test harness for the `listen-fire` binary (crates/lf): drives the built binary against the example project, and drives the embedded host against what the binary installed. Contains no listen-fire runtime of its own.",
   "engines": {
     "node": ">=24.20.0 <25"
   },
@@ -16,6 +16,7 @@
   "type": "commonjs",
   "dependencies": {
     "@listen-fire/fake-channels": "workspace:^",
+    "embed": "workspace:@listen-fire/embed@*",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",

@@ -59,6 +59,9 @@ importers:
       '@listen-fire/fake-channels':
         specifier: workspace:^
         version: link:../../packages/fake-channels
+      embed:
+        specifier: workspace:@listen-fire/embed@*
+        version: link:../../packages/embed
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
