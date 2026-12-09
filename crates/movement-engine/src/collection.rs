@@ -932,3 +932,64 @@ mod spelling_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod retired_tests {
+    use crate::js::Js;
+    use serde_json::json;
+
+    /// A run of `body` whose program the host reports checked clean (an
+    /// unchecked program: the check is the host's), on an arrival at
+    /// `crm`'s `Company`: its `done`.
+    fn unchecked(body: &str) -> serde_json::Value {
+        let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\nfunction sync(c: <crm0-[:Company]->>) {{\n{body}}}\n\nlisten to crm0-[:Company]-> fire sync\n");
+        let catalog = json!({ "adapters": { "crm": { "constructionArgs": [], "schemas": { "": {
+            "positions": { "Company": { "properties": { "id": "text" }, "edges": {} } },
+            "collections": { "Company": { "target": "Company" } },
+            "writableRoots": {},
+        } } } }, "credentials": {}, "plugins": {} });
+        let landing = crate::env::object_of(vec![("recordId", Js::str("company-1")), ("recordType", Js::str("Company")), ("fields", crate::env::object_of(vec![("id", Js::str("company-1"))]))]);
+        let arrival = crate::env::object_of(vec![("adapterType", Js::str("crm")), ("edge", Js::str("Company")), ("landing", landing)]);
+        let event = crate::env::object_of(vec![("pipelineInputId", Js::str("p")), ("adapterType", Js::str("crm")), ("triggerType", Js::str("arrival")), ("arrival", arrival)]);
+        let input = json!({
+            "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
+            "now": "2026-12-09T12:00:00.000Z", "movementName": "sync", "event": crate::env::encode_plain(&event), "catalog": catalog,
+        });
+        let serve = |request: &crate::executor::PendingRequest| match (request.family, request.method.as_str()) {
+            ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+            ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "crm", "methods": ["describe"] } }),
+            ("control.cancel", _) => json!({ "value": false }),
+            ("trace", "append") | ("locks", "release") => json!({}),
+            ("locks", "acquire") => json!({ "value": { "token": "k1" } }),
+            other => panic!("unexpected {other:?}"),
+        };
+        let mut segment = crate::begin(&input.to_string()).unwrap();
+        let mut step = segment.start().unwrap();
+        let mut outstanding = std::collections::VecDeque::new();
+        loop {
+            match step {
+                crate::executor::Step::Done(done) => return done,
+                crate::executor::Step::Pending(pending) => {
+                    outstanding.extend(pending);
+                    let request = outstanding.pop_front().expect("a request to answer");
+                    let answer = crate::read_answer(&serve(&request).to_string()).unwrap();
+                    step = segment.answer(request.id, answer).unwrap();
+                }
+            }
+        }
+    }
+
+    /// The retired `sort` by a function key (the tree's `SORTBY`, no typed
+    /// compare) that reaches the engine unchecked is refused by name before
+    /// its function runs once; the typed sort it is now runs to the end.
+    #[test]
+    fn the_retired_keyed_sort_is_refused_at_run_time() {
+        let refused = unchecked("  ranked = sort([3, 1, 2], (x) => fail(\"the key ran\"))\n  return ranked\n");
+        let text = refused.to_string();
+        assert!(text.contains("`sort` is retired: the checker refuses it, so this program was not checked under this release (run `listen-fire check`)"), "{text}");
+        assert!(!text.contains("the key ran"), "{text}");
+        let ran = unchecked("  ranked = Number.sort([3, 1, 2], (x) => 0 - x)\n  return ranked\n").to_string();
+        assert!(!ran.contains("retired"), "{ran}");
+        assert!(ran.starts_with("{\"result\""), "{ran}");
+    }
+}

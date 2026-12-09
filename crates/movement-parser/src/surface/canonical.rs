@@ -828,23 +828,23 @@ impl<'s> Canon<'s> {
 }
 
 /// A call of the tree's `SORT` (the retired `sort`, in any form it is
-/// read from) with its arguments as the typed sorts that replace it take
-/// them (`Number.sort(xs, f, { order })`): what the checker, which knows
-/// which typed sort it is, writes the whole call from.
+/// read from), its arguments read as the typed sorts that replace it take
+/// them (`Number.sort(xs, f, { order })`): the edits that write them so,
+/// which the checker, knowing which typed sort it is, joins to the rename
+/// of its callee; and the pieces a remedy writes the call from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SortArguments<'e> {
-    /// The list, as written.
     pub list: &'e MExpr,
-    pub list_text: String,
     /// The older field key (``SORT(rows, `score`)``), as the function that
     /// reads that field off each member.
     pub key: Option<FieldKey<'e>>,
     /// The order, as the settings record the typed sorts take (`{ order:
     /// "desc" }`), however it was written.
     pub settings: Option<String>,
-    /// The call as written already takes its arguments so (`sort(xs, {
-    /// order: "desc" })`): renaming its callee writes it.
-    pub as_written: bool,
+    /// The edits, at offsets into the call's text, that write its arguments
+    /// as the typed sorts take them (the older `DESC` as `{ order: "desc"
+    /// }`, the field key as a function); none where they are written so.
+    pub edits: Vec<Edit>,
 }
 
 /// The older field key of a sort: `field` read off each member through
@@ -857,25 +857,11 @@ pub struct FieldKey<'e> {
     pub answers: String,
 }
 
-impl SortArguments<'_> {
-    /// The key as a function (`(r) => r.score`).
-    pub fn key_text(&self) -> Option<String> {
-        self.key.as_ref().map(|k| format!("({}) => {}", k.param, k.answers))
-    }
-
-    /// The call `sort(…)` with these arguments.
-    pub fn call(&self, sort: &str) -> String {
-        let each = [Some(self.list_text.clone()), self.key_text(), self.settings.clone()];
-        format!("{sort}({})", each.into_iter().flatten().collect::<Vec<_>>().join(", "))
-    }
-}
-
 /// `SORT(…)`'s arguments, `args` as the tree holds them: an order last,
 /// `ASC` or `DESC` (`/^(ASC|DESC)$/i`, as the lowering reads it), and a
 /// bare name before it the older field key. `None` where they are no sort's
 /// (`SORT(xs, 1)`).
 pub fn sort_arguments<'e>(args: &'e [CallArg], src: &Utf16) -> Option<SortArguments<'e>> {
-    let text = |e: &MExpr| src.text(e.at().start, e.at().end);
     let direction = |e: &MExpr| match e {
         MExpr::Name { name, .. } if name.text.eq_ignore_ascii_case("ASC") || name.text.eq_ignore_ascii_case("DESC") => Some(name.text.to_ascii_lowercase()),
         _ => None,
@@ -885,15 +871,25 @@ pub fn sort_arguments<'e>(args: &'e [CallArg], src: &Utf16) -> Option<SortArgume
         Some((last, rest)) if !rest.is_empty() && direction(last).is_some() => (rest, Some(*last)),
         _ => (values.as_slice(), None),
     };
+    let mut edits = Vec::new();
     let (list, key) = match rest {
         [list] => (*list, None),
-        [list, MExpr::Name { name, .. }] => (*list, Some(FieldKey { field: name, param: "r", answers: format!("r.{}", field_source(&name.text)) })),
+        [list, MExpr::Name { name, at, .. }] => {
+            let key = FieldKey { field: name, param: "r", answers: format!("r.{}", field_source(&name.text)) };
+            edits.push(Edit { at: *at, text: format!("({}) => {}", key.param, key.answers) });
+            (*list, Some(key))
+        }
         _ => return None,
     };
-    // `sort(xs, { order: "desc" })` reads into the tree's `DESC` at the
-    // text `"desc"`: only the older order is written as the word.
-    let order = order.and_then(|o| direction(o).map(|d| (text(o).trim().eq_ignore_ascii_case(&d), d)));
-    let older_order = order.as_ref().is_some_and(|(older, _)| *older);
-    let settings = order.map(|(_, d)| format!("{{ order: \"{d}\" }}"));
-    Some(SortArguments { list, list_text: text(list).trim().to_string(), as_written: key.is_none() && !older_order, key, settings })
+    let settings = order.and_then(|o| {
+        let d = direction(o)?;
+        let settings = format!("{{ order: \"{d}\" }}");
+        // `sort(xs, { order: "desc" })` reads into the tree's `DESC` at
+        // the text `"desc"`: only the older order is written as the word.
+        if src.text(o.at().start, o.at().end).trim().eq_ignore_ascii_case(&d) {
+            edits.push(Edit { at: o.at(), text: settings.clone() });
+        }
+        Some(settings)
+    });
+    Some(SortArguments { list, key, settings, edits })
 }

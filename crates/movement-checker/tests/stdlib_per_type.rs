@@ -1463,3 +1463,57 @@ fn a_keyed_sort_is_fixed_on_every_path_that_holds_one() {
         }
     }
 }
+
+/// `body` with every retired spelling's fix made, pass after pass, as
+/// `listen-fire upgrade --all` makes them, until none is left.
+fn upgraded_body(body: &str) -> String {
+    let mut body = body.to_string();
+    for _ in 0..4 {
+        let found: Vec<Diagnostic> = check(&body).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+        if found.is_empty() {
+            return body;
+        }
+        let source = source(&body);
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let mut starts = vec![0usize];
+        starts.extend(units.iter().enumerate().filter(|(_, u)| **u == u16::from(b'\n')).map(|(i, _)| i + 1));
+        let offset = |at: &serde_json::Value| starts[at["line"].as_u64().unwrap() as usize - 1] + at["col"].as_u64().unwrap() as usize - 1;
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for d in &found {
+            let fix = d.fix.as_ref().unwrap_or_else(|| panic!("{body}: no fix for {}", d.message));
+            for e in fix["edits"].as_array().unwrap() {
+                let (from, to) = (offset(&e["span"]["start"]), offset(&e["span"]["end"]));
+                if edits.iter().all(|(f, t, _)| to <= *f || from >= *t) {
+                    edits.push((from, to, e["text"].as_str().unwrap().to_string()));
+                }
+            }
+        }
+        edits.sort_by_key(|(from, _, _)| std::cmp::Reverse(*from));
+        let mut result = units;
+        for (from, to, text) in edits {
+            result.splice(from..to, text.encode_utf16());
+        }
+        let whole = String::from_utf16(&result).unwrap();
+        body = whole.strip_prefix(HEAD).and_then(|rest| rest.strip_suffix("\n  return 1\n}\n")).unwrap_or_else(|| panic!("{whole}")).to_string();
+    }
+    panic!("{body}: fixes did not settle")
+}
+
+/// Retired calls inside one another each get their fix: the upgrade writes
+/// every one, and the program it writes checks clean.
+#[test]
+fn nested_retired_sorts_are_each_fixed() {
+    for (body, now) in [
+        ("  s = sort(map(sort(xs), (x) => x * 2))", "  s = Number.sort(map(Number.sort(xs), (x) => x * 2))"),
+        ("  s = List.max(sort(xs))", "  s = Number.largest(Number.sort(xs))"),
+        ("  s = sort(rs, (r) => List.sum(r.ys))", "  s = Number.sort(rs, (r) => Number.sum(r.ys))"),
+        ("  s = SORT(map(SORT(xs, DESC), (x) => x * 2), ASC)", "  s = Number.sort(map(Number.sort(xs, { order: \"desc\" }), (x) => x * 2), { order: \"asc\" })"),
+        ("  s = SORTBY(map(rows, (r) => r), { order: \"desc\" }, (r) => r.score)", "  s = Number.sort(map(rows, (r) => r), (r) => r.score, { order: \"desc\" })"),
+        ("  s = SORT(map(rows, (r) => r), `Name`)", "  s = Text.sort(map(rows, (r) => r), (r) => r.Name)"),
+    ] {
+        let fixed = upgraded_body(body);
+        assert_eq!(fixed, now, "{body}");
+        assert_eq!(errors(&fixed), vec![], "{fixed}");
+    }
+}
+

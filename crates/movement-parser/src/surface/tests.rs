@@ -213,23 +213,28 @@ fn sort_by_a_function_key() {
 /// the typed sort's name (the tests of `listen-fire upgrade`).
 #[test]
 fn a_retired_sort_writes_its_arguments_as_the_typed_sorts_take_them() {
-    for (written, args, as_written) in [
-        ("SORT(rows, `score`, DESC)", "rows, (r) => r.score, { order: \"desc\" }", false),
-        ("SORT(rows, `Added At`)", "rows, (r) => r.`Added At`", false),
-        ("SORT(xs, DESC)", "xs, { order: \"desc\" }", false),
-        ("SORT(xs, asc)", "xs, { order: \"asc\" }", false),
-        ("SORT(xs)", "xs", true),
-        ("sort(xs)", "xs", true),
-        ("sort(xs, { order: \"desc\" })", "xs, { order: \"desc\" }", true),
-        ("SORT(xs, { order: \"desc\" })", "xs, { order: \"desc\" }", true),
+    for (written, args) in [
+        ("SORT(rows, `score`, DESC)", "SORT(rows, (r) => r.score, { order: \"desc\" })"),
+        ("SORT(rows, `Added At`)", "SORT(rows, (r) => r.`Added At`)"),
+        ("SORT(xs, DESC)", "SORT(xs, { order: \"desc\" })"),
+        ("SORT(xs, asc)", "SORT(xs, { order: \"asc\" })"),
+        ("SORT(xs)", "SORT(xs)"),
+        ("sort(xs)", "sort(xs)"),
+        ("sort(xs, { order: \"desc\" })", "sort(xs, { order: \"desc\" })"),
+        ("SORT(xs, { order: \"desc\" })", "SORT(xs, { order: \"desc\" })"),
     ] {
         let src = Utf16::new(written);
         let mut tree = crate::expr::parse_expression_raw(written).unwrap();
         canonicalize(&mut tree, &src);
         let crate::tree::MExpr::Call { args: tree_args, .. } = &tree else { panic!("{written}") };
         let read = super::canonical::sort_arguments(tree_args, &src).unwrap_or_else(|| panic!("{written}"));
-        assert_eq!(read.call("Number.sort"), format!("Number.sort({args})"), "{written}");
-        assert_eq!(read.as_written, as_written, "{written}");
+        let mut units = src.units().to_vec();
+        let mut edits = read.edits.clone();
+        edits.sort_by_key(|e| std::cmp::Reverse(e.at.start));
+        for e in edits {
+            units.splice(e.at.start..e.at.end, e.text.encode_utf16());
+        }
+        assert_eq!(String::from_utf16(&units).unwrap(), args, "{written}");
     }
     let src = Utf16::new("SORT(xs, 1)");
     let tree = crate::expr::parse_expression_raw("SORT(xs, 1)").unwrap();

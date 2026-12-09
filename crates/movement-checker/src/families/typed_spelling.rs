@@ -57,13 +57,16 @@ fn is_round_with_places(builtin: &str, args: usize) -> bool {
     builtin.eq_ignore_ascii_case("ROUND") && args == 2
 }
 
-/// A typed rewrite's one edit.
+/// A typed rewrite's edit, and any that go with it.
 pub struct TypedFix {
     /// What the fix rewrites: `at`, the whole call where `at` is only its
     /// name (a walk word, which the parser's finding names alone), or a
     /// call's name alone where only the name changes.
     pub at: At,
     pub text: String,
+    /// The edits made with it: a retired sort's arguments, written as the
+    /// typed sorts take them (`sort_arguments`).
+    pub also: Vec<movement_parser::surface::Edit>,
     /// The fix keeps the meaning: from 5 `count` counts every item, as
     /// `LENGTH` of a list did and as `EXISTS` of one asked (any item at all).
     pub safe: bool,
@@ -222,12 +225,13 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &m
     if let Some((retirement, arg, sort)) = retired_list(&name.text, args, src) {
         let typed = read_off_hop(arg, scope);
         let list = typed.as_ref().unwrap_or(arg);
+        let call = Call { src, at: *at, callee: callee.at(), written: &written, list: None };
         if let Some(key) = sort.as_ref().and_then(|s| s.key.as_ref()) {
             let answers = kind_of(&each_field(list, key.field), Reading::KeyOfEach);
-            return retired_by_field(retirement, answers, &written, *at, sort.as_ref()?, false);
+            return retired_by_field(retirement, answers, &call, sort.as_ref()?);
         }
         let Some(ValueKind::List(members)) = kind_of(list, Reading::Members { walk_values: false }) else { return None };
-        return retired_fold(retirement, &members, &written, (*at, callee.at()), None, sort.as_ref());
+        return retired_fold(retirement, &members, &call, sort.as_ref());
     }
     let [arg] = args.as_slice() else { return None };
     if !name.text.eq_ignore_ascii_case("LENGTH") {
@@ -238,7 +242,7 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, builtin): Reader<'_>, kind_of: &m
     if !is_list(kind_of(typed.as_ref().unwrap_or(arg), Reading::Value)) {
         return None;
     }
-    let fix = Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), safe: false });
+    let fix = Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), also: Vec::new(), safe: false });
     Some(if written == "Text.length" {
         TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix, replaces_arity_of: None }
     } else {
@@ -272,7 +276,7 @@ fn round_with_places((found, at): (Found, At), (call, callee): (At, At), (number
     let (message, fix) = match places_kind {
         Some(ValueKind::Number) => (
             format!("{refused}: to keep {places} decimal places write `Number.toPrecision({number}, {places})`"),
-            Some(TypedFix { at: callee, text: "Number.toPrecision".into(), safe: false }),
+            Some(TypedFix { at: callee, text: "Number.toPrecision".into(), also: Vec::new(), safe: false }),
         ),
         _ => (format!("{refused}: Number.toPrecision keeps decimal places, and takes the number of places as a number that is never absent"), None),
     };
@@ -307,12 +311,14 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
         && let MExpr::Name { name, .. } = callee.as_ref()
         && let Some((retirement, arg, sort)) = retired_list(&name.text, args, src)
     {
+        let written = text(callee.at());
+        let call = Call { src, at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) };
         if let Some(key) = sort.as_ref().and_then(|s| s.key.as_ref()) {
             let answers = kind_of(&each_field(arg, key.field), Reading::KeyOfEach);
-            return retired_by_field(retirement, answers, &text(callee.at()), *at, sort.as_ref()?, true);
+            return retired_by_field(retirement, answers, &call, sort.as_ref()?);
         }
         let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
-        return retired_fold(retirement, &members, &text(callee.at()), (*at, callee.at()), Some(&text(arg.at())), sort.as_ref());
+        return retired_fold(retirement, &members, &call, sort.as_ref());
     }
     match e {
         MExpr::Call { callee, args, at } if args.len() == 2 => {
@@ -330,7 +336,7 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
             let arg = &args[0].value;
             let written = text(callee.at());
             if canonical == "LENGTH" && is_list(kind_of(arg, Reading::Value)) {
-                let fix = |safe| Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), safe });
+                let fix = |safe| Some(TypedFix { at: *at, text: format!("count({})", text(arg.at())), also: Vec::new(), safe });
                 return Some(if written == "Text.length" {
                     TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.length` takes text; a list's length is `count(xs)`".into(), fix: fix(false), replaces_arity_of: None }
                 } else {
@@ -344,14 +350,14 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
                     found: Found::Respell,
                     at: *at,
                     message: format!("the retired spelling `{written}` of a list is written `count(xs) > 0`"),
-                    fix: Some(TypedFix { at: *at, text, safe: true }),
+                    fix: Some(TypedFix { at: *at, text, also: Vec::new(), safe: true }),
                     replaces_arity_of: None,
                 });
             }
             None
         }
         MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value)) => {
-            let fix = Some(TypedFix { at: *at, text: format!("List.includes({}, {})", text(left.at()), text(right.at())), safe: false });
+            let fix = Some(TypedFix { at: *at, text: format!("List.includes({}, {})", text(left.at()), text(right.at())), also: Vec::new(), safe: false });
             Some(if text(*at).starts_with("Text.includes") {
                 TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
             } else {
@@ -359,7 +365,7 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
             })
         }
         MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right, Reading::Value) == Some(ValueKind::Text) => {
-            let fix = Some(TypedFix { at: *at, text: format!("Text.includes({}, {})", text(right.at()), text(left.at())), safe: false });
+            let fix = Some(TypedFix { at: *at, text: format!("Text.includes({}, {})", text(right.at()), text(left.at())), also: Vec::new(), safe: false });
             Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix, replaces_arity_of: None })
         }
         _ => None,
@@ -381,14 +387,44 @@ pub fn successor_said(written: &str, of: &str, successor: &Successor, may_be_abs
     }
 }
 
-/// The edit that writes a retired call as `now`: a rename of its callee
-/// where its arguments are written as the successor takes them, otherwise
-/// the whole call (`sort`'s arguments as the parser writes them), which
-/// its message then names.
-fn renamed_call((at, callee): (At, At), now: &str, sort: Option<&SortArguments<'_>>) -> (At, String, Option<String>) {
-    match sort.filter(|s| !s.as_written) {
-        Some(sort) => (at, sort.call(now), Some(sort.call(now))),
-        None => (callee, now.to_string(), None),
+/// A retired call as written: the text it was read from, the call and its
+/// callee, the callee as written, and its list as written where a remedy
+/// can be written from it (not inside walk brackets, where no remedy's
+/// closure can be written, nor where the list is a call the check has
+/// moved out of it).
+struct Call<'c> {
+    src: &'c Utf16,
+    at: At,
+    callee: At,
+    written: &'c str,
+    list: Option<String>,
+}
+
+/// A list as written, for a remedy: `None` where the check has moved it out
+/// of the call (a nested call, whose place holds its name).
+fn list_as_written(list: &MExpr, src: &Utf16) -> Option<String> {
+    match list {
+        MExpr::Name { name, .. } if crate::families::calls::is_nested_call_name(&name.text) => None,
+        _ => Some(src.text(list.at().start, list.at().end)),
+    }
+}
+
+impl Call<'_> {
+    /// The fix that renames its callee `now`, with `also`'s edits (a
+    /// retired sort's arguments), and the call it writes, where `also`
+    /// changes more than the name.
+    fn renamed(&self, now: &str, also: &[movement_parser::surface::Edit], safe: bool) -> (TypedFix, Option<String>) {
+        let fix = TypedFix { at: self.callee, text: now.to_string(), also: also.to_vec(), safe };
+        if also.is_empty() {
+            return (fix, None);
+        }
+        let mut edits: Vec<(At, &str)> = std::iter::once((self.callee, now)).chain(also.iter().map(|e| (e.at, e.text.as_str()))).collect();
+        edits.sort_by_key(|(at, _)| std::cmp::Reverse(at.start));
+        let mut units = self.src.units()[self.at.start..self.at.end].to_vec();
+        for (at, text) in edits {
+            units.splice(at.start - self.at.start..at.end - self.at.start, text.encode_utf16());
+        }
+        (fix, Some(String::from_utf16_lossy(&units)))
     }
 }
 
@@ -396,13 +432,11 @@ fn renamed_call((at, callee): (At, At), now: &str, sort: Option<&SortArguments<'
 /// successor takes them (`RETIREMENTS`), a rename of the callee alone, safe
 /// where it answers what the old call did; otherwise what is true of them,
 /// with the remedy by hand where this release has one: for each successor
-/// where there are several and the members are unknown. `at` is the call and
-/// its callee; `arg` the list as written, `None` inside walk brackets, where
-/// no remedy's closure can be written; `sort`, a retired sort's arguments,
-/// which the call is written with (`SORT(xs, DESC)` is `Number.sort(xs, {
-/// order: "desc" })`).
-fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, callee): (At, At), arg: Option<&str>, sort: Option<&SortArguments<'_>>) -> Option<TypedSpelling> {
-    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at, message, fix, replaces_arity_of: None });
+/// where there are several and the members are unknown. `sort`: a retired
+/// sort's arguments, which its fix writes as the typed sorts take them
+/// (`SORT(xs, DESC)` is `Number.sort(xs, { order: "desc" })`).
+fn retired_fold(retirement: &Retirement, members: &Members, call: &Call<'_>, sort: Option<&SortArguments<'_>>) -> Option<TypedSpelling> {
+    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None });
     let successor = match members.kind {
         // An empty list is every successor's empty answer.
         MemberKind::Nothing => retirement.successors.first(),
@@ -411,38 +445,32 @@ fn retired_fold(retirement: &Retirement, members: &Members, written: &str, (at, 
     };
     if let Some(successor) = successor {
         let now = movement_parser::surface::table::spell(successor.now);
-        let (fix_at, text, call) = renamed_call((at, callee), &now, sort);
-        let (message, safe) = successor_said(written, &format!("of {}", successor.members.list()), successor, members.may_be_absent, call.as_deref());
-        return respell(message, Some(TypedFix { at: fix_at, text, safe }));
+        let (fix, whole) = call.renamed(&now, sort.map_or(&[], |s| s.edits.as_slice()), true);
+        let (message, safe) = successor_said(call.written, &format!("of {}", successor.members.list()), successor, members.may_be_absent, whole.as_deref());
+        return respell(message, Some(TypedFix { safe, ..fix }));
     }
-    // Each successor is offered over the argument as written, with the
+    // Each successor is offered over the list as written, with the
     // settings after it.
     let then = sort.and_then(|s| s.settings.clone());
     let each: Vec<Conversion> = retirement.successors.iter().map(|s| Conversion { then: then.clone(), ..Conversion::to(s.members, Some(movement_parser::surface::table::spell(s.now))) }).collect();
-    let explained = crate::families::members::explained(members, &each, arg, retirement.over_text);
-    respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None)
+    let explained = crate::families::members::explained(members, &each, call.list.as_deref(), retirement.over_text);
+    respell(format!("the retired spelling `{}` is {}, and {explained}", call.written, retirement.replaced_by()), None)
 }
 
 /// The retired sort by the older field key (``SORT(rows, `score`, DESC)``),
-/// from what that field answers for each member: as `retired_fold`, the
-/// whole call written with its key a function. `remedies`: whether a
-/// remedy's closure can be written (none inside walk brackets).
-fn retired_by_field(retirement: &Retirement, answers: Option<ValueKind>, written: &str, at: At, sort: &SortArguments<'_>, remedies: bool) -> Option<TypedSpelling> {
+/// from what that field answers for each member: as `retired_fold`, its key
+/// written as a function.
+fn retired_by_field(retirement: &Retirement, answers: Option<ValueKind>, call: &Call<'_>, sort: &SortArguments<'_>) -> Option<TypedSpelling> {
     let Some(ValueKind::List(answers)) = answers else { return None };
-    let written_sort = written_sort_of(sort).filter(|_| remedies);
-    let (message, fix) = retired_by_key(retirement, &answers, written, KeyWritten::Field, |now| Rewrite::Whole(sort.call(now)), written_sort.as_ref());
-    let fix = fix.and_then(|fix| match fix.rewrite {
-        Rewrite::Whole(text) => Some(TypedFix { at, text, safe: fix.safe }),
-        Rewrite::Callee(_) | Rewrite::Unwritten => None,
-    });
-    Some(TypedSpelling { found: Found::Respell, at, message, fix, replaces_arity_of: None })
-}
-
-/// The retired sort's arguments by the older field key, as a remedy
-/// rewrites them.
-fn written_sort_of<'s>(sort: &'s SortArguments<'_>) -> Option<WrittenSort<'s>> {
-    let key = sort.key.as_ref()?;
-    Some(WrittenSort { list: &sort.list_text, key: WrittenKey::Closure { param: key.param, answers: &key.answers }, settings: sort.settings.as_deref() })
+    let written_sort = sort.key.as_ref().zip(call.list.as_deref()).map(|(key, list)| WrittenSort { list, key: WrittenKey::Closure { param: key.param, answers: &key.answers }, settings: sort.settings.as_deref() });
+    let mut renamed = None;
+    let (message, fix) = retired_by_key(retirement, &answers, call.written, KeyWritten::Field, |now| {
+        let (fix, whole) = call.renamed(now, &sort.edits, true);
+        renamed = Some(fix);
+        whole.map_or(Rewrite::Unwritten, Rewrite::Whole)
+    }, written_sort.as_ref());
+    let fix = fix.zip(renamed).map(|(keyed, fix)| TypedFix { safe: keyed.safe, ..fix });
+    Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None })
 }
 
 /// How a retired call is written as its successor (`now`).
@@ -583,7 +611,11 @@ impl Checker<'_> {
         for f in found {
             let span = place.extent_of(f.at).unwrap_or_else(|| place.span_of(f.at));
             let fix = f.fix.and_then(|fix| {
-                let edits = serde_json::json!([{ "span": place.extent_of(fix.at)?, "text": fix.text }]);
+                let mut edits = vec![serde_json::json!({ "span": place.extent_of(fix.at)?, "text": fix.text })];
+                for also in &fix.also {
+                    edits.push(serde_json::json!({ "span": place.extent_of(also.at)?, "text": also.text }));
+                }
+                let edits = serde_json::Value::Array(edits);
                 Some(if fix.safe { serde_json::json!({ "edits": edits, "safe": true }) } else { serde_json::json!({ "edits": edits }) })
             });
             if let Some(call) = f.replaces_arity_of {
