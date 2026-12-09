@@ -1,12 +1,18 @@
 //! `modules publish`: the registry entry a module's folder makes, as `listen-fire add` reads it.
-//! This half has no network and no WebAssembly; the entry it builds is held by a test to be what
-//! `Entry::of_image_manifest` reads back.
+//! The entry it builds is held by a test to be what `Entry::of_image_manifest` reads back; the
+//! protocol the module states of itself is read by starting it, with no network.
 
 use std::path::{Path, PathBuf};
 
+use module_component::{ComponentModule, Loading, Reaches};
+use module_wire::envelope::protocol_minor_of;
 use serde_json::{json, Map, Value};
 
+use crate::check::LOCAL_TENANT;
+use crate::connect::external_name_of;
 use crate::installed::{is_module_name, shown, ModuleManifest, Refusal};
+use crate::json::Js;
+use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, Speaker};
 use crate::registry::{sha256_of, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
 
 /// A module's folder as its `package.json` states it.
@@ -32,6 +38,67 @@ pub struct Stated {
 
 fn refusal(code: &'static str, message: String) -> Refusal {
     Refusal { code, message }
+}
+
+fn missing_from_manifest(field: &str) -> Refusal {
+    refusal("PUBLISH_COMPONENT_REFUSED", format!("its manifest names no {field}"))
+}
+
+impl Stated {
+    /// The reason is the whole of the message: the row's `<path>` is not known here, so the caller words the refusal around it.
+    #[allow(dead_code)] // used by modules publish (Task A5)
+    pub fn of_answer(answer: &Js) -> Result<Stated, Refusal> {
+        let protocol = match answer.get("protocolVersion") {
+            Some(Js::Num(n)) => n.as_u64().ok_or_else(|| missing_from_manifest("protocolVersion"))?,
+            _ => return Err(missing_from_manifest("protocolVersion")),
+        };
+        let adapter_type = answer.get("adapterType").and_then(Js::as_str).ok_or_else(|| missing_from_manifest("adapterType"))?;
+        Ok(Stated { protocol, protocol_minor: protocol_minor_of(answer), adapter_type: adapter_type.to_string() })
+    }
+}
+
+/// The module's adapter type is the name its programs connect it by, or every install fails at its first start.
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub fn name_agrees(module: &ModuleFolder, stated: &Stated) -> Result<(), Refusal> {
+    let external = external_name_of(&module.name);
+    if stated.adapter_type == external {
+        return Ok(());
+    }
+    Err(refusal(
+        "PUBLISH_NAME_DISAGREES",
+        format!(
+            "{}/package.json names the module {}, so programs connect it as \"{}\", but the module calls itself \"{}\". Make the two agree.",
+            in_folder(&module.folder),
+            shown(&module.name),
+            shown(&external),
+            shown(&stated.adapter_type)
+        ),
+    ))
+}
+
+/// What publish starts: the file's bytes as read once, and the folder they came from.
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub struct Starting<'a> {
+    pub module: &'a ModuleFolder,
+    pub bytes: &'a [u8],
+}
+
+/// Asking for the manifest needs no host, and a module that reached one while publish waits would run
+/// code from a pull request with this machine's network, so none is granted (not even the module's own).
+fn starting_loading() -> Loading {
+    Loading { cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")), ..Loading::new(Reaches::default()) }
+}
+
+/// The module's answer to `manifest`, once its protocol is one this listen-fire speaks. The call needs a tokio `LocalSet`.
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub async fn manifest_answer_of(starting: Starting<'_>) -> Result<Js, String> {
+    let Starting { module, bytes } = starting;
+    let component = ComponentModule::load_bytes(bytes, starting_loading()).map_err(|e| e.to_string())?;
+    let external = external_name_of(&module.name);
+    let call = Call { base_url: &external, bearer: None, team_id: LOCAL_TENANT, method: "manifest", cache_scope_id: "<none>", params: json!({}), auth: None, kit_label: None };
+    let answer = call_component_carrying(&component, Module { name: &external, package: &module.name }, call, Carried::default()).await.answer.map_err(String::from)?;
+    protocol_standing(&answer, &Speaker { name: &external, slot: None, package: Package::in_dir(&module.folder) })?;
+    Ok(answer)
 }
 
 /// The most of a package.json that publish reads: the file is written by whoever opened the pull
@@ -300,6 +367,79 @@ mod tests {
         if let Some(package) = made.package { std::fs::write(dir.join("package.json"), package).unwrap(); }
         if let Some(len) = made.file { std::fs::File::create(dir.join("dist/m.wasm")).unwrap().set_len(len).unwrap(); }
         dir
+    }
+
+
+    #[test]
+    fn what_a_module_states_is_read_from_its_manifest_answer() {
+        let answer = Js::parse(br#"{"protocolVersion":2,"protocolMinor":6,"adapterType":"airtable","methods":[]}"#).unwrap();
+        let stated = Stated::of_answer(&answer).unwrap();
+        assert_eq!((stated.protocol, stated.protocol_minor, stated.adapter_type.as_str()), (2, 6, "airtable"));
+    }
+
+    #[test]
+    fn an_absent_minor_reads_as_0() {
+        let answer = Js::parse(br#"{"protocolVersion":2,"adapterType":"airtable","methods":[]}"#).unwrap();
+        assert_eq!(Stated::of_answer(&answer).unwrap().protocol_minor, 0);
+    }
+
+    #[test]
+    fn a_module_that_names_no_adapter_type_is_refused() {
+        let answer = Js::parse(br#"{"protocolVersion":2,"methods":[]}"#).unwrap();
+        let refusal = Stated::of_answer(&answer).unwrap_err();
+        assert_eq!(refusal.code, "PUBLISH_COMPONENT_REFUSED");
+        assert!(refusal.message.contains("its manifest names no adapterType"), "{}", refusal.message);
+    }
+
+    #[test]
+    fn a_module_that_names_no_protocol_is_refused() {
+        let answer = Js::parse(br#"{"adapterType":"airtable","methods":[]}"#).unwrap();
+        let refusal = Stated::of_answer(&answer).unwrap_err();
+        assert_eq!(refusal.code, "PUBLISH_COMPONENT_REFUSED");
+        assert!(refusal.message.contains("its manifest names no protocolVersion"), "{}", refusal.message);
+    }
+
+    #[test]
+    fn the_package_s_name_must_be_the_module_s_own() {
+        let refusal = name_agrees(&ModuleFolder { name: "@lf/airtable2".into(), ..airtable() }, &stated()).unwrap_err();
+        assert_eq!(refusal.code, "PUBLISH_NAME_DISAGREES");
+        assert_eq!(refusal.message, "m/package.json names the module @lf/airtable2, so programs connect it as \"airtable2\", but the module calls itself \"airtable\". Make the two agree.");
+        assert!(name_agrees(&airtable(), &stated()).is_ok());
+    }
+
+    #[test]
+    fn the_module_is_started_with_no_host_to_reach() {
+        let loading = starting_loading();
+        assert!(loading.reaches.declared.is_empty() && loading.reaches.user.is_empty());
+    }
+
+    /// The module the repository keeps for its own tests, as a folder publish could read.
+    fn pipedrive() -> (ModuleFolder, Vec<u8>) {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/pipedrive");
+        let wasm = folder.join("dist/pipedrive.wasm");
+        let bytes = std::fs::read(&wasm).unwrap_or_else(|e| {
+            panic!("{} is not built ({e}). Build it: cd test-modules/pipedrive && corepack pnpm build:component", wasm.display())
+        });
+        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], source_url: None };
+        (module, bytes)
+    }
+
+    #[test]
+    fn a_built_module_answers_its_manifest_and_states_its_protocol() {
+        let (module, bytes) = pipedrive();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let answer = tokio::task::LocalSet::new().block_on(&runtime, manifest_answer_of(Starting { module: &module, bytes: &bytes })).unwrap();
+        let stated = Stated::of_answer(&answer).unwrap();
+        assert_eq!((stated.protocol, stated.adapter_type.as_str()), (2, "pipedrive"));
+        assert!(name_agrees(&module, &stated).is_ok());
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_component_fail_to_start_with_the_loader_s_words() {
+        let (module, _) = pipedrive();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let error = tokio::task::LocalSet::new().block_on(&runtime, manifest_answer_of(Starting { module: &module, bytes: b"not wasm" })).unwrap_err();
+        assert!(error.contains("compiling the component"), "{error}");
     }
 
     #[test]
