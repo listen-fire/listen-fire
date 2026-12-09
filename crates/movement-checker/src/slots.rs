@@ -24,7 +24,7 @@ pub struct SlotError {
 
 impl SlotError {
     fn syntax(e: &movement_parser::lexer::SyntaxError) -> Self {
-        SlotError { message: e.message.clone(), code: None, pos: Some(e.pos), held_as_data: None }
+        SlotError { message: e.message.clone(), code: e.code.map(String::from), pos: Some(e.pos), held_as_data: None }
     }
 
     fn lowering(e: &movement_parser::lowering::LoweringRefusal) -> Self {

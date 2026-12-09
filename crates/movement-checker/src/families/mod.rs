@@ -12,7 +12,6 @@ pub mod extract_keyword;
 pub mod extraction;
 pub mod file_values;
 pub mod filter_split;
-pub mod fire_name;
 pub mod flow;
 pub mod imports;
 pub mod lazy_retired;

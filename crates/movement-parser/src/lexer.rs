@@ -17,12 +17,16 @@ use crate::scan::{TooDeep, is_directly_in_hop, is_hop_interior, matching_close, 
 pub struct SyntaxError {
     pub message: String,
     pub pos: usize,
+    /// The code a refusal that is no grammar error is reported under (a
+    /// hop's alias that is a word no name takes); `None` for the grammar's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
 }
 
 pub type PResult<T> = Result<T, SyntaxError>;
 
 pub fn fail<T>(message: impl Into<String>, pos: usize) -> PResult<T> {
-    Err(SyntaxError { message: message.into(), pos })
+    Err(SyntaxError { message: message.into(), pos, code: None })
 }
 
 /// How deep the grammar may nest before it refuses the text. The parser is
@@ -486,7 +490,7 @@ mod tests {
         assert_eq!(lex_all("`abc").unwrap_err().message, "Unterminated backtick-quoted name");
         assert_eq!(
             lex_all(r#""a${b"#).unwrap_err(),
-            SyntaxError { message: "Unterminated ${…} interpolation".into(), pos: 2 }
+            SyntaxError { message: "Unterminated ${…} interpolation".into(), pos: 2, code: None }
         );
     }
 
@@ -505,13 +509,14 @@ mod tests {
     fn unrecognised_characters_carry_a_hint_and_a_utf16_offset() {
         assert_eq!(
             lex_all("é – b").unwrap_err(),
-            SyntaxError { message: "Unrecognised character 'é'".into(), pos: 0 }
+            SyntaxError { message: "Unrecognised character 'é'".into(), pos: 0, code: None }
         );
         assert_eq!(
             lex_all("'🌍' – b").unwrap_err(),
             SyntaxError {
                 message: "Unrecognised character '–' — write the ASCII minus '-' (this is an en dash)".into(),
-                pos: 5
+                pos: 5,
+                code: None
             }
         );
         // The whole astral character, not half of it.

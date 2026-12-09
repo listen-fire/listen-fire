@@ -6,7 +6,6 @@ pub mod abi;
 pub mod ast;
 pub mod catalog;
 pub mod expr;
-pub mod fire_name;
 pub mod lexer;
 pub mod listen_plan;
 pub mod lowering;

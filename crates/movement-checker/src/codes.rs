@@ -14,7 +14,7 @@ pub const V5_UNKNOWN_MEMBER: &str = movement_parser::surface::UNKNOWN_MEMBER_COD
 pub const V5_NOT_YET: &str = movement_parser::surface::NOT_YET_CODE;
 pub const V5_IMPORT_NEEDS_ALIAS: &str = movement_parser::surface::IMPORT_NEEDS_ALIAS_CODE;
 /// a name bound that hides a core word or a namespace.
-pub const V5_HIDES_BUILTIN: &str = "MOV_V5_HIDES_BUILTIN";
+pub const V5_HIDES_BUILTIN: &str = movement_parser::stmt::NAMES_A_WORD_CODE;
 pub const EXPR_CLOSURE_POSITION: &str = "MOV_EXPR_CLOSURE_POSITION";
 pub const NAME_UNRESOLVED: &str = "MOV_NAME_UNRESOLVED";
 pub const USE_BEFORE_BIND: &str = "MOV_USE_BEFORE_BIND";

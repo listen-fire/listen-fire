@@ -898,6 +898,10 @@ impl<'a> ExpressionParser<'a> {
         } else if !self.ch_is(0, '#') {
             let alias_start = self.pos;
             let (text, quoted) = self.scan_bare_or_quoted()?;
+            // Every hop's alias, in every kind of path, is read here.
+            if let Some(message) = crate::stmt::statement_word_refusal(&text) {
+                return Err(SyntaxError { message, pos: alias_start, code: Some(crate::stmt::NAMES_A_WORD_CODE) });
+            }
             alias = Some(Name { text, quoted, at: At { start: alias_start, end: self.pos } });
             self.skip_ws();
             if !self.ch_is(0, ':') {
@@ -1684,6 +1688,20 @@ mod tests {
         assert_eq!(t["hops"][0]["direction"], "in");
         assert_eq!(t["hops"][0]["alias"]["text"], "m");
         assert_eq!(t["hops"][0]["arrow"], "-");
+    }
+
+    /// A hop's alias is a name: none starts a statement, `run` excepted (a
+    /// manual listen's binder). The word stays a hop's edge, and a field.
+    #[test]
+    fn a_hop_s_alias_is_never_a_statement_word() {
+        for (text, pos) in [("c-[fire:People]->", 3), ("c-[p:A]->-[ `edge` :B]->", 12), ("count(c-[write:A WHERE write.x == 1]->)", 9)] {
+            let refused = parse_expression(text).unwrap_err();
+            assert_eq!((refused.pos, refused.code), (pos, Some(crate::stmt::NAMES_A_WORD_CODE)), "{text}");
+            assert_eq!(Some(refused.message), crate::stmt::statement_word_refusal(if text.contains("fire") { "fire" } else if text.contains("edge") { "edge" } else { "write" }));
+        }
+        for text in ["c-[run:Invocations]->", "c-[fired:A WHERE fired.fire == 1]->-[:fire]->", "c-[:edge]->"] {
+            parse_expression(text).unwrap_or_else(|e| panic!("{text}: {}", e.message));
+        }
     }
 
     #[test]

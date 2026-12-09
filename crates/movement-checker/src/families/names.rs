@@ -83,9 +83,12 @@ impl Checker<'_> {
     /// hides a binding of an enclosing scope. The same-scope binding it
     /// replaced comes back, for the caller's own duplicate rule.
     pub fn declare_authored(&mut self, scope: ScopeId, symbol: Symbol, span: Span) -> Option<SymbolId> {
+        // A hop's alias that starts a statement is refused where the grammar
+        // reads it, with every other alias (movement_parser::expr).
         let refused = match movement_parser::surface::table::hidden_by(&symbol.name) {
             Some(hidden) => Some(hides_builtin_message(&symbol.name, &hidden)),
-            None => crate::families::fire_name::refusal(&symbol.name),
+            None if symbol.kind == SymbolKind::Alias => None,
+            None => movement_parser::stmt::statement_word_refusal(&symbol.name),
         };
         if let Some(message) = refused {
             self.report(codes::V5_HIDES_BUILTIN, message, span);
@@ -109,7 +112,6 @@ impl Checker<'_> {
         }
         let id = self.scopes.add_symbol(symbol);
         self.note_declared(id);
-        self.note_fire_name(id, span);
         self.scopes.declare(scope, id).filter(|replaced| !self.scopes.symbol(*replaced).unit)
     }
 
@@ -382,9 +384,6 @@ impl Checker<'_> {
                     kind
                 }
             };
-            if matches!(statement.source, ImportSource::File { .. }) && imported.name == movement_parser::fire_name::FIRE && local != imported.name {
-                self.refuse_imported_fire(statement.span);
-            }
             let mut symbol = Symbol::new(local.clone(), kind, statement.span);
             symbol.imported_name = Some(imported.name.clone());
             if symbol.is_function() {

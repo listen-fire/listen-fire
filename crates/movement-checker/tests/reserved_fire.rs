@@ -1,202 +1,189 @@
 //! `fire` is reserved from 0.17 (plans/0.17-2026-11-24/DECISIONS.md, "`fire`
-//! becomes a reserved word"): a name called `fire` is refused wherever a
-//! program names something, with the rename to `fired` that `listen-fire
-//! upgrade` applies. The other words that start a statement are refused the
-//! same way, a parameter or a function included.
+//! becomes a reserved word"): no name a program introduces is called `fire`,
+//! nor by another word that starts a statement (`run` excepted but as a
+//! binding: it is the name a manual listen's function takes its invocation
+//! by). Each refusal says to
+//! rename by hand and carries no fix. The word stays legal wherever it is no
+//! name: a field, a key, a named argument, an edge, a string, a statement.
+//!
+//! Two places refuse, between them every name: the expression grammar, where
+//! every hop's alias is read (movement_parser::expr), and the checker's
+//! declaration of every other name (`declare_authored`). An assignment of a
+//! statement word other than `fire` is refused by the statement parser.
 
 use movement_checker::{CheckOptions, Diagnostic, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
 
-const NONE: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
 const CODE: &str = "MOV_V5_HIDES_BUILTIN";
 
-fn check_with(source: &str, catalog: &str) -> Vec<Diagnostic> {
-    let catalog = CatalogSnapshot::load(catalog).unwrap();
-    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    check_source(source, &catalog, options).unwrap_or_else(|e| panic!("{source:?}: {}", e.message))
-}
-
-fn refusals(found: &[Diagnostic]) -> Vec<&Diagnostic> {
-    found.iter().filter(|d| d.code == CODE).collect()
-}
-
-/// `source` with `fix`'s edits applied (ASCII text: a column is a byte).
-fn applied(source: &str, fix: &serde_json::Value) -> String {
-    let lines: Vec<&str> = source.split('\n').collect();
-    let offset = |at: &serde_json::Value| {
-        let (line, col) = (at["line"].as_u64().unwrap() as usize, at["col"].as_u64().unwrap() as usize);
-        lines[..line - 1].iter().map(|l| l.len() + 1).sum::<usize>() + col - 1
-    };
-    let mut edits: Vec<(usize, usize, String)> = fix["edits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| (offset(&e["span"]["start"]), offset(&e["span"]["end"]), e["text"].as_str().unwrap().to_string()))
-        .collect();
-    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
-    let mut out = source.to_string();
-    for (from, to, text) in edits {
-        out.replace_range(from..to, &text);
-    }
-    out
-}
-
-fn safe(fix: &serde_json::Value) -> bool {
-    fix["safe"].as_bool().unwrap_or(false)
-}
-
-/// The one refusal of `source`, its message's opening, and the source its
-/// fix rewrites it to with whether the fix is safe.
-fn renamed(source: &str) -> (String, bool) {
-    let found = check_with(source, NONE);
-    let refused = refusals(&found);
-    assert_eq!(refused.len(), 1, "{source:?}: {found:#?}");
-    assert!(refused[0].message.starts_with("'fire' starts a new run, so it can't be a name: call the value something else, such as `fired`"), "{}", refused[0].message);
-    let fix = refused[0].fix.as_ref().unwrap_or_else(|| panic!("{source:?}: no fix: {:#?}", refused[0]));
-    (applied(source, fix), safe(fix))
-}
-
-#[test]
-fn a_binding_called_fire_is_renamed_with_every_read_of_it_unasked() {
-    let source = "function go(t: <text>) {\n  fire = t\n  a = fire\n  b = { fire: fire, n: Text.length(fire) }\n  return \"${fire} fire\"\n}";
-    let (rewritten, safe) = renamed(source);
-    assert_eq!(rewritten, "function go(t: <text>) {\n  fired = t\n  a = fired\n  b = { fire: fired, n: Text.length(fired) }\n  return \"${fired} fire\"\n}");
-    assert!(safe);
-    assert!(refusals(&check_with(&rewritten, NONE)).is_empty(), "{rewritten}");
-}
-
-#[test]
-fn a_parameter_a_closure_s_parameter_and_an_alias_called_fire_are_renamed_unasked() {
-    let (rewritten, safe) = renamed("function go(fire: <text>) {\n  return Text.upper(fire)\n}");
-    assert_eq!(rewritten, "function go(fired: <text>) {\n  return Text.upper(fired)\n}");
-    assert!(safe);
-    let (rewritten, safe) = renamed("function go(t: <text>) {\n  f = (fire: <text>) => Text.upper(fire)\n  return f(t)\n}");
-    assert_eq!(rewritten, "function go(t: <text>) {\n  f = (fired: <text>) => Text.upper(fired)\n  return f(t)\n}");
-    assert!(safe);
-    let (rewritten, safe) = renamed("function go(ts: <text[]>) {\n  return map(ts, (fire) => Text.upper(fire))\n}");
-    assert_eq!(rewritten, "function go(ts: <text[]>) {\n  return map(ts, (fired) => Text.upper(fired))\n}");
-    assert!(safe);
-}
-
-const CRM: &str = r#"{"adapters":{
+const CATALOG: &str = r#"{"adapters":{
+  "chat":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+    "Channel":{"properties":{"Name":"text"},
+      "edges":{"Messages":{"target":"Message","listenable":true,"identity":"Id","delivery":"connection","carries":["Channels"],
+        "capability":{"filter":"native","supportsLimit":false}}},
+      "propertyCapabilities":{"Name":{"filterOperators":["eq"]}}},
+    "Message":{"properties":{"Id":"text","Topic":"text","Text":"text"},"edges":{}}},
+    "collections":{"Channels":{"target":"Channel","capability":{"filter":"native","supportsLimit":false}}},
+    "writableRoots":{}}}},
   "crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
-    "Person":{"properties":{"Email":"text","fire":"text"},"edges":{}}},
-    "collections":{"People":{"target":"Person"}},"writableRoots":{}}}}
-},"credentials":{},"plugins":{}}"#;
+    "Person":{"properties":{"Email":"text","fire":"text"},"edges":{"fire":{"target":"Person"}}}},
+    "collections":{"People":{"target":"Person"}},"writableRoots":{}}}},
+  "mail":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+    "Message":{"properties":{"To":"text","From":"text","Sent":"text"},"edges":{
+      "Replies":{"target":"Message","listenable":true,"sequenced":"chronological","identity":"Sent"}}}},
+    "collections":{"Messages":{"target":"Message"}},
+    "writableRoots":{"Message":{"fields":{"To":"text"},"resultShape":{"externalId":"text"}}}}}}
+},"credentials":{},"plugins":{
+  "fire":{"args":["text"],"priced":false,"requiredArgs":["text"],"argTypes":{"text":"text"},"effects":{},"output":{"kind":"value","type":"text"}}},
+"files":{"lib/a":{"source":"export function helper(t: <text>) {\n  return 1\n}"}}}"#;
 
-#[test]
-fn an_alias_called_fire_is_renamed_and_a_field_called_fire_is_left() {
-    let source = "import { crm } from adapters\nc = connect crm\nfunction go(t: <text>) {\n  return count(c-[fire:People WHERE fire.Email == t AND fire.fire == t]->)\n}";
-    let found = check_with(source, CRM);
-    let refused = refusals(&found);
-    assert_eq!(refused.len(), 1, "{found:#?}");
-    let fix = refused[0].fix.as_ref().expect("a fix");
-    assert!(safe(fix));
-    assert_eq!(
-        applied(source, fix),
-        "import { crm } from adapters\nc = connect crm\nfunction go(t: <text>) {\n  return count(c-[fired:People WHERE fired.Email == t AND fired.fire == t]->)\n}"
-    );
+/// Two lines, so the source after it starts on line 3.
+const PRELUDE: &str = "import { chat as chat_module, crm as crm_module, mail as mail_module } from adapters
+chat = connect chat_module; crm = connect crm_module; mail = connect mail_module
+";
+
+fn options() -> CheckOptions<'static> {
+    CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }
 }
 
-#[test]
-fn a_function_called_fire_is_renamed_only_when_asked() {
-    let source = "function fire(t: <text>) {\n  return 1\n}\nfunction go(t: <text>) {\n  n = fire(t)\n  fire fire(t)\n}\nlisten to manual-[:Invocations]-> fire go";
-    let (rewritten, safe) = renamed(source);
-    assert_eq!(rewritten, "function fired(t: <text>) {\n  return 1\n}\nfunction go(t: <text>) {\n  n = fired(t)\n  fire fired(t)\n}\nlisten to manual-[:Invocations]-> fire go");
-    assert!(!safe, "something outside the file may name a function");
-}
-
-#[test]
-fn a_fire_statement_beside_a_binding_called_fire_keeps_its_word() {
-    let source = "function go(t: <text>) {\n  fire = t\n  fire Log(fire)\n}\nfunction Log(t: <text>) {\n  return 1\n}";
-    let (rewritten, safe) = renamed(source);
-    assert_eq!(rewritten, "function go(t: <text>) {\n  fired = t\n  fire Log(fired)\n}\nfunction Log(t: <text>) {\n  return 1\n}");
-    assert!(safe);
-}
-
-#[test]
-fn two_names_called_fire_in_two_functions_are_each_renamed() {
-    let source = "function a(fire: <text>) {\n  return fire\n}\nfunction b(t: <text>) {\n  fire = t\n  return fire\n}";
-    let found = check_with(source, NONE);
-    let refused = refusals(&found);
-    assert_eq!(refused.len(), 2, "{found:#?}");
-    assert_eq!(applied(source, refused[0].fix.as_ref().unwrap()), "function a(fired: <text>) {\n  return fired\n}\nfunction b(t: <text>) {\n  fire = t\n  return fire\n}");
-    assert_eq!(applied(source, refused[1].fix.as_ref().unwrap()), "function a(fire: <text>) {\n  return fire\n}\nfunction b(t: <text>) {\n  fired = t\n  return fired\n}");
-}
-
-#[test]
-fn a_file_with_a_name_called_fired_is_renamed_by_hand() {
-    let source = "function go(fire: <text>) {\n  fired = 1\n  return fire\n}";
-    let found = check_with(source, NONE);
-    let refused = refusals(&found);
-    assert_eq!(refused.len(), 1, "{found:#?}");
-    assert!(refused[0].fix.is_none(), "{:#?}", refused[0]);
-    assert!(refused[0].message.ends_with("Something in this file is already called `fired`, so rename this one by hand."), "{}", refused[0].message);
-}
-
-fn with_files(files: &str) -> String {
-    format!(r#"{{"adapters":{{}},"credentials":{{}},"plugins":{{}},"files":{files}}}"#)
-}
-
-#[test]
-fn an_importer_of_a_function_called_fire_renames_its_import_only_when_asked() {
-    let files = with_files(r#"{"lib/a":{"source":"export function fire(t: <text>) {\n  return 1\n}"}}"#);
-    let source = "import { fire } from \"lib/a\"\nfunction go(t: <text>) {\n  return fire(t)\n}";
-    let found = check_with(source, &files);
-    let own: Vec<&Diagnostic> = refusals(&found).into_iter().filter(|d| d.file.is_none()).collect();
-    assert_eq!(own.len(), 1, "{found:#?}");
-    let fix = own[0].fix.as_ref().expect("a fix");
-    assert!(!safe(fix));
-    assert_eq!(applied(source, fix), "import { fired } from \"lib/a\"\nfunction go(t: <text>) {\n  return fired(t)\n}");
-    // The library's own refusal is reported at the import, its fix its own file's.
-    let library: Vec<&Diagnostic> = refusals(&found).into_iter().filter(|d| d.file.is_some()).collect();
-    assert_eq!(library.len(), 1, "{found:#?}");
-    assert!(library[0].fix.is_none());
-
-    let aliased = "import { fire as f } from \"lib/a\"\nfunction go(t: <text>) {\n  return f(t)\n}";
-    let found = check_with(aliased, &files);
-    let own: Vec<&Diagnostic> = refusals(&found).into_iter().filter(|d| d.file.is_none()).collect();
-    assert_eq!(own.len(), 1, "{found:#?}");
-    let fix = own[0].fix.as_ref().expect("a fix");
-    assert!(!safe(fix));
-    assert_eq!(applied(aliased, fix), "import { fired as f } from \"lib/a\"\nfunction go(t: <text>) {\n  return f(t)\n}");
-}
-
-#[test]
-fn a_program_with_no_name_called_fire_is_told_nothing_new() {
-    let source = "function go(t: <text>) {\n  x = { fire: t }\n  fire Log(x.fire)\n}\nfunction Log(t: <text>) {\n  return \"fire\"\n}\nlisten to manual-[:Invocations]-> fire go";
-    assert!(refusals(&check_with(source, NONE)).is_empty());
-}
-
-/// The parser refuses `listen = 1`; any other name a statement word is
-/// refused by the checker, as a core word is.
-#[test]
-fn a_statement_word_is_never_a_name() {
-    for (source, word) in [
-        ("function listen() {\n  return 1\n}", "listen"),
-        ("function go(listen: <text>) {\n  return listen\n}", "listen"),
-        ("function go(t: <text>) {\n  f = (link: <text>) => link\n  return f(t)\n}", "link"),
-        ("function go(ts: <text[]>) {\n  return map(ts, (write) => write)\n}", "write"),
-        ("function go(t: <text>) {\n  `delete` = t\n  return 1\n}", "delete"),
-    ] {
-        let found = check_with(source, NONE);
-        let refused = refusals(&found);
-        assert_eq!(refused.len(), 1, "{source:?}: {found:#?}");
-        assert!(refused[0].message.starts_with(&format!("'{word}' starts a statement, so it can't be a name")), "{}", refused[0].message);
-        assert!(refused[0].fix.is_none());
+/// The check of `source` after the prelude; a source the parser refuses is
+/// one diagnostic, `MOV_PARSE`.
+fn check(source: &str) -> Vec<Diagnostic> {
+    let source = format!("{PRELUDE}{source}");
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    match check_source(&source, &catalog, options()) {
+        Ok(found) => found,
+        Err(refused) => vec![Diagnostic::error("MOV_PARSE", refused.message, movement_parser::ast::Span { start: refused.loc, end: refused.loc })],
     }
-    let found = check_with("import { crm } from adapters\nc = connect crm\nfunction go(t: <text>) {\n  return count(c-[edge:People WHERE edge.Email == t]->)\n}", CRM);
-    assert_eq!(refusals(&found).len(), 1, "{found:#?}");
 }
 
+fn errors(found: &[Diagnostic]) -> Vec<String> {
+    found.iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
+}
+
+/// Every form that introduces a name, with `@` where the name goes. Each
+/// checks clean when the name is `fired`.
+const FORMS: [(&str, &str); 23] = [
+    ("a binding", "function go(t: <text>) {\n  @ = t\n  return @\n}"),
+    ("a backticked binding", "function go(t: <text>) {\n  `@` = t\n  return `@`\n}"),
+    ("an extraction's binding", "node Summary {\n  summary: <text> \"what it says\"\n}\nfunction go(t: <text>) {\n  @ = extractOne([t], Summary)\n  return @\n}"),
+    ("an ai binding", "function go(t: <text>) {\n  @ = ai(\"Is it urgent? ${t}\")\n  return @\n}"),
+    ("a closure bound to the name", "function go(t: <text>) {\n  @ = (x: <text>) => x\n  return @(t)\n}"),
+    ("a function", "function @(t: <text>) {\n  return 1\n}"),
+    ("a function's parameter", "function go(@: <text>) {\n  return @\n}"),
+    ("a closure's typed parameter", "function go(t: <text>) {\n  f = (@: <text>) => @\n  return f(t)\n}"),
+    ("a closure's parameter", "function go(ts: <text[]>) {\n  return map(ts, (@) => @)\n}"),
+    ("a node", "node @ {\n  amount: <number>\n}"),
+    ("a type", "type @ = <\"a\" | \"b\">"),
+    ("a file import's local name", "import { helper as @ } from \"lib/a\"\nfunction go(t: <text>) {\n  return @(t)\n}"),
+    ("a catalog import's local name", "import { crm as @ } from adapters\nfunction go(t: <text>) {\n  return 1\n}"),
+    ("a hop's alias in an expression", "function go(t: <text>) {\n  return count(crm-[@:People WHERE @.Email == t]->)\n}"),
+    ("a hop's alias in a condition", "function go(t: <text>) {\n  if (exists(crm-[@:People WHERE @.Email == t]->)) {\n    return 1\n  }\n  return 0\n}"),
+    ("a walk block's alias", "function go(t: <text>) {\n  crm-[@:People WHERE @.Email == t]-> {\n    x = @.Email\n  }\n}"),
+    ("a walk mapping's alias", "function go(t: <text>) {\n  g = node { ps: crm-[@:People]-> node { label: @.Email } }\n  return g\n}"),
+    ("a node literal's walk entry's alias", "function go(t: <text>) {\n  g = node { ps: crm-[@:People WHERE @.Email == t]-> }\n  return g\n}"),
+    ("an await head's alias", "function go(t: <text>) {\n  m = write mail-[:Messages]-> { To: t }\n  r = await m-[@:Replies WHERE @.From == t]->\n  return r.From\n}"),
+    ("a write target's alias", "function go(t: <text>) {\n  write mail-[@:Messages]-> { To: t }\n}"),
+    ("a listen path's alias", "listen to chat-[@:Channels WHERE @.Name == \"deals\"]->-[m:Messages]-> fire Lunch {\n  return m.Text\n}"),
+    ("an inline listen's binder", "listen to chat-[:Channels]->-[@:Messages]-> fire Lunch {\n  return @.Text\n}"),
+    ("a listen's alias, firing a function", "listen to chat-[@:Channels WHERE @.Name == \"deals\"]->-[m:Messages]-> fire Lunch\nfunction Lunch(m: <chat-[:Message]->>) {\n  return m.Text\n}"),
+];
 
 #[test]
-fn a_walk_block_s_alias_called_fire_is_renamed_with_its_reads() {
-    let source = "import { crm } from adapters\nc = connect crm\nfunction go(t: <text>) {\n  c-[fire:People WHERE fire.Email == t]-> {\n    x = fire.Email\n  }\n}";
-    let found = check_with(source, CRM);
-    let refused = refusals(&found);
-    assert_eq!(refused.len(), 1, "{found:#?}");
-    let fix = refused[0].fix.as_ref().expect("a fix");
-    assert!(safe(fix));
-    assert_eq!(applied(source, fix), "import { crm } from adapters\nc = connect crm\nfunction go(t: <text>) {\n  c-[fired:People WHERE fired.Email == t]-> {\n    x = fired.Email\n  }\n}");
+fn every_form_reads_clean_with_a_name_that_is_no_word() {
+    for (form, source) in FORMS {
+        let found = check(&source.replace('@', "fired"));
+        assert_eq!(errors(&found), Vec::<String>::new(), "{form}");
+    }
+}
+
+/// `fire`, and `edge` for every other statement word, is refused in each
+/// form, once, by the same message, which says to rename by hand; none
+/// carries a fix.
+#[test]
+fn no_form_introduces_a_name_that_starts_a_statement() {
+    for word in ["fire", "edge"] {
+        let opening = if word == "fire" {
+            "'fire' starts a new run, so it can't be a name: call the value something else, such as `fired`, here and where it is read."
+        } else {
+            "'edge' starts a statement, so it can't be a name: call the value something else, such as `theEdge`, here and where it is read."
+        };
+        let not_refused_once: Vec<&str> = FORMS
+            .iter()
+            .filter(|(form, source)| {
+                let found = check(&source.replace('@', word));
+                let refused: Vec<&Diagnostic> = found.iter().filter(|d| d.code == CODE || d.code == "MOV_PARSE").collect();
+                for d in &refused {
+                    assert!(d.message.starts_with(opening), "{word} as {form}: {}", d.message);
+                    assert!(d.fix.is_none(), "{word} as {form}: {d:#?}");
+                }
+                refused.len() != 1
+            })
+            .map(|(form, _)| *form)
+            .collect();
+        assert_eq!(not_refused_once, Vec::<&str>::new(), "{word}");
+    }
+}
+
+/// `run` is the name a manual listen's function takes its invocation by,
+/// so a parameter or an alias may be called `run`. (`run = …` is refused by
+/// the statement parser, as it was before `fire` was reserved.)
+#[test]
+fn a_parameter_or_an_alias_called_run_is_accepted() {
+    for source in [
+        "function go(run: <text>) {\n  return run\n}",
+        "function go(t: <text>) {\n  f = (run: <text>) => run\n  return f(t)\n}",
+        "function go(t: <text>) {\n  return count(crm-[run:People WHERE run.Email == t]->)\n}",
+    ] {
+        assert_eq!(errors(&check(source)), Vec::<String>::new(), "{source}");
+    }
+}
+
+/// The word is legal wherever it is no name, beside a real `fire` statement
+/// and a listen's `fire`.
+#[test]
+fn the_word_fire_where_it_is_no_name_is_accepted() {
+    let source = "function go(t: <text>) {
+  x = { fire: t, s: \"fire\" }
+  n = count(crm-[p:People WHERE p.fire == x.fire]->-[:fire]->)
+  fire Log(x.fire)
+  fire `Log Lead`(t)
+  return { fire: n }
+}
+function Log(t: <text>) {
+  return \"fire\"
+}
+function `Log Lead`(t: <text>) {
+  return 1
+}
+node Alarm {
+  fire: <text>
+}
+listen to chat-[:Channels]->-[m:Messages]-> fire Lunch {
+  fire go(m.Text)
+}
+";
+    let found = check(source);
+    assert!(found.iter().all(|d| d.code != CODE), "{found:#?}");
+    assert_eq!(errors(&found), Vec::<String>::new());
+}
+
+/// A module's plugin called `fire` is imported under a name of the
+/// program's own, and called by it.
+#[test]
+fn a_plugin_called_fire_is_imported_under_another_name() {
+    let found = check("import { fire as sendIt } from plugins\nfunction go(t: <text>) {\n  return sendIt(t)\n}");
+    assert_eq!(errors(&found), Vec::<String>::new());
+}
+
+/// A named argument is a retired spelling, refused as one: `fire:` there is
+/// never refused as a name.
+#[test]
+fn a_named_argument_called_fire_is_no_name() {
+    let found = check("function go(t: <text>) {\n  return Log(fire: t)\n}\nfunction Log(fire: <text>) {\n  return 1\n}");
+    let codes: Vec<&str> = found.iter().filter(|d| d.is_error()).map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"MOV_V5_SPELLING"), "{found:#?}");
+    let named: Vec<&Diagnostic> = found.iter().filter(|d| d.code == CODE).collect();
+    assert_eq!(named.len(), 1, "only the parameter is a name: {found:#?}");
+    assert_eq!(named[0].span.start.line, 6);
 }

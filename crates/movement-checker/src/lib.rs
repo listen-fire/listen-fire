@@ -95,9 +95,8 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
         movement_parser::ast::Statement::Import(import) => Some(import.span),
         _ => None,
     });
-    let file_scope = checker.run(&program.statements);
-    let mut found = std::mem::take(&mut checker.diagnostics);
-    families::fire_name::place_renames(&mut found, &checker, file_scope, &program.fire_names);
+    checker.run(&program.statements);
+    let found = std::mem::take(&mut checker.diagnostics);
     let spelling: Vec<Diagnostic> = program
         .spelling
         .iter()
