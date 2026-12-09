@@ -12,15 +12,20 @@ use std::rc::Rc;
 use movement_parser::ast::{ImportSource, Program, ShapeDeclaration, ShapeNode, Statement};
 use movement_parser::util::form::form_of_text;
 
-/// What JSON a declared field takes (the engine's `ValueKind`).
+/// What JSON a declared field takes (the engine's `ValueKind`). Two are
+/// equal where the engine reads them alike: an option set by its options,
+/// whatever its name.
+#[derive(PartialEq)]
 pub(crate) enum Kind {
     /// Any string: `text`, `date` and `datetime` alike.
     Text,
     Number,
     Boolean,
     OneOf(Vec<String>),
-    /// `json`, a file, a brand, or any type the kinds do not name.
-    Any,
+    /// `json`, a file, a brand, or any type the kinds do not name. The
+    /// written type is kept for comparing two: the engine reads them alike,
+    /// the checker (which holds a system's record to the node) may not.
+    Any(String),
 }
 
 impl Kind {
@@ -29,11 +34,12 @@ impl Kind {
             "text" | "date" | "datetime" => Kind::Text,
             "number" => Kind::Number,
             "boolean" => Kind::Boolean,
-            other => enums.get(other.trim_matches('`')).map_or(Kind::Any, |options| Kind::OneOf(options.clone())),
+            other => enums.get(other.trim_matches('`')).map_or_else(|| Kind::Any(other.to_string()), |options| Kind::OneOf(options.clone())),
         }
     }
 }
 
+#[derive(PartialEq)]
 pub(crate) struct NodeKinds {
     /// Each field: its name, its kind, and whether it may be missing or null.
     pub fields: Vec<(String, Kind, bool)>,
@@ -75,8 +81,9 @@ impl Scope {
 
 /// The node `name` as `program` reads it; `library`, another file's text by
 /// its path. None where the node, a base it extends, or a file on the way
-/// does not resolve: the engine refuses every fire to such a parameter, and
-/// the checker has typed it otherwise, so the comparison cannot say.
+/// does not resolve: the engine refuses every fire to such a parameter
+/// (`fire.rs`, `unresolved_node`), where the checker may have typed it
+/// otherwise, so the comparison counts such a fire unjudged.
 pub(crate) fn node_kinds(name: &str, program: &Program, library: &dyn Fn(&str) -> Option<String>) -> Option<NodeKinds> {
     node(name.trim().trim_matches('`'), &Rc::new(Scope::of(program)), library, 0)
 }

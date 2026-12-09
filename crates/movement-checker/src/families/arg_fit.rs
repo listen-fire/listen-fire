@@ -754,16 +754,16 @@ pub fn function_params(program: &Program, catalog: &CatalogSnapshot, options: cr
 /// (movement-engine `fire.rs`, `Wanted::misfit`), with what the engine
 /// decides otherwise. A node the run built arrives as data, and data never
 /// meets a parameter that takes only systems' records; a system is its
-/// address as the engine reads it (`as_the_engine_addresses`); and a misfit that rests on the
-/// identity of a system known only within one check cannot be said.
+/// address as the engine reads it (both positions are given so,
+/// `as_the_engine_addresses`); and a misfit that rests on the identity of a
+/// system known only within one check cannot be said.
 pub(crate) fn judge_record_handed(record: &Position, param: &Position) -> HandedFit {
     if matches!(record, Position::Local(_)) && takes_only_systems_records(param) {
         return HandedFit::Misfit;
     }
-    let (record, param) = (as_the_engine_addresses(record), as_the_engine_addresses(param));
-    match record_arg_fit(&record, &param) {
+    match record_arg_fit(record, param) {
         Some(Ok(())) => HandedFit::Fits,
-        Some(Err(RecordMisfit::Position)) if rests_on_identity(&record) || rests_on_identity(&param) => HandedFit::CannotSay,
+        Some(Err(RecordMisfit::Position)) if rests_on_identity(record) || rests_on_identity(param) => HandedFit::CannotSay,
         Some(Err(_)) => HandedFit::Misfit,
         None => HandedFit::CannotSay,
     }
@@ -786,20 +786,33 @@ pub(crate) fn takes_only_systems_records(param: &Position) -> bool {
 }
 
 /// `position` with each system's address as the engine compares two
-/// (movement-engine `fire.rs`, `System::of`): a rehearsal's `dry_run`
-/// argument is no part of it, and each other argument is compared as the
-/// engine reads it (`as_the_engine_reads`). The call check keeps its
-/// address as it is, so this is the fire comparison's alone.
-fn as_the_engine_addresses(position: &Position) -> Position {
+/// (movement-engine `fire.rs`, `System::of`, of a construction as
+/// `run.rs` `instance_binding_of` reads it): a rehearsal's `dry_run`
+/// argument is no part of it; where the adapter names no credential
+/// argument, neither is `credentials`, which is read as the credential; a
+/// literal given as the credential names none; and each other argument is
+/// compared as the engine reads it (`as_the_engine_reads`). An address with
+/// an argument written in single quotes, which the engine compares quotes
+/// and all, is not compared. The call check keeps its address as it is, so
+/// this is the fire comparison's alone.
+pub(crate) fn as_the_engine_addresses(position: &Position, catalog: &CatalogSnapshot) -> Position {
     use crate::families::systems::DRY_RUN_ARG;
     use crate::types::position::{Instance, InstanceRef, SystemAddress};
+    const CREDENTIALS: &str = "credentials";
     let rebuilt = |instance: &InstanceRef| -> InstanceRef {
         let Some(address) = instance.address.as_ref() else { return instance.clone() };
-        let args: Option<Vec<(String, String)>> = address.args.iter().filter(|(name, _)| name != DRY_RUN_ARG).map(|(name, value)| as_the_engine_reads(value).map(|value| (name.clone(), value))).collect();
-        if args.as_ref() == Some(&address.args) {
+        let names_a_credential = catalog.adapter(&address.adapter).and_then(movement_parser::catalog::helpers::credential_arg_of).is_some();
+        let construction = address.args.iter().filter(|(name, _)| name != DRY_RUN_ARG && (names_a_credential || name != CREDENTIALS));
+        let read = construction.map(|(name, value)| match address.single_quoted.contains(name) {
+            true => None,
+            false => as_the_engine_reads(value).map(|value| (name.clone(), value)),
+        });
+        let args: Option<Vec<(String, String)>> = read.collect();
+        let credential = address.credential.clone().filter(|credential| !matches!(crate::slots::expression_of_text(credential), Ok(Expression::Static { .. })));
+        if args.as_ref() == Some(&address.args) && credential == address.credential {
             return instance.clone();
         }
-        let address = args.map(|args| SystemAddress { args, ..address.clone() });
+        let address = args.map(|args| SystemAddress { args, credential, ..address.clone() });
         std::rc::Rc::new(Instance { name: instance.name.clone(), schema: instance.schema.clone(), declared: instance.declared, adapter: instance.adapter.clone(), address })
     };
     match position {
@@ -807,8 +820,8 @@ fn as_the_engine_addresses(position: &Position) -> Position {
         Position::Position(p) => Position::Position(crate::types::position::RecordPosition { instance: rebuilt(&p.instance), ..p.clone() }),
         Position::Union(u) => Position::Union(crate::types::position::UnionPosition { instance: rebuilt(&u.instance), ..u.clone() }),
         Position::Handle(h) => Position::Handle(crate::types::position::HandlePosition { instance: rebuilt(&h.instance), ..h.clone() }),
-        Position::MaybeEmpty(of) => Position::MaybeEmpty(Box::new(as_the_engine_addresses(of))),
-        Position::OneOf(members) => Position::OneOf(members.iter().map(as_the_engine_addresses).collect()),
+        Position::MaybeEmpty(of) => Position::MaybeEmpty(Box::new(as_the_engine_addresses(of, catalog))),
+        Position::OneOf(members) => Position::OneOf(members.iter().map(|member| as_the_engine_addresses(member, catalog)).collect()),
         other => other.clone(),
     }
 }

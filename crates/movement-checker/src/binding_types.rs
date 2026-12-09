@@ -336,8 +336,12 @@ impl Checker<'_> {
         let credential_name = credential_arg.unwrap_or("credentials");
         let credential = construct.args.iter().find(|a| a.name == credential_name).map(|a| self.imported_credential_name(a.value.raw.trim(), scope));
         let mut args = Vec::new();
+        let mut single_quoted = Vec::new();
         for arg in construct.args.iter().filter(|a| Some(a.name.as_str()) != credential_arg) {
             let Ok(Expression::Static { value }) = expression_of_slot(&arg.value) else { return None };
+            if arg.value.raw.trim().starts_with('\'') {
+                single_quoted.push(arg.name.clone());
+            }
             let spelled = match value {
                 StaticValue::String(text) => serde_json::to_string(&text).ok()?,
                 StaticValue::Number(n) => serde_json::to_string(&n).ok()?,
@@ -347,7 +351,7 @@ impl Checker<'_> {
             args.push((arg.name.clone(), spelled));
         }
         args.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
-        Some(SystemAddress { adapter: adapter.to_string(), credential, args })
+        Some(SystemAddress { adapter: adapter.to_string(), credential, args, single_quoted })
     }
 
     /// `checkPathHead`, the typing half: where a head's walk starts (a record

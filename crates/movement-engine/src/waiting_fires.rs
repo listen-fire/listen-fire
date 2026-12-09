@@ -353,58 +353,107 @@ mod tests {
     }
     use Verdict::*;
 
-    /// (the argument's written type, the current parameter as written
-    /// (`d: <…>`), the checker's verdict, sample values a run may hold)
-    type Row = (&'static str, &'static str, Verdict, &'static str);
+    /// One row: a run holding a value of `argument`'s written type fires
+    /// `Decide`, which the current text declares as taking `parameter` (as
+    /// written, `d: <…>`), with `also` declared after it; `verdict` is the
+    /// comparison's, `samples` values a run may hold (`{"$file": …}` a file),
+    /// and `unchanged` whether the comparison finds `Decide` as the run's own
+    /// text declared it (then it judges nothing, and the samples show the
+    /// engine takes them all the same).
+    struct Row {
+        argument: &'static str,
+        parameter: &'static str,
+        also: &'static str,
+        verdict: Verdict,
+        samples: &'static str,
+        unchanged: bool,
+    }
+
+    const fn row(argument: &'static str, parameter: &'static str, verdict: Verdict, samples: &'static str) -> Row {
+        Row { argument, parameter, also: "", verdict, samples, unchanged: false }
+    }
+
+    impl Row {
+        const fn also(self, also: &'static str) -> Row {
+            Row { also, ..self }
+        }
+
+        const fn unchanged(self) -> Row {
+            Row { unchanged: true, ..self }
+        }
+    }
 
     const ROWS: &[Row] = &[
-        ("text", "d: <text>", Fits, r#"["x"]"#),
-        ("text", "d: <date>", Fits, r#"["x"]"#),
-        ("date", "d: <text>", Fits, r#"["2020-01-01"]"#),
-        ("datetime", "d: <date>", Fits, r#"["2020-01-01T00:00:00Z"]"#),
-        ("number", "d: <number>", Fits, "[1, 2.5]"),
-        ("boolean", "d: <boolean>", Fits, "[true, false]"),
-        ("number", "d: <text>", Misfit, "[1]"),
-        ("text", "d: <number>", Misfit, r#"["x"]"#),
-        ("boolean", "d: <number>", Misfit, "[true]"),
-        ("json", "d: <json>", Fits, r#"[null, 1, "x", [1], {"k": 1}]"#),
-        ("text", "d: <json>", Fits, r#"["x"]"#),
-        ("json", "d: <text>", Misfit, r#"[1, "x"]"#),
-        ("A2", "d: <A3>", Fits, r#"["a", "b"]"#),
-        ("A3", "d: <A2>", Misfit, r#"["a", "b", "c"]"#),
-        ("A2", "d: <A2r>", Fits, r#"["a", "b"]"#),
-        ("A2", "d: <text>", Fits, r#"["a", "b"]"#),
-        ("text", "d: <A2>", Misfit, r#"["a", "zzz"]"#),
-        ("A2[]", "d: <A3[]>", Fits, r#"[["a"], [], ["a", "b"]]"#),
-        ("A3[]", "d: <A2[]>", Misfit, r#"[["a"], ["c"]]"#),
-        ("number[]", "d: <text[]>", Misfit, "[[1]]"),
-        ("text", "d: <text & Brand<\"claim:email/address\">>", Fits, r#"["x"]"#),
-        ("text", "d: <Deal>", Misfit, r#"["x"]"#),
-        ("number", "d: <Deal>", Misfit, "[1]"),
-        ("text", "d", Misfit, r#"["x"]"#),
-        ("text", "d: <Nosuch>", Unjudged, r#"["x"]"#),
+        row("text", "d: <text>", Fits, r#"["x"]"#).unchanged(),
+        row("text", "d: <date>", Fits, r#"["x"]"#).unchanged(),
+        row("date", "d: <text>", Fits, r#"["2020-01-01"]"#).unchanged(),
+        row("datetime", "d: <date>", Fits, r#"["2020-01-01T00:00:00Z"]"#).unchanged(),
+        row("number", "d: <number>", Fits, "[1, 2.5]").unchanged(),
+        row("boolean", "d: <boolean>", Fits, "[true, false]").unchanged(),
+        row("number", "d: <text>", Misfit, "[1]"),
+        row("text", "d: <number>", Misfit, r#"["x"]"#),
+        row("boolean", "d: <number>", Misfit, "[true]"),
+        row("json", "d: <json>", Fits, r#"[null, 1, "x", [1], {"k": 1}]"#).unchanged(),
+        row("text", "d: <json>", Fits, r#"["x"]"#),
+        row("json", "d: <text>", Misfit, r#"[1, "x"]"#),
+        row("A2", "d: <A3>", Fits, r#"["a", "b"]"#),
+        row("A3", "d: <A2>", Misfit, r#"["a", "b", "c"]"#),
+        row("A2", "d: <A2r>", Fits, r#"["a", "b"]"#),
+        row("A2", "d: <text>", Fits, r#"["a", "b"]"#),
+        row("text", "d: <A2>", Misfit, r#"["a", "zzz"]"#),
+        row("A2[]", "d: <A3[]>", Fits, r#"[["a"], [], ["a", "b"]]"#),
+        row("A3[]", "d: <A2[]>", Misfit, r#"[["a"], ["c"]]"#),
+        row("number[]", "d: <text[]>", Misfit, "[[1]]"),
+        row("text", "d: <text & Brand<\"claim:email/address\">>", Fits, r#"["x"]"#).unchanged(),
+        row("text", "d: <Deal>", Misfit, r#"["x"]"#),
+        row("number", "d: <Deal>", Misfit, "[1]"),
+        row("text", "d", Misfit, r#"["x"]"#),
+        row("text", "d: <Nosuch>", Unjudged, r#"["x"]"#),
         // Data against a declared node, by kind. The row form types the
         // argument by a parameter, so the data is an object, judged as a
-        // node the run built is; a current node of another body is
-        // declared after `Decide`, by closing its parameter list early.
-        ("{Name: text}", "d: <Deal>", Fits, r#"[{"Name": "x"}]"#),
-        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <text>\n  Amount: <number | null>\n}\nfunction Unused(", Fits, r#"[{"Name": "x"}]"#),
-        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <date>\n}\nfunction Unused(", Fits, r#"[{"Name": "x"}]"#),
-        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <text>\n  Amount: <number>\n}\nfunction Unused(", Misfit, r#"[{"Name": "x"}]"#),
-        ("{Name: text}", "d: <Deal2>) {\n}\nnode Deal2 {\n  Name: <number>\n}\nfunction Unused(", Misfit, r#"[{"Name": "x"}]"#),
+        // node the run built is.
+        row("{Name: text}", "d: <Deal>", Fits, r#"[{"Name": "x"}]"#),
+        row("{Name: text}", "d: <Deal2>", Fits, r#"[{"Name": "x"}]"#).also("node Deal2 {\n  Name: <text>\n  Amount: <number | null>\n}\n"),
+        row("{Name: text}", "d: <Deal2>", Fits, r#"[{"Name": "x"}]"#).also("node Deal2 {\n  Name: <date>\n}\n"),
+        row("{Name: text}", "d: <Deal2>", Misfit, r#"[{"Name": "x"}]"#).also("node Deal2 {\n  Name: <text>\n  Amount: <number>\n}\n"),
+        row("{Name: text}", "d: <Deal2>", Misfit, r#"[{"Name": "x"}]"#).also("node Deal2 {\n  Name: <number>\n}\n"),
+        // An object holding a file is saved as a held map, which meets a
+        // node in no arm.
+        row("{Name: text, f: file}", "d: <Deal>", Misfit, r#"[{"Name": "x", "f": {"$file": "h1"}}]"#),
         // An object with an optional key.
-        ("{a: text}", "d: <{a: text, b?: number}>", Fits, r#"[{"a": "x"}]"#),
-        ("{a: text, b?: number}", "d: <{a: text, b?: number}>", Fits, r#"[{"a": "x"}, {"a": "x", "b": null}, {"a": "x", "b": 1}]"#),
-        ("{a: text, b?: number}", "d: <{a: text, b: number}>", Misfit, r#"[{"a": "x"}, {"a": "x", "b": 1}]"#),
+        row("{a: text}", "d: <{a: text, b?: number}>", Fits, r#"[{"a": "x"}]"#),
+        row("{a: text, b?: number}", "d: <{a: text, b?: number}>", Fits, r#"[{"a": "x"}, {"a": "x", "b": null}, {"a": "x", "b": 1}]"#).unchanged(),
+        row("{a: text, b?: number}", "d: <{a: text, b: number}>", Misfit, r#"[{"a": "x"}, {"a": "x", "b": 1}]"#),
     ];
 
     /// Rows where the engine and the comparison are known to disagree, with
     /// why: none today.
     const DISAGREEING: &[(&str, &str)] = &[];
 
+    /// A sample as the value a run holds: JSON, with `{"$file": handle}` a
+    /// file.
+    fn held(sample: &Json) -> crate::js::Js {
+        use crate::js::{Js, JsObject};
+        match sample {
+            Json::Object(map) if map.len() == 1 && map.contains_key("$file") => {
+                let handle = map["$file"].as_str().map(str::to_string);
+                Js::File(std::rc::Rc::new(crate::file::FileHandle { id: 0, handle, display: JsObject::new() }))
+            }
+            Json::Array(items) => Js::array(items.iter().map(held).collect()),
+            Json::Object(map) => {
+                let mut object = JsObject::new();
+                for (k, v) in map {
+                    object.set(k.clone(), held(v));
+                }
+                Js::object(object)
+            }
+            scalar => env::js_of_json(scalar),
+        }
+    }
+
     /// A value as a run saves it, as a park's own serialiser writes it.
     fn saved(value: &Json) -> Json {
-        let value = env::js_of_json(value);
+        let value = held(value);
         crate::run::with_bare_run("", |run| env::encode_plain(&crate::park::serialize_alone(run, &Binding::Value(ValueBinding { value, trail: None, many: false })).unwrap()))
     }
 
@@ -412,14 +461,14 @@ mod tests {
     fn the_report_and_the_fire_agree() {
         let catalog = CatalogSnapshot::load(CATALOG).unwrap();
         let mut disagreements = Vec::new();
-        for &(argument, parameter, expected, samples) in ROWS {
+        for &Row { argument, parameter, also, verdict: expected, samples, unchanged } in ROWS {
             let samples: Vec<Json> = serde_json::from_str(samples).unwrap();
             let waiting = format!("{TYPES}function Decide(d: <{argument}>) {{\n  x = 1\n}}\nfunction Go(v: <{argument}>) {{\n  fire Decide(v)\n}}\n");
-            let current = format!("{TYPES}function Decide({parameter}) {{\n  x = 1\n}}\n");
+            let current = format!("{TYPES}function Decide({parameter}) {{\n  x = 1\n}}\n{also}");
             let line = TYPES.matches('\n').count() + 5;
             let request = json!({ "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(), "own": current, "waiting": { "source": waiting, "files": {}, "fires": [{ "at": [line, 3] }] } });
             let report = movement_checker::fires_fit::fires_fit_json(&request.to_string());
-            let label = format!("{argument} -> {parameter}");
+            let label = format!("{argument} -> {parameter}{}", if also.is_empty() { String::new() } else { format!(" ({})", also.lines().next().unwrap_or_default()) });
             assert!(report.get("error").is_none(), "{label}: {report}");
             let found = report["findings"].as_array().unwrap();
             let verdict = match (found.len(), report["unjudged"].as_u64().unwrap()) {
@@ -428,6 +477,7 @@ mod tests {
                 (_, _) => Misfit,
             };
             assert_eq!(verdict, expected, "{label}: the comparison's own verdict changed: {report}");
+            assert_eq!(report["unchanged"], json!(u64::from(unchanged)), "{label}: whether `Decide` is unchanged: {report}");
             if found.iter().any(|f| f["fails"] != json!("MOVENG_FIRE_MISFIT")) {
                 panic!("{label}: a function that is there is reported missing: {report}");
             }

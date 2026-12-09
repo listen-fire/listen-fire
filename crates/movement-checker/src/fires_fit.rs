@@ -13,6 +13,14 @@
 //! A call written today would be held to a stricter rule (an option set
 //! is matched whole, a brand must be vouched for), which a fire is not.
 //!
+//! The report says what a change would break. A fire whose function the
+//! change left alone is counted `unchanged`, never judged: the function is
+//! in both texts, with as many parameters, and each parameter reads the
+//! same in both, as the engine reads it (`Reading`: what a value parameter
+//! takes, a declared node's fields by kind, a system's record by the
+//! system's address and the record type). What cannot be shown the same is
+//! judged as above, so a doubt never hides a finding.
+//!
 //! A finding is a claim about a real run: it is made only where some value
 //! the argument's type admits is one the engine refuses. What the
 //! comparison cannot establish either way is counted `unjudged`, never
@@ -38,10 +46,10 @@ use movement_parser::util::form::{form_of_text, read_json_text};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
-use crate::families::arg_fit::{Handed, HandedFit, function_params, judge_record_handed, takes_only_systems_records};
+use crate::families::arg_fit::{Handed, HandedFit, as_the_engine_addresses, function_params, judge_record_handed, takes_only_systems_records};
 use crate::resume_view::{ResumeView, TextPlace};
 use crate::types::field::{HeldWalk, Ty, handle_within, is_maybe_absent, maybe_absent, spell_type, strip_absent};
-use crate::types::position::{ClosureParam, Position, describe_position};
+use crate::types::position::{ClosureParam, Position, SystemAddress, describe_position};
 use node_kinds::{Kind, NodeKinds, node_kinds};
 
 /// The request: the current catalog (its `files` the project's current
@@ -143,9 +151,10 @@ fn options() -> crate::CheckOptions<'static> {
     crate::CheckOptions { upgrading_from: None, limiting_function: None, zones: &ZonesUnread }
 }
 
-/// `{ findings, compared, unjudged }`, or `{error: {message}}` for a
-/// request or a catalog that does not read. Every fire asked about is
-/// counted once, `compared` or `unjudged`.
+/// `{ findings, compared, unjudged, unchanged }`, or `{error: {message}}`
+/// for a request or a catalog that does not read. Every fire asked about is
+/// counted once, `compared` or `unjudged`; `unchanged` counts the compared
+/// fires whose function the change left alone.
 pub fn fires_fit_json(request_json: &str) -> Json {
     let request: Request = match serde_json::from_str(&read_json_text(request_json)) {
         Ok(request) => request,
@@ -171,15 +180,15 @@ fn fires_fit(request: &Request) -> Result<Json, String> {
     pinned.files = Some(request.waiting.files.iter().map(|(path, file)| (path.clone(), file.clone())).collect());
     let asked = &request.waiting.fires;
     let Ok(program) = movement_parser::stmt::parse_program(&form_of_text(&request.waiting.source), false) else {
-        return Ok(json!({ "findings": [], "compared": 0, "unjudged": asked.len() }));
+        return Ok(json!({ "findings": [], "compared": 0, "unjudged": asked.len(), "unchanged": 0 }));
     };
     let noting = crate::Noting { resume: request.waiting.resume.as_ref(), fires: Some(asked), ..crate::Noting::default() };
     let (_, mut checker) = crate::run_check_with(&program, &pinned, options(), noting);
     let mut notes = checker.fires.take().map(|notes| notes.noted).unwrap_or_default();
     drop(checker);
 
-    let mut comparing = Comparing { request, current: &current, targets: IndexMap::new() };
-    let (mut findings, mut compared, mut unjudged) = (Vec::new(), 0, 0);
+    let mut comparing = Comparing { request, current: &current, pinned: &pinned, targets: IndexMap::new(), olds: IndexMap::new() };
+    let (mut findings, mut compared, mut unjudged, mut unchanged) = (Vec::new(), 0, 0, 0);
     for fire in asked {
         let noted = notes.remove(&(fire.file.clone(), fire.at[0], fire.at[1])).flatten();
         let Some(noted) = noted else {
@@ -188,17 +197,23 @@ fn fires_fit(request: &Request) -> Result<Json, String> {
         };
         match comparing.compare(&noted) {
             Compared::Unjudged => unjudged += 1,
+            Compared::Unchanged => {
+                compared += 1;
+                unchanged += 1;
+            }
             Compared::Judged(found) => {
                 compared += 1;
                 findings.extend(found.into_iter().map(|finding| finding.to_json(fire)));
             }
         }
     }
-    Ok(json!({ "findings": findings, "compared": compared, "unjudged": unjudged }))
+    Ok(json!({ "findings": findings, "compared": compared, "unjudged": unjudged, "unchanged": unchanged }))
 }
 
 enum Compared {
     Unjudged,
+    /// The function, as the fire meets it, is as the old text declared it.
+    Unchanged,
     /// Compared; what fails, if anything.
     Judged(Vec<Finding>),
 }
@@ -234,34 +249,52 @@ impl Finding {
     }
 }
 
-/// The function a fire names, as the current text declares it.
+/// The function a fire names, as one text declares it.
 enum Current {
     /// Not there to fire, said.
     Missing { at: Option<[usize; 2]>, message: String },
     /// `written`: each parameter as written; `typed`, the parameters as the
-    /// current text's check types them.
+    /// text's check types them.
     Declared { span: Span, exported: bool, written: Vec<WrittenParam>, typed: Option<Vec<ClosureParam>> },
 }
 
-/// A parameter as the current text writes it, where the engine reads the
-/// written text rather than the checker's type of it.
+/// A parameter as a text writes it, where the engine reads the written
+/// text rather than the checker's type of it.
 struct WrittenParam {
     name: String,
     typed: bool,
-    /// A type that names one thing with no walk (`<Deal>`, `<c>`,
-    /// `<c.Company>`): the name the engine reads it by, as a node's
-    /// (movement-engine `fire.rs`, `DeclaringFile::wanted`, `wanted_name`).
+    /// A type that names one thing with no walk (`<Deal>`, `<c>`): the name
+    /// the engine reads it by, as a node's (movement-engine `fire.rs`,
+    /// `DeclaringFile::wanted`, `wanted_name`).
     named: Option<String>,
+    /// The name is of a part of it (`<Deal.x>`), which the engine reads as
+    /// the whole and the checker as the part.
+    part: bool,
     /// That name as a declared node the engine holds data to.
     node: Option<NodeKinds>,
 }
 
+type Key = (Option<String>, String);
+
 struct Comparing<'r, 'c> {
     request: &'r Request,
     current: &'c CatalogSnapshot,
+    /// The current catalog with the libraries the run is pinned to.
+    pinned: &'c CatalogSnapshot,
     /// Each function looked up, by its file and name: one check of a
     /// current text per function, however many fires name it.
-    targets: IndexMap<(Option<String>, String), Current>,
+    targets: IndexMap<Key, Current>,
+    /// The same, as the run's own texts declare it.
+    olds: IndexMap<Key, Current>,
+}
+
+/// One text a function is looked up in: its file (`None`: the run's root),
+/// its source (`None`: no such file), and the catalog whose `files` are
+/// the libraries it reads.
+struct Text<'t> {
+    file: &'t Option<String>,
+    source: Option<String>,
+    catalog: &'t CatalogSnapshot,
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -273,54 +306,63 @@ fn in_file(file: &Option<String>) -> String {
     file.as_ref().map_or_else(|| "this file".to_string(), |path| format!("\"{path}\""))
 }
 
+/// `function` as `text` declares it.
+fn declared(function: &str, text: Text) -> Current {
+    let Text { file, source, catalog } = text;
+    let Some(source) = source else {
+        return Current::Missing { at: None, message: format!("`{function}` is no longer declared: the project no longer has {}", in_file(file)) };
+    };
+    let program = match movement_parser::stmt::parse_program(&form_of_text(&source), false) {
+        Ok(program) => program,
+        Err(e) => return Current::Missing { at: None, message: format!("`{function}` cannot be found: {} does not parse ({})", in_file(file), e.message) },
+    };
+    let found = program.statements.iter().find_map(|s| match s {
+        Statement::Movement(m) if m.name == function && !m.listen_handler => Some(m),
+        _ => None,
+    });
+    let Some(found) = found else {
+        return Current::Missing { at: None, message: format!("`{function}` is no longer declared in {}", in_file(file)) };
+    };
+    let span = found.span;
+    let exported = found.exported == Some(true);
+    let library = |path: &str| catalog.files.as_ref().and_then(|files| files.get(path)).map(|file| file.source.clone());
+    let written = found
+        .params
+        .iter()
+        .map(|param| {
+            let named = match &param.type_ {
+                Some(ParamTypeRef::Name(type_ref)) if type_ref.hops_raw.is_none() => Some((type_ref.graph.trim().trim_matches('`').to_string(), type_ref.position.is_some())),
+                _ => None,
+            };
+            let part = named.as_ref().is_some_and(|(_, part)| *part);
+            let node = named.as_ref().filter(|_| !part).and_then(|(name, _)| node_kinds(name, &program, &library));
+            WrittenParam { name: param.name.clone(), typed: param.type_.is_some(), named: named.map(|(name, _)| name), part, node }
+        })
+        .collect();
+    let typed = function_params(&program, catalog, options(), function);
+    Current::Declared { span, exported, written, typed }
+}
+
 impl Comparing<'_, '_> {
-    fn look_up(&mut self, file: &Option<String>, function: &str) -> &Current {
+    /// The function as the current text declares it, and as the run's own
+    /// texts do.
+    fn look_up(&mut self, file: &Option<String>, function: &str) -> (&Current, &Current) {
         let key = (file.clone(), function.to_string());
         if !self.targets.contains_key(&key) {
-            let found = self.current_of(file, function);
-            self.targets.insert(key.clone(), found);
+            let source = match file {
+                None => self.request.own.clone(),
+                Some(path) => self.current.files.as_ref().and_then(|files| files.get(path)).map(|file| file.source.clone()),
+            };
+            self.targets.insert(key.clone(), declared(function, Text { file, source, catalog: self.current }));
         }
-        &self.targets[&key]
-    }
-
-    fn current_of(&self, file: &Option<String>, function: &str) -> Current {
-        let source = match file {
-            None => self.request.own.clone(),
-            Some(path) => self.current.files.as_ref().and_then(|files| files.get(path)).map(|file| file.source.clone()),
-        };
-        let Some(source) = source else {
-            return Current::Missing { at: None, message: format!("`{function}` is no longer declared: the project no longer has {}", in_file(file)) };
-        };
-        let program = match movement_parser::stmt::parse_program(&form_of_text(&source), false) {
-            Ok(program) => program,
-            Err(e) => return Current::Missing { at: None, message: format!("`{function}` cannot be found: {} does not parse ({})", in_file(file), e.message) },
-        };
-        let declared = program.statements.iter().find_map(|s| match s {
-            Statement::Movement(m) if m.name == function && !m.listen_handler => Some(m),
-            _ => None,
-        });
-        let Some(declared) = declared else {
-            return Current::Missing { at: None, message: format!("`{function}` is no longer declared in {}", in_file(file)) };
-        };
-        let span = declared.span;
-        let exported = declared.exported == Some(true);
-        let library = |path: &str| self.current.files.as_ref().and_then(|files| files.get(path)).map(|file| file.source.clone());
-        let written = declared
-            .params
-            .iter()
-            .map(|param| {
-                let named = match &param.type_ {
-                    Some(ParamTypeRef::Name(type_ref)) if type_ref.hops_raw.is_none() => Some((type_ref.graph.trim().trim_matches('`').to_string(), type_ref.position.is_none())),
-                    _ => None,
-                };
-                // `<Deal.x>` is read by the engine as `Deal`, by the checker as
-                // the nested node: left to the comparison's doubt.
-                let node = named.as_ref().filter(|(_, whole)| *whole).and_then(|(name, _)| node_kinds(name, &program, &library));
-                WrittenParam { name: param.name.clone(), typed: param.type_.is_some(), named: named.map(|(name, _)| name), node }
-            })
-            .collect();
-        let typed = function_params(&program, self.current, options(), function);
-        Current::Declared { span, exported, written, typed }
+        if !self.olds.contains_key(&key) {
+            let source = match file {
+                None => Some(self.request.waiting.source.clone()),
+                Some(path) => self.request.waiting.files.get(path).map(|file| file.source.clone()),
+            };
+            self.olds.insert(key.clone(), declared(function, Text { file, source, catalog: self.pinned }));
+        }
+        (&self.targets[&key], &self.olds[&key])
     }
 
     fn compare(&mut self, noted: &NotedFire) -> Compared {
@@ -337,7 +379,8 @@ impl Comparing<'_, '_> {
             parameter,
             message,
         };
-        let current = self.look_up(&target.file, &target.function);
+        let catalog = self.current;
+        let (current, old) = self.look_up(&target.file, &target.function);
         let start = |span: &Span| [span.start.line, span.start.col];
         let (at, written, typed) = match current {
             Current::Missing { at, message } => return missing(*at, message.clone()),
@@ -349,6 +392,11 @@ impl Comparing<'_, '_> {
                 let Some(handed) = &noted.handed else { return Compared::Unjudged };
                 if written.len() != handed.len() {
                     return Compared::Judged(vec![misfit(at, None, format!("`{function}` takes {}, and this fire passes {}", plural(written.len(), "argument"), handed.len()))]);
+                }
+                if let Current::Declared { written: was_written, typed: was_typed, .. } = old
+                    && same_parameters((was_written, was_typed.as_deref()), (written, typed.as_deref()), catalog)
+                {
+                    return Compared::Unchanged;
                 }
                 (at, written, typed)
             }
@@ -363,9 +411,10 @@ impl Comparing<'_, '_> {
                 found.push(misfit(at, place, format!("the parameter `{name}` of `{function}` has no type, and a fire hands only a parameter that has one")));
                 continue;
             }
-            // A written type the check could not read: the engine's reading
-            // of it is not this one's to guess.
-            let param = typed.as_ref().and_then(|typed| typed.get(index));
+            // A written type the check could not read, or one the engine
+            // reads as a whole node and the checker as its part: the
+            // engine's reading of it is not this one's to guess.
+            let param = typed.as_ref().and_then(|typed| typed.get(index)).filter(|_| !written.part);
             let Some(param) = param.filter(|param| param.plane.pos.is_some() || param.plane.field.is_some()) else {
                 cannot_say = true;
                 continue;
@@ -383,7 +432,7 @@ impl Comparing<'_, '_> {
                 cannot_say = true;
                 continue;
             };
-            match judge(handed, param, &Arguing { argument: index + 1, parameter: format!("the parameter `{name}` of `{function}`"), node: written.node.as_ref() }) {
+            match judge(handed, param, &Arguing { argument: index + 1, parameter: format!("the parameter `{name}` of `{function}`"), node: written.node.as_ref(), catalog }) {
                 Judged::Fits => {}
                 Judged::Unjudged => cannot_say = true,
                 Judged::Misfit(message) => found.push(misfit(at, place, message)),
@@ -400,19 +449,27 @@ enum Judged {
     Misfit(String),
 }
 
-/// An argument's place, its parameter as a message names it, and the
-/// declared node the parameter takes, as the engine holds data to it.
+/// An argument's place, its parameter as a message names it, the declared
+/// node the parameter takes, as the engine holds data to it, and the
+/// catalog its systems are read by.
 struct Arguing<'n> {
     argument: usize,
     parameter: String,
     node: Option<&'n NodeKinds>,
+    catalog: &'n CatalogSnapshot,
 }
 
 /// One argument against the parameter it binds, as the engine judges what
 /// arrives (movement-engine `fire.rs`, `judge_parameter`).
 fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
-    let Arguing { argument, parameter, node } = arguing;
-    let refused = |shown: String, takes: String| Judged::Misfit(format!("argument {argument} can be {shown}, which {parameter} no longer takes (it takes `{takes}`)"));
+    let Arguing { argument, parameter, node, catalog } = arguing;
+    let said = |verdict: Verdict, takes: String| match verdict {
+        Verdict::Fits => Judged::Fits,
+        Verdict::Unjudged => Judged::Unjudged,
+        Verdict::Refuses(shown) => Judged::Misfit(format!("argument {argument} can be {shown}, which {parameter} no longer takes (it takes `{takes}`)")),
+        Verdict::Null(None) => Judged::Misfit(format!("argument {argument} can be null, which {parameter} refuses")),
+        Verdict::Null(Some(field)) => Judged::Misfit(format!("`{field}` of argument {argument} can be null, which the field `{field}` of `{takes}` refuses")),
+    };
     let by_value = |refusal: &dyn Fn(&Ty, Option<&str>) -> Verdict, spelled: String| {
         let arg = handed.record.clone().map(|record| Ty::record(Some(record))).or_else(|| handed.value.clone());
         let Some(arg) = arg else { return Judged::Unjudged };
@@ -425,11 +482,7 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
         {
             verdict = Verdict::Unjudged;
         }
-        match verdict {
-            Verdict::Fits => Judged::Fits,
-            Verdict::Unjudged => Judged::Unjudged,
-            Verdict::Refuses(shown) => refused(shown, spelled),
-        }
+        said(verdict, spelled)
     };
     if let Some(field) = &param.plane.field {
         return match Takes::of(field) {
@@ -438,8 +491,13 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
         };
     }
     let Some(pos) = param.plane.pos.as_deref() else { return Judged::Unjudged };
-    // Data meets a declared node by kind, field by field.
-    let node = node.filter(|_| a_declared_nodes_root(pos));
+    // Data meets a declared node by kind, field by field; a node this
+    // comparison cannot read as the engine does, it cannot judge.
+    let node = match (a_declared_nodes_root(pos), node) {
+        (true, None) => return Judged::Unjudged,
+        (true, node) => *node,
+        (false, _) => None,
+    };
     let Some(record) = &handed.record else {
         let takes = Takes::Record { nodes: !takes_only_systems_records(pos) };
         return match node {
@@ -450,12 +508,9 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
     if let Some(node) = node
         && let Some(verdict) = node_data_against_node(record, node)
     {
-        return match verdict {
-            Verdict::Fits => Judged::Fits,
-            Verdict::Unjudged => Judged::Unjudged,
-            Verdict::Refuses(shown) => refused(shown, describe_position(pos)),
-        };
+        return said(verdict, describe_position(pos));
     }
+    let (record, pos) = (&as_the_engine_addresses(record, catalog), &as_the_engine_addresses(pos, catalog));
     match judge_record_handed(record, pos) {
         HandedFit::Fits => Judged::Fits,
         HandedFit::CannotSay => Judged::Unjudged,
@@ -463,6 +518,59 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
             Judged::Misfit(format!("argument {argument} is a node the run built, which arrives as data, and {parameter} takes only a system's record (`{}`)", describe_position(pos)))
         }
         HandedFit::Misfit => Judged::Misfit(format!("argument {argument} is `{}`, and {parameter} takes `{}`", describe_position(record), describe_position(pos))),
+    }
+}
+
+/// What the engine reads a parameter as, where that is known throughout:
+/// two parameters that read alike take, and refuse, the same values.
+#[derive(PartialEq)]
+enum Reading<'w> {
+    /// A value's type (`Takes`): an option set by its options, whatever the
+    /// `type` that declares them is called.
+    Value(Takes),
+    /// A declared node, by its fields' kinds (its bases and its file's
+    /// imports read in).
+    Node(&'w NodeKinds),
+    /// A record of one system: its address as the engine compares two, and
+    /// the record type (and the type it narrows) the checker gives it.
+    System { address: SystemAddress, position: String, narrows: Option<String> },
+}
+
+/// How a parameter reads; None where anything about it is in doubt (no
+/// written type, one the check could not read, a part of a node, a union,
+/// a system known only within one check), so that a doubt is judged, never
+/// passed over.
+fn reading<'w>(written: &'w WrittenParam, typed: Option<&ClosureParam>, catalog: &CatalogSnapshot) -> Option<Reading<'w>> {
+    if !written.typed || written.part {
+        return None;
+    }
+    let param = typed?;
+    if let Some(field) = &param.plane.field {
+        return Some(Reading::Value(Takes::of(field))).filter(|reading| matches!(reading, Reading::Value(takes) if takes.surely()));
+    }
+    let pos = param.plane.pos.as_deref()?;
+    if a_declared_nodes_root(pos) {
+        return written.node.as_ref().map(Reading::Node);
+    }
+    match as_the_engine_addresses(pos, catalog) {
+        Position::Position(p) if p.instance.declared.is_none() => {
+            let address = p.instance.address.clone()?;
+            Some(Reading::System { address, position: p.position.clone(), narrows: p.narrows.clone() })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a function's parameters read the same in the run's own text
+/// (`was`) as in the current one (`is`): as many, each one alike.
+fn same_parameters(was: (&[WrittenParam], Option<&[ClosureParam]>), is: (&[WrittenParam], Option<&[ClosureParam]>), catalog: &CatalogSnapshot) -> bool {
+    let ((was_written, Some(was_typed)), (is_written, Some(is_typed))) = (was, is) else { return false };
+    fn reads<'w>(written: &'w [WrittenParam], typed: &[ClosureParam], catalog: &CatalogSnapshot) -> Option<Vec<Reading<'w>>> {
+        (written.len() == typed.len()).then(|| written.iter().zip(typed).map(|(written, typed)| reading(written, Some(typed), catalog)).collect()).flatten()
+    }
+    match (reads(was_written, was_typed, catalog), reads(is_written, is_typed, catalog)) {
+        (Some(was), Some(is)) => was == is,
+        _ => false,
     }
 }
 
@@ -515,11 +623,70 @@ fn value_against_node(arg: &Ty, exact: Option<&str>, node: &NodeKinds, takes: &T
         Ty::Branded { of, .. } => value_against_node(of, exact, node, takes),
         Ty::Union(members) => all(members.iter().map(|member| value_against_node(member, None, node, takes))),
         Ty::MaybeAbsent(of) => all([value_against_node(&Ty::Absent, None, node, takes), value_against_node(of, exact, node, takes)]),
-        Ty::Dict { shape: Some(keys), .. } => {
-            let fields: Vec<(String, Option<Ty>)> = keys.0.iter().map(|(name, ty)| (name.clone(), ty.clone())).collect();
-            fields_against_node(&fields, &|name| keys.0.contains_key(name), node, "an object")
-        }
+        // An object holding a record or a file arrives as a held map, which
+        // meets a node in no arm (movement-engine `fire.rs`, `Wanted::misfit`).
+        Ty::Dict { shape: Some(keys), .. } => match holds(arg) {
+            Holds::Surely(what) => Verdict::Refuses(format!("an object holding {what}")),
+            Holds::Maybe => Verdict::Unjudged,
+            Holds::Not => {
+                let fields: Vec<(String, Option<Ty>)> = keys.0.iter().map(|(name, ty)| (name.clone(), ty.clone())).collect();
+                fields_against_node(&fields, &|name| keys.0.contains_key(name), node, "an object")
+            }
+        },
         _ => value_refused(arg, exact, takes),
+    }
+}
+
+/// Whether every value of a type holds a record or a file somewhere (and
+/// which, as a message names it), only some may, or none does. A value
+/// that holds one is saved as one, never as data (movement-engine
+/// `park.rs`, `serialize_binding`).
+enum Holds {
+    Surely(&'static str),
+    Maybe,
+    Not,
+}
+
+fn holds(ty: &Ty) -> Holds {
+    let some = |holds: Holds| match holds {
+        Holds::Not => Holds::Not,
+        _ => Holds::Maybe,
+    };
+    let each = |members: &mut dyn Iterator<Item = Holds>| {
+        let mut out = Holds::Not;
+        for member in members {
+            out = match (out, member) {
+                (Holds::Surely(what), _) | (_, Holds::Surely(what)) => Holds::Surely(what),
+                (Holds::Maybe, _) | (_, Holds::Maybe) => Holds::Maybe,
+                (Holds::Not, Holds::Not) => Holds::Not,
+            };
+        }
+        out
+    };
+    match ty {
+        Ty::File => Holds::Surely("a file"),
+        // A closure is no value a fire hands over: not this rule's to say.
+        Ty::Record(Some(position)) if position.is_closure() => Holds::Maybe,
+        Ty::Record(_) | Ty::HeldRecord(_) => Holds::Surely("a record"),
+        Ty::Branded { of, .. } => holds(of),
+        Ty::MaybeAbsent(of) => some(holds(of)),
+        // Every member must hold one for every value to.
+        Ty::Union(members) => {
+            let all: Vec<Holds> = members.iter().map(holds).collect();
+            match all.iter().all(|member| matches!(member, Holds::Surely(_))) {
+                true => all.into_iter().next().unwrap_or(Holds::Not),
+                false => each(&mut all.into_iter().map(some)),
+            }
+        }
+        // A list or a map may be empty.
+        Ty::List { of, .. } => some(holds(of)),
+        Ty::Dict { of, shape: None } => some(holds(of)),
+        Ty::Dict { shape: Some(keys), .. } => each(&mut keys.0.values().map(|ty| ty.as_ref().map_or(Holds::Maybe, holds))),
+        Ty::Tuple { of, rest } => {
+            let rest = rest.as_ref().map(|rest| rest.of.as_deref().map_or(Holds::Maybe, |ty| some(holds(ty))));
+            each(&mut of.iter().map(|slot| slot.as_ref().map_or(Holds::Maybe, holds)).chain(rest))
+        }
+        Ty::Text | Ty::Date | Ty::Datetime | Ty::Number | Ty::Boolean | Ty::Json | Ty::Owned(_) | Ty::Enum { .. } | Ty::Absent | Ty::Never => Holds::Not,
     }
 }
 
@@ -537,6 +704,7 @@ fn fields_against_node(fields: &[(String, Option<Ty>)], nested: &dyn Fn(&str) ->
         Some((_, None)) => Verdict::Unjudged,
         Some((_, Some(ty))) => match field_refused(ty, kind, *nullable) {
             Verdict::Refuses(shown) => Verdict::Refuses(format!("{what} whose `{name}` is {shown}")),
+            Verdict::Null(_) => Verdict::Null(Some(name.clone())),
             verdict => verdict,
         },
     });
@@ -552,18 +720,18 @@ fn field_refused(ty: &Ty, kind: &Kind, nullable: bool) -> Verdict {
         Kind::Number => Takes::Number,
         Kind::Boolean => Takes::Boolean,
         Kind::OneOf(options) => Takes::OneOf(options.clone()),
-        Kind::Any => Takes::Any,
+        Kind::Any(_) => Takes::Any,
     };
     match ty {
         Ty::Never => Verdict::Fits,
         Ty::Absent if nullable => Verdict::Fits,
-        Ty::Absent => Verdict::Refuses("absent".into()),
+        Ty::Absent => Verdict::Null(None),
         Ty::MaybeAbsent(of) => all([field_refused(&Ty::Absent, kind, nullable), field_refused(of, kind, nullable)]),
         Ty::Branded { of, .. } => field_refused(of, kind, nullable),
         Ty::Union(members) => all(members.iter().map(|member| field_refused(member, kind, nullable))),
         // `json` admits null, which a field that may not be missing refuses.
-        Ty::Json if !nullable => Verdict::Refuses("null".into()),
-        _ if matches!(kind, Kind::Any) => Verdict::Fits,
+        Ty::Json if !nullable => Verdict::Null(None),
+        _ if matches!(kind, Kind::Any(_)) => Verdict::Fits,
         // A file or a record held in a node's field: what JSON it is there,
         // the types do not say.
         Ty::File | Ty::Record(_) | Ty::HeldRecord(_) => Verdict::Unjudged,
@@ -573,7 +741,9 @@ fn field_refused(ty: &Ty, kind: &Kind, nullable: bool) -> Verdict {
 
 /// What a parameter takes, as the engine reads its declared type when a
 /// fire arrives (movement-engine `fire.rs`, `DeclaringFile::wanted_value`
-/// and `wanted_name`; `listen_landing.rs`, `ValueKind::of`).
+/// and `wanted_name`; `listen_landing.rs`, `ValueKind::of`). Two are
+/// equal where the engine judges alike what arrives.
+#[derive(PartialEq)]
 enum Takes {
     /// Any string: `text`, `date` and `datetime` alike.
     Text,
@@ -618,6 +788,17 @@ impl Takes {
         }
     }
 
+    /// Whether what it takes is known throughout: no part the engine's
+    /// judgement has no counterpart for, or refuses whatever arrives.
+    fn surely(&self) -> bool {
+        match self {
+            Takes::Text | Takes::Number | Takes::Boolean | Takes::Any | Takes::OneOf(_) | Takes::File | Takes::Record { .. } => true,
+            Takes::List(item) => item.surely(),
+            Takes::Object(keys) => keys.iter().all(|(_, _, takes)| takes.surely()),
+            Takes::Nothing(_) | Takes::Unknown => false,
+        }
+    }
+
     /// What a list's item or a key takes: a refusal whatever arrives there
     /// still lets an empty list or a key left out through.
     fn inner(ty: &Ty) -> Takes {
@@ -634,7 +815,22 @@ enum Verdict {
     Fits,
     /// One value or kind the type admits is refused, as a message shows it.
     Refuses(String),
+    /// The value, or the field of it named, can be null (absent), which is
+    /// refused there.
+    Null(Option<String>),
     Unjudged,
+}
+
+impl Verdict {
+    /// A refusal said of what holds the value refused (`said` its
+    /// sentence): a null among others is shown as absent.
+    fn within(self, said: impl FnOnce(String) -> String) -> Verdict {
+        match self {
+            Verdict::Refuses(shown) => Verdict::Refuses(said(shown)),
+            Verdict::Null(_) => Verdict::Refuses(said("absent".into())),
+            verdict => verdict,
+        }
+    }
 }
 
 /// Every one of `verdicts` must fit: the first refusal, else any doubt.
@@ -642,7 +838,7 @@ fn all(verdicts: impl IntoIterator<Item = Verdict>) -> Verdict {
     let mut doubt = false;
     for verdict in verdicts {
         match verdict {
-            Verdict::Refuses(shown) => return Verdict::Refuses(shown),
+            Verdict::Refuses(_) | Verdict::Null(_) => return verdict,
             Verdict::Unjudged => doubt = true,
             Verdict::Fits => {}
         }
@@ -707,7 +903,7 @@ fn value_refused(arg: &Ty, exact: Option<&str>, takes: &Takes) -> Verdict {
         (Ty::Record(Some(position)), _) if position.is_closure() => Verdict::Unjudged,
         // Absent arrives as null, which only `json` takes.
         (Ty::Absent, Takes::Any) => Verdict::Fits,
-        (Ty::Absent, _) => refuses(arg),
+        (Ty::Absent, _) => Verdict::Null(None),
 
         (Ty::Text | Ty::Date | Ty::Datetime | Ty::Owned(_) | Ty::Enum { .. }, Takes::Text) => Verdict::Fits,
         (Ty::Number, Takes::Number) | (Ty::Boolean, Takes::Boolean) => Verdict::Fits,
@@ -719,10 +915,7 @@ fn value_refused(arg: &Ty, exact: Option<&str>, takes: &Takes) -> Verdict {
         (Ty::Tuple { of, rest }, Takes::Any) => holding(tuple_refused(of, rest.as_ref(), takes)),
         (Ty::Dict { of, shape }, Takes::Any) => match shape {
             Some(keys) => all(keys.0.iter().map(|(name, ty)| ty.as_ref().map_or(Verdict::Unjudged, |ty| key_refused(name, ty, false, takes)))),
-            None => match value_refused(of, None, takes) {
-                Verdict::Refuses(shown) => Verdict::Refuses(format!("an object holding {shown}")),
-                verdict => verdict,
-            },
+            None => value_refused(of, None, takes).within(|shown| format!("an object holding {shown}")),
         },
         (Ty::File, Takes::Any) => refuses(arg),
         (Ty::Record(_), Takes::Any) if a_systems_record(arg) => refuses(arg),
@@ -763,10 +956,7 @@ fn value_refused(arg: &Ty, exact: Option<&str>, takes: &Takes) -> Verdict {
 
 /// A list's item refused, said of the list.
 fn holding(item: Verdict) -> Verdict {
-    match item {
-        Verdict::Refuses(shown) => Verdict::Refuses(format!("a list holding {shown}")),
-        verdict => verdict,
-    }
+    item.within(|shown| format!("a list holding {shown}"))
 }
 
 fn tuple_refused(of: &[Option<Ty>], rest: Option<&crate::types::field::TupleRest>, takes: &Takes) -> Verdict {
@@ -800,10 +990,7 @@ fn key_refused(name: &str, ty: &Ty, optional: bool, takes: &Takes) -> Verdict {
         (true, Ty::MaybeAbsent(of)) => value_refused(of, None, takes),
         _ => value_refused(ty, None, takes),
     };
-    match verdict {
-        Verdict::Refuses(shown) => Verdict::Refuses(format!("an object whose `{name}` is {shown}")),
-        verdict => verdict,
-    }
+    verdict.within(|shown| format!("an object whose `{name}` is {shown}"))
 }
 
 #[cfg(test)]

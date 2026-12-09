@@ -165,7 +165,7 @@ fn text_and_date_are_one_kind_at_a_fire() {
         let old = format!("function Decide(d: <{was}>) {{ }}\nfunction Go(t: <{was}>) {{\n  fire Decide(t)\n}}\n");
         let now = format!("function Decide(d: <{is}>) {{ }}\n");
         let answer = ask(waiting(&old, vec![at(5, 3)]), Some(&now), json!({}));
-        assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{was} → {is}: {answer:#}");
+        assert_eq!((findings(&answer).len(), counts(&answer), unchanged(&answer)), (0, (1, 0), 1), "{was} → {is}: {answer:#}");
     }
 }
 
@@ -285,7 +285,9 @@ fn a_held_value_is_compared_with_its_saved_type() {
         resume: Some(json!({ "past": [{ "at": [6, 3] }], "held": [{ "at": [6, 3], "name": "b", "types": [saved] }] })),
         ..waiting(text, vec![at(7, 3)])
     };
-    let answer = ask(held, Some(text), json!({}));
+    // `A` changed (a function left alone is not judged at all).
+    let now = text.replace("<\"yes\" | \"no\">", "<\"yes\" | \"no\" | \"perhaps\">");
+    let answer = ask(held, Some(&now), json!({}));
     let found = findings(&answer);
     assert_eq!(found.len(), 1, "{answer:#}");
     assert_eq!((&found[0]["fails"], &found[0]["parameter"]), (&json!("MOVENG_FIRE_MISFIT"), &json!("answer")));
@@ -304,7 +306,8 @@ fn a_narrower_held_value_still_fits() {
     assert_eq!((findings(&answer).len(), counts(&answer)), (0, (1, 0)), "{answer:#}");
 }
 
-const DECIDES_ON_A_COMPANY: &str = "function Decide(co: <c-[:Companies]->>) { }\n";
+/// `Decide` now takes a Company of another system than `c`'s.
+const DECIDES_ON_A_COMPANY: &str = "e = connect crm_module { region: \"eu\" }\nfunction Decide(co: <e-[:Companies]->>) { }\n";
 
 #[test]
 fn a_node_the_run_built_handed_to_a_system_record_parameter_is_a_misfit() {
@@ -435,7 +438,7 @@ fn a_map_with_no_known_keys_against_a_required_key_is_unjudged() {
     // fire.rs 540: whether the map holds `a`, its type does not say.
     let text = |param: &str| format!("function Decide(d: <{param}>) {{ }}\nfunction Go(xs: <text[]>) {{\n  m = List.keyBy(xs, (s) => s)\n  fire Decide(m)\n}}\n");
     let old = text("{a: text}");
-    let answer = ask(waiting(&old, vec![at(6, 3)]), Some(&old), json!({}));
+    let answer = ask(waiting(&old, vec![at(6, 3)]), Some(&text("{a: text, z?: text}")), json!({}));
     assert_eq!(verdict(&answer), UNJUDGED, "{answer:#}");
     // 539, 541: every key optional, each value judged.
     let optional = text("{a?: text}");
@@ -509,8 +512,12 @@ fn a_node_the_run_built_meets_a_node_that_gained_an_optional_field() {
 #[test]
 fn a_node_the_run_built_meets_a_node_whose_field_went_from_text_to_date() {
     // 62: text, date and datetime are one kind.
+    // (With a field that may be missing added, so that the node changed.)
+    let answer = a_built_node_meets("  Name: <date>\n  Note: <text | null>\n");
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 0), "{answer:#}");
+    // Alone, the engine reads it as it did: no change at all.
     let answer = a_built_node_meets("  Name: <date>\n");
-    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 1), "{answer:#}");
 }
 
 #[test]
@@ -523,7 +530,7 @@ fn a_node_the_run_built_meets_a_node_that_gained_a_brand_on_a_field() {
     // not name takes any value, as a brand's would.
     for any in ["json", "file"] {
         let answer = a_built_node_meets(&format!("  Name: <{any}>\n"));
-        assert_eq!(verdict(&answer), FITS, "{any}: {answer:#}");
+        assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 0), "{any}: {answer:#}");
     }
 }
 
@@ -585,4 +592,237 @@ fn a_parameter_that_names_a_connection_with_no_walk_is_a_misfit() {
         message(&findings(&answer)[0]),
         "the parameter `co` of `Decide` names the connection `c` without a walk to its records, and a fire can hand such a parameter nothing"
     );
+}
+
+// ── fix round 3 ──
+
+/// How many of the compared fires named a function the change left alone.
+fn unchanged(answer: &Json) -> u64 {
+    answer["unchanged"].as_u64().unwrap_or_else(|| panic!("unchanged: {answer:#}"))
+}
+
+/// A run of `Go` holding `v` (typed `<argument>`) fires `Decide(v)`, which
+/// takes a `<Deal>`; `was` and `is` are `Deal`'s body in the old text and
+/// the current one.
+fn hands_to_deal(argument: &str, was: &str, is: &str) -> Json {
+    let old = format!("node Deal {{\n{was}}}\nfunction Decide(d: <Deal>) {{ }}\nfunction Go(v: <{argument}>) {{\n  fire Decide(v)\n}}\n");
+    let now = format!("node Deal {{\n{is}}}\nfunction Decide(d: <Deal>) {{ }}\n");
+    let line = was.matches('\n').count() + 7;
+    ask(waiting(&old, vec![at(line, 3)]), Some(&now), json!({}))
+}
+
+/// `Deal`'s body after a change that takes every object it took before.
+const GAINED_A_NOTE: &str = "  Name: <text>\n  Note: <text | null>\n";
+
+#[test]
+fn an_object_holding_a_file_handed_to_a_node_is_not_a_fit() {
+    // A value holding a file anywhere is saved as one (park.rs
+    // `serialize_binding`, `recordValue`), arrives as a held map
+    // (fire.rs `Arrived::of_value`), and a held map meets a declared node in
+    // no arm of `Wanted::misfit` (530): refused, whatever the node declares.
+    let answer = hands_to_deal("{Name: text, f: file}", "  Name: <text>\n", GAINED_A_NOTE);
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("a file"), "{answer:#}");
+    // Deep inside a list it is still held.
+    assert_eq!(verdict(&hands_to_deal("{Name: text, fs: file[], g: {f: file}}", "  Name: <text>\n", GAINED_A_NOTE)), REFUSED);
+    // A file the object may hold, or may not: neither.
+    for may in ["{Name: text, f?: file}", "{Name: text, fs: file[]}"] {
+        assert_eq!(verdict(&hands_to_deal(may, "  Name: <text>\n", GAINED_A_NOTE)), UNJUDGED, "{may}");
+    }
+}
+
+#[test]
+fn an_object_holding_a_record_handed_to_a_node_is_not_a_fit() {
+    let old = "node Deal {\n  Name: <text>\n}\nfunction Decide(d: <Deal>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide({ Name: \"x\", co: co })\n  }\n}\n";
+    let now = "node Deal {\n  Name: <text>\n  Note: <text | null>\n}\nfunction Decide(d: <Deal>) { }\n";
+    let answer = ask(waiting(old, vec![at(9, 5)]), Some(now), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("a record"), "{answer:#}");
+}
+
+// What a change breaks: a function the change left alone is never reported.
+
+#[test]
+fn an_unchanged_function_is_never_reported_whatever_its_arguments() {
+    // `json` admits null, which a field that may not be missing refuses; but
+    // neither the node nor the function changed.
+    let text = "node Deal {\n  Raw: <json>\n}\nfunction Decide(d: <Deal>) { }\nfunction Go(v: <{Raw: json}>) {\n  fire Decide(v)\n}\n";
+    let answer = ask(waiting(text, vec![at(8, 3)]), Some(text), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 1), "{answer:#}");
+    // Moved, with other code around it: still the same function.
+    let moved = "function Other() { }\nfunction Decide(d: <Deal>) {\n  x = 1\n}\nnode Deal {\n  Raw: <json>\n}\n";
+    let answer = ask(waiting(text, vec![at(8, 3)]), Some(moved), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 1), "{answer:#}");
+}
+
+#[test]
+fn an_unchanged_function_with_an_uncomparable_argument_is_not_unjudged() {
+    // `co` is of a system known only within one check; the parameter's
+    // system has the same address in both texts.
+    let text = "region = \"eu\"\nd = connect crm_module { region: region }\ne = connect crm_module { region: \"eu\" }\nfunction Decide(co: <e-[:Companies]->>) { }\nfunction Go() {\n  d-[co:Companies]-> {\n    fire Decide(co)\n  }\n}\n";
+    let answer = ask(waiting(text, vec![at(9, 5)]), Some(text), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 1), "{answer:#}");
+    // The parameter's own system with no address: whether it is the same,
+    // nothing says, so the fire is judged, and cannot be.
+    let unaddressed = text.replace("<e-[:Companies]->>", "<d-[:Companies]->>");
+    let answer = ask(waiting(&unaddressed, vec![at(9, 5)]), Some(&unaddressed), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (UNJUDGED, 0), "{answer:#}");
+}
+
+#[test]
+fn a_type_alias_that_changed_its_options_is_a_change() {
+    let answer = fires_a("\"a\" | \"b\"", "\"a\"");
+    assert_eq!((verdict(&answer), unchanged(&answer)), (REFUSED, 0), "{answer:#}");
+}
+
+#[test]
+fn a_declared_node_that_gained_a_required_field_is_a_change() {
+    let answer = a_built_node_meets("  Name: <text>\n  Amount: <number>\n");
+    assert_eq!((verdict(&answer), unchanged(&answer)), (REFUSED, 0), "{answer:#}");
+    // Its base, through `extends`, gaining one is a change too.
+    let old = "node Base {\n  Name: <text>\n}\nnode Deal extends Base {\n}\nfunction Decide(d: <Deal>) { }\nfunction Go() {\n  fire Decide(node { Name: \"x\" })\n}\n";
+    let now = "node Base {\n  Name: <text>\n  Amount: <number>\n}\nnode Deal extends Base {\n}\nfunction Decide(d: <Deal>) { }\n";
+    let answer = ask(waiting(old, vec![at(10, 3)]), Some(now), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (REFUSED, 0), "{answer:#}");
+    assert!(message(&findings(&answer)[0]).contains("`Amount`"), "{answer:#}");
+}
+
+#[test]
+fn a_renamed_alias_with_the_same_options_is_unchanged() {
+    // An open option set every listed value of which is taken: unjudged
+    // when the parameter changed, nothing to say when it did not.
+    let old = "type S = <\"won\" | \"lead\">\nfunction Decide(s: <S>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide(co.Stage)\n  }\n}\n";
+    let renamed = "type T = <\"won\" | \"lead\">\nfunction Decide(s: <T>) { }\n";
+    let answer = ask(waiting(old, vec![at(7, 5)]), Some(renamed), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 1), "{answer:#}");
+    // The same name with other options is a change.
+    let widened = "type S = <\"won\" | \"lead\" | \"lost\">\nfunction Decide(s: <S>) { }\n";
+    let answer = ask(waiting(old, vec![at(7, 5)]), Some(widened), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (UNJUDGED, 0), "{answer:#}");
+}
+
+#[test]
+fn a_function_whose_other_parameter_changed_is_judged_whole() {
+    let old = "type S = <\"won\" | \"lead\">\nfunction Decide(s: <S>, n: <text>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide(co.Stage, \"x\")\n  }\n}\n";
+    let same = ask(waiting(old, vec![at(7, 5)]), Some(old), json!({}));
+    assert_eq!((verdict(&same), unchanged(&same)), (FITS, 1), "{same:#}");
+    let now = "type S = <\"won\" | \"lead\">\nfunction Decide(s: <S>, n: <json>) { }\n";
+    let answer = ask(waiting(old, vec![at(7, 5)]), Some(now), json!({}));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (UNJUDGED, 0), "{answer:#}");
+}
+
+#[test]
+fn a_library_function_that_lost_its_export_is_still_missing() {
+    // The function's parameters are as they were: only the export changed.
+    let unexported = LIBRARY.replace("export function settle", "function settle");
+    let answer = ask(library_waiting(vec![at(5, 3)]), Some(IMPORTS_SETTLE), json!({ "lib/decide": { "source": unexported } }));
+    assert_eq!((findings(&answer).len(), unchanged(&answer)), (1, 0), "{answer:#}");
+    assert_eq!(findings(&answer)[0]["fails"], "MOVENG_FIRE_MISSING", "{answer:#}");
+    // Still exported, and unchanged.
+    let answer = ask(library_waiting(vec![at(5, 3)]), Some(IMPORTS_SETTLE), json!({ "lib/decide": { "source": LIBRARY } }));
+    assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 1), "{answer:#}");
+}
+
+// Null where a field or a parameter may not be missing, said plainly.
+
+#[test]
+fn json_into_a_node_field_that_may_not_be_missing_says_null() {
+    let answer = hands_to_deal("{Name: text, Raw: json}", "  Name: <text>\n", "  Name: <text>\n  Raw: <json>\n");
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert_eq!(message(&findings(&answer)[0]), "`Raw` of argument 1 can be null, which the field `Raw` of `Deal` refuses");
+    // A field that may be missing takes it.
+    let answer = hands_to_deal("{Name: text, Raw: json}", "  Name: <text>\n", "  Name: <text>\n  Raw: <json | null>\n");
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+}
+
+#[test]
+fn an_absent_value_into_a_parameter_says_null() {
+    let old = "function Decide(d: <json>) { }\nfunction Go(v: <{a?: text}>) {\n  fire Decide(v.a)\n}\n";
+    let answer = ask(waiting(old, vec![at(5, 3)]), Some("function Decide(d: <text>) { }\n"), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert_eq!(message(&findings(&answer)[0]), "argument 1 can be null, which the parameter `d` of `Decide` refuses");
+}
+
+// A system's address as the engine reads it.
+
+/// A run of `Go` reading a Company of `d`, connected `{ connect }` in the
+/// old text and `{ now }` in the current one, fires `Decide(co)`.
+fn hands_a_company(connect: &str, now: &str) -> Json {
+    let text = |args: &str| format!("d = connect crm_module {{ {args} }}\nfunction Decide(co: <d-[:Companies]->>) {{ }}\nfunction Go() {{\n  d-[co:Companies]-> {{\n    fire Decide(co)\n  }}\n}}\n");
+    ask(waiting(&text(connect), vec![at(7, 5)]), Some(&text(now)), json!({}))
+}
+
+#[test]
+fn a_single_quoted_construction_argument_cannot_be_compared() {
+    // The engine compares the text written, taking off double quotes only
+    // (write.rs `unquote_construction_arg`): `'eu'` stays `'eu'`, another
+    // system than `"eu"`.
+    assert_eq!(verdict(&hands_a_company("region: 'eu'", "region: \"eu\"")), UNJUDGED);
+    assert_eq!(verdict(&hands_a_company("region: \"eu\"", "region: 'eu'")), UNJUDGED);
+}
+
+#[test]
+fn a_credentials_argument_is_no_part_of_a_systems_address() {
+    // `crm` names no credential argument, so the engine reads `credentials`
+    // as the credential (run.rs `instance_binding_of`), never as part of the
+    // construction; a literal is no credential's name.
+    let answer = hands_a_company("region: \"eu\", credentials: \"x\"", "region: \"eu\", credentials: \"y\"");
+    assert_eq!(verdict(&answer), FITS, "{answer:#}");
+    assert_eq!(verdict(&hands_a_company("region: \"eu\", credentials: \"x\"", "region: \"us\", credentials: \"x\"")), REFUSED);
+}
+
+// Arms not yet reached by a test.
+
+#[test]
+fn an_extraction_handed_to_a_declared_node_is_judged_by_kind() {
+    let text = |deal: &str| format!("node Deal {{\n{deal}}}\nfunction Decide(d: <Deal>) {{ }}\nfunction Go(t: <text>) {{\n  found = extract from [t] {{ Name: \"its name\" }}\n  fire Decide(found)\n}}\n");
+    let old = text("  Name: <text>\n");
+    let ok = ask(waiting(&old, vec![at(9, 3)]), Some(&text("  Name: <date>\n  Note: <text | null>\n")), json!({}));
+    assert_eq!(verdict(&ok), FITS, "{ok:#}");
+    let gained = ask(waiting(&old, vec![at(9, 3)]), Some(&text("  Name: <text>\n  Amount: <number>\n")), json!({}));
+    assert_eq!(verdict(&gained), REFUSED, "{gained:#}");
+    assert!(message(&findings(&gained)[0]).contains("`Amount`"), "{gained:#}");
+}
+
+#[test]
+fn a_nested_node_is_judged_only_where_it_may_be_there() {
+    // listen_landing.rs 131-135: a nested node is judged where the object
+    // has its key; missing, it is not.
+    let deal = |inner: &str| format!("  Name: <text>\n  node Lines {{\n{inner}  }}\n");
+    let fine = hands_to_deal("{Name: text}", &deal("    Sku: <text>\n"), &deal("    Sku: <number>\n"));
+    assert_eq!(verdict(&fine), FITS, "{fine:#}");
+    // The object has a key of the nested node's name: what it holds there is
+    // not judged by kind here.
+    let held = hands_to_deal("{Name: text, Lines: json}", &deal("    Sku: <text>\n"), &deal("    Sku: <number>\n"));
+    assert_eq!(verdict(&held), UNJUDGED, "{held:#}");
+}
+
+#[test]
+fn an_imported_node_is_read_from_its_library() {
+    let library = |body: &str| format!("export node Deal {{\n{body}}}\n");
+    let text = "import { Deal } from \"lib/deal\"\nfunction Decide(d: <Deal>) { }\nfunction Go() {\n  fire Decide(node { Name: \"x\" })\n}\n";
+    let now = "import { Deal } from \"lib/deal\"\nfunction Decide(d: <Deal>) { }\n";
+    let old_files = json!({ "lib/deal": { "source": library("  Name: <text>\n") } });
+    let fires = || Waiting { files: old_files.clone(), ..waiting(text, vec![at(6, 3)]) };
+    let same = ask(fires(), Some(now), old_files.clone());
+    assert_eq!((verdict(&same), unchanged(&same)), (FITS, 1), "{same:#}");
+    let gained = ask(fires(), Some(now), json!({ "lib/deal": { "source": library("  Name: <text>\n  Amount: <number>\n") } }));
+    assert_eq!((verdict(&gained), unchanged(&gained)), (REFUSED, 0), "{gained:#}");
+    // A base that no longer resolves: the engine refuses every fire to it
+    // (fire.rs `unresolved_node`), and this comparison has no reading of it.
+    let unresolved = ask(fires(), Some(now), json!({ "lib/deal": { "source": "export node Deal extends Gone {\n  Name: <text>\n}\n" } }));
+    assert_eq!(verdict(&unresolved), UNJUDGED, "{unresolved:#}");
+}
+
+#[test]
+fn a_landing_on_a_node_the_run_built_is_unjudged_against_a_node() {
+    // Its fields are what a write sets there, which the types do not say.
+    let old = "node Company {\n  name: <text>\n}\nfunction Decide(d: <Company>) { }\nfunction Go() {\n  deduped = node { companies: <Company> order by arrival }\n  landed = write deduped-[:companies]-> { name: \"Acme\" }\n  fire Decide(landed)\n}\n";
+    let now = |body: &str| format!("node Company {{\n{body}}}\nfunction Decide(d: <Company>) {{ }}\n");
+    let same = ask(waiting(old, vec![at(10, 3)]), Some(&now("  name: <text>\n")), json!({}));
+    assert_eq!((verdict(&same), unchanged(&same)), (FITS, 1), "{same:#}");
+    for body in ["  name: <text>\n  thesis: <text>\n", "  name: <number>\n"] {
+        let answer = ask(waiting(old, vec![at(10, 3)]), Some(&now(body)), json!({}));
+        assert_eq!(verdict(&answer), UNJUDGED, "{body}: {answer:#}");
+    }
 }
