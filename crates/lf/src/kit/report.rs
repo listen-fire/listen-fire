@@ -53,8 +53,10 @@ pub struct PassReport {
 
 pub struct ProgramReport {
     pub program: String,
-    /// `None` when the program never ran: skipped (with a note), or its run could not be read back (a failure).
+    /// `None` when there is no run to name: skipped, could not be read back (a failure), or stopped before it started.
     pub run_id: Option<String>,
+    /// Not run in this pass, with a note that says why; not judged.
+    pub skipped: bool,
     pub failures: Vec<String>,
     pub note: Option<String>,
 }
@@ -64,7 +66,7 @@ const LABEL_WIDTH: usize = 28;
 
 impl ProgramReport {
     fn skipped(&self) -> bool {
-        self.run_id.is_none() && self.failures.is_empty()
+        self.skipped
     }
 }
 
@@ -239,8 +241,8 @@ mod tests {
             passes: vec![PassReport {
                 pass: Pass::Clean,
                 programs: vec![
-                    ProgramReport { program: "kit_reads".into(), run_id: Some("r1".into()), failures: vec![], note: None },
-                    ProgramReport { program: "create_thing".into(), run_id: Some("r2".into()), failures: program_failures, note: None },
+                    ProgramReport { program: "kit_reads".into(), run_id: Some("r1".into()), skipped: false, failures: vec![], note: None },
+                    ProgramReport { program: "create_thing".into(), run_id: Some("r2".into()), skipped: false, failures: program_failures, note: None },
                 ],
             }],
         }
@@ -271,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_trouble_pass_shows_what_its_programs_noted_and_which_were_skipped() {
-        let program = |name: &str, run_id: Option<&str>, failures: Vec<String>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), failures, note: note.map(str::to_string) };
+        let program = |name: &str, run_id: Option<&str>, failures: Vec<String>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none() && failures.is_empty(), failures, note: note.map(str::to_string) };
         let mut text = report(vec![], vec![]);
         text.passes = vec![
             PassReport { pass: Pass::SlowDown, programs: vec![program("kit_reads", Some("r1"), vec![], Some("waited 1.0 s, as asked")), program("create_thing", Some("r2"), vec![], Some("waited 1.0 s, as asked"))] },
@@ -352,7 +354,7 @@ mod tests {
 
     #[test]
     fn a_skipped_program_was_not_judged_so_its_ok_is_null_and_it_does_not_count_as_passing() {
-        let program = |name: &str, run_id: Option<&str>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), failures: vec![], note: note.map(str::to_string) };
+        let program = |name: &str, run_id: Option<&str>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none(), failures: vec![], note: note.map(str::to_string) };
         let mut report = report(vec![], vec![]);
         report.passes = vec![PassReport { pass: Pass::SlowDown, programs: vec![program("kit_reads", Some("r1"), None), program("create_thing", None, Some("skipped: its clean run failed"))] }];
         let programs = report.to_json().get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap().to_vec();

@@ -15,6 +15,31 @@ pub struct RunResult {
     pub took: Duration,
 }
 
+/// Why the kit has no run of a program to read back.
+#[derive(Debug)]
+pub enum NoRun {
+    /// `listen-fire run` failed before a run existed, as it does when the module's types come from the account and reading them failed.
+    BeforeStart { error: String, took: Duration, said: String },
+    /// It never started, printed no JSON, ran past its limit, or could not be read back.
+    Unreadable(String),
+}
+
+impl NoRun {
+    /// What the report says of it.
+    pub fn why(&self) -> &str {
+        match self {
+            NoRun::BeforeStart { said, .. } => said,
+            NoRun::Unreadable(why) => why,
+        }
+    }
+}
+
+impl From<String> for NoRun {
+    fn from(why: String) -> NoRun {
+        NoRun::Unreadable(why)
+    }
+}
+
 /// The first place two runs' results differ, ignoring run ids and timings: "<path>: <clean value> in the clean run, <other value> here".
 pub fn first_difference(clean: &RunResult, other: &RunResult) -> Option<String> {
     if clean.status != other.status {

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
-use super::compare::RunResult;
+use super::compare::{NoRun, RunResult};
 use super::facts::Facts;
 use crate::http_out::{send, Outgoing};
 use crate::json::Js;
@@ -330,13 +330,14 @@ fn run_arguments(function: &str, live: bool) -> Vec<&str> {
 }
 
 /// `run <function> --json` (with `--record values` but in live mode), then `runs show <runId> --json`.
-pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, String> {
+pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun> {
     let started = Instant::now();
     let ran = tool.run(&run_arguments(function, tool.withholding), &[], RUN_LIMIT).await?;
     let took = started.elapsed();
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run {function} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
-        return Err(format!("listen-fire run {function}: {}", tool.detail(error)));
+        let error = tool.detail(error);
+        return Err(NoRun::BeforeStart { said: format!("listen-fire run {function}: {error}"), error, took });
     }
     let run_id = document.get("runs").and_then(Js::as_array).and_then(|runs| runs.first()).and_then(|run| run.get("runId")).and_then(Js::as_str).ok_or_else(|| format!("listen-fire run {function} started no run:\n{}", tool.said(&ran)))?.to_string();
 

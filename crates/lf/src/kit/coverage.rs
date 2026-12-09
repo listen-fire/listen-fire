@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::compare::RunResult;
+use super::compare::{NoRun, RunResult};
 use super::programs::{ReadPlan, RecordRead};
 use super::proxy::Exchange;
 use crate::json::Js;
@@ -11,8 +11,7 @@ use crate::json::Js;
 /// One program's run, with every message it sent through the proxy.
 pub struct ProgramRun {
     pub program: String,
-    /// Why the kit has no run to read back: it never started, printed no JSON, or ran past its limit.
-    pub result: Result<RunResult, String>,
+    pub result: Result<RunResult, NoRun>,
     pub exchanges: Vec<Exchange>,
 }
 

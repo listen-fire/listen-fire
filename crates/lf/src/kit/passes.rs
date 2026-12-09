@@ -54,6 +54,15 @@ impl Pass {
         }
     }
 
+    /// Whether a run must fail in this pass. Not signed in asks a module that signs in with OAuth to refresh and give the clean result.
+    pub fn expects_failure(self, signs_in_with_oauth: bool) -> bool {
+        match self {
+            Pass::FailsEveryTimeReads | Pass::FailsEveryTimeWrites => true,
+            Pass::NotSignedIn => !signs_in_with_oauth,
+            Pass::Clean | Pass::SlowDown | Pass::ServerErrorReads | Pass::ServerErrorWrites | Pass::LostAnswerReads | Pass::LostAnswerWrites => false,
+        }
+    }
+
     /// The read program makes no write for a writes pass to break.
     pub fn runs_read_program(self) -> bool {
         !matches!(self, Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites)
@@ -129,6 +138,12 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
         judged.note = None;
     }
     judged
+}
+
+/// A run that stopped before it started, as the judge reads it: failed with its error, having returned and written nothing.
+/// Its tries are counted from the messages the proxy saw, as for any run.
+pub fn stopped_before_start(error: &str, took: Duration) -> RunResult {
+    RunResult { run_id: String::new(), status: "failed".into(), returned: Js::Null, write_records: Vec::new(), error: Some(error.to_string()), write_failed: None, took }
 }
 
 fn clean_pass(observed: &Observed<'_>) -> Judged {

@@ -16,6 +16,7 @@ pub mod tool;
 
 use std::time::Duration;
 
+use compare::NoRun;
 use coverage::{CleanRun, Coverage, ProgramRun};
 use fake::start_fake;
 use facts::Facts;
@@ -53,7 +54,7 @@ impl Bench<'_> {
         let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
         let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
             Ok(fake) => fake,
-            Err(why) => return ran(Err(why), Vec::new()),
+            Err(why) => return ran(Err(why.into()), Vec::new()),
         };
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new() });
         if self.facts.oauth.is_some() {
@@ -62,7 +63,7 @@ impl Bench<'_> {
             self.proxy.take();
             if let Err(why) = signed_in {
                 fake.stop().await;
-                return ran(Err(why), Vec::new());
+                return ran(Err(why.into()), Vec::new());
             }
         }
         self.proxy.trouble(trouble);
@@ -72,25 +73,36 @@ impl Bench<'_> {
         ran(result, exchanges)
     }
 
-    /// A run the kit could not read back is that program's failure in this pass; the kit goes on.
-    /// (A program whose clean run could not be read back is skipped before any trouble pass runs it.)
-    fn report(&self, pass: Pass, clean: &ProgramRun, run: &ProgramRun) -> ProgramReport {
-        let failed = |why: &String| ProgramReport { program: run.program.clone(), run_id: None, failures: vec![why.clone()], note: None };
-        let (clean_result, result) = match (&clean.result, &run.result) {
-            (_, Err(why)) | (Err(why), _) => return failed(why),
-            (Ok(clean_result), Ok(result)) => (clean_result, result),
-        };
-        let observed = Observed {
-            clean: clean_result,
-            clean_exchanges: &clean.exchanges,
-            run: result,
-            exchanges: &run.exchanges,
-            repeat_header: self.facts.repeat_header.as_deref(),
-            module: &self.facts.module,
-            refresh_path: self.facts.oauth.as_ref().map(|oauth| oauth.token_path.as_str()),
-        };
-        let judged = passes::judge(pass, &observed);
-        ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), failures: judged.failures, note: judged.note }
+}
+
+/// A run the kit could not read back is that program's failure in this pass; the kit goes on.
+/// (A program whose clean run could not be read back is skipped before any trouble pass runs it.)
+/// A run that stopped before it started is judged as a failed run where the pass expects one.
+fn program_report(facts: &Facts, pass: Pass, clean: &ProgramRun, run: &ProgramRun) -> ProgramReport {
+    let failed = |why: &str| ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: vec![why.to_string()], note: None };
+    let refresh_path = facts.oauth.as_ref().map(|oauth| oauth.token_path.as_str());
+    let observed = |clean_result, result| Observed {
+        clean: clean_result,
+        clean_exchanges: &clean.exchanges,
+        run: result,
+        exchanges: &run.exchanges,
+        repeat_header: facts.repeat_header.as_deref(),
+        module: &facts.module,
+        refresh_path,
+    };
+    match (&clean.result, &run.result) {
+        (Err(no_run), _) => failed(no_run.why()),
+        (Ok(clean_result), Ok(result)) => {
+            let judged = passes::judge(pass, &observed(clean_result, result));
+            ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), skipped: false, failures: judged.failures, note: judged.note }
+        }
+        (Ok(clean_result), Err(NoRun::BeforeStart { error, took, .. })) if pass.expects_failure(refresh_path.is_some()) => {
+            let stopped = passes::stopped_before_start(error, *took);
+            let judged = passes::judge(pass, &observed(clean_result, &stopped));
+            let note = judged.note.map(|note| format!("{note}, before the run started"));
+            ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: judged.failures, note }
+        }
+        (Ok(_), Err(no_run)) => failed(no_run.why()),
     }
 }
 
@@ -199,17 +211,17 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     let reads = runs.next().ok_or("the read program did not run")?;
     let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string() };
     let every_program = || std::iter::once(&clean.reads).chain(&clean.writes);
-    let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| bench.report(Pass::Clean, run, run)).collect() }];
+    let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| program_report(&facts, Pass::Clean, run, run)).collect() }];
     for pass in TROUBLE_PASSES {
         let trouble = pass.trouble(facts.slow_down.as_ref());
         let mut programs = Vec::new();
         for clean_run in every_program().filter(|run| pass.runs_read_program() || run.program != programs::READ_FUNCTION) {
             if !clean_run.result.as_ref().is_ok_and(|result| result.status == "completed") {
-                programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, failures: Vec::new(), note: Some("skipped: its clean run failed".into()) });
+                programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, skipped: true, failures: Vec::new(), note: Some("skipped: its clean run failed".into()) });
                 continue;
             }
             let run = bench.run(&clean_run.program, trouble.clone()).await;
-            programs.push(bench.report(pass, clean_run, &run));
+            programs.push(program_report(&facts, pass, clean_run, &run));
         }
         passes.push(PassReport { pass, programs });
     }
@@ -295,8 +307,8 @@ async fn fake_paths(module: &str, facts: &Facts) -> Result<Vec<String>, String> 
     fake.stop().await;
     proxy.take();
     let run = Bench { facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await;
-    if let Err(why) = &run.result {
-        return Err(format!("the read program failed against the fake, so nothing was sent to the real system: {why}"));
+    if let Err(no_run) = &run.result {
+        return Err(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why()));
     }
     Ok(run.exchanges.iter().map(|e| description::segment_prefix_removed(&e.path, &fake_path).unwrap_or(&e.path).to_string()).collect())
 }
@@ -356,7 +368,7 @@ async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(
     if let Some(refused) = proxy.refused().first() {
         return Err(format!("refused to send {refused} to the real system: --live only reads"));
     }
-    let result = ran?;
+    let result = ran.map_err(|no_run| no_run.why().to_string())?;
     let (answers, count) = shapes::recorded(&exchanges, fake_paths);
     if count == 0 && exchanges.iter().any(|e| matches!(e.answer, proxy::Answered::Unreachable { .. })) {
         return Err(format!("could not reach the vendor at {}", shown_address(origin)));
@@ -410,6 +422,70 @@ mod tests {
         assert_eq!(shown_address("http://127.0.0.1:9/v1"), "http://127.0.0.1:9/v1");
     }
 
+    fn facts_with(kit: &str) -> (Facts, std::path::PathBuf) {
+        let module = std::env::temp_dir().join(format!("lf-kit-facts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("package.json"), format!(r#"{{ "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}{kit} }} }} }}"#)).unwrap();
+        (facts::facts_in("@lf/x", &module).unwrap(), module)
+    }
+
+    /// The account's types read `tries` times, answered with a server error each time, half a second apart.
+    fn types_read_failing(tries: u64) -> Vec<proxy::Exchange> {
+        let start = std::time::Instant::now();
+        (0..tries)
+            .map(|i| {
+                let at = start + Duration::from_millis(i * 500);
+                proxy::Exchange { sent_at: at, ..passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 500, asked_wait: None, at: at + Duration::from_millis(1) }) }
+            })
+            .collect()
+    }
+
+    fn stopped(error: &str, exchanges: Vec<proxy::Exchange>) -> ProgramRun {
+        ProgramRun { program: "kit_reads".into(), result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(3), said: format!("listen-fire run kit_reads: {error}") }), exchanges }
+    }
+
+    fn clean_reads() -> ProgramRun {
+        ProgramRun { program: "kit_reads".into(), result: Ok(compare::tests::run_returning(r#"{"Things":[]}"#)), exchanges: Vec::new() }
+    }
+
+    const GAVE_UP: &str = "Remote adapter error: Airtable GET /v0/meta/bases failed: HTTP 500 after 5 attempts (waited 2.0s)";
+
+    #[test]
+    fn a_run_that_stopped_before_it_started_passes_where_the_pass_expects_a_failure() {
+        let (facts, folder) = facts_with("");
+        let report = program_report(&facts, Pass::FailsEveryTimeReads, &clean_reads(), &stopped(GAVE_UP, types_read_failing(5)));
+        assert_eq!((report.failures, report.note.as_deref(), report.skipped), (Vec::<String>::new(), Some("gave up after 5 tries, 2.0 s, before the run started"), false));
+
+        let refused = stopped("credential \"kit_test\" was refused — module \"@lf/x\" says: refused (401)", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]);
+        let report = program_report(&facts, Pass::NotSignedIn, &clean_reads(), &refused);
+        assert_eq!((report.failures, report.note.as_deref()), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started")));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_run_that_stopped_before_it_started_is_held_to_the_passes_limits() {
+        let (facts, folder) = facts_with("");
+        let report = program_report(&facts, Pass::FailsEveryTimeReads, &clean_reads(), &stopped(GAVE_UP, types_read_failing(11)));
+        assert_eq!(report.failures, vec!["kept trying: 11 attempts of GET /v0/meta/bases".to_string()]);
+        let report = program_report(&facts, Pass::NotSignedIn, &clean_reads(), &stopped("refused", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]));
+        assert_eq!(report.failures, vec!["the error does not name the connection".to_string()]);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_run_that_stopped_before_it_started_fails_where_the_pass_expects_the_clean_result() {
+        let (facts, folder) = facts_with("");
+        let report = program_report(&facts, Pass::ServerErrorReads, &clean_reads(), &stopped(GAVE_UP, types_read_failing(1)));
+        assert_eq!(report.failures, vec![format!("listen-fire run kit_reads: {GAVE_UP}")]);
+        let (oauth, oauth_folder) = facts_with(r#", "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "i", "clientSecret": "s" }"#);
+        let report = program_report(&oauth, Pass::NotSignedIn, &clean_reads(), &stopped("refused by kit_test", types_read_failing(1)));
+        assert_eq!(report.failures, vec!["listen-fire run kit_reads: refused by kit_test".to_string()]);
+        let unreadable = ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: types_read_failing(5) };
+        assert_eq!(program_report(&facts, Pass::FailsEveryTimeReads, &clean_reads(), &unreadable).failures, vec!["listen-fire run kit_reads printed no JSON".to_string()]);
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(oauth_folder);
+    }
+
     /// A vendor's authorize page: it sends the browser back with a code, as a fake's sign in does.
     async fn authorize_page() -> String {
         use http_body_util::Full;
@@ -460,7 +536,7 @@ mod tests {
                 let tool = Tool::of(exe, project);
 
                 let run = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await;
-                assert_eq!(run.result.err().as_deref(), Some("listen-fire run kit_reads: the run stopped"));
+                assert_eq!(run.result.err().as_ref().map(NoRun::why), Some("listen-fire run kit_reads: the run stopped"));
                 let commands: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|line| line.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
                 assert_eq!(commands, vec!["credential delete kit_test", "credential add --module", "run kit_reads --record"]);
                 assert!(run.exchanges.is_empty(), "the sign in's own requests are not the program's");
