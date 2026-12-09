@@ -373,8 +373,9 @@ async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(
     proxy.take();
     let ran = tool::run_program(tool, programs::READ_FUNCTION).await;
     let exchanges = proxy.take();
-    if let Some(refused) = proxy.refused().first() {
-        return Err(format!("refused to send {refused} to the real system: --live only reads"));
+    let refused = proxy.refused();
+    if !refused.is_empty() {
+        return Err(refusal_text(&refused));
     }
     let result = ran.map_err(|no_run| no_run.why().to_string())?;
     let (answers, count) = shapes::recorded(&exchanges, fake_paths);
@@ -382,22 +383,73 @@ async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(
         return Err(format!("could not reach the vendor at {}", shown_address(origin)));
     }
     if count == 0 {
-        let seen: Vec<String> = exchanges
-            .iter()
-            .map(|e| match &e.answer {
-                proxy::Answered::Passed { status, .. } => format!("{} {} answered {status}", e.method, e.path),
-                proxy::Answered::Troubled { .. } | proxy::Answered::Dropped { .. } | proxy::Answered::Unreachable { .. } => format!("{} {}", e.method, e.path),
-            })
-            .collect();
-        let seen = if seen.is_empty() { "the program sent no request".to_string() } else { seen.join("; ") };
+        let seen = seen_text(&exchanges);
         return Err(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status));
     }
     Ok((answers, count))
 }
 
+/// A path can hold a name from the person's account, so live mode says how many requests, never where.
+fn refusal_text(refused: &[String]) -> String {
+    let methods = refused.iter().map(|request| request.split(' ').next().unwrap_or_default());
+    format!("refused to send {} to the real system: --live only reads", counted_requests(methods.map(str::to_string)))
+}
+
+fn seen_text(exchanges: &[proxy::Exchange]) -> String {
+    if exchanges.is_empty() {
+        return "the program sent no request".to_string();
+    }
+    let by_answer = exchanges.iter().fold(std::collections::BTreeMap::<(String, Option<u16>), usize>::new(), |mut seen, e| {
+        let status = match &e.answer {
+            proxy::Answered::Passed { status, .. } => Some(*status),
+            proxy::Answered::Troubled { .. } | proxy::Answered::Dropped { .. } | proxy::Answered::Unreachable { .. } => None,
+        };
+        *seen.entry((e.method.clone(), status)).or_insert(0) += 1;
+        seen
+    });
+    by_answer
+        .into_iter()
+        .map(|((method, status), n)| {
+            let requests = counted_requests(std::iter::repeat_n(method, n));
+            match status {
+                Some(status) => format!("{requests} answered {status}"),
+                None => requests,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// `1 POST request`, `2 POST requests, 1 DELETE request`.
+fn counted_requests(methods: impl Iterator<Item = String>) -> String {
+    let by_method = methods.fold(std::collections::BTreeMap::<String, usize>::new(), |mut counts, method| {
+        *counts.entry(method).or_insert(0) += 1;
+        counts
+    });
+    by_method.into_iter().map(|(method, n)| format!("{n} {method} {}", if n == 1 { "request" } else { "requests" })).collect::<Vec<_>>().join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_refusal_names_how_many_requests_and_never_a_path() {
+        let refused = vec!["POST /v1/customers/acme-corp".to_string(), "DELETE /v1/deals/7".to_string(), "POST /v1/customers/globex".to_string()];
+        let said = refusal_text(&refused);
+        assert_eq!(said, "refused to send 1 DELETE request, 2 POST requests to the real system: --live only reads");
+        assert!(!said.contains("acme") && !said.contains("v1"), "{said}");
+        assert_eq!(refusal_text(&refused[..1]), "refused to send 1 POST request to the real system: --live only reads");
+    }
+
+    #[test]
+    fn the_list_of_what_the_program_asked_holds_no_path() {
+        let at = std::time::Instant::now();
+        let got = |path: &str| passes::tests::exchange("GET", path, "", proxy::Answered::Passed { status: 404, headers: Vec::new(), body: Vec::new(), at });
+        let said = seen_text(&[got("/v1/customers/acme-corp"), got("/v1/customers/globex")]);
+        assert_eq!(said, "2 GET requests answered 404");
+        assert_eq!(seen_text(&[]), "the program sent no request");
+    }
 
     fn options(live: bool, connect_with: Option<&str>) -> KitOptions {
         KitOptions { json: false, live, vendor_url: None, connect_with: connect_with.map(str::to_string), settings: Vec::new() }
