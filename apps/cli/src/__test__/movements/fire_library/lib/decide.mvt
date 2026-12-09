@@ -1,0 +1,8 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+export function decide(company: <crm-[:Company]->>, answer: <text>) {
+  write crm-[:Company]-> { Name: "v1 ${company.Name}: ${answer}" }
+}

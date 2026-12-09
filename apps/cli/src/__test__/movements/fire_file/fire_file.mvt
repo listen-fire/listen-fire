@@ -1,0 +1,14 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+function ask(company: <crm-[:Company]->>) {
+  fire decide(File.from("notes on ${company.Name}", "text"))
+}
+
+function decide(notes: <file>) {
+  write crm-[:Company]-> { Name: "read ${File.read(notes)}" }
+}
+
+listen to crm-[:Company]-> fire ask
