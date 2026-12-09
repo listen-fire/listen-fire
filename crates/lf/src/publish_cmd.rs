@@ -3,16 +3,16 @@
 //! protocol the module states of itself is read by starting it, with no network.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use module_component::{ComponentModule, Loading, Reaches};
-use module_wire::envelope::protocol_minor_of;
 use serde_json::{json, Map, Value};
 
 use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
 use crate::installed::{is_module_name, shown, ModuleManifest, Refusal};
 use crate::json::Js;
-use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, Speaker};
+use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, RpcError, Speaker};
 use crate::registry::{sha256_of, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
 
 /// A module's folder as its `package.json` states it.
@@ -44,16 +44,28 @@ fn missing_from_manifest(field: &str) -> Refusal {
     refusal("PUBLISH_COMPONENT_REFUSED", format!("its manifest names no {field}"))
 }
 
+fn not_a_whole_number(field: &str) -> Refusal {
+    refusal("PUBLISH_COMPONENT_REFUSED", format!("its manifest's {field} is not a whole number"))
+}
+
+/// A field that is absent is None; one that is present must be a whole number, not a fraction, a negative or text.
+fn whole_number(answer: &Js, field: &str) -> Result<Option<u64>, Refusal> {
+    match answer.get(field) {
+        None => Ok(None),
+        Some(Js::Num(n)) => n.as_u64().map(Some).ok_or_else(|| not_a_whole_number(field)),
+        Some(Js::Null | Js::Bool(_) | Js::Str(_) | Js::Arr(_) | Js::Obj(_)) => Err(not_a_whole_number(field)),
+    }
+}
+
 impl Stated {
     /// The reason is the whole of the message: the row's `<path>` is not known here, so the caller words the refusal around it.
+    /// It reads each field by its own type, so the result does not depend on the protocol standing having been checked first.
     #[allow(dead_code)] // used by modules publish (Task A5)
     pub fn of_answer(answer: &Js) -> Result<Stated, Refusal> {
-        let protocol = match answer.get("protocolVersion") {
-            Some(Js::Num(n)) => n.as_u64().ok_or_else(|| missing_from_manifest("protocolVersion"))?,
-            _ => return Err(missing_from_manifest("protocolVersion")),
-        };
+        let protocol = whole_number(answer, "protocolVersion")?.ok_or_else(|| missing_from_manifest("protocolVersion"))?;
+        let protocol_minor = whole_number(answer, "protocolMinor")?.unwrap_or(0);
         let adapter_type = answer.get("adapterType").and_then(Js::as_str).ok_or_else(|| missing_from_manifest("adapterType"))?;
-        Ok(Stated { protocol, protocol_minor: protocol_minor_of(answer), adapter_type: adapter_type.to_string() })
+        Ok(Stated { protocol, protocol_minor, adapter_type: adapter_type.to_string() })
     }
 }
 
@@ -83,21 +95,79 @@ pub struct Starting<'a> {
     pub bytes: &'a [u8],
 }
 
+/// A manifest is static, so a module that has not answered in this long is not going to, and publish
+/// usually runs in a build job that a pull request's module could otherwise hold for the default five minutes.
+const MANIFEST_CALL_LIMIT: Duration = Duration::from_secs(30);
+
+/// The component enforces its own deadline too, but its refusal advises lf.yaml's `callTimeout`, which
+/// does not apply to publish; publish's own timer fires first and the component's is only a backstop.
+const COMPONENT_DEADLINE_AFTER_LIMIT: Duration = Duration::from_secs(5);
+
 /// Asking for the manifest needs no host, and a module that reached one while publish waits would run
 /// code from a pull request with this machine's network, so none is granted (not even the module's own).
-fn starting_loading() -> Loading {
-    Loading { cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")), ..Loading::new(Reaches::default()) }
+fn starting_loading(limit: Duration) -> Loading {
+    Loading {
+        cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
+        call_deadline: limit + COMPONENT_DEADLINE_AFTER_LIMIT,
+        ..Loading::new(Reaches::default())
+    }
+}
+
+/// Why asking a module for its manifest failed. Both variants are already safe to print as they are:
+/// every control character, line separator and bidirectional control in them is escaped. They differ in
+/// who chose the words, and what the command may do with them.
+/// - `ModuleSaid`: the module's own words (its error, or an answer that is not the protocol's), escaped
+///   and cut at 120 characters by `installed::shown`. Quote it as what the module said.
+/// - `Ours`: listen-fire's own sentence, with every value of the module's or the package's that it
+///   embeds escaped, and never cut. Print it whole; passing it through `shown` again would cut the
+///   advice at its end ("Upgrade listen-fire...").
+#[allow(dead_code)] // used by modules publish (Task A5)
+#[derive(Debug, Clone, PartialEq)]
+pub enum ManifestFault {
+    ModuleSaid(String),
+    Ours(String),
+}
+
+/// `shown`'s escape for a text that must not be cut: it cuts only past 120 characters, so pieces
+/// shorter than that pass whole, and an escape never spans two pieces.
+fn escaped(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    characters.chunks(100).map(|piece| shown(&piece.iter().collect::<String>())).collect()
+}
+
+fn timed_out(limit: Duration) -> String {
+    format!("the module did not answer its manifest call within {} seconds", limit.as_secs())
+}
+
+async fn within<T>(limit: Duration, future: impl std::future::Future<Output = T>) -> Result<T, ManifestFault> {
+    tokio::time::timeout(limit, future).await.map_err(|_| ManifestFault::Ours(timed_out(limit)))
+}
+
+fn fault_of(error: RpcError) -> ManifestFault {
+    match error {
+        RpcError::Protocol { code, message, method: _ } => ManifestFault::ModuleSaid(shown(&format!("{code}: {message}"))),
+        RpcError::Shape(text) => ManifestFault::ModuleSaid(shown(&text)),
+        RpcError::Unreachable(_) | RpcError::Transport { .. } => ManifestFault::Ours(escaped(&error.message())),
+    }
+}
+
+fn standing_of(answer: &Js, module: &ModuleFolder) -> Result<(), ManifestFault> {
+    let speaker = Speaker { name: &external_name_of(&module.name), slot: None, package: Package::in_dir(&module.folder) };
+    protocol_standing(answer, &speaker).map_err(|text| ManifestFault::Ours(escaped(&text)))
 }
 
 /// The module's answer to `manifest`, once its protocol is one this listen-fire speaks. The call needs a tokio `LocalSet`.
 #[allow(dead_code)] // used by modules publish (Task A5)
-pub async fn manifest_answer_of(starting: Starting<'_>) -> Result<Js, String> {
+pub async fn manifest_answer_of(starting: Starting<'_>) -> Result<Js, ManifestFault> {
+    let limit = MANIFEST_CALL_LIMIT;
     let Starting { module, bytes } = starting;
-    let component = ComponentModule::load_bytes(bytes, starting_loading()).map_err(|e| e.to_string())?;
+    let component = ComponentModule::load_bytes(bytes, starting_loading(limit)).map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
     let external = external_name_of(&module.name);
     let call = Call { base_url: &external, bearer: None, team_id: LOCAL_TENANT, method: "manifest", cache_scope_id: "<none>", params: json!({}), auth: None, kit_label: None };
-    let answer = call_component_carrying(&component, Module { name: &external, package: &module.name }, call, Carried::default()).await.answer.map_err(String::from)?;
-    protocol_standing(&answer, &Speaker { name: &external, slot: None, package: Package::in_dir(&module.folder) })?;
+    let calling = call_component_carrying(&component, Module { name: &external, package: &module.name }, call, Carried::default());
+    let answered = within(limit, calling).await?;
+    let answer = answered.answer.map_err(fault_of)?;
+    standing_of(&answer, module)?;
     Ok(answer)
 }
 
@@ -369,7 +439,6 @@ mod tests {
         dir
     }
 
-
     #[test]
     fn what_a_module_states_is_read_from_its_manifest_answer() {
         let answer = Js::parse(br#"{"protocolVersion":2,"protocolMinor":6,"adapterType":"airtable","methods":[]}"#).unwrap();
@@ -400,6 +469,32 @@ mod tests {
     }
 
     #[test]
+    fn a_protocol_version_that_is_not_a_whole_number_says_so() {
+        for given in [r#""2""#, "2.5", "-1", "2.0", "null", "[2]"] {
+            let answer = Js::parse(format!(r#"{{"protocolVersion":{given},"adapterType":"airtable"}}"#).as_bytes()).unwrap();
+            let refusal = Stated::of_answer(&answer).unwrap_err();
+            assert_eq!(refusal.code, "PUBLISH_COMPONENT_REFUSED", "{given}");
+            assert_eq!(refusal.message, "its manifest's protocolVersion is not a whole number", "{given}");
+        }
+    }
+
+    #[test]
+    fn a_protocol_minor_that_is_not_a_whole_number_is_refused_here() {
+        for given in [r#""6""#, "0.5", "-1", "null", "true"] {
+            let answer = Js::parse(format!(r#"{{"protocolVersion":2,"protocolMinor":{given},"adapterType":"airtable"}}"#).as_bytes()).unwrap();
+            let refusal = Stated::of_answer(&answer).unwrap_err();
+            assert_eq!(refusal.code, "PUBLISH_COMPONENT_REFUSED", "{given}");
+            assert_eq!(refusal.message, "its manifest's protocolMinor is not a whole number", "{given}");
+        }
+    }
+
+    #[test]
+    fn an_adapter_type_that_is_not_text_is_refused() {
+        let answer = Js::parse(br#"{"protocolVersion":2,"adapterType":7}"#).unwrap();
+        assert_eq!(Stated::of_answer(&answer).unwrap_err().message, "its manifest names no adapterType");
+    }
+
+    #[test]
     fn the_package_s_name_must_be_the_module_s_own() {
         let refusal = name_agrees(&ModuleFolder { name: "@lf/airtable2".into(), ..airtable() }, &stated()).unwrap_err();
         assert_eq!(refusal.code, "PUBLISH_NAME_DISAGREES");
@@ -409,8 +504,57 @@ mod tests {
 
     #[test]
     fn the_module_is_started_with_no_host_to_reach() {
-        let loading = starting_loading();
+        let loading = starting_loading(MANIFEST_CALL_LIMIT);
         assert!(loading.reaches.declared.is_empty() && loading.reaches.user.is_empty());
+    }
+
+    #[test]
+    fn the_manifest_call_has_30_seconds_and_the_component_s_own_deadline_comes_after() {
+        assert_eq!(MANIFEST_CALL_LIMIT, Duration::from_secs(30));
+        assert!(starting_loading(MANIFEST_CALL_LIMIT).call_deadline > MANIFEST_CALL_LIMIT);
+        assert_eq!(timed_out(MANIFEST_CALL_LIMIT), "the module did not answer its manifest call within 30 seconds");
+    }
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, future)
+    }
+
+    #[test]
+    fn a_call_that_does_not_answer_in_time_is_refused_in_listen_fire_s_words() {
+        let fault = block_on(within(Duration::from_millis(20), std::future::pending::<()>())).unwrap_err();
+        assert_eq!(fault, ManifestFault::Ours("the module did not answer its manifest call within 0 seconds".into()));
+        let ManifestFault::Ours(text) = fault else { panic!("not listen-fire's words") };
+        assert!(!text.contains("callTimeout"), "{text}");
+        assert_eq!(block_on(within(Duration::from_secs(5), async { 7 })), Ok(7));
+    }
+
+    #[test]
+    fn what_a_module_says_in_its_error_is_escaped_and_cut() {
+        let said = |message: &str| fault_of(RpcError::Protocol { code: "BOOM".into(), message: message.into(), method: "manifest".into() });
+        let ManifestFault::ModuleSaid(escaped_text) = said("\u{1b}[31mred") else { panic!("not the module's words") };
+        assert!(!escaped_text.contains('\u{1b}'), "{escaped_text:?}");
+        assert!(escaped_text.contains("BOOM") && escaped_text.contains("red"), "{escaped_text:?}");
+        let ManifestFault::ModuleSaid(long) = said(&"x".repeat(500)) else { panic!("not the module's words") };
+        assert!(long.chars().count() <= 121, "{} characters", long.chars().count());
+        let ManifestFault::ModuleSaid(shape) = fault_of(RpcError::Shape("answered with \u{1b}[31m".into())) else { panic!("not the module's words") };
+        assert!(!shape.contains('\u{1b}'), "{shape:?}");
+    }
+
+    #[test]
+    fn a_standing_refusal_embeds_the_package_and_the_protocol_escaped_and_ends_whole() {
+        let name = format!("@lf/x\\u001b[31m{}", "n".repeat(300));
+        let dir = made(Made { package: Some(&format!(r#"{{"name":"{name}","version":"1.0.0\u202e"}}"#)), file: None });
+        let module = ModuleFolder { folder: dir.to_path_buf(), ..airtable() };
+        let newer = Js::parse(br#"{"protocolVersion":3,"adapterType":"airtable"}"#).unwrap();
+        let ManifestFault::Ours(text) = standing_of(&newer, &module).unwrap_err() else { panic!("not listen-fire's words") };
+        assert!(!text.contains('\u{1b}') && !text.contains('\u{202e}'), "{text:?}");
+        assert!(text.ends_with("Upgrade listen-fire."), "{text:?}");
+        assert!(text.contains(&"n".repeat(300)), "the package name was cut: {text:?}");
+        let older = Js::parse("{\"protocolVersion\":\"\\u001b[31m1\",\"adapterType\":\"airtable\"}".as_bytes()).unwrap();
+        let ManifestFault::Ours(text) = standing_of(&older, &module).unwrap_err() else { panic!("not listen-fire's words") };
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(text.ends_with("update it to protocol version 2."), "{text:?}");
     }
 
     /// The module the repository keeps for its own tests, as a folder publish could read.
@@ -438,8 +582,9 @@ mod tests {
     fn bytes_that_are_not_a_component_fail_to_start_with_the_loader_s_words() {
         let (module, _) = pipedrive();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = tokio::task::LocalSet::new().block_on(&runtime, manifest_answer_of(Starting { module: &module, bytes: b"not wasm" })).unwrap_err();
-        assert!(error.contains("compiling the component"), "{error}");
+        let fault = tokio::task::LocalSet::new().block_on(&runtime, manifest_answer_of(Starting { module: &module, bytes: b"not wasm" })).unwrap_err();
+        let ManifestFault::Ours(text) = fault else { panic!("not listen-fire's words: {fault:?}") };
+        assert!(text.contains("compiling the component"), "{text}");
     }
 
     #[test]
