@@ -134,6 +134,7 @@ url = { version = "2", optional = true }
 lopdf = { version = "0.42", default-features = false, optional = true }
 # The PDF reader child's address-space limit (setrlimit before exec).
 libc = { version = "0.2", optional = true }
+# Versions of a registry module: which tag a range picks (src/registry.rs).
 semver = { version = "1", optional = true }
 
 [dev-dependencies]

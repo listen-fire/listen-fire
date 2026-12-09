@@ -119,8 +119,8 @@ impl ModuleManifest {
     }
 }
 
-/// `@scope/name`, each part lower case letters, digits, `-`, `_` and `.`.
-/// A part of only dots is refused: the name becomes a folder.
+/// `@scope/name`, each part lower case letters, digits, `-`, `_` and `.`,
+/// starting and ending with a letter or a digit: the name becomes a folder.
 pub fn is_module_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix('@') else {
         return false;
@@ -129,8 +129,9 @@ pub fn is_module_name(name: &str) -> bool {
         return false;
     };
     let part = |p: &str| {
-        !p.is_empty()
-            && !p.chars().all(|c| c == '.')
+        let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        edge(p.chars().next())
+            && edge(p.chars().last())
             && p.chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
     };
@@ -874,10 +875,10 @@ mod tests {
 
     #[test]
     fn module_names_are_scoped_and_lower_case() {
-        for yes in ["@lf/airtable", "@acme/crm-2", "@a.b/c_d"] {
+        for yes in ["@lf/airtable", "@acme/crm-2", "@a.b/c_d", "@lf/a.b", "@lf/a-b_c", "@lf/x"] {
             assert!(is_module_name(yes), "{yes}");
         }
-        for no in ["airtable", "@LF/x", "@lf/", "@/x", "@lf/a/b", "@lf/..", "@../x"] {
+        for no in ["airtable", "@LF/x", "@lf/", "@/x", "@lf/a/b", "@lf/..", "@../x", "@lf/.x", "@.x/y", "@lf/x.", "@lf/-x", "@lf/x_", "@x-/y"] {
             assert!(!is_module_name(no), "{no}");
         }
     }

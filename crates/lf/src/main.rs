@@ -205,7 +205,7 @@ use std::io::Write;
 pub(crate) use module_wire::{json, obj};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resume|runs|deliveries|drain|serve|cancel|upgrade|modules|connect|credential|completion> [--dir <project folder>] [--ephemeral] [--store <state.db|postgres://…>] [--team <uuid>]
+const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resume|runs|deliveries|drain|serve|cancel|upgrade|modules|connect|credential|completion|add|install|update|remove> [--dir <project folder>] [--ephemeral] [--store <state.db|postgres://…>] [--team <uuid>]
        listen-fire example [<words>…]
        listen-fire run <movement> [--text <text>] [--dry-run] [--record <none|places|values>]
        listen-fire run --event <file.json> [--record <none|places|values>]
@@ -455,6 +455,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             flag if flag.starts_with('-') => return Err(format!("unknown option \"{flag}\"")),
             positional if args.command.is_none() => args.command = Some(positional.to_string()),
             positional => args.rest.push(positional.to_string()),
+        }
+    }
+    // Each of these belongs to one command; to any other it is as unknown as it was before.
+    for (flag, given, owner) in [("--frozen", args.frozen, "install"), ("--yes", args.yes, "add")] {
+        if given && args.command.as_deref() != Some(owner) {
+            return Err(format!("unknown option \"{flag}\""));
         }
     }
     Ok(args)
@@ -855,4 +861,23 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         || args.contract_judge
         || args.contract_files;
     if asked { Err(listener::NOT_BUILT.to_string()) } else { Ok(None) }
+}
+
+#[cfg(test)]
+mod arg_tests {
+    use super::parse_args;
+
+    fn parse(words: &[&str]) -> Result<(), String> {
+        parse_args(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()).map(|_| ())
+    }
+
+    #[test]
+    fn frozen_and_yes_belong_to_one_command_each() {
+        assert!(parse(&["install", "--frozen"]).is_ok());
+        assert!(parse(&["--frozen", "install"]).is_ok());
+        assert!(parse(&["add", "@lf/airtable", "--yes"]).is_ok());
+        for words in [&["check", "--frozen"][..], &["add", "x", "--frozen"], &["install", "--yes"], &["run", "m", "--yes"], &["--yes"]] {
+            assert_eq!(parse(words).unwrap_err().split('"').nth(1), Some(if words.contains(&"--yes") { "--yes" } else { "--frozen" }), "{words:?}");
+        }
+    }
 }

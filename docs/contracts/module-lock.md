@@ -55,7 +55,7 @@ A module version is one entry in a container registry. The entry follows the Web
 
 ## Names
 
-- **A module's name is `@scope/name`.** Each of the scope and the name uses lower case letters, digits, `-`, `_` and `.`.
+- **A module's name is `@scope/name`.** Each of the scope and the name uses lower case letters, digits, `-`, `_` and `.`, and starts and ends with a letter or a digit.
 - **`@lf/<name>` maps to the address `ghcr.io/listen-fire/modules/<name>`, by rule.** No list of modules is held anywhere to do it.
 - **The lock file records the address actually used**, so nothing maps a name again after the module is added.
 
