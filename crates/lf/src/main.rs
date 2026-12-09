@@ -144,6 +144,8 @@ mod refinements;
 mod registry;
 #[cfg(feature = "registry")]
 mod install_cmd;
+#[cfg(all(feature = "registry", feature = "wasm"))]
+mod publish_cmd;
 /// Without the `registry` feature there is nothing to fetch a module with; `add`, `install` and `update` refuse.
 #[cfg(not(feature = "registry"))]
 mod install_cmd {

@@ -1,0 +1,345 @@
+//! `modules publish`: the registry entry a module's folder makes, as `listen-fire add` reads it.
+//! This half has no network and no WebAssembly; the entry it builds is held by a test to be what
+//! `Entry::of_image_manifest` reads back.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+use crate::installed::{is_module_name, shown, ModuleManifest, Refusal};
+use crate::registry::{sha256_of, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
+
+/// A module's folder as its `package.json` states it.
+#[allow(dead_code)] // used by modules publish (Task A5)
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleFolder {
+    pub folder: PathBuf,
+    pub name: String,
+    pub version: semver::Version,
+    pub wasm: PathBuf,
+    pub reaches: Vec<String>,
+    pub source_url: Option<String>,
+}
+
+/// What the module says of itself when started, which no file in its folder can say.
+#[allow(dead_code)] // used by modules publish (Task A5)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stated {
+    pub protocol: u64,
+    pub protocol_minor: u64,
+    pub adapter_type: String,
+}
+
+fn refusal(code: &'static str, message: String) -> Refusal {
+    Refusal { code, message }
+}
+
+fn unreadable(folder: &Path, why: &str) -> Refusal {
+    refusal("PUBLISH_FOLDER_UNREADABLE", format!("{}/package.json cannot be read: {why}.", folder.display()))
+}
+
+/// Looks at a path without following it: through a link, a folder cloned from a stranger could make
+/// publish read any file, and a pipe or a device would wait for a writer or never end.
+fn regular_file_size(path: &Path) -> Result<Option<u64>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err("it is a link, and listen-fire publishes only a real file".into()),
+        Ok(meta) if !meta.is_file() => Err("it is not a regular file".into()),
+        Ok(meta) => Ok(Some(meta.len())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(shown(&e.to_string())),
+    }
+}
+
+fn read_package(folder: &Path) -> Result<Map<String, Value>, Refusal> {
+    let path = folder.join("package.json");
+    match regular_file_size(&path) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(unreadable(folder, &shown(&std::io::Error::from(std::io::ErrorKind::NotFound).to_string()))),
+        Err(why) => return Err(unreadable(folder, &why)),
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| unreadable(folder, &shown(&e.to_string())))?;
+    let raw: Value = serde_json::from_str(&text).map_err(|e| unreadable(folder, &format!("it is not JSON ({})", shown(&e.to_string()))))?;
+    match raw {
+        Value::Object(fields) => Ok(fields),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => Err(unreadable(folder, "it is not a JSON object")),
+    }
+}
+
+fn source_url_of(package: &Map<String, Value>) -> Option<String> {
+    let url = match package.get("repository")? {
+        Value::String(url) => url,
+        Value::Object(repository) => repository.get("url")?.as_str()?,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => return None,
+    };
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    url.starts_with("https://").then(|| url.to_string())
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1_000_000.0)
+}
+
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
+    let package = read_package(folder)?;
+    let lf = package.get("lf").and_then(Value::as_object);
+    let lf_text = |key: &str| lf.and_then(|lf| lf.get(key)).and_then(Value::as_str);
+    let name = lf_text("name").ok_or_else(|| {
+        refusal(
+            "PUBLISH_NO_NAME",
+            format!("{}/package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": {{ \"name\": \"@lf/airtable\" }}.", folder.display()),
+        )
+    })?;
+    if !is_module_name(name) {
+        return Err(refusal(
+            "MODULE_NAME_INVALID",
+            format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(name)),
+        ));
+    }
+    let invalid_version = |given: Option<&str>| {
+        let gives = given.map_or_else(|| "gives no version".to_string(), |v| format!("gives version \"{}\"", shown(v)));
+        refusal(
+            "PUBLISH_VERSION_INVALID",
+            format!("{}/package.json {gives}, which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\".", folder.display()),
+        )
+    };
+    let given = match package.get("version") {
+        None => None,
+        Some(Value::String(v)) => Some(v.as_str()),
+        Some(other) => return Err(invalid_version(Some(&other.to_string()))),
+    };
+    let version = given
+        .ok_or_else(|| invalid_version(None))
+        .and_then(|v| semver::Version::parse(v).ok().filter(|parsed| parsed.build.is_empty()).ok_or_else(|| invalid_version(Some(v))))?;
+    let component = lf_text("component").ok_or_else(|| {
+        refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json names no lf.component. This listen-fire publishes WebAssembly modules only.", folder.display()))
+    })?;
+    let wasm = folder.join(component);
+    let shown_path = format!("{}/{}", folder.display(), shown(component));
+    let not_built = |lead: &str| refusal("PUBLISH_NOT_BUILT", format!("{shown_path} {lead} Build the module first (a module built with module-kit: pnpm build:component)."));
+    let size = match regular_file_size(&wasm) {
+        Ok(Some(size)) => size,
+        Ok(None) => return Err(not_built("is not built.")),
+        Err(why) => return Err(not_built(&format!("cannot be published: {why}."))),
+    };
+    if size > MOST_COMPONENT_BYTES as u64 {
+        return Err(refusal(
+            "PUBLISH_TOO_LARGE",
+            format!("{shown_path} is {} MB. listen-fire add takes a module file of at most {} MB.", megabytes(size), megabytes(MOST_COMPONENT_BYTES as u64)),
+        ));
+    }
+    let reaches = match lf.and_then(|lf| lf.get("reaches")) {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| not_valid(name, "lf.reaches must list host names"))?,
+        Some(_) => return Err(not_valid(name, "lf.reaches must be a list of host names")),
+    };
+    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, source_url: source_url_of(&package) })
+}
+
+fn not_valid(name: &str, why: &str) -> Refusal {
+    refusal("PUBLISH_MANIFEST_INVALID", format!("the manifest for {} would not be valid: {why}.", shown(name)))
+}
+
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub struct ManifestParts<'a> {
+    pub module: &'a ModuleFolder,
+    pub stated: &'a Stated,
+}
+
+/// The module manifest as JSON text, keys sorted and no spaces (this crate's serde_json keeps objects
+/// sorted), so the same parts always give the same bytes. It is parsed as `add` parses it.
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
+    let ManifestParts { module, stated } = parts;
+    let manifest = json!({
+        "name": module.name,
+        "protocol": stated.protocol,
+        "protocolMinor": stated.protocol_minor,
+        "reaches": module.reaches,
+        "runs": "component",
+        "version": module.version.to_string(),
+    });
+    ModuleManifest::parse(&manifest).map_err(|why| not_valid(&module.name, &why))?;
+    Ok(manifest.to_string())
+}
+
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub struct EntryParts<'a> {
+    pub manifest_text: &'a str,
+    pub wasm: &'a [u8],
+    pub source_url: Option<&'a str>,
+}
+
+/// The bytes a push sends and the digests it names them by.
+#[allow(dead_code)] // used by modules publish (Task A5)
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltEntry {
+    pub config: Vec<u8>,
+    pub config_digest: String,
+    pub image_manifest: Vec<u8>,
+    /// The image manifest's digest, which `add` records as the entry's own.
+    pub digest: String,
+    /// The file's digest.
+    pub checksum: String,
+}
+
+/// No time stamp goes in, so the same parts give the same bytes.
+#[allow(dead_code)] // used by modules publish (Task A5)
+pub fn build_entry(parts: EntryParts<'_>) -> BuiltEntry {
+    let checksum = sha256_of(parts.wasm);
+    let config = json!({ "architecture": "wasm", "layerDigests": [checksum], "os": "wasip2" }).to_string().into_bytes();
+    let config_digest = sha256_of(&config);
+    let mut annotations = Map::new();
+    annotations.insert(MODULE_ANNOTATION.to_string(), Value::String(parts.manifest_text.to_string()));
+    if let Some(source) = parts.source_url {
+        annotations.insert("org.opencontainers.image.source".to_string(), Value::String(source.to_string()));
+    }
+    let image_manifest = json!({
+        "annotations": annotations,
+        "config": { "digest": config_digest, "mediaType": WASM_CONFIG, "size": config.len() },
+        "layers": [{ "digest": checksum, "mediaType": WASM_FILE, "size": parts.wasm.len() }],
+        "mediaType": IMAGE_MANIFEST,
+        "schemaVersion": 2,
+    })
+    .to_string()
+    .into_bytes();
+    let digest = sha256_of(&image_manifest);
+    BuiltEntry { config, config_digest, image_manifest, digest, checksum }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_out::hex;
+    use crate::registry::Entry;
+    use sha2::{Digest, Sha256};
+
+    fn airtable() -> ModuleFolder {
+        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], source_url: None }
+    }
+    fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, adapter_type: "airtable".into() } }
+
+    /// A fresh folder holding `package` as its package.json (none when None) and, when `file` is given, `dist/m.wasm` of that many bytes (sparse).
+    struct Made<'a> { package: Option<&'a str>, file: Option<u64> }
+    fn made(made: Made<'_>) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lf-publish-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("dist")).unwrap();
+        if let Some(package) = made.package { std::fs::write(dir.join("package.json"), package).unwrap(); }
+        if let Some(len) = made.file { std::fs::File::create(dir.join("dist/m.wasm")).unwrap().set_len(len).unwrap(); }
+        dir
+    }
+
+    #[test]
+    fn the_manifest_text_is_sorted_and_has_no_spaces() {
+        assert_eq!(
+            manifest_text(ManifestParts { module: &airtable(), stated: &stated() }).unwrap(),
+            r#"{"name":"@lf/airtable","protocol":2,"protocolMinor":6,"reaches":["api.airtable.com"],"runs":"component","version":"0.14.0"}"#
+        );
+    }
+
+    #[test]
+    fn the_entry_publish_builds_is_the_entry_add_reads() {
+        let text = manifest_text(ManifestParts { module: &airtable(), stated: &stated() }).unwrap();
+        let wasm = b"\0asm a few bytes".to_vec();
+        let built = build_entry(EntryParts { manifest_text: &text, wasm: &wasm, source_url: Some("https://github.com/listen-fire/modules") });
+        let entry = Entry::of_image_manifest(&built.image_manifest).unwrap();
+        assert_eq!(entry.manifest_text, text);
+        assert_eq!(entry.digest, built.digest);
+        assert_eq!(entry.component.as_deref(), Some(built.checksum.as_str()));
+        assert_eq!(built.checksum, format!("sha256:{}", hex(&Sha256::digest(&wasm))));
+        assert_eq!(built.config_digest, format!("sha256:{}", hex(&Sha256::digest(&built.config))));
+        let raw: serde_json::Value = serde_json::from_slice(&built.image_manifest).unwrap();
+        assert_eq!(raw["annotations"]["org.opencontainers.image.source"], "https://github.com/listen-fire/modules");
+    }
+
+    #[test]
+    fn the_image_manifest_is_sorted_and_has_no_spaces() {
+        let text = manifest_text(ManifestParts { module: &airtable(), stated: &stated() }).unwrap();
+        let built = build_entry(EntryParts { manifest_text: &text, wasm: b"x", source_url: None });
+        let file = "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+        assert_eq!(std::str::from_utf8(&built.config).unwrap(), format!(r#"{{"architecture":"wasm","layerDigests":["{file}"],"os":"wasip2"}}"#));
+        let annotation = serde_json::to_string(&text).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&built.image_manifest).unwrap(),
+            format!(r#"{{"annotations":{{"io.github.listen-fire.module":{annotation}}},"config":{{"digest":"sha256:17e3f9f5c117aea8bb6f1ed99b7f37fadb4347757e322bc9bfc244de8a43f940","mediaType":"application/vnd.wasm.config.v0+json","size":128}},"layers":[{{"digest":"{file}","mediaType":"application/wasm","size":1}}],"mediaType":"application/vnd.oci.image.manifest.v1+json","schemaVersion":2}}"#)
+        );
+    }
+
+    #[test]
+    fn publish_refuses_a_manifest_add_would_refuse() {
+        let module = ModuleFolder { reaches: vec!["API.airtable.com".into()], ..airtable() };
+        assert_eq!(manifest_text(ManifestParts { module: &module, stated: &stated() }).unwrap_err().code, "PUBLISH_MANIFEST_INVALID");
+    }
+
+    #[test]
+    fn a_module_folder_is_read_from_its_package() {
+        let dir = made(Made { package: Some(r#"{"version":"0.14.0","repository":{"url":"https://github.com/listen-fire/modules.git"},"lf":{"name":"@lf/airtable","component":"dist/m.wasm","reaches":["api.airtable.com"]}}"#), file: Some(8) });
+        let module = read_module_folder(&dir).unwrap();
+        assert_eq!(module.folder, dir);
+        assert_eq!(module.name, "@lf/airtable");
+        assert_eq!(module.version, semver::Version::new(0, 14, 0));
+        assert_eq!(module.wasm, dir.join("dist/m.wasm"));
+        assert_eq!(module.reaches, vec!["api.airtable.com".to_string()]);
+        assert_eq!(module.source_url.as_deref(), Some("https://github.com/listen-fire/modules"));
+    }
+
+    #[test]
+    fn a_module_folder_is_refused_by_name() {
+        let named = |version: &str, lf: &str| format!(r#"{{"version":"{version}","lf":{lf}}}"#);
+        let full = r#"{"name":"@lf/airtable","component":"dist/m.wasm"}"#;
+        let too_large = MOST_COMPONENT_BYTES as u64 + 1;
+        // (package.json, file length, code, the message's start after "<folder>/" or "<folder>/dist/m.wasm")
+        let cases: Vec<(Option<String>, Option<u64>, &str, &str)> = vec![
+            (None, None, "PUBLISH_FOLDER_UNREADABLE", "package.json cannot be read: "),
+            (Some("[]".into()), None, "PUBLISH_FOLDER_UNREADABLE", "package.json cannot be read: it is not a JSON object."),
+            (Some(named("0.14.0", r#"{"component":"dist/m.wasm"}"#)), Some(8), "PUBLISH_NO_NAME", "package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": { \"name\": \"@lf/airtable\" }."),
+            (Some(named("0.14", full)), Some(8), "PUBLISH_VERSION_INVALID", "package.json gives version \"0.14\", which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\"."),
+            (Some(named("0.14.0+abc", full)), Some(8), "PUBLISH_VERSION_INVALID", "package.json gives version \"0.14.0+abc\","),
+            (Some(named("0.14.0", r#"{"name":"@lf/airtable"}"#)), None, "PUBLISH_NOT_A_COMPONENT", "package.json names no lf.component. This listen-fire publishes WebAssembly modules only."),
+            (Some(named("0.14.0", full)), None, "PUBLISH_NOT_BUILT", "dist/m.wasm is not built. Build the module first (a module built with module-kit: pnpm build:component)."),
+            (Some(named("0.14.0", full)), Some(too_large), "PUBLISH_TOO_LARGE", "dist/m.wasm is 67.1 MB. listen-fire add takes a module file of at most 67.1 MB."),
+        ];
+        for (package, file, code, start) in cases {
+            let dir = made(Made { package: package.as_deref(), file });
+            let refusal = read_module_folder(&dir).unwrap_err();
+            assert_eq!(refusal.code, code, "{package:?}");
+            assert!(refusal.message.starts_with(&format!("{}/{start}", dir.display())), "{}", refusal.message);
+        }
+        let invalid = made(Made { package: Some(&named("0.14.0", r#"{"name":"Airtable","component":"dist/m.wasm"}"#)), file: Some(8) });
+        assert_eq!(read_module_folder(&invalid).unwrap_err().message, "\"Airtable\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".");
+    }
+
+    #[test]
+    fn a_link_a_folder_or_a_pipe_in_place_of_a_file_is_refused_without_being_read() {
+        let package = r#"{"version":"0.14.0","lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#;
+        let elsewhere = made(Made { package: Some(package), file: Some(8) });
+
+        let linked_package = made(Made { package: None, file: Some(8) });
+        std::os::unix::fs::symlink(elsewhere.join("package.json"), linked_package.join("package.json")).unwrap();
+        assert_eq!(read_module_folder(&linked_package).unwrap_err().code, "PUBLISH_FOLDER_UNREADABLE");
+
+        let folder_package = made(Made { package: None, file: Some(8) });
+        std::fs::create_dir(folder_package.join("package.json")).unwrap();
+        assert_eq!(read_module_folder(&folder_package).unwrap_err().code, "PUBLISH_FOLDER_UNREADABLE");
+
+        let pipe_package = made(Made { package: None, file: Some(8) });
+        assert!(std::process::Command::new("mkfifo").arg(pipe_package.join("package.json")).status().unwrap().success());
+        assert_eq!(read_module_folder(&pipe_package).unwrap_err().code, "PUBLISH_FOLDER_UNREADABLE");
+
+        let linked_file = made(Made { package: Some(package), file: None });
+        std::os::unix::fs::symlink(elsewhere.join("dist/m.wasm"), linked_file.join("dist/m.wasm")).unwrap();
+        assert_eq!(read_module_folder(&linked_file).unwrap_err().code, "PUBLISH_NOT_BUILT");
+
+        let folder_file = made(Made { package: Some(package), file: None });
+        std::fs::create_dir(folder_file.join("dist/m.wasm")).unwrap();
+        assert_eq!(read_module_folder(&folder_file).unwrap_err().code, "PUBLISH_NOT_BUILT");
+
+        let pipe_file = made(Made { package: Some(package), file: None });
+        assert!(std::process::Command::new("mkfifo").arg(pipe_file.join("dist/m.wasm")).status().unwrap().success());
+        assert_eq!(read_module_folder(&pipe_file).unwrap_err().code, "PUBLISH_NOT_BUILT");
+    }
+}

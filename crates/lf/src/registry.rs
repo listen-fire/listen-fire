@@ -99,9 +99,9 @@ pub const MOST_MANIFEST_BYTES: usize = 4 << 20;
 /// The image manifest's annotation that holds the module manifest, as JSON text.
 pub const MODULE_ANNOTATION: &str = "io.github.listen-fire.module";
 
-const IMAGE_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
-const WASM_CONFIG: &str = "application/vnd.wasm.config.v0+json";
-const WASM_FILE: &str = "application/wasm";
+pub const IMAGE_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+pub const WASM_CONFIG: &str = "application/vnd.wasm.config.v0+json";
+pub const WASM_FILE: &str = "application/wasm";
 const MODULE_ARTIFACT: &str = "application/vnd.listen-fire.module.v1+json";
 const EMPTY: &str = "application/vnd.oci.empty.v1+json";
 const REDIRECTS: usize = 5;
@@ -127,7 +127,7 @@ pub struct Entry {
     pub component: Option<String>,
 }
 
-fn sha256_of(bytes: &[u8]) -> String {
+pub fn sha256_of(bytes: &[u8]) -> String {
     format!("sha256:{}", hex(&Sha256::digest(bytes)))
 }
 

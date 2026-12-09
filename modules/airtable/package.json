@@ -17,6 +17,7 @@
   "types": "index.ts",
   "type": "commonjs",
   "lf": {
+    "name": "@lf/airtable",
     "component": "dist/airtable.wasm",
     "reaches": [
       "api.airtable.com"
