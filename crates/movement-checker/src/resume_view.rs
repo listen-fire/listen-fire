@@ -31,7 +31,7 @@
 //! - what the check reports after its walk is never marked.
 
 use movement_parser::ast::{MovementDeclaration, Span, Statement};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::checker::Checker;
@@ -42,7 +42,7 @@ use crate::types::scope_env::SymbolTypes;
 use crate::written_type::{Place, declared_place, read_field};
 
 /// `resume`: `{ held?, past?, live? }`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeView {
     #[serde(default)]
@@ -56,10 +56,10 @@ pub struct ResumeView {
 /// `{ file?, at: [line, col] }`: where a statement, a function declaration
 /// or a closure literal starts, in the program checked (no `file`) or in a
 /// library (`file` as the import names it).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextPlace {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub at: [usize; 2],
 }
@@ -67,10 +67,10 @@ pub struct TextPlace {
 /// `{ file?, at, name, types }`: a declaration whose value the run holds,
 /// keyed as the answer's `bindings` are, with every written type it was
 /// saved with (`{"field": …}` or `{"live": true}`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeldDeclaration {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub at: [usize; 2],
     pub name: String,

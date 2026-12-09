@@ -297,6 +297,23 @@ fn a_held_value_is_compared_with_its_saved_type() {
     assert!(message(&found[0]).contains("\"maybe\""), "{}", message(&found[0]));
 }
 
+/// One request, with and without its `resume`: the held value's freshly
+/// derived type fits the current `Decide`, its saved type does not.
+#[test]
+fn the_resume_member_changes_the_verdict() {
+    let text = "type A = <\"yes\" | \"no\">\nfunction Decide(answer: <A>) { }\nfunction Go(a: <A>) {\n  b = a\n  fire Decide(b)\n}\n";
+    let now = text.replace("<\"yes\" | \"no\">", "<\"yes\" | \"no\" | \"perhaps\">");
+    let fresh = ask(waiting(text, vec![at(7, 3)]), Some(&now), json!({}));
+    assert_eq!((findings(&fresh).len(), counts(&fresh)), (0, (1, 0)), "{fresh:#}");
+    let saved = json!({ "field": { "kind": "enum", "options": ["yes", "no", "maybe"] } });
+    let held = Waiting {
+        resume: Some(json!({ "past": [{ "at": [6, 3] }], "held": [{ "at": [6, 3], "name": "b", "types": [saved] }] })),
+        ..waiting(text, vec![at(7, 3)])
+    };
+    let answer = ask(held, Some(&now), json!({}));
+    assert_eq!((findings(&answer).len(), counts(&answer)), (1, (1, 0)), "{answer:#}");
+}
+
 #[test]
 fn a_narrower_held_value_still_fits() {
     let text = "type A = <\"yes\" | \"no\" | \"maybe\">\nfunction Decide(answer: <A>) { }\nfunction Go(a: <A>) {\n  b = a\n  fire Decide(b)\n}\n";

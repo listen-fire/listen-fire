@@ -134,7 +134,7 @@ fn question_of(run: &Waiting, catalog: &mut CatalogSnapshot) -> Option<Question>
         "fires": still.fires.iter().map(place_json).collect::<Vec<_>>(),
     });
     if let ResumeCheck::Relaxed(view) = &check {
-        waiting["resume"] = view_json(view);
+        waiting["resume"] = serde_json::to_value(view).expect("a resume view is always JSON");
     }
     let key = json!({ "own": run.own, "waiting": waiting }).to_string();
     Some(Question { key, fires: still.fires.len() })
@@ -146,28 +146,6 @@ fn place_json(place: &Place) -> Json {
         json["file"] = json!(file);
     }
     json
-}
-
-/// A resume view as the checker's request reads it (`resume`).
-fn view_json(view: &movement_checker::resume_view::ResumeView) -> Json {
-    let text_place = |place: &movement_checker::resume_view::TextPlace| {
-        let mut json = json!({ "at": place.at });
-        if let Some(file) = &place.file {
-            json["file"] = json!(file);
-        }
-        json
-    };
-    json!({
-        "held": view.held.iter().map(|held| {
-            let mut json = json!({ "at": held.at, "name": held.name, "types": held.types });
-            if let Some(file) = &held.file {
-                json["file"] = json!(file);
-            }
-            json
-        }).collect::<Vec<_>>(),
-        "past": view.past.iter().map(text_place).collect::<Vec<_>>(),
-        "live": view.live.iter().map(text_place).collect::<Vec<_>>(),
-    })
 }
 
 /// The answer being added up.
@@ -325,6 +303,28 @@ mod tests {
         let (answer, questions) = asking(vec![old_version, not_suspended], &finding_answer());
         assert_eq!(questions, Vec::<String>::new());
         assert_eq!(answer, json!({ "findings": [], "compared": 0, "unjudged": 2, "skipped": 2 }));
+    }
+
+    /// The wire form of a resume view, as the checker's request reads it.
+    #[test]
+    fn a_resume_view_is_sent_as_the_checker_reads_it() {
+        use movement_checker::resume_view::{HeldDeclaration, ResumeView, TextPlace};
+        let view = ResumeView {
+            held: vec![
+                HeldDeclaration { file: None, at: [4, 3], name: "b".into(), types: vec![json!({ "field": "text" })] },
+                HeldDeclaration { file: Some("lib/x".into()), at: [2, 5], name: "c".into(), types: vec![json!({ "live": true })] },
+            ],
+            past: vec![TextPlace { file: None, at: [3, 3] }, TextPlace { file: Some("lib/x".into()), at: [1, 1] }],
+            live: vec![],
+        };
+        let expected = json!({
+            "held": [{ "at": [4, 3], "name": "b", "types": [{ "field": "text" }] }, { "file": "lib/x", "at": [2, 5], "name": "c", "types": [{ "live": true }] }],
+            "past": [{ "at": [3, 3] }, { "file": "lib/x", "at": [1, 1] }],
+            "live": [],
+        });
+        assert_eq!(serde_json::to_value(&view).unwrap(), expected);
+        let read: ResumeView = serde_json::from_value(expected).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&view).unwrap());
     }
 
     #[test]
