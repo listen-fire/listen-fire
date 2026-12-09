@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 
 use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
-use crate::installed::{is_module_name, shown, ModuleManifest, Refusal};
+use crate::installed::{escaped, is_module_name, shown, ModuleManifest, Refusal};
 use crate::json::Js;
 use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, RpcError, Speaker};
 use crate::registry::{sha256_of, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
@@ -64,8 +64,14 @@ impl Stated {
     pub fn of_answer(answer: &Js) -> Result<Stated, Refusal> {
         let protocol = whole_number(answer, "protocolVersion")?.ok_or_else(|| missing_from_manifest("protocolVersion"))?;
         let protocol_minor = whole_number(answer, "protocolMinor")?.unwrap_or(0);
-        let adapter_type = answer.get("adapterType").and_then(Js::as_str).ok_or_else(|| missing_from_manifest("adapterType"))?;
-        Ok(Stated { protocol, protocol_minor, adapter_type: adapter_type.to_string() })
+        let adapter_type = match answer.get("adapterType") {
+            None => return Err(missing_from_manifest("adapterType")),
+            Some(Js::Str(text)) => text.clone(),
+            Some(Js::Null | Js::Bool(_) | Js::Num(_) | Js::Arr(_) | Js::Obj(_)) => {
+                return Err(refusal("PUBLISH_COMPONENT_REFUSED", "its manifest's adapterType is not text".to_string()));
+            }
+        };
+        Ok(Stated { protocol, protocol_minor, adapter_type })
     }
 }
 
@@ -128,13 +134,6 @@ pub enum ManifestFault {
     Ours(String),
 }
 
-/// `shown`'s escape for a text that must not be cut: it cuts only past 120 characters, so pieces
-/// shorter than that pass whole, and an escape never spans two pieces.
-fn escaped(text: &str) -> String {
-    let characters: Vec<char> = text.chars().collect();
-    characters.chunks(100).map(|piece| shown(&piece.iter().collect::<String>())).collect()
-}
-
 fn timed_out(limit: Duration) -> String {
     format!("the module did not answer its manifest call within {} seconds", limit.as_secs())
 }
@@ -157,9 +156,15 @@ fn standing_of(answer: &Js, module: &ModuleFolder) -> Result<(), ManifestFault> 
 }
 
 /// The module's answer to `manifest`, once its protocol is one this listen-fire speaks. The call needs a tokio `LocalSet`.
+/// When the call runs out of time it is let go, not stopped: the instance carries on as a task of the
+/// `LocalSet` until the runtime is dropped, so a caller that is refused here must return at once and
+/// let the process end, not await anything else on the same `LocalSet`.
 #[allow(dead_code)] // used by modules publish (Task A5)
 pub async fn manifest_answer_of(starting: Starting<'_>) -> Result<Js, ManifestFault> {
-    let limit = MANIFEST_CALL_LIMIT;
+    manifest_answer_within(starting, MANIFEST_CALL_LIMIT).await
+}
+
+async fn manifest_answer_within(starting: Starting<'_>, limit: Duration) -> Result<Js, ManifestFault> {
     let Starting { module, bytes } = starting;
     let component = ComponentModule::load_bytes(bytes, starting_loading(limit)).map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
     let external = external_name_of(&module.name);
@@ -489,9 +494,13 @@ mod tests {
     }
 
     #[test]
-    fn an_adapter_type_that_is_not_text_is_refused() {
-        let answer = Js::parse(br#"{"protocolVersion":2,"adapterType":7}"#).unwrap();
-        assert_eq!(Stated::of_answer(&answer).unwrap_err().message, "its manifest names no adapterType");
+    fn an_adapter_type_that_is_not_text_says_so() {
+        for given in ["7", "null", "true", r#"["pipedrive"]"#, r#"{"name":"pipedrive"}"#] {
+            let answer = Js::parse(format!(r#"{{"protocolVersion":2,"adapterType":{given}}}"#).as_bytes()).unwrap();
+            let refusal = Stated::of_answer(&answer).unwrap_err();
+            assert_eq!(refusal.code, "PUBLISH_COMPONENT_REFUSED", "{given}");
+            assert_eq!(refusal.message, "its manifest's adapterType is not text", "{given}");
+        }
     }
 
     #[test]
@@ -576,6 +585,17 @@ mod tests {
         let stated = Stated::of_answer(&answer).unwrap();
         assert_eq!((stated.protocol, stated.adapter_type.as_str()), (2, "pipedrive"));
         assert!(name_agrees(&module, &stated).is_ok());
+    }
+
+    /// The clock starts paused, so a limit of zero has run out the moment its timer is set; the
+    /// instance answers from a task of its own, which cannot run before the call first waits. So the
+    /// call is refused exactly when the limit is applied to it, however quickly the module answers.
+    #[test]
+    fn the_manifest_call_is_held_to_its_limit() {
+        let (module, bytes) = pipedrive();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+        let fault = tokio::task::LocalSet::new().block_on(&runtime, manifest_answer_within(Starting { module: &module, bytes: &bytes }, Duration::ZERO)).unwrap_err();
+        assert_eq!(fault, ManifestFault::Ours(timed_out(Duration::ZERO)));
     }
 
     #[test]

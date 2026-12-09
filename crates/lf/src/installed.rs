@@ -34,17 +34,13 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// Text a registry chose, as it is safe to print: control characters, line and paragraph
+/// Text someone else chose, as it is safe to print: control characters, line and paragraph
 /// separators, bidirectional controls and characters that print as nothing are escaped, so it
-/// cannot forge or hide a line of output. Cut at 120 characters because a refusal names a value, not the whole of it.
-pub fn shown(text: &str) -> String {
-    const MOST: usize = 120;
+/// cannot forge or hide a line of output. Nothing is cut: a sentence of listen-fire's own that
+/// embeds such text must reach its end.
+pub fn escaped(text: &str) -> String {
     let mut out = String::new();
-    for (count, c) in text.chars().enumerate() {
-        if count == MOST {
-            out.push('…');
-            break;
-        }
+    for c in text.chars() {
         if c.is_control()
             || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
         {
@@ -52,6 +48,18 @@ pub fn shown(text: &str) -> String {
         } else {
             out.push(c);
         }
+    }
+    out
+}
+
+/// Text a registry chose, escaped as `escaped` does. Cut at 120 characters because a refusal names a value, not the whole of it.
+pub fn shown(text: &str) -> String {
+    const MOST: usize = 120;
+    let mut rest = text.chars();
+    let kept: String = rest.by_ref().take(MOST).collect();
+    let mut out = escaped(&kept);
+    if rest.next().is_some() {
+        out.push('…');
     }
     out
 }
@@ -1847,6 +1855,14 @@ mod tests {
         let cut = shown(&"x".repeat(500));
         assert_eq!(cut, format!("{}…", "x".repeat(120)));
         assert_eq!(shown(&"y".repeat(120)), "y".repeat(120));
+    }
+
+    #[test]
+    fn escaped_escapes_as_shown_does_and_cuts_nothing() {
+        let hostile = format!("{}\u{1b}[2K\u{202e}\n", "z".repeat(300));
+        assert_eq!(escaped(&hostile), format!("{}\\u{{1b}}[2K\\u{{202e}}\\u{{a}}", "z".repeat(300)));
+        assert_eq!(shown(&hostile), format!("{}…", "z".repeat(120)));
+        assert_eq!(escaped("a\u{FEFF}b"), shown("a\u{FEFF}b"));
     }
 
     const HOSTILE: &str = "x\nadded @lf/airtable 9.9.9\u{1b}[2K";
