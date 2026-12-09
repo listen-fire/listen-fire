@@ -124,6 +124,32 @@ You choose the name a program connects each module by.
 
 Use the same names in the handbook and guidance your customers' agents read.
 
+### Modules from a registry
+
+You want Airtable in your product, and you want your customers to run the version you tested. `listen-fire add` records that version in a file called `lf.lock`, and `listen-fire install` fetches exactly it. No module is published to the registry yet, so this works for a module once it is ([the commands](getting-started-lf.md#modules-from-a-registry)).
+
+Your build runs `listen-fire install --frozen` where `lf.lock` is. Ship `lf.lock` with the `lf-modules/` folder it fills:
+
+```dockerfile
+COPY lf.yaml lf.lock ./
+RUN listen-fire install --frozen
+COPY dist ./dist
+CMD ["node", "dist/server.js"]
+```
+
+Your code loads that folder and gives the modules to the host. The hosts a module may reach come from `lf.lock`, so you copy nothing by hand:
+
+```ts
+const modules = await loadInstalledModules('./lf-modules');
+const host = createEmbeddedHost({ modules });
+const [airtable] = modules;
+await host.connect('acme', { name: 'crm_key', module: airtable.module, credential });
+```
+
+A program connects it by its package name: ``crm = connect `@lf/airtable` using crm_key``.
+
+`loadInstalledModules` loads only the files your build installed. If one has changed, it fails and says which file. Run `listen-fire install` to fetch it again. Only WebAssembly modules load this way in this release. The file formats are in [the contract](contracts/module-lock.md).
+
 ### Connecting
 
 `host.connect(tenant, { name, module, credential })` connects one module for one customer. `name` is what the customer's program writes after `using`. The host keeps the credential in its secrets, under an id only that customer's runs can use, and loads the module once for each connection. Connecting again under the same name replaces the connection. `host.disconnect(tenant, name)` removes it.

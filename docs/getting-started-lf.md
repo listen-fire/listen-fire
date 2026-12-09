@@ -153,7 +153,7 @@ next: listen-fire connect @lf/airtable
 - A private registry needs a token in `LF_REGISTRY_TOKEN_<HOST>`: the registry's host in upper case, with `.` written `_`, `-` written `__`, and the `:` before a port written `___`. For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`.
 - Modules under `@lf/` come from `ghcr.io/listen-fire/modules`. To take them from your own copy of that registry, set `LF_REGISTRY_BASE` to its address wherever `add`, `install` or `update` run. A module under `@lf/` is accepted from no other address.
 
-The file formats are in [the contract](contracts/module-lock.md).
+The file formats are in [the contract](contracts/module-lock.md). To load the installed modules in your own Node program, see [the embedding guide](embedding.md#modules-from-a-registry).
 
 ### Plugins
 
