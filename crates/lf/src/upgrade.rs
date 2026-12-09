@@ -847,6 +847,33 @@ mod tests {
         assert_eq!(asked.remaining.len(), 1, "{:?}", asked.remaining);
     }
 
+    /// A block head's hops are judged as a walk's in a slot: the bare
+    /// `ROUND(m.Amount, 2)` in a listen's WHERE is never renamed to a
+    /// two-argument `Number.round` by a safe fix; it waits for `--all`.
+    #[test]
+    fn a_round_with_places_in_a_listen_head_waits_for_all() {
+        const PAYMENTS: &str = r#"{"adapters":{
+          "pay":{"canFire":true,"constructionArgs":[],
+            "schemas":{"":{"positions":{"Message":{"properties":{"Amount":"number"},"edges":{}}},
+              "collections":{"Messages":{"target":"Message","listenable":true,"delivery":"connection"}},"writableRoots":{}}}}
+        },"credentials":{},"plugins":{}}"#;
+        let catalog = CatalogSnapshot::load(PAYMENTS).unwrap();
+        let listen = |call: &str| format!("import {{ pay }} from adapters\nch = connect pay\nlisten to ch-[m:Messages WHERE {call} > 1]-> fire took {{\n  return m.Amount\n}}\n");
+        let source = listen("ROUND(m.Amount, 2)");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source, "no safe fix rewrites the call");
+        let codes: Vec<&str> = unasked.remaining.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["MOV_V5_SPELLING"], "{:?}", unasked.remaining);
+        assert!(unasked.remaining[0].message.ends_with("write `Number.toPrecision(m.Amount, 2)`"), "{}", unasked.remaining[0].message);
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        for written in ["ROUND(m.Amount, 2)", "Number.round(m.Amount, 2)"] {
+            let asked = upgrade_source(&listen(written), &catalog, true, "0.16.5");
+            assert_eq!(asked.source, listen("Number.toPrecision(m.Amount, 2)"), "{written}");
+            assert!(asked.remaining.is_empty(), "{written}: {:?}", asked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
+        }
+    }
+
     /// `List.avg` was typed always present though an empty list answered
     /// absent; `Number.average` says so, so the upgraded call can no longer
     /// feed arithmetic unguarded, and the pin waits for the author.
