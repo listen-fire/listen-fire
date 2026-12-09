@@ -2,7 +2,7 @@
 //! provider's token endpoint (a refresh, a code exchange). TLS is rustls on
 //! the bundled web root set, so the binary needs no system library.
 
-#[cfg(any(feature = "oauth", feature = "kit"))]
+#[cfg(any(feature = "oauth", feature = "kit", feature = "registry"))]
 mod request {
     use super::tls_connector;
     use bytes::Bytes;
@@ -91,7 +91,7 @@ mod request {
 
 #[cfg(feature = "oauth")]
 pub use request::post;
-#[cfg(feature = "kit")]
+#[cfg(any(feature = "kit", feature = "registry"))]
 pub use request::{send, Answer, Outgoing};
 
 /// The TLS client every HTTPS call out uses (a token endpoint, a remote module).

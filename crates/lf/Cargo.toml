@@ -40,7 +40,7 @@ required-features = ["cli"]
 # client, no sign-in flow, no inbound doors), the host to embed or to run
 # `listen-fire check` and a manual run with. Each omitted piece refuses by name when a
 # project asks for it.
-default = ["cli", "anthropic", "oauth", "postgres", "serve", "pdf", "wasm", "kit"]
+default = ["cli", "anthropic", "oauth", "postgres", "serve", "pdf", "wasm", "kit", "registry"]
 cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify"]
 # HTTPS out, pure-Rust TLS: the pieces below that speak to a provider, a token
 # endpoint or a database over TLS need it; nothing else does.
@@ -61,6 +61,8 @@ pdf = ["cli", "dep:lopdf", "dep:libc"]
 # wasmtime (crates/module-component). It raises the build's Rust floor to
 # that crate's.
 wasm = ["cli", "tls", "dep:module-component"]
+# `listen-fire add`, `install` and `update`: a module fetched from a container registry into lf-modules/ (src/registry.rs). The light build refuses them by name.
+registry = ["cli", "tls", "dep:semver"]
 
 # `cargo binstall listen-fire` fetches the release tarball (lf-release.yml's
 # Archive step) instead of compiling; the tarball nests everything in one directory.
@@ -132,6 +134,7 @@ url = { version = "2", optional = true }
 lopdf = { version = "0.42", default-features = false, optional = true }
 # The PDF reader child's address-space limit (setrlimit before exec).
 libc = { version = "0.2", optional = true }
+semver = { version = "1", optional = true }
 
 [dev-dependencies]
 # Paused time: a test of the wall clock's grace runs in no time.

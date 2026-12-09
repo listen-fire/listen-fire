@@ -136,6 +136,13 @@ mod listener {
 }
 mod plugin_answers;
 mod refinements;
+#[cfg(feature = "registry")]
+mod registry;
+/// Without the `registry` feature there is nothing to fetch a module with; `add`, `install` and `update` refuse.
+#[cfg(not(feature = "registry"))]
+mod install_cmd {
+    pub const NOT_BUILT: &str = "this listen-fire was built without the `registry` feature, so it cannot fetch modules (install the full listen-fire)";
+}
 mod schema_view;
 mod lsp;
 mod member_walk;
@@ -208,6 +215,10 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire drain [--until-idle] [--max-seconds <n>] [--kinds <kind,…>]
        listen-fire serve [--port N] [--doors-only]
        listen-fire cancel <run-id> [--reason <text>]
+       listen-fire add <module>[@<version>] [--yes]
+       listen-fire install [--frozen]
+       listen-fire update [<module>] [--dry-run]
+       listen-fire remove <module>
        listen-fire runs [show <run-id>]
        listen-fire runs rerun <run-id> [--force]
        listen-fire deliveries [show <id> [--request]] [--subscription <id>] [--since <ISO instant | <n>h | <n>d>]
@@ -236,6 +247,10 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   runs      the runs in the state file, most recent first (as `listen-fire runs`); `runs show <run-id>`: one run, its status, error, event, writes, trace, park and attempts (--json: the whole document); `runs rerun <run-id>`: run a failed run again as its next attempt, with its own event and the movement as the project holds it now (so a fix to the movement takes effect), from the start; refused unless the run's latest attempt failed, while another listen-fire holds the run, when the failed attempt already committed writes (they are listed), and when it failed on a write that may have been applied (--force reruns it anyway, making them again)
   listens   one line per listen on a traversal: how each hop's filter is honoured (on arrival, or resolved by listing), what it watches and when it last resolved, and whether it is ok, failing (LISTEN_SCOPE_LIMIT, LISTEN_RESOLVE_FAILED) or paused; `listens resume <file>:<movement>`: let a paused listen fire again; `listens replay <file>:<movement> --delivery <id>` (or `--event <id>`, an Arrival Not Judged event's Event Id): read the kept delivery's request again (its module's lookups made afresh, its signature not checked again: it is listen-fire's own capture; a polled delivery's kept page is judged again, the module asked nothing) and put the arrivals the delivery brought through that listen alone, its other listens left as they are; one that ran it before runs nothing unless --force; one that still cannot judge it is reported again, as the next attempt, and exits 1
   deliveries  the deliveries the doors kept, most recent first, at most 50 (--subscription: one subscription's; --since: received at or after an instant, or <n>h or <n>d ago); `deliveries show <id>`: one, its events and runs, and whether it keeps the request it was received as (--request prints that request, which may hold personal data; kept deliveries.retainDays days); put one through a listen again: `listens replay <file>:<movement> --delivery <id>` (a failed run: listen-fire runs rerun <run-id>)
+  add       fetch a module from a registry into lf-modules/ and pin it in lf.lock; it shows what the module may reach and, on a terminal, asks first (--yes: do not ask)
+  install   fetch every module lf.lock pins into lf-modules/ and remove the others (--frozen: change nothing, and fail when lf.lock is not in the form this listen-fire writes)
+  update    move each module, or the one named, to the newest version in its range; it stops at a version that may reach a new host (--dry-run: only say what would change)
+  remove    take a module out of lf-modules/ and lf.lock
   --json    check, catalog, run, resume, runs, deliveries, cancel, modules, connect, credential list: one JSON document (docs/lf-json.md); a failure is {\"error\": …}
   drain     claim due work rows one at a time and run them (a polled edge's row is its next poll, due every interval its module declares; a cron listen's ticks are its poll, fired once however many workers drain); with --until-idle exit once none is due, with --max-seconds stop claiming after n seconds, with --kinds only rows of those kinds (resume_timer, wake_await, fire_event, poll_edge, resolve_listen, refresh_subscription, settle_race, judge_waiting)
   serve     the inbound doors and the work queue's drain (as `listen-fire serve`)
@@ -282,6 +297,12 @@ struct Args {
     reason: Option<String>,
     /// `listen-fire runs rerun --force`: rerun a failed attempt that committed writes, or failed on a write that may have been applied.
     force: bool,
+    /// `listen-fire install --frozen`: change nothing, and fail when lf.lock would change.
+    #[allow(dead_code)]
+    frozen: bool,
+    /// `listen-fire add --yes`: do not ask before adding.
+    #[allow(dead_code)]
+    yes: bool,
     subscription: Option<String>,
     since: Option<String>,
     /// `listen-fire deliveries show --request`: print the request it kept.
@@ -334,6 +355,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         port: None,
         reason: None,
         force: false,
+        frozen: false,
+        yes: false,
         subscription: None,
         since: None,
         request: false,
@@ -380,6 +403,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--port" => args.port = Some(value("--port")?),
             "--reason" => args.reason = Some(value("--reason")?),
             "--force" => args.force = true,
+            "--frozen" => args.frozen = true,
+            "--yes" => args.yes = true,
             "--subscription" => args.subscription = Some(value("--subscription")?),
             "--since" => args.since = Some(value("--since")?),
             "--request" => args.request = true,
@@ -673,6 +698,8 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             session.pool = pool;
             drain::drain(&session, &drain::DrainOptions { until_idle: args.until_idle, max_seconds: args.max_seconds }, &mut out).await
         }
+        #[cfg(not(feature = "registry"))]
+        "add" | "install" | "update" => Err(install_cmd::NOT_BUILT.to_string()),
         #[cfg(not(feature = "serve"))]
         "serve" => Err(listener::NOT_BUILT.to_string()),
         #[cfg(feature = "serve")]
