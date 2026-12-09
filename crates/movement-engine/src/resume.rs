@@ -282,7 +282,7 @@ impl Run<'_> {
                 let (op, origin) = self
                     .op_in_statement(&container, &format!("{}/{index}", caller.path), &op_json, &caller.scope)?
                     .ok_or_else(|| malformed(&format!("its collection op at call {descent_index} is not in its statement")))?;
-                let spelling = crate::collection::spelling(op.op);
+                let spelling = crate::collection::spelling(&op);
                 let function = self.collection_function(&op.r#fn, spelling, &caller.scope, &origin_fn_path(&origin))?;
                 let (on_error, concurrency, initial) = crate::collection::settings(op.config.as_ref()).map_err(|problem| {
                     runtime(format!("'{spelling}' was given settings it cannot run with — the checker should have caught this: {problem}"))
@@ -681,7 +681,7 @@ impl Run<'_> {
     /// the answer in member order) and hands it back to its statement.
     async fn finish_resumed_member(&self, frame: &Spine, inner: Pinned<'_, Completion>, leaf_address: &str) -> Result<Completion, Stop> {
         let Spine::Member { caller, boundary, site, index, next, member, run, scope } = frame else { unreachable!("a member level") };
-        let spelling = crate::collection::spelling(run.op.op);
+        let spelling = crate::collection::spelling(&run.op);
         let state = self.open_flow(self.fork_writes().branch(*member));
         let named = run.function.named_call().map(String::from);
         let flowed = async {
@@ -726,7 +726,7 @@ impl Run<'_> {
 
     /// What a member's body handed back as its answer.
     fn member_answer_of(&self, run: &CollectionRun, flow: Flow, scope: &Rc<Scope>) -> Result<Js, Stop> {
-        crate::collection::member_answer_in(run.op.op, crate::collection::spelling(run.op.op), flow, scope)
+        crate::collection::member_answer_in(run.op.op, crate::collection::spelling(&run.op), flow, scope)
     }
 
     /// `resumedCollectionRun`: a parked op as its frame kept it — the

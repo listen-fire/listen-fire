@@ -245,15 +245,17 @@ fn builtin_form(written: &str) -> Option<Option<CollectionOp>> {
     }
 }
 
-/// The op as the TypeScript spells it in its messages.
-pub(crate) fn spelling(op: CollectionOp) -> &'static str {
-    match op {
-        CollectionOp::Map => "MAP",
-        CollectionOp::Filter => "FILTER",
-        CollectionOp::Reduce => "REDUCE",
-        CollectionOp::Groupby => "GROUPBY",
-        CollectionOp::Keyby => "KEYBY",
-        CollectionOp::Sort => "sort",
+/// The op as the TypeScript spells it in its messages, and a typed sort as
+/// its author wrote it (`Number.sort`).
+pub(crate) fn spelling(op: &CollectionOpExpression) -> &'static str {
+    match (op.op, op.compare) {
+        (_, Some(_)) => written(op),
+        (CollectionOp::Map, None) => "MAP",
+        (CollectionOp::Filter, None) => "FILTER",
+        (CollectionOp::Reduce, None) => "REDUCE",
+        (CollectionOp::Groupby, None) => "GROUPBY",
+        (CollectionOp::Keyby, None) => "KEYBY",
+        (CollectionOp::Sort, None) => "sort",
     }
 }
 
@@ -262,7 +264,7 @@ pub(crate) fn spelling(op: CollectionOp) -> &'static str {
 fn written(op: &CollectionOpExpression) -> &'static str {
     let canonical = match op.compare {
         Some(compare) => movement_parser::surface::table::typed_sort(compare).plain,
-        None => spelling(op.op),
+        None => spelling(op),
     };
     movement_parser::surface::table::by_canonical(canonical).map_or(canonical, |row| row.current)
 }
@@ -420,7 +422,7 @@ impl Run<'_> {
             let bound = answer.ok_or_else(|| {
                 Stop::Thrown(Failure::engine(
                     "MOVENG_RUNTIME",
-                    format!("'{}' returned nothing, so there is no value to bind — the checker should have caught this", spelling(expr.op)),
+                    format!("'{}' returned nothing, so there is no value to bind — the checker should have caught this", spelling(expr)),
                 ))
             })?;
             scope.declare(name, bound);
@@ -429,7 +431,7 @@ impl Run<'_> {
     }
 
     async fn run_collection(&self, expr: &CollectionOpExpression, scope: &Rc<Scope>, at: &Address, origin: &OpOrigin, event: &crate::call::CallEvent) -> Result<Binding, Stop> {
-        let spelling = spelling(expr.op);
+        let spelling = spelling(expr);
         let function = self.collection_function(&expr.r#fn, spelling, scope, &origin.fn_path(expr))?;
         let entries = self.parameter_entries(function.declaration_path(), function.params.len()).await?;
         let source = self.evaluate_slot(&expr.source, scope).await?;
@@ -497,7 +499,7 @@ impl Run<'_> {
     /// entries); any other failure stops further members starting, and once
     /// those running have finished the earliest member's is the op's.
     pub(crate) async fn run_members(&self, run: &CollectionRun, indices: &[usize], answers: Vec<Option<Option<Js>>>) -> Result<Binding, Stop> {
-        let spelling = spelling(run.op.op);
+        let spelling = spelling(&run.op);
         let fork = self.fork_writes();
         let answers = RefCell::new(answers);
         let parked: RefCell<Vec<usize>> = RefCell::default();
@@ -634,7 +636,7 @@ impl Run<'_> {
         let body = async {
             let named = run.function.named.as_deref();
             let flow = self.within_named_call(named, self.body(&run.function.body, &at, &address, &run.function.path, 0)).await?;
-            self.member_answer(run.op.op, spelling(run.op.op), flow, &at)
+            self.member_answer(run.op.op, spelling(&run.op), flow, &at)
         };
         match &run.site {
             Some(site) => {
@@ -899,5 +901,28 @@ pub(crate) fn error_message(failure: &Failure) -> String {
         Failure::Engine { message, .. } => message.clone(),
         Failure::Host(error) => error.message().to_string(),
         Failure::CapExceeded(_) | Failure::CallDepth { .. } | Failure::Limit(_) => unreachable!("never forgiven"),
+    }
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::*;
+    use movement_parser::ast::{ArmExpression, ExprSlot, Loc, Span};
+    use movement_parser::lowering::expression::SortCompare;
+
+    fn op(op: CollectionOp, compare: Option<SortCompare>) -> CollectionOpExpression {
+        let span = Span { start: Loc { line: 1, col: 1 }, end: Loc { line: 1, col: 2 } };
+        let source = ExprSlot { raw: "rows".into(), span, eager: false };
+        CollectionOpExpression { op, source, init: None, config: None, r#fn: ArmExpression::Ref { name: "key".into(), span }, compare, span }
+    }
+
+    /// A run-time refusal names the sort its author wrote.
+    #[test]
+    fn a_typed_sort_is_named_as_written() {
+        assert_eq!(spelling(&op(CollectionOp::Sort, None)), "sort");
+        assert_eq!(spelling(&op(CollectionOp::Map, None)), "MAP");
+        for (compare, written) in [(SortCompare::Number, "Number.sort"), (SortCompare::Text, "Text.sort"), (SortCompare::Date, "Date.sort"), (SortCompare::Datetime, "DateTime.sort")] {
+            assert_eq!(spelling(&op(CollectionOp::Sort, Some(compare))), written);
+        }
     }
 }
