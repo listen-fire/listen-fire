@@ -2255,10 +2255,15 @@ impl Session {
                 }
                 Ok(self.drive_parked_run(set, &run_id, Drain::OwedRaces).await?.row_next())
             }
+            // The row is queued before its run is made. With no run yet,
+            // the fire may still make it while the run that fires is open
+            // (its stretch tried again); once that run has ended, never.
             FIRED_RUN_WORK_KIND => {
                 let run_id = text("runId")?;
                 if self.store.run(&run_id).map_err(|e| e.to_string())?.is_none() {
-                    return Ok((Next::Done, Vec::new()));
+                    let firing = self.store.run(&text("firedBy")?).map_err(|e| e.to_string())?;
+                    let open = firing.is_some_and(|r| r.status == "running" || r.status == "parked");
+                    return Ok((if open { Next::Busy } else { Next::Done }, Vec::new()));
                 }
                 self.start_fired_run(set, &run_id).await
             }
@@ -2359,7 +2364,13 @@ impl FireRuns for Firing<'_> {
     fn fire(&self, request: &FireRequest<'_>) -> Result<FireAnswer, String> {
         let store = &*self.session.store;
         let started = fired_run_id(self.run_id, request.key);
-        if store.run(&started).map_err(|e| e.to_string())?.is_some() {
+        let work = FiredRunWork { run: &started, fired_by: self.run_id };
+        if let Some(run) = store.run(&started).map_err(|e| e.to_string())? {
+            // A fired run still running keeps its row until its first
+            // stretch settles it, so one with none was never queued.
+            if run.status == "running" {
+                work.queue_if_absent(store)?;
+            }
             return Ok(FireAnswer::Started(started));
         }
         if let Some(message) = cap_refusal(store.open_fired_runs().map_err(|e| e.to_string()), self.session.project.fire_limit) {
@@ -2404,15 +2415,59 @@ impl FireRuns for Firing<'_> {
         };
         let input = facts.to_js().to_json();
         let start = RunStart { id: &started, file: &file.name, movement: function, started_at: &fired_at, input: &input, delivery_id: None, team_id: None, fired_by: Some(self.run_id) };
-        let fire = format!("fire:{}", self.run_id);
-        // A false start is a race with another attempt of the same fire, which made the run.
-        if store.start_event_run(&EventReceipt::own(&fire, request.key), &start).map_err(|e| e.to_string())? {
-            let payload = Js::Obj(obj! { "runId" => Js::str(&started) });
-            store.enqueue_if_absent(FIRED_RUN_WORK_KIND, &fired_run_work_key(&started), &payload, None, None).map_err(|e| e.to_string())?;
-            crate::wake::queued(FIRED_RUN_WORK_KIND, None);
+        // The row before the run: a run never exists with no work owed to
+        // it, and a row whose run never comes ends with the run that fires.
+        work.queue(store)?;
+        #[cfg(test)]
+        if FIRE_DIES_BETWEEN_WRITES.with(|dies| dies.replace(false)) {
+            crate::segment::DIES_BEFORE_COMMIT.with(|dies| dies.set(true));
+            return Ok(FireAnswer::Started(started));
         }
+        let fire = format!("fire:{}", self.run_id);
+        // A false start is a race with another attempt of the same fire,
+        // which made the run.
+        if !store.start_event_run(&EventReceipt::own(&fire, request.key), &start).map_err(|e| e.to_string())?
+            && store.run(&started).map_err(|e| e.to_string())?.is_none()
+        {
+            return Err(format!("the fire at {} started run {started} before, which is no longer there", request.key));
+        }
+        crate::wake::queued(FIRED_RUN_WORK_KIND, None);
         Ok(FireAnswer::Started(started))
     }
+}
+
+/// A fired run's `fired_run` row, which names the run that fired it so a
+/// row queued for a run never made can tell when it never will be.
+struct FiredRunWork<'a> {
+    run: &'a str,
+    fired_by: &'a str,
+}
+
+impl FiredRunWork<'_> {
+    fn payload(&self) -> Js {
+        Js::Obj(obj! { "runId" => Js::str(self.run), "firedBy" => Js::str(self.fired_by) })
+    }
+
+    /// Due now, a dead row brought back: a retry of the fire wants its run
+    /// started whatever an earlier row came to.
+    fn queue(&self, store: &dyn crate::backend::RunHostStore) -> Result<(), String> {
+        store.enqueue(FIRED_RUN_WORK_KIND, &fired_run_work_key(self.run), &self.payload(), None, None).map_err(|e| e.to_string())
+    }
+
+    fn queue_if_absent(&self, store: &dyn crate::backend::RunHostStore) -> Result<(), String> {
+        if store.enqueue_if_absent(FIRED_RUN_WORK_KIND, &fired_run_work_key(self.run), &self.payload(), None, None).map_err(|e| e.to_string())? {
+            crate::wake::queued(FIRED_RUN_WORK_KIND, None);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next fire dies between its two store writes, as a process killed
+    /// there would: the second is never made, and the stretch that fired
+    /// dies before its commit.
+    pub(crate) static FIRE_DIES_BETWEEN_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The run a `fire` at `key` in `run_id` starts: the same id for every

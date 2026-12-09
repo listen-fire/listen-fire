@@ -2465,6 +2465,19 @@ pub(crate) mod tests {
             let db = rusqlite::Connection::open(self.root.join(".lf/state.db")).unwrap();
             db.execute("update run set started_at = ? where id = ?", params![iso(-ms), run]).unwrap();
         }
+
+        /// The keys of the live `fired_run` rows.
+        fn fired_run_rows(&self) -> Vec<String> {
+            let db = rusqlite::Connection::open(self.root.join(".lf/state.db")).unwrap();
+            let mut keys = db.prepare("select key from work where kind = ? and dead_at is null order by key").unwrap();
+            keys.query_map(params![crate::store::FIRED_RUN_WORK_KIND], |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap()
+        }
+
+        /// Run `sql` against the state file, as a store left in that state.
+        fn state(&self, sql: &str, run: &str) {
+            let db = rusqlite::Connection::open(self.root.join(".lf/state.db")).unwrap();
+            db.execute(sql, params![run]).unwrap();
+        }
     }
 
     impl Drop for FireProject {
@@ -2763,6 +2776,93 @@ pub(crate) mod tests {
             assert_eq!(crate::run_host::fail_lost_runs(&*session.store, 10).await.unwrap(), Vec::<String>::new());
             drained(&session).await;
             assert_eq!(status(&session, &child), "completed");
+        });
+    }
+
+    /// The runs `go` fired that are still open.
+    fn open_children(session: &Session, run: &str) -> Vec<(String, String)> {
+        fired_by(session, run).into_iter().map(|child| (status(session, &child), child)).filter(|(s, _)| s == "running" || s == "parked").map(|(s, c)| (c, s)).collect()
+    }
+
+    /// The process dies between the fire's two writes in the firing run's
+    /// first stretch, and that run is failed as lost, never tried again: no
+    /// fired run is left open with no work owed to it, and the row the fire
+    /// queued finishes once the fire can no longer come.
+    #[test]
+    fn a_fire_that_dies_between_its_writes_leaves_no_stranded_run() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            crate::runs::FIRE_DIES_BETWEEN_WRITES.with(|dies| dies.set(true));
+            let _ = session.run_manual("go", None, false).await;
+            let [firing_run] = session.store.runs(10).unwrap().into_iter().filter(|r| r.movement == "go").map(|r| r.id).collect::<Vec<_>>().try_into().unwrap();
+            assert_eq!(status(&session, &firing_run), "running", "the dead stretch left its run to the sweep");
+            project.started_ago(&firing_run, 10 * crate::run_host::RUN_LEASE_TTL_MS);
+            assert_eq!(crate::run_host::fail_lost_runs(&*session.store, 10).await.unwrap(), [firing_run.clone()]);
+            drained(&session).await;
+            assert_eq!(open_children(&session, &firing_run), Vec::<(String, String)>::new());
+            assert_eq!(project.fired_run_rows(), Vec::<String>::new());
+            assert_eq!(session.store.open_fired_runs().unwrap(), 0);
+        });
+    }
+
+    /// The process dies between the fire's two writes in a resumed stretch,
+    /// which is tried again: the retry's fire starts the run, and it runs.
+    #[test]
+    fn a_fire_that_dies_between_its_writes_starts_its_run_when_tried_again() {
+        let project = FireProject::with(&[("go.mvt", &firing("  await sleep(1h)\n  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            crate::runs::FIRE_DIES_BETWEEN_WRITES.with(|dies| dies.set(true));
+            session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(status(&session, &run.run_id), "parked", "the dead stretch moved the run nowhere");
+            drained(&session).await;
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(returned(&session, &child).as_deref(), Some("decided x"));
+            assert_eq!(project.fired_run_rows(), Vec::<String>::new());
+        });
+    }
+
+    /// A fired run that lacks its row (its fire's process died before it
+    /// was queued) is given one by the retry that finds it.
+    #[test]
+    fn a_retried_fire_queues_the_row_its_run_lacks() {
+        let project = FireProject::with(&[("go.mvt", &firing("  await sleep(1h)\n  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            crate::segment::DIES_BEFORE_COMMIT.with(|dies| dies.set(true));
+            session.resume_run(&run.run_id).await.unwrap();
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            project.state("delete from work where kind = 'fired_run' and json_extract(payload, '$.runId') = ?", &child);
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
+            assert_eq!(project.fired_run_rows(), [crate::store::fired_run_work_key(&child)]);
+            drained(&session).await;
+            assert_eq!(returned(&session, &child).as_deref(), Some("decided x"));
+        });
+    }
+
+    /// A fire whose receipt is kept while the run it made is gone answers
+    /// no run: the firing run fails saying so.
+    #[test]
+    fn a_fire_whose_run_is_gone_behind_its_receipt_fails_the_firing_run() {
+        let project = FireProject::with(&[("go.mvt", &firing("  await sleep(1h)\n  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            crate::segment::DIES_BEFORE_COMMIT.with(|dies| dies.set(true));
+            session.resume_run(&run.run_id).await.unwrap();
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            project.state("delete from run where id = ?", &child);
+            let resumed = session.resume_run(&run.run_id).await.unwrap();
+            assert_eq!(resumed.status, "failed");
+            let error = resumed.error.unwrap_or_default();
+            assert!(error.contains(&child) && error.contains("no longer there"), "{error}");
         });
     }
 }
