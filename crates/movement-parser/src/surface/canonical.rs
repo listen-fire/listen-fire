@@ -337,7 +337,7 @@ impl<'s> Canon<'s> {
         // written there. So does any other namespaced built-in whose call
         // keeps its shape (`Text.regexExtract(m.From, "@(.+)$", 1)`), and a
         // typed sort (`Number.sort(o.Scores, { order: "desc" })`).
-        let reads_here = |row: &&Spelling| matches!(row.shape, Shape::Contains | Shape::ListIncludes | Shape::Same) || (row.shape == Shape::SortKey && row.canonical.contains('.'));
+        let reads_here = |row: &&Spelling| matches!(row.shape, Shape::Contains | Shape::ListIncludes | Shape::Same) || (row.shape == Shape::SortKey && table::is_typed_sort(row.canonical));
         match table::by_current(&written) {
             Some(row) if reads_here(&row) => {
                 if row.retired {
@@ -696,7 +696,7 @@ impl<'s> Canon<'s> {
                 return;
             }
             Shape::SettingsLast | Shape::ReduceOrder if args.len() == 3 => args.swap(1, 2),
-            Shape::SortKey => match self.sort_key(args, row.canonical.contains('.')) {
+            Shape::SortKey => match self.sort_key(args, table::is_typed_sort(row.canonical)) {
                 SortReading::Plain => {}
                 // `sort(xs, f, settings)` is `SORTBY(xs, settings, f)`: a
                 // collection op, its function run once per member

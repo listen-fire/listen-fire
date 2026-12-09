@@ -313,6 +313,13 @@ pub fn keyed_sort(callee: &str) -> Option<Option<SortCompare>> {
     TYPED_SORTS.iter().find(|s| s.keyed == callee).map(|s| Some(s.compare))
 }
 
+/// Whether `name` is a typed sort's canonical name or its function id
+/// (`NUMBER.SORT`, `number.sort`): compared with the table, never read
+/// from the name's text.
+pub fn is_typed_sort(name: &str) -> bool {
+    TYPED_SORTS.iter().any(|s| s.plain.eq_ignore_ascii_case(name))
+}
+
 /// The tree's name for the sort by a function key of the sort row
 /// `canonical` (`SORT`, `NUMBER.SORT`).
 pub fn keyed_callee(canonical: &str) -> &'static str {
@@ -674,6 +681,24 @@ pub const TABLE: Table =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A typed sort is known by its row in `TYPED_SORTS`, as its canonical
+    /// name or its function id, and each has the rows a program reads it by.
+    #[test]
+    fn a_typed_sort_is_one_row_of_the_table() {
+        for sort in TYPED_SORTS {
+            assert!(is_typed_sort(sort.plain) && is_typed_sort(&sort.plain.to_ascii_lowercase()), "{}", sort.plain);
+            let row = by_canonical(sort.plain).unwrap_or_else(|| panic!("{} has a spelling", sort.plain));
+            assert_eq!((row.shape, row.retired), (SortKey, false), "{}", sort.plain);
+            assert_eq!(keyed_callee(sort.plain), sort.keyed);
+            assert_eq!(keyed_sort(sort.keyed), Some(Some(sort.compare)));
+            let keyed = SPELLINGS.iter().find(|r| r.canonical == sort.keyed).unwrap_or_else(|| panic!("{} is refused by name", sort.keyed));
+            assert_eq!(keyed.current, row.current);
+        }
+        for other in ["SORT", "sort", "SORTBY", "SORTBY_NUMBER", "NUMBER.SUM", "number.sum", "LIST.DISTINCT"] {
+            assert!(!is_typed_sort(other), "{other}");
+        }
+    }
 
     #[test]
     fn every_walk_word_is_its_everyday_member_upper_cased() {

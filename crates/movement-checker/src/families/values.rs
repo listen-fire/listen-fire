@@ -1101,7 +1101,7 @@ pub fn collection_ordering(typing: &Typing, expr: &Expression, position: Option<
             .find(|(order, _)| *order == CollectionOrder::Unordered)
             .unwrap_or((CollectionOrder::Ordered, None)),
         Expression::Aggregate { fn_: AggregationFunction::Sort, .. } => (CollectionOrder::Ordered, None),
-        Expression::Function { fn_, .. } if matches!(fn_.as_str(), "number.sort" | "text.sort" | "date.sort" | "datetime.sort") => (CollectionOrder::Ordered, None),
+        Expression::Function { fn_, .. } if movement_parser::surface::table::is_typed_sort(fn_) => (CollectionOrder::Ordered, None),
         Expression::Aggregate { fn_: AggregationFunction::Collect, expression, .. } => collection_ordering(typing, expression, position),
         // A dict holds its keys as a set; a list's repeats removed keep its order.
         Expression::Function { fn_, .. } if fn_.starts_with("dict.") => (CollectionOrder::Unordered, None),

@@ -478,3 +478,25 @@ pub fn movement_meta_key_type(key: &str) -> Option<Ty> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use movement_parser::surface::table::TYPED_SORTS;
+
+    /// The library's typed sorts are the parser's `TYPED_SORTS`, in its
+    /// order: a plain row taking a list of the sort's members, and a keyed
+    /// row by the tree's name.
+    #[test]
+    fn the_typed_sorts_are_the_tables() {
+        let keyed: Vec<&str> = TYPED_SORTS_BY.iter().map(|b| b.name).collect();
+        assert_eq!(keyed, TYPED_SORTS.iter().map(|s| s.keyed).collect::<Vec<_>>());
+        for sort in TYPED_SORTS {
+            let plain = lookup_builtin(sort.plain).unwrap_or_else(|| panic!("{} has a library row", sort.plain));
+            assert_eq!(plain.params.first().and_then(|p| p.ty.members()), Some(sort.members), "{}", sort.plain);
+            assert!(std::ptr::eq(builtin_under(sort.keyed).unwrap(), TYPED_SORTS_BY.iter().find(|b| b.name == sort.keyed).unwrap()));
+        }
+        let plain = STANDARD_LIBRARY.iter().filter(|b| movement_parser::surface::table::is_typed_sort(b.name)).count();
+        assert_eq!(plain, TYPED_SORTS.len());
+    }
+}

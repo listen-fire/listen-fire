@@ -1576,7 +1576,7 @@ impl<'a> Typing<'a> {
             "dict.keys" | "dict.values" | "dict.entries" => return dict_view_type(function, args.first().and_then(Option::as_ref)),
             "list.distinct" => return distinct_type(args.first().and_then(Option::as_ref)),
             // The members themselves, now in an order, as `sort` answers them.
-            "number.sort" | "text.sort" | "date.sort" | "datetime.sort" => {
+            _ if movement_parser::surface::table::is_typed_sort(function) => {
                 return args.first().and_then(Option::as_ref).map(|list| list_of(unwrap_list(list), CollectionOrder::Ordered));
             }
             _ => {}
