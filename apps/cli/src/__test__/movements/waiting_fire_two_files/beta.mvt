@@ -1,0 +1,11 @@
+# Two files that each declare and fire a Decide of their own: a run waits in each.
+function Decide(deal: <text>, d: <text>) {
+  return "decided ${deal}"
+}
+
+function beta_main(go: <manual-[:Invocations]->>) {
+  await sleep(1h)
+  fire Decide("osprey", go.Text)
+}
+
+listen to manual-[:Invocations]-> fire beta_main

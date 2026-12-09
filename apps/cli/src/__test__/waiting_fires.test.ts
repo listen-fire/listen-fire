@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { lf, project } from './example';
 
@@ -133,6 +133,16 @@ test('a project that never ran says nothing and keeps no state file', () => {
   assert.equal(existsSync(join(dir, '.lf', 'state.db')), false);
 });
 
+test('a project with no state folder gets only the folder every command makes, and no state file in it', () => {
+  const dir = project('waiting_fire');
+  rmSync(join(dir, '.lf'), { recursive: true });
+  const check = lf(dir, 'check');
+  assert.equal(check.code, 0, check.out);
+  assert.equal(check.out.trim(), '1 file(s), 0 error(s)');
+  // `.lf` itself is made by loading the project, for every command (project.rs).
+  assert.deepEqual(existsSync(join(dir, '.lf')) ? readdirSync(join(dir, '.lf')) : [], []);
+});
+
 test('a fired function in a library that changed is warned about in the library', () => {
   const dir = project('waiting_fire_library');
   const runId = parked(dir, 'waiting_fire_library');
@@ -154,4 +164,19 @@ test('a store that cannot be reached is one line on stderr and changes nothing e
   assert.equal(said.length, 1, check.out);
   assert.doesNotMatch(check.out, /MOV_WAITING_/);
   assert.match(check.out, /1 file\(s\), 0 error\(s\)/);
+});
+
+test('two files that each fire a Decide of their own: only the changed one is warned about, for its own run', () => {
+  const dir = project('waiting_fire_two_files');
+  const alpha = lf(dir, 'run', 'alpha_main');
+  const beta = lf(dir, 'run', 'beta_main');
+  const idOf = (out: string) => /^run (\S+) /m.exec(out)?.[1] ?? assert.fail(out);
+  const [alphaRun, betaRun] = [idOf(alpha.out), idOf(beta.out)];
+  rewrite(dir, 'beta.mvt', (text) => text.replace('d: <text>', 'd: <number>').replace('fire Decide("osprey", go.Text)', 'fire Decide("osprey", 1)'));
+  const { lines, waiting } = checked(dir);
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0]!, /beta\.mvt:\d+:1 warning MOV_WAITING_FIRE 1 waiting run may fail at `fire Decide`: /);
+  assert.deepEqual(waiting[0]!.runs, [betaRun]);
+  assert.ok(waiting[0]!.file.endsWith('beta.mvt'), waiting[0]!.file);
+  assert.ok(!lines[0]!.includes(alphaRun), lines[0]);
 });

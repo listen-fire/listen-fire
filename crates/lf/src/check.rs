@@ -540,13 +540,11 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
         checked.push((file.path.clone(), diagnostics));
     }
-    let waiting = match crate::waiting_report::report(project, &store, &checking.files, &checking.catalog) {
-        Ok(report) => report.warnings,
-        Err(why) => {
-            eprintln!("waiting runs were not compared: {why}");
-            Vec::new()
-        }
-    };
+    let report = crate::waiting_report::report(project, &store, &checking.files, &checking.catalog);
+    if let Some(why) = &report.stopped {
+        eprintln!("waiting runs were not compared: {why}");
+    }
+    let waiting = report.warnings;
     let code = if errors > 0 { 1 } else { 0 };
     if json {
         return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, &[], &waiting), code);
