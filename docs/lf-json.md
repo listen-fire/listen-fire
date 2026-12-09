@@ -168,11 +168,11 @@ This runs the module test kit and prints its report, the same document it writes
 ```
 
 - `listenFire` is the version of the `listen-fire` that ran the kit.
-- `ok` is true when `failureCount` is 0. `failureCount` counts every failure in `coverage`, `messages` and `passes`.
+- `ok` is true when `failureCount` is 0. `failureCount` counts every failure in `coverage`, `messages` and `passes`, and one for each pass in which no program ran.
 - `restsOn` says what the fake was checked against: `{ "source": "description", "url", "sha256" }` for the vendor's description, `{ "source": "shapes", "file", "recordedAt" }` for recorded shapes, or `{ "source": "documentation" }`. It is `null` when the fake was checked against nothing.
 - `coverage` is what the clean run reached:
   - `collections` counts the collections a program can read, and how many returned at least one record.
-  - `links` counts the links of every record type, and how many landed on at least one record. The kit follows each link where its record type is first reached from a collection, up to three links away.
+  - `links` counts the links of every record type, and how many landed on at least one record. The kit follows each link where its record type is first reached from a collection, up to three links away, from the first three records of each list. A record type that only a listen reaches is left out.
   - `writes` counts the record types a program can create, and how many a write program created.
   - `secondPage` is true when one run asked for the same list twice with different queries.
   - `failures` names each one missed, with what to do about it.
@@ -182,9 +182,9 @@ This runs the module test kit and prints its report, the same document it writes
   - `error` says why the vendor's description could not be loaded: it could not be fetched, or its checksum is not the one the module declares. The messages then went unchecked, and that counts as one failure. It is `null` otherwise.
 - `passes` lists the runs: the clean run (`clean`) first, then one pass for each kind of trouble the kit causes, in this order: `slowDown`, `serverErrorReads`, `serverErrorWrites`, `lostAnswerReads`, `lostAnswerWrites`, `failsEveryTimeReads`, `failsEveryTimeWrites`, `notSignedIn`. Each trouble pass runs every program on a freshly started fake. The three writes passes leave out `kit_reads`, which writes nothing. Each program is one run:
   - `program` is its function: `kit_reads` is the program the kit writes to read every collection, and the others are the module's write programs.
-  - `runId` is the run, for `listen-fire runs show`. It is `null` for a program that did not run: one skipped, or one whose run the kit could not read back (it never started, printed no JSON, or ran past its limit), which is then a failure.
+  - `runId` is the run, for `listen-fire runs show`. It is `null` for a program that did not run: one skipped, one whose run the kit could not read back (it printed no JSON, or ran past its limit), which is then a failure, or one that stopped before its run started, which is judged by the pass.
   - `failures` says what went wrong, judged by what reached the fake: for example a failed clean run, a run that says it wrote when no write reached the vendor, a result that differs from the clean run, a write sent again after a server error, or a wait shorter than the vendor asked for. `ok` is true when it is empty, false when it is not, and `null` for a program that was skipped, because it was not judged.
-  - `note` says what a passing program did under the trouble (`waited 1.0 s, as asked`, `gave up after 4 tries, 2.1 s`, `1 try, error names the connection kit_test`), or why it was skipped (`skipped: its clean run failed`). It is `null` otherwise.
+  - `note` says what a passing program did under the trouble (`waited 1.0 s, as asked`, `gave up after 4 tries, 2.1 s`, `1 try, error names the connection kit_test`, `gave up after 5 tries, 10.7 s, before the run started`), or why it was skipped (`skipped: its clean run failed`). It is `null` otherwise.
 
 ## `listen-fire modules test <module> --live --json`
 

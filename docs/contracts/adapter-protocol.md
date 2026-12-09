@@ -2230,13 +2230,17 @@ The kit needs a few facts from you. Put them in your module's `package.json`, un
 The kit refuses a key it does not know, and says which.
 
 - `fake` (required): the command line that starts your fake, run in the module's folder. The fake prints one line, `listening <address>` (the address includes any path prefix the vendor's API has), and keeps running. The kit starts a new fake for each run.
+  - The kit starts the fake as the leader of its own process group. It stops the fake by killing that whole group, so a helper process the fake starts stops with it. Ctrl-C stops the kit, and the kit then stops the fake.
+  - The kit keeps what the fake prints to itself. It shows it only when the fake fails to start, or exits before the kit is done with it.
 - `credential` (required): `answers` lists what the kit types when `listen-fire connect` asks for the credential. `declared` names the credential's kind when the module has more than one.
-- `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks. When the vendor refuses the module's sign in, the module must refresh it exactly once, and then give the clean result ([not signed in](#the-passes)).
+- `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks. When the vendor refuses the module's sign in, the module must refresh it exactly once, and then give the clean result ([not signed in](#the-passes)). A fresh fake knows none of the tokens an earlier fake gave, so the kit signs in again on each fresh fake, before the run. Your fake may refuse a refresh token it did not give.
 - `writes`: the folder of write programs, relative to the module. The default is `kit-writes`.
 - `description`: where the vendor's own description of its API is (`url`) and its checksum (`sha256`, 64 hex characters). It must be an OpenAPI 3 file, in YAML or JSON. Without it, the kit cannot check your messages, and the report says the fake rests on documentation only.
 - `repeatHeader`: the header the vendor uses to apply the same write once when it is sent twice, such as `Idempotency-Key`. Declare it when the vendor has one. It changes what the kit expects (below).
 - `onlyReads`: requests that look like writes but only read, such as a search sent as POST. Each is `{ "method": "POST", "path": "/v2/objects/{object}/records/query" }`. `{name}` stands for any one path segment, and the path may be the end of the whole path.
-- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable names none, so it declares no `waitSeconds`. A `waitSeconds` with no `{seconds}` anywhere slows down only the first request of each program.
+- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable's answer names no wait, but its documentation says to wait 30 seconds, so its module declares `waitSeconds: 30`.
+  - With `{seconds}` in the answer, or with the plain 429, the kit slows the first read and the first write of each program, and asks for 1 second each time. It slows nothing else.
+  - A `waitSeconds` with no `{seconds}` anywhere slows only the first request of each program.
 - `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
 - `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
 
@@ -2254,9 +2258,16 @@ function create_thing(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire create_thing
 ```
 
-The program must pass `listen-fire check`. Do not name a program `kit_reads`: the kit uses that name for the program it writes itself, and refuses yours. The kit writes that program from the module's own description (`listen-fire modules show`): it reads every collection and follows every link.
+The program must pass `listen-fire check`. Do not name a program `kit_reads`: the kit uses that name for the program it writes itself, and refuses yours. The kit writes that program from the module's own description (`listen-fire modules show`).
 
-The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does.
+- It reads every collection whole, every page of it, and counts the records.
+- It reads the fields, and follows the links, of only the first three records of each list, in the order the module gave them. Reading every field and link of every record could pass the engine's limit on module calls in a run.
+- So a link counts as followed when it landed on a record from one of those first three. Seed your fake so that one of them has it.
+- It returns the count and those first three records, never every record. A trouble pass compares that with the clean run.
+
+The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read.
+
+A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not exercise listening.
 
 ### The passes
 
@@ -2264,13 +2275,20 @@ First the clean run: every program runs once, with nothing broken. It must compl
 
 | The kit does this | A read must | A write must, with no repeat header | A write must, with a repeat header |
 |---|---|---|---|
-| Slow down: answers "slow down" once, and does not pass the request on | Give the clean result, after waiting as long as the vendor asked. | Give the clean result. The write reaches the fake once. | Give the clean result. The write reaches the fake once. |
+| Slow down: answers "slow down" to the first read and the first write, and does not pass them on | Give the clean result, after waiting as long as the vendor asked. | Give the clean result. The write reaches the fake once. | Give the clean result. The write reaches the fake once. |
 | Server error: answers with a server error once, and does not pass the request on | Give the clean result. | Fail, saying the write may have been applied. The write reaches the fake zero times and is not sent again. | Give the clean result. The write is sent again with the same header value. |
 | Lost answer: passes the request on, then drops the answer | Give the clean result. | Fail, saying the write may have been applied. The write reaches the fake once and is not sent again. | Give the clean result. The fake sees the write twice, with the same header value. |
 | Fails every time: answers with a server error every time | Fail with a named error after at most 10 tries and 60 seconds. | Fail with a named error after at most 10 tries and 60 seconds, saying the write may have been applied. | Fail with a named error after at most 10 tries and 60 seconds, saying the write may have been applied. |
 | Not signed in: answers "not signed in" | Without `oauth`: fail after one try, with an error that names the credential or the module. With `oauth`: refresh the sign in exactly once, then give the clean result. The run must not fail. | Without `oauth`: fail after one try, saying the write was not applied. With `oauth`: refresh the sign in exactly once, then give the clean result. | Without `oauth`: fail after one try, saying the write was not applied. With `oauth`: refresh the sign in exactly once, then give the clean result. |
 
 With `oauth` declared, the kit fails a module that refreshes any other number of times: `refreshed the sign in <n> times after "not signed in", 1 expected`.
+
+Some runs stop before they start. For a module whose types come from the account, every run first reads the account's types, and the trouble can land on that read. Then `listen-fire run` fails, and there is no run to read back.
+
+- Where the pass expects the run to fail (fails every time, and not signed in without `oauth`), such a run is judged as a failed run is. Its error must say what failed, and its tries and time must be within the limits. The kit counts the tries from the messages it saw. The note says so: `gave up after 5 tries, 10.7 s, before the run started`.
+- Where the pass expects the clean result, such a run is a failure, with its error.
+
+A pass in which no program ran, because every program's clean run failed, says `not run` and counts as a failure.
 
 Two more rules hold in every pass:
 
