@@ -81,6 +81,11 @@ pub struct Program {
     /// the current surface.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spelling: Vec<crate::surface::SpellingFinding>,
+    /// Every place the program writes the reserved word `fire` where a name
+    /// may go (crate::fire_name), for the checker's rename of a name called
+    /// `fire`. Empty — and absent from the JSON — for a program with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fire_names: Vec<crate::fire_name::FireName>,
 }
 
 /// Read back by its `kind` (a parked state carries code as this tree): the

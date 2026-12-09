@@ -18,6 +18,7 @@
 use std::collections::HashSet;
 
 use crate::ast::*;
+use crate::fire_name::{FIRE, FIRE_RENAMED};
 use crate::lexer::{KEYWORDS, MAX_DEPTH, TOO_DEEP};
 use crate::surface::table::{CORE_WORDS, NAMESPACES};
 use crate::scan::{
@@ -43,12 +44,14 @@ const NODE_ENTRY_EFFECTS: [&str; 10] =
     ["write", "match", "link", "unlink", "delete", "extract", "await", "race", "parallel", "callback"];
 
 /// The words that always begin their own statement, so none of them can be a
-/// name a statement binds. (`match`, `node` and `type` begin one only when
-/// what follows fits, so `match = …` still binds; `race`, `all` and `fail`
-/// bind here too, and the checker refuses them as core words.)
-const STATEMENT_KEYWORDS: [&str; 20] = [
-    "import", "export", "shape", "movement", "function", "listen", "run", "write", "link", "edge", "unlink", "delete", "refresh", "await",
-    "if", "ERROR", "extract", "callback", "else", "return",
+/// name: a statement binding one is refused here, and any other name (a
+/// parameter, an alias, a function) by the checker (`statement_word_refusal`).
+/// (`match`, `node` and `type` begin one only when what follows fits, so
+/// `match = …` still binds; `race`, `all` and `fail` bind here too, and the
+/// checker refuses them as core words.)
+const STATEMENT_KEYWORDS: [&str; 21] = [
+    "import", "export", "shape", "movement", "function", "listen", "fire", "run", "write", "link", "edge", "unlink", "delete", "refresh",
+    "await", "if", "ERROR", "extract", "callback", "else", "return",
 ];
 
 /// Every word a binding cannot take, in one list: the words that start a
@@ -82,7 +85,8 @@ pub fn not_a_name(word: &str, what: &str) -> String {
     let rest = letters.as_str();
     // `ERROR` is `theError`; `extractOne` keeps its own capitals.
     let rest = if rest.chars().any(char::is_lowercase) { rest.to_string() } else { rest.to_lowercase() };
-    let suggested = format!("the{first}{rest}");
+    // `fire` has the one name `listen-fire upgrade` renames it to.
+    let suggested = if word == FIRE { FIRE_RENAMED.to_string() } else { format!("the{first}{rest}") };
     format!("'{word}' {what}, so it can't be a name: call the value something else, such as `{suggested}`, here and where it is read. {}", words_no_name_takes())
 }
 
@@ -90,6 +94,23 @@ pub fn not_a_name(word: &str, what: &str) -> String {
 fn reserved_as_name(word: &str) -> String {
     not_a_name(word, "starts a statement")
 }
+
+/// Why a name called `name` is refused when `name` starts a statement, as
+/// the checker says it of a parameter, an alias, a function or anything
+/// else a program names; `None` for any other name.
+pub fn statement_word_refusal(name: &str) -> Option<String> {
+    // `run` begins no statement (one written so is refused, pointing at the
+    // listens that run a function), and it is the name a manual listen's
+    // function takes its invocation by: `run: <manual-[:Invocations]->>`,
+    // as `listen-fire init` writes it.
+    if !STATEMENT_KEYWORDS.contains(&name) || name == "run" {
+        return None;
+    }
+    Some(if name == FIRE { not_a_name(name, "starts a new run") } else { reserved_as_name(name) })
+}
+
+/// `fire` with no function call after it.
+pub const FIRE_NOT_A_CALL: &str = "'fire' starts a new run of a function, so the function's name and its arguments follow it: `fire Name(arguments)`";
 
 const LAZY_AWAIT: &str = "'lazy await' can't be both: 'await' waits for the edge to resolve and continues the run there, 'lazy' waits to look until something reads. Pick the one you meant";
 
@@ -407,7 +428,7 @@ impl Parser {
         loop {
             self.skip_all_ws();
             if self.eof() {
-                return Ok(Program { statements, spelling: Vec::new() });
+                return Ok(Program { statements, spelling: Vec::new(), fire_names: Vec::new() });
             }
             if self.peek() == Some(ELISION) {
                 self.pos += 1;
@@ -1121,7 +1142,8 @@ impl Parser {
         }
         // Each of these words claims the statement below, so `link = …` would
         // otherwise fail as a malformed `link` statement, naming its arrow.
-        if STATEMENT_KEYWORDS.contains(&word.as_str()) && self.assigned_after(&word) {
+        // `fire = …` reads on: the checker refuses the name with its rename.
+        if STATEMENT_KEYWORDS.contains(&word.as_str()) && word != FIRE && self.assigned_after(&word) {
             return self.fail_at(reserved_as_name(&word), start);
         }
         match word.as_str() {
@@ -1203,6 +1225,7 @@ impl Parser {
                 return Ok(Statement::Error(self.parse_error_statement("fail")?));
             }
             "fire" if self.at_fire_statement() => return Ok(Statement::Fire(self.parse_fire_statement()?)),
+            "fire" if !self.fire_read_as_a_name() => return self.fail_at(FIRE_NOT_A_CALL, start),
             "extract" => {
                 return self.fail_at("An 'extract' must be bound to a name — write `name = extract from […] { … }`", start);
             }
@@ -3700,8 +3723,7 @@ impl Parser {
         called
     }
 
-    /// Is the parser at `fire Name(`? `fire` is not reserved, so `fire = 1`
-    /// and a function called `fire` keep their meaning. Restores the position.
+    /// Is the parser at `fire Name(`? Restores the position.
     fn at_fire_statement(&mut self) -> bool {
         let save = self.pos;
         self.pos += "fire".len();
@@ -3718,9 +3740,24 @@ impl Parser {
         fires
     }
 
+    /// Is the parser at a statement written before `fire` was reserved, with
+    /// a name called `fire`: `fire = …`, `fire(…)`, `fire.x(…)`, or a walk
+    /// from it? Read, so the checker can refuse the name with its rename.
+    fn fire_read_as_a_name(&mut self) -> bool {
+        let save = self.pos;
+        self.pos += FIRE.len();
+        let named = self.is('.') || {
+            self.skip_inline_ws();
+            (self.is('=') && !self.is_at(1, '=')) || self.is('(') || self.starts_hop()
+        };
+        self.pos = save;
+        named
+    }
+
     /// `fire Decide(deal, 2)`.
     fn parse_fire_statement(&mut self) -> SResult<FireStatement> {
         let start = self.pos;
+        crate::surface::note_fire_keyword(self.loc_at(start));
         self.pos += "fire".len();
         self.skip_inline_ws();
         let callee_start = self.pos;
@@ -4504,6 +4541,7 @@ impl Parser {
                     "Expected 'fire' and a function name before the block: write 'listen to {written} fire Name {{ … }}', where Name is the function the block declares"
                 ));
             }
+            crate::surface::note_fire_keyword(self.loc_at(self.pos));
             self.expect_word("fire", &format!("after 'listen to {written}'"))?;
             self.skip_inline_ws();
             let movement = self.read_name("a movement name after 'fire'")?;
@@ -4602,6 +4640,7 @@ impl Parser {
             }
             self.skip_inline_ws();
         }
+        crate::surface::note_fire_keyword(self.loc_at(self.pos));
         self.expect_word(
             "fire",
             &format!("after 'listen to {instance}{}'", if config.is_empty() { "" } else { " { … }" }),
@@ -4999,10 +5038,11 @@ fn type_ref_from_marker(marker: Marker) -> TypeRef {
 /// A parser reads its own release's language: the host applies the pin's
 /// rule before asking (crate::version).
 pub fn parse_program(source: &str, eager: bool) -> SResult<Program> {
-    let (program, spelling) =
+    let (program, gathered) =
         crate::surface::collecting(|| Parser::new(source, Loc { line: 1, col: 1 }, eager).parse_program());
     let mut program = program?;
-    program.spelling = spelling;
+    program.spelling = gathered.findings;
+    program.fire_names = crate::fire_name::scan(source, &gathered.fire_keywords);
     Ok(program)
 }
 
@@ -5184,12 +5224,43 @@ mod tests {
         assert_eq!(fire["call"]["args"].as_array().unwrap().len(), 2);
     }
 
+    /// `fire` is reserved, but a program that names something `fire` is
+    /// still read, so the checker can refuse each name with its rename:
+    /// `fire = 1` binds, and `fire(…)` calls.
     #[test]
-    fn fire_stays_an_ordinary_name() {
+    fn a_name_called_fire_is_read_for_the_checker_to_refuse() {
         let assign = program("function a() { fire = 1 }");
         assert_eq!(assign["statements"][0]["body"][0]["kind"], "assign");
         let call = program("function fire(x: <text>) { }\nfunction a() { fire(\"x\") }");
         assert_ne!(call["statements"][1]["body"][0]["kind"], "fire");
+        for source in [
+            "function go(fire: <text>) { return fire }",
+            "function go(t: <text>) { f = (fire: <text>) => fire }",
+            "function go(xs: <text>) { ys = map([xs], (fire) => fire) }",
+            "function go(t: <text>) { `fire` = t }",
+        ] {
+            program(source);
+        }
+    }
+
+    /// Every `fire` the program reads as a name is listed, and nothing else:
+    /// not a field, a key, a string, a comment, nor the word of a `fire`
+    /// statement or of a listen.
+    #[test]
+    fn the_words_fire_read_as_names_are_listed() {
+        let names = |source: &str| -> Vec<(usize, usize, bool)> {
+            let program = parse_program(source, false).unwrap_or_else(|e| panic!("{source:?}: {}", e.message));
+            program.fire_names.iter().map(|n| (n.span.start.line, n.span.start.col, n.kind == crate::fire_name::FireNameKind::Read)).collect()
+        };
+        assert_eq!(names("function a() { x = 1 }"), vec![]);
+        assert_eq!(names("function a(d: <text>) { fire Decide(d) }\nfunction Decide(d: <text>) { }"), vec![]);
+        assert_eq!(
+            names("function a(fire: <text>) {\n  x = { fire: fire, n: d.fire, s: \"fire ${fire}\" } # fire\n  fire Decide(fire)\n}"),
+            vec![(1, 12, false), (2, 9, false), (2, 15, true), (2, 43, true), (3, 15, true)]
+        );
+        assert_eq!(names("listen to manual-[:Invocations]-> fire fire\nfunction fire() { }"), vec![(1, 40, true), (2, 10, false)]);
+        assert_eq!(names("function a(t: <text>) {\n  g = () => { fire `fire`(t) }\n}"), vec![(2, 20, true)]);
+        assert_eq!(names("function a(d: <text>) {\n  n = count(d-[fire:Notes WHERE fire.x == 1]->-[:fire]->)\n}"), vec![(2, 16, false), (2, 33, true)]);
     }
 
     #[test]
@@ -5201,12 +5272,28 @@ mod tests {
     }
 
     #[test]
-    fn fire_without_a_call_is_not_a_fire() {
-        // `fire` with no call after it is a name, and a name followed by
-        // another is refused where the second begins.
-        let refused = crate::parse_program("function a() { fire Decide }").unwrap_err();
-        assert_eq!(refused["loc"], json!({ "line": 1, "col": 21 }));
-        assert_eq!(refused["message"], "Unexpected 'Decide' after 'fire' — expected '=' (binding), '(' (a call), or '-[…]->' (a traversal)");
+    fn fire_without_a_call_is_refused_at_the_fire() {
+        for (source, col) in [
+            ("function a() { fire Decide }", 16),
+            ("function a() { fire }", 16),
+            ("function a() {\n  fire\n}", 3),
+            ("function a() { fire 1 }", 16),
+            ("function a(x: <text>) { fire x.y }", 25),
+        ] {
+            let refused = crate::parse_program(source).unwrap_err();
+            assert_eq!(refused["message"], FIRE_NOT_A_CALL, "{source}");
+            assert_eq!(refused["loc"]["col"], json!(col), "{source}");
+        }
+    }
+
+    #[test]
+    fn fire_is_one_of_the_words_that_start_a_statement() {
+        assert!(words_no_name_takes().contains(", fire, "), "{}", words_no_name_takes());
+        assert!(statement_word_refusal("fire").is_some_and(|m| m.starts_with("'fire' starts a new run, so it can't be a name") && m.contains("`fired`")));
+        assert!(statement_word_refusal("listen").is_some_and(|m| m.starts_with("'listen' starts a statement")));
+        assert_eq!(statement_word_refusal("fired"), None);
+        assert_eq!(statement_word_refusal("match"), None);
+        assert_eq!(statement_word_refusal("run"), None);
     }
 
     #[test]
@@ -5403,7 +5490,7 @@ mod tests {
 
     #[test]
     fn a_statement_keyword_bound_as_a_name_is_reserved() {
-        let words = "ai, all, and, await, callback, coalesce, contains, count, Currency, Date, DateTime, delete, Dict, edge, else, end, exists, export, extract, extractOne, fail, false, File, filter, first, function, if, import, in, Json, link, List, listen, map, members, movement, not, null, Number, only, or, race, reduce, refresh, return, run, shape, sleep, sort, Text, then, true, unlink, until, Url, write";
+        let words = "ai, all, and, await, callback, coalesce, contains, count, Currency, Date, DateTime, delete, Dict, edge, else, end, exists, export, extract, extractOne, fail, false, File, filter, fire, first, function, if, import, in, Json, link, List, listen, map, members, movement, not, null, Number, only, or, race, reduce, refresh, return, run, shape, sleep, sort, Text, then, true, unlink, until, Url, write";
         assert_eq!(
             error("function m() {\n  link = 1\n}\n"),
             json!({ "message": format!("'link' starts a statement, so it can't be a name: call the value something else, such as `theLink`, here and where it is read. Words that can't be names: {words}"), "loc": { "line": 2, "col": 3 } })

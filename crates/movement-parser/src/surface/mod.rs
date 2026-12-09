@@ -119,6 +119,16 @@ struct Gathering {
     /// text. A block sits inside the slot of every call around it, so without
     /// this each level of nesting would read everything below it twice more.
     blocks_read: HashSet<(usize, usize, String)>,
+    /// Where each `fire` read as the word of a `fire` statement or of a
+    /// listen begins (line, column): no rename of a name called `fire`
+    /// touches these (crate::fire_name).
+    fire_keywords: HashSet<(usize, usize)>,
+}
+
+/// What one parse gathered: the old spellings, and where the word `fire` began a statement or a listen's function.
+pub struct Gathered {
+    pub findings: Vec<SpellingFinding>,
+    pub fire_keywords: HashSet<(usize, usize)>,
 }
 
 thread_local! {
@@ -127,11 +137,20 @@ thread_local! {
 
 /// Runs `f`, gathering the findings every slot read in it reports (the
 /// statement parser's `parse_program`).
-pub fn collecting<T>(f: impl FnOnce() -> T) -> (T, Vec<SpellingFinding>) {
+pub fn collecting<T>(f: impl FnOnce() -> T) -> (T, Gathered) {
     SCOPE.with(|s| s.borrow_mut().push(Gathering::default()));
     let out = f();
     let gathered = SCOPE.with(|s| s.borrow_mut().pop()).unwrap_or_default();
-    (out, gathered.findings)
+    (out, Gathered { findings: gathered.findings, fire_keywords: gathered.fire_keywords })
+}
+
+/// Notes that the word `fire` at `at` is a keyword, in the innermost collecting scope.
+pub fn note_fire_keyword(at: Loc) {
+    SCOPE.with(|s| {
+        if let Some(gathering) = s.borrow_mut().last_mut() {
+            gathering.fire_keywords.insert((at.line, at.col));
+        }
+    });
 }
 
 /// Records a finding in the innermost collecting scope, if there is one.
