@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { RetriesExhaustedError, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { logger } from 'movement-engine/public/log';
 import { Queue } from 'movement-engine/public/queue';
@@ -344,7 +345,8 @@ class AirtableAPIClient {
       try {
         return await this.fetchImpl(url, { method, headers, body: serializedBody });
       } catch (e) {
-        if (e instanceof RetriesExhaustedError) {
+        // The cause keeps a write error's code: the protocol looks for it down the cause chain.
+        if (e instanceof RetriesExhaustedError || e instanceof WriteNotAppliedError || e instanceof WriteMayHaveAppliedError) {
           throw new Error(`Airtable ${method} ${url.pathname} failed: ${e.message}`, { cause: e });
         }
         throw e;
