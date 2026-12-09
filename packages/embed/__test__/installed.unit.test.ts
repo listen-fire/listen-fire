@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 
 import { MODULE_LOCK_VERSION, PROTOCOL_MINOR } from 'engine-contracts';
+import * as componentHost from 'module-kit/component_host';
 
-import { verifyInstalled } from '..';
-import { verifyProject, type ModuleVerdict } from '../installed';
+import { loadInstalledModules } from '..';
+import { verifyInstalled, verifyProject, type ModuleVerdict } from '../installed';
 import { parseJson, sameJson, shown } from '../installed_lock';
 
 type CaseFile = { text: string } | { base64: string } | { json: unknown };
@@ -30,6 +31,7 @@ interface ModuleLockCases {
 const CASES: ModuleLockCases = JSON.parse(readFileSync(join(__dirname, '../../engine-contracts/conformance/module-lock.json'), 'utf8'));
 
 const made: string[] = [];
+afterEach(() => jest.restoreAllMocks());
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
@@ -254,5 +256,66 @@ describe('verifyInstalled', () => {
   it('numbers keep the text they were written as', () => {
     expect(sameJson(parseJson('{"x": 2.0}'), parseJson('{"x": 2}'))).toBe(false);
     expect(sameJson(parseJson('{"x": 2}'), parseJson('{"x": 2}'))).toBe(true);
+  });
+});
+
+const AIRTABLE_WASM = readFileSync(join(__dirname, '../../../modules/airtable/dist/airtable.wasm'));
+const AIRTABLE_CHECKSUM = sha256(AIRTABLE_WASM);
+
+function lockedModule(name: string, wasm: Uint8Array, written: Uint8Array = wasm) {
+  const manifest = { name, protocol: 2, runs: 'component', version: '0.1.0' };
+  return {
+    entry: {
+      checksum: sha256(wasm),
+      digest: `sha256:${'a'.repeat(64)}`,
+      manifest: name === '@lf/airtable' ? { ...manifest, reaches: ['api.airtable.com'] } : manifest,
+      range: '0.1',
+      source: `ghcr.io/listen-fire/modules/${name.slice(4)}`,
+      version: '0.1.0',
+    },
+    write(dir: string) {
+      const folder = join(dir, 'lf-modules', name);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(this.entry.manifest, null, 2));
+      writeFileSync(join(folder, 'module.wasm'), written);
+    },
+  };
+}
+
+// `changed` is a module whose file on disk differs by one byte from the one the lock pins.
+function airtableProject(options: { also?: string; changed?: string } = {}): string {
+  const dir = freshFolder();
+  const flipped = Buffer.from(AIRTABLE_WASM);
+  flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 1;
+  const wanted = ['@lf/airtable', ...(options.also !== undefined ? [options.also] : [])];
+  const modules = wanted.map((name) => lockedModule(name, AIRTABLE_WASM, name === options.changed ? flipped : AIRTABLE_WASM));
+  writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 1, modules: Object.fromEntries(modules.map((m) => [m.entry.manifest.name, m.entry])) }, null, 2));
+  for (const module of modules) module.write(dir);
+  return dir;
+}
+
+describe('loadInstalledModules', () => {
+  it('the installed Airtable is named as programs connect it', async () => {
+    const [airtable, ...more] = await loadInstalledModules(join(airtableProject(), 'lf-modules'));
+    expect(more).toEqual([]);
+    expect(airtable?.package).toBe('@lf/airtable');
+    expect(airtable?.module.name).toBe('airtable');
+    expect(airtable?.module.manifest.adapterType).toBe('airtable');
+  });
+
+  it('a module is loaded from the bytes that were checked', async () => {
+    const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
+    const fromPath = jest.spyOn(componentHost, 'loadComponentModule');
+    await loadInstalledModules(join(airtableProject(), 'lf-modules'));
+    expect(fromBytes).toHaveBeenCalledTimes(1);
+    expect(sha256(fromBytes.mock.calls[0]?.[0] ?? new Uint8Array())).toBe(AIRTABLE_CHECKSUM);
+    expect(fromPath).not.toHaveBeenCalled();
+  });
+
+  it('one changed byte refuses the load and loads nothing', async () => {
+    const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
+    const dir = airtableProject({ also: '@lf/notes', changed: '@lf/notes' });
+    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({ code: 'MODULE_CHECKSUM_MISMATCH' });
+    expect(fromBytes).not.toHaveBeenCalled();
   });
 });

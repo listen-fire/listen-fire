@@ -20,7 +20,7 @@
   },
   "peerDependencies": {
     "@listen-fire/engine": ">=0.14.2 <1.0.0",
-    "@listen-fire/engine-contracts": ">=0.13.0 <1.0.0",
+    "@listen-fire/engine-contracts": ">=0.16.6 <1.0.0",
     "@listen-fire/movement-lang": ">=0.14.2 <1.0.0"
   },
   "devDependencies": {

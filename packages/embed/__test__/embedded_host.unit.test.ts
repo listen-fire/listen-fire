@@ -556,4 +556,13 @@ listen to manual-[:Invocations]-> fire file
     const other = notesModule([], new Map());
     await expect(host.connect('acme', { name: 'north', module: other, credential: { book: 'b' } })).rejects.toThrow(/not among the host's modules/);
   });
+
+  it('two modules of one adapter type are refused, naming both', () => {
+    const bare = notesModule([], new Map());
+    const packaged = notesModule([], new Map());
+    expect(() => createEmbeddedHost({ modules: [{ module: packaged, package: '@acme/notes' }, bare] })).toThrow(
+      'two modules have the adapter type "notes": @acme/notes and notes. Keep one of them.',
+    );
+    expect(() => createEmbeddedHost({ modules: [bare, bare] })).toThrow('two modules have the adapter type "notes": notes and notes. Keep one of them.');
+  });
 });

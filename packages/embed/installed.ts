@@ -10,6 +10,9 @@ import { lstat, readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 
 import { MANIFEST_PROTOCOL_VERSION, PROTOCOL_MINOR } from 'engine-contracts';
+import { loadComponentBytes } from 'module-kit/component_host';
+
+import type { PackagedModule } from '.';
 
 import {
   InstalledModuleRefused,
@@ -48,6 +51,23 @@ export async function verifyInstalled(folder: string): Promise<Map<string, Modul
     });
   }
   return verifyProject(dirname(absolute));
+}
+
+/** Every module `listen-fire install` placed, ready for `createEmbeddedHost`, in byte order of names. The first refused module throws before any component loads, and each is loaded from the bytes that were checked. */
+export async function loadInstalledModules(folder: string): Promise<PackagedModule[]> {
+  const verdicts = await verifyInstalled(folder);
+  const ready: VerifiedModule[] = [];
+  for (const verdict of verdicts.values()) {
+    if ('refused' in verdict) throw verdict.refused;
+    ready.push(verdict.ready);
+  }
+  return Promise.all(
+    ready.map(async ({ name, bytes, reaches }) => {
+      const bare = name.slice(name.lastIndexOf('/') + 1);
+      const module = await loadComponentBytes(bytes, { name: bare, shown: `lf-modules/${bare}/module.wasm`, reaches });
+      return { module, package: name };
+    }),
+  );
 }
 
 /** A project folder, as a command run in it reads it. The shared cases run
