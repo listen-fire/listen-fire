@@ -2651,10 +2651,9 @@ pub(crate) mod tests {
             assert_eq!((row.status.as_str(), row.file.as_str(), row.movement.as_str(), row.fired_by.as_deref()), ("running", "go", "Decide", Some(run.run_id.as_str())));
             let facts = facts_of(&session, &child);
             assert_eq!(facts.get("event"), Some(&Js::Null));
-            // Kept as the fire sent it: one descriptor, on the eval wire.
-            let args = facts.get("args").and_then(Js::as_array).unwrap();
-            assert_eq!(args.len(), 1);
-            assert!(args[0].to_json().starts_with(r#"["o",[["kind","value"],["value","x"]"#), "{}", args[0].to_json());
+            // Kept as a park state keeps one: a descriptor, off the eval wire.
+            let [arg] = facts.get("args").and_then(Js::as_array).unwrap().to_vec().try_into().unwrap();
+            assert_eq!((arg.get("kind").and_then(Js::as_str), arg.get("value").and_then(Js::as_str)), (Some("value"), Some("x")), "{}", arg.to_json());
             let by = facts.get("firedBy").unwrap();
             assert_eq!(by.get("run").and_then(Js::as_str), Some(run.run_id.as_str()));
             assert_eq!(by.get("imported"), Some(&Js::Bool(false)));
@@ -2718,11 +2717,12 @@ pub(crate) mod tests {
         });
     }
 
-    /// A fired function of two parameters parks, and its resume is given
-    /// its arguments again, as an event run is given its event.
+    /// A fired function of three parameters parks, and its resume is given
+    /// its arguments again, its file in the resumed segment's own table, as
+    /// an event run is given its event.
     #[test]
     fn a_fired_run_keeps_its_arguments_across_a_wait() {
-        let file = "function Decide(a: <text>, n: <number>) {\n  await sleep(1h)\n  return \"${a}${n}\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  fire Decide(\"x\", 2)\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
+        let file = "function Decide(a: <text>, n: <number>, f: <file>) {\n  await sleep(1h)\n  return \"${a}${n}${File.read(f)}\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  fire Decide(\"x\", 2, File.from(\"y\", \"text\"))\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
         let project = FireProject::with(&[("go.mvt", file)], "");
         in_local(async {
             let session = project.session().await;
@@ -2732,23 +2732,24 @@ pub(crate) mod tests {
             assert_eq!(status(&session, &child), "parked", "{:?}", session.store.run(&child).unwrap().unwrap().outcome);
             let resumed = session.resume_run(&child).await.unwrap();
             assert_eq!(resumed.status, "completed", "{:?}", resumed.error);
-            assert_eq!(returned(&session, &child).as_deref(), Some("x2"));
+            assert_eq!(returned(&session, &child).as_deref(), Some("x2y"));
         });
     }
 
-    /// A file crosses into a run only by the firing segment's own handle,
-    /// which the fired run never holds: refused by name, never sent broken.
+    /// A file argument is kept as a park keeps a file, and handed to the
+    /// fired run in its own segment's file table: the fired function reads it.
     #[test]
-    fn a_fire_with_a_file_argument_is_refused_by_name() {
-        let file = "function Decide(f: <file>) {\n  return \"got\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  f = File.from(\"hello\", \"text\")\n  fire Decide(f)\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
+    fn a_file_argument_crosses_into_the_fired_run() {
+        let file = "function Decide(f: <file>) {\n  return \"read ${File.read(f)}\"\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  f = File.from(\"hello\", \"text\")\n  fire Decide(f)\n}\n\nlisten to manual-[:Invocations]-> fire go\n";
         let project = FireProject::with(&[("go.mvt", file)], "");
         in_local(async {
             let session = project.session().await;
             let run = go(&session).await;
-            assert_eq!(run.status, "failed");
-            let error = run.error.unwrap_or_default();
-            assert!(error.starts_with("MOVENG_FIRE_MISFIT: ") && error.contains("a file cannot be handed to a fired run yet"), "{error}");
-            assert!(fired_by(&session, &run.run_id).is_empty());
+            assert_eq!(run.status, "completed", "{:?}", run.error);
+            let [child] = fired_by(&session, &run.run_id).try_into().unwrap();
+            drained(&session).await;
+            assert_eq!(status(&session, &child), "completed", "{:?}", session.store.run(&child).unwrap().unwrap().outcome);
+            assert_eq!(returned(&session, &child).as_deref(), Some("read hello"));
         });
     }
 

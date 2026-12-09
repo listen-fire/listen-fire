@@ -8,7 +8,10 @@
 //! is: a `{ kind: 'file' }` value descriptor and a resource's `fileRef` slot
 //! (with its `data.file`). Data and code are never read into.
 
+use serde_json::Value as Json;
+
 use crate::file_ref::descriptor_of;
+use crate::json::Js;
 use crate::wire::{Hv, Wire};
 
 fn member<'a>(value: &'a mut Hv, key: &str) -> Option<&'a mut Hv> {
@@ -50,6 +53,15 @@ pub fn in_park_state(wire: &mut Wire, state: &mut Hv) {
     each_item(member(state, "scopeChain"), |scope| scope_files(wire, scope));
     each_item(member(state, "journal"), |event| journal_event_files(wire, event));
     each_item(member(state, "frames"), |frame| frame_files(wire, frame));
+}
+
+/// A fired run's arguments as it keeps them (each a binding descriptor, as
+/// a scope's are), on the eval wire as the host hands them to the engine:
+/// their files made in `wire`'s table.
+pub fn fire_args_on_wire(wire: &mut Wire, args: &[Js]) -> Vec<Json> {
+    let mut args: Vec<Hv> = args.iter().map(Hv::of_js).collect();
+    args.iter_mut().for_each(|arg| descriptor_files(wire, arg));
+    args.iter().map(|arg| wire.write(arg)).collect()
 }
 
 /// `filesInBranchExports`: every object member of a row's exports is a
@@ -217,7 +229,6 @@ fn resource_files(wire: &mut Wire, resource: &mut Hv) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json::Js;
 
     fn hv(text: &str) -> Hv {
         Hv::of_js(&Js::parse(text.as_bytes()).unwrap())
@@ -237,5 +248,26 @@ mod tests {
         assert!(written.contains(r#"["F",0,{"handle":"lf-files:k","name":"a.txt"}]"#), "{written}");
         assert!(written.contains(r#"["name","looks like one"]"#), "{written}");
         assert!(wire.files.get(1).is_none());
+    }
+
+    /// Off the firing segment's wire and back onto another's: data comes
+    /// back as it went, and a file is made in the new segment's table.
+    #[test]
+    fn a_fired_runs_arguments_cross_from_one_segments_wire_to_another() {
+        let mut firing = Wire::default();
+        let source = |key: &str| crate::obj! { "store" => Js::str("document"), "objectUri" => Js::str(key) };
+        firing.file(crate::obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("other.txt"), "source" => Js::Obj(source("lf-files:o")) });
+        firing.file(crate::obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("a.txt"), "source" => Js::Obj(source("lf-files:k")) });
+        let data = serde_json::json!(["o", [["kind", "value"], ["value", ["o", [["b", 1], ["a", ["l", [true, null, "x", 1.5]]]]]]]]);
+        let record = serde_json::json!(["o", [["kind", "recordValue"], ["value", ["o", [["kind", "map"], ["of", ["o", [["n", ["o", [["kind", "scalar"], ["value", 2]]]]]]]]]]]]);
+        let file = serde_json::json!(["o", [["kind", "recordValue"], ["value", ["o", [["kind", "file"], ["file", ["F", 1]]]]]]]);
+        let kept: Vec<Js> = [&data, &record, &file].iter().map(|arg| firing.read(arg).unwrap().js()).collect();
+        assert!(kept[2].to_json().contains(r#""objectUri":"lf-files:k""#), "{}", kept[2].to_json());
+
+        let mut entry = Wire::default();
+        let back = fire_args_on_wire(&mut entry, &kept);
+        assert_eq!(back[0], data);
+        assert_eq!(back[1], record);
+        assert_eq!(back[2], serde_json::json!(["o", [["kind", "recordValue"], ["value", ["o", [["kind", "file"], ["file", ["F", 0, { "handle": "lf-files:k", "name": "a.txt" }]]]]]]]));
     }
 }

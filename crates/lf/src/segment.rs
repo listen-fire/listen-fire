@@ -87,8 +87,10 @@ pub struct FireRequest<'a> {
     /// Reached through an import of the file the fire is written in, so it
     /// must be exported.
     pub imported: bool,
-    /// One saved descriptor per parameter, in order, on the eval wire.
-    pub args: &'a [Json],
+    /// One saved descriptor per parameter, in order, as a run keeps them:
+    /// read off the firing segment's wire, so a file is its descriptor (as
+    /// in a park state), never that segment's handle.
+    pub args: &'a [Js],
     /// The statement's address in the firing run: the same each time the
     /// stretch that holds it runs again.
     pub key: &'a str,
@@ -175,9 +177,10 @@ pub struct SegmentInput<'a> {
     /// The trigger event, as data.
     pub event: &'a Js,
     /// A run a `fire` started: its function's arguments, in order, each a
-    /// saved descriptor on the eval wire (the engine's `args`); None for a
-    /// run an event started.
-    pub args: Option<&'a [Json]>,
+    /// saved descriptor as the run keeps it (its files their descriptors);
+    /// written onto the eval wire for the engine's `args`. None for a run an
+    /// event started.
+    pub args: Option<&'a [Js]>,
     pub fired_at: &'a str,
     pub catalog: &'a Js,
     pub dry_run: bool,
@@ -455,7 +458,7 @@ fn input_text(host: &SegmentHost<'_>, input: &SegmentInput<'_>) -> Result<String
     }
     segment.insert("event".into(), event);
     if let Some(args) = input.args {
-        segment.insert("args".into(), json!(args));
+        segment.insert("args".into(), Json::Array(crate::park_files::fire_args_on_wire(&mut wire, args)));
     }
     segment.insert("segmentId".into(), json!(host.segment_id));
     let credential_ids: serde_json::Map<String, Json> = input
@@ -1412,7 +1415,8 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
             };
             let imported = args.get("imported").and_then(Json::as_bool).ok_or_else(|| Fault(format!("{LABEL} imported is true or false")))?;
             let fire_args = args.get("args").and_then(Json::as_array).ok_or_else(|| Fault(format!("{LABEL} args are a list")))?;
-            let request = FireRequest { file, function: text(args, "function", LABEL)?, imported, args: fire_args, key: text(args, "key", LABEL)? };
+            let fire_args = fire_args.iter().map(|arg| read_wire(host, Some(arg)).map(|arg| arg.js())).collect::<Result<Vec<_>, _>>()?;
+            let request = FireRequest { file, function: text(args, "function", LABEL)?, imported, args: &fire_args, key: text(args, "key", LABEL)? };
             match fires.fire(&request) {
                 Ok(FireAnswer::Started(run)) => Ok(Some(json!({ "run": run }))),
                 Ok(FireAnswer::Refused(refused, message)) => Ok(Some(json!({ "refused": refused.word(), "message": message }))),

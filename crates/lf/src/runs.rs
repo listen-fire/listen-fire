@@ -40,9 +40,7 @@ use crate::sources::{MOVEMENT_EXTENSION, MovementFile, Parsed, scan_movements};
 use crate::backend::{RunHostStore, StoreSpec, open_store};
 use crate::edge_polls::EDGE_POLL_WORK_KIND;
 use crate::store::{ClaimDue, DeliverySource, EventReceipt, FIRED_RUN_WORK_KIND, NewDelivery, NewWork, Release, RunSettle, RunStart, SETTLE_RACE_WORK_KIND, fired_run_work_key, iso, iso_at};
-use crate::wire::{js_of_json, json_of_js};
 use movement_engine::fire::{FireRefusal, FireTarget, fire_fits};
-use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use module_wire::results as wire_results;
 
@@ -785,11 +783,11 @@ struct RunFacts {
     /// and a rerun of it, records alike. None for a run started before
     /// listen-fire recorded: its trace stays as it was.
     recording: Option<Js>,
-    /// A run a `fire` started: its function's arguments as the fire sent
-    /// them, each a saved descriptor on the eval wire, given on every entry
-    /// of the run as an event run is given its event. None for a run an
-    /// event started.
-    args: Option<Vec<Json>>,
+    /// A run a `fire` started: its function's arguments, each a saved
+    /// descriptor kept as a park state keeps one (a file its descriptor,
+    /// never the firing segment's handle), given on every entry of the run
+    /// as an event run is given its event. None for a run an event started.
+    args: Option<Vec<Js>>,
     fired_by: Option<FiredBy>,
 }
 
@@ -822,7 +820,7 @@ impl RunFacts {
             facts.insert("recording".into(), recording.clone());
         }
         if let Some(args) = &self.args {
-            facts.insert("args".into(), Js::Arr(args.iter().map(js_of_json).collect()));
+            facts.insert("args".into(), Js::Arr(args.clone()));
         }
         if let Some(by) = &self.fired_by {
             facts.insert("firedBy".into(), Js::Obj(obj! { "run" => Js::str(&by.run), "at" => Js::str(&by.at), "imported" => Js::Bool(by.imported) }));
@@ -831,10 +829,10 @@ impl RunFacts {
     }
 
     /// The arguments a run's facts keep, when a `fire` started it.
-    fn args_in(run_id: &str, facts: &Js) -> Result<Option<Vec<Json>>, String> {
+    fn args_in(run_id: &str, facts: &Js) -> Result<Option<Vec<Js>>, String> {
         match facts.get("args") {
             None => Ok(None),
-            Some(Js::Arr(args)) => Ok(Some(args.iter().map(json_of_js).collect())),
+            Some(Js::Arr(args)) => Ok(Some(args.clone())),
             Some(other) => Err(format!("run {run_id}: its facts' args are not a list: {}", other.to_json())),
         }
     }
@@ -2389,12 +2387,12 @@ impl FireRuns for Firing<'_> {
         let Some(file) = set.files.iter().find(|f| f.name == name) else {
             return Ok(FireAnswer::Refused(FireRefused::Missing, format!("{function} cannot be fired: its file {name} is no longer in the project")));
         };
-        if request.args.iter().any(holds_a_file) {
-            return Ok(FireAnswer::Refused(FireRefused::Misfit, format!("{function}'s arguments hold a file, and a file cannot be handed to a fired run yet")));
-        }
         let catalog = movement_parser::catalog::types::CatalogSnapshot::load(&movement_parser::util::form::read_json_text(&set.catalog.to_json()))
             .map_err(|e| format!("the catalog does not load: {e}"))?;
-        match fire_fits(&FireTarget { source: &file.source, function, exported: request.imported }, &catalog, request.args) {
+        // Judged as the run will be handed them: `fire_fits` reads the
+        // host's side of the wire, where a file carries what it shows.
+        let on_wire = crate::park_files::fire_args_on_wire(&mut crate::wire::Wire::default(), request.args);
+        match fire_fits(&FireTarget { source: &file.source, function, exported: request.imported }, &catalog, &on_wire) {
             Ok(()) => {}
             Err(FireRefusal::Missing(message)) => return Ok(FireAnswer::Refused(FireRefused::Missing, message)),
             Err(FireRefusal::Misfit(message)) => return Ok(FireAnswer::Refused(FireRefused::Misfit, message)),
@@ -2487,19 +2485,6 @@ pub(crate) fn cap_refusal(open: Result<usize, String>, limit: usize) -> Option<S
         Err(reason) => Some(format!("the store cannot count the runs started by `fire` that are still open, so no fire may start one: {reason}")),
         Ok(open) if open >= limit => Some(format!("{open} runs started by `fire` are still open, and lf.yaml's fireLimit allows {limit}: let them finish, or raise fireLimit")),
         Ok(_) => None,
-    }
-}
-
-/// Whether an argument on the eval wire holds a file: there a file is the
-/// firing segment's own handle (`["F", id]`), which no other segment holds.
-fn holds_a_file(value: &Json) -> bool {
-    let Json::Array(tagged) = value else { return false };
-    let inner = || tagged.get(1).and_then(Json::as_array).into_iter().flatten();
-    match tagged.first().and_then(Json::as_str) {
-        Some("F") => true,
-        Some("l") => inner().any(holds_a_file),
-        Some("o") => inner().any(|entry| entry.get(1).is_some_and(holds_a_file)),
-        _ => false,
     }
 }
 
