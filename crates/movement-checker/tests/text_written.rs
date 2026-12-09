@@ -41,7 +41,9 @@ fn text_from_inside_walk_brackets_is_respelled_in_every_place() {
     for (place, source) in places("co-[o:Orders WHERE Text.from(o.At) == \"x\"]->") {
         let d = once(place, &source);
         assert!(!is_safe(&d) && d.message.contains("`listen-fire upgrade --all` applies it"), "{place}: {}", d.message);
-        assert_eq!(applied(&source, &d), source.replacen("Text.from(o.At)", "DateTime.toIso(o.At)", 1), "{place}");
+        let fixed = applied(&source, &d);
+        assert_eq!(fixed, source.replacen("Text.from(o.At)", "DateTime.toIso(o.At)", 1), "{place}");
+        assert_eq!(told(&fixed), vec![], "{place}:\n{fixed}");
     }
 }
 

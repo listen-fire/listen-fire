@@ -469,7 +469,7 @@ win_end = DateTime.at(today, "07:00", "Europe/Berlin")
 
 ### DateTime.toIso
 
-`DateTime.toIso(value)` → absent when `value` may be absent or is text that reads as no date, otherwise any readable date or timestamp normalised to a full ISO 8601 UTC timestamp. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`2026-03-05T10:00`, `2026-03-05 10:00:30+01:00`); with no offset it is UTC.
+`DateTime.toIso(value)` → `text`, and `text | absent` when `value` may be absent or is text that reads as no date — any readable date or timestamp written as a full ISO 8601 UTC timestamp. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`2026-03-05T10:00`, `2026-03-05 10:00:30+01:00`); with no offset it is UTC.
 
 ```
 iso = DateTime.toIso("2026-03-05 10:00:30+01:00")   # "2026-03-05T09:00:30.000Z"

@@ -36,7 +36,7 @@ const MAY_BE_ABSENT: &[(&str, &str)] = &[
     ("Date.from(i.Text)", "Date.today(\"UTC\")"),
     ("Date.from(i.Day)", "Date.today(\"UTC\")"),
     ("DateTime.from(i.Text)", "i.At"),
-    ("DateTime.toIso(i.Text)", "Date.today(\"UTC\")"),
+    ("DateTime.toIso(i.Text)", "\"m\""),
     ("Date.addDays(i.Day, 1)", "Date.today(\"UTC\")"),
     ("Date.addDays(i.Text, 1)", "Date.today(\"UTC\")"),
     ("Date.format(i.Day, \"YYYY\")", "\"m\""),

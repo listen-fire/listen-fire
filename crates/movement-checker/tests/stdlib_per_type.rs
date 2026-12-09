@@ -1781,13 +1781,9 @@ fn file_from_and_fail_take_text() {
         assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message), "{before}");
         assert_eq!(is_safe(d), safe, "{before}");
         assert_eq!(applied(before, d), after, "{before}");
-        // `DateTime.toIso` is declared to answer a date until Task 6.5 makes
-        // it text: its rewrite (applied only with `--all`) is refused until then.
-        if after.contains("DateTime.toIso") {
-            assert_eq!(codes(after), vec!["MOV_BUILTIN_ARG_TYPE"], "{after}");
-            continue;
-        }
         assert_eq!(errors(after), vec![], "{after}");
+        // `x` stands for the closure's number in one row.
+        assert_eq!(printed_calls_check_clean(message, "  x = 1\n"), 1, "{message}");
     }
     for (body, message) in [
         ("  f = File.from(ys, \"text\")", "File.from takes text, and this is a list: join it first — `File.from(Text.join(ys, \"\\n\"), \"text\")`"),
@@ -1815,4 +1811,14 @@ fn file_from_and_fail_take_text() {
     for body in ["  f = File.from(j, \"text\")", "  s = Number.smallest(xs) ?? fail(j)", "  if (n > 1) {\n    fail(j)\n  }"] {
         assert_eq!(codes(body), vec!["MOV_JSON_OPAQUE"], "{body}");
     }
+}
+
+/// `DateTime.toIso` answers text (brought forward from Task 6.5), so its
+/// rewrite of a date and time checks clean wherever text is taken.
+#[test]
+fn to_iso_answers_text() {
+    assert_eq!(type_of("  t = DateTime.toIso(@current_timestamp)", "t"), "text");
+    assert_eq!(type_of("  t = DateTime.toIso(stamp)", "t"), "text");
+    assert_eq!(errors("  f = File.from(DateTime.toIso(stamp), \"text\")"), vec![]);
+    assert_eq!(errors("  if (n > 1) {\n    fail(DateTime.toIso(stamp))\n  }"), vec![]);
 }
