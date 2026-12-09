@@ -228,6 +228,7 @@ impl Service {
             }
             if let Some(edits) = &d.fix {
                 let title = match edits.as_slice() {
+                    [one] if one.new_text.is_empty() => format!("Remove `{}`", text.slice(&Span { start: loc_of(one.range.start), end: loc_of(one.range.end) })),
                     [one] if !one.new_text.contains('\n') && one.new_text.len() <= 60 => format!("Rewrite as `{}`", one.new_text),
                     _ => format!("Apply the fix for {}", d.code),
                 };

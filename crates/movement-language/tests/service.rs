@@ -323,6 +323,21 @@ fn code_actions_are_the_checker_s_fixes() {
     assert!(action.edits.iter().any(|e| e.new_text.contains("Text.upper")), "{actions:?}");
 }
 
+/// A fix that only deletes is titled by what it removes, not "Rewrite as" an
+/// empty text.
+#[test]
+fn a_fix_that_deletes_is_titled_by_what_it_removes() {
+    let source = PROGRAM.replace("Text.upper(run.`Text`)", "Text.upper(Text.from(run.`Text` ?? \"a\"))");
+    let service = service();
+    let found = service.diagnostics(&source);
+    let spelling = found.iter().find(|d| d.code == "MOV_V5_SPELLING").unwrap_or_else(|| panic!("{found:?}"));
+    let actions = service.code_actions(&source, spelling.range);
+    let action = actions.iter().find(|a| a.code == "MOV_V5_SPELLING").unwrap_or_else(|| panic!("{actions:?}"));
+    assert_eq!(action.edits.len(), 1, "{actions:?}");
+    assert_eq!(action.edits[0].new_text, "");
+    assert_eq!(action.title, "Remove `Text.from`");
+}
+
 #[test]
 fn a_did_you_mean_becomes_a_rewrite() {
     let source = PROGRAM.replace("run.`Text`", "run.`Txt`");
