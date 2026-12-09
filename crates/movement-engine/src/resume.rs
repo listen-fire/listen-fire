@@ -31,6 +31,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use movement_parser::ast::{CallStatement, CombinatorArms, CombinatorExpression, CombinatorKind, MovementDeclaration, RValue, Statement, TraversalBlock};
+use movement_parser::catalog::types::CatalogSnapshot;
 
 use crate::bindings::{Binding, Closure, Edge, Handle, InstanceBinding, Landed, Node, Scope};
 use crate::collection::{CollectionRun, OpOrigin};
@@ -1330,37 +1331,7 @@ impl Run<'_> {
     /// its credential gone or moved) fails the resume rather than run
     /// untyped.
     pub(crate) fn rehydrate_instance(&self, identity: &Js) -> Result<InstanceBinding, Stop> {
-        let text_of = |key: &str| text(at(identity, key)).map(String::from);
-        let name = text_of("name").ok_or_else(|| runtime("the parked state holds an instance identity without a name".into()))?;
-        let adapter_slug = text_of("adapterSlug").ok_or_else(|| runtime("the parked state holds an instance identity without an adapterSlug".into()))?;
-        let credential_name = text_of("credentialName");
-        let construction_config: Vec<(String, String)> = pairs(at(identity, "constructionConfig"))
-            .iter()
-            .map(|(k, v)| (k.clone(), match v { Js::String(s) => s.to_string(), _ => String::new() }))
-            .collect();
-        let spec = self.catalog.adapter(&adapter_slug);
-        let credential_arg = spec.and_then(movement_parser::catalog::helpers::credential_arg_of).map_or_else(|| "credentials".to_string(), |a| a.name.clone());
-        let mut spelled: Vec<(String, String)> = construction_config.clone();
-        if let Some(credential) = &credential_name {
-            spelled.push((credential_arg.clone(), credential.clone()));
-        }
-        // A run host unit is always there, described by the catalog or not.
-        let unit = credential_name.is_none() && movement_parser::version::RUN_HOST_UNITS.contains(&adapter_slug.as_str());
-        let in_snapshot = unit
-            || spec.is_some()
-                && credential_name
-                .as_deref()
-                .is_none_or(|c| self.catalog.credential(c).is_some_and(|spec| spec.adapters.contains(&adapter_slug)));
-        if !in_snapshot {
-            let args = spelled.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ");
-            return Err(runtime(format!("instance {adapter_slug}({args}) is not in the catalog snapshot")));
-        }
-        let mut args = movement_parser::catalog::snapshot::Args::default();
-        for (k, v) in &spelled {
-            args.0.insert(k.clone(), v.clone());
-        }
-        let schema = self.catalog.instantiate(&adapter_slug, &args).cloned();
-        Ok(InstanceBinding { name, adapter_slug, credential_name, construction_config, schema })
+        instance_of_identity(&self.catalog, identity).map_err(runtime)
     }
 
     /// A parked trail's origins, each one more origin in this run's table.
@@ -1370,6 +1341,43 @@ impl Run<'_> {
         let direct = at(provenance, "direct").map(|d| self.mint_origin(d.clone()));
         Ok(Trail { origins, direct })
     }
+}
+
+/// A saved instance identity (`InstanceIdentityDescriptor`) as the system it
+/// names in `catalog`, its schema instantiated from its construction; or why
+/// the catalog does not hold it.
+pub(crate) fn instance_of_identity(catalog: &CatalogSnapshot, identity: &Js) -> Result<InstanceBinding, String> {
+    let text_of = |key: &str| text(at(identity, key)).map(String::from);
+    let name = text_of("name").ok_or("the parked state holds an instance identity without a name")?;
+    let adapter_slug = text_of("adapterSlug").ok_or("the parked state holds an instance identity without an adapterSlug")?;
+    let credential_name = text_of("credentialName");
+    let construction_config: Vec<(String, String)> = pairs(at(identity, "constructionConfig"))
+        .iter()
+        .map(|(k, v)| (k.clone(), match v { Js::String(s) => s.to_string(), _ => String::new() }))
+        .collect();
+    let spec = catalog.adapter(&adapter_slug);
+    let credential_arg = spec.and_then(movement_parser::catalog::helpers::credential_arg_of).map_or_else(|| "credentials".to_string(), |a| a.name.clone());
+    let mut spelled: Vec<(String, String)> = construction_config.clone();
+    if let Some(credential) = &credential_name {
+        spelled.push((credential_arg.clone(), credential.clone()));
+    }
+    // A run host unit is always there, described by the catalog or not.
+    let unit = credential_name.is_none() && movement_parser::version::RUN_HOST_UNITS.contains(&adapter_slug.as_str());
+    let in_snapshot = unit
+        || spec.is_some()
+            && credential_name
+            .as_deref()
+            .is_none_or(|c| catalog.credential(c).is_some_and(|spec| spec.adapters.contains(&adapter_slug)));
+    if !in_snapshot {
+        let args = spelled.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ");
+        return Err(format!("instance {adapter_slug}({args}) is not in the catalog snapshot"));
+    }
+    let mut args = movement_parser::catalog::snapshot::Args::default();
+    for (k, v) in &spelled {
+        args.0.insert(k.clone(), v.clone());
+    }
+    let schema = catalog.instantiate(&adapter_slug, &args).cloned();
+    Ok(InstanceBinding { name, adapter_slug, credential_name, construction_config, schema })
 }
 
 /// `rematerialiseAnswer`: a `Correct` answer (the curated row set) as a

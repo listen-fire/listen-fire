@@ -5,7 +5,8 @@
 //! position. Part of the calls family (MOV_CALL_ARG_TYPE); the records
 //! family's MOV_CALL_ARG_MAYBE_RECORD is raised here too.
 
-use movement_parser::ast::{CallArg, ExprSlot, Span};
+use movement_parser::ast::{CallArg, ExprSlot, Program, Span};
+use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::lowering::expression::{Expression, ObjectMember, StaticValue};
 use movement_parser::surface::phrase::spell_word;
 
@@ -629,37 +630,56 @@ impl Checker<'_> {
     fn check_call_arg_fit(&mut self, fit: &ArgFit, arg: Option<&Position>, param: Option<&Position>, span: Span) {
         let (Some(arg), Some(param)) = (arg, param) else { return };
         let place = describe_arg_place(fit);
-        if matches!(arg, Position::Local(_)) {
-            if let Some(misfit) = crate::families::nodes::structural_misfit(arg, param) {
-                self.report(codes::NODE_ARG_SHAPE, format!("'{}' expects {}{place}, and {misfit}", fit.callee, describe_position(param)), span);
-            }
-            return;
-        }
-        // A declared node belongs to no system, so there is no identity to
-        // match: the argument fits when it carries the structure.
-        if let Position::Position(p) = param
-            && p.instance.declared.is_some()
-        {
-            if let Some(misfit) = crate::families::nodes::declared_param_misfit(arg, p) {
-                self.report(codes::CALL_ARG_TYPE, format!("'{}' expects a <{}> record{place}, and {misfit}", fit.callee, p.position), span);
-            }
-            return;
-        }
-        if positions_match(arg, param) == Some(false) {
-            self.report(
+        let Some(Err(misfit)) = record_arg_fit(arg, param) else { return };
+        match misfit {
+            RecordMisfit::Shape(misfit) => self.report(codes::NODE_ARG_SHAPE, format!("'{}' expects {}{place}, and {misfit}", fit.callee, describe_position(param)), span),
+            RecordMisfit::Declared { node, misfit } => self.report(codes::CALL_ARG_TYPE, format!("'{}' expects a <{node}> record{place}, and {misfit}", fit.callee), span),
+            RecordMisfit::Position => self.report(
                 codes::CALL_ARG_TYPE,
-                format!(
-                    "'{}' expects {}{}, but this argument is {}{}",
-                    fit.callee,
-                    describe_position(param),
-                    describe_arg_place(fit),
-                    describe_position(arg),
-                    system_difference(arg, param)
-                ),
+                format!("'{}' expects {}{place}, but this argument is {}{}", fit.callee, describe_position(param), describe_position(arg), system_difference(arg, param)),
                 span,
-            );
+            ),
         }
     }
+}
+
+/// Why a record does not stand where a parameter asks for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordMisfit {
+    /// A node the run built lacks what the parameter's structure asks, said.
+    Shape(String),
+    /// A record that does not carry what the declared node `node` asks, said.
+    Declared { node: String, misfit: String },
+    /// Another record type, or a record of another system.
+    Position,
+}
+
+/// Whether a record at `arg` stands where `param` asks for one, as a call's
+/// argument is held to its parameter; `None` where the checker cannot say.
+pub fn record_arg_fit(arg: &Position, param: &Position) -> Option<Result<(), RecordMisfit>> {
+    if matches!(arg, Position::Local(_)) {
+        return Some(crate::families::nodes::structural_misfit(arg, param).map_or(Ok(()), |misfit| Err(RecordMisfit::Shape(misfit))));
+    }
+    // A declared node belongs to no system, so there is no identity to
+    // match: the argument fits when it carries the structure.
+    if let Position::Position(p) = param
+        && p.instance.declared.is_some()
+    {
+        return Some(crate::families::nodes::declared_param_misfit(arg, p).map_or(Ok(()), |misfit| Err(RecordMisfit::Declared { node: p.position.clone(), misfit })));
+    }
+    positions_match(arg, param).map(|fits| if fits { Ok(()) } else { Err(RecordMisfit::Position) })
+}
+
+/// The parameters of the top level function `function` that `program`
+/// declares, typed where it is declared, as a call's arguments are held to
+/// them; `None` when the program declares no such function.
+pub fn function_params(program: &Program, catalog: &CatalogSnapshot, options: crate::CheckOptions, function: &str) -> Option<Vec<ClosureParam>> {
+    let (_, checker) = crate::run_check(program, catalog, options);
+    let Resolution::Found(id) = checker.scopes.resolve(ScopeId(0), function) else { return None };
+    if checker.scopes.symbol(id).kind != crate::scope::SymbolKind::Movement || checker.movement_declaration(id).is_none_or(|(movement, _)| movement.listen_handler) {
+        return None;
+    }
+    checker.movement_declared_params(id)
 }
 
 /// `closureOfValue`: the closure a value type is (every member of a union one).
