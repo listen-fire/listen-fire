@@ -351,10 +351,15 @@ async fn renew_forever(session: Rc<Session>) {
 fn log_runs(outcomes: &[RunOutcome]) {
     let mut out = std::io::stdout();
     for o in outcomes {
-        let verb = if o.entry == "fired" { "run" } else { o.entry };
-        let error = o.error.as_ref().map(|e| format!(" — {e}")).unwrap_or_default();
-        let _ = writeln!(out, "{verb} {} {}:{} {}{error}", o.run_id, o.file, o.movement, o.status);
+        let _ = writeln!(out, "{}", run_line(o));
     }
+}
+
+fn run_line(o: &RunOutcome) -> String {
+    let verb = if o.entry == "fired" { "run" } else { o.entry };
+    let fired_by = o.fired_by.as_ref().map(|by| format!(" (fired by {by})")).unwrap_or_default();
+    let error = o.error.as_ref().map(|e| format!(" — {e}")).unwrap_or_default();
+    format!("{verb} {} {}:{}{fired_by} {}{error}", o.run_id, o.file, o.movement, o.status)
 }
 
 /// An outcome as the `/hooks` answer lists it.
@@ -729,10 +734,32 @@ mod tests {
             trace_entries: 0,
             error: None,
             returned: Some(Js::Obj(obj! { "value" => Js::str("secret summary") })),
+            fired_by: None,
         };
         assert_eq!(
             outcome_js(&outcome).to_json(),
             r#"{"runId":"r1","file":"notes.mvt","movement":"note","entry":"fired","status":"completed","writes":0,"traceEntries":0}"#
         );
+    }
+
+    /// A run a `fire` started says so in serve's log; any other run's line
+    /// is as it was.
+    #[test]
+    fn a_fired_run_s_log_line_names_the_run_that_fired_it() {
+        let outcome = |fired_by: Option<&str>| RunOutcome {
+            run_id: "r1".into(),
+            file: "notes".into(),
+            movement: "note".into(),
+            entry: "fired",
+            status: "completed".into(),
+            writes: Vec::new(),
+            captured: None,
+            trace_entries: 0,
+            error: None,
+            returned: None,
+            fired_by: fired_by.map(str::to_string),
+        };
+        assert_eq!(run_line(&outcome(None)), "run r1 notes:note completed");
+        assert_eq!(run_line(&outcome(Some("r0"))), "run r1 notes:note (fired by r0) completed");
     }
 }

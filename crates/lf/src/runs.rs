@@ -701,6 +701,8 @@ pub struct RunOutcome {
     /// What the movement returned, as the run's history keeps it
     /// (crate::returned), once the run has completed.
     pub returned: Option<Js>,
+    /// The run that fired it (`fire`), when one did.
+    pub fired_by: Option<String>,
 }
 
 /// Whether a report shows what each run wrote and, once completed,
@@ -1927,6 +1929,7 @@ impl Session {
             trace_entries,
             error: None,
             returned: None,
+            fired_by: row.fired_by.clone(),
         };
         if lease_lost {
             outcome.status = "leaseLost".into();
