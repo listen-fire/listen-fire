@@ -180,7 +180,7 @@ This is for the author of a module. A program never needs it.
 
 The name rule: the module's manifest states an adapter type, and it must equal the name a program connects the module by. That name is the part of `lf.name` after the last `/`, with every character that is not a letter, a digit or `_` written `_`. For `@lf/pipedrive` it is `pipedrive`, so the module states the adapter type `pipedrive`, not `@lf/pipedrive`.
 
-- `lf-build-component` comes with `@listen-fire/module-kit`. Run it in the module's folder, or give it the folder. Put the kit's current version where the block shows it. This repository's own modules write `workspace:^` there.
+- `lf-build-component` comes with `@listen-fire/module-kit`. Run it in the module's folder, or give it the folder. The kit's version in the block is a placeholder: write the version you install. This repository's own modules write `workspace:^` there.
 - It needs esbuild and componentize-qjs, which the kit does not install. Add both to the module's own `devDependencies`. If one is missing, the command names it and prints how to add it.
 
 **Check, then publish.** `--dry-run` reads the folder, starts the module once and prints what it would send. It sends nothing and needs no token.
@@ -196,7 +196,7 @@ Nothing was published (--dry-run).
 
 Leave out `--dry-run` to publish. It then prints `published <name> <version> to <address>`, the file's checksum, and the `add` command that fetches it.
 
-- The token goes in `LF_REGISTRY_TOKEN_<HOST>`, formed as for reading (above). For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`. The token must be one that registry accepts for writing to the module's repository. How to get one is the registry's own documentation's subject. Without it, publish refuses before it sends anything.
+- The token goes in `LF_REGISTRY_TOKEN_<HOST>`, formed as for reading (above). For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`. The token must be one that registry accepts for writing to the module's repository. The registry's own documentation says how to get one. Without it, publish refuses before it sends anything.
 - A module named under `@lf/` goes to the address `@lf/` maps to. When `LF_REGISTRY_BASE` is set, it goes under that address instead. It goes to no other address. Set `LF_REGISTRY_BASE` to publish to a mirror.
 - Any other name has no mapped address. Give one with `--to <registry>/<path>`.
 - With its token, publish checks that the version is not already in the registry. It refuses if it is: raise `version` in `package.json`. Two publishes of one version at the same moment can both pass this check.
