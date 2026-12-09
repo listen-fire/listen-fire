@@ -1309,7 +1309,7 @@ impl Run<'_> {
                         RValue::Expr { .. } | RValue::Call { .. } => {
                             let expr = self.value_slot(&assign.value, file)?;
                             let bound = self.bind_slot(expr, file).await?;
-                            file.declare(assign.name.clone(), Binding::Value(bound));
+                            file.declare_at(assign.name.clone(), Binding::Value(bound), Some(Declared::at(written.clone(), assign.span.start)));
                         }
                         RValue::Extract { .. } => return Err(Stop::Thrown(legacy_extraction())),
                         RValue::ExtractCall { .. } => {

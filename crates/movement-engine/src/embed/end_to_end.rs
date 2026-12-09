@@ -3014,11 +3014,11 @@ fn a_held_value_with_no_written_type_is_saved_without_one() {
 }
 
 /// An arm of `all` that names a function runs over a flat copy of the
-/// function's file scope. Those names are the file's own, made again from
-/// the program on every resume, so they need no declaration: the state
+/// function's file scope. The functions in it are the file's own, made again
+/// from the program on every resume, so they need no declaration: the state
 /// still says every held name is typed, across a resume too.
 #[test]
-fn an_arm_that_names_a_function_still_gets_the_marker() {
+fn a_file_level_function_named_by_an_arm_still_needs_no_declaration() {
     let functions = "function slow() {\n  w = 1\n  await sleep(1h)\n  v = 2\n  await sleep(1h)\n  return \"slow ${w}${v}\"\n}\nfunction quick() {\n  return \"quick\"\n}\n";
     let source = movement_with(functions, "  r = all(slow, quick)\n  write game-[:notes]-> { Title: \"${r[0]}+${r[1]}\" }\n");
     let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
@@ -3029,6 +3029,28 @@ fn an_arm_that_names_a_function_still_gets_the_marker() {
     assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
     let second = plain(&parks.timers.pop().unwrap().state);
     assert_eq!(declared(&second, "v"), json!({ "at": [6, 3], "type": { "field": "number" } }));
+    every_name_is_declared_as_the_checker_lists(&second, &source, CATALOG);
+}
+
+/// A file's own plain value is saved from the run, not made again from the
+/// program: an arm that reads it runs over a flat copy of the file's names,
+/// and a resume rebuilds that copy's value from the saved data. So it is
+/// saved with the place and type of the file level assignment, and kept so
+/// across a resume.
+#[test]
+fn a_file_level_value_read_by_an_arm_is_saved_with_its_type() {
+    let functions = "limit = 3\nfunction slow() {\n  await sleep(1h)\n  await sleep(1h)\n  return \"slow ${limit}\"\n}\nfunction quick() {\n  return \"quick\"\n}\n";
+    let source = movement_with(functions, "  r = all(slow, quick)\n  write game-[:notes]-> { Title: \"${r[0]}+${r[1]}\" }\n");
+    let saved_with = |state: &Json| -> Vec<Json> { held_names(state).into_iter().filter(|(n, _)| n == "limit").filter_map(|(_, d)| d.get("declared").cloned()).collect() };
+    let expected = json!({ "at": [3, 1], "type": { "field": "number" } });
+    let (first, mut world, mut parks) = parked_on_sleep(&source, &input(&source));
+    let first = plain(&first);
+    assert_eq!(saved_with(&first), vec![expected.clone()], "{first}");
+    every_name_is_declared_as_the_checker_lists(&first, &source, CATALOG);
+    let again = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source), &ParkedState(wire(first)), Wake::Timer)).unwrap();
+    assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+    let second = plain(&parks.timers.pop().unwrap().state);
+    assert_eq!(saved_with(&second), vec![expected], "{second}");
     every_name_is_declared_as_the_checker_lists(&second, &source, CATALOG);
 }
 
@@ -3196,14 +3218,15 @@ fn a_parameter_spelled_with_a_hash_is_saved_with_its_declaration() {
 /// told from the program's name, and withholds the marker.
 #[test]
 fn a_program_that_spells_the_return_slot_gets_no_marker_for_it() {
-    let functions = "function z(`#return`: <number>) {\n  return 1\n}\nfunction adder(k: <number>) {\n  g = (x: <number>) => { return x + k }\n  return g\n}\n";
-    let source = movement_with(functions, "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}${z(1)}\" }\n");
+    const SPELLS_THE_SLOT: &str = "function z(`#return`: <number>) {\n  return 1\n}\n";
+    const ADDER: &str = "function adder(k: <number>) {\n  g = (x: <number>) => { return x + k }\n  return g\n}\n";
+    let source = movement_with(&format!("{SPELLS_THE_SLOT}{ADDER}"), "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}${z(1)}\" }\n");
     let (state, _, _) = parked_on_sleep(&source, &input(&source));
     let state = plain(&state);
     assert_eq!(state.get("heldTypes"), None, "{state}");
     assert_eq!(undeclared(), vec!["#return".to_string()]);
     // Where none does, the slot needs no declaration.
-    let source = movement_with(&functions["function z(`#return`: <number>) {\n  return 1\n}\n".len()..], "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}\" }\n");
+    let source = movement_with(ADDER, "  f = adder(2)\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"${f(1)}\" }\n");
     let (state, _, _) = parked_on_sleep(&source, &input(&source));
     assert_eq!(plain(&state)["heldTypes"], json!(1));
 }

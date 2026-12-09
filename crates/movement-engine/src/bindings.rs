@@ -65,6 +65,33 @@ pub enum Binding {
     Resource(Rc<Js>),
 }
 
+impl Binding {
+    /// Whether a resume rebuilds this binding from the program rather than
+    /// from the saved data, so no saved type of it can matter to the check.
+    /// This list and the kinds a resume re-resolves from the program must
+    /// agree (resume.rs: `rehydrate_into` keeps the live `event`,
+    /// `instance`, `movement` and `shape`; `rehydrate` reads `shape`,
+    /// `movement`, `opaque` and `fileClosure` back by their place in the
+    /// program, and an instance from its saved name alone, typed `live`).
+    pub fn made_again_by_resume(&self) -> bool {
+        match self {
+            Binding::Movement(_) | Binding::Instance(_) | Binding::Opaque { .. } | Binding::Plugin(_) => true,
+            Binding::Shape(shape) => !shape.local,
+            Binding::Closure(closure) => closure.file_name.is_some(),
+            Binding::Value(_)
+            | Binding::Event
+            | Binding::Handle(_)
+            | Binding::Node(_)
+            | Binding::Landed(_)
+            | Binding::Extracted { .. }
+            | Binding::Positions(_)
+            | Binding::Tuple(_)
+            | Binding::ShapePosition(_)
+            | Binding::Resource(_) => false,
+        }
+    }
+}
+
 /// A movement as a binding names it: its declared name, in the file that
 /// declares it (run.ts keeps the declaration and its `fileEnv`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -430,9 +457,10 @@ pub enum Held {
     /// Nothing: a park that holds it says nothing of held types.
     Unknown,
     At(Declared),
-    /// A file's own binding, copied into a flat scope: made again from the
-    /// program on every resume, as the file's scope is, so it needs no
-    /// declaration.
+    /// A file's own binding of a kind a resume makes again from the program,
+    /// not from saved data (`Binding::made_again_by_resume`), copied into a
+    /// flat scope: it needs no declaration. A file's plain value is not
+    /// one: its copy is saved and read back, and carries its declaration.
     MadeAgain,
 }
 
@@ -626,15 +654,19 @@ impl Scope {
 
     /// `captureScope`: every binding the chain holds, flat, in a scope of
     /// its own — an inner binding over an outer one of its name, in the
-    /// outer's place. What a file's own scope holds is the file's own
-    /// binding of that name (made again on every resume); a scope inside
-    /// it that binds the name again replaces it, and says where it did.
+    /// outer's place. A name a file's own scope holds is the file's own
+    /// binding of it: of a kind a resume makes again from the program, it
+    /// needs no declaration (`Held::MadeAgain`); a plain value is saved with
+    /// the copy, and keeps the declaration the file level assignment gave
+    /// it. A scope inside the file that binds the name again replaces it,
+    /// and says where it did.
     pub fn capture(self: &Rc<Self>) -> Rc<Scope> {
         let captured = Rc::new(Scope { written_in: Some(self.written_in()), ..Scope::default() });
         for scope in self.chain_from_root() {
             let file_own = scope.is_file_scope();
             for (name, binding, held) in scope.own_declared() {
-                captured.declare_held(name, binding, if file_own { Held::MadeAgain } else { held });
+                let held = if file_own && binding.made_again_by_resume() { Held::MadeAgain } else { held };
+                captured.declare_held(name, binding, held);
             }
         }
         captured

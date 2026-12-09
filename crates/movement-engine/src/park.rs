@@ -587,8 +587,11 @@ fn serialize_scope(run: &Run<'_>, scope: &Rc<Scope>, park: &mut ParkWriter) -> R
 }
 
 /// One scope's OWN bindings (`writeBindings`), an import named by its slot.
-/// A file's own scope is made again from the program on resume, so its names
-/// are held values of no park: they carry no declaration.
+/// A file's own scope is itself made again from the program on resume
+/// (including its plain values, which run again), so its names carry no
+/// declaration. A name copied from it into a flat scope is another matter:
+/// the copy is saved and read back, so it carries one unless it is of a kind
+/// a resume makes again (`Binding::made_again_by_resume`).
 fn write_bindings(run: &Run<'_>, scope: &Rc<Scope>, park: &mut ParkWriter) -> Result<JsObject, Failure> {
     let held = !park.is_file_scope(scope);
     let mut bindings = JsObject::new();
@@ -612,8 +615,9 @@ fn with_declared(run: &Run<'_>, name: &str, descriptor: Js, held: &Held, park: &
     }
     let declared = match held {
         Held::At(declared) => Some(declared),
-        // Made again from the program on every resume, as the file's own
-        // scope is: no saved type of its can matter to the check.
+        // A file's own binding of a kind a resume makes again from the
+        // program, not from saved data (`Binding::made_again_by_resume`):
+        // no saved type of it can matter to the check.
         Held::MadeAgain => return descriptor,
         // The engine's return slot, where the program binds no name spelled
         // as it is (a backtick-quoted parameter can be): no code the check
@@ -1369,8 +1373,10 @@ impl ParkReader {
 
     /// What a held name's descriptor says of where it was declared. A park
     /// that typed every held name saved one with no `declared` only when it
-    /// needed none (the return slot, a file's own name in a flat copy);
-    /// a `declared` that does not read says nothing.
+    /// needed none (the return slot, a file's own name of a kind a resume
+    /// makes again). The reader cannot tell those cases apart, so it reads
+    /// any such name as made again; a `declared` that does not read says
+    /// nothing.
     pub(crate) fn held_of(&self, descriptor: &Js) -> Held {
         if self.foreign {
             return Held::Unknown;
@@ -1702,6 +1708,25 @@ mod tests {
         let keys: Vec<(Option<&str>, (u32, u32), &str, Option<&Json>)> = held.iter().map(|h| (h.file.as_deref(), h.at, h.name.as_str(), h.written.as_ref())).collect();
         let live = serde_json::json!({ "live": true });
         assert_eq!(keys, vec![(None, (5, 3), "d", None), (None, (4, 3), "n", Some(&number)), (Some("lib/x"), (2, 16), "k", Some(&live))]);
+    }
+
+    /// The return slot needs no declaration only where the check lists the
+    /// program's declarations and none is spelled as the slot. A check
+    /// answer that lists none (a host's, with no `bindings` member) cannot
+    /// say so: the slot is unknown, and the park withholds the marker.
+    #[test]
+    fn the_return_slot_withholds_the_marker_when_the_answer_lists_no_bindings() {
+        crate::run::with_bare_run("function m(n: <number>) {\n  x = 1\n}", |run| {
+            let descriptor = || object_of(vec![("kind", Js::str("value")), ("value", Js::Number(1.0))]);
+            let mut park = ParkWriter::default();
+            assert!(run.checked.bindings.is_none(), "the bare run's answer lists no bindings");
+            with_declared(run, crate::run::RETURN_SLOT, descriptor(), &Held::Unknown, &mut park);
+            assert_eq!(park.undeclared, vec![crate::run::RETURN_SLOT.to_string()]);
+            run.checked.bindings = Some(Default::default());
+            let mut park = ParkWriter::default();
+            with_declared(run, crate::run::RETURN_SLOT, descriptor(), &Held::Unknown, &mut park);
+            assert_eq!(park.undeclared, Vec::<String>::new(), "where the answer lists them, none spells the slot");
+        });
     }
 
     #[test]
