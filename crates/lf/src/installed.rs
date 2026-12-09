@@ -61,13 +61,25 @@ fn string_field(raw: &Map<String, Value>, key: &str) -> Result<String, String> {
     }
 }
 
+/// The one form a request is matched against (`Reaches::allow` in module-component compares the
+/// request's host to each item whole): a plain DNS name. Also what keeps an entry from putting
+/// anything else in the line `add` prints before the question.
+fn is_host_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 253
+        && text.split('.').all(|label| {
+            !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 fn reaches_field(raw: &Map<String, Value>) -> Result<Vec<String>, String> {
     match raw.get("reaches") {
         None => Ok(Vec::new()),
         Some(Value::Array(items)) => items
             .iter()
             .map(|item| match item {
-                Value::String(s) => Ok(s.clone()),
+                Value::String(s) if is_host_name(s) => Ok(s.clone()),
+                Value::String(s) => Err(format!("the manifest's \"reaches\" lists {s:?}, which is not a host name (lower case letters, digits, \"-\", dots)")),
                 _ => Err("the manifest's \"reaches\" must list host names".to_string()),
             })
             .collect(),
@@ -857,6 +869,22 @@ mod tests {
         );
         let err = ModuleManifest::parse(&component(json!({"protocolMinor": 1.5}))).unwrap_err();
         assert!(err.contains("protocolMinor"), "{err}");
+    }
+
+    #[test]
+    fn a_reaches_item_that_is_not_a_host_name_is_refused_with_its_escapes_shown() {
+        for bad in ["a.example\nIt may send requests to no host of its own.", "\u{1b}[2Kx.example", "A.example", "a.example:8080", "*.example", "a b.example", "", "a..example", "-a.example", "https://a.example"] {
+            for extra in [json!({}), json!({"runs": "remote", "url": "https://x.example"})] {
+                let mut raw = component(extra);
+                raw["reaches"] = json!([bad]);
+                let err = ModuleManifest::parse(&raw).unwrap_err();
+                assert!(err.contains(&format!("{bad:?}")), "{err}");
+                assert!(!err.contains('\n') && !err.contains('\u{1b}'), "{err:?}");
+            }
+        }
+        for good in ["api.airtable.com", "localhost", "a-b.c1.example", "127.0.0.1"] {
+            assert!(ModuleManifest::parse(&component(json!({"reaches": [good]}))).is_ok(), "{good}");
+        }
     }
 
     #[test]

@@ -38,11 +38,9 @@ fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
 pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let Adding { asked, yes, prompter, out } = adding;
     let asked = Asked::parse(asked)?;
+    let base = std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty());
     let (at, asked_name) = match asked.wanted {
-        Wanted::Lf { name } => {
-            let base = std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty());
-            (lf_address(&name, base.as_deref())?, Some(name))
-        }
+        Wanted::Lf { name } => (lf_address(&name, base.as_deref())?, Some(name)),
         Wanted::At { address } => (address, None),
     };
     let mut client = Client::new();
@@ -56,6 +54,9 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name: asked_name.as_deref().unwrap_or(&at.repository), version: &version, named_by: NamedBy::RegistryEntry }),
     })?;
     check_entry(&entry, EntryCheck { at: &at, name: asked_name.as_deref(), version: &version })?;
+    if asked_name.is_none() {
+        check_name_is_not_reserved(&entry.manifest.name, &at, base.as_deref())?;
+    }
     let name = entry.manifest.name.clone();
     let external_name = external_name_of(&name);
     let settings = match settings_file_for(project, ModuleNames { name: &name, external_name: &external_name })? {
@@ -124,12 +125,30 @@ fn reach_lines(entry: &Entry, at: &Address) -> Vec<String> {
     ]
 }
 
+/// A module added by its address may not call itself `@lf/<name>` unless that address is where `@lf/<name>` comes from:
+/// a settings file naming `@lf/<name>` would otherwise run whatever a stranger's registry sent.
+fn check_name_is_not_reserved(name: &str, at: &Address, base: Option<&str>) -> Result<(), Refusal> {
+    if !name.starts_with("@lf/") {
+        return Ok(());
+    }
+    let mapped = lf_address(name, base)?;
+    if mapped == *at {
+        return Ok(());
+    }
+    Err(Refusal {
+        code: "MODULE_NAME_RESERVED",
+        message: format!("{at} holds a module that calls itself {name}. Names under @lf/ come only from {mapped}, so it was not added."),
+    })
+}
+
 fn no_such_version(at: &Address, range: Option<&str>, tags: &[String]) -> Refusal {
     let newest = tags.iter().filter_map(|tag| Version::parse(tag).ok()).max();
-    let range = range.unwrap_or("any release");
-    let message = match newest {
-        Some(newest) => format!("{at} has no version matching {range} (its newest is {newest})."),
-        None => format!("{at} has no version matching {range} (it has no versions)."),
+    let message = match (range, newest) {
+        (Some(range), Some(newest)) => format!("{at} has no version matching {range} (its newest is {newest})."),
+        (Some(range), None) => format!("{at} has no version matching {range} (it has no versions)."),
+        // With no range, a release would have been picked: what is left is prereleases or tags that are not versions.
+        (None, Some(newest)) => format!("{at} has no released version yet (its newest is {newest}). Name a version to add a prerelease."),
+        (None, None) => format!("{at} has no versions."),
     };
     Refusal { code: "MODULE_NO_SUCH_VERSION", message }
 }
@@ -236,7 +255,9 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
     };
     let not_written = |error: String| Refusal { code: "MODULE_NOT_WRITTEN", message: format!("{} could not be written to {MODULES_DIR}/: {error}.", manifest.name) };
     place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref() }).map_err(not_written)?;
-    remove_partials(&project.root).map_err(not_written)
+    // The module is whole by now; a leftover partial folder is only clutter, so failing to sweep it must not fail the add.
+    let _ = remove_partials(&project.root);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -249,6 +270,34 @@ mod tests {
         assert!(!should_ask(true, true));
         assert!(!should_ask(false, false));
         assert!(!should_ask(false, true));
+    }
+
+    fn address() -> Address {
+        Address { registry: "ghcr.io".into(), repository: "acme/crm".into() }
+    }
+
+    #[test]
+    fn no_such_version_says_what_the_registry_does_hold() {
+        let tags = |names: &[&str]| names.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let said = |range, names: &[&str]| no_such_version(&address(), range, &tags(names)).message;
+        assert_eq!(said(None, &["1.0.0-rc.1", "latest", "0.9.0-beta"]), "ghcr.io/acme/crm has no released version yet (its newest is 1.0.0-rc.1). Name a version to add a prerelease.");
+        assert_eq!(said(None, &["latest"]), "ghcr.io/acme/crm has no versions.");
+        assert_eq!(said(None, &[]), "ghcr.io/acme/crm has no versions.");
+        assert_eq!(said(Some("2"), &["1.0.0"]), "ghcr.io/acme/crm has no version matching 2 (its newest is 1.0.0).");
+        assert_eq!(said(Some("2"), &[]), "ghcr.io/acme/crm has no version matching 2 (it has no versions).");
+    }
+
+    #[test]
+    fn a_name_under_lf_comes_only_from_where_lf_names_map_to() {
+        let mapped = lf_address("@lf/airtable", Some("ghcr.io/listen-fire/modules")).unwrap();
+        assert!(check_name_is_not_reserved("@lf/airtable", &mapped, Some("ghcr.io/listen-fire/modules")).is_ok());
+        assert!(check_name_is_not_reserved("@acme/crm", &address(), None).is_ok());
+        let refused = check_name_is_not_reserved("@lf/airtable", &address(), Some("ghcr.io/listen-fire/modules")).unwrap_err();
+        assert_eq!(refused.code, "MODULE_NAME_RESERVED");
+        assert_eq!(
+            refused.message,
+            "ghcr.io/acme/crm holds a module that calls itself @lf/airtable. Names under @lf/ come only from ghcr.io/listen-fire/modules/airtable, so it was not added."
+        );
     }
 
     #[test]

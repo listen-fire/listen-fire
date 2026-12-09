@@ -133,9 +133,12 @@ function hasPython(): boolean {
   return (process.env.PATH ?? '').split(':').some((dir) => dir !== '' && existsSync(join(dir, 'python3')));
 }
 
+// In CI a missing python3 must fail the test: it is the only one that answers the question as a person would.
+const SKIP_WITHOUT_PYTHON = hasPython() || process.env.CI !== undefined ? false : 'python3 is not on the path, and its pty module is what gives listen-fire a terminal here';
+
 test(
   'add prints what the module may reach before it fetches anything, and a no adds nothing',
-  { skip: hasPython() ? false : 'python3 is not on the path, and its pty module is what gives listen-fire a terminal here' },
+  { skip: SKIP_WITHOUT_PYTHON },
   async () => {
     const fake = await registry();
     fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
@@ -199,7 +202,7 @@ test('a private registry without a token is refused naming the variable', async 
   const run = await add(at, '@lf/airtable');
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /\(REGISTRY_REFUSED\)/);
-  assert.match(run.out, /LF_REGISTRY_TOKEN_127_0_0_1_/);
+  assert.ok(run.out.includes(`LF_REGISTRY_TOKEN_127_0_0_1___${fake.address.split(':')[1]}`), run.out);
   nothingAdded(at.dir);
 });
 
@@ -415,6 +418,7 @@ test('add refuses a module whose connect name is taken', async () => {
   assert.equal(run.code, 1, run.out);
   assert.ok(run.out.includes('@acme/airtable would be connected as "airtable", a name @lf/airtable already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)'), run.out);
   assert.ok(!fileRequests(fake).some((path) => path.includes(sha(acme))), JSON.stringify(fileRequests(fake)));
+  assert.equal(existsSync(join(at.dir, 'lf-modules/@acme')), false, 'no folder for the refused module');
 });
 
 test('add refuses a module a settings file serves another way', async () => {
@@ -484,5 +488,62 @@ test('add with no module, or two, prints its usage', async () => {
     const run = await add(at, ...args);
     assert.equal(run.code, 2, run.out);
     assert.match(run.out, /usage: listen-fire add <module>\[@<version>\] \[--yes\]/);
+  }
+});
+
+test('add refuses a reaches item that could forge a line, and prints and fetches nothing', async () => {
+  const forged = 'a.example\nIt may send requests to no host of its own.';
+  for (const fields of [{ reaches: [forged] }, { runs: 'remote', url: 'https://airtable.example.com/mcp', reaches: [forged] }]) {
+    const fake = await registry();
+    fake.push(REPOSITORY, '0.14.1', component('0.14.1', fields));
+    const at = setup(fake);
+    const run = await add(at, '@lf/airtable');
+    assert.equal(run.code, 1, run.out);
+    assert.match(run.out, /\(MODULE_ENTRY_UNREADABLE\)/);
+    assert.ok(run.out.includes('"a.example\\nIt may send'), `the item is shown escaped: ${run.out}`);
+    assert.doesNotMatch(run.out, /^It may send requests to no host of its own\.$/m);
+    assert.deepEqual(fileRequests(fake), []);
+    nothingAdded(at.dir);
+  }
+});
+
+test('add refuses a name under @lf/ held by an address that is not where @lf/ names come from', async () => {
+  const fake = await registry();
+  fake.push('acme/x', '1.0.0', component('1.0.0', { name: '@lf/airtable' }));
+  const at = setup(fake);
+  const source = `${fake.address}/acme/x`;
+  const run = await add(at, source);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(`${source} holds a module that calls itself @lf/airtable. Names under @lf/ come only from ${fake.address}/listen-fire/modules/airtable, so it was not added. (MODULE_NAME_RESERVED)`),
+    run.out,
+  );
+  assert.deepEqual(fileRequests(fake), []);
+  nothingAdded(at.dir);
+});
+
+test('add takes an @lf/ name from the address @lf/ names map to, when that address is given in full', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
+  const at = setup(fake);
+  const run = await add(at, `${fake.address}/${REPOSITORY}`);
+  assert.equal(run.code, 0, run.out);
+  assert.equal(lockOf(at.dir).modules['@lf/airtable']?.version, '0.14.1');
+});
+
+test('add with no range names what the registry holds when nothing in it is a release', async () => {
+  const cases: { tags: string[]; says: string }[] = [
+    { tags: ['0.15.0-rc.1', '0.14.0-beta.1'], says: 'has no released version yet (its newest is 0.15.0-rc.1). Name a version to add a prerelease. (MODULE_NO_SUCH_VERSION)' },
+    { tags: ['latest'], says: 'has no versions. (MODULE_NO_SUCH_VERSION)' },
+  ];
+  for (const { tags, says } of cases) {
+    const fake = await registry();
+    for (const tag of tags) fake.push(REPOSITORY, tag, component(tag));
+    const at = setup(fake);
+    const run = await add(at, '@lf/airtable');
+    assert.equal(run.code, 1, run.out);
+    assert.ok(run.out.includes(`${fake.address}/${REPOSITORY} ${says}`), run.out);
+    assert.doesNotMatch(run.out, /any release/);
+    nothingAdded(at.dir);
   }
 });
