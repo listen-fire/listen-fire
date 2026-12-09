@@ -322,7 +322,7 @@ function linkedKindOf(value: unknown): LinkedKind {
 /** One diagnostic of an artifact's reply, validated.
  *
  * @internal Used by the story analysis's wrapper (checker/story_analysis.ts). */
-export function diagnosticOf(value: unknown): Diagnostic {
+export function diagnosticOf(value: unknown): AnsweredDiagnostic {
   if (!isRecord(value) || typeof value.code !== 'string' || typeof value.message !== 'string') {
     throw new Error(`the Rust checker answered a diagnostic that is not one: ${JSON.stringify(value)}`);
   }
@@ -338,6 +338,7 @@ export function diagnosticOf(value: unknown): Diagnostic {
     ...(value.upgrade === true ? { upgrade: true } : {}),
     ...(value.fix !== undefined ? { fix: fixOf(value.fix) } : {}),
     ...(typeof value.file === 'string' ? { file: value.file } : {}),
+    ...(value.past === true ? { past: true as const } : {}),
   };
 }
 

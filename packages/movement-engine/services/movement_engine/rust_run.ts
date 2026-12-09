@@ -31,25 +31,29 @@ export async function runMovement(given: RunMovementInput): Promise<MovementRunR
  * Resume a parked movement run forward from its parked leaf. The `source` MUST
  * be the version-pinned source the run parked against, so every lexical
  * address is byte-identical.
+ *
+ * A resume is checked by the engine alone (`nativeCheck`): it reads the
+ * parked state, so it holds the run only to the code it can still reach and
+ * reads the libraries the park pinned. A check here of the whole text
+ * against the team's catalog would refuse runs the engine accepts.
  */
 export async function resumeMovement(given: ResumeMovementInput): Promise<MovementRunResult> {
   const input = withIsoEvent(given);
   refuseUnsupportedParkStateVersion(input.state.version);
   refuseEarlierPin(input);
-  checkBeforeRustSegment(input, () => checkPinnedInRust(checkInputOf(input)));
-  return inRunContext(input, (context) => resumeSegmentInRust({ input, context, checkedBefore: true }));
+  return inRunContext(input, (context) => resumeSegmentInRust({ input, context, checkedBefore: false }));
 }
 
 /**
  * Settle a race frame whose branches completed under batch resume: called by
  * the await-resume worker once per deferred frame after the whole batch pass.
+ * Checked by the engine alone, as a resume is.
  */
 export async function settleRaceFrame(given: SettleRaceInput & { host: EngineHost }): Promise<MovementRunResult> {
   const input = withIsoEvent(given);
   refuseUnsupportedParkStateVersion(input.state.version);
   refuseEarlierPin(input);
-  checkBeforeRustSegment(input, () => checkPinnedInRust(checkInputOf(input)));
-  return inRunContext(input, (context) => settleSegmentInRust({ input, context, checkedBefore: true }));
+  return inRunContext(input, (context) => settleSegmentInRust({ input, context, checkedBefore: false }));
 }
 
 /**

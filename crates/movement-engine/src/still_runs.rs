@@ -41,6 +41,9 @@ pub struct Place {
 pub struct StillRuns {
     /// Code the run can never execute again.
     pub past: Vec<Place>,
+    /// Where the code each `past` place starts ends, as the parser's span
+    /// has it: what lies between is that code.
+    pub past_ends: BTreeMap<Place, (u32, u32)>,
     /// Each closure the state holds that is written inside a `past` statement.
     pub live_closures: Vec<Place>,
     /// Every name code that can still run refers to.
@@ -415,8 +418,12 @@ fn held_place(text: &Text<'_>, place: &str, held: &mut Held) -> Option<()> {
 
 /// Where a node of the tree starts, as its span has it.
 fn start_of(node: &Json) -> Option<(u32, u32)> {
-    let start = node.get("span")?.get("start")?;
-    let number = |key: &str| u32::try_from(start.get(key)?.as_u64()?).ok();
+    span_point(node, "start")
+}
+
+fn span_point(node: &Json, which: &str) -> Option<(u32, u32)> {
+    let point = node.get("span")?.get(which)?;
+    let number = |key: &str| u32::try_from(point.get(key)?.as_u64()?).ok();
     Some((number("line")?, number("col")?))
 }
 
@@ -612,8 +619,16 @@ fn analyse(text: &Text<'_>, parked: &Parked<'_>) -> Option<StillRuns> {
     let place = |(file, path): &Region| -> Option<Place> { Some(Place { file: file.clone(), at: start_of(&text.node(file, path)?)? }) };
     let live_closures = held.code.iter().filter(|(file, path)| past.iter().any(|(in_file, region)| in_file == file && path != region && within(path, region)));
     let live_closures: BTreeSet<Place> = live_closures.map(place).collect::<Option<_>>()?;
+    // Two regions that start at one place (a listen's block has its
+    // listen's span) end at the later of their ends.
+    let mut past_ends: BTreeMap<Place, (u32, u32)> = BTreeMap::new();
+    for region in &past {
+        let end = span_point(&text.node(&region.0, &region.1)?, "end")?;
+        let kept = past_ends.entry(place(region)?).or_insert(end);
+        *kept = (*kept).max(end);
+    }
     let past: BTreeSet<Place> = past.iter().map(place).collect::<Option<_>>()?;
-    Some(StillRuns { past: past.into_iter().collect(), live_closures: live_closures.into_iter().collect(), names, fires: fires.into_iter().collect() })
+    Some(StillRuns { past: past.into_iter().collect(), past_ends, live_closures: live_closures.into_iter().collect(), names, fires: fires.into_iter().collect() })
 }
 
 /// Everything can still run: every name and every `fire` the text writes.
@@ -622,7 +637,7 @@ fn everything(text: &Text<'_>) -> StillRuns {
     for (file, (_, parsed)) in &text.files {
         walk(&parsed.tree, "", file, false, &BTreeSet::new(), &mut found);
     }
-    StillRuns { past: Vec::new(), live_closures: Vec::new(), names: found.words.into_iter().map(|(word, _)| word).collect(), fires: found.fires.into_iter().collect::<BTreeSet<_>>().into_iter().collect() }
+    StillRuns { past: Vec::new(), past_ends: BTreeMap::new(), live_closures: Vec::new(), names: found.words.into_iter().map(|(word, _)| word).collect(), fires: found.fires.into_iter().collect::<BTreeSet<_>>().into_iter().collect() }
 }
 
 #[cfg(test)]

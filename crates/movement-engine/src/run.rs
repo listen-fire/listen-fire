@@ -568,6 +568,12 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     let Some(now_ms) = js_date::parse(&input.now) else {
         return Err(Stop::Declined("instant_does_not_read".into()));
     };
+    // A resume is checked only where its run can still go (crate::still_runs).
+    let check = match &input.resume {
+        Some(resume) if input.native_check => resume_check(input, &resume.state, &root.program, &catalog),
+        _ => ResumeCheck::Whole { unsaved: Vec::new() },
+    };
+    let mut forgiven = Vec::new();
     let answer = if input.native_check {
         let snapshot_models = match &input.snapshot_models {
             None => None,
@@ -577,9 +583,9 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         match snapshot_models {
             Some(models) if models != catalog.models => {
                 let checked_against = CatalogSnapshot { models, ..catalog.clone() };
-                native_check(&root.program, &checked_against)?
+                native_check(&root.program, &checked_against, &check, &mut forgiven)?
             }
-            _ => native_check(&root.program, &catalog)?,
+            _ => native_check(&root.program, &catalog, &check, &mut forgiven)?,
         }
     } else {
         host.request(host::check::program(&input.source))
@@ -631,7 +637,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         reply_digests: std::cell::Cell::new(0),
         extract_calls: Default::default(),
         unfetched_files: RefCell::default(),
-        log_lines: RefCell::default(),
+        log_lines: RefCell::new(forgiven_note(&forgiven).into_iter().collect()),
         file_scope: RefCell::default(),
         library_scopes: RefCell::default(),
         call_sites: RefCell::default(),
@@ -679,29 +685,149 @@ async fn pin_libraries(host: &Host, input: &SegmentInput, state: &Json, catalog:
     Ok(stored)
 }
 
+/// How much of the text a run's check holds it to.
+enum ResumeCheck {
+    /// The whole text: a first start, or a resume that cannot be shown safe
+    /// any other way. `unsaved`: the values the run holds, named by code it
+    /// can still run, whose type the park could not save, which are why.
+    Whole { unsaved: Vec<String> },
+    /// Only what the run can still reach, with the types its held values
+    /// were saved with.
+    Relaxed(movement_checker::resume_view::ResumeView),
+}
+
+/// What a resume's check is told of the run (docs/contracts/park-state.md
+/// `heldTypes`, `declared`): the code it has passed, the closures it still
+/// holds there, and the type each held value was saved with. A state that
+/// does not say every held value's type, or a held value with no saved type
+/// that code ahead names, gets the whole text check.
+fn resume_check(input: &SegmentInput, state: &Json, root: &ast::Program, catalog: &CatalogSnapshot) -> ResumeCheck {
+    use crate::park::{at, items, text};
+    use crate::still_runs::Place;
+    use movement_checker::resume_view::{HeldDeclaration, ResumeView, TextPlace};
+    let whole = ResumeCheck::Whole { unsaved: Vec::new() };
+    let Ok(decoded) = env::decode(state) else { return whole };
+    if !matches!(at(&decoded, "heldTypes"), Some(Js::Number(n)) if *n == 1.0) {
+        return whole;
+    }
+    // Each library as the checker parses it, so places agree with its own.
+    let files = catalog.files.as_ref().map(|files| &files.0);
+    let libraries: crate::still_runs::Libraries = items(at(&decoded, "libraries"))
+        .into_iter()
+        .filter_map(|library| {
+            let path = text(at(&library, "path"))?.to_string();
+            let source = &files?.get(&path)?.source;
+            let program = movement_parser::stmt::parse_program(&movement_parser::util::form::form_of_text(source), false).ok()?;
+            Some((path, program))
+        })
+        .collect();
+    let parked = crate::still_runs::Parked { function: input.movement_name.as_deref(), state };
+    let still = crate::still_runs::still_runs(root, &libraries, &parked);
+
+    let held = crate::park::held_declarations(state);
+    let named = |name: &str| still.names.contains(name);
+    let mut unsaved: Vec<String> = held.iter().filter(|h| matches!(saved_as(&h.written), Saved::Unsaved) && named(&h.name)).map(|h| h.name.clone()).collect();
+    if !unsaved.is_empty() {
+        unsaved.sort();
+        unsaved.dedup();
+        return ResumeCheck::Whole { unsaved };
+    }
+    // Every type each declaration was saved with: a value from an earlier
+    // stretch beside one from this, or one per frame.
+    type Key = (Option<String>, (u32, u32), String);
+    let mut types: std::collections::BTreeMap<Key, Vec<Json>> = std::collections::BTreeMap::new();
+    // Where each live value that code ahead names was declared: the line
+    // that made it is never forgiven, since its type comes from that line.
+    let mut made_live: Vec<(Option<String>, (u32, u32))> = Vec::new();
+    for declaration in &held {
+        let written = match saved_as(&declaration.written) {
+            Saved::Field(field) => field,
+            Saved::Live if named(&declaration.name) => {
+                made_live.push((declaration.file.clone(), declaration.at));
+                json!({ "live": true })
+            }
+            Saved::Live | Saved::Unsaved => continue,
+        };
+        let kept = types.entry((declaration.file.clone(), declaration.at, declaration.name.clone())).or_default();
+        if !kept.contains(&written) {
+            kept.push(written);
+        }
+    }
+    // A place whose end is not known holds everything after it.
+    let makes_live = |place: &Place| {
+        let end = still.past_ends.get(place);
+        made_live.iter().any(|(file, at)| *file == place.file && place.at <= *at && end.is_none_or(|end| at <= end))
+    };
+    let text_place = |place: &Place| TextPlace { file: place.file.clone(), at: [place.at.0 as usize, place.at.1 as usize] };
+    ResumeCheck::Relaxed(ResumeView {
+        held: types.into_iter().map(|((file, at, name), types)| HeldDeclaration { file, at: [at.0 as usize, at.1 as usize], name, types }).collect(),
+        past: still.past.iter().filter(|place| !makes_live(place)).map(text_place).collect(),
+        live: still.live_closures.iter().map(text_place).collect(),
+    })
+}
+
+/// A held value's saved type, as a resume's check reads it.
+enum Saved {
+    Field(Json),
+    Live,
+    /// None saved, or one that does not read.
+    Unsaved,
+}
+
+fn saved_as(written: &Option<Json>) -> Saved {
+    match written {
+        Some(Json::Object(members)) if members.len() == 1 && members.contains_key("field") => Saved::Field(Json::Object(members.clone())),
+        Some(written) if *written == json!({ "live": true }) => Saved::Live,
+        _ => Saved::Unsaved,
+    }
+}
+
 /// The Rust checker's answer to `check.program` (`SegmentInput::native_check`),
 /// on the program as this engine parsed it, shaped as the host's
 /// (rust_host.ts): `{diagnostics, stamps, link?}`. A program it refuses
 /// ends as the host ends one (program_check.ts `checkPinned`): MOVENG_CHECK
 /// listing the blocking diagnostics — errors only, and a retired write form
 /// that still runs does not block. A pin this release does not read never
-/// gets here: the run's entry refused it.
-fn native_check(program: &ast::Program, catalog: &CatalogSnapshot) -> Result<Json, Stop> {
+/// gets here: the run's entry refused it. On a resume, an error the check
+/// marks past (in code the run has passed) does not block: it is noted in
+/// `forgiven`.
+fn native_check(program: &ast::Program, catalog: &CatalogSnapshot, check: &ResumeCheck, forgiven: &mut Vec<Json>) -> Result<Json, Stop> {
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+    let resume = match check {
+        ResumeCheck::Relaxed(view) => Some(view),
+        ResumeCheck::Whole { .. } => None,
+    };
     // Every binding's place and written type, which a park saves beside
     // each value the run holds.
-    let asked = movement_checker::answer::Asked { bindings: true, resume: None };
+    let asked = movement_checker::answer::Asked { bindings: true, resume };
     let answer = movement_checker::answer::check_answer_with(program, catalog, options, asked);
-    let blocking: Vec<String> = answer
-        .diagnostics
-        .iter()
-        .filter(|d| d.is_error() && d.code != movement_checker::codes::WRITE_SHAPE_RETIRED)
-        .map(|d| format!("  {} (line {}): {}", d.code, d.span.start.line, d.message))
-        .collect();
+    let (passed, blocking): (Vec<_>, Vec<_>) =
+        answer.diagnostics.iter().filter(|d| d.is_error() && d.code != movement_checker::codes::WRITE_SHAPE_RETIRED).partition(|d| d.past);
+    forgiven.extend(passed.iter().map(|d| {
+        let mut note = json!({ "code": d.code, "line": d.span.start.line });
+        if let Some(file) = &d.file {
+            note["file"] = json!(file);
+        }
+        note
+    }));
     if !blocking.is_empty() {
-        return Err(Stop::Thrown(Failure::engine("MOVENG_CHECK", format!("the movement program failed checking:\n{}", blocking.join("\n")))));
+        let mut lines: Vec<String> = blocking.iter().map(|d| format!("  {} (line {}): {}", d.code, d.span.start.line, d.message)).collect();
+        if let ResumeCheck::Whole { unsaved } = check {
+            lines.extend(unsaved.iter().map(|name| format!("the whole text was checked, because the run holds `{name}` and its type could not be saved")));
+        }
+        return Err(Stop::Thrown(Failure::engine("MOVENG_CHECK", format!("the movement program failed checking:\n{}", lines.join("\n")))));
     }
     Ok(answer.to_json())
+}
+
+/// The platform log's line on a resume whose check forgave errors in code
+/// the run has passed: how many, and each one's code and line.
+fn forgiven_note(forgiven: &[Json]) -> Option<Json> {
+    if forgiven.is_empty() {
+        return None;
+    }
+    let message = format!("the resume's check forgave {} error(s) in code the run has passed", forgiven.len());
+    Some(json!({ "level": "info", "message": message, "fields": { "forgiven": forgiven } }))
 }
 
 /// A source this engine's parser refuses, under the native check: the

@@ -3290,3 +3290,277 @@ fn a_fired_runs_arguments_carry_no_declaration_from_the_firing_text() {
     assert_eq!(declared(&state, "f")["at"], json!([3, 15]), "the parameter is declared by the fired text");
     assert_eq!(state.get("heldTypes"), None, "{state}");
 }
+
+// ── a resume checks only the code that can still run ──
+
+/// Each run parks under a catalog in which a stage is `a` or `b`, and
+/// resumes under one in which it is `b` or `c`: a line that writes `a`, or
+/// hands an old stage on, no longer checks.
+mod relaxed {
+    use super::*;
+
+    const OLD: &str = r#"["a", "b"]"#;
+    const NEW: &str = r#"["b", "c"]"#;
+
+    /// The world's catalog with a `Stage` on a monster, a note and a ticket,
+    /// and a plugin `grade` that takes one, each one of `options`.
+    fn staged(options: &str) -> String {
+        let stage = format!(r#"{{ "kind": "enum", "options": {options} }}"#);
+        let replaced = [
+            (r#""Monster": { "properties": { "Name": "text","#.to_string(), format!(r#""Monster": {{ "properties": {{ "Stage": {stage}, "Name": "text","#)),
+            (r#""Note": { "fields": { "Title": "text","#.to_string(), format!(r#""Note": {{ "fields": {{ "Stage": {stage}, "Title": "text","#)),
+            (r#""Ticket": { "fields": { "Subject": "text" }"#.to_string(), format!(r#""Ticket": {{ "fields": {{ "Subject": "text", "Stage": {stage} }}"#)),
+            (
+                r#""plugins": {"#.to_string(),
+                format!(r#""plugins": {{ "grade": {{ "args": ["q"], "requiredArgs": ["q"], "argTypes": {{ "q": {stage} }}, "priced": false, "output": {{ "kind": "value", "type": "text" }} }},"#),
+            ),
+        ];
+        replaced.into_iter().fold(CATALOG.to_string(), |catalog, (from, to)| {
+            assert!(catalog.contains(&from), "{from}");
+            catalog.replacen(&from, &to, 1)
+        })
+    }
+
+    fn staged_input(source: &str, options: &str, libraries: &[(&str, &str)]) -> RunInput {
+        let mut catalog: Json = serde_json::from_str(&staged(options)).unwrap();
+        if !libraries.is_empty() {
+            catalog["files"] = libraries.iter().map(|(path, text)| (path.to_string(), json!({ "source": text }))).collect::<serde_json::Map<_, _>>().into();
+        }
+        let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("Slayer", Data::text("Ada")), ("Stage", Data::text("a"))]))
+            .of_type("monster.slain")
+            .about("Monster", "m1");
+        RunInput::new(source, event, NOW).function("m").catalog(Catalog::from_json(&catalog.to_string()).unwrap())
+    }
+
+    /// A stage plugin's answer.
+    struct Graded;
+
+    impl Modules for Graded {
+        fn invoke(&mut self, _call: PluginCall) -> HostFuture<PluginReply> {
+            ready(Ok(PluginReply { text: Some("graded".into()), ..PluginReply::default() }))
+        }
+    }
+
+    /// The run of `source` parked under the old stages, its state, then
+    /// resumed under the new.
+    struct Resumed {
+        state: ParkedState,
+        outcome: Outcome,
+        world: World,
+    }
+
+    fn park(source: &str, libraries: &[(&str, &str)]) -> (ParkedState, World, Parks) {
+        let old = staged_input(source, OLD, libraries);
+        let problems: Vec<Problem> = check(source, &old.catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+        assert_eq!(problems, vec![], "the program checks under the old stages");
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut Graded), &old)).unwrap();
+        assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+        let state = parks.timers.remove(0).state;
+        (state, world, parks)
+    }
+
+    fn resume_new(source: &str, libraries: &[(&str, &str)], state: &ParkedState, world: &mut World, parks: &mut Parks, dry_run: bool) -> Outcome {
+        let mut new = staged_input(source, NEW, libraries);
+        new.dry_run = dry_run;
+        block_on(resume(&mut Hosts::new().adapters(world).store(parks).modules(&mut Graded), &new, state, Wake::Timer)).unwrap()
+    }
+
+    fn resumed(source: &str) -> Resumed {
+        resumed_with(source, &[], |state| state)
+    }
+
+    /// As `resumed`, the state changed by `edit` before the resume.
+    fn resumed_with(source: &str, libraries: &[(&str, &str)], edit: impl FnOnce(Json) -> Json) -> Resumed {
+        let (state, mut world, mut parks) = park(source, libraries);
+        let state = ParkedState(wire(edit(plain(&state))));
+        let outcome = resume_new(source, libraries, &state, &mut world, &mut parks, false);
+        Resumed { state, outcome, world }
+    }
+
+    /// The refusal of a resume that failed its check.
+    fn refusal(outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Failed(failure) if failure.code.as_deref() == Some("MOVENG_CHECK") => failure.message.clone(),
+            other => panic!("not refused by its check: {other:?}"),
+        }
+    }
+
+    fn went_on(outcome: &Outcome) {
+        assert!(matches!(outcome, Outcome::Finished(_) | Outcome::Parked(_)), "{outcome:?}");
+    }
+
+    /// The log lines a run writes.
+    #[derive(Default)]
+    struct Logged(Vec<LogLine>);
+
+    impl Trace for Logged {
+        fn append(&mut self, _entries: Vec<Data>) -> HostFuture<()> {
+            ready(Ok(()))
+        }
+        fn log(&mut self, line: LogLine) -> HostFuture<()> {
+            self.0.push(line);
+            ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn a_broken_line_already_passed_does_not_refuse_the_resume() {
+        let source = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"second\" }\n");
+        let Resumed { state, outcome, world } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "second"]);
+        // The log says what the check forgave.
+        let (_, mut world, mut parks) = park(&source, &[]);
+        let mut logged = Logged::default();
+        let new = staged_input(&source, NEW, &[]);
+        went_on(&block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).trace(&mut logged), &new, &state, Wake::Timer)).unwrap());
+        let forgiven: Vec<&Json> = logged.0.iter().filter(|line| line.message.contains("forgave")).map(|line| &line.fields["forgiven"]).collect();
+        assert_eq!(forgiven, vec![&json!([{ "code": "MOV_ENUM_UNKNOWN_VALUE", "line": 4 }])], "{:?}", logged.0.iter().map(|l| &l.message).collect::<Vec<_>>());
+        // A rehearsal of the same resume checks the same.
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        went_on(&resume_new(&source, &[], &state, &mut world, &mut parks, true));
+    }
+
+    /// `s` was read under the old stages, so it holds `a` or `b`, which
+    /// `pick` takes; read afresh, it would be `b` or `c`, which it does not.
+    /// (A held value's old type can only refuse where the code it meets
+    /// can run again, as `a_function_called_twice_…` shows: a line the run
+    /// has passed checked against the same text when it parked.)
+    #[test]
+    fn a_held_value_keeps_its_old_type_for_a_later_call() {
+        let functions = "type S = <\"a\" | \"b\">\nfunction pick(x: <S>) {\n  return x\n}\n";
+        let source = movement_with(functions, "  s = monster.Stage\n  await sleep(1h)\n  p = pick(s)\n  write game-[:notes]-> { Title: p }\n");
+        let Resumed { outcome, .. } = resumed_with(&source, &[], |mut state| {
+            state.as_object_mut().unwrap().remove("heldTypes");
+            state
+        });
+        let refused = refusal(&outcome);
+        assert!(refused.contains("MOV_CALL_ARG_TYPE (line 10)"), "the whole text check reads s afresh: {refused}");
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["a"]);
+    }
+
+    #[test]
+    fn a_broken_line_still_ahead_refuses_the_resume() {
+        let source = movement("", "  await sleep(1h)\n  write game-[:notes]-> { Title: \"later\", Stage: \"a\" }\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 5)"), "{refused}");
+    }
+
+    const HELPER: &str = "function helper() {\n  write game-[:notes]-> { Title: \"helped\", Stage: \"a\" }\n}\n";
+
+    #[test]
+    fn a_broken_helper_called_only_before_the_wait_does_not_refuse() {
+        let source = movement_with(HELPER, "  helper()\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"after\" }\n");
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["helped", "after"]);
+    }
+
+    #[test]
+    fn a_broken_helper_called_again_after_the_wait_refuses() {
+        let source = movement_with(HELPER, "  helper()\n  await sleep(1h)\n  helper()\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+    }
+
+    /// `f` parks in its first call; its second call reads the stage afresh,
+    /// so `v` may be `c` there, which `pick` does not take.
+    #[test]
+    fn a_function_called_twice_checks_the_second_calls_fresh_values() {
+        let functions = "type S = <\"a\" | \"b\">\nfunction pick(x: <S>) {\n  return x\n}\nfunction f(mo: <game-[:Monster]->>) {\n  v = mo.Stage\n  await sleep(1h)\n  return pick(v)\n}\n";
+        let source = movement_with(functions, "  one = f(monster)\n  two = f(monster)\n  write game-[:notes]-> { Title: \"${one}${two}\" }\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("(line 10)"), "pick(v), v a or b or c: {refused}");
+    }
+
+    const TICKET: &str = "  t = write game-[:tickets]-> { Subject: \"s\", Stage: \"a\" }\n  await sleep(1h)\n";
+
+    #[test]
+    fn a_held_record_whose_line_broke_refuses_when_later_code_names_it() {
+        let source = movement("", &format!("{TICKET}  write game-[:notes]-> {{ Title: t.Subject }}\n"));
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("(line 4)"), "the line that made the ticket: {refused}");
+    }
+
+    #[test]
+    fn a_held_record_whose_line_broke_resumes_when_nothing_names_it() {
+        let source = movement("", &format!("{TICKET}  write game-[:notes]-> {{ Title: \"done\" }}\n"));
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["done"]);
+    }
+
+    /// The closure is written in a past line, and nothing after the wait
+    /// names it; the run still holds it, so its body is checked.
+    #[test]
+    fn an_error_inside_a_held_closure_refuses() {
+        let source = movement("", "  g = (x: <text>) => {\n    write game-[:notes]-> { Title: x, Stage: \"a\" }\n  }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"done\" }\n");
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 5)"), "{refused}");
+    }
+
+    const PASSED: &str = "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  d = { a: monster, b: 1 }\n  await sleep(1h)\n";
+
+    #[test]
+    fn a_state_without_saved_types_gets_the_whole_text_check() {
+        let source = movement("", "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"second\" }\n");
+        let Resumed { outcome, .. } = resumed_with(&source, &[], |mut state| {
+            state.as_object_mut().unwrap().remove("heldTypes").expect("the park saved its types");
+            state
+        });
+        let refused = refusal(&outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+        assert!(!refused.contains("the whole text was checked"), "{refused}");
+    }
+
+    #[test]
+    fn a_held_value_with_no_saved_type_that_later_code_names_gets_the_whole_text_check() {
+        let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"${{d.b}}\" }}\n"));
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 4)"), "{refused}");
+    }
+
+    #[test]
+    fn a_held_value_with_no_saved_type_that_nothing_names_does_not() {
+        let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"second\" }}\n"));
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "second"]);
+    }
+
+    #[test]
+    fn a_refusal_over_an_unsaved_type_names_the_value() {
+        let source = movement("", &format!("{PASSED}  write game-[:notes]-> {{ Title: \"${{d.b}}\" }}\n"));
+        let refused = refusal(&resumed(&source).outcome);
+        assert!(refused.contains("the whole text was checked, because the run holds `d` and its type could not be saved"), "{refused}");
+    }
+
+    #[test]
+    fn a_race_arm_resumes_past_a_broken_earlier_line() {
+        let body = "  write game-[:notes]-> { Title: \"first\", Stage: \"a\" }\n  r = race(\n    () => {\n      await sleep(1m)\n      return \"slept\"\n    },\n    () => {\n      await sleep(1h)\n      return \"later\"\n    },\n  )\n  write game-[:notes]-> { Title: \"${coalesce(r[0], \"-\")}\" }\n";
+        let source = movement("", body);
+        let Resumed { outcome, world, .. } = resumed(&source);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["first", "slept"]);
+    }
+
+    const LIBRARY: &str = "import { grade } from plugins\nexport function slow() {\n  g = grade(\"a\")\n  await sleep(1h)\n  return \"done\"\n}\n";
+
+    #[test]
+    fn a_run_parked_in_a_library_function_resumes_past_a_broken_library_line() {
+        let source = "import { world } from adapters\nimport { slow } from \"lib/slow\"\ngame = connect world\nfunction m(monster: <game-[:Monster]->>) {\n  r = slow()\n  write game-[:notes]-> { Title: r }\n}\nlisten to game-[:Monster]-> fire m\n";
+        let libraries = [("lib/slow", LIBRARY)];
+        // The library's line checks no longer: the whole text check refuses it.
+        let Resumed { outcome, .. } = resumed_with(source, &libraries, |mut state| {
+            state.as_object_mut().unwrap().remove("heldTypes");
+            state
+        });
+        refusal(&outcome);
+        let Resumed { outcome, world, .. } = resumed_with(source, &libraries, |state| state);
+        went_on(&outcome);
+        assert_eq!(titles(&world), vec!["done"]);
+    }
+}
