@@ -438,7 +438,17 @@ async fn record_shapes(account: &Account<'_>, fake_paths: &[String]) -> Result<(
         let seen = seen_text(&exchanges);
         return Err(Stop::Module(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status)));
     }
+    completed_against_the_real_system(&result, tool)?;
     Ok((answers, count))
+}
+
+/// Shapes are kept only from a read that completed: a failed one may hold answers the module could not read.
+fn completed_against_the_real_system(result: &compare::RunResult, tool: &Tool) -> Result<(), Stop> {
+    if result.status == "completed" {
+        return Ok(());
+    }
+    let error = tool.detail(result.error.as_deref().unwrap_or("no error was given"));
+    Err(Stop::Module(format!("the read program {} against the real system, so no shapes were written: {error}", result.status)))
 }
 
 /// A path can hold a name from the person's account, so live mode says how many requests, never where.
@@ -667,6 +677,16 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&root);
             })
             .await;
+    }
+
+    #[test]
+    fn live_mode_writes_no_shapes_from_a_run_that_failed() {
+        let tool = Tool::of(std::path::PathBuf::from("/nonexistent/lf"), std::env::temp_dir().join(format!("lf-kit-none-{}", uuid::Uuid::new_v4()))).withholding_output();
+        let failed = compare::RunResult { status: "failed".into(), error: Some("Pipeline Tracker has no field Stage".into()), ..compare::tests::run_returning("null") };
+        let Err(Stop::Module(said)) = completed_against_the_real_system(&failed, &tool) else { panic!("a failed live run was kept") };
+        assert!(said.starts_with("the read program failed against the real system, so no shapes were written: "), "{said}");
+        assert!(!said.contains("Pipeline Tracker"), "{said}");
+        assert!(completed_against_the_real_system(&compare::tests::run_returning("null"), &tool).is_ok());
     }
 
     #[cfg(unix)]

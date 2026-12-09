@@ -2388,6 +2388,7 @@ Later runs of `modules test` hold the fake to those shapes when the module decla
 - It asks for the credential on your terminal, and keeps it in a temporary folder that is removed when the command ends. It keeps no value of an answer, and shows none of what the real system said.
 - `--vendor-url <url>` says where the real system is. The kit uses it whenever it is given. Without it, the kit uses the first host of `lf.reaches`, and refuses to start when that is a pattern with `*`.
 - `--connect-with <text>` says what your account connects with, for a module that declares `connectWith`. The declared text names something only the fake has, such as its base, so the command refuses to start without yours: `--connect-with '{ base: "My base" }'`.
+- It writes the file only when the read program completed. A read that failed writes nothing, and the error says what failed, without what the real system said.
 - It writes no `kit-report.json`.
 
 ## Changes
