@@ -814,6 +814,27 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    /// The old `Number.round(x, places)` ignored its places; the rewrite
+    /// uses them, so it waits for `--all`, and the pin with it.
+    #[test]
+    fn a_round_with_places_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let rounded = |call: &str| format!("function go(n: <number>) {{\n  price = {call}\n  return price\n}}\n");
+        let source = rounded("Number.round(n, 2)");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        assert_eq!(unasked.remaining.len(), 1, "{:?}", unasked.remaining);
+        assert!(unasked.remaining[0].message.ends_with("write `Number.toPrecision(n, 2)`"), "{}", unasked.remaining[0].message);
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, rounded("Number.toPrecision(n, 2)"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
+        // One argument is today's call: nothing to do.
+        let one = rounded("Number.round(n)");
+        assert_eq!(upgrade_source(&one, &catalog, false, "0.16.5").source, one);
+    }
+
     /// `List.avg` was typed always present though an empty list answered
     /// absent; `Number.average` says so, so the upgraded call can no longer
     /// feed arithmetic unguarded, and the pin waits for the author.

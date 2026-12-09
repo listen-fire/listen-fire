@@ -207,7 +207,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("UPPER", [p("text", T::Text)], R::Text, "text in upper case"),
     b!("LENGTH", [p("value", T::TextOrList)], R::Number, "a text's characters, or a list's members, counted"),
     b!("ABS", [p("number", T::Number)], R::Number, "a number without its sign"),
-    b!("ROUND", [p("number", T::Number), opt("places", T::Number)], R::Number, "a number rounded to a whole one"),
+    b!("ROUND", [p("number", T::Number)], R::Number, "a number rounded to a whole one"),
     b!("FLOOR", [p("number", T::Number)], R::Number, "a number rounded down"),
     b!("CEIL", [p("number", T::Number)], R::Number, "a number rounded up"),
     b!("TOSTRING", [p("value", T::Scalar)], R::Text, "a value written as text"),
@@ -274,6 +274,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("NUMBER.AVERAGE", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the mean of a list of numbers — NUMBER.AVERAGE([1, 2]) is 1.5; an empty list is absent", family),
     b!("NUMBER.SMALLEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the smallest of a list of numbers — NUMBER.SMALLEST([3, 1, 2]) is 1; an empty list is absent", family),
     b!("NUMBER.LARGEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the largest of a list of numbers — NUMBER.LARGEST([3, 1, 2]) is 3; an empty list is absent", family),
+    b!("NUMBER.TO_PRECISION", [p("number", T::Number), p("places", T::Number)], R::Number, "a number rounded to a number of decimal places — NUMBER.TO_PRECISION(2.345, 2) is 2.35; a negative number of places rounds to tens, hundreds and so on", family),
     b!("NUMBER.FORMAT", [p("number", T::Number), p("style", T::Text)], R::MaybeAbsentText, "a number written out — \"compact\" abbreviates with K/M/B/T (NUMBER.FORMAT(1200000, \"compact\") is \"1.2M\"); \"grouped\" adds thousands separators (NUMBER.FORMAT(1200000, \"grouped\") is \"1,200,000\")", family),
 ];
 

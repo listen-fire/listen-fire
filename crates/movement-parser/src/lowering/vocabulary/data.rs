@@ -106,6 +106,7 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "AVERAGE", id: "number.average", signature: "NUMBER.AVERAGE(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "SMALLEST", id: "number.smallest", signature: "NUMBER.SMALLEST(list)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "LARGEST", id: "number.largest", signature: "NUMBER.LARGEST(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "TO_PRECISION", id: "number.to_precision", signature: "NUMBER.TO_PRECISION(number, places)", arity: Arity { min: 2, max: 2 } },
             ],
         },
         Family {

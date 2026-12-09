@@ -74,7 +74,8 @@
         { "name": "SUM", "params": ["list"] },
         { "name": "AVERAGE", "params": ["list"] },
         { "name": "SMALLEST", "params": ["list"] },
-        { "name": "LARGEST", "params": ["list"] }
+        { "name": "LARGEST", "params": ["list"] },
+        { "name": "TO_PRECISION", "params": ["number", "places"] }
       ]
     },
     {

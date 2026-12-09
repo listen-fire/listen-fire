@@ -35,6 +35,10 @@ pub enum Shape {
     NullTest,
     /// No current-spelling call: `AT(xs, i)` is `xs[i]`.
     Index,
+    /// `Number.round(x)` takes one number; the second argument the old call
+    /// was given was never used, and is refused with the call that keeps it
+    /// (`Number.toPrecision(x, places)`).
+    RoundWhole,
     /// `exists` takes a walk, a name or a field read off one; `EXISTS(value)` of anything else is `value != null`.
     ExistsWalk,
 }
@@ -287,7 +291,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("TEXT.SERIALISE", "Json.stringify", JsonStringify),
     // Number
     row("ABS", "Number.abs", Same),
-    row("ROUND", "Number.round", Same),
+    row("ROUND", "Number.round", RoundWhole),
     row("FLOOR", "Number.floor", Same),
     row("CEIL", "Number.ceil", Same),
     row("NUMBER", "Number.parse", Same),
@@ -297,6 +301,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER.AVERAGE", "Number.average", Same),
     row("NUMBER.SMALLEST", "Number.smallest", Same),
     row("NUMBER.LARGEST", "Number.largest", Same),
+    row("NUMBER.TO_PRECISION", "Number.toPrecision", Same),
     // Date, DateTime
     row("DATE", "Date.from", Same),
     row("DATE.PARSE", "Date.parse", Same),

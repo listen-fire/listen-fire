@@ -46,7 +46,7 @@ pub fn is_builtin(name: &str) -> bool {
     is_flat_builtin(name) || NAMESPACED.contains(&folded.as_str()) || folded == "error"
 }
 
-pub const NAMESPACED: [&str; 28] = [
+pub const NAMESPACED: [&str; 29] = [
     "currency.get_number_from_figure",
     "currency.get_code_from_figure",
     "currency.format_figure",
@@ -71,6 +71,7 @@ pub const NAMESPACED: [&str; 28] = [
     "number.average",
     "number.smallest",
     "number.largest",
+    "number.to_precision",
     "list.distinct",
     "dict.keys",
     "dict.values",
@@ -187,10 +188,36 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "number.average" => Ok(number_fold(NumberFold::Average, &a)),
         "number.smallest" => Ok(number_fold(NumberFold::Smallest, &a)),
         "number.largest" => Ok(number_fold(NumberFold::Largest, &a)),
+        "number.to_precision" => Ok(to_precision(&a, &b)),
         "list.distinct" => list_distinct(&a),
         "dict.keys" | "dict.values" | "dict.entries" => dict_view(id, &a),
         other => Err(EvalError::engine("MOVENG_RUNTIME", format!("unknown built-in function: {other}"))),
     }
+}
+
+/// `Number.toPrecision(x, places)`, Gleam's `float.to_precision`: the number
+/// times ten to the places, rounded half away from zero, divided back (a
+/// negative `places` divides first and multiplies after). So 1.005 to two
+/// places is 1, as the binary value is below 1.005. `x` is read as
+/// `Number.round` reads it; a `places` that is no finite number, or an `x`
+/// that is absent or reads as no number, is absent.
+fn to_precision(x: &Js, places: &Js) -> Js {
+    if x.is_nullish() {
+        return Js::Null;
+    }
+    let (x, places) = (x.to_number(), places.to_number());
+    if x.is_nan() || !places.is_finite() {
+        return Js::Null;
+    }
+    let places = places.trunc();
+    let answer = if places >= 0.0 {
+        let scale = 10f64.powf(places);
+        (x * scale).round() / scale
+    } else {
+        let scale = 10f64.powf(-places);
+        (x / scale).round() * scale
+    };
+    if answer.is_nan() { Js::Null } else { Js::Number(answer) }
 }
 
 // ── NUMBER folds ─────────────────────────────────────────────────────────────
@@ -1154,6 +1181,42 @@ mod tests {
         same(call("number.average", vec![Js::Number(5.0)]), Js::Number(5.0));
         same(call("number.sum", vec![Js::Null]), Js::Number(0.0));
         same(call("number.largest", vec![Js::Undefined]), Js::Null);
+    }
+
+    /// Gleam's `float.to_precision`: multiply, round half away from zero,
+    /// divide; a negative `places` rounds to tens, hundreds and so on.
+    #[test]
+    fn to_precision_is_gleams() {
+        let at = |x: f64, p: f64| call("number.to_precision", vec![Js::Number(x), Js::Number(p)]);
+        same(at(2.345, 2.0), Js::Number(2.35));
+        // The binary value of 1.005 is below 1.005, so Gleam answers 1 too.
+        same(at(1.005, 2.0), Js::Number(1.0));
+        same(at(0.125, 2.0), Js::Number(0.13));
+        same(at(-2.345, 2.0), Js::Number(-2.35));
+        same(at(1234.5, 0.0), Js::Number(1235.0));
+        same(at(1234.0, -2.0), Js::Number(1200.0));
+        // Places are truncated toward zero.
+        same(at(2.5, 1.9), Js::Number(2.5));
+        for places in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            same(at(2.5, places), Js::Null);
+        }
+        same(call("number.to_precision", vec![Js::Number(2.5)]), Js::Null);
+    }
+
+    /// `x` is read as `Number.round` reads it (and so as `+` does); a
+    /// reading that is no number is absent.
+    #[test]
+    fn to_precision_reads_its_number_as_round_does() {
+        let record = Js::object(crate::js::JsObject::new());
+        for x in [s("5"), Js::Bool(true), Js::Bool(false), s(" 2.5 "), s("a"), record, s("")] {
+            let rounded = call("round", vec![x.clone()]);
+            let expected = match rounded {
+                Js::Number(n) if n.is_nan() => Js::Null,
+                other => other,
+            };
+            same(call("number.to_precision", vec![x.clone(), Js::Number(0.0)]), expected);
+        }
+        same(call("number.to_precision", vec![Js::Null, Js::Number(0.0)]), Js::Null);
     }
 
     #[test]

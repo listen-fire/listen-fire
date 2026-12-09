@@ -17,7 +17,7 @@ const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":false,"constructionArgs"
   "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
 },"credentials":{},"plugins":{}}"#;
 
-const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>) {\n";
+const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>) {\n";
 
 fn source(body: &str) -> String {
     format!("{HEAD}{body}\n  return 1\n}}\n")
@@ -394,9 +394,15 @@ fn every_remedy_printed_checks_clean() {
             }
         }
     }
+    // The call `Number.round(x, places)` is refused with, as written.
+    let message = refused("  s = Number.round(n * 3, 2)").message;
+    let remedy = message.rsplit_once('`').and_then(|(rest, _)| rest.rsplit_once('`')).map(|(_, code)| code.to_string()).unwrap();
+    assert_eq!(remedy, "Number.toPrecision(n * 3, 2)");
+    assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{message}");
+    tried += 1;
     // Each of the eight new folds over `ys`, `["a"]` and `j.items`, and the
-    // retired sum and average over the first two.
-    assert_eq!(tried, 28, "every remedy of text and of unknown members");
+    // retired sum and average over the first two, and the round's.
+    assert_eq!(tried, 29, "every remedy of text and of unknown members, and of a round with places");
 }
 
 #[test]
@@ -562,4 +568,47 @@ fn a_date_min_is_respelled_only_with_all() {
         let walk = refused(&format!("  s = co-[o:Orders WHERE {old}(o.Dates) != null]->"));
         assert_eq!(walk.fix.as_ref().unwrap()["edits"][0]["text"], date);
     }
+}
+
+#[test]
+fn round_takes_one_number() {
+    assert_eq!(errors("  s = Number.round(2.5)"), vec![]);
+    assert_eq!(errors("  s = Number.round(n)"), vec![]);
+    assert_eq!(errors("  s = Number.toPrecision(n, 2)"), vec![]);
+    assert_eq!(type_of("  s = Number.toPrecision(n, 2)", "s"), "number");
+    assert_eq!(codes("  s = Number.toPrecision(t, 2)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  s = Number.toPrecision(n, t)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  s = Number.toPrecision(n)"), vec!["MOV_EXPR_PARSE"]);
+}
+
+#[test]
+fn a_round_with_places_is_refused_with_the_call_that_keeps_them() {
+    let unsafe_fix = |d: &Diagnostic| d.fix.as_ref().unwrap().get("safe").is_none_or(|s| s == false);
+    let sentence = |x: &str, places: &str| {
+        format!("Number.round takes one number and answers a whole number, and the places it was given were never used: to keep {places} decimal places write `Number.toPrecision({x}, {places})`")
+    };
+    let body = "  s = Number.round(n, 2)";
+    let d = refused(body);
+    assert_eq!(d.message, sentence("n", "2"));
+    assert!(unsafe_fix(&d));
+    assert_eq!(applied(body, &d), "  s = Number.toPrecision(n, 2)");
+    assert_eq!(errors(body).iter().map(|(code, _)| *code).collect::<Vec<_>>(), vec!["MOV_V5_SPELLING"], "no second error for the second argument");
+    // Inside walk brackets, as outside.
+    let walk = "  s = co-[o:Orders WHERE Number.round(o.Amount, 1) > 3]->";
+    let d = refused(walk);
+    assert_eq!(d.message, sentence("o.Amount", "1"));
+    assert!(unsafe_fix(&d));
+    assert_eq!(applied(walk, &d), "  s = co-[o:Orders WHERE Number.toPrecision(o.Amount, 1) > 3]->");
+    // The walk word the older language wrote, and the older call.
+    for call in ["ROUND(o.Amount, 1)", "round(o.Amount, 1)"] {
+        let walk = format!("  s = co-[o:Orders WHERE {call} > 3]->");
+        let d = refused(&walk);
+        assert_eq!(d.message, sentence("o.Amount", "1"), "{call}");
+        assert_eq!(applied(&walk, &d), "  s = co-[o:Orders WHERE Number.toPrecision(o.Amount, 1) > 3]->");
+    }
+    let d = refused("  s = ROUND(n, 2)");
+    assert_eq!(d.message, sentence("n", "2"));
+    assert_eq!(applied("  s = ROUND(n, 2)", &d), "  s = Number.toPrecision(n, 2)");
+    // One argument keeps no finding where it is written well.
+    assert_eq!(errors("  s = co-[o:Orders WHERE Number.round(o.Amount) > 3]->"), vec![]);
 }
