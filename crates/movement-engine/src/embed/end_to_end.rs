@@ -3462,6 +3462,18 @@ mod relaxed {
         }
     }
 
+    /// A refusal's codes (`MOVENG_CHECK`'s lines, each its first word), or
+    /// `runs` for a resume that went on.
+    pub(super) fn refusal_or_runs(outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Finished(_) | Outcome::Parked(_) => "runs".into(),
+            Outcome::Failed(failure) if failure.code.as_deref() == Some("MOVENG_CHECK") => {
+                failure.message.lines().skip(1).filter_map(|line| line.split_whitespace().next()).collect::<Vec<_>>().join(" ")
+            }
+            other => format!("{other:?}"),
+        }
+    }
+
     fn went_on(outcome: &Outcome) {
         assert!(matches!(outcome, Outcome::Finished(_) | Outcome::Parked(_)), "{outcome:?}");
     }
@@ -3747,6 +3759,65 @@ mod relaxed {
         went_on(&block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut Graded).trace(&mut logged), &new, &state, Wake::Timer)).unwrap());
         let forgiven: Vec<&Json> = logged.0.iter().filter(|line| line.message.contains("forgave")).flat_map(|line| line.fields["forgiven"].as_array().unwrap()).collect();
         assert_eq!(forgiven, vec![&json!({ "code": "MOV_ENUM_UNKNOWN_VALUE", "file": "lib/slow", "line": 3 })], "{:?}", logged.0);
+    }
+}
+
+/// A12 (settle the scope, no change): `due` is read off the monster while
+/// its `CloseDate` is text; the run waits; the system now says it is a date.
+/// Each construct after the wait meets `due` (saved as text) beside the
+/// fresh date. The whole text check types `due` afresh (a date); the relaxed
+/// check keeps the type it was saved with (text). Each row: what each check
+/// answers, as a refusal's code or `runs`.
+mod held_type_scope {
+    use super::relaxed::refusal_or_runs;
+    use super::*;
+
+    fn catalog(close_date: &str) -> Catalog {
+        let from = r#""Monster": { "properties": { "Name": "text","#;
+        assert!(CATALOG.contains(from));
+        Catalog::from_json(&CATALOG.replacen(from, &format!(r#""Monster": {{ "properties": {{ "CloseDate": "{close_date}", "Name": "text","#), 1)).unwrap()
+    }
+
+    fn input(source: &str, close_date: &str) -> RunInput {
+        let value = if close_date == "number" { Data::Number(5.0) } else { Data::text("2026-01-01") };
+        let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("CloseDate", value)])).of_type("monster.slain").about("Monster", "m1");
+        RunInput::new(source, event, NOW).function("m").catalog(catalog(close_date))
+    }
+
+    /// The outcome of the resume under the date catalog, with the state as
+    /// saved (`relaxed`) or with its types taken away (the whole text check).
+    fn resumed(source: &str, old: &str, relaxed: bool) -> String {
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(source, old))).unwrap();
+        assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+        let mut state = plain(&parks.timers.remove(0).state);
+        if !relaxed {
+            state.as_object_mut().unwrap().remove("heldTypes").expect("the park saved its types");
+        }
+        let outcome = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(source, "date"), &ParkedState(wire(state)), Wake::Timer)).unwrap();
+        refusal_or_runs(&outcome)
+    }
+
+    const ROWS: &[(&str, &str, &str, &str, &str, &str)] = &[
+        // (construct, `CloseDate` when the run parked, the code after the
+        // wait, functions, whole, relaxed). Arithmetic on text is refused
+        // before any park, so its row parks with a number.
+        ("equality", "text", "  if (monster.CloseDate != due) {\n    write game-[:notes]-> { Title: \"changed\" }\n  }\n", "", "runs", "MOV_COMPARE_TYPE_MISMATCH"),
+        ("ordered comparison", "text", "  if (monster.CloseDate < due) {\n    write game-[:notes]-> { Title: \"earlier\" }\n  }\n", "", "runs", "MOV_COMPARE_TYPE_MISMATCH"),
+        ("arithmetic", "number", "  later = due + 1\n", "", "MOV_ARITH_NON_NUMERIC", "runs"),
+        ("arithmetic with the fresh value", "number", "  later = due + monster.CloseDate\n", "", "MOV_ARITH_NON_NUMERIC", "MOV_ARITH_NON_NUMERIC"),
+        ("a typed parameter", "number", "  d = takes(due)\n", "function takes(d: <number>) {\n  return d\n}\n", "MOV_CALL_ARG_TYPE", "runs"),
+    ];
+
+    #[test]
+    fn a_held_value_saved_under_an_older_field_type() {
+        let mut found = Vec::new();
+        for (construct, old, after, functions, _, _) in ROWS {
+            let source = movement_with(functions, &format!("  due = monster.CloseDate\n  await sleep(1h)\n{after}"));
+            found.push(format!("{construct}: whole {}, relaxed {}", resumed(&source, old, false), resumed(&source, old, true)));
+        }
+        let expected: Vec<String> = ROWS.iter().map(|(construct, _, _, _, whole, relaxed)| format!("{construct}: whole {whole}, relaxed {relaxed}")).collect();
+        assert_eq!(found, expected);
     }
 }
 
