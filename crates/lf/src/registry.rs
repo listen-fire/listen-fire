@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::http_out::{base64, hex, random_bytes, send, Answer, Outgoing};
-use crate::installed::{is_module_name, is_name_part, ModuleManifest, Refusal, Runs, shown};
+use crate::installed::{is_module_name, is_name_part, short, ModuleManifest, Refusal, Runs, shown};
 use crate::module_source::{digest_hex, is_this_machine, Address, Range};
 #[cfg(test)]
 use crate::module_source::{lf_address, pick, range_of};
@@ -135,7 +135,7 @@ pub fn sha256_of(bytes: &[u8]) -> String {
 }
 
 /// A tag as the OCI distribution spec allows one.
-fn is_tag(text: &str) -> bool {
+pub fn is_tag(text: &str) -> bool {
     let first = text.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
     first && text.len() <= 128 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
@@ -681,12 +681,6 @@ pub struct Tagged<'a> {
     pub image_manifest: &'a [u8],
 }
 
-/// `sha256:` and the first 12 hex characters, as a message names a blob.
-fn short(digest: &str) -> String {
-    let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
-    format!("sha256:{}", hex.chars().take(12).collect::<String>())
-}
-
 /// Reads a registry's tags, entries and files, and writes a module's blobs and manifest. It
 /// keeps, for its life, the `Authorization` each registry and repository accepted for reading
 /// and for writing, apart, and sends each to nowhere but that registry's origin.
@@ -801,7 +795,7 @@ impl Client {
         let Blob { at, digest, bytes } = blob;
         let deadline = Deadline::after(FILE_WITHIN);
         let ask = |url| Ask { at, url, reference: None, accept: None, access: Access::Push, most_answer_bytes: MOST_MANIFEST_BYTES, deadline };
-        let failed = |what: &str, answer: &Answer| push_failed(PushFailure { at, status: answer.status, what: &format!("{what} {}", short(digest)), body: &answer.body });
+        let failed = |what: &str, answer: &Answer| push_failed(PushFailure { at, status: answer.status, what: &format!("{what} sha256:{}", short(digest)), body: &answer.body });
 
         let check = Sending { method: "HEAD", authorization: None, content_type: None, body: &[] };
         let answer = self.write(Write { ask: ask(Client::v2(at, &format!("blobs/{digest}"))?), sending: check }).await?;

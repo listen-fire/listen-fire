@@ -88,6 +88,11 @@ impl Address {
     }
 }
 
+/// `LF_REGISTRY_BASE`, where `@lf/` names map; empty is unset.
+pub fn registry_base() -> Option<String> {
+    std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty())
+}
+
 /// `@lf/<name>` maps to `<base>/<name>` by rule: no list of modules is held anywhere.
 /// `base` is `LF_REGISTRY_BASE`, and is checked as any address is.
 pub fn lf_address(name: &str, base: Option<&str>) -> Result<Address, Refusal> {

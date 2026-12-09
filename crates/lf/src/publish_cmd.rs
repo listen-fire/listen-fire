@@ -13,9 +13,9 @@ use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
 use crate::installed::{escaped, is_module_name, short, shown, ModuleManifest, Refusal};
 use crate::json::Js;
-use crate::module_source::{lf_address, Address};
+use crate::module_source::{lf_address, registry_base, Address};
 use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, RpcError, Speaker};
-use crate::registry::{sha256_of, token_variable, Blob, Client, Reference, Tagged, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
+use crate::registry::{is_tag, sha256_of, token_variable, Blob, Client, Reference, Tagged, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
 
 /// A module's folder as its `package.json` states it.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,7 +60,7 @@ fn whole_number(answer: &Js, field: &str) -> Result<Option<u64>, Refusal> {
 impl Stated {
     /// The reason is the whole of the message: the row's `<path>` is not known here, so the caller words the refusal around it.
     /// It reads each field by its own type, so the result does not depend on the protocol standing having been checked first.
-        pub fn of_answer(answer: &Js) -> Result<Stated, Refusal> {
+    pub fn of_answer(answer: &Js) -> Result<Stated, Refusal> {
         let protocol = whole_number(answer, "protocolVersion")?.ok_or_else(|| missing_from_manifest("protocolVersion"))?;
         let protocol_minor = whole_number(answer, "protocolMinor")?.unwrap_or(0);
         let adapter_type = match answer.get("adapterType") {
@@ -175,8 +175,9 @@ async fn manifest_answer_within(starting: Starting<'_>, limit: Duration) -> Resu
 /// request, so its size is theirs to choose.
 const MOST_PACKAGE_BYTES: u64 = 1024 * 1024;
 
+/// The person's own argument, and the advice after it names it, so it is escaped but never cut.
 fn in_folder(folder: &Path) -> String {
-    shown(&folder.display().to_string())
+    escaped(&folder.display().to_string())
 }
 
 fn unreadable(folder: &Path, why: &str) -> Refusal {
@@ -294,7 +295,7 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
     };
     let version = given
         .ok_or_else(|| invalid_version(None))
-        .and_then(|v| semver::Version::parse(v).ok().filter(|parsed| parsed.build.is_empty()).ok_or_else(|| invalid_version(Some(v))))?;
+        .and_then(|v| semver::Version::parse(v).ok().filter(|parsed| parsed.build.is_empty() && is_tag(&parsed.to_string())).ok_or_else(|| invalid_version(Some(v))))?;
     let component = lf_text("component").ok_or_else(|| {
         refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json names no lf.component. This listen-fire publishes WebAssembly modules only.", in_folder(folder)))
     })?;
@@ -501,7 +502,7 @@ fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
 pub async fn publish(publishing: Publishing<'_>) -> Result<i32, String> {
     let Publishing { folder, to, dry_run, out } = publishing;
     let module = read_module_folder(folder)?;
-    let base = std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty());
+    let base = registry_base();
     let at = destination(Destination { name: &module.name, folder, to, base: base.as_deref() })?;
     let wasm = read_module_file(&module)?;
     let file = file_shown(&module);
@@ -816,6 +817,8 @@ mod tests {
             (Some(named("0.14.0", r#"{"component":"dist/m.wasm"}"#)), Some(8), "PUBLISH_NO_NAME", "package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": { \"name\": \"@lf/airtable\" }."),
             (Some(named("0.14", full)), Some(8), "PUBLISH_VERSION_INVALID", "package.json gives version \"0.14\", which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\"."),
             (Some(named("0.14.0+abc", full)), Some(8), "PUBLISH_VERSION_INVALID", "package.json gives version \"0.14.0+abc\","),
+            // A semantic version that is longer than a tag can be.
+            (Some(named(&format!("0.14.0-{}", "a".repeat(130)), full)), Some(8), "PUBLISH_VERSION_INVALID", "package.json gives version \"0.14.0-aaaa"),
             (Some(named("0.14.0", r#"{"name":"@lf/airtable"}"#)), None, "PUBLISH_NOT_A_COMPONENT", "package.json names no lf.component. This listen-fire publishes WebAssembly modules only."),
             (Some(named("0.14.0", full)), None, "PUBLISH_NOT_BUILT", "dist/m.wasm is not built. Build the module first (a module built with module-kit: pnpm build:component)."),
             (Some(named("0.14.0", full)), Some(too_large), "PUBLISH_TOO_LARGE", "dist/m.wasm is 67.1 MB. listen-fire add takes a module file of at most 67.1 MB."),
@@ -886,11 +889,12 @@ mod tests {
 
     #[test]
     fn a_folder_s_path_in_a_message_is_made_safe_to_print() {
-        let dir = Folder(std::env::temp_dir().join(format!("lf-publish-{}\u{1b}[31mred", uuid::Uuid::new_v4())));
+        // Longer than a value a registry chose may run: the folder is the person's own, and the advice names it whole.
+        let dir = Folder(std::env::temp_dir().join(format!("lf-publish-{}\u{1b}[31mred-{}", uuid::Uuid::new_v4(), "long".repeat(30))));
         std::fs::create_dir_all(&*dir).unwrap();
         let refusal = read_module_folder(&dir).unwrap_err();
         assert!(!refusal.message.contains('\u{1b}'), "{}", refusal.message);
-        assert_eq!(refusal.message, format!("{}/package.json cannot be read: it is not there.", shown(&dir.display().to_string())));
+        assert_eq!(refusal.message, format!("{}/package.json cannot be read: it is not there.", escaped(&dir.display().to_string())));
     }
 
     fn with_repository(repository: &str) -> Folder {

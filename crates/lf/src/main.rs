@@ -974,4 +974,22 @@ mod arg_tests {
             assert_eq!(parse(words).unwrap_err().split('"').nth(1), Some(if words.contains(&"--yes") { "--yes" } else { "--frozen" }), "{words:?}");
         }
     }
+
+    #[test]
+    fn to_and_dry_run_belong_to_modules_publish_alone() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cases: [(&[&str], &str); 6] = [
+            (&["modules", "show", "@lf/airtable", "--dry-run"], "--dry-run"),
+            (&["modules", "test", "@lf/airtable", "--to", "ghcr.io/acme/crm"], "--to"),
+            (&["connect", "@lf/airtable", "--dry-run"], "--dry-run"),
+            (&["connect", "@lf/airtable", "--to", "ghcr.io/acme/crm"], "--to"),
+            (&["credential", "list", "--dry-run"], "--dry-run"),
+            (&["credential", "list", "--to", "ghcr.io/acme/crm"], "--to"),
+        ];
+        for (words, flag) in cases {
+            let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            let answered = runtime.block_on(crate::credential_cmd::dispatch(&argv));
+            assert_eq!(answered, Some(Err(format!("unknown option \"{flag}\""))), "{words:?}");
+        }
+    }
 }

@@ -12,7 +12,7 @@ use semver::Version;
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
-use crate::module_source::{lf_address, pick, range_of, Address, Range};
+use crate::module_source::{lf_address, pick, range_of, registry_base, Address, Range};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
@@ -32,11 +32,6 @@ fn should_ask(terminal: bool, yes: bool) -> bool {
 
 fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
     writeln!(out, "{text}").map_err(|e| e.to_string())
-}
-
-/// `LF_REGISTRY_BASE`, where `@lf/` names map; empty is unset.
-fn registry_base() -> Option<String> {
-    std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty())
 }
 
 pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
