@@ -638,9 +638,12 @@ fn read_date_parts(value: &Js) -> Option<DateParts> {
             continue;
         }
         let rest = &c[end..];
+        // A `t` parts a date from its time as `T` does, but only before a
+        // time that reads (`2026-03-12t10:00`): before words it is no date.
+        let lower_t_time = || rest[0] == 't' && js_date::parse(&c.iter().collect::<String>()).is_some();
         let tail_ok = rest.is_empty()
             || (separator == '-'
-                && (rest[0] == 'T' || char::is_whitespace(rest[0]))
+                && (rest[0] == 'T' || char::is_whitespace(rest[0]) || lower_t_time())
                 && !rest[1..].iter().any(|&ch| matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')));
         if tail_ok {
             return valid_parts(y, m, d);
@@ -695,7 +698,11 @@ fn year_tail(c: &[char], at: usize) -> Option<i64> {
 
 /// `dateFormatIso`: any readable date, timestamp or epoch as an ISO
 /// instant, with its milliseconds. A text that starts as an ISO date-time
-/// is `new Date(text)`, read in the local zone when it names no offset.
+/// is read as the folds, sorts and comparisons read one (`js_date::parse`),
+/// UTC when it names no offset: the date and the time parted by `T`, `t` or
+/// one space, as RFC 3339 allows. A `T` or `t` before a time that does not
+/// read is no date; a space before one is text with a date in it, read as
+/// its date.
 fn date_format_iso(value: &Js) -> Option<(String, f64)> {
     let instant = |ms: f64| (js_date::to_iso_string(ms), ms);
     match value {
@@ -704,20 +711,31 @@ fn date_format_iso(value: &Js) -> Option<(String, f64)> {
         other => {
             let text = other.to_js_string();
             let s = js::trim(&text);
-            let b = s.as_bytes();
-            let looks_iso = b.len() > 10
-                && b[..4].iter().all(u8::is_ascii_digit)
-                && b[4] == b'-'
-                && b[5..7].iter().all(u8::is_ascii_digit)
-                && b[7] == b'-'
-                && b[8..10].iter().all(u8::is_ascii_digit)
-                && b[10] == b'T';
-            if looks_iso {
-                return js_date::parse(s).map(instant);
+            match date_time_separator(s) {
+                Some(b'T' | b't') => js_date::parse(s).map(instant),
+                Some(_) => js_date::parse(s).or_else(|| date_alone(s)).map(instant),
+                None => date_alone(s).map(instant),
             }
-            read_date_parts(&Js::str(s)).map(|p| instant(js_date::utc_midnight(p.y, p.m, p.d)))
         }
     }
+}
+
+/// The byte after a text's leading `YYYY-MM-DD` when it is one that may
+/// part the date from a time (`T`, `t` or a space).
+fn date_time_separator(s: &str) -> Option<u8> {
+    let b = s.as_bytes();
+    let dated = b.len() > 10
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit);
+    (dated && matches!(b[10], b'T' | b't' | b' ')).then(|| b[10])
+}
+
+/// Midnight UTC of the date a text reads as (`read_date_parts`).
+fn date_alone(s: &str) -> Option<f64> {
+    read_date_parts(&Js::str(s)).map(|p| js_date::utc_midnight(p.y, p.m, p.d))
 }
 
 pub fn coerce_to_datetime(value: &Js) -> Option<(String, f64)> {
@@ -1890,10 +1908,74 @@ mod tests {
     /// offset or none, with or without milliseconds.
     #[test]
     fn a_date_and_time_is_one_instant_to_every_reader() {
-        for t in ["2026-03-12T23:30:00-05:00", "2026-03-12T10:00:00.000Z", "2026-03-12T10:00:00Z", "2026-03-12T10:00", "2026-03-12T10:00:00.5+01:00", "1969-12-31T23:59:59.999Z"] {
+        for t in [
+            "2026-03-12T23:30:00-05:00",
+            "2026-03-12T10:00:00.000Z",
+            "2026-03-12T10:00:00Z",
+            "2026-03-12T10:00",
+            "2026-03-12T10:00:00.5+01:00",
+            "1969-12-31T23:59:59.999Z",
+            "2026-03-12 23:30:00-05:00",
+            "2026-03-12 10:00:00.5+01:00",
+            "2026-03-12 10:00",
+            "2026-03-12t10:00:30z",
+        ] {
             let read = coerce_to_datetime(&s(t)).map(|(_, ms)| ms);
             assert_eq!(read, crate::order_limit::member_instant(&s(t)), "{t}");
             assert!(read.is_some(), "{t}");
         }
+    }
+
+    /// A date and time is read alike whether a space, a `T` or a `t` parts
+    /// the date from the time (RFC 3339 allows each; Postgres writes the
+    /// space): by every reader of a date and time, and every reader of a
+    /// date takes the date written at its start. A text whose time does not
+    /// read (two spaces, a two digit offset, words) is what it was: its
+    /// date alone to the readers that read a date out of any text, and no
+    /// instant to the folds, sorts and comparisons.
+    #[test]
+    fn a_space_or_a_t_parts_a_date_from_its_time_for_every_reader() {
+        let shown = |v: Js| if v.is_nullish() { "-".to_string() } else { v.to_js_string() };
+        let instant = |t: &str| crate::order_limit::member_instant(&s(t)).map_or("-".to_string(), js_date::to_iso_string);
+        let at = |t: &str| apply_namespaced("datetime.at", &[s(t), s("07:00"), s("Europe/Berlin")], around()).map_or("fails".to_string(), shown);
+        let readings = |t: &str| {
+            [
+                shown(call("datetime.parse", vec![s(t)])),
+                shown(call("datetime.to_date", vec![s(t)])),
+                shown(call("datetime.format", vec![s(t), s("YYYY-MM-DD HH:mm")])),
+                shown(call("date.format_iso", vec![s(t)])),
+                shown(call("date.parse", vec![s(t)])),
+                shown(call("date.format", vec![s(t), s("YYYY-MM-DD HH:mm")])),
+                instant(t),
+                shown(call("date.days_between", vec![s("2026-03-10"), s(t)])),
+                at(t),
+            ]
+        };
+        let nine = ["2026-03-12T09:00:30.000Z", "2026-03-12", "2026-03-12 09:00", "2026-03-12T09:00:30.000Z", "2026-03-12", "2026-03-12 09:00", "2026-03-12T09:00:30.000Z", "2", "2026-03-12T06:00:00.000Z"];
+        let ten = ["2026-03-12T10:00:30.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:30.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:30.000Z", "2", "2026-03-12T06:00:00.000Z"];
+        let ten_sharp = ["2026-03-12T10:00:00.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:00.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:00.000Z", "2", "2026-03-12T06:00:00.000Z"];
+        let date_only = |instant: &'static str| ["2026-03-12T00:00:00.000Z", "2026-03-12", "2026-03-12 00:00", "2026-03-12T00:00:00.000Z", "2026-03-12", "2026-03-12 00:00", instant, "2", "2026-03-12T06:00:00.000Z"];
+        let table: [(&str, [&str; 9]); 11] = [
+            ("2026-03-12T10:00:30+01:00", nine),
+            ("2026-03-12 10:00:30+01:00", nine),
+            ("2026-03-12t10:00:30+01:00", nine),
+            ("2026-03-12 10:00:30", ten),
+            ("2026-03-12t10:00:30z", ten),
+            ("2026-03-12 10:00", ten_sharp),
+            ("2026-03-12", date_only("2026-03-12T00:00:00.000Z")),
+            ("2026-03-12 10:00:30.5+01", date_only("-")),
+            ("2026-03-12  10:00:30Z", date_only("-")),
+            ("2026-03-12 ", date_only("-")),
+            ("2026-03-12 garbage", date_only("-")),
+        ];
+        for (t, expected) in table {
+            assert_eq!(readings(t), expected.map(String::from), "{t:?}");
+        }
+        // What the `T` form did not read stays unread: a two digit offset is
+        // no date and time, and a `T` or `t` before words is no date.
+        assert_eq!(readings("2026-03-12T10:00:30.5+01")[..4], ["-", "-", "-", "-"]);
+        assert_eq!(readings("2026-03-12t10:00:30.5+01")[..7], ["-", "-", "-", "-", "-", "-", "-"]);
+        assert_eq!(readings("2026-03-12tgarbage")[..7], ["-", "-", "-", "-", "-", "-", "-"]);
+        assert_eq!(readings("2026-03-12Tgarbage")[..4], ["-", "-", "-", "-"]);
     }
 }

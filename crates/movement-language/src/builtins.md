@@ -477,15 +477,15 @@ win_end = DateTime.at(today, "07:00", "Europe/Berlin")
 
 ### DateTime.toIso
 
-`DateTime.toIso(value)` → absent when `value` may be absent or is text that reads as no date, otherwise any readable date or timestamp normalised to a full ISO 8601 UTC timestamp. A text with a time of day is read as ISO 8601 / RFC 3339 only (`2026-03-05T10:00`, `2026-03-05 10:00:30+01:00`); with no offset it is UTC.
+`DateTime.toIso(value)` → absent when `value` may be absent or is text that reads as no date, otherwise any readable date or timestamp normalised to a full ISO 8601 UTC timestamp. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`2026-03-05T10:00`, `2026-03-05 10:00:30+01:00`); with no offset it is UTC.
 
 ```
-iso = DateTime.toIso(m.Date)
+iso = DateTime.toIso("2026-03-05 10:00:30+01:00")   # "2026-03-05T09:00:30.000Z"
 ```
 
 ### DateTime.parse
 
-`DateTime.parse(text)` → `datetime | absent` — a written date and time read as an instant, written in UTC with milliseconds: `DateTime.parse("2026-03-12T10:00:00+01:00")` is `"2026-03-12T09:00:00.000Z"`. A text with a time of day is read as ISO 8601 / RFC 3339 only, and with no offset it is UTC; a date alone (any form `Date.parse` reads, such as `"12 March 2026"`) is midnight UTC. Unreadable text is absent.
+`DateTime.parse(text)` → `datetime | absent` — a written date and time read as an instant, written in UTC with milliseconds: `DateTime.parse("2026-03-12T10:00:00+01:00")` is `"2026-03-12T09:00:00.000Z"`. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`"2026-03-12 10:00:00+01:00"`, as Postgres writes one, is the same instant), and with no offset it is UTC; a date alone (any form `Date.parse` reads, such as `"12 March 2026"`) is midnight UTC. Unreadable text is absent.
 
 ```
 sent = DateTime.parse("2026-03-12T10:00:00+01:00")   # "2026-03-12T09:00:00.000Z"

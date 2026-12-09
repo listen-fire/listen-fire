@@ -13,7 +13,7 @@ fn catalog() -> Catalog {
         "adapters": { "shop": { "constructionArgs": [], "canFire": true, "schemas": { "": {
             "positions": {
                 "Customer": { "properties": { "Name": "text" }, "edges": { "Orders": { "target": "Order" } } },
-                "Order": { "properties": { "Amount": "number", "At": "datetime" }, "edges": {} },
+                "Order": { "properties": { "Amount": "number", "At": "datetime", "Seen": "datetime", "AtText": "text", "SeenText": "text" }, "edges": {} },
                 "Total": { "properties": { "Sum": "number", "Note": "text" }, "edges": {} }
             },
             "collections": { "Customer": { "target": "Customer", "readable": false, "listenable": true, "delivery": "connection" }, "Totals": { "target": "Total" } },
@@ -30,8 +30,18 @@ struct Shop {
     calls: Vec<(String, Data)>,
 }
 
+/// Each order was seen at 11:00 UTC on the 12th, written with a space as
+/// Postgres writes a timestamp; `AtText` and `SeenText` hold the same texts
+/// typed as text.
 fn order(id: &str, amount: f64, at: &str) -> Data {
-    let data = Data::map([("Amount", Data::Number(amount)), ("At", Data::text(at))]);
+    const SEEN: &str = "2026-03-12 11:00:00+00:00";
+    let data = Data::map([
+        ("Amount", Data::Number(amount)),
+        ("At", Data::text(at)),
+        ("Seen", Data::text(SEEN)),
+        ("AtText", Data::text(at)),
+        ("SeenText", Data::text(SEEN)),
+    ]);
     Data::map([(
         "position",
         Data::map([("recordType", Data::text("Order")), ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(id)), ("data", data)]))]),
@@ -108,7 +118,7 @@ fn example(heading: &str) -> (String, String, String) {
 
 #[test]
 fn every_example_the_reference_prints_answers_what_it_says() {
-    for heading in ["Number.toText", "Boolean.toText", "DateTime.parse", "DateTime.toDate", "DateTime.format"] {
+    for heading in ["Number.toText", "Boolean.toText", "DateTime.parse", "DateTime.toDate", "DateTime.format", "DateTime.toIso"] {
         let (code, name, answer) = example(heading);
         assert_eq!(noted(&format!("  {code}"), &format!("\"${{{name}}}\"")), Data::text(&answer), "{heading}: {code}");
     }
@@ -144,4 +154,19 @@ fn the_new_conversions_are_evaluated_in_walk_brackets() {
     assert_eq!(sum("DateTime.toDate(o.At) == Date.parse(\"2026-03-13\")"), Some(Data::Number(2.0)));
     assert_eq!(sum("DateTime.format(o.At, \"D\") == \"12\""), Some(Data::Number(1.0)));
     assert_eq!(sum("Boolean.toText(o.Amount > 1) == \"true\""), Some(Data::Number(2.0)));
+}
+
+/// A date and time written with a space is read with its time: by the
+/// conversions, and by a comparison, which orders two texts that both read
+/// as dates and times by their instants (not as text, where the space sorts
+/// before any `T`) whether the module typed them as date and times or as
+/// text. Only the order written on the 12th at 10:00 UTC was seen after it.
+#[test]
+fn a_date_and_time_written_with_a_space_keeps_its_time() {
+    let sum = |condition: &str| written("", &format!("Sum: count(c-[o:Orders WHERE {condition}]->)")).get("Sum").cloned();
+    assert_eq!(sum("o.Seen > o.At"), Some(Data::Number(1.0)));
+    assert_eq!(sum("o.SeenText > o.AtText"), Some(Data::Number(1.0)));
+    assert_eq!(sum("DateTime.format(o.Seen, \"HH:mm\") == \"11:00\""), Some(Data::Number(3.0)));
+    assert_eq!(noted("  t = DateTime.parse(\"2026-03-12 10:00:30+01:00\")", "DateTime.toIso(t) ?? \"none\""), Data::text("2026-03-12T09:00:30.000Z"));
+    assert_eq!(noted("  t = DateTime.parse(\"2026-03-12 garbage\")", "DateTime.toIso(t) ?? \"none\""), Data::text("2026-03-12T00:00:00.000Z"));
 }
