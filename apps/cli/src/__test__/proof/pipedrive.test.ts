@@ -13,13 +13,18 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
-import { lf as lfSync } from '../example';
-import { lf, ok } from '../interactive';
+import { lf as lfIn, ok } from '../interactive';
 import { startFakePipedrive, type FakePipedrive } from '../../../../../test-modules/pipedrive/__test__/fake_pipedrive';
 import { pipedriveDeal, pipedriveOrganization, pipedrivePerson } from '../../../../../test-modules/pipedrive/__test__/fixtures';
 
 const TOKEN = 'pd_e2e_token';
 const PROGRAM = resolve(__dirname, '../../../../../test-modules/pipedrive/example/review_deals.mvt');
+// The module lives in test-modules, not in the bundled modules: every command is told so, whatever the caller set.
+const MODULES = resolve(__dirname, '../../../../../test-modules');
+
+function lf(dir: string, args: string[], options: { answers?: string[] } = {}): ReturnType<typeof lfIn> {
+  return lfIn(dir, args, { ...options, env: { LF_MODULES_DIR: MODULES } });
+}
 
 function run(dir: string, ...args: string[]): Promise<{ code: number; out: string }> {
   return lf(dir, args).done;
@@ -28,7 +33,7 @@ function run(dir: string, ...args: string[]): Promise<{ code: number; out: strin
 /** A project with Pipedrive connected to the fake, and the example program in place. */
 async function pipedriveProject(pipedrive: FakePipedrive): Promise<string> {
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-pipedrive-')), 'crm');
-  assert.equal(lfSync(join(dir, '..'), 'init', 'crm').code, 0);
+  await ok(lf(join(dir, '..'), ['init', 'crm']));
   await ok(lf(dir, ['connect', '@lf/pipedrive', '--yes', '--base-url', pipedrive.url]));
   const added = await ok(lf(dir, ['credential', 'add', '--module', '@lf/pipedrive', 'pd_test'], { answers: [TOKEN] }));
   assert.match(added, /x = connect `@lf\/pipedrive` using pd_test/);
