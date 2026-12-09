@@ -5202,9 +5202,11 @@ mod tests {
 
     #[test]
     fn fire_without_a_call_is_not_a_fire() {
-        if let Ok(p) = crate::parse_program("function a() { fire Decide }") {
-            assert_ne!(p["statements"][0]["body"][0]["kind"], "fire", "{p}");
-        }
+        // `fire` with no call after it is a name, and a name followed by
+        // another is refused where the second begins.
+        let refused = crate::parse_program("function a() { fire Decide }").unwrap_err();
+        assert_eq!(refused["loc"], json!({ "line": 1, "col": 21 }));
+        assert_eq!(refused["message"], "Unexpected 'Decide' after 'fire' — expected '=' (binding), '(' (a call), or '-[…]->' (a traversal)");
     }
 
     #[test]

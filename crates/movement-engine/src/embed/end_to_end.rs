@@ -2585,6 +2585,21 @@ fn a_dry_run_fires_nothing() {
     assert!(fired[0].get("run").is_none(), "{}", fired[0]);
 }
 
+/// A rehearsal asks no host to start a run, so a host that starts none
+/// rehearses a fire as one that does.
+#[test]
+fn a_dry_run_fires_nothing_on_a_host_without_the_family() {
+    let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
+    let mut asked = input(&source).recording(Recording::values());
+    asked.dry_run = true;
+    let ran = fire_run(&asked, false, started);
+    assert!(matches!(ran.outcome, Outcome::Finished(_)), "{:?}", ran.outcome);
+    assert!(ran.fires.is_empty(), "{:?}", ran.labels);
+    let fired: Vec<&Json> = ran.trace.iter().filter(|entry| entry["kind"] == "fired").collect();
+    assert_eq!(fired.len(), 1, "{:#?}", ran.trace);
+    assert_eq!(fired[0]["function"], json!("Decide"));
+}
+
 #[test]
 fn a_fire_is_traced_with_the_run_it_started() {
     let source = movement(DECIDE, "  fire Decide(monster.Name)\n");
@@ -2808,3 +2823,4 @@ fn a_resumed_fired_function_opens_its_argument_s_wait_once() {
     assert_eq!(parks.opened, 1, "the resume opened no wait");
     assert!(world.notes.is_empty());
 }
+

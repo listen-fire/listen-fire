@@ -1397,7 +1397,7 @@ impl<'c> Checker<'c> {
         self.note_extent(block.span, body);
         self.type_hop_aliases(body, &aliases, walk.as_ref());
         let what = assigned.map_or_else(|| "this block".to_string(), |name| format!("the block bound to '{name}'"));
-        let returned = self.check_body(&block.body, body, what).value;
+        let returned = self.check_block_body(&block.body, body, what).value;
         let bound: Vec<String> = self
             .scopes
             .scope(body)

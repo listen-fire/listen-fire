@@ -34,6 +34,9 @@ pub struct ReturnCollector {
     /// A filter's function: its member parameter, and whether each `return`
     /// that may keep a member proves the member present there (`keepsPresent`).
     pub keeps: Option<Keeps>,
+    /// A walk's block: its body runs where the block is written, inside
+    /// whatever body holds it, and is no function of its own.
+    pub block: bool,
 }
 
 pub struct Keeps {
@@ -76,7 +79,16 @@ impl Checker<'_> {
     /// `checkBody`, asking of each `return` whether it keeps `keeps` present.
     pub fn check_body_keeping(&mut self, statements: &[Statement], scope: ScopeId, what: String, keeps: Option<&str>) -> Body {
         let keeps = keeps.map(|member| Keeps { member: member.to_string(), present: Vec::new() });
-        self.return_stack.push(ReturnCollector { what, returns: Vec::new(), refuses: None, keeps });
+        self.check_body_collecting(statements, scope, ReturnCollector { what, returns: Vec::new(), refuses: None, keeps, block: false })
+    }
+
+    /// `checkBody` for a walk's block.
+    pub fn check_block_body(&mut self, statements: &[Statement], scope: ScopeId, what: String) -> Body {
+        self.check_body_collecting(statements, scope, ReturnCollector { what, returns: Vec::new(), refuses: None, keeps: None, block: true })
+    }
+
+    fn check_body_collecting(&mut self, statements: &[Statement], scope: ScopeId, collector: ReturnCollector) -> Body {
+        self.return_stack.push(collector);
         self.check_statement_list(statements, scope);
         let collector = self.return_stack.pop().expect("the body's own collector");
         let value = self.close_returns(&collector);

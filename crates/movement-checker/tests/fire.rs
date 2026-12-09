@@ -120,3 +120,16 @@ fn a_fire_outside_a_function_is_refused() {
     assert_eq!(codes(&go("f = () => {\n  fire Decide(\"x\")\n}\nf()\n")), NONE);
     assert_eq!(codes("listen to c-[:Channels]->-[m:Messages]-> fire Seen {\n  fire Decide(m.Text)\n}\n"), NONE);
 }
+
+/// A walk's block runs where it is written: one at the top of a file is
+/// still in no function, and a fire in it is refused as one beside it is.
+#[test]
+fn a_fire_in_a_walk_at_the_top_of_a_file_is_refused() {
+    let held = codes("c-[ch:Channels]-> {\n  fire Decide(ch.Name)\n}\n");
+    assert_eq!(held.iter().filter(|code| *code == "MOV_FIRE_OUTSIDE_FUNCTION").count(), 1, "{held:?}");
+    let nested = codes("c-[ch:Channels]-> {\n  ch-[m:Messages]-> {\n    fire Decide(m.Text)\n  }\n}\n");
+    assert_eq!(nested.iter().filter(|code| *code == "MOV_FIRE_OUTSIDE_FUNCTION").count(), 1, "{nested:?}");
+    // A function written in such a block is one: its own body is where a run reaches.
+    let within = codes("c-[ch:Channels]-> {\n  f = () => {\n    fire Decide(\"x\")\n  }\n}\n");
+    assert!(!within.iter().any(|code| code == "MOV_FIRE_OUTSIDE_FUNCTION"), "{within:?}");
+}

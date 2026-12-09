@@ -129,7 +129,8 @@ pub struct FireTarget<'a> {
 /// top level function `target` names, as its file declares it now.
 pub fn fire_fits(target: &FireTarget, catalog: &CatalogSnapshot, args: &[Json]) -> Result<(), FireRefusal> {
     let name = target.function;
-    let program = movement_parser::stmt::parse_program(target.source, false)
+    // The text from outside, in the form the parser reads, as a library's is.
+    let program = movement_parser::stmt::parse_program(&form_of_text(target.source), false)
         .map_err(|e| FireRefusal::Missing(format!("{name}'s file does not parse: {}", e.message)))?;
     let declared = |handler: bool| {
         program.statements.iter().find_map(|s| match s {
@@ -925,6 +926,35 @@ mod tests {
         }
     }
 
+    /// The run's source, a Company of `c`, and a record read off it with a
+    /// wait the run opened on its `Deals`.
+    fn off_the_source(run: &crate::run::Run<'_>) -> Binding {
+        let graph = Rc::new(InstanceBinding { name: "c".into(), adapter_slug: "chat".into(), credential_name: Some("team".into()), construction_config: Vec::new(), schema: None });
+        let read = Rc::new(crate::traverse::Read {
+            instance: crate::host::Instance { id: "i1".into(), methods: Rc::new(Vec::new()) },
+            adapter_type: "chat".into(),
+            graph,
+            start_surface_type: None,
+            incoming: false,
+            edge_properties: false,
+            streams: false,
+            raw: false,
+        });
+        let position = Position::stable("chat", Some("Company".into()), "c1".into(), Js::Undefined);
+        *run.source.borrow_mut() = Some(Rc::new(crate::run::Source {
+            instance: read.instance.clone(),
+            adapter_type: "chat".into(),
+            instance_name: "c".into(),
+            position: position.clone(),
+            surface: Js::Undefined,
+            read: read.clone(),
+            address: None,
+        }));
+        let landed = Landed::new(position.to_js(), None, read);
+        landed.waits.borrow_mut().insert("Deals".into(), "wait-1".into());
+        Binding::Landed(Rc::new(landed))
+    }
+
     /// A fire's argument is written so a new run can stand on it alone: the
     /// firing run's trigger, and a record read off the trigger's source,
     /// name the system they belong to (a park leaves that to the run it
@@ -933,30 +963,7 @@ mod tests {
     fn a_fired_record_names_its_system_and_carries_none_of_the_firing_run_s_waits() {
         let source = format!("{CHAT}c = connect chat using team\nfunction Decide(c: <c-[:Company]->>) {{\n}}\n");
         crate::run::with_bare_run("", |run| {
-            let graph = Rc::new(InstanceBinding { name: "c".into(), adapter_slug: "chat".into(), credential_name: Some("team".into()), construction_config: Vec::new(), schema: None });
-            let read = Rc::new(crate::traverse::Read {
-                instance: crate::host::Instance { id: "i1".into(), methods: Rc::new(Vec::new()) },
-                adapter_type: "chat".into(),
-                graph,
-                start_surface_type: None,
-                incoming: false,
-                edge_properties: false,
-                streams: false,
-                raw: false,
-            });
-            let position = Position::stable("chat", Some("Company".into()), "c1".into(), Js::Undefined);
-            *run.source.borrow_mut() = Some(Rc::new(crate::run::Source {
-                instance: read.instance.clone(),
-                adapter_type: "chat".into(),
-                instance_name: "c".into(),
-                position: position.clone(),
-                surface: Js::Undefined,
-                read: read.clone(),
-                address: None,
-            }));
-            let landed = Landed::new(position.to_js(), None, read);
-            landed.waits.borrow_mut().insert("Deals".into(), "wait-1".into());
-            let landed = Binding::Landed(Rc::new(landed));
+            let landed = off_the_source(run);
             let plain = |js: Js| crate::env::json_of_js(&js);
             // A park is as it was: the source's record names no read, and keeps its waits.
             let parked = plain(crate::park::serialize_alone(run, &landed).unwrap());
@@ -969,6 +976,27 @@ mod tests {
                 assert!(json.get("waits").is_none(), "{what}: {json}");
                 assert_eq!(fits(&source, "Decide", &[env::encode_plain(&sent)]), Ok(()), "{what}");
             }
+        });
+    }
+
+    /// A record held in a list crosses a fire as it does alone. No parameter
+    /// takes a list of records (the checker holds `[c]` to `<json>` as a
+    /// misfit), and none is judged to fit one.
+    #[test]
+    fn a_record_in_a_list_crosses_a_fire() {
+        crate::run::with_bare_run("", |run| {
+            let landed = off_the_source(run);
+            let plain = |js: Js| crate::env::json_of_js(&js);
+            let list = Binding::Value(ValueBinding { value: Js::array(vec![crate::record::held(landed)]), trail: None, many: false });
+            let sent = crate::park::serialize_standing_alone(run, &list).unwrap();
+            let json = plain(sent.clone());
+            let member = &json["value"]["of"][0]["binding"];
+            assert_eq!((&json["kind"], &member["kind"]), (&json!("recordValue"), &json!("sourcePosition")), "{json}");
+            assert_eq!(member["read"]["instance"], json!({ "name": "c", "adapterSlug": "chat", "credentialName": "team" }), "{json}");
+            assert!(member.get("waits").is_none(), "{json}");
+            assert!(matches!(Arrived::of_binding(&sent), Arrived::List(items) if matches!(&items[..], [Arrived::Record { system: Some(_), record_type: Some(_), .. }])));
+            let json_param = "function Decide(j: <json>) {\n}\n";
+            assert_eq!(misfit(fits(json_param, "Decide", &[env::encode_plain(&sent)])), "Decide's parameter `j` takes any value, and a list arrived");
         });
     }
 }

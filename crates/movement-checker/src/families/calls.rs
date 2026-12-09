@@ -1589,9 +1589,10 @@ impl Checker<'_> {
     /// handed values and no code.
     pub fn check_fire(&mut self, fire: &FireStatement, scope: ScopeId) {
         let call = &fire.call;
-        // No body holds it, so no run would reach it: the file's statements
-        // outside its functions only bind names.
-        if self.return_stack.is_empty() {
+        // No function holds it, so no run would reach it: the file's
+        // statements outside its functions only bind names, and a walk's
+        // block runs where it is written.
+        if self.return_stack.iter().all(|collector| collector.block) {
             self.report_fire_outside_function(&call.callee, call.span);
         }
         self.check_call_as(call, scope, Reach::Fired);
