@@ -147,12 +147,27 @@ pub fn cancel_doc(run_id: &str, result: &str) -> Js {
     Js::Obj(obj! { "ok" => Js::Bool(true), "runId" => Js::str(run_id), "result" => Js::str(result) })
 }
 
+/// One run of a `cancel --fired` tree and what came of it.
+pub struct TreeResult<'a> {
+    pub run_id: &'a str,
+    /// `cancelled`, `cancelRequested`, the status a run that had ended was
+    /// left in, or `error`.
+    pub result: String,
+    pub error: Option<&'a str>,
+}
+
 /// `cancel --fired`: the run asked for, and each run of its tree with what
-/// came of it (`cancelled`, `cancelRequested`, or the status a run that had
-/// ended was left in).
-pub fn cancel_tree_doc(run_id: &str, results: &[(&str, String)]) -> Js {
-    let fired = results.iter().map(|(id, result)| Js::Obj(obj! { "runId" => Js::str(*id), "result" => Js::str(result) }));
-    Js::Obj(obj! { "ok" => Js::Bool(true), "runId" => Js::str(run_id), "fired" => Js::Arr(fired.collect()) })
+/// came of it. `ok` is false when a run of the tree could not be cancelled.
+pub fn cancel_tree_doc(run_id: &str, results: &[TreeResult<'_>]) -> Js {
+    let fired = results.iter().map(|r| {
+        let mut entry = obj! { "runId" => Js::str(r.run_id), "result" => Js::str(&r.result) };
+        if let Some(error) = r.error {
+            entry.insert("error".into(), Js::str(error));
+        }
+        Js::Obj(entry)
+    });
+    let ok = results.iter().all(|r| r.error.is_none());
+    Js::Obj(obj! { "ok" => Js::Bool(ok), "runId" => Js::str(run_id), "fired" => Js::Arr(fired.collect()) })
 }
 
 // ── runs, runs show ─────────────────────────────────────────────────────────
@@ -228,16 +243,39 @@ fn stranded_says(wait: &Stranded) -> String {
     }
 }
 
-/// The runs `run_id` fired, oldest first, each with the function it runs.
-fn fired_runs(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String> {
-    let io = |e: crate::store::StoreError| e.to_string();
-    let mut fired = Vec::new();
-    for child in store.runs_fired_by(run_id).map_err(io)? {
-        let row = store.run(&child).map_err(io)?.ok_or_else(|| format!("no run {child}"))?;
-        let function = parsed(Some(&row.input)).get("movementName").cloned().unwrap_or_else(|| Js::str(&row.movement));
-        fired.push(Js::Obj(obj! { "run" => Js::str(&child), "function" => function }));
+/// The runs a run fired, as `runs show` lists them.
+pub struct FiredRuns {
+    list: Js,
+    /// Why the list could not be read; `list` is empty then.
+    error: Option<String>,
+}
+
+impl FiredRuns {
+    pub fn put_in(self, shown: &mut Obj) {
+        shown.insert("fired".into(), self.list);
+        if let Some(error) = self.error {
+            shown.insert("firedError".into(), Js::Str(error));
+        }
     }
-    Ok(Js::Arr(fired))
+}
+
+/// The runs fired, oldest first, each with the function it runs. A show is
+/// most needed when the data is odd, so a child whose row cannot be read is
+/// listed with no function and a list that cannot be read is said so, and
+/// neither fails the show.
+pub fn fired_runs(store: &dyn RunHostStore, listed: Result<Vec<String>, String>) -> FiredRuns {
+    let children = match listed {
+        Ok(children) => children,
+        Err(error) => return FiredRuns { list: Js::Arr(Vec::new()), error: Some(error) },
+    };
+    let list = children.iter().map(|child| {
+        let function = match store.run(child) {
+            Ok(Some(row)) => parsed(Some(&row.input)).get("movementName").cloned().unwrap_or_else(|| Js::str(&row.movement)),
+            Ok(None) | Err(_) => Js::Null,
+        };
+        Js::Obj(obj! { "run" => Js::str(child), "function" => function })
+    });
+    FiredRuns { list: Js::Arr(list.collect()), error: None }
 }
 
 /// One run: its status, event, trace, write count, cost and what it is parked on.
@@ -258,7 +296,7 @@ pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String
     if let Some(by) = facts.get("firedBy") {
         shown.insert("firedBy".into(), Js::Obj(obj! { "run" => by.get("run").cloned().unwrap_or(Js::Null), "at" => by.get("at").cloned().unwrap_or(Js::Null) }));
     }
-    shown.insert("fired".into(), fired_runs(store, run_id)?);
+    fired_runs(store, store.runs_fired_by(run_id).map_err(|e| e.to_string())).put_in(&mut shown);
     shown.insert("writes".into(), outcome.get("writes").cloned().unwrap_or(Js::Null));
     shown.insert("writeRecords".into(), outcome.get("writeRecords").cloned().unwrap_or(Js::Null));
     shown.insert("error".into(), outcome.get("error").cloned().unwrap_or(Js::Null));

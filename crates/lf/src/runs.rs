@@ -2993,32 +2993,58 @@ pub async fn cancel_run(store: &dyn RunHostStore, run_id: &str, reason: Option<&
 /// What `cancel --fired` did with one run of the tree.
 pub enum TreeCancel {
     Cancelled(Cancelled),
-    /// The run had already ended with this status; it is left as it was.
+    /// The run ended with this status, before the walk or under it; it is left as it was.
     Settled(String),
+    /// The run could not be read or cancelled, for this reason.
+    Failed(String),
+}
+
+/// One run's `cancel_run` result as the tree reports it. A refusal from a run
+/// that has settled since the walk read it open (a worker finished it) is the
+/// run settled, not a failure.
+pub async fn cancel_outcome(store: &dyn RunHostStore, run_id: &str, result: Result<Cancelled, String>) -> TreeCancel {
+    match result {
+        Ok(cancelled) => TreeCancel::Cancelled(cancelled),
+        Err(error) => match store.run(run_id) {
+            Ok(Some(row)) if row.status != "running" && row.status != "parked" => TreeCancel::Settled(row.status),
+            _ => TreeCancel::Failed(error),
+        },
+    }
 }
 
 /// `listen-fire cancel <run> --fired`: the run, then each run it fired and
 /// theirs in turn, oldest first and breadth first. A run that has ended is
 /// left as it is, and what it fired is still visited, since a run that
-/// completed leaves what it fired running. A run is visited once.
-pub async fn cancel_tree(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>) -> Result<Vec<(String, TreeCancel)>, String> {
+/// completed leaves what it fired running. A run is visited once. The sweep
+/// always finishes: a run that cannot be read or cancelled is an entry with
+/// its reason, and the walk goes on past it.
+pub async fn cancel_tree(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>) -> Vec<(String, TreeCancel)> {
     let mut visited = std::collections::HashSet::from([run_id.to_string()]);
     let mut queue = std::collections::VecDeque::from([run_id.to_string()]);
     let mut done = Vec::new();
     while let Some(id) = queue.pop_front() {
-        let row = store.run(&id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no run {id}"))?;
-        let step = match row.status.as_str() {
-            "running" | "parked" => TreeCancel::Cancelled(cancel_run(store, &id, reason).await?),
-            _ => TreeCancel::Settled(row.status),
+        let step = match store.run(&id) {
+            Err(error) => TreeCancel::Failed(error.to_string()),
+            Ok(None) => TreeCancel::Failed(format!("no run {id}")),
+            Ok(Some(row)) if row.status == "running" || row.status == "parked" => {
+                let result = cancel_run(store, &id, reason).await;
+                cancel_outcome(store, &id, result).await
+            }
+            Ok(Some(row)) => TreeCancel::Settled(row.status),
         };
         done.push((id.clone(), step));
-        for child in store.runs_fired_by(&id).map_err(|e| e.to_string())? {
-            if visited.insert(child.clone()) {
-                queue.push_back(child);
+        match store.runs_fired_by(&id) {
+            Ok(children) => {
+                for child in children {
+                    if visited.insert(child.clone()) {
+                        queue.push_back(child);
+                    }
+                }
             }
+            Err(error) => done.push((id.clone(), TreeCancel::Failed(format!("the runs it fired could not be listed: {error}")))),
         }
     }
-    Ok(done)
+    done
 }
 
 /// `report`: each outcome's line, its error, what it returned, and a line

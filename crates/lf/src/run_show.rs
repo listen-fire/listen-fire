@@ -153,8 +153,15 @@ fn text(run: &Js, typing: &Typing) -> String {
     if let Some(by) = field("firedBy") {
         out.push(format!("fired by run {} at {}", plain(by.get("run").unwrap_or(&Js::Null)), plain(by.get("at").unwrap_or(&Js::Null))));
     }
+    if let Some(error) = field("firedError") {
+        out.push(format!("fired runs could not be listed: {}", plain(error)));
+    }
     for fired in field("fired").and_then(Js::as_array).unwrap_or_default() {
-        out.push(format!("fired run {} ({})", plain(fired.get("run").unwrap_or(&Js::Null)), plain(fired.get("function").unwrap_or(&Js::Null))));
+        let function = match fired.get("function") {
+            Some(Js::Str(function)) => function.as_str(),
+            _ => "unknown: its row could not be read",
+        };
+        out.push(format!("fired run {} ({function})", plain(fired.get("run").unwrap_or(&Js::Null))));
     }
 
     match field("event") {

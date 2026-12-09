@@ -97,34 +97,55 @@ fn cancel_line(run_id: &str, cancelled: &Cancelled) -> String {
 }
 
 /// `cancel --fired`: a line per run of the tree. With nothing open in it,
-/// the same refusal a plain cancel of an ended run gives.
+/// the same refusal a plain cancel of an ended run gives. When some runs were
+/// cancelled and others could not be, every line is printed and the exit
+/// status is 1, as `run` exits when a run failed; when none could be
+/// cancelled it is an error carrying the lines.
 async fn cancel_fired(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>, json: bool, out: &mut impl Write) -> Result<i32, String> {
-    let tree = cancel_tree(store, run_id, reason).await?;
-    if tree.iter().all(|(_, step)| matches!(step, TreeCancel::Settled(_))) {
-        let status = match &tree[0].1 {
-            TreeCancel::Settled(status) => status.as_str(),
-            TreeCancel::Cancelled(_) => unreachable!("every run of the tree is settled"),
-        };
-        return Err(format!("run {run_id} is {status}, and so is everything it fired; there is nothing to cancel"));
+    let tree = cancel_tree(store, run_id, reason).await;
+    let failed = tree.iter().filter(|(_, step)| matches!(step, TreeCancel::Failed(_))).count();
+    let cancelled = tree.iter().any(|(_, step)| matches!(step, TreeCancel::Cancelled(_)));
+    if !cancelled {
+        if failed > 0 {
+            let lines: Vec<String> = tree.iter().filter_map(|(id, step)| failure_line(id, step)).collect();
+            return Err(format!("nothing was cancelled; {}", lines.join("; ")));
+        }
+        return Err(match tree.first() {
+            Some((_, TreeCancel::Settled(status))) => format!("run {run_id} is {status}, and so is everything it fired; there is nothing to cancel"),
+            _ => format!("run {run_id}: there is nothing to cancel"),
+        });
     }
+    let code = i32::from(failed > 0);
     if json {
-        let results: Vec<(&str, String)> = tree
+        let results: Vec<crate::lfjson::TreeResult> = tree
             .iter()
             .map(|(id, step)| match step {
-                TreeCancel::Cancelled(cancelled) => (id.as_str(), cancel_result(cancelled).to_string()),
-                TreeCancel::Settled(status) => (id.as_str(), status.clone()),
+                TreeCancel::Cancelled(cancelled) => crate::lfjson::TreeResult { run_id: id, result: cancel_result(cancelled).to_string(), error: None },
+                TreeCancel::Settled(status) => crate::lfjson::TreeResult { run_id: id, result: status.clone(), error: None },
+                TreeCancel::Failed(error) => crate::lfjson::TreeResult { run_id: id, result: "error".into(), error: Some(error) },
             })
             .collect();
-        return crate::lfjson::emit(out, &crate::lfjson::cancel_tree_doc(run_id, &results), 0);
+        return crate::lfjson::emit(out, &crate::lfjson::cancel_tree_doc(run_id, &results), code);
     }
     for (id, step) in &tree {
         let line = match step {
             TreeCancel::Cancelled(cancelled) => cancel_line(id, cancelled),
             TreeCancel::Settled(status) => format!("run {id} is {status}; left as it was"),
+            TreeCancel::Failed(_) => failure_line(id, step).unwrap_or_default(),
         };
         writeln!(out, "{line}").map_err(|e| e.to_string())?;
     }
-    Ok(0)
+    if failed > 0 {
+        writeln!(out, "{failed} {} could not be cancelled", if failed == 1 { "run" } else { "runs" }).map_err(|e| e.to_string())?;
+    }
+    Ok(code)
+}
+
+fn failure_line(run_id: &str, step: &TreeCancel) -> Option<String> {
+    match step {
+        TreeCancel::Failed(error) => Some(format!("run {run_id} could not be cancelled: {error}")),
+        TreeCancel::Cancelled(_) | TreeCancel::Settled(_) => None,
+    }
 }
 
 /// `listen-fire run --webhook <external> --body <file> [--install <credential>] [--header k:v]…`.

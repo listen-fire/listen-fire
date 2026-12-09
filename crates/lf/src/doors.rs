@@ -2962,6 +2962,45 @@ pub(crate) mod tests {
         });
     }
 
+    #[test]
+    fn a_fired_run_whose_row_is_gone_is_still_listed() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n  fire Decide(\"y\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [first, second] = fired_by(&session, &run.run_id).try_into().unwrap();
+            // A row `run` cannot read stands for one deleted under the show.
+            project.state("update run set attempt = 'unreadable' where id = ?", &first);
+            let shown = shown_run(&session, &run.run_id);
+            let listed: Vec<(String, Option<String>)> = shown.get("fired").and_then(Js::as_array).unwrap().iter().map(|f| (f.get("run").and_then(Js::as_str).unwrap().to_string(), f.get("function").and_then(Js::as_str).map(str::to_string))).collect();
+            assert_eq!(listed, [(first.clone(), None), (second.clone(), Some("Decide".to_string()))]);
+            assert!(shown.get("firedError").is_none(), "{}", shown.to_json());
+            let text = shown_text(&session, &run.run_id).await;
+            assert!(text.lines().any(|l| l == format!("fired run {first} (unknown: its row could not be read)")), "{text}");
+            assert!(text.lines().any(|l| l == format!("fired run {second} (Decide)")), "{text}");
+        });
+    }
+
+    #[test]
+    fn a_show_survives_a_store_that_cannot_list_fired_runs() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            // No sqlite state makes the listing alone fail, so the failure is injected into the part of the show that reads it.
+            let mut doc = crate::lfjson::run_show_doc(&*session.store, &run.run_id).unwrap();
+            let Js::Obj(top) = &mut doc else { panic!("no doc") };
+            let Some(Js::Obj(shown)) = top.get_mut("run") else { panic!("no run") };
+            crate::lfjson::fired_runs(&*session.store, Err("the store is away".into())).put_in(shown);
+            assert_eq!(shown.get("fired"), Some(&Js::Arr(Vec::new())));
+            assert_eq!(shown.get("firedError").and_then(Js::as_str), Some("the store is away"));
+            let mut out = Vec::new();
+            crate::run_show::command(&session.project, &doc, &mut out).await.unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.lines().any(|l| l == "fired runs could not be listed: the store is away"), "{text}");
+        });
+    }
+
     /// `go` fires `A` and parks; `A` fires `B` and completes; `B` parks.
     fn chain_of_three() -> String {
         "function B(v: <text>) {\n  await sleep(1h)\n  return v\n}\n\nfunction A(v: <text>) {\n  fire B(v)\n  return v\n}\n\nfunction go(run: <manual-[:Invocations]->>) {\n  fire A(\"x\")\n  await sleep(1h)\n}\n\nlisten to manual-[:Invocations]-> fire go\n".to_string()
@@ -3002,6 +3041,76 @@ pub(crate) mod tests {
             // Run again: nothing is open, which is said.
             let again = cancelled(&project, &run.run_id, true).await.unwrap_err();
             assert!(again.contains("nothing to cancel"), "{again}");
+        });
+    }
+
+    #[test]
+    fn cancel_with_fired_reports_a_run_that_settles_under_it() {
+        let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            drained(&session).await;
+            let [a] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let [b] = fired_by(&session, &a).try_into().unwrap();
+            // The race (a worker settles `b` after the walk read it open and before the cancel) cannot be staged, so the cancel's refusal is injected for a run that has settled.
+            crate::runs::cancel_run(&*session.store, &b, None).await.unwrap();
+            let refusal = Err(format!("run {b} is failed; there is nothing to cancel"));
+            let step = crate::runs::cancel_outcome(&*session.store, &b, refusal).await;
+            assert!(matches!(&step, crate::runs::TreeCancel::Settled(status) if status == "failed"));
+            // A refusal for a run that is still open is a failure, not a settling.
+            let open = Err("the store is away".to_string());
+            let step = crate::runs::cancel_outcome(&*session.store, &run.run_id, open).await;
+            assert!(matches!(&step, crate::runs::TreeCancel::Failed(why) if why == "the store is away"));
+        });
+    }
+
+    #[test]
+    fn cancel_with_fired_keeps_going_past_a_run_it_cannot_read() {
+        let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            drained(&session).await;
+            let [a] = fired_by(&session, &run.run_id).try_into().unwrap();
+            let [b] = fired_by(&session, &a).try_into().unwrap();
+            project.state("update run set attempt = 'unreadable' where id = ?", &a);
+            let mut out = Vec::new();
+            let request = crate::serve::CancelRequest { run_id: Some(&run.run_id), reason: None, json: false, fired: true };
+            let code = crate::serve::cancel_command(&StoreSpec::Sqlite(project.root.join(".lf/state.db")), &request, &mut out).await.unwrap();
+            let said = String::from_utf8(out).unwrap();
+            assert_eq!(code, 1, "{said}");
+            let lines: Vec<&str> = said.lines().collect();
+            assert_eq!(lines[0], format!("run {} cancelled", run.run_id));
+            assert!(lines[1].starts_with(&format!("run {a} could not be cancelled: ")), "{said}");
+            assert_eq!(lines[2], format!("run {b} cancelled"));
+            assert_eq!(lines[3], "1 run could not be cancelled");
+            assert_eq!(status(&session, &b), "failed");
+            // Run again: nothing is left to cancel and one run still cannot be read, which is an error that says so.
+            let again = cancelled(&project, &run.run_id, true).await.unwrap_err();
+            assert!(again.contains(&format!("run {a} could not be cancelled: ")), "{again}");
+        });
+    }
+
+    #[test]
+    fn cancel_with_fired_reports_a_failed_run_in_its_json() {
+        let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            drained(&session).await;
+            let [a] = fired_by(&session, &run.run_id).try_into().unwrap();
+            project.state("update run set attempt = 'unreadable' where id = ?", &a);
+            let mut out = Vec::new();
+            let request = crate::serve::CancelRequest { run_id: Some(&run.run_id), reason: None, json: true, fired: true };
+            let code = crate::serve::cancel_command(&StoreSpec::Sqlite(project.root.join(".lf/state.db")), &request, &mut out).await.unwrap();
+            let doc = Js::parse(&out).unwrap();
+            assert_eq!(code, 1);
+            assert_eq!(doc.get("ok"), Some(&Js::Bool(false)));
+            let entry = &doc.get("fired").and_then(Js::as_array).unwrap()[1];
+            assert_eq!(entry.get("runId").and_then(Js::as_str), Some(a.as_str()));
+            assert_eq!(entry.get("result").and_then(Js::as_str), Some("error"));
+            assert!(entry.get("error").and_then(Js::as_str).is_some(), "{}", doc.to_json());
         });
     }
 

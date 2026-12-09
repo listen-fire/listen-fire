@@ -54,7 +54,7 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
 
 It prints `{ "ok": true, "runId": "…", "result": "cancelled" }`. `result` is `cancelRequested` when another listen-fire process is stepping the run. Cancelling a run that is neither running nor parked prints an `{"error"}`.
 
-With `--fired` it cancels the run and every open run it fired, and those runs fired in turn, and prints `{ "ok": true, "runId": "…", "fired": [{ "runId": "…", "result": "cancelled" }] }`. `fired` lists the run itself first, then the runs it fired, oldest first, breadth first. `result` is `cancelled` or `cancelRequested` as above, or the status of a run that had already ended, which is left as it was (the runs it fired are still visited). It prints an `{"error"}` when nothing in the tree is open.
+With `--fired` it cancels the run and every open run it fired, and those runs fired in turn, and prints `{ "ok": true, "runId": "…", "fired": [{ "runId": "…", "result": "cancelled" }] }`. `fired` lists the run itself first, then the runs it fired, oldest first, breadth first. `result` is `cancelled` or `cancelRequested` as above, or the status of a run that had already ended, which is left as it was (the runs it fired are still visited). A run that settles while the walk is under way is reported with the status it settled in. A run that cannot be read or cancelled is an entry `{ "runId": "…", "result": "error", "error": "…" }` and the walk goes on past it. When some runs were cancelled and some were not, the document has `"ok": false` and the exit status is 1. It prints an `{"error"}` when nothing in the tree is open, or when nothing in it could be cancelled and at least one run failed.
 
 ## `listen-fire runs --json`
 
@@ -80,7 +80,7 @@ With `--fired` it cancels the run and every open run it fired, and those runs fi
 - `languageVersion` is the version string the run is pinned to. A store from before pins were versions holds the integer 5, which is read as this release's version.
 - `event` is the event that started the run. `outcome` is what the store recorded when the run last settled.
 - `chain` lists the runs whose writes led to the run, oldest first: each run's write caused the next one's arrival. It is empty when no run's write caused this one. A chain longer than `loopDepth` in `lf.yaml` (default 10) pauses the listen that would continue it (`LISTEN_LOOP`, shown by `listen-fire listens`).
-- `firedBy` is present only for a run that a `fire` statement started: `run` is the run that fired it and `at` the statement's address in that run. `fired` lists the runs this run fired, oldest first, each with the function it runs. It is empty when the run fired nothing.
+- `firedBy` is present only for a run that a `fire` statement started: `run` is the run that fired it and `at` the statement's address in that run. `fired` lists the runs this run fired, oldest first, each with the function it runs. It is empty when the run fired nothing. A fired run whose row cannot be read is listed with `"function": null`. When the list itself cannot be read, `fired` is empty and `firedError` carries the store's message; `firedError` is absent otherwise.
 - `writes` counts the writes the run made over every entry into it, a resume's included.
 - `writeRecords` lists each write, in order, as `{ "adapter", "recordType", "recordId", "action", "committed", "values" }`. A link also has `link`: `{ "edgeName", "toRecordType", "toExternalId" }`.
   - `action` is `create`, `update`, `attach` (an update that changed nothing), `noop`, `delete`, `link`, `unlink` or `match`.
@@ -93,7 +93,7 @@ With `--fired` it cancels the run and every open run it fired, and those runs fi
 - `parked` is what the run waits on now. It is empty unless `status` is `parked`.
 - `stranded` lists each wait the run is parked on whose record was deleted, so nothing will arrive on it. It is empty unless `status` is `parked`. `key` is `null` for a record already gone when the wait opened. `at` is when the store found the wait parked on a deleted record ([stranded waits](contracts/stranded-waits.md)).
 - `attempts` lists every attempt of the run, oldest first. The last is the latest, with the run's own `status`, `writes` and `error`. A run that was never rerun has one.
-- Without `--json`, `listen-fire runs show <id>` prints text: the status and error, `fired by run <id> at <address>` and a `fired run <id> (<function>)` line for each run it fired, the event once (each record that arrived, with the fields its record type declares), a line for each write and each trace entry, what the run is parked on, and its attempts when there were several.
+- Without `--json`, `listen-fire runs show <id>` prints text: the status and error, `fired by run <id> at <address>` and a `fired run <id> (<function>)` line for each run it fired (`(unknown: its row could not be read)` for one whose row cannot be read, and `fired runs could not be listed: <message>` when the list cannot be read), the event once (each record that arrived, with the fields its record type declares), a line for each write and each trace entry, what the run is parked on, and its attempts when there were several.
 
 ## `listen-fire runs rerun <run-id> [--force] --json`
 
