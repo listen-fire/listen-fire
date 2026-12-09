@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 
 use crate::backend::{RunHostStore, StoreSpec, open_store};
 use crate::doors::Webhook;
-use crate::runs::{Cancelled, Fired, Session, TreeCancel, cancel_run, cancel_tree};
+use crate::runs::{Cancelled, Fired, Session, TreeCancel, TreeStep, cancel_run, cancel_tree};
 
 
 /// Where this process serves, once `serve` listens: every external started
@@ -103,15 +103,15 @@ fn cancel_line(run_id: &str, cancelled: &Cancelled) -> String {
 /// cancelled it is an error carrying the lines.
 async fn cancel_fired(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>, json: bool, out: &mut impl Write) -> Result<i32, String> {
     let tree = cancel_tree(store, run_id, reason).await;
-    let failed = tree.iter().filter(|(_, step)| matches!(step, TreeCancel::Failed(_))).count();
-    let cancelled = tree.iter().any(|(_, step)| matches!(step, TreeCancel::Cancelled(_)));
+    let failed = tree.iter().filter(|step| step.failed()).count();
+    let cancelled = tree.iter().any(|step| matches!(step.cancel, TreeCancel::Cancelled(_)));
     if !cancelled {
         if failed > 0 {
-            let lines: Vec<String> = tree.iter().filter_map(|(id, step)| failure_line(id, step)).collect();
+            let lines: Vec<String> = tree.iter().filter(|step| step.failed()).map(tree_line).collect();
             return Err(format!("nothing was cancelled; {}", lines.join("; ")));
         }
-        return Err(match tree.first() {
-            Some((_, TreeCancel::Settled(status))) => format!("run {run_id} is {status}, and so is everything it fired; there is nothing to cancel"),
+        return Err(match tree.first().map(|step| &step.cancel) {
+            Some(TreeCancel::Settled(status)) => format!("run {run_id} is {status}, and so is everything it fired; there is nothing to cancel"),
             _ => format!("run {run_id}: there is nothing to cancel"),
         });
     }
@@ -119,21 +119,23 @@ async fn cancel_fired(store: &dyn RunHostStore, run_id: &str, reason: Option<&st
     if json {
         let results: Vec<crate::lfjson::TreeResult> = tree
             .iter()
-            .map(|(id, step)| match step {
-                TreeCancel::Cancelled(cancelled) => crate::lfjson::TreeResult { run_id: id, result: cancel_result(cancelled).to_string(), error: None },
-                TreeCancel::Settled(status) => crate::lfjson::TreeResult { run_id: id, result: status.clone(), error: None },
-                TreeCancel::Failed(error) => crate::lfjson::TreeResult { run_id: id, result: "error".into(), error: Some(error) },
+            .map(|step| {
+                let (result, error) = match &step.cancel {
+                    TreeCancel::Cancelled(cancelled) => (cancel_result(cancelled).to_string(), None),
+                    TreeCancel::Settled(status) => (status.clone(), None),
+                    TreeCancel::Failed(error) => ("error".to_string(), Some(error.clone())),
+                };
+                let error = match (error, &step.unlisted) {
+                    (Some(error), Some(unlisted)) => Some(format!("{error}; {unlisted}")),
+                    (error, unlisted) => error.or_else(|| unlisted.clone()),
+                };
+                crate::lfjson::TreeResult { run_id: &step.run_id, result, error }
             })
             .collect();
         return crate::lfjson::emit(out, &crate::lfjson::cancel_tree_doc(run_id, &results), code);
     }
-    for (id, step) in &tree {
-        let line = match step {
-            TreeCancel::Cancelled(cancelled) => cancel_line(id, cancelled),
-            TreeCancel::Settled(status) => format!("run {id} is {status}; left as it was"),
-            TreeCancel::Failed(_) => failure_line(id, step).unwrap_or_default(),
-        };
-        writeln!(out, "{line}").map_err(|e| e.to_string())?;
+    for step in &tree {
+        writeln!(out, "{}", tree_line(step)).map_err(|e| e.to_string())?;
     }
     if failed > 0 {
         writeln!(out, "{failed} {} could not be cancelled", if failed == 1 { "run" } else { "runs" }).map_err(|e| e.to_string())?;
@@ -141,10 +143,17 @@ async fn cancel_fired(store: &dyn RunHostStore, run_id: &str, reason: Option<&st
     Ok(code)
 }
 
-fn failure_line(run_id: &str, step: &TreeCancel) -> Option<String> {
-    match step {
-        TreeCancel::Failed(error) => Some(format!("run {run_id} could not be cancelled: {error}")),
-        TreeCancel::Cancelled(_) | TreeCancel::Settled(_) => None,
+/// One run of the tree's line, and why the runs it fired could not be listed.
+fn tree_line(step: &TreeStep) -> String {
+    let id = &step.run_id;
+    let line = match &step.cancel {
+        TreeCancel::Cancelled(cancelled) => cancel_line(id, cancelled),
+        TreeCancel::Settled(status) => format!("run {id} is {status}; left as it was"),
+        TreeCancel::Failed(error) => format!("run {id} could not be cancelled: {error}"),
+    };
+    match &step.unlisted {
+        Some(unlisted) => format!("{line}; {unlisted}"),
+        None => line,
     }
 }
 

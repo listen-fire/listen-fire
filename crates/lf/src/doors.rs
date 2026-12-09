@@ -3190,6 +3190,44 @@ pub(crate) mod tests {
         });
     }
 
+    /// A run whose fired runs cannot be listed is one entry, counted once:
+    /// what became of it, and why the walk could not go past it.
+    #[test]
+    fn cancel_with_fired_lists_a_run_whose_children_cannot_be_listed_once() {
+        let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [a] = fired_by(&session, &run.run_id).try_into().unwrap();
+            // An id no listing can read back as text.
+            project.state("update run set id = x'00ff' where id = ?", &a);
+            let mut out = Vec::new();
+            let request = crate::serve::CancelRequest { run_id: Some(&run.run_id), reason: None, json: false, fired: true };
+            let code = crate::serve::cancel_command(&StoreSpec::Sqlite(project.root.join(".lf/state.db")), &request, &mut out).await.unwrap();
+            let said = String::from_utf8(out).unwrap();
+            assert_eq!(code, 1, "{said}");
+            let lines: Vec<&str> = said.lines().collect();
+            assert_eq!(lines.len(), 2, "{said}");
+            assert!(lines[0].starts_with(&format!("run {} cancelled; the runs it fired could not be listed: ", run.run_id)), "{said}");
+            assert_eq!(lines[1], "1 run could not be cancelled");
+        });
+        let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");
+        in_local(async {
+            let session = project.session().await;
+            let run = go(&session).await;
+            let [a] = fired_by(&session, &run.run_id).try_into().unwrap();
+            project.state("update run set id = x'00ff' where id = ?", &a);
+            let mut out = Vec::new();
+            let request = crate::serve::CancelRequest { run_id: Some(&run.run_id), reason: None, json: true, fired: true };
+            crate::serve::cancel_command(&StoreSpec::Sqlite(project.root.join(".lf/state.db")), &request, &mut out).await.unwrap();
+            let doc = Js::parse(&out).unwrap();
+            assert_eq!(doc.get("ok"), Some(&Js::Bool(false)));
+            let [entry] = doc.get("fired").and_then(Js::as_array).unwrap().to_vec().try_into().unwrap_or_else(|_| panic!("one entry: {}", doc.to_json()));
+            assert_eq!(entry.get("result").and_then(Js::as_str), Some("cancelled"));
+            assert!(entry.get("error").and_then(Js::as_str).is_some_and(|e| e.starts_with("the runs it fired could not be listed: ")), "{}", entry.to_json());
+        });
+    }
+
     #[test]
     fn cancel_with_fired_reports_a_failed_run_in_its_json() {
         let project = FireProject::with(&[("go.mvt", &chain_of_three())], "");

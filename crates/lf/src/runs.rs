@@ -3058,6 +3058,22 @@ pub enum TreeCancel {
     Failed(String),
 }
 
+/// One run of a `cancel --fired` tree: what became of it, and why the runs
+/// it fired could not be listed, when they could not (the walk goes no
+/// further below it).
+pub struct TreeStep {
+    pub run_id: String,
+    pub cancel: TreeCancel,
+    pub unlisted: Option<String>,
+}
+
+impl TreeStep {
+    /// The run could not be cancelled, or the walk could not go past it.
+    pub fn failed(&self) -> bool {
+        matches!(self.cancel, TreeCancel::Failed(_)) || self.unlisted.is_some()
+    }
+}
+
 /// One run's `cancel_run` result as the tree reports it. A refusal from a run
 /// that has settled since the walk read it open (a worker finished it) is the
 /// run settled, not a failure.
@@ -3075,14 +3091,15 @@ pub async fn cancel_outcome(store: &dyn RunHostStore, run_id: &str, result: Resu
 /// theirs in turn, oldest first and breadth first. A run that has ended is
 /// left as it is, and what it fired is still visited, since a run that
 /// completed leaves what it fired running. A run is visited once. The sweep
-/// always finishes: a run that cannot be read or cancelled is an entry with
-/// its reason, and the walk goes on past it.
-pub async fn cancel_tree(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>) -> Vec<(String, TreeCancel)> {
+/// always finishes: a run that cannot be read or cancelled, or whose fired
+/// runs cannot be listed, is an entry with its reason, and the walk goes on
+/// past it. Each run is one entry.
+pub async fn cancel_tree(store: &dyn RunHostStore, run_id: &str, reason: Option<&str>) -> Vec<TreeStep> {
     let mut visited = std::collections::HashSet::from([run_id.to_string()]);
     let mut queue = std::collections::VecDeque::from([run_id.to_string()]);
     let mut done = Vec::new();
     while let Some(id) = queue.pop_front() {
-        let step = match store.run(&id) {
+        let cancel = match store.run(&id) {
             Err(error) => TreeCancel::Failed(error.to_string()),
             Ok(None) => TreeCancel::Failed(format!("no run {id}")),
             Ok(Some(row)) if row.status == "running" || row.status == "parked" => {
@@ -3091,17 +3108,18 @@ pub async fn cancel_tree(store: &dyn RunHostStore, run_id: &str, reason: Option<
             }
             Ok(Some(row)) => TreeCancel::Settled(row.status),
         };
-        done.push((id.clone(), step));
-        match store.runs_fired_by(&id) {
+        let unlisted = match store.runs_fired_by(&id) {
             Ok(children) => {
                 for child in children {
                     if visited.insert(child.clone()) {
                         queue.push_back(child);
                     }
                 }
+                None
             }
-            Err(error) => done.push((id.clone(), TreeCancel::Failed(format!("the runs it fired could not be listed: {error}")))),
-        }
+            Err(error) => Some(format!("the runs it fired could not be listed: {error}")),
+        };
+        done.push(TreeStep { run_id: id, cancel, unlisted });
     }
     done
 }

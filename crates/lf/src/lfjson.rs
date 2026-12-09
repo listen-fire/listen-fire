@@ -155,7 +155,9 @@ pub struct TreeResult<'a> {
     /// `cancelled`, `cancelRequested`, the status a run that had ended was
     /// left in, or `error`.
     pub result: String,
-    pub error: Option<&'a str>,
+    /// Why it could not be cancelled, or why the runs it fired could not be
+    /// listed (beside any `result`), or both.
+    pub error: Option<String>,
 }
 
 /// `cancel --fired`: the run asked for, and each run of its tree with what
@@ -163,7 +165,7 @@ pub struct TreeResult<'a> {
 pub fn cancel_tree_doc(run_id: &str, results: &[TreeResult<'_>]) -> Js {
     let fired = results.iter().map(|r| {
         let mut entry = obj! { "runId" => Js::str(r.run_id), "result" => Js::str(&r.result) };
-        if let Some(error) = r.error {
+        if let Some(error) = &r.error {
             entry.insert("error".into(), Js::str(error));
         }
         Js::Obj(entry)
