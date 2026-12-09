@@ -81,6 +81,9 @@ impl ModuleManifest {
     pub fn parse(raw: &Value) -> Result<ModuleManifest, String> {
         let raw = raw.as_object().ok_or("the manifest must be a JSON object")?;
         let name = string_field(raw, "name")?;
+        if !is_module_name(&name) {
+            return Err(format!("the manifest's \"name\" is \"{name}\", which is not a module name (@scope/name, in lower case letters, digits, \"-\", \"_\" and \".\")"));
+        }
         let version = string_field(raw, "version")?;
         let protocol = match raw.get("protocol") {
             None => None,
@@ -327,6 +330,10 @@ pub fn installed_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
         .collect())
 }
 
+fn not_readable(path: &str, e: impl fmt::Display) -> Refusal {
+    Refusal { code: "MODULE_NOT_READABLE", message: format!("{path} cannot be read: {e}.") }
+}
+
 fn checksum_of(bytes: &[u8]) -> String {
     format!("sha256:{}", hex(&Sha256::digest(bytes)))
 }
@@ -351,12 +358,7 @@ impl Installed {
         let on_disk = match std::fs::read(&manifest_path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(not_installed()),
-            Err(e) => {
-                return Err(Refusal {
-                    code: "MODULE_MANIFEST_MISMATCH",
-                    message: format!("{MODULES_DIR}/{}/{MANIFEST_FILE} cannot be read ({e}). Run listen-fire install to fetch it again.", self.name),
-                });
-            }
+            Err(e) => return Err(not_readable(&format!("{MODULES_DIR}/{}/{MANIFEST_FILE}", self.name), e)),
         };
         let manifest_mismatch = || Refusal {
             code: "MODULE_MANIFEST_MISMATCH",
@@ -386,7 +388,7 @@ impl Installed {
         let bytes = match std::fs::read(&wasm) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(not_installed()),
-            Err(e) => return Err(unreadable_entry(format!("{COMPONENT_FILE} cannot be read ({e})"))),
+            Err(e) => return Err(not_readable(&format!("{MODULES_DIR}/{}/{COMPONENT_FILE}", self.name), e)),
         };
         let found = checksum_of(&bytes);
         if found != pinned {
@@ -420,37 +422,51 @@ fn is_partial(name: &str) -> bool {
     name.starts_with(".partial-")
 }
 
-/// The `<scope>/<name>` of every folder under `lf-modules/`, `.partial-*` ignored.
-fn folders_on_disk(root: &Path) -> Result<Vec<String>, String> {
+/// The `<scope>/<name>` of every folder under `lf-modules/`, `.partial-*`
+/// ignored. A symbolic link is never a module folder, so nothing that walks
+/// this list can reach outside the project through one.
+fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
     let base = root.join(MODULES_DIR);
     let mut found = Vec::new();
-    for scope in sorted_entries(&base)? {
-        if is_partial(&scope) || !scope.starts_with('@') || !base.join(&scope).is_dir() {
+    for scope in real_folders(&base, &format!("{MODULES_DIR}/"))? {
+        if is_partial(&scope) || !scope.starts_with('@') {
             continue;
         }
-        for short in sorted_entries(&base.join(&scope))? {
-            if base.join(&scope).join(&short).is_dir() {
-                found.push(format!("{scope}/{short}"));
-            }
+        for short in real_folders(&base.join(&scope), &format!("{MODULES_DIR}/{scope}/"))? {
+            found.push(format!("{scope}/{short}"));
         }
     }
     Ok(found)
 }
 
-/// Entry names of a folder, sorted; none when the folder does not exist.
-fn sorted_entries(dir: &Path) -> Result<Vec<String>, String> {
+/// Names of the folders directly inside `dir` (links excluded), sorted; none
+/// when `dir` does not exist.
+fn real_folders(dir: &Path, shown: &str) -> Result<Vec<String>, Refusal> {
+    let mut names = Vec::new();
+    for (name, kind) in entries(dir, shown)? {
+        if kind.is_dir() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Entries of a folder with their own file type (a link is not followed),
+/// sorted; none when the folder does not exist.
+fn entries(dir: &Path, shown: &str) -> Result<Vec<(String, std::fs::FileType)>, Refusal> {
     let reader = match std::fs::read_dir(dir) {
         Ok(reader) => reader,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+        Err(e) => return Err(not_readable(shown, e)),
     };
-    let mut names = Vec::new();
+    let mut found = Vec::new();
     for entry in reader {
-        let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-        names.push(entry.file_name().to_string_lossy().into_owned());
+        let entry = entry.map_err(|e| not_readable(shown, e))?;
+        let kind = entry.file_type().map_err(|e| not_readable(shown, e))?;
+        found.push((entry.file_name().to_string_lossy().into_owned(), kind));
     }
-    names.sort();
-    Ok(names)
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
 }
 
 /// Every lock entry verified, plus a warning for each folder the lock does not name.
@@ -462,7 +478,14 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
     };
     let mut findings: Vec<Finding> = modules.iter().filter_map(|m| m.verify().err()).map(error).collect();
     let locked: BTreeSet<&str> = modules.iter().map(|m| m.name.as_str()).collect();
-    for name in folders_on_disk(root).unwrap_or_default() {
+    let on_disk = match folders_on_disk(root) {
+        Ok(on_disk) => on_disk,
+        Err(refusal) => {
+            findings.push(error(refusal));
+            return findings;
+        }
+    };
+    for name in on_disk {
         if !locked.contains(name.as_str()) {
             findings.push(Finding {
                 refusal: Refusal {
@@ -489,6 +512,16 @@ fn io_error(what: &str, path: &Path, e: std::io::Error) -> String {
 /// Writes the module's folder beside its place as `.partial-<random>`, then
 /// swaps it in, so a reader never sees half a module.
 pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String> {
+    if !is_module_name(placing.name) {
+        return Err(Refusal {
+            code: "MODULE_NAME_INVALID",
+            message: format!(
+                "\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".",
+                placing.name
+            ),
+        }
+        .to_string());
+    }
     let base = root.join(MODULES_DIR);
     let partial = base.join(format!(".partial-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&partial).map_err(|e| io_error("create", &partial, e))?;
@@ -522,10 +555,11 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<PathBuf, String
 /// Removes every `lf-modules/.partial-*` folder and nothing else.
 pub fn remove_partials(root: &Path) -> Result<(), String> {
     let base = root.join(MODULES_DIR);
-    for name in sorted_entries(&base)? {
+    for (name, kind) in entries(&base, &format!("{MODULES_DIR}/")).map_err(|r| r.message)? {
         if is_partial(&name) {
             let path = base.join(&name);
-            std::fs::remove_dir_all(&path).map_err(|e| io_error("remove", &path, e))?;
+            let removed = if kind.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            removed.map_err(|e| io_error("remove", &path, e))?;
         }
     }
     Ok(())
@@ -536,23 +570,23 @@ pub fn remove_partials(root: &Path) -> Result<(), String> {
 pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<String>, String> {
     remove_partials(root)?;
     let mut removed = Vec::new();
-    for name in folders_on_disk(root)? {
+    for name in folders_on_disk(root).map_err(|r| r.message)? {
         if keep.contains(&name) {
             continue;
         }
-        remove_module_folder(root, &name)?;
+        remove_module_folder(root, &name).map_err(|e| io_error("remove", &module_dir(root, &name), e))?;
         removed.push(name);
     }
     Ok(removed)
 }
 
 /// Removes a module's folder, and its scope folder when that is left empty.
-fn remove_module_folder(root: &Path, name: &str) -> Result<(), String> {
+fn remove_module_folder(root: &Path, name: &str) -> std::io::Result<()> {
     let dir = module_dir(root, name);
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_error("remove", &dir, e)),
+        Err(e) => return Err(e),
     }
     if let Some(scope) = dir.parent() {
         // `remove_dir` only succeeds on an empty folder, which is the point.
@@ -566,11 +600,11 @@ pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     let Some(removed) = lock.modules.remove(name) else {
         return Err(Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{name} is not in {LOCK_FILE}.") });
     };
-    let failed = |message: String| Refusal { code: "MODULE_NOT_REMOVED", message };
+    let failed = |e: String| Refusal { code: "MODULE_NOT_REMOVED", message: format!("{name} could not be removed: {e}.") };
     // The lock goes first: a crash after it leaves an unlocked folder, which
     // `check` warns about and `install` removes.
     lock.write(root).map_err(failed)?;
-    remove_module_folder(root, name).map_err(failed)?;
+    remove_module_folder(root, name).map_err(|e| failed(e.to_string()))?;
     Ok(removed)
 }
 
@@ -996,5 +1030,88 @@ mod tests {
         let r = remove_module(&root, "@lf/slack").unwrap_err();
         assert_eq!(r.code, "MODULE_NOT_IN_LOCK");
         assert_eq!(r.message, "@lf/slack is not in lf.lock.");
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_module_name_is_refused_before_the_disk_is_touched() {
+        let root = temp_project();
+        for name in ["@lf/../../x", "../x", "@lf/a/b", "x"] {
+            let err = place_module(&root, Placing { name, manifest_text: b"{}", wasm: None }).unwrap_err();
+            assert!(err.contains("MODULE_NAME_INVALID"), "{err}");
+            assert!(err.contains(&format!("\"{name}\" is not a module name. A module name is @scope/name")), "{err}");
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_manifest_with_a_name_that_is_not_a_module_name_is_refused() {
+        let err = ModuleManifest::parse(&component(json!({"name": "@lf/../x"}))).unwrap_err();
+        assert!(err.contains("@lf/../x"), "{err}");
+    }
+
+    #[test]
+    fn a_manifest_that_is_not_json_is_a_mismatch() {
+        let root = project_with_airtable();
+        std::fs::write(root.join("lf-modules/@lf/airtable/lf-module.json"), "nope").unwrap();
+        let r = verify_refusal(&root);
+        assert_eq!(r.code, "MODULE_MANIFEST_MISMATCH");
+        assert_eq!(
+            r.message,
+            "lf-modules/@lf/airtable/lf-module.json is not the manifest lf.lock pins. Run listen-fire install to fetch it again."
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named() {
+        let root = project_with_airtable();
+        let wasm = root.join("lf-modules/@lf/airtable/module.wasm");
+        std::fs::remove_file(&wasm).unwrap();
+        std::fs::create_dir(&wasm).unwrap();
+        let r = verify_refusal(&root);
+        assert_eq!(r.code, "MODULE_NOT_READABLE");
+        assert!(r.message.starts_with("lf-modules/@lf/airtable/module.wasm cannot be read: "), "{}", r.message);
+    }
+
+    #[test]
+    fn an_unlistable_lf_modules_is_a_finding() {
+        let root = project_with_airtable();
+        std::fs::remove_dir_all(root.join("lf-modules")).unwrap();
+        std::fs::write(root.join("lf-modules"), "a file").unwrap();
+        let findings = check_installed(&root);
+        let codes: Vec<_> = findings.iter().map(|f| f.refusal.code).collect();
+        assert!(codes.contains(&"MODULE_NOT_READABLE"), "{codes:?}");
+        let f = findings.iter().find(|f| f.refusal.message.starts_with("lf-modules/ ")).unwrap();
+        assert!(f.refusal.message.starts_with("lf-modules/ cannot be read: "), "{}", f.refusal.message);
+        assert_eq!(f.severity, Severity::Error);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_scope_folder_is_left_alone() {
+        let root = project_with_airtable();
+        let outside = temp_project();
+        std::fs::create_dir_all(outside.join("victim")).unwrap();
+        std::fs::write(outside.join("victim/keep.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("lf-modules/@linked")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("lf-modules/.partial-link")).unwrap();
+        let keep = BTreeSet::from(["@lf/airtable".to_string()]);
+        assert!(check_installed(&root).is_empty());
+        assert!(remove_unlocked(&root, &keep).unwrap().is_empty());
+        assert!(outside.join("victim/keep.txt").exists());
+        assert!(root.join("lf-modules/@lf/airtable/module.wasm").exists());
+    }
+
+    #[test]
+    fn removing_a_module_leaves_a_sibling_in_the_same_scope() {
+        let root = project_with_airtable();
+        place_module(&root, Placing { name: "@lf/slack", manifest_text: b"{}", wasm: None }).unwrap();
+        let mut lock = Lock::read(&root).unwrap().unwrap();
+        lock.modules.insert("@lf/slack".into(), slack());
+        lock.write(&root).unwrap();
+        remove_module(&root, "@lf/airtable").unwrap();
+        assert!(!root.join("lf-modules/@lf/airtable").exists());
+        assert!(root.join("lf-modules/@lf/slack/lf-module.json").exists());
+        let lock = Lock::read(&root).unwrap().unwrap();
+        assert_eq!(lock.modules.keys().collect::<Vec<_>>(), vec!["@lf/slack"]);
     }
 }
