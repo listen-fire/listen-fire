@@ -125,6 +125,8 @@ To point a module at a fake or a proxy instead of the real provider, add `--base
 
 ### Modules from a registry
 
+No module is published to the registry yet, and the modules that come with listen-fire need no `add`. This section describes the commands as they work for a published module. In this release only the `listen-fire` command reads `lf.lock`; the Node engine package does not.
+
 A module that is not bundled with listen-fire comes from a container registry. `listen-fire add` fetches it into the project and pins it. `@0.14` takes the newest 0.14 release; with no version, `add` takes the newest release.
 
 ```
@@ -140,7 +142,7 @@ next: listen-fire connect @lf/airtable
 
 - `add` shows what the module may reach before it fetches the file. On a terminal it asks first; `--yes` skips the question.
 - Commit `lf.lock`. It records each module's version and checksum.
-- Do not commit `lf-modules/`. It holds the files, and listen-fire lists it in `.gitignore` when it first writes a module there.
+- Do not commit `lf-modules/`. It holds the files, and listen-fire lists it in `.gitignore` when it first writes a module there. If `.gitignore` is a link or cannot be read, listen-fire leaves it as it is and says so.
 - `listen-fire install` makes `lf-modules/` match `lf.lock`. It fetches what is missing or altered, and removes a module folder the lock does not name.
 - In CI or a Dockerfile, run `listen-fire install --frozen`. It never changes `lf.lock`. If a hand edit or a merge left the file needing a rewrite, it fails: run `listen-fire install` on your machine and commit the result.
 - `listen-fire check` verifies `lf-modules/` against `lf.lock` without the network.
