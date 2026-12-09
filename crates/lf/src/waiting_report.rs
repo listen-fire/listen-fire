@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value as Json, json};
 
-use crate::backend::{RunHostStore, StoreSpec, open_store};
+use crate::backend::{RunHostStore, StoreSpec, open_store_reading};
 use crate::store::{ParkedState, RunRow};
 use crate::check::FileDiagnostic;
 use crate::json::Js;
@@ -90,16 +90,32 @@ pub fn report(project: &Project, spec: &Result<StoreSpec, String>, files: &[Move
             return Report::default();
         }
     }
-    let store = match open_store(spec) {
-        Ok(store) => store,
-        Err(why) => return Report::stopped(why),
-    };
     let catalog: Json = match serde_json::from_str(&catalog.to_json()) {
         Ok(catalog) => catalog,
         Err(e) => return Report::stopped(format!("the catalog does not read: {e}")),
     };
     let mut ask = |request: &Json| movement_engine::with_room(|| movement_engine::waiting_fires::waiting_fires(request));
-    compare(&Held(store.as_ref()), &spec.display(), (&project.movements_dir, files, &catalog), &mut ask)
+    report_of(spec, (&project.movements_dir, files, &catalog), &mut ask)
+}
+
+/// `report` once the engine and the catalog are in hand. The store is opened
+/// to read only (a check never creates or upgrades a state file), so a state
+/// file from another release fails at a read and is said so.
+fn report_of(spec: &StoreSpec, texts: (&Path, &[MovementFile], &Json), ask: &mut dyn FnMut(&Json) -> Json) -> Report {
+    let store = match open_store_reading(spec) {
+        Ok(store) => store,
+        Err(why) => return Report::stopped(why),
+    };
+    let mut report = compare(&Held(store.as_ref()), &spec.display(), texts, ask);
+    if let (StoreSpec::Sqlite(path), Some(why)) = (spec, &report.stopped) {
+        if why.contains("no such table") || why.contains("no such column") {
+            report.stopped = Some(format!(
+                "the state file {} is from another release of listen-fire (run any command that opens it, such as `listen-fire runs list`, to bring it up to date)",
+                path.display()
+            ));
+        }
+    }
+    report
 }
 
 /// The waiting runs of `store` held to `files`, `ask` being the engine's
@@ -365,7 +381,7 @@ fn group_by_file(declaring: Option<String>, runs: &[String], run_files: &HashMap
 /// how many runs have at least one.
 fn uncompared_message(runs: usize) -> String {
     let count = if runs == 1 { "1 waiting run".to_string() } else { format!("{runs} waiting runs") };
-    format!("fires of {count} could not be compared with the current text: the types involved could not be compared between the two texts, so those fires are neither cleared nor reported")
+    format!("fires of {count} could not be compared with the current text: the saved text or state could not be read, or the types involved could not be compared between the two texts; those fires are neither cleared nor reported")
 }
 
 fn finding_message(function: &str, why: &str, runs: &BTreeSet<String>) -> String {
@@ -625,7 +641,7 @@ mod tests {
         let warning = uncompared[0];
         assert_eq!(
             warning.diagnostic.message,
-            "fires of 2 waiting runs could not be compared with the current text: the types involved could not be compared between the two texts, so those fires are neither cleared nor reported"
+            "fires of 2 waiting runs could not be compared with the current text: the saved text or state could not be read, or the types involved could not be compared between the two texts; those fires are neither cleared nor reported"
         );
         assert_eq!(warning.path, PathBuf::from("/p/movements/main.mvt"));
         assert_eq!((warning.diagnostic.line, warning.diagnostic.column), (1, 1));
@@ -682,5 +698,78 @@ mod tests {
         let report = compared(&Fake::default(), &engine, &only_file());
         assert!(report.warnings.is_empty() && report.stopped.is_none());
         assert!(engine.requests.borrow().is_empty());
+    }
+
+    /// A state file of this release, and its path.
+    fn state_file() -> (rusqlite::Connection, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lf-waiting-report-{}", crate::store::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.db");
+        crate::store::Store::open(&path).unwrap();
+        (rusqlite::Connection::open(&path).unwrap(), path)
+    }
+
+    fn schema_of(db: &rusqlite::Connection) -> (Vec<(String, Option<String>)>, i64) {
+        let rows = db
+            .prepare("select name, sql from sqlite_master order by name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        (rows, db.query_row("pragma user_version", [], |r| r.get(0)).unwrap())
+    }
+
+    fn read_state_file(path: &Path) -> Report {
+        let files = only_file();
+        report_of(&StoreSpec::Sqlite(path.to_path_buf()), (Path::new("/p/movements"), &files, &json!({})), &mut |_| json!({}))
+    }
+
+    #[test]
+    fn a_check_leaves_an_older_shaped_state_file_as_it_found_it() {
+        let (db, path) = state_file();
+        // What `Store::open` would add back.
+        db.execute_batch("drop index run_delivery; drop index run_fired_by;").unwrap();
+        let before = schema_of(&db);
+        let report = read_state_file(&path);
+        assert_eq!(report.stopped, None);
+        assert_eq!(schema_of(&db), before);
+    }
+
+    #[test]
+    fn a_check_keeps_the_work_rows_an_open_would_delete() {
+        let (db, path) = state_file();
+        db.execute(
+            "insert into work (kind, key, payload, due_at) values ('fire_callback', 'k', '{}', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(read_state_file(&path).stopped, None);
+        let kept: i64 = db.query_row("select count(*) from work where kind = 'fire_callback'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
+    fn a_state_file_missing_a_table_the_report_reads_is_from_another_release() {
+        let (db, path) = state_file();
+        db.execute_batch("drop table leaf;").unwrap();
+        let report = read_state_file(&path);
+        assert_eq!(
+            report.stopped,
+            Some(format!(
+                "the state file {} is from another release of listen-fire (run any command that opens it, such as `listen-fire runs list`, to bring it up to date)",
+                path.display()
+            ))
+        );
+        assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_database_is_said_so_without_a_panic() {
+        let (_db, path) = state_file();
+        let other = path.with_file_name("not.db");
+        std::fs::write(&other, "this is not a database, only text, and long enough to be a header ".repeat(80)).unwrap();
+        let why = read_state_file(&other).stopped.unwrap();
+        assert!(why.contains("not a database"), "{why}");
     }
 }

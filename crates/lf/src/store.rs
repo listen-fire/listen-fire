@@ -767,6 +767,17 @@ pub struct Store {
 const SPEND_COLUMNS: &[&str] = &["spent_microdollars", "cost_cap_baseline_microdollars"];
 
 impl Store {
+    /// The state file at `path` as it is, to read: a read only connection that
+    /// never creates the file and runs no statement that writes (not the WAL
+    /// pragma, not the schema, not the cleanups `open` makes). A read of a
+    /// shape this release does not know fails where it is made; a write made
+    /// through this store fails as `attempt to write a readonly database`.
+    pub fn open_reading(path: &Path) -> Result<Store> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(std::time::Duration::from_millis(5000))?;
+        Ok(Store { db })
+    }
+
     pub fn open(path: &Path) -> Result<Store> {
         let db = Connection::open(path)?;
         // Two processes may share the file: readers never block the writer,

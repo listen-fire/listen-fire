@@ -124,6 +124,15 @@ pub fn open_store(spec: &StoreSpec) -> std::result::Result<Box<dyn RunHostStore>
     opened.map_err(|e| format!("{}: {e}", spec.display()))
 }
 
+/// `open_store` for a command that only reads: a SQLite state file is opened
+/// as it is (`Store::open_reading`), never created, upgraded or cleaned.
+pub fn open_store_reading(spec: &StoreSpec) -> std::result::Result<Box<dyn RunHostStore>, String> {
+    match spec {
+        StoreSpec::Sqlite(path) => Store::open_reading(path).map(|s| Box::new(s) as Box<dyn RunHostStore>).map_err(|e| format!("{}: {e}", spec.display())),
+        _ => open_store(spec),
+    }
+}
+
 /// Every family a run host's backend serves, and listen-fire's run records.
 pub trait RunHostStore {
     /// The tenant this store's rows of listen-fire's own runs belong to.
