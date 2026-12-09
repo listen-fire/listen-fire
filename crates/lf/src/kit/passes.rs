@@ -208,7 +208,7 @@ fn times(n: usize) -> String {
     format!("{n} {}", if n == 1 { "time" } else { "times" })
 }
 
-/// In a slow down pass the first attempt of each request is refused, so the whole run's count of the
+/// In a slow down pass only the first write is refused, and it is sent again, so the whole run's count of the
 /// troubled write is comparable with the clean run's (a write program may make two identical records on purpose).
 fn reached_as_clean_did(observed: &Observed<'_>, at: usize) -> Option<String> {
     let key = key_of(&observed.exchanges[at], observed.repeat_header);

@@ -82,7 +82,9 @@ struct State {
     trouble: Option<Trouble>,
     /// Method and path of every request already troubled once since `trouble(..)` was last called.
     hit: HashSet<(String, String)>,
-    slow_downs_sent: usize,
+    /// Slow down with a `{seconds}` slot: whether the first read, and the first write, were slowed since `trouble(..)` was last called.
+    slowed_read: bool,
+    slowed_write: bool,
     fixed_wait_sent: bool,
     refused_as_not_signed_in: bool,
     /// Live mode: a write is answered by the proxy itself and never passed on.
@@ -114,7 +116,8 @@ impl Proxy {
             classify,
             trouble: None,
             hit: HashSet::new(),
-            slow_downs_sent: 0,
+            slowed_read: false,
+            slowed_write: false,
             fixed_wait_sent: false,
             refused_as_not_signed_in: false,
             reads_only: false,
@@ -145,7 +148,8 @@ impl Proxy {
         let mut state = self.state.borrow_mut();
         state.trouble = trouble;
         state.hit.clear();
-        state.slow_downs_sent = 0;
+        state.slowed_read = false;
+        state.slowed_write = false;
         state.fixed_wait_sent = false;
         state.refused_as_not_signed_in = false;
     }
@@ -200,13 +204,17 @@ fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict 
     let first_attempt = |state: &mut State| state.hit.insert((method.to_ascii_uppercase(), path.to_string()));
     match trouble {
         Trouble::SlowDown(declared) => {
+            // Each slowed request costs the run at least the wait the retry helper keeps, so a program is slowed once a side; a declared wait, which may be long, once in all.
             let fixed_wait = declared.wait_seconds.is_some() && !mentions_seconds(&declared);
-            let hit = if fixed_wait { !std::mem::replace(&mut state.fixed_wait_sent, true) } else { first_attempt(state) };
-            if !hit {
+            let already = match (fixed_wait, write) {
+                (true, _) => &mut state.fixed_wait_sent,
+                (false, false) => &mut state.slowed_read,
+                (false, true) => &mut state.slowed_write,
+            };
+            if std::mem::replace(already, true) {
                 return Verdict::Pass;
             }
-            let seconds = if state.slow_downs_sent == 0 { 1 } else { 0 };
-            state.slow_downs_sent += 1;
+            let seconds = 1;
             let text = seconds.to_string();
             Verdict::Refuse {
                 status: declared.status,
@@ -476,7 +484,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn slow_down_hits_each_distinct_request_once_asking_one_second_then_none() {
+    async fn slow_down_hits_only_the_first_read_and_the_first_write_asking_one_second_each() {
         locally(async {
             let (origin, count) = upstream().await;
             let proxy = proxy_to(&origin, plain()).await;
@@ -484,9 +492,14 @@ mod tests {
             let first = call(&proxy, "GET", "/a").await.unwrap();
             assert_eq!((first.status, header(&first, "retry-after")), (429, Some("1")));
             assert_eq!(call(&proxy, "GET", "/a").await.unwrap().status, 200);
-            let other = call(&proxy, "GET", "/b").await.unwrap();
-            assert_eq!((other.status, header(&other, "retry-after")), (429, Some("0")));
-            assert_eq!(count.load(Ordering::SeqCst), 1);
+            assert_eq!(call(&proxy, "GET", "/b").await.unwrap().status, 200);
+            let write = call(&proxy, "POST", "/a").await.unwrap();
+            assert_eq!((write.status, header(&write, "retry-after")), (429, Some("1")));
+            assert_eq!(call(&proxy, "POST", "/a").await.unwrap().status, 200);
+            assert_eq!(call(&proxy, "POST", "/b").await.unwrap().status, 200);
+            assert_eq!(count.load(Ordering::SeqCst), 4);
+            let asked: Vec<Option<Duration>> = proxy.take().iter().filter_map(|e| match e.answer { Answered::Troubled { asked_wait, .. } => Some(asked_wait), _ => None }).collect();
+            assert_eq!(asked, vec![Some(Duration::from_secs(1)), Some(Duration::from_secs(1))]);
         })
         .await;
     }
