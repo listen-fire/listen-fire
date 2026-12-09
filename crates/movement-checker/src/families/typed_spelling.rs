@@ -387,15 +387,26 @@ fn here(e: &MExpr, (src, builtin): Reader<'_>, kind_of: &mut KindOf<'_>) -> Opti
                 return Some(list_length(&Length { at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) }, Place::Outside));
             }
             if canonical == "EXISTS" && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. }) && is_list(kind_of(arg, Reading::Value)) {
-                let fix = format!("count({}) > 0", text(arg.at()));
-                let text = if whole(src, *at) { fix } else { format!("({fix})") };
-                return Some(TypedSpelling {
-                    found: Found::Respell,
-                    at: *at,
-                    message: format!("the retired spelling `{written}` of a list is written `count(xs) > 0`"),
-                    fix: Some(TypedFix { at: *at, text, also: Vec::new(), safe: true }),
-                    replaces_arity_of: None,
-                });
+                let (open, close) = if whole(src, *at) { ("", "") } else { ("(", ")") };
+                // Where the list cannot be quoted (a call the check hoisted
+                // out of the slot), the callee is renamed and the comparison
+                // added after the call, the argument left as written.
+                let (message, fix) = match list_as_written(arg, src) {
+                    Some(list) => {
+                        let count = format!("count({list}) > 0");
+                        (format!("the retired spelling `{written}` of a list is written `{count}`"), TypedFix { at: *at, text: format!("{open}{count}{close}"), also: Vec::new(), safe: true })
+                    }
+                    None => (
+                        format!("the retired spelling `{written}` of a list is written as its count above 0, with `count`"),
+                        TypedFix {
+                            at: callee.at(),
+                            text: format!("{open}count"),
+                            also: vec![movement_parser::surface::Edit { at: At { start: at.end, end: at.end }, text: format!(" > 0{close}") }],
+                            safe: true,
+                        },
+                    ),
+                };
+                return Some(TypedSpelling { found: Found::Respell, at: *at, message, fix: Some(fix), replaces_arity_of: None });
             }
             None
         }

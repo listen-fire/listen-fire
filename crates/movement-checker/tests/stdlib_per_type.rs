@@ -488,6 +488,26 @@ fn every_remedy_printed_checks_clean() {
         let found: Vec<String> = told(&format!("  s = Text.length({list})")).into_iter().map(|d| d.message).collect();
         assert_eq!(found, ["`Text.length` takes text; a list is counted with `count`"], "{list}");
     }
+    // Whether a list holds anything, written with the retired `EXISTS`, is
+    // its count above 0, over the argument as written; no call where it
+    // cannot be quoted, and the fix renames the callee and compares.
+    for list in ["ys", "xs", "ls", "rs"] {
+        for (body, remedy) in [(format!("  s = EXISTS({list})"), format!("count({list}) > 0")), (format!("  s = EXISTS({list}) && true"), format!("(count({list}) > 0) && true"))] {
+            let d = refused(&body);
+            assert_eq!(d.message, format!("the retired spelling `EXISTS` of a list is written `count({list}) > 0`"), "{body}");
+            assert_eq!(applied(&body, &d), format!("  s = {remedy}"), "{body}");
+            assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{body}");
+            tried += 1;
+        }
+    }
+    for list in ["map(ys, (y) => y)", "filter(ys, (y) => true)"] {
+        for (body, remedy) in [(format!("  s = EXISTS({list})"), format!("count({list}) > 0")), (format!("  s = EXISTS({list}) && true"), format!("(count({list}) > 0) && true"))] {
+            let d = refused(&body);
+            assert_eq!(d.message, "the retired spelling `EXISTS` of a list is written as its count above 0, with `count`", "{body}");
+            assert_eq!(applied(&body, &d), format!("  s = {remedy}"), "{body}");
+            assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{body}");
+        }
+    }
     let found: Vec<String> = told("  s = co-[o:Orders WHERE Text.length(o.Tags) > 1]->").into_iter().map(|d| d.message).collect();
     assert_eq!(found, ["`Text.length` takes text; a list's length is `count(o.Tags)`"]);
     assert!(clean("  s = co-[o:Orders WHERE count(o.Tags) > 1]->"), "the remedy inside brackets checks clean");
@@ -499,7 +519,7 @@ fn every_remedy_printed_checks_clean() {
     // a walk read of text, sorted (listed once per successor too); the four
     // sorts over `j.items` (a sort of text members names `Text.sort`, which
     // takes them, rather than converting them); and the round's.
-    assert_eq!(tried, 51 + 2 * 3 * 3 + 4 + 10, "every remedy of text and of unknown members, of a round with places, and of a list's length");
+    assert_eq!(tried, 51 + 2 * 3 * 3 + 4 + 10 + 8, "every remedy of text and of unknown members, of a round with places, of a list's length and of whether it holds anything");
 }
 
 #[test]
@@ -1556,3 +1576,4 @@ fn a_typed_sort_of_one_value_or_of_a_walk_is_refused() {
     assert_eq!(errors("  orders = co-[o:Orders]->\n  s = Number.sort(orders)"), records);
     assert_eq!(codes("  s = Number.sort(co-[o:Orders]->, (r) => r.Amount)"), ["MOV_SORT_KEY_ON_WALK"]);
 }
+
