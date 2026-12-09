@@ -192,7 +192,7 @@ fn parse_of(takes: MemberType) -> Option<&'static str> {
     match takes {
         MemberType::Number => Some("Number.parse"),
         MemberType::Date => Some("Date.parse"),
-        MemberType::Datetime => Some("DateTime.from"),
+        MemberType::Datetime => Some("DateTime.parse"),
         MemberType::Text => None,
     }
 }

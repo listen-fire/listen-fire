@@ -629,7 +629,7 @@ fn date_extremes_take_dates() {
         errors("  d = DateTime.latest(j.items)"),
         vec![(
             "MOV_BUILTIN_ARG_TYPE",
-            "DateTime.latest takes a list of date and times, and the checker does not know what this list's members are: convert them first; a member that does not read as a date and time is skipped — `map(j.items, (x) => DateTime.from(x))`".into()
+            "DateTime.latest takes a list of date and times, and the checker does not know what this list's members are: convert them first; a member that does not read as a date and time is skipped — `map(j.items, (x) => DateTime.parse(x))`".into()
         )]
     );
     assert_eq!(codes("  d = Date.earliest(t)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
@@ -785,7 +785,7 @@ fn a_retired_fold_over_unknown_members_offers_each_successor() {
     assert!(d.fix.is_none());
     assert_eq!(
         d.message,
-        "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them is skipped — for numbers `Number.smallest(map(j.items, (x) => Number.parse(x)))`, for dates `Date.earliest(map(j.items, (x) => Date.parse(x)))` or for date and times `DateTime.earliest(map(j.items, (x) => DateTime.from(x)))`"
+        "the retired spelling `List.min` is replaced by `Number.smallest` for a list of numbers, `Date.earliest` for a list of dates or `DateTime.earliest` for a list of date and times, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them is skipped — for numbers `Number.smallest(map(j.items, (x) => Number.parse(x)))`, for dates `Date.earliest(map(j.items, (x) => Date.parse(x)))` or for date and times `DateTime.earliest(map(j.items, (x) => DateTime.parse(x)))`"
     );
     let d = refused("  m = List.max(j.items)");
     assert!(d.fix.is_none());
@@ -823,8 +823,8 @@ fn date_and_time_extremes_take_members_that_may_be_absent() {
         assert_eq!(errors(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => Date.parse(o.Note)))")), vec![], "{fold}");
     }
     for fold in ["DateTime.earliest", "DateTime.latest"] {
-        assert_eq!(errors(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.from(o.Note)))")), vec![], "{fold}");
-        assert_eq!(type_of(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.from(o.Note)))"), "d"), "datetime | null");
+        assert_eq!(errors(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.parse(o.Note)))")), vec![], "{fold}");
+        assert_eq!(type_of(&format!("  orders = co-[o:Orders]->\n  d = {fold}(map(orders, (o) => DateTime.parse(o.Note)))"), "d"), "datetime | null");
     }
 }
 
@@ -1032,7 +1032,7 @@ fn a_typed_sort_refuses_a_key_it_cannot_rank_by() {
         ("Number.sort", goes_last("a number"), "(r) => Number.parse(j.x)"),
         ("Text.sort", KEY_AS_TEXT.to_string(), "(r) => \"${j.x}\""),
         ("Date.sort", goes_last("a date"), "(r) => Date.parse(j.x)"),
-        ("DateTime.sort", goes_last("a date and time"), "(r) => DateTime.from(j.x)"),
+        ("DateTime.sort", goes_last("a date and time"), "(r) => DateTime.parse(j.x)"),
     ];
     for (sort, said, key) in &cases {
         for settings in ["", ", { order: \"desc\" }"] {
@@ -1182,7 +1182,7 @@ fn plain_sorts_are_respelled_by_their_members() {
     assert_eq!(fixed, None);
     assert_eq!(
         message,
-        format!("{replaced}, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them goes last — for numbers `Number.sort(map(j.items, (x) => Number.parse(x)))`, for text `Text.sort(map(j.items, (x) => \"${{x}}\"))`, for dates `Date.sort(map(j.items, (x) => Date.parse(x)))` or for date and times `DateTime.sort(map(j.items, (x) => DateTime.from(x)))`")
+        format!("{replaced}, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them goes last — for numbers `Number.sort(map(j.items, (x) => Number.parse(x)))`, for text `Text.sort(map(j.items, (x) => \"${{x}}\"))`, for dates `Date.sort(map(j.items, (x) => Date.parse(x)))` or for date and times `DateTime.sort(map(j.items, (x) => DateTime.parse(x)))`")
     );
     for remedy in remedies_of(&message) {
         assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{remedy}");
@@ -1241,7 +1241,7 @@ fn a_keyed_sort_is_respelled_by_what_its_function_answers() {
     assert_eq!(fixed, None);
     assert_eq!(
         message,
-        format!("{replaced}, and the checker does not know what it answers: convert the key first; a member whose key does not read as the type goes last — for numbers `Number.sort(rows, (r) => Number.parse(j.x), {{ order: \"desc\" }})`, for text `Text.sort(rows, (r) => \"${{j.x}}\", {{ order: \"desc\" }})`, for dates `Date.sort(rows, (r) => Date.parse(j.x), {{ order: \"desc\" }})` or for date and times `DateTime.sort(rows, (r) => DateTime.from(j.x), {{ order: \"desc\" }})`")
+        format!("{replaced}, and the checker does not know what it answers: convert the key first; a member whose key does not read as the type goes last — for numbers `Number.sort(rows, (r) => Number.parse(j.x), {{ order: \"desc\" }})`, for text `Text.sort(rows, (r) => \"${{j.x}}\", {{ order: \"desc\" }})`, for dates `Date.sort(rows, (r) => Date.parse(j.x), {{ order: \"desc\" }})` or for date and times `DateTime.sort(rows, (r) => DateTime.parse(j.x), {{ order: \"desc\" }})`")
     );
     let remedies: Vec<&str> = message.split('`').skip(1).step_by(2).filter(|r| r.contains('(')).collect();
     assert_eq!(remedies.len(), 4);
@@ -1393,7 +1393,7 @@ fn an_older_sort_form_the_checker_cannot_type_prints_whole_calls() {
     assert_eq!(fixed, None);
     assert_eq!(
         message,
-        format!("{replaced}, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them goes last — for numbers `Number.sort(map(j.items, (x) => Number.parse(x)), {{ order: \"desc\" }})`, for text `Text.sort(map(j.items, (x) => \"${{x}}\"), {{ order: \"desc\" }})`, for dates `Date.sort(map(j.items, (x) => Date.parse(x)), {{ order: \"desc\" }})` or for date and times `DateTime.sort(map(j.items, (x) => DateTime.from(x)), {{ order: \"desc\" }})`")
+        format!("{replaced}, and the checker does not know what this list's members are: convert them first; a member that does not read as one of them goes last — for numbers `Number.sort(map(j.items, (x) => Number.parse(x)), {{ order: \"desc\" }})`, for text `Text.sort(map(j.items, (x) => \"${{x}}\"), {{ order: \"desc\" }})`, for dates `Date.sort(map(j.items, (x) => Date.parse(x)), {{ order: \"desc\" }})` or for date and times `DateTime.sort(map(j.items, (x) => DateTime.parse(x)), {{ order: \"desc\" }})`")
     );
     let remedies = remedies_of(&message);
     assert_eq!(remedies.len(), 4);
@@ -1404,7 +1404,7 @@ fn an_older_sort_form_the_checker_cannot_type_prints_whole_calls() {
     assert_eq!(fixed, None);
     assert_eq!(
         message,
-        "the retired spelling `SORT` is replaced by `Number.sort`, `Text.sort`, `Date.sort` or `DateTime.sort`, the sort of what its key answers, and the checker does not know what it answers: convert the key first; a member whose key does not read as the type goes last — for numbers `Number.sort(jl, (r) => Number.parse(r.x), { order: \"desc\" })`, for text `Text.sort(jl, (r) => \"${r.x}\", { order: \"desc\" })`, for dates `Date.sort(jl, (r) => Date.parse(r.x), { order: \"desc\" })` or for date and times `DateTime.sort(jl, (r) => DateTime.from(r.x), { order: \"desc\" })`"
+        "the retired spelling `SORT` is replaced by `Number.sort`, `Text.sort`, `Date.sort` or `DateTime.sort`, the sort of what its key answers, and the checker does not know what it answers: convert the key first; a member whose key does not read as the type goes last — for numbers `Number.sort(jl, (r) => Number.parse(r.x), { order: \"desc\" })`, for text `Text.sort(jl, (r) => \"${r.x}\", { order: \"desc\" })`, for dates `Date.sort(jl, (r) => Date.parse(r.x), { order: \"desc\" })` or for date and times `DateTime.sort(jl, (r) => DateTime.parse(r.x), { order: \"desc\" })`"
     );
     let remedies: Vec<&str> = message.split('`').skip(1).step_by(2).filter(|r| r.contains('(')).collect();
     assert_eq!(remedies.len(), 4);
