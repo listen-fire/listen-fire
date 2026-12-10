@@ -383,9 +383,9 @@ describe('a whole run in the Rust engine', () => {
     const { rust } = await run({
       source: [
         'function m(msg: <inbox-[:message]->>) {',
-        '  iso = DateTime.toIso(msg.`text`)',
+        '  iso = DateTime.toIso(DateTime.parse(msg.`text`))',
         '  later = msg.`text` > "2026-03-08T01:45"',
-        '  day = Date.from(msg.`text`)',
+        '  day = DateTime.toDate(DateTime.parse(msg.`text`))',
         '  fail("${iso} | ${later} | ${day}")',
         '}',
       ].join('\n'),
@@ -401,7 +401,7 @@ describe('a whole run in the Rust engine', () => {
     // past the end of time).
     const pinned = (firedAt: string) =>
       run({
-        source: ['function m(msg: <inbox-[:message]->>) {', '  pin = @current_timestamp', '  if (pin != DateTime.from("2026-07-15T12:00:00.000Z")) {', '    bad = Date.addDays("2026-01-01", 1000000000)', '  }', '}'].join('\n'),
+        source: ['function m(msg: <inbox-[:message]->>) {', '  pin = @current_timestamp', '  if (pin != DateTime.parse("2026-07-15T12:00:00.000Z")) {', '    bad = Date.addDays(Date.parse("2026-01-01"), 1000000000)', '  }', '}'].join('\n'),
         event: webhook({}),
         firedAt,
       });
@@ -750,7 +750,7 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     '}',
   ].join('\n');
   const model = (): TestHostOverrides => ({
-    llm: { extractCall: { call: async () => ({ parsedJson: { record: { Line: { value: 'x', evidence: { item: 0, quote: 'hi' } } } } }) } },
+    llm: { extractCall: { call: async () => ({ parsedJson: { record: { Line: { value: 'a private line', evidence: { item: 0, quote: 'hi' } } } } }) } },
   });
 
   it("hands a recorded run's places and values through to the host", async () => {
@@ -868,9 +868,11 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
     expect(ran.error).toBeUndefined();
     const extraction = ran.result?.trace.find((entry) => entry.kind === 'extraction');
     expect(extraction).toBeDefined();
-    expect(extraction).not.toHaveProperty('files');
-    expect(extraction).not.toHaveProperty('reply');
+    for (const member of ['files', 'reply', 'retried', 'entities', 'coerced']) expect(extraction).not.toHaveProperty(member);
+    expect(JSON.stringify(ran.result?.trace)).not.toContain('a private line');
+    // Today's entry carries what was extracted (a reply digest only where
+    // the reply went wrong: no records, a record dropped, a retry).
     const today = await runOn({ source: DESCRIBES, event: webhook({ text: 'hi' }), host: model });
-    expect(today.result?.trace.find((entry) => entry.kind === 'extraction')).toHaveProperty('reply');
+    expect(today.result?.trace.find((entry) => entry.kind === 'extraction')).toMatchObject({ entities: { Description: [{ fields: { Line: 'a private line' } }] } });
   });
 });
