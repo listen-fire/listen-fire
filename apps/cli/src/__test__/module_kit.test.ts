@@ -495,7 +495,7 @@ test('a bare word is the project\'s module when it has one, and ./word is always
 
   const word = show(project, 'stripe', ['--json']);
   assert.equal(word.code, 0, `${word.out}${word.err}`);
-  assert.equal(JSON.parse(word.out).module, '@lf/stripe', word.out);
+  assert.equal(JSON.parse(word.out).module, 'stripe', word.out);
   assert.equal(JSON.parse(word.out).installedAs, 'stripe', word.out);
   const path = show(project, './stripe', ['--json']);
   assert.equal(path.code, 0, `${path.out}${path.err}`);
