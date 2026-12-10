@@ -723,6 +723,22 @@ describe('EvertraceAdapter.getRelated — edges below the root', () => {
     await expect(adapter.getRelated({ position, fieldId: 'List', direction: 'outgoing' })).rejects.toThrow(/500/);
   });
 
+  it.each([401, 403])("a %i reading an entry's signal or list throws; a bad credential is never answered as none", async (status) => {
+    const adapter = adapterWith(
+      fakeClient({
+        getSignal: async () => {
+          throw new EvertraceApiError(status, 'GET', '/signals/sig-1', '');
+        },
+        getList: async () => {
+          throw new EvertraceApiError(status, 'GET', '/lists/lst-1', '');
+        },
+      }),
+    );
+    const position = at('List Entry', 'lst-1:ent-1', listEntry());
+    await expect(adapter.getRelated({ position, fieldId: 'Signal', direction: 'outgoing' })).rejects.toThrow(String(status));
+    await expect(adapter.getRelated({ position, fieldId: 'List', direction: 'outgoing' })).rejects.toThrow(String(status));
+  });
+
   it('reads the expanded signal off an entry rather than fetching it again', async () => {
     const getSignal = jest.fn(async () => signal());
     const adapter = adapterWith(fakeClient({ getSignal }));
