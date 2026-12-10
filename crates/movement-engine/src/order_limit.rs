@@ -57,7 +57,9 @@ fn direction_text(direction: Option<OrderDirection>) -> &'static str {
 /// truncated fetch the engine then sorts would answer the wrong records)
 /// and the WHERE is absent or sent whole (a module's first N records, the
 /// engine's WHERE then applied to those N alone, would miss every match
-/// past them). Order loses no record, so it goes either way. The engine
+/// past them); a WHERE sent whole to a source that applies only part of it
+/// keeps the LIMIT too (traverse.rs `pushdown_args`, by the catalog).
+/// Order loses no record, so it goes either way. The engine
 /// sorts and limits what it kept after its own WHERE whatever was sent
 /// (`apply_hop_order_limit`).
 pub struct Pushdown<'s> {
@@ -123,6 +125,12 @@ impl Pushdown<'_> {
     /// The WHERE kept by the engine, and the LIMIT with it.
     pub fn withhold_where(&mut self) {
         self.where_ = None;
+        self.limit = None;
+    }
+
+    /// The WHERE sent, but to a source that applies only part of it: the
+    /// LIMIT is the engine's, applied after the whole WHERE.
+    pub fn withhold_limit(&mut self) {
         self.limit = None;
     }
 

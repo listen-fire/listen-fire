@@ -496,6 +496,21 @@ impl MemberGate {
     }
 }
 
+/// Whether the source applies the whole of the WHERE a hop off `start`
+/// sends it, by what the catalog declares of the edge and its landing, as
+/// the checker's gate reads it (movement-checker walks.rs
+/// `source_applies_where`): an edge the catalog does not describe is taken
+/// on trust, as the gate says nothing of it.
+fn source_applies_where(start: &Js, step: &EdgeStep, read: &Read, where_: &Expression) -> bool {
+    let Some(schema) = read.graph.schema.as_ref() else { return true };
+    let declared = match record_type(start) {
+        Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), &c.target)),
+        _ => surface_type(start, read).and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), &e.target))),
+    };
+    let Some((capability, target)) = declared else { return true };
+    movement_checker::families::walks::source_applies_where(capability, where_, schema.positions.get(target))
+}
+
 /// The read wrapper's `landedSurfaceType`: what a hop off a typed position
 /// lands on — the declared edge's target outgoing (none for a union
 /// target), the type declaring the edge incoming.
@@ -793,11 +808,11 @@ impl Run<'_> {
         for (aliases, cursor) in paths {
             let at = path_scope(scope, aliases);
             let pushdown = if reads_aliases(step, aliases) {
-                self.pushdown_args(step, read, &at, span).await?
+                self.pushdown_args(&cursor.position(), step, read, &at, span).await?
             } else if let Some(pushdown) = &shared {
                 pushdown.clone()
             } else {
-                let pushdown = self.pushdown_args(step, read, &at, span).await?;
+                let pushdown = self.pushdown_args(&cursor.position(), step, read, &at, span).await?;
                 shared = Some(pushdown.clone());
                 pushdown
             };
@@ -1012,7 +1027,7 @@ impl Run<'_> {
                 &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
             ));
         }
-        let pushdown = self.pushdown_args(step, &read, scope, span).await?;
+        let pushdown = self.pushdown_args(start, step, &read, scope, span).await?;
         let kept = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
     }
@@ -1020,8 +1035,11 @@ impl Run<'_> {
     /// What one hop's fetch is asked beyond its edge (`closedHopPushdown`):
     /// its WHERE closed over the scope, its ORDER BY and LIMIT where they go
     /// with it.
-    async fn pushdown_args(&self, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
+    async fn pushdown_args(&self, start: &Js, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
         let mut pushdown = order_limit::hop_pushdown(step);
+        if pushdown.where_.is_some_and(|w| !source_applies_where(start, step, read, w)) {
+            pushdown.withhold_limit();
+        }
         // A bare name the scope binds is a variable, not the record's field:
         // a list it holds is the engine's to test (`membership_on_fields`).
         let field = |list: &Expression| match list {
@@ -1153,7 +1171,7 @@ impl Run<'_> {
     /// with its pushdown, every record it answered (the gate and the WHERE
     /// are the caller's).
     pub(crate) async fn related(&self, start: &Js, step: &EdgeStep, read: &Rc<Read>, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
-        let pushdown = self.pushdown_args(step, read, scope, span).await?;
+        let pushdown = self.pushdown_args(start, step, read, scope, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let related = self.related_items(start, step, read, args).await?;

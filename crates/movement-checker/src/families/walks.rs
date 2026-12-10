@@ -1185,17 +1185,12 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, s
         ),
         Some(PushMode::Native) => {
             let Some(target) = target else { return };
-            let Some(caps) = &target.property_capabilities else { return };
+            let Some(tests) = field_tests(filter, target) else { return };
             let mut pushed: Vec<String> = Vec::new();
             let mut residual: Vec<String> = Vec::new();
-            for (field, op) in collect_filter_predicates(filter) {
-                if !target.properties.contains_key(&field) {
-                    continue;
-                }
-                let supported =
-                    caps.get(&field).and_then(|c| c.filter_operators.as_ref()).is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == op.0));
-                let described = format!("`{field}` ({})", op.1);
-                if supported { pushed.push(described) } else { residual.push(described) }
+            for test in tests {
+                let described = format!("`{}` ({})", test.field, test.op.1);
+                if test.applied { pushed.push(described) } else { residual.push(described) }
             }
             if !residual.is_empty() && pushed.is_empty() {
                 let remedies = held_membership(filter, target).map(|test| membership_remedies(test, step, target)).unwrap_or_default();
@@ -1225,6 +1220,59 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, s
             Severity::Warning,
         ),
         Some(PushMode::Bounded) => {}
+    }
+}
+
+/// A test in a hop's WHERE of one field of the landing, and whether the
+/// source applies it itself: the field's `filterOperators` hold the test's
+/// operator.
+pub struct FieldTest {
+    pub field: String,
+    /// The operator's wire name and how a diagnostic says it.
+    pub op: (&'static str, &'static str),
+    pub applied: bool,
+}
+
+/// The tests `filter` makes of the landing's fields, through its boolean
+/// structure (`collect_filter_predicates`); a name the landing does not
+/// declare is no field of it and is not listed. `None` when the landing
+/// declares no capabilities at all: nothing is said of what its source
+/// applies, and what it is sent is taken on trust.
+pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<FieldTest>> {
+    let caps = target.property_capabilities.as_ref()?;
+    Some(
+        collect_filter_predicates(filter)
+            .into_iter()
+            .filter(|(field, _)| target.properties.contains_key(field))
+            .map(|(field, op)| {
+                let applied = caps.get(&field).and_then(|c| c.filter_operators.as_ref()).is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == op.0));
+                FieldTest { field, op, applied }
+            })
+            .collect(),
+    )
+}
+
+/// Whether the source applies the whole of a hop's WHERE itself, so that
+/// what it answers is exactly what the WHERE lets through: the reading the
+/// gate reports by (`gate_filter`) and the engine sends a hop's LIMIT by
+/// (movement-engine traverse.rs `pushdown_args`): a module that applies
+/// only part of a WHERE and honours a LIMIT answers its first N by that
+/// part, and the WHERE applied after to those N misses every match past
+/// them.
+///
+/// - An edge that declares no capability: nothing is said of it (the gate
+///   is silent), so it is taken on trust.
+/// - A source that runs the WHERE in the app (`bounded`, the gate's
+///   `MOV_HOP_FILTER_ENGINE` off a system's root), or takes no WHERE: no.
+/// - A source that filters (`native`): every test of a landing's field is
+///   one its `filterOperators` declare (the gate's `MOV_HOP_FILTER_RESIDUAL`
+///   is said otherwise); a landing that declares no capabilities, or is
+///   unknown, is taken on trust.
+pub fn source_applies_where(capability: Option<&EdgeCapability>, filter: &Expression, target: Option<&PositionSchema>) -> bool {
+    let Some(capability) = capability else { return true };
+    match capability.filter {
+        None | Some(PushMode::Bounded) => false,
+        Some(PushMode::Native) => target.and_then(|t| field_tests(filter, t)).is_none_or(|tests| tests.iter().all(|t| t.applied)),
     }
 }
 

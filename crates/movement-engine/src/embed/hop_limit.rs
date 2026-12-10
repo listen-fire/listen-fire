@@ -2,23 +2,27 @@
 //! that honours `limit` answers its first N records, and a WHERE the engine
 //! keeps to itself would then be applied to those N alone, missing every
 //! match past them. Ten records, A from 1 to 10, the WHERE matching 6 to 10;
-//! the module here honours whatever it is sent: the WHERE (one shape), the
-//! order, the limit.
+//! the module here honours whatever it is sent: the WHERE, the order, the
+//! limit. Where the catalog declares what the source filters by, the module
+//! applies only the tests it declares, and the LIMIT goes only when that is
+//! every test of the WHERE.
 
 use serde_json::json;
 
 use super::test_time::block_on;
 use super::*;
 
+/// `CAPABILITY` and `ITEM_CAPABILITIES` are spliced in (`catalog`); with
+/// both empty the source declares nothing and is taken on trust.
 const CATALOG: &str = r#"{
   "adapters": { "store": { "constructionArgs": [], "canFire": true, "schemas": { "": {
     "positions": {
       "Ping": { "properties": { "Name": "text" }, "edges": { "Items": { "target": "Item", "sequenced": "chronological" } } },
-      "Item": { "properties": { "Id": "text", "A": "number" }, "edges": {} },
+      "Item": { "properties": { "Id": "text", "A": "number", "B": "text" }, "edges": {} ITEM_CAPABILITIES },
       "Log": { "properties": { "Text": "text" }, "edges": {} }
     },
     "collections": {
-      "Items": { "target": "Item" },
+      "Items": { "target": "Item" CAPABILITY },
       "Logs": { "target": "Log" },
       "Ping": { "target": "Ping", "readable": false, "listenable": true, "delivery": "connection" }
     },
@@ -29,29 +33,54 @@ const CATALOG: &str = r#"{
   "plugins": {}
 }"#;
 
+fn catalog(capability: &str, item_capabilities: &str) -> Catalog {
+    Catalog::from_json(&CATALOG.replace("ITEM_CAPABILITIES", item_capabilities).replace("CAPABILITY", capability)).unwrap()
+}
+
+/// B is "y" for records 6 to 10.
+fn b_of(n: u32) -> &'static str {
+    if n >= 6 { "y" } else { "n" }
+}
+
 fn item(n: u32) -> Data {
     let id = format!("r{n}");
     Data::map([(
         "position",
         Data::map([
             ("recordType", Data::text("Item")),
-            ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(id.clone())), ("data", Data::map([("Id", Data::text(id)), ("A", Data::Number(f64::from(n)))]))])),
+            ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(id.clone())), ("data", Data::map([("Id", Data::text(id)), ("A", Data::Number(f64::from(n))), ("B", Data::text(b_of(n)))]))])),
         ]),
     )])
 }
 
 /// What the walk's one fetch was sent, and the records the run wrote out,
-/// in the order the walk answered them.
+/// in the order the walk answered them. `applies`: the (field, operator)
+/// tests the module applies of a WHERE, ignoring the rest; None, every one.
 #[derive(Default)]
 struct Store {
+    applies: Option<&'static [(&'static str, &'static str)]>,
     sent: Vec<Json>,
     logs: Vec<String>,
 }
 
-/// The one WHERE shape this module reads, `A >= n`.
-fn holds(where_: &Json, a: f64) -> bool {
-    assert_eq!((&where_["op"], &where_["left"]["propertyTypeId"]), (&json!("gte"), &json!("A")), "a WHERE this module cannot read: {where_}");
-    a >= where_["right"]["value"].as_f64().unwrap()
+/// Whether record `n` passes the tests of `where_` this module applies: an
+/// AND of comparisons of `A` with a number or `B` with a text.
+fn holds(where_: &Json, n: u32, applies: Option<&[(&str, &str)]>) -> bool {
+    if where_["type"] == "logical" {
+        assert_eq!(where_["op"], "and", "a WHERE this module cannot read: {where_}");
+        return where_["operands"].as_array().unwrap().iter().all(|o| holds(o, n, applies));
+    }
+    assert_eq!(where_["type"], "compare", "a WHERE this module cannot read: {where_}");
+    let (field, op) = (where_["left"]["propertyTypeId"].as_str().unwrap(), where_["op"].as_str().unwrap());
+    if applies.is_some_and(|tests| !tests.contains(&(field, op))) {
+        return true;
+    }
+    let value = &where_["right"]["value"];
+    match (field, op) {
+        ("A", "gte") => f64::from(n) >= value.as_f64().unwrap(),
+        ("B", "eq") => b_of(n) == value.as_str().unwrap(),
+        other => panic!("a test this module cannot read: {other:?}"),
+    }
 }
 
 impl Adapters for Store {
@@ -67,7 +96,7 @@ impl Adapters for Store {
                 let (where_, order_by, limit) = (member("where"), member("orderBy"), member("limit"));
                 self.sent.push(json!({ "where": where_, "orderBy": order_by, "limit": limit }));
                 // Arrival order, unsorted: 10 down to 1.
-                let mut answered: Vec<u32> = (1..=10).rev().filter(|&n| where_.is_null() || holds(&where_, f64::from(n))).collect();
+                let mut answered: Vec<u32> = (1..=10).rev().filter(|&n| where_.is_null() || holds(&where_, n, self.applies)).collect();
                 if !order_by.is_null() {
                     assert_eq!(order_by["fieldId"], "A");
                     answered.sort();
@@ -105,15 +134,17 @@ fn ran(brackets: &str) -> Store {
 /// The run of `<root>-[x:Items <brackets>]->`: off `s`, the collection; off
 /// `p`, the event's record, whose `Items` come back in sequence.
 fn ran_from(root: &str, brackets: &str) -> Store {
+    ran_over(root, brackets, catalog("", ""), Store::default())
+}
+
+fn ran_over(root: &str, brackets: &str, catalog: Catalog, mut store: Store) -> Store {
     let source = format!(
         "import {{ store }} from adapters\ns = connect store\nfunction m(p: <s-[:Ping]->>) {{\n  {root}-[x:Items {brackets}]-> {{\n    write s-[:Logs]-> {{ Text: x.Id }}\n  }}\n}}\nlisten to s-[:Ping]-> fire m\n"
     );
-    let catalog = Catalog::from_json(CATALOG).unwrap();
     let problems: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
     assert_eq!(problems, vec![], "{source}");
     let event = Event::new("store", Data::map([("Name", Data::text("ping"))])).of_type("ping").about("Ping", "p1");
     let input = RunInput::new(source.clone(), event, "2026-11-02T12:00:00.000Z").function("m").catalog(catalog);
-    let mut store = Store::default();
     match block_on(run(&mut Hosts::new().adapters(&mut store), &input)) {
         Ok(Outcome::Finished(_)) => {}
         other => panic!("{source}\nnot finished: {other:?}"),
@@ -165,4 +196,92 @@ fn a_withheld_where_with_no_order_sends_neither() {
     let store = ran_from("p", "WHERE Number.round(x.A) >= 6 LIMIT 3");
     assert_eq!(store.sent, vec![json!({ "where": null, "orderBy": null, "limit": null })]);
     assert_eq!(store.logs, vec!["r10", "r9", "r8"]);
+}
+
+/// The tests the declaring module applies: `A >=`, and `B ==` where `b_eq`.
+fn declaring(filter: &str, b_eq: bool) -> (Catalog, Store) {
+    let b = if b_eq { r#", "B": { "filterOperators": ["eq"] }"# } else { "" };
+    let catalog = catalog(
+        &format!(r#", "capability": {{ "filter": "{filter}", "order": "{filter}", "supportsLimit": true }}"#),
+        &format!(r#", "propertyCapabilities": {{ "A": {{ "filterOperators": ["gte"], "orderable": true }}{b} }}"#),
+    );
+    let applies: &'static [(&str, &str)] = match (filter, b_eq) {
+        ("native", true) => &[("A", "gte"), ("B", "eq")],
+        ("native", false) => &[("A", "gte")],
+        _ => &[],
+    };
+    (catalog, Store { applies: Some(applies), ..Store::default() })
+}
+
+const DECLARED_AND_NOT: &str = r#"WHERE x.A >= 2 AND x.B == "y" ORDER BY x.A LIMIT 3"#;
+
+/// The WHERE sent whole to a module that applies only `A >= 2` of it: the
+/// module is sent the WHERE and the order and no limit, so the engine's
+/// `B == "y"` (records 6 to 10) sees every record the module let through.
+/// With the limit, the module's first three by `A >= 2` (2, 3, 4) would
+/// hold no match.
+#[test]
+fn a_where_the_source_applies_only_part_of_keeps_the_limit_from_the_module() {
+    let (catalog, store) = declaring("native", false);
+    let store = ran_over("s", DECLARED_AND_NOT, catalog, store);
+    let sent = &store.sent[0];
+    assert_eq!(sent["where"]["type"], "logical", "{sent}");
+    assert_eq!((&sent["orderBy"], &sent["limit"]), (&order_a(), &Json::Null));
+    assert_eq!(store.logs, vec!["r6", "r7", "r8"]);
+}
+
+/// Every test of the WHERE one the source declares: the limit goes.
+#[test]
+fn a_where_the_source_applies_whole_sends_the_limit() {
+    let (catalog, store) = declaring("native", true);
+    let store = ran_over("s", DECLARED_AND_NOT, catalog, store);
+    let sent = &store.sent[0];
+    assert_eq!(sent["where"]["type"], "logical", "{sent}");
+    assert_eq!((&sent["orderBy"], &sent["limit"]), (&order_a(), &json!(3.0)));
+    assert_eq!(store.logs, vec!["r6", "r7", "r8"]);
+}
+
+/// A source that runs the WHERE in the app (it applies none of it): no
+/// limit is sent.
+#[test]
+fn a_source_that_runs_the_where_in_the_app_is_sent_no_limit() {
+    let (catalog, store) = declaring("bounded", true);
+    let store = ran_over("s", DECLARED_AND_NOT, catalog, store);
+    let sent = &store.sent[0];
+    assert_eq!(sent["where"]["type"], "logical", "{sent}");
+    assert_eq!((&sent["orderBy"], &sent["limit"]), (&order_a(), &Json::Null));
+    assert_eq!(store.logs, vec!["r6", "r7", "r8"]);
+}
+
+/// The gate's reading and the engine's, side by side over one table: the
+/// LIMIT goes to the module exactly where the checker says the source
+/// applies the whole WHERE (no `MOV_HOP_FILTER_RESIDUAL`, no
+/// `MOV_HOP_FILTER_ENGINE`), the one function both read
+/// (movement-checker walks.rs `source_applies_where`).
+#[test]
+fn the_limit_goes_where_the_gate_finds_the_whole_where_applied() {
+    let native = r#", "capability": { "filter": "native", "order": "native", "supportsLimit": true }"#;
+    let a_only = r#", "propertyCapabilities": { "A": { "filterOperators": ["gte"], "orderable": true } }"#;
+    let a_and_b = r#", "propertyCapabilities": { "A": { "filterOperators": ["gte"], "orderable": true }, "B": { "filterOperators": ["eq"] } }"#;
+    let bounded = r#", "capability": { "filter": "bounded", "order": "bounded", "supportsLimit": true }"#;
+    let a: &'static [(&str, &str)] = &[("A", "gte")];
+    let none: &'static [(&str, &str)] = &[];
+    // (what the edge declares, what its landing declares, what the module applies, the gate's finding, the limit sent)
+    let table: [(&str, &str, Option<&'static [(&str, &str)]>, Option<&str>, Json); 5] = [
+        ("", "", None, None, json!(3.0)),
+        (native, "", None, None, json!(3.0)),
+        (native, a_and_b, None, None, json!(3.0)),
+        (native, a_only, Some(a), Some("MOV_HOP_FILTER_RESIDUAL"), Json::Null),
+        (bounded, a_and_b, Some(none), Some("MOV_HOP_FILTER_ENGINE"), Json::Null),
+    ];
+    let source = format!(
+        "import {{ store }} from adapters\ns = connect store\nfunction m(p: <s-[:Ping]->>) {{\n  s-[x:Items {DECLARED_AND_NOT}]-> {{\n    write s-[:Logs]-> {{ Text: x.Id }}\n  }}\n}}\nlisten to s-[:Ping]-> fire m\n"
+    );
+    for (edge, landing, applies, finding, limit) in table {
+        let found: Vec<String> = check(&source, &catalog(edge, landing), LANGUAGE_VERSION).into_iter().map(|p| p.code).filter(|c| c.starts_with("MOV_HOP_FILTER_")).collect();
+        assert_eq!(found, finding.into_iter().map(String::from).collect::<Vec<_>>(), "{edge} {landing}");
+        let store = ran_over("s", DECLARED_AND_NOT, catalog(edge, landing), Store { applies, ..Store::default() });
+        assert_eq!(store.sent[0]["limit"], limit, "{edge} {landing}");
+        assert_eq!(store.logs, vec!["r6", "r7", "r8"], "{edge} {landing}");
+    }
 }
