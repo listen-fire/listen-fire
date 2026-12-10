@@ -374,7 +374,7 @@ answer:
 
 ### `llm.client`
 
-The extraction keyword's and `AI()`'s model call.
+The extraction keyword's model call (`extract` and `extractOne` with a declared node). `ai(…)` was removed in 0.17, so no 0.17 program asks a model any other way.
 
 #### `llm.client.call`
 

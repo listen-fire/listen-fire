@@ -60,7 +60,7 @@ Separate from the bounds above: what keeps a host's calls to modules and models 
 
 - The engine holds the run's spend account (prior spend, plus this segment's charges).
 - Every priced host call is handed the remaining budget, and reports what it spent.
-- A model call (`AI()`, `extract`, the identity judge) and a priced plugin are refused by the engine itself once the run has spent its cap. The host is never asked. Before this release a model call relied on the host refusing past its budget, so a host that ignored the budget could overspend.
+- A model call (`extract` and `extractOne`, the identity judge) and a priced plugin are refused by the engine itself once the run has spent its cap. The host is never asked. Before this release a model call relied on the host refusing past its budget, so a host that ignored the budget could overspend.
 - A call already under way can overshoot the cap by what that one call costs. The next priced call is refused.
 - A module call is priced only by what the module reports it spent (`ctx.spend.charge`, carried back as its answer's `cost`). The host charges that to the run, whether the call succeeded or failed. The cap sees it once the segment the call ran in ends, so a module's spend can overshoot within one segment. A module that reports nothing is not counted.
 

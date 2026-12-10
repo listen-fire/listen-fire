@@ -2,7 +2,7 @@
 
 Part of [the adapter protocol](adapter-protocol.md), version 2 (an addition within it; no version of its own).
 
-A models module answers a host's model calls: the extraction keyword's, `AI()`'s, a plugin's, and a module's own through the host's models door. listen-fire ships one, `@lf/anthropic` (the default), with the price table beside it. `@listen-fire/models` (modules/models) answers them on Gemini, OpenAI, Anthropic or Vertex. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
+A models module answers a host's model calls: the extraction keyword's (`extract` and `extractOne` with a declared node; the `ai(…)` function is removed in 0.17), a plugin's, and a module's own through the host's models door. listen-fire ships one, `@lf/anthropic` (the default), with the price table beside it. `@listen-fire/models` (modules/models) answers them on Gemini, OpenAI, Anthropic or Vertex. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
 
 ## Methods
 
