@@ -42,7 +42,7 @@ pub async fn run(project: &Project, rest: &[String], json: bool) -> Result<i32, 
             Ok(0)
         }
         _ => {
-            eprintln!("usage: listen-fire modules [--json]\n       listen-fire modules show <module> [--json]\n       listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
+            eprintln!("usage: listen-fire modules [--json]\n       listen-fire modules show <module> [--json]\n       listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
             Ok(2)
         }
     }

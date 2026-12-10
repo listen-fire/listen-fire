@@ -24,6 +24,8 @@ pub struct Tool {
     dir: PathBuf,
     /// `--live`: what a command printed may hold a header or body of the person's real account, so no error text repeats it.
     withholding: bool,
+    /// `KIT_MODULE_ENV` for every command: where the module under test is.
+    module_under_test: Option<String>,
 }
 
 pub struct Ran {
@@ -92,18 +94,28 @@ fn piped<T>(pipe: Option<T>, what: &str) -> Result<T, Stop> {
 
 impl Tool {
     /// This same binary, in a new empty folder that is removed when the tool is dropped.
-    pub fn in_temp_project() -> Result<Tool, Stop> {
+    /// Every command it runs finds the module in its folder by the module's own name, wherever the folder is.
+    pub fn in_temp_project(facts: &Facts) -> Result<Tool, Stop> {
         let exe = std::env::current_exe().map_err(|e| Stop::Kit(format!("cannot find this listen-fire: {e}")))?;
+        let folder = std::path::absolute(&facts.folder).map_err(|e| Stop::Kit(format!("cannot tell where {} is: {e}", facts.folder.display())))?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let dir = std::env::temp_dir().join(format!("lf-kit-{}-{stamp}", std::process::id()));
         private_folder(&dir).map_err(Stop::Kit)?;
-        Ok(Tool { exe, dir, withholding: false })
+        Ok(Tool { exe, dir, withholding: false, module_under_test: Some(format!("{}={}", facts.module, folder.display())) })
     }
 
     /// Another program in place of this binary, in `dir`, which the tool then owns.
     #[cfg(test)]
     pub fn of(exe: PathBuf, dir: PathBuf) -> Tool {
-        Tool { exe, dir, withholding: false }
+        Tool { exe, dir, withholding: false, module_under_test: None }
+    }
+
+    /// Taken off when there is none, so a value left in the person's own environment cannot move a module.
+    fn told_where_the_module_is(&self, command: &mut Command) {
+        match &self.module_under_test {
+            Some(told) => command.env(crate::externals::KIT_MODULE_ENV, told),
+            None => command.env_remove(crate::externals::KIT_MODULE_ENV),
+        };
     }
 
     /// For `--live`: no error text repeats what a command printed.
@@ -139,6 +151,7 @@ impl Tool {
         } else {
             command.env_remove(crate::protocol::KIT_CALL_LABELS_ENV);
         }
+        self.told_where_the_module_is(&mut command);
         command
     }
 
@@ -178,6 +191,7 @@ impl Tool {
         let mut command = Command::new(&self.exe);
         // Its prompts go to the terminal by way of stderr: the kit's stdout carries only the kit's own result, which `--json` makes a document.
         command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).env_remove(crate::protocol::KIT_CALL_LABELS_ENV).stdin(Stdio::inherit()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
+        self.told_where_the_module_is(&mut command);
         let status = spawned(&mut command)?.wait().await.map_err(|e| Stop::Kit(e.to_string()))?;
         if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args, self.withholding), status.code().unwrap_or(-1)).into()) }
     }
@@ -413,6 +427,22 @@ mod tests {
     fn a_live_program_run_records_no_values() {
         assert_eq!(run_arguments("kit_reads", true), vec!["run", "kit_reads", "--json"]);
         assert_eq!(run_arguments("kit_reads", false), vec!["run", "kit_reads", "--record", "values", "--json"]);
+    }
+
+    #[test]
+    fn every_command_is_told_the_module_s_name_and_its_whole_folder() {
+        let facts = crate::kit::facts::facts_of(crate::kit::facts::Declared {
+            module: "@acme/weather",
+            folder: std::path::Path::new("modules/weather"),
+            package: &serde_json::json!({ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }),
+        })
+        .unwrap();
+        let tool = Tool::in_temp_project(&facts).unwrap_or_else(|_| panic!("no project"));
+        let told = |command: &Command| command.as_std().get_envs().find(|(name, _)| *name == crate::externals::KIT_MODULE_ENV).map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
+        let whole = std::env::current_dir().unwrap().join("modules/weather");
+        assert_eq!(told(&tool.command(&["check"])), Some(Some(format!("@acme/weather={}", whole.display()))));
+        let other = Tool::of(PathBuf::from("/nonexistent/lf"), std::env::temp_dir().join(format!("lf-kit-none-{}", uuid::Uuid::new_v4())));
+        assert_eq!(told(&other.command(&["check"])), Some(None), "a value from the person's own environment would be kept");
     }
 
     #[cfg(unix)]

@@ -1,4 +1,4 @@
-//! The module test kit: `listen-fire modules test <module>` runs a module against
+//! The module test kit: `listen-fire modules test <module folder>` runs a module against
 //! its own fake vendor server and checks what it said and what it was told.
 
 pub mod compare;
@@ -6,6 +6,7 @@ pub mod coverage;
 pub mod description;
 pub mod fake;
 pub mod facts;
+pub mod given;
 pub mod passes;
 pub mod paths;
 pub mod programs;
@@ -219,8 +220,8 @@ fn classify_of(facts: &Facts) -> Classify {
 }
 
 /// A module's failure goes back as an error, which exits 1; the kit's own trouble is said here and exits 2.
-pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> {
-    match stopped_or_done(module, options).await {
+pub async fn command(argument: &str, options: &KitOptions) -> Result<i32, String> {
+    match stopped_or_done(argument, options).await {
         Ok(code) => Ok(code),
         Err(Stop::Module(why)) => Err(why),
         Err(Stop::Kit(why)) => {
@@ -235,16 +236,16 @@ pub async fn command(module: &str, options: &KitOptions) -> Result<i32, String> 
     }
 }
 
-async fn stopped_or_done(module: &str, options: &KitOptions) -> Result<i32, Stop> {
+async fn stopped_or_done(argument: &str, options: &KitOptions) -> Result<i32, Stop> {
     refused_without_live(options).map_err(Stop::Kit)?;
-    let folder = crate::externals::bundled_module(module).ok_or_else(|| Stop::Kit(format!("{module} is not a module bundled with this listen-fire, so it has no test kit facts to read")))?;
-    let facts = facts::facts_in(module, std::path::Path::new(&folder))?;
+    let facts = given::facts_of_argument(argument)?;
+    let module = facts.module.clone();
     if options.live {
-        return live(module, facts, options).await;
+        return live(&module, facts, options).await;
     }
     // A fake leads its own process group, so Ctrl-C at the terminal never reaches it: the kit stops it as it stops itself.
     tokio::select! {
-        tested = tested(module, facts, options) => tested,
+        tested = tested(&module, facts, options) => tested,
         () = interrupted() => Err(Stop::Kit("stopped".into())),
     }
 }
@@ -275,7 +276,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let classify = classify_of(&facts);
     let exempt = classify.exempt.clone();
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
-    let tool = Tool::in_temp_project()?;
+    let tool = Tool::in_temp_project(&facts)?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
     let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
@@ -384,7 +385,7 @@ fn connect_argument(declared: Option<&str>, options: &KitOptions) -> Result<Opti
 async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers, Stop> {
     let fake = start_fake(facts, FAKE_STARTS_WITHIN).await?;
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await.map_err(Stop::Kit)?;
-    let tool = Tool::in_temp_project()?;
+    let tool = Tool::in_temp_project(facts)?;
     tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
     let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
     programs_in_place(&tool, &InPlace { facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: true }).await?;
@@ -407,7 +408,7 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
     proxy.reads_only(true);
     // The project holds the person's credential; it is removed when this ends, by an error, by Ctrl-C and by SIGTERM too.
-    let tool = Tool::in_temp_project()?.withholding_output();
+    let tool = Tool::in_temp_project(&facts)?.withholding_output();
     let account = Account { module, facts: &facts, options, proxy: &proxy, origin: &origin, tool: &tool, connect_with: connect_with.as_deref() };
     let recording = async {
         let fake = fake_answers(module, &facts).await?;

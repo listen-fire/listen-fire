@@ -54,7 +54,8 @@ postgres = ["cli", "tls", "dep:tokio-postgres"]
 # The hyper server bits: `listen-fire serve`, the inbound doors and their signature checks.
 serve = ["cli", "hyper/server"]
 # `listen-fire modules test`: a module run against its own fake vendor server (src/kit).
-kit = ["cli", "tls", "hyper/server", "dep:libc"]
+# It reads a module's folder by `modules publish`'s rules and runs the WebAssembly file the folder holds.
+kit = ["cli", "tls", "hyper/server", "dep:libc", "wasm", "registry"]
 # A PDF's own text layer (src/pdf_text.rs), read before the ocr slot is asked.
 pdf = ["cli", "dep:lopdf", "dep:libc"]
 # A module built as a WebAssembly component (`component:`), run in process on

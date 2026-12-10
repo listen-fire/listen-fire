@@ -265,11 +265,15 @@ fn most_component_bytes() -> u64 {
     u64::try_from(MOST_COMPONENT_BYTES).unwrap_or(u64::MAX)
 }
 
-pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
+/// A module's folder as `modules publish` and `modules test` both read it first: its `package.json`, and the name its `lf.name` gives.
+pub struct NamedFolder {
+    pub package: Map<String, Value>,
+    pub name: String,
+}
+
+pub fn read_named_folder(folder: &Path) -> Result<NamedFolder, Refusal> {
     let package = read_package(folder)?;
-    let lf = package.get("lf").and_then(Value::as_object);
-    let lf_text = |key: &str| lf.and_then(|lf| lf.get(key)).and_then(Value::as_str);
-    let name = lf_text("name").ok_or_else(|| {
+    let name = package.get("lf").and_then(Value::as_object).and_then(|lf| lf.get("name")).and_then(Value::as_str).ok_or_else(|| {
         refusal(
             "PUBLISH_NO_NAME",
             format!("{}/package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": {{ \"name\": \"@lf/airtable\" }}.", in_folder(folder)),
@@ -281,24 +285,12 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
             format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(name)),
         ));
     }
-    let invalid_version = |given: Option<&str>| {
-        let gives = given.map_or_else(|| "gives no version".to_string(), |v| format!("gives version \"{}\"", shown(v)));
-        refusal(
-            "PUBLISH_VERSION_INVALID",
-            format!("{}/package.json {gives}, which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\".", in_folder(folder)),
-        )
-    };
-    let given = match package.get("version") {
-        None => None,
-        Some(Value::String(v)) => Some(v.as_str()),
-        Some(other) => return Err(invalid_version(Some(&other.to_string()))),
-    };
-    let version = given
-        .ok_or_else(|| invalid_version(None))
-        .and_then(|v| semver::Version::parse(v).ok().filter(|parsed| parsed.build.is_empty() && is_tag(&parsed.to_string())).ok_or_else(|| invalid_version(Some(v))))?;
-    let component = lf_text("component").ok_or_else(|| {
-        refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json names no lf.component. This listen-fire publishes WebAssembly modules only.", in_folder(folder)))
-    })?;
+    let name = name.to_string();
+    Ok(NamedFolder { package, name })
+}
+
+/// The file `lf.component` names, once it is a built, regular file inside the module's folder.
+pub fn component_file(folder: &Path, component: &str) -> Result<PathBuf, Refusal> {
     if Path::new(component).is_absolute() || component.split('/').any(|part| part.is_empty() || part == "..") {
         // The file is uploaded, so a value that leaves the folder would publish any file on this machine.
         return Err(outside_the_folder(folder, component));
@@ -322,6 +314,33 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
     if size > most_component_bytes() {
         return Err(too_large(&shown_path, size));
     }
+    Ok(wasm)
+}
+
+pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
+    let NamedFolder { package, name } = read_named_folder(folder)?;
+    let name = name.as_str();
+    let lf = package.get("lf").and_then(Value::as_object);
+    let lf_text = |key: &str| lf.and_then(|lf| lf.get(key)).and_then(Value::as_str);
+    let invalid_version = |given: Option<&str>| {
+        let gives = given.map_or_else(|| "gives no version".to_string(), |v| format!("gives version \"{}\"", shown(v)));
+        refusal(
+            "PUBLISH_VERSION_INVALID",
+            format!("{}/package.json {gives}, which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\".", in_folder(folder)),
+        )
+    };
+    let given = match package.get("version") {
+        None => None,
+        Some(Value::String(v)) => Some(v.as_str()),
+        Some(other) => return Err(invalid_version(Some(&other.to_string()))),
+    };
+    let version = given
+        .ok_or_else(|| invalid_version(None))
+        .and_then(|v| semver::Version::parse(v).ok().filter(|parsed| parsed.build.is_empty() && is_tag(&parsed.to_string())).ok_or_else(|| invalid_version(Some(v))))?;
+    let component = lf_text("component").ok_or_else(|| {
+        refusal("PUBLISH_NOT_A_COMPONENT", format!("{}/package.json names no lf.component. This listen-fire publishes WebAssembly modules only.", in_folder(folder)))
+    })?;
+    let wasm = component_file(folder, component)?;
     let reaches = match lf.and_then(|lf| lf.get("reaches")) {
         None => Vec::new(),
         Some(Value::Array(items)) => items

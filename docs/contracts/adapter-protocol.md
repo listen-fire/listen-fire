@@ -2200,10 +2200,10 @@ from `apps/cli`.
 
 ## Testing a module: `listen-fire modules test`
 
-`listen-fire modules test <module>` is the module test kit, called the kit below. It checks a module against its fake without a real account.
+`listen-fire modules test <module folder>` is the module test kit, called the kit below. It checks a module against its fake without a real account.
 
 ```
-listen-fire modules test @lf/pipedrive
+listen-fire modules test ./weather
 ```
 
 It starts your module's fake, the small server that stands in for the vendor. It runs the module against the fake through a proxy that records every message. Then it checks three things. Passing them does not prove the module right: [what the kit cannot see](#what-the-kit-cannot-see) lists the gaps.
@@ -2212,15 +2212,15 @@ It starts your module's fake, the small server that stands in for the vendor. It
 - The run reads every collection, follows every link and makes every kind of record the module can make.
 - The module behaves when the vendor's answers go wrong. The kit breaks the answers one way at a time, and judges the module by what reaches the vendor.
 
-It prints a short report, and writes the same report as `kit-report.json` in the module's folder ([the format](../lf-json.md#listen-fire-modules-test-module---json)). It exits with one of three codes:
+It prints a short report, and writes the same report as `kit-report.json` in the module's folder ([the format](../lf-json.md#listen-fire-modules-test-module-folder---json)). It exits with one of three codes:
 
 - 0: nothing failed.
 - 1: the module, its fake or its facts failed. This covers a failure in the report, and a stop before any report: the fake does not start, a write program does not check, `lf.kit` is not valid, or the module cannot sign in on its fake.
-- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`. Stopping the kit, with Ctrl-C or SIGTERM, exits 2 as well. The error starts `the kit's own error, not a verdict on the module`.
+- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`, or a folder that `modules publish` would refuse. Stopping the kit, with Ctrl-C or SIGTERM, exits 2 as well. The error starts `the kit's own error, not a verdict on the module`.
 
 The command needs the full `listen-fire`: the light build refuses it by name.
 
-The module must be an `@lf/` module in the modules folder `listen-fire` ships with. Point `LF_MODULES_DIR` at another folder of modules to test your own. A module that is not in that folder has nothing for the kit to read.
+The folder may be anywhere, and its name does not matter. The kit reads the folder's `package.json` as `modules publish` does, and refuses it in the same words when it has no `lf.name`, or when the name is not a module name. The module is the one `lf.name` names, and programs connect it by that name, your write programs too. When the package names a WebAssembly file in `lf.component`, the kit runs that file, which must be built. Otherwise it runs the module's source. The modules that come with `listen-fire` are also tested by name, such as `listen-fire modules test @lf/airtable`: an argument that starts with `@` is a name.
 
 `listen-fire modules publish` starts a built module once and reads the `protocolMinor` its `manifest` answer states. It writes that minor into the registry entry, so the minor a module states is the minor `add` checks against.
 
@@ -2395,7 +2395,7 @@ Some things in a description the kit cannot check, such as a query parameter sty
 A fake is only as true as its author's reading of the vendor. Some vendors publish no description. Then the real system is the only source.
 
 ```
-listen-fire modules test @lf/airtable --live
+listen-fire modules test ./airtable --live
 ```
 
 First it runs the kit's read program against the module's own fake, as a normal run does, and notes the paths the fake was asked for and the shape of each answer it gave. Then it connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. It ends with these lines:

@@ -1408,10 +1408,29 @@ pub(crate) fn bundled_module_versions() -> Option<(PathBuf, Vec<String>)> {
     Some((root, lines))
 }
 
+/// Set by `listen-fire modules test` on each command it runs in its own
+/// project, to `<module name>=<folder>`: the module it tests is found in that
+/// folder, whatever its name, as a built-in module is found in the release's.
+/// A variable and not a field of a settings file, so nothing in a project's
+/// files can point `component:` at a folder.
+pub const KIT_MODULE_ENV: &str = "LF_KIT_MODULE";
+
+/// The folder of the module `modules test` is testing, for `module` when it
+/// is that module, else the built-in module's folder (`release_module`).
+pub fn bundled_module(module: &str) -> Option<String> {
+    let told = std::env::var(KIT_MODULE_ENV).ok();
+    told.as_deref().and_then(|told| folder_told(told, module)).map(str::to_string).or_else(|| release_module(module))
+}
+
+/// A module name holds no `=`, so the first one ends it.
+fn folder_told<'t>(told: &'t str, module: &str) -> Option<&'t str> {
+    told.split_once('=').filter(|(name, _)| *name == module).map(|(_, folder)| folder)
+}
+
 /// `@lf/<name>` names a built-in module of the release: its folder in the
 /// bundle, or None when this install has no such module (the name then goes
 /// to serve-module as written, so a project's own node_modules still works).
-pub fn bundled_module(module: &str) -> Option<String> {
+pub fn release_module(module: &str) -> Option<String> {
     let name = module.strip_prefix("@lf/")?;
     let folder = bundled_modules_root()?.join(name);
     folder.is_dir().then(|| folder.display().to_string())
@@ -1545,6 +1564,15 @@ mod tests {
             fire_limit: crate::project::DEFAULT_FIRE_LIMIT,
             resend_window: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_kit_names_one_module_and_its_folder_and_no_other_module_is_found_there() {
+        assert_eq!(folder_told("@acme/weather=/work/my weather", "@acme/weather"), Some("/work/my weather"));
+        assert_eq!(folder_told("@acme/weather=/a=b", "@acme/weather"), Some("/a=b"));
+        assert_eq!(folder_told("@acme/weather=/work/weather", "@acme/other"), None);
+        assert_eq!(folder_told("@acme/weather=/work/weather", "@lf/weather"), None);
+        assert_eq!(folder_told("@acme/weather", "@acme/weather"), None);
     }
 
     #[cfg(feature = "wasm")]

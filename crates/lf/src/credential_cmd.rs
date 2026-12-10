@@ -352,7 +352,7 @@ pub const COMMANDS: &[&str] = &["connect", "credential", "completion", "modules"
 
 pub const USAGE: &str = "  listen-fire modules [--json]                  the modules this listen-fire can install (the bundled @lf/* ones, each with a line on what it is) and the ones this project has
   listen-fire modules show <module> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so)
-  listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
+  listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
   listen-fire modules publish <module folder> [--to <registry address>] [--dry-run]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
     --yes asks nothing: each answer comes from a flag or its default, else the command names the flag it needs and writes nothing
@@ -474,7 +474,7 @@ async fn run(argv: &[String]) -> Result<i32, String> {
         "completion" => completion::run(rest.first().map(String::as_str), line.list.as_deref(), line.dir.as_deref()),
         "modules" if rest.first().map(String::as_str) == Some("test") => {
             let [_, module] = rest else {
-                eprintln!("usage: listen-fire modules test <module> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
+                eprintln!("usage: listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
                 return Ok(2);
             };
             let options = crate::kit::KitOptions { json: line.json, live: line.live, vendor_url: line.vendor_url.clone(), connect_with: line.connect_with.clone(), settings: line.settings.clone() };

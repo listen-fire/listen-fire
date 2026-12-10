@@ -405,7 +405,7 @@ impl Shapes {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
         };
-        let unreadable = |why: String| format!("{} cannot be used: {why}; record it again with `listen-fire modules test <module> --live`", file.display());
+        let unreadable = |why: String| format!("{} cannot be used: {why}; record it again with `listen-fire modules test <module folder> --live`", file.display());
         let document: Value = serde_json::from_str(&text).map_err(|e| unreadable(format!("it is not JSON ({e})")))?;
         if document.get("version").and_then(Value::as_u64) != Some(VERSION) {
             return Err(unreadable(format!("its version is not {VERSION}")));

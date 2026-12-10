@@ -4,9 +4,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
@@ -108,17 +108,19 @@ interface KitOptions {
   modules?: string;
   /** Whether the fresh cache already holds the vendor's description (the default), which the fixture's address can never serve. */
   seeded?: boolean;
+  /** What the command is given: the fixture's name by default, or a module's folder. */
+  module?: string;
 }
 
 /** `listen-fire modules test @lf/kit-fixture <args>`, with a fresh cache. */
-function kit(args: string[], { env = {}, modules = join(REPO, 'test-modules'), seeded = true }: KitOptions = {}): { code: number; out: string } {
+function kit(args: string[], { env = {}, modules = join(REPO, 'test-modules'), seeded = true, module = '@lf/kit-fixture' }: KitOptions = {}): { code: number; out: string } {
   const cache = mkdtempSync(join(tmpdir(), 'lf-kit-cache-'));
   if (seeded) {
     const description = readFileSync(join(FIXTURE, 'openapi.yaml'));
     mkdirSync(join(cache, 'descriptions'));
     copyFileSync(join(FIXTURE, 'openapi.yaml'), join(cache, 'descriptions', createHash('sha256').update(description).digest('hex')));
   }
-  const [bin, argv] = lfCommand(['modules', 'test', '@lf/kit-fixture', ...args]);
+  const [bin, argv] = lfCommand(['modules', 'test', module, ...args]);
   const ran = spawnSync(bin, argv, { cwd: FIXTURE, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', LF_MODULES_DIR: modules, LF_CACHE_DIR: cache, ...env } });
   rmSync(cache, { recursive: true, force: true });
   return { code: ran.status ?? -1, out: `${ran.stdout}${ran.stderr}` };
@@ -349,6 +351,46 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
     rmSync(home, { recursive: true, force: true });
     rmSync(cache, { recursive: true, force: true });
   }
+});
+
+/** What a report says, without its first line, which names the module, nor the times its passes took. */
+function verdict(out: string): string {
+  return out.split('\n').slice(1).join('\n').replace(/\d+(\.\d+)? s\b/g, '<time>');
+}
+
+test("a module's folder anywhere, under a name of its own, is tested by modules test <folder> and gets the fixture's verdict", (t) => {
+  const elsewhere = mkdtempSync(join(tmpdir(), 'lf-kit-elsewhere-'));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  // The folder's name differs from the module's: the name comes from lf.name.
+  const folder = join(elsewhere, 'weather');
+  const generated = ['node_modules', 'kit-report.json', 'kit-shapes.json'];
+  cpSync(FIXTURE, folder, { recursive: true, filter: (from) => from === FIXTURE || !generated.includes(basename(from)) });
+  symlinkSync(join(FIXTURE, 'node_modules'), join(folder, 'node_modules'));
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  manifest.lf.name = '@acme/kit-fixture';
+  writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
+  // The author's write programs connect the module by its name.
+  for (const program of readdirSync(join(folder, 'kit-writes'))) {
+    const path = join(folder, 'kit-writes', program);
+    writeFileSync(path, readFileSync(path, 'utf8').replaceAll('`@lf/kit-fixture`', '`@acme/kit-fixture`'));
+  }
+
+  const byName = kit([]);
+  // Given as a path from where the command runs, and found outside LF_MODULES_DIR.
+  const byFolder = kit([], { module: relative(FIXTURE, folder) });
+  assert.equal(byFolder.code, byName.code, byFolder.out);
+  assert.equal(byFolder.code, 0, byFolder.out);
+  assert.match(byFolder.out, /^@acme\/kit-fixture tested by listen-fire /);
+  assert.equal(verdict(byFolder.out).replaceAll(realpathSync(folder), '<folder>'), verdict(byName.out).replaceAll(FIXTURE, '<folder>'));
+  assert.ok(existsSync(join(folder, 'kit-report.json')), "the report was not written in the module's folder");
+});
+
+test('a folder with no package.json is refused as the kit\'s own error, in the words publish uses', (t) => {
+  const empty = mkdtempSync(join(tmpdir(), 'lf-kit-empty-'));
+  t.after(() => rmSync(empty, { recursive: true, force: true }));
+  const ran = kit([], { module: empty });
+  assert.equal(ran.code, 2, ran.out);
+  assert.equal(ran.out, `listen-fire: the kit's own error, not a verdict on the module: ${empty}/package.json cannot be read: it is not there.\n`);
 });
 
 test('--connect-with is refused by name without --live, as the kit\'s own error', () => {

@@ -71,7 +71,7 @@ Each system you connect is a module: a small separate program that listen-fire s
 listen-fire modules                  # the modules you can install, and the ones this project has
 listen-fire modules show <module>    # what a program can read, write and listen to through one module
 listen-fire connect <module>         # install it, and answer its setup questions
-listen-fire modules test <module>    # for a module's author: run it against its fake, with the vendor's answers broken one way at a time
+listen-fire modules test <folder>    # for a module's author: run it against its fake, with the vendor's answers broken one way at a time
 ```
 
 Read `modules show` before you write a program against a module. It lists:

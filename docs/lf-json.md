@@ -171,7 +171,7 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 - `connectNeeds` are the flags that `connect --yes` can't choose a default for.
 - `protocolMinor` is the minor version of adapter protocol 2 that the module needs its host to speak. It is `null` for a slot module.
 
-## `listen-fire modules test <module> --json`
+## `listen-fire modules test <module folder> --json`
 
 This runs the module test kit and prints its report, the same document it writes to `kit-report.json` in the module's folder. It exits with one of three codes:
 
@@ -207,7 +207,7 @@ This runs the module test kit and prints its report, the same document it writes
   - `failures` says what went wrong, judged by what reached the fake: for example a failed clean run, a run that says it wrote when no write reached the vendor, a result that differs from the clean run, a write sent again after a server error, or a wait shorter than the vendor asked for. `ok` is true when it is empty, false when it is not, and `null` for a program that was skipped, because it was not judged.
   - `note` says what a passing program did under the trouble (`waited 1.0 s, as asked`, `gave up after 4 tries, 2.1 s`, `1 try, error names the connection kit_test`, `gave up after 5 tries, 10.7 s, before the run started`), or why it was skipped (`skipped: its clean run failed`). It is `null` otherwise.
 
-## `listen-fire modules test <module> --live --json`
+## `listen-fire modules test <module folder> --live --json`
 
 This reads once from the real system and prints `{ "module": "@lf/airtable", "answers": 8, "writtenTo": "…/kit-shapes.json" }`: how many answers it recorded, and the file of their shapes. It writes no `kit-report.json`. A later `modules test` checks the fake against that file: alone when the module declares no description of the vendor, and on top of the description when it declares one. Its exit codes are those of `modules test`; a vendor address the kit cannot reach exits 2. Only the JSON goes to stdout: the questions about your account, and the reminder to read the file before you commit it, go to stderr.
 

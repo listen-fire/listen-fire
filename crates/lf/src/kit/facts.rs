@@ -90,7 +90,20 @@ const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "descriptio
 pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
     let manifest_path = folder.join("package.json");
     let text = std::fs::read_to_string(&manifest_path).map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
-    let manifest: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", manifest_path.display()))?;
+    let package: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", manifest_path.display()))?;
+    facts_of(Declared { module, folder, package: &package })
+}
+
+/// A module's `package.json`, already read, and the folder it is in.
+pub struct Declared<'a> {
+    pub module: &'a str,
+    pub folder: &'a Path,
+    pub package: &'a Value,
+}
+
+pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
+    let Declared { module, folder, package: manifest } = declared;
+    let manifest_path = folder.join("package.json");
     let lf = manifest.get("lf").and_then(Value::as_object);
     let kit = lf.and_then(|lf| lf.get("kit")).ok_or_else(|| format!("{module} declares no test kit facts (lf.kit in {})", manifest_path.display()))?;
     let kit = kit.as_object().ok_or("lf.kit must be an object")?;
