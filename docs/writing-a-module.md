@@ -112,6 +112,8 @@ A program that connects this module as `weather` reads its cities with `weather-
 - `adapterType` must match the module's name. Use the last part of the name: `@acme/weather` is `weather`.
 - `credentials` lists what `listen-fire credential add` asks for: here, a token.
 
+A link says how many records it holds with `cardinality`: `'many'` for any number, `'one'` for at most one, and `'one'` with `neverEmpty: true` for exactly one. Programs are checked by it, and the run fails when your module answers otherwise, two records for a `'one'` link or none for a `neverEmpty` one. Declare `'one'` only where the service never answers two, and `neverEmpty` only where it never answers none. A writable field that offers functions as its value lists them in `functions` ([the protocol](contracts/adapter-protocol.md)).
+
 `fake.mjs` is the fake weather service: a small server on your machine that answers as the weather service does. It holds three cities and answers two a page, so the module has to read a second page. When it is ready, it prints `listening` and its address, which is how `listen-fire modules test` finds it.
 
 ```js
