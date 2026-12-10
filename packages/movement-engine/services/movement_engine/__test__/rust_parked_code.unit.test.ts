@@ -425,7 +425,7 @@ describe('a slot read again is read under the run’s version, on the Rust engin
       '  out = map(["x", "y"], (v) => {',
       ...(sleep ? ['    await sleep(1h)'] : []),
       '    up = Text.upper(v)',
-      '    sorted = sort(tags, (t) => Text.upper(t), { order: "desc" })',
+      '    sorted = Text.sort(tags, (t) => Text.upper(t), { order: "desc" })',
       '    if (up == "X" && sorted[0] == "b") {',
       '      write crm-[:notes]-> { body: Text.concat(up, "-", sorted[0], "-", tags[1]) }',
       '    }',

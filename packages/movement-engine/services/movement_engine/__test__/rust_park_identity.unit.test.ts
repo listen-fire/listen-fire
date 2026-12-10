@@ -404,7 +404,7 @@ describe('one write handle two names hold, across a park (B7)', () => {
           '      return 2',
           '    }',
           '  ])',
-          '  write crm-[:notes]-> { body: CONCAT("joined/", AT(r, 1)) }',
+          '  write crm-[:notes]-> { body: CONCAT("joined/", Number.toText(AT(r, 1))) }',
         ),
       ),
     });
@@ -788,7 +788,7 @@ describe("a combinator receipt's record slot (B16)", () => {
     '    () => 2',
     '  )',
     '  h = AT(r, 0)',
-    '  write crm-[:notes]-> { body: CONCAT(COALESCE(AT(r, 0).name, "none"), "/", COALESCE(h.name, "none"), "/", IF AT(r, 0) == null THEN "missing" ELSE "held" END, "/", AT(r, 1)) }',
+    '  write crm-[:notes]-> { body: CONCAT(COALESCE(AT(r, 0).name, "none"), "/", COALESCE(h.name, "none"), "/", IF AT(r, 0) == null THEN "missing" ELSE "held" END, "/", Number.toText(AT(r, 1))) }',
   ];
   const expected = '{"body":"arm 0/arm 0/held/2"}';
 
