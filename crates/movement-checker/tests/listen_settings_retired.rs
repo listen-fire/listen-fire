@@ -685,6 +685,10 @@ fn a_list_key_mapped_by_contains_is_one_contains_or_an_or_of_them_and_leaving_it
     let one_subject = format!("{MAIL}function f(m: <mail-[:Message]->>) {{ return 1 }}\nlisten to mail {{ subjects: [\"invoice\"] }} fire f\n");
     let d = diagnostics(&one_subject);
     assert_eq!(retired(&d).fix.as_ref().unwrap().get("safe"), Some(&Value::Bool(true)), "{:?}", retired(&d));
+    // A text field's test is written as text's call, and checks clean.
+    let text = fixed(&one_subject, &d);
+    assert!(text.contains("listen to mail-[m:Messages WHERE Text.includes(m.Subject, \"invoice\")"), "{text}");
+    assert_rechecks_clean(&text);
 
     let left_out = format!("{MAIL}function f(m: <mail-[:Message]->>) {{ return 1 }}\nlisten to mail {{ query: \"from:acme\", every: 5m }} fire f\n");
     let d = diagnostics(&left_out);

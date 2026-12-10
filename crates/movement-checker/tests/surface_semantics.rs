@@ -27,17 +27,26 @@ fn offset(source: &str, line: usize, col: usize) -> usize {
 }
 
 /// Applies every MOV_V5_SPELLING fix, outermost first, until none is left.
-/// A finding with no fix waits for a pass whose fixes make one (a retired
-/// `CONTAINS` on a field read bare is typed once the read is the alias's).
+/// Every finding has a fix.
 fn upgraded(source: &str) -> String {
+    upgraded_waiting(source, &[])
+}
+
+/// `upgraded`, where a finding whose message `waits` names may have no fix
+/// until a pass whose fixes make one (a retired `CONTAINS` on a field read
+/// bare is typed once the read is the alias's).
+fn upgraded_waiting(source: &str, waits: &[&str]) -> String {
     let mut text = source.to_string();
     for _ in 0..8 {
         let refused: Vec<Diagnostic> = check(&text).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
         if refused.is_empty() {
             return text;
         }
-        if let Some(d) = refused.iter().find(|d| d.fix.is_none()).filter(|_| refused.iter().all(|d| d.fix.is_none())) {
+        if let Some(d) = refused.iter().find(|d| d.fix.is_none() && !waits.contains(&d.message.as_str())) {
             panic!("no fix: {}", d.message);
+        }
+        if let Some(d) = refused.iter().find(|d| d.fix.is_none()).filter(|_| refused.iter().all(|d| d.fix.is_none())) {
+            panic!("no fix, and none to wait for: {}", d.message);
         }
         let mut taken: Vec<(usize, usize, String)> = Vec::new();
         for d in &refused {
@@ -187,7 +196,8 @@ fn a_walk_s_fields_are_read_through_the_hop_s_alias() {
     let fixed = upgraded(&current_form("  ms = c-[:Messages WHERE Text == cutoff AND `Text` != \"x\"]->"));
     assert!(fixed.contains("c-[m:Messages WHERE m.Text == cutoff AND m.`Text` != \"x\"]->"), "{fixed}");
     assert_eq!(codes(&fixed), Vec::<String>::new());
-    let fixed = upgraded(&current_form("  if (EXISTS(c-[:Messages]-> WHERE Text CONTAINS \"pdf\")) {\n    x = 1\n  }"));
+    let untyped = "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list";
+    let fixed = upgraded_waiting(&current_form("  if (EXISTS(c-[:Messages]-> WHERE Text CONTAINS \"pdf\")) {\n    x = 1\n  }"), &[untyped]);
     assert!(fixed.contains("if (exists(c-[m:Messages WHERE Text.includes(m.Text, \"pdf\")]->)) {"), "{fixed}");
     assert_eq!(codes(&fixed), Vec::<String>::new());
     let fixed = upgraded(&current_form("  c-[m:Messages WHERE Text == cutoff]-> {\n    x = 1\n  }"));

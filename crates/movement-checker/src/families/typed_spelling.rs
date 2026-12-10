@@ -67,6 +67,11 @@ pub enum Found {
     /// the parser's finding at `at` is withdrawn, so the call draws one
     /// diagnostic.
     Withdrawn,
+    /// A retired membership test inside walk brackets an operand of which is
+    /// a field written bare: the walk field finding (its fix the alias read)
+    /// is the one diagnostic, so the parser's finding at `at` is withdrawn.
+    /// Once that fix is applied the test is judged again as written then.
+    Covered,
     /// A current-spelling call in a shape this release refuses, which the
     /// parser reads as written (MOV_V5_SPELLING).
     OldShape,
@@ -177,6 +182,8 @@ type WalkTo = MExpr;
 struct WalkScope {
     aliases: Vec<(String, WalkTo)>,
     hop: Option<WalkTo>,
+    /// The alias of the hop whose brackets these are.
+    own: Option<String>,
     /// The WHERE these brackets hold, as written.
     where_: Option<At>,
     /// How the host judges that WHERE on each arrival: every hop's of a
@@ -232,6 +239,7 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
                     scope.aliases.push((alias.text.clone(), to_here.clone()));
                 }
                 scope.hop = Some(to_here);
+                scope.own = hop.alias.as_ref().map(|a| a.text.clone());
                 if let Some(w) = &hop.where_ {
                     scope.where_ = Some(w.at());
                     visit(w, Some(&scope), read, kind_of, out);
@@ -289,6 +297,11 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
 /// A retired fold is judged as it is outside them, the field read off the
 /// hop's record typed as that record's own (`List.sum(o.Scores)`).
 fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+    if let MExpr::Binary { op: BinaryOp::In | BinaryOp::Contains, left, right, at, spelled: Spelled::Operator } = e
+        && [left, right].into_iter().any(|operand| is_bare_field(operand, scope, names))
+    {
+        return Some(TypedSpelling { found: Found::Covered, at: *at, message: String::new(), fix: None, replaces_arity_of: None });
+    }
     if let MExpr::Binary { .. } = e {
         let mut kind_of_operand = |mut operand: &MExpr| {
             while let MExpr::Paren { expr, .. } = operand {
@@ -297,7 +310,7 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut
             let typed = read_off_hop(operand, scope);
             kind_of(typed.as_ref().unwrap_or(operand), Reading::Value, typed.is_some())
         };
-        return membership(e, Place::InBrackets, (src, names), &mut kind_of_operand);
+        return membership(e, (Place::InBrackets, scope.own.as_deref()), (src, names), &mut kind_of_operand);
     }
     let builtin = names.builtin;
     let MExpr::Call { callee, args, at } = e else { return None };
@@ -515,9 +528,20 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
             }
             None
         }
-        MExpr::Binary { .. } => membership(e, Place::Outside, (src, names), &mut |operand| kind_of(operand, Reading::Value, false)),
+        MExpr::Binary { .. } => membership(e, (Place::Outside, None), (src, names), &mut |operand| kind_of(operand, Reading::Value, false)),
         _ => None,
     }
+}
+
+/// A name written bare inside walk brackets that the walk field finding
+/// takes for a field (`walk_fields`' `is_field`): no alias, no `edge`, no
+/// name the scope binds.
+fn is_bare_field(mut operand: &MExpr, scope: &WalkScope, names: &Names<'_>) -> bool {
+    while let MExpr::Paren { expr, .. } = operand {
+        operand = expr;
+    }
+    let MExpr::Name { name, field: false, .. } = operand else { return false };
+    scope.alias(&name.text).is_none() && !name.text.eq_ignore_ascii_case("edge") && !(names.bound)(&name.text)
 }
 
 /// A list holding a value, or text holding text, by what the operand IS:
@@ -527,10 +551,12 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
 /// where the checker cannot tell, the parser's finding names both, with no
 /// fix. A fix copies the operands as written. Outside walk brackets a list's
 /// `CONTAINS` and its call lower to different trees (`contains`, `in`), so
-/// that fix waits for `--all`; inside them a value that reads no field of
+/// that fix waits for `--all`; inside them a value that reads nothing off
 /// the hop's record lowers to the same tree either way
 /// (movement_parser::lowering, `membership`), and so does `Text.includes`.
-fn membership(e: &MExpr, place: Place, (src, names): Reader<'_>, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueKind>) -> Option<TypedSpelling> {
+/// `IN` and `List.includes` are one node. `IN` over text never matched, so
+/// its `Text.includes` waits for `--all`.
+fn membership(e: &MExpr, (place, own): (Place, Option<&str>), (src, names): Reader<'_>, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueKind>) -> Option<TypedSpelling> {
     let MExpr::Binary { op, left, right, at, spelled } = e else { return None };
     let (held_by, value) = match op {
         BinaryOp::Contains => (left, right),
@@ -544,14 +570,7 @@ fn membership(e: &MExpr, place: Place, (src, names): Reader<'_>, kind_of: &mut d
     let call = |callee: &str, safe: bool| Some(TypedFix { at: *at, text: format!("{callee}({}, {})", operand(held_by)?, operand(value)?), also: Vec::new(), safe });
     let kind = kind_of(held_by);
     let (is_list, is_text) = (is_list(kind.clone()), kind == Some(ValueKind::Text));
-    let own_field = {
-        let mut held = held_by.as_ref();
-        while let MExpr::Paren { expr, .. } = held {
-            held = expr;
-        }
-        matches!(held, MExpr::Name { field: true, .. })
-    };
-    let same_tree = place == Place::InBrackets && own_field && !movement_parser::lowering::reads_own_record(value);
+    let same_tree = place == Place::InBrackets && !movement_parser::lowering::keeps_in(value, held_by, own);
     let said = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: *at, message: message.into(), fix, replaces_arity_of: None });
     let misuse = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Misuse, at: *at, message: message.into(), fix, replaces_arity_of: None });
     match (spelled, op) {
@@ -560,9 +579,18 @@ fn membership(e: &MExpr, place: Place, (src, names): Reader<'_>, kind_of: &mut d
         (Spelled::Call, _) => None,
         (Spelled::Operator, BinaryOp::Contains) if is_list => said("the retired spelling `CONTAINS` is written `List.includes(xs, v)` for a list", call("List.includes", same_tree)),
         (Spelled::Operator, BinaryOp::Contains) if is_text => said("the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text", call("Text.includes", true)),
-        (Spelled::Operator, BinaryOp::In) if is_text && place == Place::InBrackets => {
-            said("the retired spelling `IN` is written `Text.includes(t, v)` for a text field", call("Text.includes", same_tree))
+        // `List.includes(xs, v)` reads into the node `v IN xs` is, whatever
+        // either side reads.
+        (Spelled::Operator, BinaryOp::In) if is_list && place == Place::InBrackets => {
+            said("the retired spelling `IN` is written `List.includes(xs, v)` for a list", call("List.includes", true))
         }
+        // The engine's `in` never found a value in text
+        // (movement-engine filter.rs `compare_values`): the call changes what
+        // the test answers.
+        (Spelled::Operator, BinaryOp::In) if is_text && place == Place::InBrackets => said(
+            "the retired spelling `IN` is written `Text.includes(t, v)` for text; the old test never matched text, where `Text.includes` tests for a part of it, so `listen-fire upgrade --all` applies it",
+            call("Text.includes", false),
+        ),
         (Spelled::Operator, _) => None,
     }
 }
@@ -1854,6 +1882,9 @@ impl Checker<'_> {
                 Found::Withdrawn => {
                     self.respelled.insert(span_key(&span), Respelled::Withdrawn { tree: place.tree_span() });
                 }
+                Found::Covered => {
+                    self.respelled.insert(span_key(&span), Respelled::Covered);
+                }
                 Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
                 Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
                 Found::ListPart => self.push(Diagnostic { fix, ..Diagnostic::error(codes::TEXT_PART_LIST, f.message, span) }),
@@ -1893,6 +1924,8 @@ pub enum Respelled {
     /// Another rule refuses the call (`Found::Withdrawn`), in the tree at
     /// `tree`: the finding is withdrawn once that rule has said so there.
     Withdrawn { tree: Span },
+    /// The walk field finding covers the test (`Found::Covered`): withdrawn.
+    Covered,
 }
 
 impl Respelled {
@@ -1902,7 +1935,11 @@ impl Respelled {
     /// does not read (a write target's WHERE) keeps the retirement and a
     /// retired call never passes unsaid.
     pub fn withdrawn(&self, reported: &[Diagnostic]) -> bool {
-        let Respelled::Withdrawn { tree } = self else { return false };
+        let tree = match self {
+            Respelled::Withdrawn { tree } => tree,
+            Respelled::Covered => return true,
+            Respelled::Said { .. } => return false,
+        };
         let within = (tree.start.line, tree.start.col)..=(tree.end.line, tree.end.col);
         reported.iter().any(|d| d.code == codes::JSON_OPAQUE && within.contains(&(d.span.start.line, d.span.start.col)))
     }

@@ -533,6 +533,21 @@ impl MemberGate {
     }
 }
 
+/// Whether the source applies the whole of the WHERE a hop off `start`
+/// sends it, by what the catalog declares of the edge and its landing, as
+/// the checker's gate reads it (movement-checker walks.rs
+/// `source_applies_where`): an edge the catalog does not describe is taken
+/// on trust, as the gate says nothing of it.
+fn source_applies_where(start: &Js, step: &EdgeStep, read: &Read, where_: &Expression) -> bool {
+    let Some(schema) = read.graph.schema.as_ref() else { return true };
+    let declared = match record_type(start) {
+        Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), &c.target)),
+        _ => surface_type(start, read).and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), &e.target))),
+    };
+    let Some((capability, target)) = declared else { return true };
+    movement_checker::families::walks::source_applies_where(capability, where_, schema.positions.get(target))
+}
+
 /// The read wrapper's `landedSurfaceType`: what a hop off a typed position
 /// lands on — the declared edge's target outgoing (none for a union
 /// target), the type declaring the edge incoming.
@@ -831,11 +846,11 @@ impl Run<'_> {
         for (aliases, cursor) in paths {
             let at = path_scope(scope, aliases);
             let pushdown = if reads_aliases(step, aliases) {
-                self.pushdown_args(step, read, &at, span).await?
+                self.pushdown_args(&cursor.position(), step, read, &at, span).await?
             } else if let Some(pushdown) = &shared {
                 pushdown.clone()
             } else {
-                let pushdown = self.pushdown_args(step, read, &at, span).await?;
+                let pushdown = self.pushdown_args(&cursor.position(), step, read, &at, span).await?;
                 shared = Some(pushdown.clone());
                 pushdown
             };
@@ -1051,7 +1066,7 @@ impl Run<'_> {
                 &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
             ));
         }
-        let pushdown = self.pushdown_args(step, &read, scope, span).await?;
+        let pushdown = self.pushdown_args(&start.position(), step, &read, scope, span).await?;
         let kept = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
     }
@@ -1059,9 +1074,27 @@ impl Run<'_> {
     /// What one hop's fetch is asked beyond its edge (`closedHopPushdown`):
     /// its WHERE closed over the scope, its ORDER BY and LIMIT where they go
     /// with it.
-    async fn pushdown_args(&self, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
-        let pushdown = order_limit::hop_pushdown(step);
+    async fn pushdown_args(&self, start: &Js, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
+        let mut pushdown = order_limit::hop_pushdown(step);
+        if pushdown.where_.is_some_and(|w| !source_applies_where(start, step, read, w)) {
+            pushdown.withhold_limit();
+        }
+        // A bare name the scope binds is a variable, not the record's field:
+        // a list it holds is the engine's to test (`membership_on_fields`).
+        let field = |list: &Expression| match list {
+            Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => true,
+            Expression::EdgeProperty { .. } if read.edge_properties => true,
+            Expression::Property { property_type_id: name, .. } | Expression::EdgeProperty { property_type_id: name, .. } => scope.resolve(name).is_none(),
+            _ => false,
+        };
+        if pushdown.where_.is_some_and(|w| !order_limit::membership_on_fields(w, &field)) {
+            pushdown.withhold_where();
+        }
         let substitutions = self.closed_over(&pushdown, step, read, scope, span).await?;
+        let substitutions = substitutions.unwrap_or_else(|| {
+            pushdown.withhold_where();
+            Vec::new()
+        });
         Ok(pushdown.members(&substitutions))
     }
 
@@ -1185,7 +1218,7 @@ impl Run<'_> {
     pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
         let (start, read) = (&from.position(), &from.read);
         let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
-        let pushdown = self.pushdown_args(step, read, scope, span).await?;
+        let pushdown = self.pushdown_args(start, step, read, scope, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let related = self.related_items(start, step, read, args).await?;
@@ -1253,12 +1286,15 @@ impl Run<'_> {
     }
 
     /// `closedHopPushdown`: each leaf of the pushed WHERE that names a
-    /// scalar the hop's scope already holds, with that scalar. What reads
-    /// the hop's own record stays a reference — its alias, a bare field, a
-    /// bare name on an edge that can carry inline properties — as does
-    /// anything not bound to a scalar, an ambient, and a read that fails
-    /// here (the engine reads it again per record and reports it there) —
-    /// except a limit met, which ends the segment here.
+    /// scalar, or a list of scalars, the hop's scope already holds, with
+    /// that value. What reads the hop's own record stays a reference — its
+    /// alias, a bare field, a bare name on an edge that can carry inline
+    /// properties — as does an ambient. A name the scope binds to anything
+    /// else (a record, a list holding an absent member or a record), or a
+    /// read that fails here (the engine reads it again per record and
+    /// reports it there), would reach the module as a name it reads as a
+    /// field: `None`, the WHERE is the engine's — except a limit met, which
+    /// ends the segment here.
     async fn closed_over<'s>(
         &self,
         pushdown: &order_limit::Pushdown<'s>,
@@ -1266,43 +1302,48 @@ impl Run<'_> {
         read: &Read,
         scope: &Rc<Scope>,
         span: &Js,
-    ) -> Result<Vec<Substitution<'s>>, Failure> {
-        let Some(where_) = pushdown.where_ else { return Ok(Vec::new()) };
-        let bound = |name: &str| -> Option<Js> {
+    ) -> Result<Option<Vec<Substitution<'s>>>, Failure> {
+        let Some(where_) = pushdown.where_ else { return Ok(Some(Vec::new())) };
+        // `Ok(None)`: the record's own read, left as it is; `Err(())`: a
+        // name the scope holds that no module can be sent.
+        let bound = |name: &str| -> Result<Option<Js>, ()> {
             if step.alias.as_deref() == Some(name) {
-                return None;
+                return Ok(None);
             }
             match scope.resolve(name) {
-                Some(Binding::Value(value)) => order_limit::pushable_scalar(&value.value),
-                _ => None,
+                None => Ok(None),
+                Some(Binding::Value(value)) => order_limit::pushable_value(&value.value).map(Some).ok_or(()),
+                Some(_) => Err(()),
             }
         };
         let mut substitutions = Vec::new();
         for leaf in crate::filter::pure_leaf_reads(where_).expect("a pushed WHERE is pure") {
             let value = match leaf {
-                Expression::Meta { .. } => None,
+                Expression::Meta { .. } => Ok(None),
                 // A hop's alias read is the field the source tests.
-                Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => None,
-                Expression::EdgeProperty { property_type_id, .. } => if read.edge_properties { None } else { bound(property_type_id) },
+                Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => Ok(None),
+                Expression::EdgeProperty { property_type_id, .. } => if read.edge_properties { Ok(None) } else { bound(property_type_id) },
                 Expression::Property { property_type_id, .. } => bound(property_type_id),
                 Expression::AliasRef { name } => bound(name),
                 Expression::Traverse { alias_root, .. } => match alias_root {
                     Some(root) if step.alias.as_deref() != Some(root.as_str()) => {
                         match self.evaluate_in(leaf, scope, Some(span.clone()), None).await {
-                            Ok(evaluated) => order_limit::pushable_scalar(&evaluated.value),
+                            Ok(evaluated) => order_limit::pushable_value(&evaluated.value).map(Some).ok_or(()),
                             Err(Stop::Thrown(Failure::Limit(limit))) => return Err(Failure::Limit(limit)),
-                            Err(_) => None,
+                            Err(_) => Err(()),
                         }
                     }
-                    _ => None,
+                    _ => Ok(None),
                 },
-                _ => None,
+                _ => Ok(None),
             };
-            if let Some(value) = value {
-                substitutions.push(Substitution { leaf, value });
+            match value {
+                Ok(Some(value)) => substitutions.push(Substitution { leaf, value }),
+                Ok(None) => {}
+                Err(()) => return Ok(None),
             }
         }
-        Ok(substitutions)
+        Ok(Some(substitutions))
     }
 
     /// `hopFilterKeeps`: the WHERE over one landed record, the hop's alias

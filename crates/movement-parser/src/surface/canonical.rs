@@ -14,10 +14,15 @@
 use crate::tree::{
     self, At, BinaryOp, Spelled, CallArg, ClosureBody, LiteralValue, MExpr, MapKey, MapMember, Name, Quote, StringPart, UnaryOp,
 };
+use crate::lowering;
 use crate::util::utf16::Utf16;
 
 use super::table::{self, Shape, Spelling};
 use super::{Edit, Finding, NOT_YET_CODE, SETTINGS_CODE, SPELLING_CODE, UNKNOWN_MEMBER_CODE};
+
+/// A retired `IN` inside walk brackets, the call left to the right side's
+/// type (checker typed_spelling `membership`).
+const RETIRED_IN: &str = "the retired spelling `IN` is written `List.includes(xs, v)` for a list and `Text.includes(t, v)` for text";
 
 pub struct Canon<'s> {
     src: &'s Utf16,
@@ -237,10 +242,11 @@ impl<'s> Canon<'s> {
                 for hop in hops {
                     if let Some(w) = &mut hop.where_ {
                         self.visit(w, true);
-                        if let Some(alias) = &hop.alias {
-                            through_alias(w, &alias.text);
-                            self.value_in_field(w);
+                        let own = hop.alias.as_ref().map(|a| a.text.as_str());
+                        if let Some(alias) = own {
+                            through_alias(w, alias);
                         }
+                        self.retired_in(w, own);
                     }
                     if let Some(config) = &mut hop.config {
                         for member in &mut config.entries {
@@ -252,10 +258,11 @@ impl<'s> Canon<'s> {
                     }
                     if let Some(order) = &mut hop.order_by {
                         self.visit(&mut order.key, true);
-                        if let Some(alias) = &hop.alias {
-                            through_alias(&mut order.key, &alias.text);
-                            self.value_in_field(&order.key);
+                        let own = hop.alias.as_ref().map(|a| a.text.as_str());
+                        if let Some(alias) = own {
+                            through_alias(&mut order.key, alias);
                         }
+                        self.retired_in(&order.key, own);
                     }
                 }
             }
@@ -305,26 +312,31 @@ impl<'s> Canon<'s> {
         self.old_kept(at, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list".into(), None, false);
     }
 
-    /// `v IN x.Labels`, a value against a field of the hop's own record, is
-    /// retired inside walk brackets: `List.includes(x.Labels, v)`. It reads
-    /// into the same node, so the fix is safe. `x.Stage IN ["a", "b"]`, a
-    /// field against written values, stays. Read once the alias reads are
-    /// the bare field (`through_alias`); a walk nested here is read by its
-    /// own hops.
-    fn value_in_field(&mut self, e: &MExpr) {
+    /// Inside walk brackets `IN` keeps one shape: a field of the hop's record
+    /// on the left (`d.Stage`, `d.Meta.Stage`) against a list that reads
+    /// nothing off that record (`d.Stage IN ["Won", "Lost"]`). Any other is
+    /// retired for `List.includes(xs, v)` or `Text.includes(t, v)`, by what
+    /// the right side is, which only the checker can tell
+    /// (checker typed_spelling `membership`): this finding names both and
+    /// fixes nothing, so a right side of no known type is never rewritten.
+    /// Read once the alias reads are the bare field (`through_alias`); a
+    /// walk nested here is read by its own hops.
+    fn retired_in(&mut self, e: &MExpr, own: Option<&str>) {
         match e {
-            MExpr::Binary { op: BinaryOp::In, left, right, at, spelled: Spelled::Operator } if matches!(right.as_ref(), MExpr::Name { field: true, .. }) => {
-                let text = format!("List.includes({}, {})", self.text(right.at()), self.text(left.at()));
-                self.old(*at, "the retired spelling `IN` is written `List.includes(xs, v)` for a list field".into(), Some(Edit { at: *at, text }));
-                self.value_in_field(left);
+            MExpr::Binary { op: BinaryOp::In, left, right, at, spelled: Spelled::Operator } => {
+                if !lowering::is_own_field(left, own) || lowering::reads_own_record(right, own) {
+                    self.old_kept(*at, RETIRED_IN.into(), None, false);
+                }
+                self.retired_in(left, own);
+                self.retired_in(right, own);
             }
             MExpr::Path { root, .. } => {
                 if let Some(root) = root {
-                    self.value_in_field(root);
+                    self.retired_in(root, own);
                 }
             }
-            MExpr::Where { source, .. } => self.value_in_field(source),
-            _ => tree::shared::expr(e, &mut |child| self.value_in_field(child)),
+            MExpr::Where { source, .. } => self.retired_in(source, own),
+            _ => tree::shared::expr(e, &mut |child| self.retired_in(child, own)),
         }
     }
 

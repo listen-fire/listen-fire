@@ -605,21 +605,33 @@ fn membership_inside_walk_brackets_is_the_call() {
     assert_eq!(contains.len(), 1, "{contains:?}");
     assert_eq!(contains[0].message, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list");
     assert!(contains[0].edits.is_none() && !contains[0].safe);
-    for (old, new) in [
-        ("crm-[x:Companies WHERE \"u\" IN x.Labels]->", "crm-[x:Companies WHERE List.includes(x.Labels, \"u\")]->"),
-        ("crm-[x:Companies WHERE NOT (\"u\" IN x.Labels) AND x.Stage == \"Won\"]->", "crm-[x:Companies WHERE NOT (List.includes(x.Labels, \"u\")) AND x.Stage == \"Won\"]->"),
-        // The value is copied as written: its spaces, its parentheses, a call.
-        ("crm-[x:Companies WHERE ( Text.lower( m.From ) ) IN x.`Sender Domains`]->", "crm-[x:Companies WHERE List.includes(x.`Sender Domains`, ( Text.lower( m.From ) ))]->"),
+    // `IN` keeps one shape: a field of the hop's record on the left, bare or
+    // read on through, against a list that reads nothing off that record.
+    for kept in [
+        "crm-[x:Companies WHERE x.Stage IN [\"a\", \"b\"]]->",
+        "crm-[x:Companies WHERE x.Meta.Stage IN [\"a\", \"b\"]]->",
+        "crm-[x:Companies WHERE x.Stage IN stages]->",
+        "crm-[y:Orgs]->-[x:Companies WHERE x.Stage IN y.Stages]->",
+    ] {
+        assert!(findings(kept).is_empty(), "{kept}: {:?}", findings(kept));
+    }
+    // Every other is retired once, with no fix: whether the right side is a
+    // list or text is the checker's to say (typed_spelling `membership`).
+    for old in [
+        "crm-[x:Companies WHERE \"u\" IN x.Labels]->",
+        "crm-[x:Companies WHERE \"u\" IN x.Meta.Labels]->",
+        "crm-[y:Orgs]->-[x:Companies WHERE \"u\" IN y.Labels]->",
+        "crm-[x:Companies WHERE \"u\" IN labels]->",
+        "crm-[x:Companies WHERE msg.kind IN [\"a\", \"b\"]]->",
+        "crm-[x:Companies WHERE x.Name IN x.Tags]->",
+        "crm-[x:Companies WHERE NOT (\"u\" IN x.Labels) AND x.Stage == \"Won\"]->",
         // A walk nested in the WHERE is read by its own hops, once.
-        ("crm-[x:Companies WHERE exists(x-[t:Team WHERE \"u\" IN t.Tags]->)]->", "crm-[x:Companies WHERE exists(x-[t:Team WHERE List.includes(t.Tags, \"u\")]->)]->"),
+        "crm-[x:Companies WHERE exists(x-[t:Team WHERE \"u\" IN t.Tags]->)]->",
     ] {
         let found = findings(old);
         assert_eq!(found.len(), 1, "{old}: {found:?}");
-        assert_eq!(found[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list field");
-        assert!(found[0].safe, "{old}");
-        assert_eq!(upgraded(old), new);
-        assert!(findings(new).is_empty(), "{new}: {:?}", findings(new));
-        assert_eq!(lowered(new), lowered(old), "{old}");
+        assert_eq!(found[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list and `Text.includes(t, v)` for text");
+        assert!(found[0].edits.is_none() && !found[0].safe, "{old}");
     }
     // Outside walk brackets the two retirements read as one family.
     assert_eq!(findings("x CONTAINS \"pdf\"")[0].message, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list");

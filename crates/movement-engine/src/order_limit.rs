@@ -54,7 +54,14 @@ fn direction_text(direction: Option<OrderDirection>) -> &'static str {
 
 /// `hopPushdown`: the WHERE when it is pure, the ORDER BY when its key is a
 /// bare property, and the LIMIT when the sort it came with is pushed too (a
-/// truncated fetch the engine then sorts would answer the wrong records).
+/// truncated fetch the engine then sorts would answer the wrong records)
+/// and the WHERE is absent or sent whole (a module's first N records, the
+/// engine's WHERE then applied to those N alone, would miss every match
+/// past them); a WHERE sent whole to a source that applies only part of it
+/// keeps the LIMIT too (traverse.rs `pushdown_args`, by the catalog).
+/// Order loses no record, so it goes either way. The engine
+/// sorts and limits what it kept after its own WHERE whatever was sent
+/// (`apply_hop_order_limit`).
 pub struct Pushdown<'s> {
     pub where_: Option<&'s Expression>,
     pub order_by: Option<(&'s str, &'static str)>,
@@ -62,27 +69,71 @@ pub struct Pushdown<'s> {
 }
 
 pub fn hop_pushdown(step: &EdgeStep) -> Pushdown<'_> {
-    let where_ = step.expression_filter.as_deref().filter(|filter| crate::filter::pure_leaf_reads(filter).is_some());
+    let read_bare = |list: &Expression| matches!(list, Expression::Property { .. } | Expression::EdgeProperty { .. });
+    let where_ = step
+        .expression_filter
+        .as_deref()
+        .filter(|filter| crate::filter::pure_leaf_reads(filter).is_some() && membership_on_fields(filter, &read_bare));
     let cardinality = step.cardinality.as_ref();
     let key = cardinality.and_then(|c| c.order_by.as_deref());
     let property = order_key_property(key);
     let pushes_order = key.is_none() || property.is_some();
-    Pushdown {
+    let mut pushdown = Pushdown {
         where_,
         order_by: property.map(|p| (p, direction_text(cardinality.and_then(|c| c.order_direction)))),
         limit: cardinality.and_then(|c| c.limit).filter(|_| pushes_order).map(|n| n.0),
+    };
+    if step.expression_filter.is_some() && where_.is_none() {
+        pushdown.withhold_where();
+    }
+    pushdown
+}
+
+/// Whether a module can read every list membership in `where_`: each
+/// `contains` tests a field of the landed record, its left side a read
+/// `field` accepts. A list read on through a field (`d.Meta.Labels`), off an
+/// earlier hop's record, or one the program holds or writes is the engine's
+/// to test, as an impure WHERE is: the WHERE is not sent. The checker's
+/// gate holds the same rule (families/walks.rs `membership_on_fields`).
+pub fn membership_on_fields(where_: &Expression, field: &dyn Fn(&Expression) -> bool) -> bool {
+    let each = |e: &Expression| membership_on_fields(e, field);
+    match where_ {
+        Expression::Compare { op: movement_parser::lowering::expression::FilterOperator::Contains, left, right } => field(left) && each(right),
+        Expression::Compare { left, right, .. } | Expression::Arithmetic { left, right, .. } => each(left) && each(right),
+        Expression::Logical { operands, .. } => operands.iter().all(each),
+        Expression::Not { expression } | Expression::Negate { expression } => each(expression),
+        Expression::Conditional { condition, then, else_ } => each(condition) && each(then) && each(else_),
+        Expression::At { expression, index } => each(expression) && each(index),
+        Expression::Concat { parts } => parts.iter().all(each),
+        Expression::List { elements } => elements.iter().all(|e| match e {
+            ListElement::Expression(e) => each(e),
+            ListElement::Spread(spread) => each(&spread.expression),
+        }),
+        _ => true,
     }
 }
 
-/// A leaf of the pushed WHERE swapped for the scalar the hop's scope
-/// already holds (`closedHopPushdown`): by node, as `replacePureLeaves`
-/// keys by identity.
+/// A leaf of the pushed WHERE swapped for the scalar, or list of scalars,
+/// the hop's scope already holds (`closedHopPushdown`): by node, as
+/// `replacePureLeaves` keys by identity.
 pub struct Substitution<'e> {
     pub leaf: &'e Expression,
     pub value: Js,
 }
 
 impl Pushdown<'_> {
+    /// The WHERE kept by the engine, and the LIMIT with it.
+    pub fn withhold_where(&mut self) {
+        self.where_ = None;
+        self.limit = None;
+    }
+
+    /// The WHERE sent, but to a source that applies only part of it: the
+    /// LIMIT is the engine's, applied after the whole WHERE.
+    pub fn withhold_limit(&mut self) {
+        self.limit = None;
+    }
+
     /// The pushdown's members as the getRelated input spreads them, in
     /// `hopPushdown`'s key order: `where`, `orderBy`, `limit`.
     pub fn members(&self, substitutions: &[Substitution<'_>]) -> Vec<(String, Js)> {
@@ -105,8 +156,13 @@ impl Pushdown<'_> {
 /// value}`. A node it descends is copied as `{...expr, child: …}` copies it,
 /// every key in its place; any other is written as it is.
 pub fn replace_pure_leaves(expr: &Expression, substitutions: &[Substitution<'_>]) -> Js {
+    let static_ = |value: Js| env::object_of(vec![("type", Js::str("static")), ("value", value)]);
     if let Some(found) = substitutions.iter().find(|s| std::ptr::eq(s.leaf, expr)) {
-        return env::object_of(vec![("type", Js::str("static")), ("value", found.value.clone())]);
+        return match &found.value {
+            // A list is written out, each member its own `static`.
+            Js::Array(members) => env::object_of(vec![("type", Js::str("list")), ("elements", Js::array(members.items().iter().cloned().map(static_).collect()))]),
+            value => static_(value.clone()),
+        };
     }
     let whole = || env::js_of_serialized(expr);
     let rebuilt = |children: Vec<(&str, Js)>| {
@@ -161,6 +217,16 @@ pub fn replace_pure_leaves(expr: &Expression, substitutions: &[Substitution<'_>]
 /// and absent are not: `x == NULL` is a presence question the engine answers.
 pub fn pushable_scalar(value: &Js) -> Option<Js> {
     matches!(value, Js::String(_) | Js::Number(_) | Js::Bool(_)).then(|| value.clone())
+}
+
+/// What a value the hop's scope holds can be sent as: a scalar
+/// (`pushable_scalar`), or a list every member of which is one, written out
+/// as a list. A list holding an absent member or a record is not.
+pub fn pushable_value(value: &Js) -> Option<Js> {
+    match value {
+        Js::Array(members) => members.items().iter().all(|member| pushable_scalar(member).is_some()).then(|| value.clone()),
+        value => pushable_scalar(value),
+    }
 }
 
 /// `applyHopOrderLimit` over `count` items whose ORDER BY keys `keys` holds
@@ -823,5 +889,19 @@ mod tests {
         assert_eq!(slice_end(-1.0, 5), 4);
         assert_eq!(slice_end(-9.0, 5), 0);
         assert_eq!(slice_end(f64::NAN, 5), 0);
+    }
+
+    /// A scope value is sent as a scalar or a list of scalars; a record, a
+    /// list holding one, or a list holding an absent member is not.
+    #[test]
+    fn a_scope_value_is_sent_as_a_scalar_or_a_list_of_scalars() {
+        let texts = Js::array(vec![Js::str("a"), Js::str("b")]);
+        assert!(pushable_value(&texts).is_some());
+        assert!(pushable_value(&Js::array(Vec::new())).is_some());
+        assert_eq!(pushable_value(&Js::Number(1.0)).map(|v| v.to_number()), Some(1.0));
+        let record = env::object_of(vec![("Id", Js::str("a"))]);
+        for held in [record.clone(), Js::array(vec![record]), Js::array(vec![Js::str("a"), Js::Null]), Js::Null, Js::Undefined] {
+            assert!(pushable_value(&held).is_none(), "{held:?}");
+        }
     }
 }

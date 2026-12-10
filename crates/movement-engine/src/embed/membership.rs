@@ -16,7 +16,7 @@ const CATALOG: &str = r#"{
   "adapters": { "mail": { "constructionArgs": [], "canFire": true, "schemas": { "": {
     "positions": {
       "Ping": { "properties": { "Name": "text" }, "edges": {} },
-      "Message": { "properties": { "Id": "text", "Labels": { "kind": "list", "of": "text" } }, "edges": {} },
+      "Message": { "properties": { "Id": "text", "Labels": { "kind": "list", "of": "text" }, "Data": "json" }, "edges": {} },
       "Log": { "properties": { "Text": "text" }, "edges": {} }
     },
     "collections": {
@@ -53,6 +53,8 @@ fn message(id: &str, labels: Option<Data>) -> Data {
 /// re-check alone decides what lands.
 #[derive(Default)]
 struct Mail {
+    /// The inline properties of the walked edge, beside every message.
+    edge: Option<Data>,
     wheres: Vec<Json>,
     logs: Vec<String>,
 }
@@ -68,13 +70,20 @@ impl Adapters for Mail {
         ready(Ok(match call.method.as_str() {
             "getRelated" => {
                 self.wheres.push(call.args.get("where").map(|w| w.to_json()).unwrap_or(Json::Null));
-                AdapterReply::ok(Data::List(vec![
+                let messages = vec![
                     message("holds", Some(texts(&[Some("a"), Some("u")]))),
                     message("others", Some(texts(&[Some("a"), Some("b")]))),
                     message("empty", Some(texts(&[]))),
                     message("absent", None),
                     message("absent-member", Some(texts(&[None, Some("a")]))),
-                ]))
+                ];
+                AdapterReply::ok(Data::List(match &self.edge {
+                    None => messages,
+                    Some(edge) => messages
+                        .into_iter()
+                        .map(|m| Data::map([("position", m.get("position").cloned().unwrap()), ("edgeProperties", edge.clone())]))
+                        .collect(),
+                }))
             }
             "getFieldValue" => {
                 let field = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
@@ -95,13 +104,19 @@ impl Adapters for Mail {
 
 /// The run of the walk filtered by `where_`, checked clean first.
 fn ran(where_: &str) -> Mail {
-    let source = movement(where_);
-    let catalog = Catalog::from_json(CATALOG).unwrap();
+    ran_source(movement(where_))
+}
+
+fn ran_source(source: String) -> Mail {
+    ran_over(source, CATALOG, Mail::default())
+}
+
+fn ran_over(source: String, catalog: &str, mut mail: Mail) -> Mail {
+    let catalog = Catalog::from_json(catalog).unwrap();
     let problems: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
     assert_eq!(problems, vec![], "{source}");
     let event = Event::new("mail", Data::map([("Name", Data::text("ping"))])).of_type("ping").about("Ping", "p1");
     let input = RunInput::new(source.clone(), event, "2026-11-02T12:00:00.000Z").function("m").catalog(catalog);
-    let mut mail = Mail::default();
     match block_on(run(&mut Hosts::new().adapters(&mut mail), &input)) {
         Ok(Outcome::Finished(_)) => {}
         other => panic!("{source}\nnot finished: {other:?}"),
@@ -132,4 +147,61 @@ fn list_includes_in_a_walk_asks_contains_and_keeps_what_the_operator_kept() {
     // Negated: every message but the one that holds it.
     let negated = ran("NOT List.includes(x.Labels, \"u\")");
     assert_eq!(negated.logs, vec!["others", "empty", "absent", "absent-member"]);
+}
+
+/// A list that is not a field of the walked record (one the movement holds,
+/// one it writes) is the engine's to test: the WHERE is not sent, so no
+/// module is handed a `contains` whose left side it cannot read, and the
+/// engine's own test keeps the records.
+#[test]
+fn a_list_that_is_no_field_of_the_record_keeps_the_where_from_the_module() {
+    for (lists, test) in [("labels = [\"u\"]\n  ", "List.includes(labels, \"u\")"), ("", "List.includes([\"a\", \"u\"], \"u\")")] {
+        let source = movement(&format!("{test} AND List.includes(x.Labels, \"u\")")).replace("{\n  s-[x:", &format!("{{\n  {lists}s-[x:"));
+        let call = ran_source(source);
+        assert_eq!(call.wheres, vec![Json::Null], "{test}");
+        assert_eq!(call.logs, vec!["holds"], "{test}");
+    }
+    // The field on the left is sent as before.
+    assert_ne!(ran("List.includes(x.Labels, \"u\")").wheres, vec![Json::Null]);
+}
+
+/// A field of the record tested against a list the movement holds (the
+/// shape `IN` keeps): the list is sent as the values it holds, a written
+/// list, never as its name (which a module reads as a field). A list
+/// holding an absent member, or a binding that is no scalar and no list of
+/// scalars, leaves a name no module can read: the WHERE is the engine's.
+#[test]
+fn a_list_the_movement_holds_is_sent_as_its_values() {
+    let static_ = |v: &str| json!({ "type": "static", "value": v });
+    let sent = |lists: &str, test: &str| ran_source(movement(test).replace("{\n  s-[x:", &format!("{{\n  {lists}\n  s-[x:")));
+    let texts = sent("ids = [\"holds\", \"others\"]", "x.Id IN ids");
+    assert_eq!(texts.wheres.len(), 1);
+    assert_eq!((&texts.wheres[0]["op"], &texts.wheres[0]["left"]["propertyTypeId"]), (&json!("in"), &json!("Id")), "{}", texts.wheres[0]);
+    assert_eq!(texts.wheres[0]["right"], json!({ "type": "list", "elements": [static_("holds"), static_("others")] }), "{}", texts.wheres[0]);
+    assert_eq!(texts.logs, vec!["holds", "others"]);
+    let empty = sent("ids = filter([\"a\"], (v) => v == \"z\")", "x.Id IN ids");
+    assert_eq!(empty.wheres[0]["right"], json!({ "type": "list", "elements": [] }), "{}", empty.wheres[0]);
+    assert_eq!(empty.logs, Vec::<String>::new());
+    let absent = sent("ids = [\"holds\", null]", "x.Id IN ids");
+    assert_eq!(absent.wheres, vec![Json::Null]);
+    assert_eq!(absent.logs, vec!["holds"]);
+    // A record, or a list holding one, is held back the same way
+    // (order_limit.rs `pushable_value`).
+}
+
+/// On a source whose edges carry properties of their own, a field read in
+/// a hop's WHERE through the alias (`x.Id`, what the walk field finding
+/// writes for `Id` written bare) reads the walked edge's inline property
+/// first, then the record's field, as the bare name did and as `edge.Id`
+/// does: the finding's fix keeps the meaning
+/// (movement-checker tests/membership_spelling.rs pins the trees).
+#[test]
+fn an_alias_read_in_brackets_reads_the_edge_first_as_a_bare_name_does() {
+    let catalog = CATALOG.replace(r#""supportsInPlaceUpdate": true"#, r#""supportsInPlaceUpdate": true, "edgesCarryProperties": true"#);
+    let on_the_edge = || Mail { edge: Some(Data::map([("Id", Data::text("on-the-edge"))])), ..Mail::default() };
+    let every = vec!["holds", "others", "empty", "absent", "absent-member"];
+    assert_eq!(ran_over(movement("x.Id == \"on-the-edge\""), &catalog, on_the_edge()).logs, every);
+    assert_eq!(ran_over(movement("edge.Id == \"on-the-edge\""), &catalog, on_the_edge()).logs, every);
+    assert_eq!(ran_over(movement("x.Id == \"holds\""), &catalog, on_the_edge()).logs, Vec::<String>::new());
+    assert_eq!(ran_over(movement("x.Id == \"holds\""), &catalog, Mail::default()).logs, vec!["holds"]);
 }

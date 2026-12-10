@@ -17,7 +17,7 @@
 //! A listen is a traversal (Task 5 gives it its statement): until then a
 //! wait on the path checks its hop the same way, so `check_listen` waits.
 
-use movement_checker::families::filter_split::{EdgeView, Split, spell, spell_on, split_where};
+use movement_checker::families::filter_split::{EdgeView, Split, spell, spell_among, spell_on, split_where};
 use movement_checker::{CheckOptions, Diagnostic};
 use movement_parser::catalog::types::{CatalogSnapshot, PositionSchema};
 use movement_parser::lowering::expression::{Expression, TraversalStep};
@@ -123,6 +123,32 @@ fn spelled(conjuncts: &[Expression]) -> Vec<String> {
     let catalog = CatalogSnapshot::load(CATALOG).unwrap();
     let target = &catalog.adapters["gmail"].schemas[""].positions["Message"];
     conjuncts.iter().map(|c| spell_on(c, Some("m"), Some(target))).collect()
+}
+
+/// The split's printer writes `IN` only in the shape the parser keeps it
+/// (a field of the record against a list that reads nothing off it), and a
+/// membership test of a field read off an earlier hop's record by that
+/// field's type, as the hop of that alias lands it.
+#[test]
+fn the_printer_keeps_in_as_the_parser_does_and_types_an_earlier_hops_field() {
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let target: &PositionSchema = &catalog.adapters["gmail"].schemas[""].positions["Message"];
+    let where_of = |filter: &str| {
+        let walk = movement_checker::slots::expression_of_text(&format!("gmail-[m:Messages WHERE {filter}]->")).unwrap();
+        let Expression::Traverse { steps, .. } = walk else { panic!("a walk") };
+        let TraversalStep::Edge(step) = &steps[0] else { panic!("an edge step") };
+        step.expression_filter.as_deref().unwrap().clone()
+    };
+    let earlier = |alias: &str| (alias == "o").then_some(target);
+    let printed = |filter: &str| spell_among(&where_of(filter), Some("m"), Some(target), &earlier);
+    assert_eq!(printed("m.Subject IN m.Tags"), "List.includes(m.Tags, m.Subject)");
+    assert_eq!(printed("m.Subject IN [\"a\", \"b\"]"), "m.Subject IN [\"a\", \"b\"]");
+    assert_eq!(printed("Text.includes(o.Subject, \"a\")"), "Text.includes(o.Subject, \"a\")");
+    assert_eq!(printed("List.includes(o.Tags, \"a\")"), "List.includes(o.Tags, \"a\")");
+    for printed in [printed("m.Subject IN m.Tags"), printed("Text.includes(o.Subject, \"a\")")] {
+        let found = check(&format!("  o = only(gmail-[:Messages]->)\n  xs = gmail-[m:Messages WHERE {printed} AND m.Query == \"q\"]->\n  return count(xs)\n"));
+        assert!(!found.iter().any(|d| d.starts_with("MOV_V5_SPELLING") || d.starts_with("MOV_BUILTIN_ARG_TYPE")), "{printed}: {found:#?}");
+    }
 }
 
 #[test]
@@ -412,7 +438,7 @@ fn the_filter_gate_sees_list_membership_written_as_the_call() {
     assert_eq!(check("  xs = gmail-[m:Messages WHERE List.includes(m.Regions, \"EU\")]->\n"), Vec::<String>::new());
     assert_eq!(
         check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"deals\")]->\n"),
-        ["MOV_HOP_FILTER_UNSUPPORTED 2:8-2:68 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first."]
+        ["MOV_HOP_FILTER_UNSUPPORTED 2:8-2:68 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. Either the module declares `contains` for `Folders`, so the source filters by it. Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, (m) => List.includes(m.Folders, \"deals\"))`."]
     );
     assert_eq!(
         check("  xs = gmail-[m:Messages WHERE m.Query == \"from:acme\" AND List.includes(m.Folders, \"deals\")]->\n"),
@@ -426,7 +452,75 @@ fn contains_inside_walk_brackets_is_retired_beside_what_the_gate_says() {
         check("  xs = gmail-[m:Messages WHERE m.Folders CONTAINS \"deals\"]->\n"),
         [
             "MOV_V5_SPELLING 2:32-2:58 the retired spelling `CONTAINS` is written `List.includes(xs, v)` for a list",
-            "MOV_HOP_FILTER_UNSUPPORTED 2:8-2:61 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first.",
+            "MOV_HOP_FILTER_UNSUPPORTED 2:8-2:61 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. Either the module declares `contains` for `Folders`, so the source filters by it. Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, (m) => List.includes(m.Folders, \"deals\"))`.",
         ]
     );
+}
+
+/// A list that is no field of the landed record (one written, one the
+/// movement holds, one read off another hop's record) is tested by the
+/// host: the module takes only the field's membership. Spelled back, the
+/// list keeps its call.
+#[test]
+fn a_membership_in_a_list_that_is_no_field_is_checked_by_the_host() {
+    let split = split_of(r#"List.includes(m.Tags, "a") AND List.includes(["a", "b"], o.Kind)"#);
+    assert_eq!(spelled(&split.taken), [r#"List.includes(m.Tags, "a")"#]);
+    assert_eq!(spelled(&split.checked), [r#"List.includes(["a", "b"], o.Kind)"#]);
+    let split = split_of(r#"List.includes(m.Tags, "a") AND List.includes(o.Tags, "b")"#);
+    assert_eq!(spelled(&split.checked), [r#"List.includes(o.Tags, "b")"#]);
+    // A value that is a name written bare keeps `in`, and is written as the call.
+    let split = split_of(r#"List.includes(m.Tags, "a") AND List.includes(["a", "b"], q)"#);
+    assert_eq!(spelled(&split.checked), [r#"List.includes(["a", "b"], q)"#]);
+}
+
+/// The engine sends no WHERE whose membership a module cannot read
+/// (order_limit.rs `membership_on_fields`), so over an unbounded source
+/// such a WHERE is refused as one that runs in the app is.
+#[test]
+fn a_walk_whose_membership_is_no_field_is_not_sent_over_an_unbounded_source() {
+    let refused = check("  xs = gmail-[m:Messages WHERE List.includes(m.Tags, \"a\") AND List.includes([pick, q], \"a\")]->\n  return count(xs)\n");
+    assert!(refused.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.contains("the list is not a field of the record")), "{refused:#?}");
+    let sent = check("  xs = gmail-[m:Messages WHERE List.includes(m.Tags, \"a\") AND m.Query == pick]->\n  return count(xs)\n");
+    assert!(!sent.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED")), "{sent:#?}");
+}
+
+/// A list field whose module does not declare `contains` cannot be
+/// filtered by membership at the source: the walk stays refused, and the
+/// message names both ways to keep the test, each of which checks clean.
+#[test]
+fn a_membership_the_source_cannot_filter_names_its_two_remedies() {
+    let refused = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\")]->\n  return count(xs)\n");
+    let message = "MOV_HOP_FILTER_UNSUPPORTED 2:8-2:64 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. Either the module declares `contains` for `Folders`, so the source filters by it. Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, (m) => List.includes(m.Folders, \"a\"))`.";
+    assert_eq!(refused, [message]);
+    let kept = "(m) => List.includes(m.Folders, \"a\")";
+    assert!(message.contains(kept));
+    assert_eq!(check(&format!("  xs = filter(gmail-[m:Messages]->, {kept})\n  return count(xs)\n")), Vec::<String>::new());
+}
+
+/// A walk with a LIMIT cannot have the test moved after it (the limit
+/// would take its records before the test): the message names only the
+/// module declaring `contains`, and says why. An ORDER BY alone loses no
+/// record, so both remedies stand.
+#[test]
+fn a_membership_the_source_cannot_filter_on_a_limited_walk_names_one_remedy() {
+    let refused = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\") ORDER BY m.Subject LIMIT 5]->\n  return count(xs)\n");
+    let message = "This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. The module declares `contains` for `Folders`, so the source filters by it. The test cannot be kept after this walk instead: its 'LIMIT 5' would take 5 records before the test, not 5 that pass it.";
+    assert!(refused.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.ends_with(message)), "{refused:#?}");
+    let ordered = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\") ORDER BY m.Subject]->\n  return count(xs)\n");
+    assert!(ordered.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.contains("Or the walk leaves the test out of its WHERE")), "{ordered:#?}");
+}
+
+/// A value read off the record held by its list field: `IN` and its call
+/// lower to one tree (`in`, the value on the left), so the gate registers
+/// the same test for each, against the value's field.
+#[test]
+fn a_record_s_field_in_its_own_list_field_is_one_test_to_the_gate() {
+    let gated = |where_: &str| -> Vec<String> {
+        check(&format!("  xs = gmail-[m:Messages WHERE {where_}]->\n")).into_iter().filter(|d| !d.starts_with("MOV_V5_SPELLING")).map(|d| d.split_once(' ').unwrap().1.split_once(' ').unwrap().1.to_string()).collect()
+    };
+    let old = gated("m.Subject IN m.Tags");
+    assert_eq!(old, ["This source can't filter 'Messages' by `Subject` (in) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first."]);
+    assert_eq!(gated("List.includes(m.Tags, m.Subject)"), old);
+    let retired: Vec<String> = check("  xs = gmail-[m:Messages WHERE m.Subject IN m.Tags]->\n").into_iter().filter(|d| d.starts_with("MOV_V5_SPELLING")).collect();
+    assert_eq!(retired, ["MOV_V5_SPELLING 2:32-2:51 the retired spelling `IN` is written `List.includes(xs, v)` for a list"]);
 }

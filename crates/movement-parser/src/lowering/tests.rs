@@ -820,3 +820,53 @@ fn a_field_against_written_values_and_a_value_read_off_the_record_keep_in() {
     assert_eq!(outside["op"], "in", "{outside}");
     assert_eq!(outside["left"], stat(json!("u")), "{outside}");
 }
+
+/// A value that reads nothing off the hop's record, held by any list, is
+/// `contains` with the list on the left: a field read on through
+/// (`x.Meta.Labels`), an earlier hop's field, a list the movement holds, a
+/// list written. A field of the record on the left keeps `in`, read bare or
+/// on through a field.
+#[test]
+fn a_value_that_reads_nothing_off_the_record_is_contains_whatever_the_list() {
+    let later = |where_: &str| hop_where(&format!("crm-[y:Companies]->-[x:People WHERE {where_}]->"));
+    for (old, list_kind) in [
+        ("\"u\" IN x.Meta.Labels", "traverse"),
+        ("\"u\" IN outer", "edge_property"),
+        ("msg.kind IN [\"a\", \"b\"]", "list"),
+    ] {
+        let tree = hop_where(&walk(old));
+        assert_eq!(tree["op"], "contains", "{old}: {tree}");
+        assert_eq!(tree["left"]["type"], list_kind, "{old}: {tree}");
+        let (value, list) = old.split_once(" IN ").unwrap();
+        assert_eq!(hop_where(&walk(&format!("List.includes({list}, {value})"))), tree, "{old}");
+    }
+    let earlier = later("\"u\" IN y.Labels");
+    assert_eq!(earlier["op"], "contains", "{earlier}");
+    assert_eq!(earlier["left"]["aliasRoot"], "y", "{earlier}");
+    assert_eq!(later("List.includes(y.Labels, \"u\")"), earlier);
+    // A field of the record on the left, bare or read on through: `in`.
+    for kept in ["x.Stage IN [\"a\", \"b\"]", "x.Meta.Stage IN [\"a\", \"b\"]", "x.Stage IN outer", "x.Stage IN y.Stages"] {
+        let tree = later(kept);
+        assert_eq!(tree["op"], "in", "{kept}: {tree}");
+    }
+    // In a hop with an alias a name written bare is a variable (a field
+    // written bare there is refused): a value like any other, whatever
+    // holds it.
+    assert_eq!(later("s IN x.Labels"), later("x.Labels CONTAINS s"));
+    for (old, list) in [("Stage IN [\"a\", \"b\"]", "[\"a\", \"b\"]"), ("s IN labels", "labels"), ("s IN y.Labels", "y.Labels")] {
+        let tree = later(old);
+        assert_eq!(tree["op"], "contains", "{old}: {tree}");
+        assert_eq!(tree["left"], later(&format!("{list} == 0"))["left"], "{old}: {tree}");
+        assert_eq!(later(&format!("List.includes({list}, {})", old.split_once(" IN ").unwrap().0)), tree, "{old}");
+    }
+    // In a hop with no alias a bare name may be the record's field (the
+    // spelling the walk field fix rewrites to `d.Stage`): `in`, the name on
+    // the left, as its fix lowers.
+    let bare = hop_where("crm-[:Companies WHERE Stage IN [\"a\", \"b\"]]->");
+    assert_eq!((&bare["op"], &bare["left"]["propertyTypeId"]), (&json!("in"), &json!("Stage")), "{bare}");
+    let fixed = hop_where("crm-[c:Companies WHERE c.Stage IN [\"a\", \"b\"]]->");
+    assert_eq!(fixed["op"], "in", "{fixed}");
+    assert_eq!(fixed["right"], bare["right"], "{fixed}");
+    // Outside brackets nothing changes.
+    assert_eq!(value("msg.kind IN [\"a\", \"b\"]")["op"], "in");
+}

@@ -664,6 +664,21 @@ mod tests {
         "collections":{"Tables":{"target":"Table"}},"writableRoots":{}}}}
     },"credentials":{},"plugins":{}}"#;
 
+    /// A field written bare on the left of `IN` in a hop with no alias draws
+    /// one finding, the walk field's: its fix names the hop and reads the
+    /// field through it, which is the shape `IN` keeps, clean in one pass.
+    #[test]
+    fn a_bare_field_in_an_unaliased_hop_is_read_through_an_alias_and_keeps_in() {
+        let catalog = CatalogSnapshot::load(STORE).unwrap();
+        let source = "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[:Tables WHERE Name IN [\"Won\", \"Lost\"]]->)\n}\n";
+        let found: Vec<Diagnostic> = check_text(source, &catalog, Some("0.16.5")).into_iter().filter(stands).collect();
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let upgraded = upgrade_source(source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source.replace("[:Tables WHERE Name", "[t:Tables WHERE t.Name"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(rounds(source, &catalog, false), 1);
+    }
+
     /// `lazy` is replaced by hand: even `--all` rewrites none of it, and each
     /// stands, holding the pin (`pin_step`).
     #[test]
@@ -1533,6 +1548,45 @@ mod tests {
             assert!(upgraded.remaining.is_empty(), "{old}: {:?}", upgraded.remaining);
             assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", upgraded.source);
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{old}");
+        }
+    }
+
+    /// 0.17 keeps one shape of `IN` inside walk brackets, a field of the
+    /// hop's record against a list; every other is retired. Typed a list,
+    /// its `List.includes` is one node with it, so a plain `upgrade` applies
+    /// it and the pin moves. Over text the old test never matched, where
+    /// `Text.includes` tests for a part of it: plain `upgrade` leaves it and
+    /// holds the pin, and `--all` writes it.
+    #[test]
+    fn a_retired_in_over_a_list_is_unasked_and_over_text_waits_for_all() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let walk = |where_: &str| format!("  xs = [\"u\"]\n  v = only(game-[m:Monsters WHERE {where_}]->)");
+        for (old, new) in [
+            ("\"u\" IN xs", "List.includes(xs, \"u\")"),
+            ("monster.Name IN [\"a\", \"b\"]", "List.includes([\"a\", \"b\"], monster.Name)"),
+            ("m.Name IN m.Tags", "List.includes(m.Tags, m.Name)"),
+        ] {
+            let source = lairs(&walk(old));
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, lairs(&walk(new)), "{old}");
+            assert!(upgraded.remaining.is_empty(), "{old}: {:?}", upgraded.remaining);
+            assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", upgraded.source);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{old}");
+        }
+        // Two whose rewrite answers otherwise: `IN` over text, and a list's
+        // `CONTAINS` of a value read off the record (`List.includes` keeps
+        // `in` there, `CONTAINS` built `contains`).
+        for (old, new) in [("\"u\" IN monster.Name", "Text.includes(monster.Name, \"u\")"), ("m.Tags CONTAINS m.Name", "List.includes(m.Tags, m.Name)")] {
+            let source = lairs(&walk(old));
+            let plain = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(plain.source, source, "{old}");
+            assert_eq!(plain.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_SPELLING"], "{old}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", plain.remaining.len(), plain.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{old}");
+            let all = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(all.source, lairs(&walk(new)), "{old}");
+            assert!(all.remaining.is_empty(), "{old}: {:?}", all.remaining);
+            assert!(check_text(&all.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", all.source);
+            assert!(matches!(pin_step("engine: 0.15.0\n", all.remaining.len(), all.notes.len()).unwrap(), PinStep::Set(_)), "{old}");
         }
     }
 

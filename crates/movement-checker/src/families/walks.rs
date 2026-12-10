@@ -1106,7 +1106,7 @@ pub fn observe_hop(typing: &mut Typing, from: Option<&Position>, step: &EdgeStep
     let Some(capability) = edge_capability_for(from, edge) else { return };
     let root = matches!(from, Position::Meta { .. });
     if let Some(filter) = step.expression_filter.as_deref().filter(|_| fetched) {
-        gate_filter(typing, &capability, filter, edge, target_schema.as_ref(), root);
+        gate_filter(typing, &capability, filter, step, target_schema.as_ref(), root);
     }
     if let Some(order_by) = step.cardinality.as_ref().and_then(|c| c.order_by.as_deref()) {
         let direction = step.cardinality.as_ref().and_then(|c| c.order_direction).unwrap_or(OrderDirection::Asc);
@@ -1127,7 +1127,8 @@ fn check_pins(typing: &mut Typing, step: &EdgeStep, target: Option<&Position>) {
     let Some(schema) = target.and_then(position_schema_of_ref) else { return };
     let Some(pinned) = schema.pinned_properties.as_ref().filter(|p| !p.is_empty()) else { return };
     let filter = step.expression_filter.as_deref();
-    let sent = filter.is_none_or(is_pure_predicate);
+    let pure = filter.is_none_or(is_pure_predicate);
+    let sent = pure && filter.is_none_or(|f| membership_on_fields(typing, f));
     let stated: Vec<String> = match filter {
         Some(filter) if sent => conjuncts(filter).into_iter().filter_map(|c| pin_stated(typing, step, c)).collect(),
         _ => Vec::new(),
@@ -1142,7 +1143,11 @@ fn check_pins(typing: &mut Typing, step: &EdgeStep, target: Option<&Position>) {
     let pins: Vec<String> = pinned.iter().map(|f| format!("{} == …", reads(f))).collect();
     let form = typing.code(&format!("-[{}:{edge} WHERE {}]->", step.alias.as_deref().unwrap_or(""), pins.join(" AND ")));
     let (arguments, each) = if missing.len() == 1 { ("an argument", "it") } else { ("arguments", "each") };
-    let why = if sent {
+    let why = if !sent && pure {
+        format!(
+            "the WHERE on '{edge}' tests whether a list that is not a field of the record holds a value, so it runs in the app and is not sent to the source, which takes {named} from it as {arguments} of the read"
+        )
+    } else if sent {
         format!(
             "'{edge}' takes {named} as {arguments} of the read, so its WHERE must pin {each} with == (to a literal or a name in scope, joined to the rest by AND; an OR, a NOT or another comparison pins nothing)"
         )
@@ -1271,7 +1276,8 @@ fn edge_capability_for(from: &Position, edge: &str) -> Option<EdgeCapability> {
     }
 }
 
-fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, edge: &str, target: Option<&PositionSchema>, root: bool) {
+fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, step: &EdgeStep, target: Option<&PositionSchema>, root: bool) {
+    let edge = step.edge_type_id.as_str();
     match cap.filter {
         None => typing.report(
             codes::HOP_FILTER_UNSUPPORTED,
@@ -1283,25 +1289,27 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, e
                 "This filter has to run in the app (it uses EXISTS or a call), which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
             ),
         ),
+        Some(PushMode::Native) if !membership_on_fields(typing, filter) => typing.report(
+            codes::HOP_FILTER_UNSUPPORTED,
+            format!(
+                "This filter tests whether a list holds a value where the list is not a field of the record (a read on through a field, another hop's record, or a list the movement holds), so it has to run in the app, which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
+            ),
+        ),
         Some(PushMode::Native) => {
             let Some(target) = target else { return };
-            let Some(caps) = &target.property_capabilities else { return };
+            let Some(tests) = field_tests(filter, target) else { return };
             let mut pushed: Vec<String> = Vec::new();
             let mut residual: Vec<String> = Vec::new();
-            for (field, op) in collect_filter_predicates(filter) {
-                if !target.properties.contains_key(&field) {
-                    continue;
-                }
-                let supported =
-                    caps.get(&field).and_then(|c| c.filter_operators.as_ref()).is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == op.0));
-                let described = format!("`{field}` ({})", op.1);
-                if supported { pushed.push(described) } else { residual.push(described) }
+            for test in tests {
+                let described = format!("`{}` ({})", test.field, test.op.1);
+                if test.applied { pushed.push(described) } else { residual.push(described) }
             }
             if !residual.is_empty() && pushed.is_empty() {
+                let remedies = held_membership(filter, target).map(|test| membership_remedies(test, step, target)).unwrap_or_default();
                 typing.report(
                     codes::HOP_FILTER_UNSUPPORTED,
                     format!(
-                        "This source can't filter '{edge}' by {} — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first.",
+                        "This source can't filter '{edge}' by {} — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first.{remedies}",
                         residual.join(" or ")
                     ),
                 );
@@ -1324,6 +1332,59 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, e
             Severity::Warning,
         ),
         Some(PushMode::Bounded) => {}
+    }
+}
+
+/// A test in a hop's WHERE of one field of the landing, and whether the
+/// source applies it itself: the field's `filterOperators` hold the test's
+/// operator.
+pub struct FieldTest {
+    pub field: String,
+    /// The operator's wire name and how a diagnostic says it.
+    pub op: (&'static str, &'static str),
+    pub applied: bool,
+}
+
+/// The tests `filter` makes of the landing's fields, through its boolean
+/// structure (`collect_filter_predicates`); a name the landing does not
+/// declare is no field of it and is not listed. `None` when the landing
+/// declares no capabilities at all: nothing is said of what its source
+/// applies, and what it is sent is taken on trust.
+pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<FieldTest>> {
+    let caps = target.property_capabilities.as_ref()?;
+    Some(
+        collect_filter_predicates(filter)
+            .into_iter()
+            .filter(|(field, _)| target.properties.contains_key(field))
+            .map(|(field, op)| {
+                let applied = caps.get(&field).and_then(|c| c.filter_operators.as_ref()).is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == op.0));
+                FieldTest { field, op, applied }
+            })
+            .collect(),
+    )
+}
+
+/// Whether the source applies the whole of a hop's WHERE itself, so that
+/// what it answers is exactly what the WHERE lets through: the reading the
+/// gate reports by (`gate_filter`) and the engine sends a hop's LIMIT by
+/// (movement-engine traverse.rs `pushdown_args`): a module that applies
+/// only part of a WHERE and honours a LIMIT answers its first N by that
+/// part, and the WHERE applied after to those N misses every match past
+/// them.
+///
+/// - An edge that declares no capability: nothing is said of it (the gate
+///   is silent), so it is taken on trust.
+/// - A source that runs the WHERE in the app (`bounded`, the gate's
+///   `MOV_HOP_FILTER_ENGINE` off a system's root), or takes no WHERE: no.
+/// - A source that filters (`native`): every test of a landing's field is
+///   one its `filterOperators` declare (the gate's `MOV_HOP_FILTER_RESIDUAL`
+///   is said otherwise); a landing that declares no capabilities, or is
+///   unknown, is taken on trust.
+pub fn source_applies_where(capability: Option<&EdgeCapability>, filter: &Expression, target: Option<&PositionSchema>) -> bool {
+    let Some(capability) = capability else { return true };
+    match capability.filter {
+        None | Some(PushMode::Bounded) => false,
+        Some(PushMode::Native) => target.and_then(|t| field_tests(filter, t)).is_none_or(|tests| tests.iter().all(|t| t.applied)),
     }
 }
 
@@ -1415,6 +1476,79 @@ fn filter_op_name(op: &movement_parser::catalog::types::FilterOperator) -> &'sta
         Op::In => "in",
         Op::Within => "within",
         Op::ContainsAny => "containsAny",
+    }
+}
+
+/// The first test in `filter` of whether a list field of the landing holds
+/// a value, where the landing does not declare `contains` for that field.
+fn held_membership<'e>(filter: &'e Expression, target: &PositionSchema) -> Option<&'e Expression> {
+    match filter {
+        Expression::Compare { op: FilterOperator::Contains, left, .. } => {
+            let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = left.as_ref() else { return None };
+            let declared = target
+                .property_capabilities
+                .as_ref()
+                .and_then(|caps| caps.get(field))
+                .and_then(|c| c.filter_operators.as_ref())
+                .is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == "contains"));
+            let list = target.properties.get(field).is_some_and(crate::families::filter_split::holds_a_list);
+            (list && !declared).then_some(filter)
+        }
+        Expression::Logical { operands, .. } => operands.iter().find_map(|o| held_membership(o, target)),
+        Expression::Not { expression } => held_membership(expression, target),
+        _ => None,
+    }
+}
+
+/// The two ways to keep a list membership the source cannot filter by, a
+/// sentence each: the module declares `contains` for the field, or the
+/// movement tests the walk's records after it, with `filter` and a function
+/// of one record that holds the test as the WHERE writes it.
+fn membership_remedies(test: &Expression, step: &EdgeStep, target: &PositionSchema) -> String {
+    let Expression::Compare { left, .. } = test else { return String::new() };
+    let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = left.as_ref() else { return String::new() };
+    // A test kept after a limited walk would be applied to the records the
+    // LIMIT took, not to all of them: a different answer.
+    if let Some(limit) = step.cardinality.as_ref().and_then(|c| c.limit) {
+        let n = movement_parser::util::js::number_to_string(limit.0);
+        return format!(" The module declares `contains` for `{field}`, so the source filters by it. The test cannot be kept after this walk instead: its 'LIMIT {n}' would take {n} records before the test, not {n} that pass it.");
+    }
+    let declare = format!(" Either the module declares `contains` for `{field}`, so the source filters by it.");
+    let Some(alias) = step.alias.as_deref() else { return declare };
+    let written = crate::families::filter_split::spell_on(test, Some(alias), Some(target));
+    format!("{declare} Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, ({alias}) => {written})`.")
+}
+
+/// Whether the source can read every list membership in a hop's WHERE:
+/// each `contains` tests a field of the landed record, the field on its left.
+/// A list read on through a field (`d.Meta.Labels`), off an earlier hop's
+/// record, or held or written by the movement (a name in scope is a
+/// variable) is the engine's to test, so the engine does not send the WHERE
+/// (movement-engine order_limit.rs `membership_on_fields`).
+fn membership_on_fields(typing: &Typing, filter: &Expression) -> bool {
+    let each = |e: &Expression| membership_on_fields(typing, e);
+    match filter {
+        Expression::Compare { op: FilterOperator::Contains, left, right } => {
+            let field = match left.as_ref() {
+                Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => true,
+                Expression::Property { property_type_id: name, .. } | Expression::EdgeProperty { property_type_id: name, .. } => {
+                    typing.scalar_type(name).is_none() && !typing.env.name_in_scope(name)
+                }
+                _ => false,
+            };
+            field && each(right)
+        }
+        Expression::Compare { left, right, .. } | Expression::Arithmetic { left, right, .. } => each(left) && each(right),
+        Expression::Logical { operands, .. } => operands.iter().all(each),
+        Expression::Not { expression } | Expression::Negate { expression } => each(expression),
+        Expression::Conditional { condition, then, else_ } => each(condition) && each(then) && each(else_),
+        Expression::At { expression, index } => each(expression) && each(index),
+        Expression::Concat { parts } => parts.iter().all(each),
+        Expression::List { elements } => elements.iter().all(|e| match e {
+            ListElement::Expression(e) => each(e),
+            ListElement::Spread(spread) => each(&spread.expression),
+        }),
+        _ => true,
     }
 }
 
