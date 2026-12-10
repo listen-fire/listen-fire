@@ -326,8 +326,7 @@ fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expr
     }
     let offenders: Vec<(&str, &Ty)> = sides
         .iter()
-        // A value that never arrives (what a member of `[]` is) is any type's, as TypeScript's `never`.
-        .filter_map(|(label, t)| t.filter(|t| !matches!(t, Ty::Never) && base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t)))
+        .filter_map(|(label, t)| t.filter(|t| !crate::types::field::never_arrives(t) && base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t)))
         .collect();
     if offenders.is_empty() {
         return None;
@@ -535,9 +534,6 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
             }
             check_within_duration(typing, right);
         }
-        // A list of nothing (`[]`) is compared with any list or member: it
-        // holds no member to differ.
-        CompareRule::ElementWise if l.into_iter().chain(r).any(is_empty_list) => {}
         CompareRule::ElementWise => {
             let lu = l.map(unwrap_list);
             let ru = r.map(unwrap_list);
@@ -566,10 +562,6 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
     check_owned_literal_operand(typing, right, l);
 }
 
-/// `[]`: a list of nothing (`never[]`).
-fn is_empty_list(ty: &Ty) -> bool {
-    matches!(strip_absent(ty), Ty::List { of, .. } if matches!(strip_absent(of), Ty::Never))
-}
 
 /// A list compared with one value (`==`, `!=`, an ordering): refused by the
 /// mismatch rule, with families::list_for_one's remedy: where the other side
@@ -608,7 +600,8 @@ fn refuse_list_compared(typing: &mut Typing, op: FilterOperator, (left, l): (&Ex
     let joins = matches!(strip_absent(one), Ty::Text);
     let membership = (!ordered
         && matches!(list, Ty::List { .. } | Ty::Tuple { .. })
-        && collection_element_of(list).is_some_and(|member| !may_be_list(&member) && members_comparable(&member, strip_absent(one))))
+        // A list of nothing holds no member of that type to ask for.
+        && collection_element_of(list).is_some_and(|member| !may_be_list(&member) && !crate::types::field::never_arrives(&member) && members_comparable(&member, strip_absent(one))))
     .then(|| (typing.hop_where.is_some(), matches!(op, FilterOperator::Neq)));
     let said = match membership {
         Some((in_walk, negated)) => crate::families::list_for_one::membership_remedy(&crate::families::list_for_one::generic_membership(in_walk, negated), crate::families::list_for_one::join_of(joins, list)),
@@ -689,8 +682,7 @@ struct Compared<'e> {
 fn check_comparable(typing: &mut Typing, left: Option<&Ty>, right: Option<&Ty>, compared: Compared<'_>) {
     let overlap = compared.overlap;
     let (Some(left), Some(right)) = (left, right) else { return };
-    // A value that never arrives (a member of `[]`) is comparable with any.
-    if matches!(left, Ty::Never) || matches!(right, Ty::Never) {
+    if crate::types::field::never_arrives(left) || crate::types::field::never_arrives(right) {
         return;
     }
     if is_record(Some(left)) || is_record(Some(right)) {
@@ -720,7 +712,7 @@ fn check_comparable(typing: &mut Typing, left: Option<&Ty>, right: Option<&Ty>, 
         }
         return;
     }
-    if left_category != right_category {
+    if !left_category.meets(right_category) {
         report_compare_mismatch(typing, left, right, compared);
     }
 }

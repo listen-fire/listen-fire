@@ -1073,6 +1073,23 @@ pub enum ComparisonCategory {
     Record,
     Opaque,
     Absent,
+    /// A value that never arrives (a member of `[]`): it meets every
+    /// category, as TypeScript's `never` is assignable to every type.
+    Never,
+}
+
+impl ComparisonCategory {
+    /// Whether values of these two categories compare.
+    pub fn meets(self, other: ComparisonCategory) -> bool {
+        self == other || self == ComparisonCategory::Never || other == ComparisonCategory::Never
+    }
+}
+
+/// A value that never arrives (what a member of `[]` is): the one rule that
+/// lets it stand anywhere a value of some type is wanted, for arithmetic,
+/// a comparison and a comparison member by member alike.
+pub fn never_arrives(ty: &Ty) -> bool {
+    comparison_category(ty) == ComparisonCategory::Never
 }
 
 /// `comparisonCategory`.
@@ -1085,7 +1102,8 @@ pub fn comparison_category(ty: &Ty) -> ComparisonCategory {
         Ty::Number => ComparisonCategory::Numeric,
         Ty::Boolean => ComparisonCategory::Boolean,
         Ty::Json => ComparisonCategory::Opaque,
-        Ty::Absent | Ty::Never => ComparisonCategory::Absent,
+        Ty::Absent => ComparisonCategory::Absent,
+        Ty::Never => ComparisonCategory::Never,
         Ty::Branded { of, .. } => comparison_category(of),
         Ty::Union(members) => {
             let categories: Vec<ComparisonCategory> = members.iter().map(comparison_category).collect();
@@ -1097,7 +1115,7 @@ pub fn comparison_category(ty: &Ty) -> ComparisonCategory {
 /// `membersComparable`.
 pub fn members_comparable(left: &Ty, right: &Ty) -> bool {
     let category = comparison_category(left);
-    category == comparison_category(right) && (category != ComparisonCategory::Structural || field_type_equals(left, right))
+    category.meets(comparison_category(right)) && (category != ComparisonCategory::Structural || field_type_equals(left, right))
 }
 
 // ── Handles held inside a value ──
@@ -1703,7 +1721,7 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
         return false;
     }
     let category = comparison_category(source);
-    category == comparison_category(target) && category != ComparisonCategory::Structural
+    category.meets(comparison_category(target)) && category != ComparisonCategory::Structural
 }
 
 /// `planeFits`: a value on either plane against what a slot accepts.

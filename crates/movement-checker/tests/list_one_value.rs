@@ -711,3 +711,21 @@ fn a_field_that_holds_a_list_of_records_takes_a_list() {
     // The one record field still refuses a list.
     assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner: ys }"), ["MOV_WRITE_FIELD_TYPE"]);
 }
+
+/// A value that never arrives (a member of `[]`) meets every type by one
+/// rule: in arithmetic, a comparison, a comparison member by member, and as
+/// a closure's parameter over `[]` (which never runs), as TypeScript's
+/// `never` is assignable to every type.
+#[test]
+fn a_member_of_an_empty_list_meets_every_type_by_one_rule() {
+    for body in [
+        "  v = map([], (r) => r.Title)",
+        "  v = map([], (r) => r + 1)",
+        "  v = map([], (r) => r == \"a\")",
+        "  v = map([], (r) => r > @current_date)",
+        "  v = [] == ys",
+        "  v = ys == []",
+    ] {
+        assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    }
+}
