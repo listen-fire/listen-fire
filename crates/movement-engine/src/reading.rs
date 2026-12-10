@@ -359,7 +359,14 @@ impl Run<'_> {
         let (Start::One(start) | Start::Many(start)) = start;
         // No hops: the start itself, the very record, whose stamped surface
         // every read of it shares.
-        let landed = if steps.is_empty() { vec![start] } else { self.walk_adapter(&start.position(), &start.read, steps, name, scope, span).await? };
+        let landed = if steps.is_empty() { vec![start.clone()] } else { self.walk_adapter(&start.position(), &start.read, steps, name, scope, span).await? };
+        // Each hop held its edge to its count as it fetched; this holds the
+        // walk to the count it is read by, so no record past the first is
+        // dropped, and none is read as absent where the type says it is
+        // there, whatever type an answered record carries.
+        if (holds != WalkHolds::Many && landed.len() > 1) || (holds == WalkHolds::One && landed.is_empty()) {
+            return Err(crate::edge_count::reached(&start.position(), &start.read, steps, landed.len()));
+        }
         if let Some((hops, where_)) = exists {
             let found = self.exists(hops, where_, landed.into_iter().map(Binding::Landed).collect(), scope, span).await?;
             return Ok(Evaluated { value: Js::Bool(found), prov: none() });
@@ -382,7 +389,7 @@ impl Run<'_> {
         }
         Ok(match holds {
             WalkHolds::Many => self.listed(results),
-            // The hop failed the run had there been two.
+            // At most one: two failed the run above.
             WalkHolds::One | WalkHolds::OneOrZero => results.into_iter().next().unwrap_or(Evaluated { value: Js::Null, prov: none() }),
         })
     }

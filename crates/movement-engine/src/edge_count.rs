@@ -12,7 +12,9 @@
 use movement_parser::catalog::types::{EdgeHolds, InstanceSchema};
 use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, TraversalStep};
 
+use crate::js::Js;
 use crate::run::Failure;
+use crate::traverse::{Read, record_id, surface_type};
 
 /// How many records a walk holds off the one record it starts at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,40 @@ pub(crate) fn enforce(schema: Option<&InstanceSchema>, from: Option<&str>, step:
             edge = step.edge_type_id
         ),
     ))
+}
+
+/// A walk read as one record (every hop's edge holds one, off the start's
+/// type as the catalog names each landing) reached `reached` records off
+/// `start`: two or more, or none where every edge holds exactly one. A
+/// hop's own check did not see it (an answered record carried a type other
+/// than its edge's target), and the walk cannot be read as its type says.
+pub(crate) fn reached(start: &Js, read: &Read, steps: &[TraversalStep], reached: usize) -> Failure {
+    let from = surface_type(start, read).unwrap_or_default();
+    let hops: String = steps
+        .iter()
+        .map(|step| match step {
+            TraversalStep::Edge(step) => format!("-[:{}]->", step.edge_type_id),
+            _ => "-[…]->".to_string(),
+        })
+        .collect();
+    let off = off_the_record(&from, start, read);
+    let message = if reached == 0 {
+        format!("'{from}{hops}' reached no record {off}, and the module declares each edge along it holds exactly one record. The module declares those edges are never empty, so its declaration or its data is wrong.")
+    } else {
+        format!("'{from}{hops}' reached {reached} records {off}, and the module declares each edge along it holds at most one record. The module's declaration or its data is wrong: a walk read as one record cannot hold many.")
+    };
+    Failure::engine("MOVENG_RUNTIME", message)
+}
+
+/// Where a walk started, for a message: the record's type and id, in the
+/// module as the program connected it (`connect world`); a record with no
+/// stable id is named by its type alone.
+fn off_the_record(from: &str, start: &Js, read: &Read) -> String {
+    let module = &read.graph.adapter_slug;
+    match record_id(start) {
+        Js::String(id) => format!("for the {from} '{id}' in module '{module}'"),
+        _ => format!("for one {from} in module '{module}'"),
+    }
 }
 
 #[cfg(test)]

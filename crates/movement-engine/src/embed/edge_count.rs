@@ -522,3 +522,26 @@ fn parked_and_resumed(lines: &str, before: Answers, after: Answers) -> Result<Js
     let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
     Ok(args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json))
 }
+
+/// A module that answers a record of a type other than its edge's target
+/// (`Den` lands on a `Note`; this world says the note is a `Monster`): the
+/// hop past it is not held to `Site`'s count (a Monster declares no Site),
+/// but the walk is still read as one record, as the checker types it from
+/// the catalog. Two records reached fail the run (none is dropped), and so
+/// does none (it is not read as absent where the type says it is there).
+#[test]
+fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
+    let lines = "  v = monster-[:Den]->-[:Site]->.Title\n";
+    assert_eq!(typed(lines).as_deref(), Some("text"));
+    let ran = |n: usize, lines: &str| {
+        let world = World { answers: Answers::each(&[("Den", 1), ("Site", n)]), answered_as: Some("Monster"), calls: Vec::new() };
+        written_by(&source(lines), world, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null))
+    };
+    let reached = "'Monster-[:Den]->-[:Site]->' reached 2 records for the Monster 'm1' in module 'world', and the module declares each edge along it holds at most one record. The module's declaration or its data is wrong: a walk read as one record cannot hold many.";
+    let none = "'Monster-[:Den]->-[:Site]->' reached no record for the Monster 'm1' in module 'world', and the module declares each edge along it holds exactly one record. The module declares those edges are never empty, so its declaration or its data is wrong.";
+    assert_eq!([0, 1, 2].map(|n| ran(n, lines)), [Err(none.to_string()), ok(json!("A")), Err(reached.to_string())]);
+    // The records themselves, read as one record.
+    let records = "  s = monster-[:Den]->-[:Site]->\n  v = s.Title\n";
+    assert_eq!(typed(records).as_deref(), Some("text"));
+    assert_eq!(ran(2, records), Err(reached.to_string()));
+}
