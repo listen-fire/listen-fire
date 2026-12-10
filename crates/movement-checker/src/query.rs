@@ -170,7 +170,6 @@ impl TypeEnv for EnvAt<'_> {
         self.symbol(name)?.types.plural
     }
 
-
     fn is_declared_graph(&self, instance: &InstanceRef) -> bool {
         self.scope.is_declared_graph(instance)
     }
