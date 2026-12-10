@@ -1429,12 +1429,12 @@ impl Checker<'_> {
 
     /// `checkSlotExpression` / `checkExpressionTree`: what the lowering would
     /// otherwise decide silently about an expression's calls and `IF`s.
-    pub fn check_slot_expression(&mut self, slot: &ExprSlot, scope: ScopeId, write_field: bool) {
+    pub fn check_slot_expression(&mut self, slot: &ExprSlot, scope: ScopeId) {
         let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
         let written = self.written_text(slot).to_string();
         self.check_typed_spelling(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope, None);
         self.check_walk_fields(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope);
-        self.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(slot), None), scope, write_field);
+        self.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(slot), None), scope);
     }
 
     /// The calls in a block head's hops, read through the probe the head is
@@ -1452,10 +1452,10 @@ impl Checker<'_> {
         self.check_typed_spelling(&tree, (probe, probe), at_, scope, walk.map(|walk| (walk, judged)));
         self.check_walk_fields(&tree, (probe, probe), at_, scope);
         let walk = walk.map(|walk| HeadAt { walk, judged });
-        self.visit_expression_tree(&tree, Within::default(), (at_, walk), scope, false);
+        self.visit_expression_tree(&tree, Within::default(), (at_, walk), scope);
     }
 
-    fn visit_expression_tree(&mut self, expr: &MExpr, within: Within, place: (TreeAt, Option<HeadAt>), scope: ScopeId, write_field: bool) {
+    fn visit_expression_tree(&mut self, expr: &MExpr, within: Within, place: (TreeAt, Option<HeadAt>), scope: ScopeId) {
         let Within { per_member, in_resource_where, in_hop, rootless_ok, judged } = within;
         let (at_, head_at) = place;
         let head = head_at.map(|h| h.walk);
@@ -1507,13 +1507,13 @@ impl Checker<'_> {
                         self.report(codes::CALL_NESTED, sort_key_nested_message(written), at_.span_of(*at));
                         return;
                     }
-                    self.check_call_in_expression(expr, written, args, at_, scope, write_field);
+                    self.check_call_in_expression(expr, written, args, at_, scope);
                 }
                 MExpr::Member { object, property, .. } => match self.package_member_callee(callee, scope) {
                     // A pure one is the host's to judge in a WHERE it judges,
                     // and any other is refused there by the purity rule.
                     Some(member) if judged => self.note_callee(&member, at_.start_of(*at), scope),
-                    Some(member) => self.check_call_in_expression(expr, &member, args, at_, scope, write_field),
+                    Some(member) => self.check_call_in_expression(expr, &member, args, at_, scope),
                     None => {
                         match object.as_ref() {
                             MExpr::Name { name, .. } => self.check_dotted_call(&name.text, (&property.text, object, args), at_, scope, at_.span_of(*at)),
@@ -1581,7 +1581,7 @@ impl Checker<'_> {
             let walked = in_hop && exists_walk.is_some_and(|w| std::ptr::eq(w, child));
             let judged = judged || judged_wheres.iter().any(|w| std::ptr::eq(*w, child));
             let within = Within { per_member: per_member || keyed, in_resource_where: in_where, in_hop: scoped, rootless_ok: walked, judged };
-            self.visit_expression_tree(child, within, place, scope, write_field);
+            self.visit_expression_tree(child, within, place, scope);
         }
     }
 
@@ -1672,7 +1672,6 @@ impl Checker<'_> {
         args: &[movement_parser::tree::CallArg],
         at_: TreeAt,
         scope: ScopeId,
-        write_field: bool,
     ) {
         let span = at_.span_of(call.at());
         self.note_callee(written, at_.start_of(call.at()), scope);
@@ -1732,9 +1731,6 @@ impl Checker<'_> {
                 self.report(codes::CALL_NOT_MOVEMENT, format!("'{written}' is {}, not a function — only functions are called", symbol.kind.describe()), span);
             }
             Callee::Unknown => {
-                if write_field {
-                    return;
-                }
                 let MExpr::Call { callee, at, .. } = call else { return };
                 let slot = match at_ {
                     TreeAt::Slot(slot) => Some(slot),
@@ -2701,7 +2697,7 @@ mod tests {
         let span = Span { start: Loc { line: 1, col: 1 }, end: Loc { line: 1, col: 19 } };
         let slot = ExprSlot::plain("Number.round(1, 2)".into(), span);
         let tree = movement_parser::expr::parse_expression(&slot.raw).unwrap();
-        checker.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(&slot), None), scope, false);
+        checker.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(&slot), None), scope);
         let found: Vec<(&str, &str)> = checker.diagnostics.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect();
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, codes::BUILTIN_ARGS);

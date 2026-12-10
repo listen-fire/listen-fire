@@ -174,8 +174,6 @@ struct ByMember {
 pub struct SlotOptions<'f> {
     /// The value is kept as written (`holdsValue`): typed exactly, not read.
     pub holds_value: bool,
-    /// A write's field value, whose target may advertise functions of its own.
-    pub write_field: bool,
     /// A `through` stage's argument: the fields it may (and may not yet) read.
     pub fields: Option<&'f crate::families::extraction::ThroughFields>,
     /// The engine objects (records, files) the slot's target takes
@@ -741,17 +739,11 @@ impl<'c> Checker<'c> {
         self.check_expr_slot_with(slot, scope, SlotOptions { holds_value, ..SlotOptions::default() })
     }
 
-    /// `checkExprSlot` for a write's field value, whose target may advertise
-    /// functions of its own.
-    pub fn check_expr_slot_in(&mut self, slot: &ExprSlot, scope: ScopeId, write_field: bool) {
-        self.check_expr_slot_with(slot, scope, SlotOptions { write_field, ..SlotOptions::default() });
-    }
-
     /// `checkExprSlot`: a bare name resolves as written; any other slot has
     /// its nested calls hoisted out, is parsed, every name it reads resolves,
     /// and it is typed, what the typing reports surfacing here.
     pub fn check_expr_slot_with(&mut self, slot: &ExprSlot, scope: ScopeId, options: SlotOptions) -> SlotTyped {
-        let SlotOptions { holds_value, write_field, fields, held_takes, inspect_held } = options;
+        let SlotOptions { holds_value, fields, held_takes, inspect_held } = options;
         let trimmed = slot.raw.trim();
         if is_bare_ident(trimmed) {
             if is_literal_word(trimmed) {
@@ -792,7 +784,7 @@ impl<'c> Checker<'c> {
                 self.resolve_name_with_fields(name, slot.span, scope, fields);
             }
         }
-        self.check_slot_expression(slot, scope, write_field);
+        self.check_slot_expression(slot, scope);
         self.report_block_read_back(&names, scope, slot.span);
         self.type_function_values(names.distinct_refs(), scope);
         let (ty, may_hold, held, diagnostics, watchable, observed) = {
@@ -956,7 +948,7 @@ impl<'c> Checker<'c> {
             Ok(condition) => condition,
             Err(error) => return self.report_slot_error(&error, slot),
         };
-        self.check_slot_expression(slot, scope, false);
+        self.check_slot_expression(slot, scope);
         self.check_condition(&condition, slot, scope, narrow_into);
     }
 
