@@ -579,7 +579,13 @@ impl<'c> Checker<'c> {
         let typed = self.check_expr_slot_as(message, scope, false);
         // A bare name's slot is typed without its expression.
         let Some(expr) = typed.expr.clone().or_else(|| expression_of_slot(message).ok()) else { return };
-        let one = crate::families::members::one_value(&self.typing_env(scope), &expr, typed.ty.as_ref());
+        let env = self.typing_env(scope);
+        let refused = {
+            let mut typing = Typing::new(&env, message.span);
+            typing.infer(&expr);
+            typing.diagnostics.iter().any(|d| d.severity.is_none())
+        };
+        let Some(one) = crate::families::members::one_value_handed_on(&env, &expr, typed.ty.as_ref(), refused) else { return };
         if one == crate::families::members::OneValue::Json {
             if let Some(json) = crate::families::values::json_opaque_message(typed.ty.as_ref(), "handed to ERROR") {
                 self.push(Diagnostic::error(crate::codes::JSON_OPAQUE, json, message.span));

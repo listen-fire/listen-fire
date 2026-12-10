@@ -1667,7 +1667,7 @@ impl Checker<'_> {
                     Reading::Members { walk_values } => members(walk_values),
                     // Read above, off a field read.
                     Reading::KeyOfEach => None,
-                    Reading::One => Some(ValueKind::One(crate::families::members::one_value(&env, &lowered, ty.as_ref()))),
+                    Reading::One => crate::families::members::one_value_handed_on(&env, &lowered, ty.as_ref(), typing.diagnostics.iter().any(|d| d.severity.is_none())).map(ValueKind::One),
                     Reading::Part { .. } if crate::families::values::refused_in_text(ty.as_ref()) => None,
                     // A walk read for a field is the list of what each record
                     // holds (`co-[o:Orders]->.Note`), typed as one of them.

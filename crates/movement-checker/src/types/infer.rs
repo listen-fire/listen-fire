@@ -50,6 +50,10 @@ pub trait TypeEnv {
     fn name_in_scope(&self, _name: &str) -> bool {
         false
     }
+    /// A name bound to the bare `null` literal, which binds no type.
+    fn is_null_literal(&self, _name: &str) -> bool {
+        false
+    }
     /// The plugin a call names here (`team.isMember`, as the program
     /// imports it), as its catalog declares it.
     fn plugin(&self, _name: &str) -> Option<movement_parser::catalog::types::PluginSpec> {

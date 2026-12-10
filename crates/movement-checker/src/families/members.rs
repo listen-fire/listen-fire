@@ -181,6 +181,28 @@ pub fn one_value(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>) -> OneVal
     }
 }
 
+/// What `arg` is as one value handed to a function that takes one type: its
+/// `one_value`, but for two values the checker cannot type and yet knows
+/// something of.
+/// - A name bound to the `null` literal is the literal's value, never present.
+/// - A value with no type because its own source is already refused (a name
+///   nothing binds, or `refused`: the check of the value reported an error)
+///   has no reading, so that fault is said once, where it is.
+pub fn one_value_handed_on(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>, refused: bool) -> Option<OneValue> {
+    if crate::types::narrowing::bare_name(arg).is_some_and(|name| env.is_null_literal(name)) {
+        return Some(OneValue::Nothing);
+    }
+    if ty.is_none() && (refused || reads_an_unbound_name(arg, env)) {
+        return None;
+    }
+    Some(one_value(env, arg, ty))
+}
+
+fn reads_an_unbound_name(arg: &Expression, env: &dyn TypeEnv) -> bool {
+    let names = crate::slots::collect_expression_names(arg);
+    names.distinct_refs().into_iter().any(|name| !names.aliases.contains(name) && !env.name_in_scope(name))
+}
+
 /// Whether a parameter that takes text (`File.from`'s content, `fail`'s
 /// message) leaves `arg` to the typed rewrite, which refuses it with the
 /// call that writes it as text: any value the checker knows that is not

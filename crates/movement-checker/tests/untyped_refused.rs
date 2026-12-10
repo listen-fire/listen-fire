@@ -138,7 +138,6 @@ fn every_untyped_shape_is_refused_and_json_keeps_its_rule() {
         "  v = ai(\"x\")\n  w = v ?? 1",
         "  v = ai(\"x\")\n  w = n > 1 ? v : t",
         "  d = { a: ai(\"x\") }\n  w = d.a",
-        "  w = null",
     ] {
         let found = errors(&slot(&format!("{body}\n  s = Date.addDays(w, 1)")));
         assert_eq!(found.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["Date.addDays takes a date, and the checker cannot tell what this is: read it first — `Date.addDays(Date.parse(w), 1)`"], "{body}");
@@ -148,7 +147,8 @@ fn every_untyped_shape_is_refused_and_json_keeps_its_rule() {
             assert_eq!(codes(&slot(&format!("{body}\n  s = {call}"))), ["MOV_JSON_OPAQUE"], "{body} {call}");
         }
     }
-    // The literal `null` is never present: absent in, absent out, as before.
+    // The literal `null`, and a name bound to it, are never present: absent in,
+    // absent out, as before.
     assert_eq!(errors(&slot("  s = Number.toText(null)")), vec![]);
     assert_eq!(errors(&slot("  s = Text.concat(\"a\", null)")), vec![]);
 }
@@ -279,4 +279,74 @@ fn the_retired_calls_keep_their_rules() {
     );
     assert!(found[0].fix.is_none());
     assert_eq!(errors(&slot(&format!("{UNTYPED}  s = \"${{w}}\""))), vec![]);
+}
+
+fn error_codes(source: &str) -> Vec<String> {
+    errors(source).into_iter().map(|d| d.code).collect()
+}
+
+/// A value with no type because its own source is already refused (a name
+/// nothing binds, a field the record lacks) is said once, there. A function
+/// whose answer the checker knows is typed wherever it is declared. A name
+/// bound to `null` is the literal `null`: never present, never refused.
+#[test]
+fn a_value_with_no_type_for_another_reason_is_refused_once() {
+    let program = |functions: &str| format!("{PRELUDE}{functions}");
+    let mut wrong = Vec::new();
+    for (what, source, expected) in [
+        ("a mistyped name", slot("  x = Number.toText(typo)"), vec!["MOV_NAME_UNRESOLVED"]),
+        ("a mistyped name over lines", slot("  x = Number.toText(\n    typo\n  )"), vec!["MOV_NAME_UNRESOLVED"]),
+        ("a mistyped name in Text.concat", slot("  x = Text.concat(\"a\", typo)"), vec!["MOV_NAME_UNRESOLVED"]),
+        ("a mistyped name in a date call", slot("  x = Date.addDays(typo, 1)"), vec!["MOV_NAME_UNRESOLVED"]),
+        ("a mistyped name in fail", slot("  if (n > 1) {\n    fail(typo)\n  }"), vec!["MOV_NAME_UNRESOLVED"]),
+        ("a mistyped name in a hop's WHERE", slot("  x = co-[o:Orders WHERE o.Note == Number.toText(Nope)]->"), vec!["MOV_NAME_UNRESOLVED"]),
+        ("a key a dict lacks", slot("  r = first(rs) ?? { a: 1 }\n  x = Number.toText(r.nope)"), vec!["MOV_DICT_UNKNOWN_KEY"]),
+        ("a field a record lacks", slot("  o = only(co-[o:Orders]->)\n  x = Number.toText(o?.Nope)"), vec!["MOV_UNKNOWN_PROPERTY"]),
+        ("a field a walk lacks", slot("  x = Number.toText(co-[o:Orders]->.Nope)"), vec!["MOV_UNKNOWN_PROPERTY"]),
+        ("a field a closure's record lacks", slot("  x = map(co-[o:Orders]->, (r) => Number.toText(r.Nope))"), vec!["MOV_UNKNOWN_PROPERTY"]),
+        ("a field a hop's WHERE lacks", slot("  x = co-[o:Orders WHERE o.Note == Number.toText(o.Nope)]->"), vec!["MOV_UNKNOWN_PROPERTY"]),
+        // A function declared further down answers what its body returns.
+        (
+            "a function declared later",
+            program("function go(n: <number>) {\n  x = Number.toText(later(n))\n  return 1\n}\nfunction later(n: <number>) {\n  return n\n}\n"),
+            vec![],
+        ),
+        (
+            "a recursive call that declares its answer",
+            program("function rec(n: <number>): <number> {\n  x = Number.toText(rec(n - 1))\n  return n\n}\n"),
+            vec![],
+        ),
+        // Its answer is what the recursion rule refuses to work out, said once.
+        (
+            "a recursive call that declares nothing",
+            program("function rec(n: <number>) {\n  x = Number.toText(rec(n - 1))\n  return n\n}\n"),
+            vec!["MOV_RECURSIVE_RETURN_TYPE"],
+        ),
+        // Typed, and may be absent: the absence is the author's to fill, never untyped.
+        ("a value that is a number or absent", slot("  m = Number.smallest(xs)\n  x = n > 1 ? m : null\n  s = Number.toText(x)"), vec![]),
+        ("a number or absent, or absent", slot("  m = Number.smallest(xs)\n  x = m ?? null\n  s = Number.toText(x)"), vec![]),
+        // A name bound to `null` is the literal's value, as the literal is.
+        ("a name bound to null", slot("  v = null\n  s = Number.toText(v)"), vec![]),
+        ("a name bound to null, in Text.concat", slot("  v = null\n  s = Text.concat(\"a\", v)"), vec![]),
+        ("a name bound to null, in a date call", slot("  v = null\n  s = Date.addDays(v, 1)"), vec![]),
+        ("the literal null", slot("  s = Number.toText(null)"), vec![]),
+        // The value is untyped, and no other fault explains it: refused, once.
+        ("an untyped value beside an unrelated fault", slot("  x = Number.toText(ai(\"x\"))\n  y = typo"), vec!["MOV_BUILTIN_ARG_TYPE", "MOV_NAME_UNRESOLVED"]),
+        ("a function's untyped answer, declared later", program("function go(n: <number>) {\n  x = Number.toText(later(n))\n  return 1\n}\nfunction later(n: <number>) {\n  return ai(\"x\")\n}\n"), vec!["MOV_BUILTIN_ARG_TYPE"]),
+        // An untyped parameter is read as a name nothing binds: its two
+        // refusals stand, and the value's own is not a third.
+        ("a parameter with no type", program("function go(u) {\n  s = Number.toText(u)\n  return 1\n}\n"), vec!["MOV_PARAM_NEEDS_TYPE", "MOV_NAME_UNRESOLVED"]),
+    ] {
+        let found = error_codes(&source);
+        if found != expected {
+            wrong.push(format!("{what}: {found:?}, not {expected:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    // A plugin that declares no answer is refused where it is called; what it
+    // hands on is untyped, and the remedy for it is true.
+    let catalog = CATALOG.replace(r#""plugins":{}"#, r#""plugins":{"enrich":{"args":["text"],"priced":false,"requiredArgs":["text"],"argTypes":{"text":"text"},"effects":{}}}"#);
+    let source = format!("import {{ enrich }} from plugins\n{PRELUDE}function go(t: <text>) {{\n  w = enrich(t)\n  s = Number.toText(w)\n  return 1\n}}\n");
+    let found = check_source(&source, &CatalogSnapshot::load(&catalog).unwrap(), options()).unwrap();
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_PLUGIN_OUTPUT_UNDECLARED", "MOV_BUILTIN_ARG_TYPE"]);
 }

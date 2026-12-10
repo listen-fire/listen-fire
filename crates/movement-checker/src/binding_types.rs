@@ -163,9 +163,10 @@ impl Checker<'_> {
             return self.type_of_bound_slot(&hoisted, scope, holds_value);
         }
         // A bare `null` short-circuits the slot's check (`EXPR_LITERALS`) and
-        // binds no type: nothing said, not "always absent".
+        // binds no type: nothing said, not "always absent". It is marked, so
+        // a function that takes a value reads the name as the literal.
         if slot.raw.trim().eq_ignore_ascii_case("null") {
-            return Some(SymbolTypes::default());
+            return Some(SymbolTypes { null_literal: true, ..SymbolTypes::default() });
         }
         let expr = expression_of_slot(slot).ok()?;
         let env = self.typing_env(scope);
