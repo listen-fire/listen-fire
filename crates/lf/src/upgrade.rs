@@ -888,6 +888,119 @@ mod tests {
         }
     }
 
+    /// A date function given text, or `Date.format` given a date and time,
+    /// or `DateTime.toIso` given a date, is rewritten unasked (the old call
+    /// answered what the rewrite does for every value of that type: the
+    /// engine's embed::date_params holds each), in as many rounds as it needs;
+    /// the pin moves.
+    #[test]
+    fn a_date_shift_of_text_is_rewritten_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let cases: [(&str, &str, usize); 13] = [
+            ("Date.addDays(t, 7)", "Date.addDays(Date.parse(t), 7)", 1),
+            ("Date.daysBetween(t, d)", "Date.daysBetween(Date.parse(t), d)", 1),
+            ("Date.daysBetween(d, t)", "Date.daysBetween(d, Date.parse(t))", 1),
+            ("Date.daysBetween(t, t)", "Date.daysBetween(Date.parse(t), Date.parse(t))", 1),
+            ("Date.format(t, \"YYYY\")", "DateTime.format(DateTime.parse(t), \"YYYY\")", 1),
+            ("Date.format(dt, \"YYYY\")", "DateTime.format(dt, \"YYYY\")", 1),
+            ("DateTime.toIso(d)", "DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))", 1),
+            ("DateTime.toIso(t)", "DateTime.toIso(DateTime.parse(t))", 1),
+            ("[Date.addDays(t, 1), Date.addDays(t, 2)]", "[Date.addDays(Date.parse(t), 1), Date.addDays(Date.parse(t), 2)]", 1),
+            ("Date.addDays(Text.slug(t), 7)", "Date.addDays(Date.parse(Text.slug(t)), 7)", 1),
+            // One call inside another: where the edits meet at one place the inner goes first.
+            ("Date.addDays(Date.format(t, \"YYYY-MM-DD\"), 7)", "Date.addDays(Date.parse(DateTime.format(DateTime.parse(t), \"YYYY-MM-DD\")), 7)", 2),
+            ("DateTime.toIso(Date.addDays(t, 7))", "DateTime.toIso(DateTime.at(Date.addDays(Date.parse(t), 7), \"00:00\", \"UTC\"))", 1),
+            ("DateTime.toIso(DateTime.toIso(d))", "DateTime.toIso(DateTime.parse(DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))))", 1),
+        ];
+        for (written, rewritten, passes) in cases {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}, all: {all}");
+                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+                assert_eq!(rounds(&source, &catalog, all), passes, "{written}, all: {all}");
+            }
+        }
+    }
+
+    /// Over CRLF line endings, characters of two UTF-16 units before the
+    /// call, two calls on one line and a call over lines: the edits are
+    /// around each argument and the callee, never its text.
+    #[test]
+    fn a_date_function_is_rewritten_across_crlf_and_wide_characters() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  label = \"é😀\"\n  s = [\"é😀\", Date.addDays(t, 1), Date.format(t, \"D\"), DateTime.toIso(d)]\n  u = Date.addDays(\n    t, # the day\n    7\n  )\n  v = Date.daysBetween(\n    t,\n    t\n  )\n  return [s, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        let want = as_text("  label = \"é😀\"\n  s = [\"é😀\", Date.addDays(Date.parse(t), 1), DateTime.format(DateTime.parse(t), \"D\"), DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))]\n  u = Date.addDays(\n    Date.parse(t), # the day\n    7\n  )\n  v = Date.daysBetween(\n    Date.parse(t),\n    Date.parse(t)\n  )\n  return [s, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        assert_eq!(upgraded.source, want);
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+    }
+
+    /// A date function given a date and time reads the date written at its
+    /// start, where `DateTime.toDate` takes the date in UTC: the rewrite
+    /// waits for `--all`, and holds the pin until then. Of two arguments, the
+    /// one that is text is rewritten unasked and the other waits.
+    #[test]
+    fn a_date_shift_of_a_date_and_time_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let cases: [(&str, &str, &str); 6] = [
+            ("Date.addDays(dt, 7)", "Date.addDays(dt, 7)", "Date.addDays(DateTime.toDate(dt), 7)"),
+            ("Date.daysBetween(dt, d)", "Date.daysBetween(dt, d)", "Date.daysBetween(DateTime.toDate(dt), d)"),
+            ("Date.daysBetween(d, dt)", "Date.daysBetween(d, dt)", "Date.daysBetween(d, DateTime.toDate(dt))"),
+            ("Date.daysBetween(dt, dt)", "Date.daysBetween(dt, dt)", "Date.daysBetween(DateTime.toDate(dt), DateTime.toDate(dt))"),
+            ("Date.daysBetween(t, dt)", "Date.daysBetween(Date.parse(t), dt)", "Date.daysBetween(Date.parse(t), DateTime.toDate(dt))"),
+            ("DateTime.at(dt, \"07:00\", \"UTC\")", "DateTime.at(dt, \"07:00\", \"UTC\")", "DateTime.at(DateTime.toDate(dt), \"07:00\", \"UTC\")"),
+        ];
+        for (written, unasked, all) in cases {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, as_text(&format!("  s = {unasked}\n  return s")), "{written}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, as_text(&format!("  s = {all}\n  return s")), "{written}");
+            assert!(upgraded.remaining.is_empty(), "{written}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+        }
+    }
+
+    /// `DateTime.at` of text failed the run for text that reads as no date,
+    /// and now answers absent (`Date.parse` first, so the answer may be
+    /// absent): the rewrite waits for `--all`.
+    #[test]
+    fn a_wall_clock_on_text_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = DateTime.at(t, \"07:00\", \"Europe/Berlin\")\n  return s");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, as_text("  s = DateTime.at(Date.parse(t), \"07:00\", \"Europe/Berlin\")\n  return s"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// A number, a boolean, a list and a value the checker cannot type are
+    /// the author's: nothing is rewritten, even with `--all`, and the
+    /// refusal holds the pin; a value the checker cannot type is accepted.
+    #[test]
+    fn a_date_function_given_another_type_is_left_for_the_author() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        for written in ["Date.addDays(n, 1)", "Date.addDays(b, 1)", "Date.format(ys, \"D\")", "DateTime.at(n, \"07:00\", \"UTC\")", "DateTime.toIso(n)", "DateTime.toIso(ys)"] {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, source, "{written}, all: {all}");
+                assert!(!upgraded.remaining.is_empty(), "{written}, all: {all}");
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
+            }
+        }
+        let source = as_text("  w = ai(\"x\")\n  s = [Date.addDays(w, 1), Date.format(w, \"D\"), DateTime.toIso(w)]\n  return s");
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+    }
+
     /// A conversion the new release reads no value of is the author's: even
     /// `--all` rewrites nothing, and the refusal holds the pin.
     #[test]
