@@ -175,6 +175,12 @@ pub(crate) fn is_stable(position: &Js) -> bool {
     matches!(get(&get(position, "identity"), "kind"), Js::String(kind) if kind == "stable")
 }
 
+/// The type a walk off `start` reads it as: its own stamp, else the type
+/// the movement's parameter declares (a typeless event root).
+pub(crate) fn surface_type(start: &Js, read: &Read) -> Option<String> {
+    record_type(start).or_else(|| read.start_surface_type.clone())
+}
+
 /// `positionRecordId`.
 pub(crate) fn record_id(position: &Js) -> Js {
     if is_stable(position) { get(&get(position, "identity"), "recordId") } else { Js::Undefined }
@@ -1014,6 +1020,9 @@ impl Run<'_> {
             // wrapper, as its Proxy forwards the stream untouched.
             let mut cursor: Option<Js> = None;
             let mut pages = 1;
+            // What the module answered, before the hop's WHERE: what the
+            // edge's declared count is held to.
+            let mut answered = 0;
             loop {
                 let mut page_args = args.clone();
                 if let Some(cursor) = &cursor {
@@ -1033,6 +1042,7 @@ impl Run<'_> {
                     });
                 }
                 for item in list_items(&get(&page, "items"))? {
+                    answered += 1;
                     self.keep(&mut kept, get(&item, "position"), &item, step, read, gate.as_ref(), scope, span).await?;
                 }
                 if next.is_nullish() || stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
@@ -1047,8 +1057,11 @@ impl Run<'_> {
                 cursor = Some(next);
                 pages += 1;
             }
+            crate::edge_count::enforce(read.graph.schema.as_ref(), surface_type(start, read).as_deref(), step, answered)?;
         } else {
-            for (position, item) in self.related_items(start, step, read, args).await? {
+            let related = self.related_items(start, step, read, args).await?;
+            crate::edge_count::enforce(read.graph.schema.as_ref(), surface_type(start, read).as_deref(), step, related.len())?;
+            for (position, item) in related {
                 self.keep(&mut kept, position, &item, step, read, gate.as_ref(), scope, span).await?;
             }
         }
@@ -1107,9 +1120,9 @@ impl Run<'_> {
         let pushdown = self.pushdown_args(step, read, scope, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
-        Ok(self
-            .related_items(start, step, read, args)
-            .await?
+        let related = self.related_items(start, step, read, args).await?;
+        crate::edge_count::enforce(read.graph.schema.as_ref(), surface_type(start, read).as_deref(), step, related.len())?;
+        Ok(related
             .into_iter()
             .map(|(position, item)| {
                 let edge_properties = match get(&item, "edgeProperties") {
@@ -1322,28 +1335,19 @@ impl Run<'_> {
         Ok(paths.into_iter().map(|(_, landed)| landed).collect())
     }
 
-    /// `collapse`: nothing read is null, one read is itself, several are
-    /// their values, their trails unioned.
-    pub(crate) fn collapse(&self, mut results: Vec<Evaluated>) -> Evaluated {
-        match results.len() {
-            0 => Evaluated { value: Js::Null, prov: Prov::Built(Trail::default()) },
-            1 => results.remove(0),
-            _ => {
-                let mut origins: Vec<u32> = Vec::new();
-                for result in &results {
-                    let Prov::Built(trail) = &result.prov else { unreachable!("a walk's reads build their trails") };
-                    for &origin in &trail.origins {
-                        if !origins.contains(&origin) {
-                            origins.push(origin);
-                        }
-                    }
-                }
-                Evaluated {
-                    value: Js::array(results.into_iter().map(|r| r.value).collect()),
-                    prov: Prov::Built(Trail { origins, direct: None }),
+    /// The reads of a walk that holds many records: their list, in the
+    /// walk's order (empty for none), their trails unioned.
+    pub(crate) fn listed(&self, results: Vec<Evaluated>) -> Evaluated {
+        let mut origins: Vec<u32> = Vec::new();
+        for result in &results {
+            let Prov::Built(trail) = &result.prov else { unreachable!("a walk's reads build their trails") };
+            for &origin in &trail.origins {
+                if !origins.contains(&origin) {
+                    origins.push(origin);
                 }
             }
         }
+        Evaluated { value: Js::array(results.into_iter().map(|r| r.value).collect()), prov: Prov::Built(Trail { origins, direct: None }) }
     }
 
     /// `hopOrderKeyReader`: the hop's ORDER BY key over one landed record.

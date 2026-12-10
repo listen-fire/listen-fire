@@ -1,5 +1,5 @@
 //! A walk read for a field (`m-[:Lair]->.Title`) is one value per record the
-//! walk lands on; the edge catalog says nothing of how many there are. What
+//! walk lands on: over an edge that holds many (`Lair`), their list. What
 //! a run holds and writes for such a read, in each form a program writes it,
 //! is held here for a walk landing on no record, one and two. The programs
 //! are run as the engine runs any program: the checker, which refuses some
@@ -93,6 +93,10 @@ fn ran(lines: &str, title: &str, titles: &[&'static str]) -> Result<Data, String
     Ok(args.get("fields").and_then(|f| f.get("Title")).cloned().unwrap_or(Data::Null))
 }
 
+/// The run's failure where `Home`, which holds one record or none, answers
+/// two.
+const HOME_TWO: &str = "'Monster-[:Home]->' answered 2 records for one Monster, and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.";
+
 /// For no record, one and two.
 fn over(lines: &str, title: &str) -> [Result<Data, String>; 3] {
     [ran(lines, title, &[]), ran(lines, title, &["A"]), ran(lines, title, &["A", "B"])]
@@ -122,9 +126,8 @@ fn refused_by_the_check(lines: &str, title: &str, code: &str) {
 /// here only as words: for no record, one and two, absent, "A" and "A, B"
 /// (two joined by a comma and a space); a fallback over the read was written
 /// where the walk landed on nothing ("unknown", "x"). That the run holds
-/// nothing for the read over no record is still pinned, by a test against
-/// `null` (`a_walk_read_compared_and_given_to_a_text_function`); task E3
-/// makes the read a list there, empty for none.
+/// an empty list for the read over no record is pinned by a test against
+/// `null` (`a_walk_read_compared_and_given_to_a_text_function`).
 #[test]
 fn a_walk_read_is_absent_one_value_or_many() {
     for (lines, title) in [
@@ -195,37 +198,33 @@ fn the_read_off_one_record_writes_what_the_part_wrote_for_none_and_one() {
 
 /// What a run holds for a walk read in the single value places the other
 /// tests do not cover, for no record, one and two: a comparison, and the
-/// argument of a text function. A test against `null` gives no empty list
-/// for none (task E3 makes the read a list). A comparison with one value and
-/// a text function are refused by the run's check now that the read is
-/// typed as a list; before, `== "A"` gave no, yes, no (two compared as one
-/// value equal to neither), and a text function lowered two as "a,b".
+/// argument of a text function. The read is a list, empty for none, so a
+/// test against `null` says some for each (under 0.16 the read was absent
+/// for none, and it said none). A comparison with one value and a text
+/// function are refused by the run's check now that the read is typed as a
+/// list; before, `== "A"` gave no, yes, no (two compared as one value equal
+/// to neither), and a text function lowered two as "a,b".
 #[test]
 fn a_walk_read_compared_and_given_to_a_text_function() {
     refused_by_the_check("", "monster-[:Lair]->.Title == \"A\" ? \"yes\" : \"no\"", "MOV_COMPARE_TYPE_MISMATCH");
-    assert_eq!(over("", "monster-[:Lair]->.Title == null ? \"none\" : \"some\""), texts(["none", "some", "some"]));
+    assert_eq!(over("", "monster-[:Lair]->.Title == null ? \"none\" : \"some\""), texts(["some", "some", "some"]));
     refused_by_the_check("", "Text.lower(monster-[:Lair]->.Title)", "MOV_BUILTIN_ARG_TYPE");
 }
 
-/// `map` over a walk read for a field, which the checker takes now that the
-/// read is typed as the list it is: a run holds no list for it over none or
-/// one record, so `map` fails there today. Task E3 makes the read a list
-/// (empty for none), and this pin then changes.
+/// `map` over a walk read for a field, which the checker takes as the list
+/// it is: the run holds that list, empty for none (under 0.16 `map` failed
+/// over none and one, the read being absent and one text there).
 #[test]
 fn a_walk_read_mapped() {
-    let ran = over("", "Text.join(map(monster-[n:Lair ORDER BY n.Title]->.Title, (x) => Text.upper(x)), \",\")");
-    assert!(matches!(&ran[0], Err(e) if e.contains("got nothing")), "{ran:?}");
-    assert!(matches!(&ran[1], Err(e) if e.contains("got string")), "{ran:?}");
-    assert_eq!(ran[2], text("A,B"));
+    assert_eq!(over("", "Text.join(map(monster-[n:Lair ORDER BY n.Title]->.Title, (x) => Text.upper(x)), \",\")"), texts(["", "A", "A,B"]));
 }
 
 /// `?.` after a walk over an edge that holds one record or none parses,
 /// checks and runs: absent for none (so the fallback), the field for one.
-/// For two the run today writes both, as `.` over many did (task E3 fails
-/// the run there).
+/// Two answered fail the run, at the hop.
 #[test]
 fn an_optional_read_after_a_walk_runs() {
-    assert_eq!(over("", "monster-[:Home]->?.Title ?? \"none\""), [text("none"), text("A"), text("A, B")]);
+    assert_eq!(over("", "monster-[:Home]->?.Title ?? \"none\""), [text("none"), text("A"), Err(HOME_TWO.to_string())]);
     let [none, one, _] = over("", "\"${monster-[:Home]->?.Title}\"");
     assert_eq!((none, one), (text(""), text("A")));
 }
@@ -235,25 +234,26 @@ fn an_optional_read_after_a_walk_runs() {
 /// holds many the comparison is refused by the run's check (a list against
 /// one text). Over an edge that holds one or none, read with `?.`, the run
 /// holds what the read is: a hop's filter that matches the one record, or
-/// none where the read is absent or there are two titles to match
-/// ("A, B" equals neither). This is what a run holds today; the engine still
-/// runs a walk read the old way, and task E3 changes the read over many.
+/// none where the read is absent; two answered for the edge that holds one
+/// fail the run (under 0.16 the two titles were matched as one value, equal
+/// to neither, and the count was 0).
 #[test]
 fn a_walk_read_in_the_where_of_an_outer_walk() {
     refused_by_the_check("  hits = monster-[n:Lair WHERE n.Title == monster-[:Lair]->.Title]->\n", "\"${count(hits)}\"", "MOV_COMPARE_TYPE_MISMATCH");
-    assert_eq!(over("  hits = monster-[n:Lair WHERE n.Title == monster-[:Home]->?.Title]->\n", "\"${count(hits)}\""), texts(["0", "1", "0"]));
+    assert_eq!(over("  hits = monster-[n:Lair WHERE n.Title == monster-[:Home]->?.Title]->\n", "\"${count(hits)}\""), [text("0"), text("1"), Err(HOME_TWO.to_string())]);
 }
 
 /// A walk read as a condition's arm bound to a name (`c = flag ? walk.F :
 /// "-"`): typed as text or a list of text, so the name cannot be written as
 /// one text or into text (the run's check refuses both). What the run holds
-/// is the same as for the read in place: absent for none, so a test against
-/// `null` says none; joined by a comma it is "", "A" and "A,B".
+/// is the same as for the read in place: a list, empty for none, so a test
+/// against `null` says some for each (under 0.16, none for none); joined by
+/// a comma it is "", "A" and "A,B".
 #[test]
 fn a_walk_read_as_a_condition_s_arm_bound_to_a_name() {
     let lines = "  c = monster.Flag ? monster-[:Lair]->.Title : \"-\"\n";
     refused_by_the_check(lines, "c", "MOV_WRITE_FIELD_TYPE");
     refused_by_the_check(lines, "\"${c}\"", "MOV_TEXT_PART_LIST");
-    assert_eq!(over(lines, "c == null ? \"none\" : \"some\""), texts(["none", "some", "some"]));
+    assert_eq!(over(lines, "c == null ? \"none\" : \"some\""), texts(["some", "some", "some"]));
     assert_eq!(over(lines, "Text.join(c, \",\")"), texts(["", "A", "A,B"]));
 }

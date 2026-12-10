@@ -12,6 +12,7 @@ use movement_parser::lowering::POSITION_SENTINEL;
 use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, TraversalStep};
 
 use crate::bindings::{Binding, Handle, Identity, Landed, Scope, ShapePosition};
+use crate::edge_count::WalkHolds;
 use crate::env::Trail;
 use crate::eval::{Evaluated, Prov, field_terminal};
 use crate::executor::join_all;
@@ -83,6 +84,15 @@ fn walk_starts_with_old_edge(expr: &Expression) -> bool {
         return starts_with_old_edge(steps);
     }
     matches!(expression.as_ref(), Expression::Exists { steps, .. } if starts_with_old_edge(steps))
+}
+
+/// Where a read off a record in a graph starts: one record (the event, a
+/// record a walk landed on), which a walk off counts by its edges, or a
+/// place a walk off holds many from (a graph's collections, a write's
+/// handle, as the checker types them).
+enum Start {
+    One(Rc<Landed>),
+    Many(Rc<Landed>),
 }
 
 fn none() -> Prov {
@@ -222,9 +232,9 @@ impl Run<'_> {
                 Binding::Event => {
                     let source = self.source.borrow().clone().expect("the event is seeded before the body runs");
                     let start = Rc::new(Landed::new(source.position.to_js(), None, source.read.clone()));
-                    self.read_adapter(expr, name, "the event position", start, scope, span).await
+                    self.read_adapter(expr, name, "the event position", Start::One(start), scope, span).await
                 }
-                Binding::Landed(landed) => self.read_adapter(expr, name, "a traversed source record", landed, scope, span).await,
+                Binding::Landed(landed) => self.read_adapter(expr, name, "a traversed source record", Start::One(landed), scope, span).await,
                 Binding::Instance(instance) => {
                     if steps.is_empty() && exists_terminal(expr, name, false)?.is_none() {
                         return Err(Failure::unsupported(
@@ -234,7 +244,7 @@ impl Run<'_> {
                     }
                     let read = self.instance_read(&instance).await?;
                     let start = Rc::new(Landed::new(crate::traverse::meta_position(&instance.adapter_slug), None, read));
-                    self.read_adapter(expr, name, &format!("the '{name}' graph"), start, scope, span).await
+                    self.read_adapter(expr, name, &format!("the '{name}' graph"), Start::Many(start), scope, span).await
                 }
                 Binding::Handle(handle) => {
                     // `-[:@old]->` is answered from the handle itself; past it,
@@ -258,7 +268,7 @@ impl Run<'_> {
                     }
                     if !steps.is_empty() || exists_terminal(expr, name, true)?.is_some() {
                         let (start, read, _) = self.walk_start(name, &Binding::Handle(handle)).await?;
-                        return self.read_adapter(expr, name, "a write handle", Rc::new(Landed::new(start, None, read)), scope, span).await;
+                        return self.read_adapter(expr, name, "a write handle", Start::Many(Rc::new(Landed::new(start, None, read))), scope, span).await;
                     }
                     let field = direct_field(expr, name, "a write handle")?;
                     self.binding_field(&Binding::Handle(handle), field).map_err(|e| Failure::of_eval(e, ""))
@@ -284,8 +294,13 @@ impl Run<'_> {
                         let value = Js::array(emissions.iter().map(|e| Js::object(crate::js::JsObject::clone_of(&e.fields))).collect());
                         return Ok(Evaluated { value, prov: Prov::Built(Trail { origins, direct: None }) });
                     }
-                    let reads = emissions.iter().map(|e| crate::write::emission_field(e, field)).collect::<Result<Vec<_>, _>>().map_err(|e| Failure::of_eval(e, ""))?;
-                    Ok(self.collapse(reads))
+                    let mut reads = emissions.iter().map(|e| crate::write::emission_field(e, field)).collect::<Result<Vec<_>, _>>().map_err(|e| Failure::of_eval(e, ""))?;
+                    // The entity's own field; past a hop, an extraction's
+                    // edges hold many.
+                    if steps.is_empty() && reads.len() == 1 {
+                        return Ok(reads.remove(0));
+                    }
+                    Ok(self.listed(reads))
                 }
                 Binding::Node(node) => {
                     if !steps.is_empty() || exists_terminal(expr, name, true)?.is_some() {
@@ -328,10 +343,20 @@ impl Run<'_> {
 
     /// `readAdapterTraverse`: the hops walked through the record's graph,
     /// then an `EXISTS` over what they reached, the records themselves, or
-    /// each one's field.
-    async fn read_adapter(&self, expr: &Expression, name: &str, what: &str, start: Rc<Landed>, scope: &Rc<Scope>, span: &Js) -> Result<Evaluated, Failure> {
+    /// each one's field: no hops, the start's own; over a walk that holds
+    /// one record or none (by the counts its edges declare), the one record
+    /// or nothing; over any other walk, the list (empty for none).
+    async fn read_adapter(&self, expr: &Expression, name: &str, what: &str, start: Start, scope: &Rc<Scope>, span: &Js) -> Result<Evaluated, Failure> {
         let exists = exists_terminal(expr, name, true)?;
         let (steps, terminal) = parts(expr);
+        let holds = match &start {
+            _ if steps.is_empty() => WalkHolds::One,
+            Start::One(start) => {
+                crate::edge_count::walk_holds(start.read.graph.schema.as_ref(), crate::traverse::surface_type(&start.position(), &start.read).as_deref(), steps)
+            }
+            Start::Many(_) => WalkHolds::Many,
+        };
+        let (Start::One(start) | Start::Many(start)) = start;
         // No hops: the start itself, the very record, whose stamped surface
         // every read of it shares.
         let landed = if steps.is_empty() { vec![start] } else { self.walk_adapter(&start.position(), &start.read, steps, name, scope, span).await? };
@@ -343,14 +368,23 @@ impl Run<'_> {
             return Err(unsupported(&format!("this read shape on {what} ('{name}')")));
         };
         if field == POSITION_SENTINEL {
+            let mut records = landed.into_iter().map(|l| record::held(Binding::Landed(l)));
+            let value = match holds {
+                WalkHolds::Many => Js::array(records.collect()),
+                WalkHolds::One | WalkHolds::OneOrZero => records.next().unwrap_or(Js::Null),
+            };
             // A fan-out has no single origin to cite.
-            return Ok(Evaluated { value: Js::array(landed.into_iter().map(|l| record::held(Binding::Landed(l))).collect()), prov: none() });
+            return Ok(Evaluated { value, prov: none() });
         }
         let mut results = Vec::with_capacity(landed.len());
         for record in &landed {
             results.push(self.landed_field(record, field).await?);
         }
-        Ok(self.collapse(results))
+        Ok(match holds {
+            WalkHolds::Many => self.listed(results),
+            // The hop failed the run had there been two.
+            WalkHolds::One | WalkHolds::OneOrZero => results.into_iter().next().unwrap_or(Evaluated { value: Js::Null, prov: none() }),
+        })
     }
 
     /// `walkMetaSteps`: the hops over records in hand — a node's edges, an
@@ -500,7 +534,7 @@ impl Run<'_> {
     }
 
     /// `readLandings`: the records themselves (a value landing as its
-    /// value), or each one's field, collapsed.
+    /// value), or each one's field, as a list.
     async fn read_landings(&self, expr: &Expression, landed: Vec<Binding>, name: &str, what: &str) -> Result<Evaluated, Failure> {
         let (_, terminal) = parts(expr);
         let Some(field) = field_terminal(terminal) else {
@@ -513,7 +547,7 @@ impl Run<'_> {
         for binding in &landed {
             results.push(self.landing_field(binding, field, name).await?);
         }
-        Ok(self.collapse(results))
+        Ok(self.listed(results))
     }
 
     /// `readBindingField`: one field of a record in hand (a value's own,
@@ -528,7 +562,7 @@ impl Run<'_> {
             }
             Binding::Positions(landings) => {
                 let reads = landings.iter().map(|b| self.read_binding_field(b, field, name)).collect::<Result<Vec<_>, _>>()?;
-                Ok(self.collapse(reads))
+                Ok(self.listed(reads))
             }
             Binding::Resource(resource) => Ok(self.resource_field(resource, field)),
             Binding::ShapePosition(position) => Ok(self.shape_position_field(position, field)),

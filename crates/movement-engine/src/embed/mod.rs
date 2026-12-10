@@ -25,6 +25,8 @@ mod data;
 #[cfg(test)]
 mod earlier_hops;
 #[cfg(test)]
+mod edge_count;
+#[cfg(test)]
 mod end_to_end;
 mod hosts;
 #[cfg(test)]

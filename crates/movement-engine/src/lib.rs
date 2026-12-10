@@ -28,6 +28,7 @@ mod code;
 pub mod collection;
 mod combinator;
 mod deep;
+mod edge_count;
 pub use deep::with_room;
 pub mod env;
 pub mod env_services;
