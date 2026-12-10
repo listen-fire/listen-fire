@@ -168,6 +168,9 @@ fn what_the_text_rule_refuses_keeps_its_own_diagnostic() {
         ("  s = \"${j}\"", "MOV_JSON_OPAQUE"),
         ("  s = \"${co-[q:Orders]->}\"", "MOV_RECORD_NOT_A_VALUE"),
         ("  fl = File.from(\"a\", \"text\")\n  s = \"${fl}\"", "MOV_FILE_IN_TEXT"),
+        // A list of files: the file rule's one diagnostic, not a list's.
+        ("  fs = [File.from(\"a\", \"text\")]\n  s = \"${fs}\"", "MOV_FILE_IN_TEXT"),
+        ("  s = \"${[File.from(\"a\", \"text\")]}\"", "MOV_FILE_IN_TEXT"),
         ("  g = (x: <number>) => x\n  s = \"${g}\"", "MOV_CLOSURE_NOT_DATA"),
     ] {
         assert_eq!(codes(body), vec![code], "{body}");
@@ -328,3 +331,4 @@ fn no_remedy_interpolates_a_list() {
     let d = refused("  s = t + \"a\"");
     assert!(d.message.ends_with("interpolation instead: \"${t}a\"."), "{}", d.message);
 }
+

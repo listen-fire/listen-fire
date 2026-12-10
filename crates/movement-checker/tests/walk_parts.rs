@@ -236,3 +236,18 @@ fn a_fold_of_a_walk_read_is_one_value() {
         assert_eq!(said(body), vec![], "{body}");
     }
 }
+
+/// Inside a walk's brackets a field is read as one record's, so a walk
+/// read written there as a part is not refused, off the hop's alias or off
+/// a record outside: what it is today, pinned (a hole: the read is many
+/// values there too).
+#[test]
+fn a_walk_read_as_a_part_inside_walk_brackets_is_not_refused() {
+    for body in [
+        "  x = game-[n:notes WHERE n.Title == \"${monster-[:Lair]->.Title}\"]->",
+        "  x = game-[n:notes WHERE n.Title == \"${n-[:Team]->.Title}\"]->",
+        "  game-[n:notes WHERE n.Title == \"${n-[:Team]->.Title}\"]-> {\n    x = 1\n  }",
+    ] {
+        assert_eq!(said(body), vec![], "{body}");
+    }
+}
