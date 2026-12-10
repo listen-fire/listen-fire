@@ -636,8 +636,16 @@ pub fn absent_read_fixes_checked(slot: &movement_parser::ast::ExprSlot, diagnost
     };
     let chained = |read: &PlacedRead| format!("{}?{}", text(read.start..read.dot), text(read.dot..read.end));
     let refused = |found: &[Diagnostic]| found.iter().any(|d| d.is_error() && d.code == codes::ABSENT_REQUIRED);
-    let Some(fixed) = rewritten(&|read| Some(chained(read))) else { return };
-    let (fixed_ty, found) = retype(&fixed);
+    // Every fix applied, as an upgrade applies them: a `?` before each read's
+    // `.`. Reads that overlap (`a.b.c`, `a.b` and `a.b.c` both refused) take
+    // one `?` each all the same, where `rewritten` cannot spell them apart.
+    let mut fixed = units.clone();
+    let mut dots: Vec<usize> = placed.iter().map(|read| read.dot).collect();
+    dots.sort_unstable_by_key(|dot| std::cmp::Reverse(*dot));
+    for dot in dots {
+        fixed.insert(dot, u16::from(b'?'));
+    }
+    let (fixed_ty, found) = retype(&String::from_utf16_lossy(&fixed));
     let whole = |read: &PlacedRead| text(0..read.start).trim().is_empty() && text(read.end..units.len()).trim().is_empty();
     let remedy = rewritten(&|read| {
         let fallback = retype(&chained(read)).0.as_ref().map(crate::types::field::strip_absent).and_then(crate::families::values::fallback_literal)?;
@@ -678,7 +686,7 @@ fn withdraw_chained_fix(diagnostic: &mut Diagnostic, chained: &crate::diagnostic
     let test = format!("`if (exists({})) {{ … }}`", chained.subject);
     diagnostic.message = match remedy {
         Some(remedy) => format!(
-            "'{}' may be absent, and '{read}' reads through it, {needs}: `{optional}` would be absent there too. Write {remedy} to fall back to a value that is always there, or read it inside {test}.",
+            "'{}' may be absent, and '{read}' reads through it, {needs}: `{optional}` would be absent there too. Write {remedy} to fall back to a value that is always there (the value after `??` is an example: write the one the program means), or read it inside {test}.",
             chained.subject
         ),
         None => format!("'{}' may be absent, and '{read}' reads through it, {needs}: `{optional}` would be absent there too. Read it inside {test}.", chained.subject),

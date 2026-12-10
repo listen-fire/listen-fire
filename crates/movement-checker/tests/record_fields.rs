@@ -50,12 +50,15 @@ fn catalog() -> CatalogSnapshot {
             "Candidates Change": change("Candidates"),
             "Row": { "properties": { "Id": "text" }, "edges": {} },
             "Candidates": {
-                "properties": { "Id": "text", "Name": "text", "Score": "number", "Rating": { "kind": "maybeAbsent", "of": "number" }, "Stage": { "kind": "enum", "options": ["Applied", "Interview", "Rejected"] } },
+                "properties": {
+                    "Id": "text", "Name": "text", "Score": "number", "Rating": { "kind": "maybeAbsent", "of": "number" }, "Stage": { "kind": "enum", "options": ["Applied", "Interview", "Rejected"] },
+                    "Lead": held("Candidates"), "Since": "date"
+                },
                 "edges": { "Role": { "target": "Row" } }
             }
         },
         "collections": { "Tables": { "target": "Table", "membersChange": { "relistEverySeconds": 300 } } },
-        "writableRoots": { "Candidates": { "fields": { "Name": "text" }, "resultShape": { "Id": "text" } } },
+        "writableRoots": { "Candidates": { "fields": { "Name": "text", "Since": "date" }, "resultShape": { "Id": "text" } } },
         "supportsInPlaceUpdate": true,
         "refinements": { key_of(NARROWED): "Table \"Candidates\"" },
         "selectedMembers": { key_of(NARROWED): "Candidates" }
@@ -285,7 +288,7 @@ fn printed_remedies_check_clean() {
     assert_eq!((code.as_str(), fix), ("MOV_ABSENT_REQUIRED", &None), "{message}");
     assert_eq!(
         message,
-        "'c.Previous' may be absent, and 'c.Previous.Name' reads through it, and 'Name' needs a value: `c.Previous?.Name` would be absent there too. Write 'Name: c.Previous?.Name ?? \"unknown\"' to fall back to a value that is always there, or read it inside `if (exists(c.Previous)) { … }`. (see handbook: front#maybe-absent)"
+        "'c.Previous' may be absent, and 'c.Previous.Name' reads through it, and 'Name' needs a value: `c.Previous?.Name` would be absent there too. Write 'Name: c.Previous?.Name ?? \"unknown\"' to fall back to a value that is always there (the value after `??` is an example: write the one the program means), or read it inside `if (exists(c.Previous)) { … }`. (see handbook: front#maybe-absent)"
     );
     let printed = between(message, "Write 'Name: ", "' to fall back");
     assert_eq!(refusals(&write(printed)), Vec::new());
@@ -296,7 +299,7 @@ fn printed_remedies_check_clean() {
     assert_eq!((code.as_str(), fix), ("MOV_ABSENT_REQUIRED", &None), "{message}");
     assert_eq!(
         message,
-        "'c.Previous' may be absent, and 'c.Previous.Score' reads through it, and a value must be there where it is read: `c.Previous?.Score` would be absent there too. Write `(c.Previous?.Score ?? 0) + 1` to fall back to a value that is always there, or read it inside `if (exists(c.Previous)) { … }`. (see handbook: front#maybe-absent)"
+        "'c.Previous' may be absent, and 'c.Previous.Score' reads through it, and a value must be there where it is read: `c.Previous?.Score` would be absent there too. Write `(c.Previous?.Score ?? 0) + 1` to fall back to a value that is always there (the value after `??` is an example: write the one the program means), or read it inside `if (exists(c.Previous)) { … }`. (see handbook: front#maybe-absent)"
     );
     let printed = between(message, "Write `", "` to fall back");
     assert_eq!(candidates_refused(&format!("x = {printed}")), Vec::new());
@@ -310,6 +313,66 @@ fn printed_remedies_check_clean() {
         assert_eq!(refused, 1);
         assert_eq!(absent_fixed(after.split_once("at = connect at_module\n").unwrap().1).0, 0, "{after}");
     }
+}
+
+/// The test a message prints (`if (exists(c.Previous)) { … }`), with the
+/// statement it guards written inside, the read in it left plain.
+fn guarded(message: &str, statement: &str) -> String {
+    let printed = between(message, "ead it inside `", "`.");
+    assert_eq!(printed, "if (exists(c.Previous)) { … }", "{message}");
+    printed.replace("…", &format!("\n    {statement}\n  "))
+}
+
+/// The printed test, the plain read (no `?.`) written inside it, checks
+/// clean, in a write's field and in arithmetic.
+#[test]
+fn the_printed_test_guards_the_plain_read() {
+    let write = |name: &str| format!("r = write at-[:Candidates]-> {{ Name: {name} }}");
+    let found = refusals(&format!("function g(c: <at-[:`Candidates Change`]->>) {{\n  {}\n}}\n", write("c.Previous.Name")));
+    let in_write = guarded(&found[0].1, &write("c.Previous.Name"));
+    assert_eq!(refusals(&format!("function g(c: <at-[:`Candidates Change`]->>) {{\n  {in_write}\n}}\n")), Vec::new(), "{in_write}");
+    let found = candidates_refused("x = c.Previous.Score + 1");
+    let in_sum = guarded(&found[0].1, "x = c.Previous.Score + 1");
+    assert_eq!(candidates_refused(&in_sum), Vec::new(), "{in_sum}");
+}
+
+/// A field whose type has no value to write as a fallback (a date; a record)
+/// is told only the test, which checks clean.
+#[test]
+fn a_read_with_no_written_fallback_is_told_only_the_test() {
+    let write = |since: &str| format!("function g(c: <at-[:`Candidates Change`]->>) {{\n  r = write at-[:Candidates]-> {{ Name: \"n\", Since: {since} }}\n  return r\n}}\n");
+    let found = refusals(&write("c.Previous.Since"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let (code, message, fix) = &found[0];
+    assert_eq!((code.as_str(), fix), ("MOV_ABSENT_REQUIRED", &None), "{message}");
+    assert_eq!(
+        message,
+        "'c.Previous' may be absent, and 'c.Previous.Since' reads through it, and 'Since' needs a value: `c.Previous?.Since` would be absent there too. Read it inside `if (exists(c.Previous)) { … }`. (see handbook: front#maybe-absent)"
+    );
+    let in_write = guarded(message, "r = write at-[:Candidates]-> { Name: \"n\", Since: c.Previous.Since }");
+    assert_eq!(refusals(&format!("function g(c: <at-[:`Candidates Change`]->>) {{\n  {in_write}\n}}\n")), Vec::new(), "{in_write}");
+}
+
+/// Two refused reads that overlap (`c.Previous.Lead.Score`: `Previous` may
+/// be absent, and so may its `Lead`) are held to where they stand like any
+/// other: in a sum, `c.Previous?.Lead?.Score + 1` is refused again, so
+/// neither keeps its `?.` fix. Where `?.` is taken, both keep theirs, and
+/// the two applied check clean.
+#[test]
+fn overlapping_refused_reads_keep_no_fix_where_it_is_refused_again() {
+    let found = candidates_refused("x = c.Previous.Lead.Score + 1");
+    assert_eq!(found.len(), 2, "{found:#?}");
+    for (code, message, fix) in &found {
+        assert_eq!((code.as_str(), fix), ("MOV_ABSENT_REQUIRED", &None), "{message}");
+        assert!(message.contains("Read it inside `if (exists("), "{message}");
+    }
+    let found = candidates_refused("x = c.Previous.Lead.Name");
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found.iter().all(|(_, _, fix)| fix.is_some()), "{found:#?}");
+    let (refused, after) = absent_fixed("function f(c: <at-[:`Candidates Change`]->>) {\n  x = c.Previous.Lead.Name\n}\n");
+    assert_eq!(refused, 2);
+    assert!(after.contains("x = c.Previous?.Lead?.Name"), "{after}");
+    assert_eq!(absent_fixed(after.split_once("at = connect at_module\n").unwrap().1).0, 0, "{after}");
 }
 
 fn candidates_refused(body: &str) -> Vec<(String, String, Option<serde_json::Value>)> {
