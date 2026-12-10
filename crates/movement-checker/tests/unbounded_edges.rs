@@ -8,8 +8,8 @@
 //! - `gmail`: `Messages` is bounded; `Query` (a `GmailQuery`) is taken with
 //!   `==` only, and `Subject` is taken with nothing. `Tags` takes several
 //!   `CONTAINS` together (`containsAny`), `Topics` one at a time, and
-//!   `Regions` (a list of an owned `Region`) one at a time. `Drafts` is
-//!   written to and never read.
+//!   `Regions` (a list of an owned `Region`) one at a time; `Folders` is a
+//!   list taken with nothing but `==`. `Drafts` is written to and never read.
 //! - `mail`: an unbounded edge off a record. An `Account` has `Boxes`; a
 //!   `Box`, and a `Box2` reached from the root, each have `Emails`, narrowed
 //!   only by `Key`.
@@ -48,10 +48,11 @@ const CATALOG: &str = r#"{"adapters":{
         "Subject":"text",
         "Tags":{"kind":"list","of":"text"},
         "Topics":{"kind":"list","of":"text"},
-        "Regions":{"kind":"list","of":{"kind":"owned","name":"Region","owner":"gmail"}}},
+        "Regions":{"kind":"list","of":{"kind":"owned","name":"Region","owner":"gmail"}},
+        "Folders":{"kind":"list","of":"text"}},
       "edges":{},
       "propertyCapabilities":{"Query":{"filterOperators":["eq"]},"Subject":{},
-        "Tags":{"filterOperators":["contains","containsAny"]},"Topics":{"filterOperators":["contains"]},"Regions":{"filterOperators":["contains"]}}},
+        "Tags":{"filterOperators":["contains","containsAny"]},"Topics":{"filterOperators":["contains"]},"Regions":{"filterOperators":["contains"]},"Folders":{"filterOperators":["eq"]}}},
     "Draft":{"properties":{"Body":"text","SendIn":{"kind":"owned","name":"Zone","owner":"gmail","format":"timeZone"}},"edges":{}}},
     "collections":{
       "Messages":{"target":"Message","capability":{"filter":"native","supportsLimit":false}},
@@ -385,4 +386,34 @@ fn an_or_of_contains_on_one_field_is_taken_when_the_field_takes_any_of_them() {
     let found = check("  xs = gmail-[m:Messages WHERE m.Regions CONTAINS \"eu\" OR m.Regions CONTAINS \"us\"]->\n");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("MOV_FILTER_NOT_TAKEN"), "{found:?}");
+}
+
+#[test]
+fn list_membership_written_as_the_call_is_taken_where_the_field_takes_contains() {
+    // Taken, one value or several, as `CONTAINS` was.
+    let split = split_of("List.includes(m.Tags, \"INBOX\")");
+    assert_eq!((split.taken.len(), split.checked.len()), (1, 0));
+    let split = split_of("List.includes(m.Tags, \"INBOX\") OR List.includes(m.Tags, \"SPAM\")");
+    assert_eq!((split.taken.len(), split.checked.len()), (1, 0), "an OR is taken as containsAny");
+    let split = split_of("List.includes(m.Topics, \"a\") AND List.includes(m.Regions, \"EU\")");
+    assert_eq!((split.taken.len(), split.checked.len()), (2, 0));
+    // Not taken where the field does not take it: the host judges it.
+    let split = split_of("List.includes(m.Folders, \"deals\")");
+    assert_eq!((split.taken.len(), split.checked.len()), (0, 1));
+    let split = split_of("List.includes(m.Topics, \"a\") OR List.includes(m.Topics, \"b\")");
+    assert_eq!((split.taken.len(), split.checked.len()), (0, 1), "Topics takes no containsAny");
+}
+
+#[test]
+fn the_filter_gate_sees_list_membership_written_as_the_call() {
+    assert_eq!(check("  xs = gmail-[m:Messages WHERE List.includes(m.Topics, \"a\")]->\n"), Vec::<String>::new());
+    assert_eq!(check("  xs = gmail-[m:Messages WHERE List.includes(m.Regions, \"EU\")]->\n"), Vec::<String>::new());
+    assert_eq!(
+        check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"deals\")]->\n"),
+        ["MOV_HOP_FILTER_UNSUPPORTED 2:8-2:68 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first."]
+    );
+    assert_eq!(
+        check("  xs = gmail-[m:Messages WHERE m.Query == \"from:acme\" AND List.includes(m.Folders, \"deals\")]->\n"),
+        ["MOV_HOP_FILTER_RESIDUAL 2:8-2:95 `Folders` (contains) on 'Messages' can't be filtered by the source, so those run here on what comes back — the rest of the WHERE narrows it first. The records you get are the same either way; the fetch is bigger."]
+    );
 }

@@ -83,7 +83,7 @@ fn a_walk_inside_another_call_is_listed_whatever_its_filter_calls() {
     assert_eq!(walks.len(), 2, "{walks:#?}");
     let (tagged, lowered) = (&walks[0]["hops"][0], &walks[1]["hops"][0]);
     assert_eq!((&walks[0]["movement"], &tagged["edge"], &tagged["to"]), (&json!("bear"), &json!("Things"), &json!("Thing")));
-    assert_eq!((&tagged["filter"]["op"], &tagged["filter"]["left"]["value"]), (&json!("in"), &json!("she-bear")), "{tagged:#}");
+    assert_eq!((&tagged["filter"]["op"], &tagged["filter"]["right"]["value"]), (&json!("contains"), &json!("she-bear")), "{tagged:#}");
     assert_eq!((&walks[1]["movement"], &lowered["filter"]["left"]["type"]), (&json!("lower"), &json!("function")), "a filter that calls a function, which the engine does not send: {lowered:#}");
 }
 

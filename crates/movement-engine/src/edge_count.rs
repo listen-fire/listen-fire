@@ -124,11 +124,10 @@ mod tests {
 
     /// What a hop pushes to its module for a WHERE that tests a field holding
     /// many options against one option: `==` (which the checker now refuses
-    /// for a list), membership (`IN`) and its negation. Each is the
-    /// program's predicate as written: the engine translates none of them
-    /// into a filter; a module that reads `==` as "has this option" (Attio's
-    /// `pushdownEqualityFilter`) is the only translation, and it takes no
-    /// `IN`.
+    /// for a list), membership and its negation. Membership reaches the
+    /// module in one form however it is spelled (`List.includes(c.F, v)`,
+    /// the retired `v IN c.F` and `c.F CONTAINS v`): op `contains`, the field
+    /// on the left. The engine translates none of them further.
     #[test]
     fn what_a_hop_pushes_for_a_list_field_compared_and_tested_for_membership() {
         let pushed = |hops: &str| {
@@ -138,7 +137,13 @@ mod tests {
             members.into_iter().map(|(k, v)| format!("{k}: {}", crate::js::json_stringify(&v, 0))).collect::<Vec<_>>()
         };
         assert_eq!(pushed("-[c:companies WHERE c.Categories == \"Lead\"]->"), vec![r#"where: {"type":"compare","op":"eq","left":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true},"right":{"type":"static","value":"Lead"}}"#]);
-        assert_eq!(pushed("-[c:companies WHERE \"Lead\" IN c.Categories]->"), vec![r#"where: {"type":"compare","op":"in","left":{"type":"static","value":"Lead"},"right":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true}}"#]);
-        assert_eq!(pushed("-[c:companies WHERE NOT (\"Lead\" IN c.Categories)]->"), vec![r#"where: {"type":"not","expression":{"type":"compare","op":"in","left":{"type":"static","value":"Lead"},"right":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true}}}"#]);
+        let held = r#"where: {"type":"compare","op":"contains","left":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true},"right":{"type":"static","value":"Lead"}}"#;
+        for spelled in ["List.includes(c.Categories, \"Lead\")", "\"Lead\" IN c.Categories", "c.Categories CONTAINS \"Lead\""] {
+            assert_eq!(pushed(&format!("-[c:companies WHERE {spelled}]->")), vec![held], "{spelled}");
+        }
+        let not_held = r#"where: {"type":"not","expression":{"type":"compare","op":"contains","left":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true},"right":{"type":"static","value":"Lead"}}}"#;
+        for spelled in ["NOT List.includes(c.Categories, \"Lead\")", "NOT (\"Lead\" IN c.Categories)"] {
+            assert_eq!(pushed(&format!("-[c:companies WHERE {spelled}]->")), vec![not_held], "{spelled}");
+        }
     }
 }
