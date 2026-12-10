@@ -264,6 +264,15 @@ impl Landed {
         Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default(), declared: RefCell::default(), unread: Vec::new() }
     }
 
+    /// The same record in the same graph, read as this one is (its type and
+    /// what its module could not read), without the walked edge's
+    /// properties or its waits: what a selection or a scoped read binds.
+    pub(crate) fn same_record(&self) -> Landed {
+        let landed = Landed::new(self.position(), None, self.read.clone()).unread(self.unread.clone());
+        landed.declare(self.declared());
+        landed
+    }
+
     /// The record with the fields its module said it could not read.
     pub(crate) fn unread(self, unread: Vec<String>) -> Landed {
         Landed { unread, ..self }

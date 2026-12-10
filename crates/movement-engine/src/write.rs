@@ -1223,6 +1223,7 @@ impl Run<'_> {
             }
             let position = crate::traverse::stable_position(Js::str(adapter.adapter_type.clone()), Js::str(record_type.clone()), external_id, Js::object(data));
             let landed = Rc::new(crate::bindings::Landed::new(position, None, read.clone()));
+            landed.declare(position_type(read.graph.schema.as_ref(), &record_type).map(str::to_string));
             let mut passes = true;
             for where_ in &target.where_ {
                 let at = scope.child();
@@ -1690,10 +1691,7 @@ impl Run<'_> {
             other => return Err(EvalError::engine("MOVENG_RUNTIME", format!("{} is not a record in hand", describe_binding(other)))),
         };
         let schema = handle.graph.schema.as_ref();
-        let position = schema.and_then(|s| match s.positions.contains_key(&handle.target_type) {
-            true => Some(handle.target_type.as_str()),
-            false => s.collections.get(&handle.target_type).map(|c| c.target.as_str()),
-        });
+        let position = position_type(schema, &handle.target_type);
         let value = crate::traverse::as_declared(schema, crate::file::declared_field_type(schema, position, field), handle.record().field(field)?);
         let trail = match handle.record().get("origin") {
             Js::Object(origin) => {
@@ -2083,6 +2081,16 @@ fn deep_equal_within(a: &Js, b: &Js, pairs: &mut Vec<(*const (), *const ())>) ->
 
 /// `discriminatedHandleType`: the variant a discriminated write's own body
 /// named, when it names one that mints a position.
+/// The record type `written` (a record type or a collection a write
+/// targets) is, as the schema declares it: what the program reads the
+/// record written there as.
+pub(crate) fn position_type<'s>(schema: Option<&'s InstanceSchema>, written: &'s str) -> Option<&'s str> {
+    schema.and_then(|s| match s.positions.contains_key(written) {
+        true => Some(written),
+        false => s.collections.get(written).map(|c| c.target.as_str()),
+    })
+}
+
 pub(crate) fn discriminated_handle_type(schema: Option<&InstanceSchema>, record_type: &str, fields: &Js) -> Option<String> {
     let schema = schema?;
     let shape = schema

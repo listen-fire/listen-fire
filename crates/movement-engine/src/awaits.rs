@@ -256,7 +256,8 @@ impl Run<'_> {
             let mut listing = step.clone();
             listing.expression_filter = filter.clone().map(Box::new);
             let span = crate::env::js_of_serialized(&head.span);
-            let listed = self.walk_adapter(&waited.position, &waited.read, &[TraversalStep::Edge(listing)], root, &judging, &span).await.map_err(Stop::Thrown)?;
+            let start = Rc::new(crate::bindings::Landed::new(waited.position.clone(), None, waited.read.clone()));
+            let listed = self.walk_adapter(&start, &[TraversalStep::Edge(listing)], root, &judging, &span).await.map_err(Stop::Thrown)?;
             if let Some(first) = listed.into_iter().next() {
                 if let Some((identity, version)) = listed_identity(&waited, &first, edge) {
                     self.note_arrival(&wait_id, &identity, version.as_deref(), true).await.map_err(Stop::Thrown)?;

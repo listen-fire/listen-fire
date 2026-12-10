@@ -2075,7 +2075,7 @@ impl Run<'_> {
         Ok(Some(match picked {
             // What a selection binds carries the record and its graph, not
             // the walked edge's properties.
-            Some(landed) => Binding::Landed(Rc::new(crate::bindings::Landed::new(landed.position().clone(), None, landed.read.clone()))),
+            Some(landed) => Binding::Landed(Rc::new(landed.same_record())),
             None => Binding::Value(ValueBinding { value: Js::Null, trail: Some(Trail::default()), many: false }),
         }))
     }
@@ -2225,7 +2225,9 @@ impl Run<'_> {
                     // goes through the graph the record was landed in.
                     Scoped::Landed(landed) => {
                         let read = self.source.borrow().as_ref().map_or_else(|| landed.read.clone(), |source| source.read.clone());
-                        Binding::Landed(Rc::new(crate::bindings::Landed::new(landed.position().clone(), None, read)))
+                        let mut record = landed.same_record();
+                        record.read = read;
+                        Binding::Landed(Rc::new(record))
                     }
                     Scoped::Emission(emission) => Binding::Extracted { emission: emission.clone(), root: false, id: crate::bindings::Identity::new() },
                     Scoped::Binding(binding) => binding.clone(),

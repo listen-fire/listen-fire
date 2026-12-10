@@ -283,8 +283,8 @@ impl Run<'_> {
                         return self.read_landings(expr, reached, name, "a write handle").await;
                     }
                     if !steps.is_empty() || exists_terminal(expr, name, true)?.is_some() {
-                        let (start, read, _) = self.walk_start(name, &Binding::Handle(handle)).await?;
-                        return self.read_adapter(expr, name, "a write handle", Start::Many(Rc::new(Landed::new(start, None, read))), scope, span).await;
+                        let (start, _) = self.walk_start(name, &Binding::Handle(handle)).await?;
+                        return self.read_adapter(expr, name, "a write handle", Start::Many(start), scope, span).await;
                     }
                     let field = direct_field(expr, name, "a write handle")?;
                     self.binding_field(&Binding::Handle(handle), field).map_err(|e| Failure::of_eval(e, ""))
@@ -373,16 +373,7 @@ impl Run<'_> {
         let (Start::One(start) | Start::Many(start)) = start;
         // No hops: the start itself, the very record, whose stamped surface
         // every read of it shares.
-        let landed = if steps.is_empty() { vec![start.clone()] } else { self.walk_adapter(&start.position(), &start.read, steps, name, scope, span).await? };
-        // Each record reached is read on as the catalog lands it, whatever
-        // its module stamped: a name bound to it walks on as the checker
-        // typed it.
-        if !steps.is_empty() {
-            let declared = crate::edge_count::landing_type(start.read.graph.schema.as_ref(), start.read_as().as_deref(), steps);
-            for record in &landed {
-                record.declare(declared.clone());
-            }
-        }
+        let landed = if steps.is_empty() { vec![start.clone()] } else { self.walk_adapter(&start, steps, name, scope, span).await? };
         // Each hop held its edge to its count as it fetched; this holds the
         // walk to the count it is read by, so no record past the first is
         // dropped, and none is read as absent where the type says it is
@@ -448,7 +439,7 @@ impl Run<'_> {
                 let at = path_scope(scope, &aliases);
                 match &binding {
                     Binding::Landed(landed) => {
-                        let walked = self.walk_adapter(&landed.position(), &landed.read, steps, name, &at, span).await?;
+                        let walked = self.walk_adapter(landed, steps, name, &at, span).await?;
                         reached.extend(walked.into_iter().map(Binding::Landed));
                         continue;
                     }
@@ -466,8 +457,8 @@ impl Run<'_> {
                         continue;
                     }
                     Binding::Handle(_) => {
-                        let (start, read, _) = self.walk_start(name, &binding).await?;
-                        let walked = self.walk_adapter(&start, &read, steps, name, &at, span).await?;
+                        let (start, _) = self.walk_start(name, &binding).await?;
+                        let walked = self.walk_adapter(&start, steps, name, &at, span).await?;
                         reached.extend(walked.into_iter().map(Binding::Landed));
                         continue;
                     }
@@ -671,7 +662,7 @@ impl Run<'_> {
                             &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                         ));
                     }
-                    let related = self.related(&landed.position(), step, read, scope, span).await?;
+                    let related = self.related(landed, step, scope, span).await?;
                     Ok(related.into_iter().map(Binding::Landed).collect())
                 }
                 Binding::Extracted { emission, .. } => Ok(emission
@@ -703,9 +694,8 @@ impl Run<'_> {
                 }
                 Binding::Handle(handle) if is_old_edge(step) => Ok(Handle::old_landings(handle)),
                 Binding::Handle(_) => {
-                    let (start, read, _) = self.walk_start("handle", cursor).await?;
-                    let landed = Binding::Landed(Rc::new(Landed::new(start, None, read)));
-                    self.step_cursor(&landed, step, scope, span).await
+                    let (start, _) = self.walk_start("handle", cursor).await?;
+                    self.step_cursor(&Binding::Landed(start), step, scope, span).await
                 }
                 Binding::Value(value) => self.step_cursor(&Binding::Positions(record::walk_starts(&value.value)), step, scope, span).await,
                 other => Err(unsupported(&format!("traversing '{}' from {} inside EXISTS()", step.edge_type_id, record::describe(other)))),

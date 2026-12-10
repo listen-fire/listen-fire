@@ -283,6 +283,15 @@ fn filled(schema: Option<&InstanceSchema>, ty: &FieldType, value: &Js) -> Option
     }
 }
 
+/// Where a walk off a write's handle starts: the record it wrote, read as
+/// the record type it was written as (a collection's target).
+fn handle_start(handle: &Handle, read: Rc<Read>) -> Landed {
+    let start = stable_position(handle.record().get("adapterType"), Js::str(handle.target_type.clone()), handle.record().get("externalId"), handle.record().get("resultData"));
+    let landed = Landed::new(start, None, read);
+    landed.declare(crate::write::position_type(landed.read.graph.schema.as_ref(), &handle.target_type).map(str::to_string));
+    landed
+}
+
 pub(crate) fn stable_position(adapter_type: Js, record_type: Js, record_id: Js, data: Js) -> Js {
     env::object_of(vec![
         ("adapterType", adapter_type),
@@ -774,8 +783,8 @@ impl Run<'_> {
                 }
                 binding @ (Binding::Instance(_) | Binding::Handle(_) | Binding::Event | Binding::Landed(_)) => {
                     let Some(steps) = steps else { return Err(over(crate::record::describe(&binding))) };
-                    let (start, read) = self.head_start(&binding, root).await.map_err(Stop::Thrown)?;
-                    self.source_head_paths(&start, read, steps, scope, span).await.map_err(Stop::Thrown)
+                    let start = self.head_start(&binding, root).await.map_err(Stop::Thrown)?;
+                    self.source_head_paths(start, steps, scope, span).await.map_err(Stop::Thrown)
                 }
                 other => Err(Stop::Thrown(Failure::unsupported(&format!("block heads rooted at '{root}' (a {} binding)", crate::record::kind_of(&other)), ""))),
             }
@@ -798,8 +807,9 @@ impl Run<'_> {
     /// `walkSourceHeadPaths`: each hop off every path the hop before it
     /// reached, in order (breadth first, as the TypeScript asks), each hop's
     /// alias naming its own level's record on its path.
-    pub(crate) async fn source_head_paths(&self, start: &Js, read: Rc<Read>, steps: &[TraversalStep], scope: &Rc<Scope>, span: &Js) -> Result<Paths, Failure> {
-        let mut paths: Vec<PathSoFar> = vec![(Vec::new(), Rc::new(Landed::new(start.clone(), None, read.clone())))];
+    pub(crate) async fn source_head_paths(&self, start: Rc<Landed>, steps: &[TraversalStep], scope: &Rc<Scope>, span: &Js) -> Result<Paths, Failure> {
+        let read = start.read.clone();
+        let mut paths: Vec<PathSoFar> = vec![(Vec::new(), start)];
         for step in steps {
             let TraversalStep::Edge(step) = step else {
                 return Err(Failure::unsupported(&format!("'{}' hops in a block head over the source graph", step_type(step)), ""));
@@ -837,7 +847,7 @@ impl Run<'_> {
                 shared = Some(pushdown.clone());
                 pushdown
             };
-            let kept = self.fetch(&cursor.position(), step, read, Fetch { pushdown: &pushdown, paged, stop_at: None }, &at, span).await?;
+            let kept = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at: None }, &at, span).await?;
             for landed in self.ordered(kept, step, &at, span).await? {
                 let mut aliases = aliases.clone();
                 if let Some(alias) = &step.alias {
@@ -871,7 +881,7 @@ impl Run<'_> {
                 let at = path_scope(scope, &aliases);
                 let landings = match &binding {
                     Binding::Landed(landed) => {
-                        let onward = self.source_head_paths(&landed.position(), landed.read.clone(), steps, &at, span).await.map_err(Stop::Thrown)?;
+                        let onward = self.source_head_paths(landed.clone(), steps, &at, span).await.map_err(Stop::Thrown)?;
                         reached.extend(continue_under(aliases, onward));
                         continue;
                     }
@@ -960,7 +970,7 @@ impl Run<'_> {
     /// Where a head walks from and through which graph (`headIterationsFrom`
     /// for a root that is an instance, a handle, the event or a record a walk
     /// landed on).
-    async fn head_start(&self, binding: &Binding, root: &str) -> Result<(Js, Rc<Read>), Failure> {
+    async fn head_start(&self, binding: &Binding, root: &str) -> Result<Rc<Landed>, Failure> {
         let (read, start) = match binding {
             Binding::Instance(instance) => (self.instance_read(instance).await?, meta_position(&instance.adapter_slug)),
             Binding::Handle(handle) => {
@@ -972,19 +982,19 @@ impl Run<'_> {
                         format!("block heads rooted at '{root}' (a handle binding) is not supported by the movement engine yet"),
                     ));
                 }
-                let start = stable_position(handle.record().get("adapterType"), Js::str(handle.target_type.clone()), external_id, handle.record().get("resultData"));
-                (self.instance_read(&handle.graph).await?, start)
+                return Ok(Rc::new(handle_start(handle, self.instance_read(&handle.graph).await?)));
             }
             Binding::Event => {
                 let source = self.source.borrow().clone().expect("the event is seeded before the body runs");
                 (source.read.clone(), source.position.to_js())
             }
             // A nested block: the hop off an enclosing block's landing, from
-            // its own position, through the graph it was landed in.
-            Binding::Landed(landed) => (landed.read.clone(), landed.position().clone()),
+            // that very record, read as it is (its type), through the graph
+            // it was landed in.
+            Binding::Landed(landed) => return Ok(landed.clone()),
             _ => unreachable!("an adapter head is rooted at an instance, a handle, the event or a landing"),
         };
-        Ok((start, read))
+        Ok(Rc::new(Landed::new(start, None, read)))
     }
 
     /// The records `FIRST`/`LAST`/`ONLY` of a bare walk picks from
@@ -992,8 +1002,8 @@ impl Run<'_> {
     pub(crate) async fn selection_landings(&self, root: &str, steps: &[TraversalStep], scope: &Rc<Scope>, slot: &movement_parser::ast::ExprSlot) -> Result<Vec<Rc<Landed>>, Failure> {
         let span = env::js_of_serialized(&slot.span);
         let binding = scope.resolve(root).ok_or_else(|| Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this")))?;
-        let (start, read, _) = self.walk_start(root, &binding).await?;
-        let paths = self.source_head_paths(&start, read, steps, scope, &span).await?;
+        let (start, _) = self.walk_start(root, &binding).await?;
+        let paths = self.source_head_paths(start, steps, scope, &span).await?;
         Ok(paths
             .into_iter()
             .map(|(_, landing)| match landing {
@@ -1035,13 +1045,14 @@ impl Run<'_> {
     }
 
     /// `walkSourceHeadPaths` for one hop from `start`.
-    pub(crate) async fn walk(&self, start: &Js, step: &EdgeStep, read: Rc<Read>, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
-        self.walk_until(start, step, read, scope, span, None).await
+    pub(crate) async fn walk(&self, start: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+        self.walk_until(start, step, scope, span, None).await
     }
 
     /// `walk`, its fetch paging no further once it has kept what `stop_at`
     /// waits for (None: every page).
-    pub(crate) async fn walk_until(&self, start: &Js, step: &EdgeStep, read: Rc<Read>, scope: &Rc<Scope>, span: &Js, stop_at: Option<StopAt<'_>>) -> Result<Vec<Rc<Landed>>, Failure> {
+    pub(crate) async fn walk_until(&self, start: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js, stop_at: Option<StopAt<'_>>) -> Result<Vec<Rc<Landed>>, Failure> {
+        let read = start.read.clone();
         if step.direction == EdgeDirection::Incoming && !read.incoming {
             return Err(Failure::unsupported(
                 &format!("incoming block-head hops ('{}')", step.edge_type_id),
@@ -1065,8 +1076,14 @@ impl Run<'_> {
     /// One hop's fetch from `start`, through the read wrapper's `getRelated`
     /// or, `paged`, the instance's stream a page at a time; each record kept
     /// when it is a member the hop is about and its WHERE holds.
-    async fn fetch(&self, start: &Js, step: &EdgeStep, read: &Rc<Read>, how: Fetch<'_>, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    async fn fetch(&self, from: &Landed, step: &EdgeStep, read: &Rc<Read>, how: Fetch<'_>, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
         let Fetch { pushdown, paged, stop_at } = how;
+        let start = &from.position();
+        // What every record the hop reaches is read as: the type its edge
+        // lands on off the type `from` is read as, whatever its module
+        // stamps on it (`Landed::declare`), set before its WHERE reads it.
+        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
+        let landing = landing.as_deref();
         let gate = member_gate(step, start, read);
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
@@ -1100,7 +1117,7 @@ impl Run<'_> {
                 }
                 for item in list_items(&get(&page, "items"))? {
                     answered += 1;
-                    self.keep(&mut kept, get(&item, "position"), &item, step, read, gate.as_ref(), scope, span).await?;
+                    self.keep(&mut kept, (get(&item, "position"), landing), &item, step, read, gate.as_ref(), scope, span).await?;
                 }
                 if next.is_nullish() || stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
                     break;
@@ -1119,7 +1136,7 @@ impl Run<'_> {
             let related = self.related_items(start, step, read, args).await?;
             crate::edge_count::enforce(start, read, step, related.len())?;
             for (position, item) in related {
-                self.keep(&mut kept, position, &item, step, read, gate.as_ref(), scope, span).await?;
+                self.keep(&mut kept, (position, landing), &item, step, read, gate.as_ref(), scope, span).await?;
             }
         }
         Ok(kept)
@@ -1173,7 +1190,9 @@ impl Run<'_> {
     /// `stepExistsCursor` from a record in a graph: the hop's `getRelated`
     /// with its pushdown, every record it answered (the gate and the WHERE
     /// are the caller's).
-    pub(crate) async fn related(&self, start: &Js, step: &EdgeStep, read: &Rc<Read>, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+        let (start, read) = (&from.position(), &from.read);
+        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
         let pushdown = self.pushdown_args(step, read, scope, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
@@ -1186,7 +1205,9 @@ impl Run<'_> {
                     Js::Undefined => None,
                     properties => Some(properties),
                 };
-                Rc::new(Landed::new(position, edge_properties, read.clone()))
+                let landed = Landed::new(position, edge_properties, read.clone());
+                landed.declare(landing.clone());
+                Rc::new(landed)
             })
             .collect())
     }
@@ -1213,7 +1234,7 @@ impl Run<'_> {
     async fn keep(
         &self,
         kept: &mut Vec<Rc<Landed>>,
-        position: Js,
+        (position, landing): (Js, Option<&str>),
         item: &Js,
         step: &EdgeStep,
         read: &Rc<Read>,
@@ -1229,6 +1250,7 @@ impl Run<'_> {
             properties => Some(properties),
         };
         let landed = Rc::new(Landed::new(position, edge_properties, read.clone()));
+        landed.declare(landing.map(str::to_string));
         if let Some(filter) = step.expression_filter.as_deref()
             && !self.hop_keeps(filter, step, landed.clone(), scope, span).await?
         {
@@ -1343,22 +1365,21 @@ impl Run<'_> {
 
     /// Where a walk off `name` starts, the graph it reads through, and what
     /// `name` is, for a message (`traverseFrom`'s cases).
-    pub(crate) async fn walk_start(&self, name: &str, binding: &Binding) -> Result<(Js, Rc<Read>, String), Failure> {
+    pub(crate) async fn walk_start(&self, name: &str, binding: &Binding) -> Result<(Rc<Landed>, String), Failure> {
         match binding {
             Binding::Event => {
                 let source = self.source.borrow().clone().expect("the event is seeded before the body runs");
-                Ok((source.position.to_js(), source.read.clone(), "the event position".into()))
+                Ok((Rc::new(Landed::new(source.position.to_js(), None, source.read.clone())), "the event position".into()))
             }
-            Binding::Landed(landed) => Ok((landed.position().clone(), landed.read.clone(), "a traversed source record".into())),
-            Binding::Instance(instance) => Ok((meta_position(&instance.adapter_slug), self.instance_read(instance).await?, format!("the '{name}' graph"))),
+            Binding::Landed(landed) => Ok((landed.clone(), "a traversed source record".into())),
+            Binding::Instance(instance) => Ok((Rc::new(Landed::new(meta_position(&instance.adapter_slug), None, self.instance_read(instance).await?)), format!("the '{name}' graph"))),
             Binding::Handle(handle) => {
                 // `handleRecord`: a handle that bound no record has none to walk from.
                 let external_id = handle.record().get("externalId");
                 if matches!(external_id, Js::Undefined) {
                     return Err(Failure::unsupported(&format!("traversing from a write handle ('{name}')"), "the handle bound no readable record to traverse from"));
                 }
-                let start = stable_position(handle.record().get("adapterType"), Js::str(handle.target_type.clone()), external_id, handle.record().get("resultData"));
-                Ok((start, self.instance_read(&handle.graph).await?, "a write handle".into()))
+                Ok((Rc::new(handle_start(handle, self.instance_read(&handle.graph).await?)), "a write handle".into()))
             }
             // A pick that found nothing (`top = FIRST(…)`, null).
             Binding::Value(_) => Err(Failure::unsupported(&format!("traversing from a value binding ('{name}')"), "source/handle traversal is E2 scope")),
@@ -1369,8 +1390,9 @@ impl Run<'_> {
     /// `walkAdapterPositions`: plain edge hops from `start`, each origin's
     /// fetch filtered, ordered and bounded on its own, in the scope of the
     /// hops its path crossed (`hop_paths`). No hops: the start itself.
-    pub(crate) async fn walk_adapter(&self, start: &Js, read: &Rc<Read>, steps: &[TraversalStep], name: &str, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
-        let mut paths: Vec<PathSoFar> = vec![(Vec::new(), Rc::new(Landed::new(start.clone(), None, read.clone())))];
+    pub(crate) async fn walk_adapter(&self, start: &Rc<Landed>, steps: &[TraversalStep], name: &str, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+        let read = &start.read;
+        let mut paths: Vec<PathSoFar> = vec![(Vec::new(), start.clone())];
         for step in steps {
             let TraversalStep::Edge(step) = step else {
                 return Err(Failure::engine(

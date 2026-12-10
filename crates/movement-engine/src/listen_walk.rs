@@ -94,7 +94,7 @@ impl Run<'_> {
             let mut next = Vec::new();
             'paths: for (scope, cursor) in &paths {
                 let room = stop_at.map(|n| StopAt { more: n - distinct.len(), seen: &distinct, hop });
-                let fetched = self.walk_until(&cursor.position(), &step, read.clone(), scope, &span, room).await.map_err(Stop::Thrown)?;
+                let fetched = self.walk_until(cursor, &step, scope, &span, room).await.map_err(Stop::Thrown)?;
                 for landed in fetched.into_iter().filter(|landed| of_member(hop, &landed.position())) {
                     // Counted by the record it is: two paths may land on one.
                     if stop_at.is_some() && !distinct.insert(record_of(&landed.position())) {

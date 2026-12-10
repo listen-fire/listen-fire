@@ -56,24 +56,20 @@ pub(crate) fn walk_holds(schema: Option<&InstanceSchema>, from: Option<&str>, st
     holds
 }
 
-/// The type `steps` land on off a record of type `from`, as the catalog
-/// declares each hop's edge: `None` where a hop lands on several types, is
-/// backwards, or is not described (its records are read by their stamps).
-pub(crate) fn landing_type(schema: Option<&InstanceSchema>, from: Option<&str>, steps: &[TraversalStep]) -> Option<String> {
+/// The type one hop `step` lands on off a record of type `from`, as the
+/// catalog declares its edge: what every record the hop reaches is read as.
+/// `None` where the hop lands on several types, is backwards, or is not
+/// described (its records are read by their stamps).
+pub(crate) fn landing_of(schema: Option<&InstanceSchema>, from: Option<&str>, step: &EdgeStep) -> Option<String> {
     let schema = schema?;
-    let mut at = from?.to_string();
-    for step in steps {
-        let TraversalStep::Edge(step) = step else { return None };
-        if step.direction != EdgeDirection::Outgoing {
-            return None;
-        }
-        let edge = schema.positions.get(&at)?.edges.get(&step.edge_type_id)?;
-        if edge.polymorphic == Some(true) || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(&edge.target)) {
-            return None;
-        }
-        at = edge.target.clone();
+    if step.direction != EdgeDirection::Outgoing {
+        return None;
     }
-    Some(at)
+    let edge = schema.positions.get(from?)?.edges.get(&step.edge_type_id)?;
+    if edge.polymorphic == Some(true) || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(&edge.target)) {
+        return None;
+    }
+    Some(edge.target.clone())
 }
 
 /// A hop's fetch off `start` (read through `read`) answered `answered`

@@ -1034,3 +1034,39 @@ fn a_list_field_left_out_inside_a_held_record_is_the_empty_list_at_each_depth() 
     let gone = "  d = monster-[:Den]->\n  v = d.Spare?.Owner\n";
     assert_eq!(written_by(&source(gone), World { gaps: vec![("A", "Spare")], ..world(None) }, true).map(|f| f["Data"].clone()), ok(Json::Null));
 }
+
+/// Every way a walk produces a record declares it the type its edge lands
+/// on, whatever its module stamps (here `Monster`, where the catalog lands
+/// a `Note`): a walk off the record over `Site` (exactly one Note) is
+/// counted by the Note's edge, one record, as the checker types it. Each
+/// producer: a block's alias, a hop's alias in its own WHERE and in an
+/// EXISTS, a nested block's alias, a walk off a write's handle, a block over
+/// records a name holds, a pick of a walk.
+#[test]
+fn every_producer_of_a_walked_record_reads_it_as_its_landing_type() {
+    let rows: [(&str, &str, Json); 9] = [
+        ("  r = monster-[n:Lair]-> { return n-[:Site]->.Title }\n  v = r\n", "text[]", json!(["A"])),
+        ("  v = monster-[n:Lair WHERE n-[:Site]->.Title == \"A\"]->.Title\n", "text[]", json!(["A"])),
+        ("  v = exists(monster-[n:Lair WHERE n-[:Site]->.Title == \"A\"]->)\n", "boolean", json!(true)),
+        ("  r = monster-[n:Lair]-> {\n    q = n-[s:Team]-> { return s-[:Site]->.Title }\n    return q\n  }\n  v = r\n", "text[][]", json!([["A"]])),
+        // A walk off a handle is typed many, whatever its edge holds.
+        ("  h = write game-[:notes]-> { Title: \"x\" }\n  s = h-[:Site]->\n  v = s-[:Site]->.Title\n", "text[]", json!(["A"])),
+        ("  h = write game-[:notes]-> { Title: \"x\" }\n  r = h-[s:Site]-> { return s-[:Site]->.Title }\n  v = r\n", "text[]", json!(["A"])),
+        ("  ds = monster-[:Lair]->\n  r = ds-[s:Site]-> { return s-[:Site]->.Title }\n  v = r\n", "text[]", json!(["A"])),
+        ("  top = only(monster-[:Lair]->)\n  if (top == null) {\n    return 0\n  }\n  v = top-[:Site]->.Title\n", "text", json!("A")),
+        ("  top = first(monster-[n:Lair ORDER BY n.Title]->)\n  if (top == null) {\n    return 0\n  }\n  v = top-[:Site]->.Title\n", "text", json!("A")),
+    ];
+    let mut wrong = Vec::new();
+    for (lines, ty, want) in rows {
+        let typed = typed(lines);
+        if typed.as_deref() != Some(ty) {
+            wrong.push(format!("{lines}: typed {typed:?}, want {ty}"));
+        }
+        let world = World { answered_as: Some("Monster"), ..World::new(Answers::all(1)) };
+        let got = written_by(&source(lines), world, true).map(|f| f["Data"].clone());
+        if got != ok(want.clone()) {
+            wrong.push(format!("{lines}: ran {got:?}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
