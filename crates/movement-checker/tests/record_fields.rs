@@ -511,7 +511,7 @@ fn a_row_compared_whole_is_told_to_read_its_fields() {
 /// A head written at column 1 is read as one indented: a refused read in its
 /// WHERE carries the safe fix at its own place. A ROOTLESS head at column 1
 /// (its hops at column 1, with no column before them for the stand-in root
-/// `absent_head_read_fixes` reads them off) is never walked: it is refused
+/// `head_fixes` reads them off) is never walked: it is refused
 /// for having no root, and nothing is read through its WHERE until one is
 /// named, which moves its hops off column 1.
 #[test]

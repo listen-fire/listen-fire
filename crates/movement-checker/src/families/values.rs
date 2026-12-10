@@ -645,8 +645,12 @@ fn report_compare_mismatch(typing: &mut Typing, left: &Ty, right: &Ty, compared:
     let mut type_of = |e: &Expression| Typing::new(env, span).infer(e);
     for (side, other) in [(compared.left, right), (compared.right, left)] {
         if let Some(found) = crate::families::value_itself::text_of(side, &mut type_of).filter(|found| members_comparable(strip_absent(&found.ty), strip_absent(other))) {
-            let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::COMPARE_TYPE_MISMATCH, format!("{said}: {}", found.said()), span);
-            found.mark(&mut diagnostic, side);
+            // Only an ordering refuses a value that may be absent.
+            let absent_refused = compared.ordered;
+            let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::COMPARE_TYPE_MISMATCH, format!("{said}: {}", found.said(absent_refused)), span);
+            if found.offers_fix(absent_refused) {
+                found.mark(&mut diagnostic, side);
+            }
             typing.diagnostics.push(diagnostic);
             return;
         }

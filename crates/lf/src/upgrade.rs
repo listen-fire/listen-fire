@@ -872,6 +872,34 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    /// A call written twice in one slot is fixed at each, and so is one in a
+    /// walk's WHERE in a head: unasked the source and the pin are held; `--all`
+    /// rewrites and the pin moves.
+    #[test]
+    fn a_to_iso_answer_written_twice_or_in_a_head_waits_for_all() {
+        let stamped = r#"{"adapters":{
+          "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+            "Order":{"properties":{"At":"datetime"},"edges":{}}},
+            "collections":{"Orders":{"target":"Order"}},"writableRoots":{}}}}
+        },"credentials":{},"plugins":{}}"#;
+        let catalog = CatalogSnapshot::load(stamped).unwrap();
+        let program = |body: &str| format!("import {{ shop }} from adapters\nco = connect shop\nfunction go(a: <datetime>, s1: <datetime>, s2: <datetime>) {{\n{body}\n  return 1\n}}\n");
+        for (before, after) in [
+            ("  if (DateTime.toIso(a) > s1 || DateTime.toIso(a) > s2) {\n    return 2\n  }", "  if (a > s1 || a > s2) {\n    return 2\n  }"),
+            ("  x = await co-[r:Orders WHERE DateTime.toIso(a) > r.At]->", "  x = await co-[r:Orders WHERE a > r.At]->"),
+            ("  x = co-[r:Orders WHERE DateTime.toIso(a) > r.At]->", "  x = co-[r:Orders WHERE a > r.At]->"),
+        ] {
+            let source = program(before);
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, source, "{before}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{before}");
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, program(after), "{before}");
+            assert!(upgraded.remaining.is_empty(), "{before}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{before}");
+        }
+    }
+
     const ORDERS: &str = r#"{"adapters":{
       "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
         "Order":{"properties":{"Amount":"number","Scores":{"kind":"maybeAbsent","of":{"kind":"list","of":"number"}}},"edges":{}}},
