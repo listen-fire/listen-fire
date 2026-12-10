@@ -1335,6 +1335,49 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    /// A walk read over many compared with one value: unasked, the source
+    /// and the pin are held; `--all` reads the field off the one record
+    /// (which fails the run where the walk lands on more), and the pin moves.
+    #[test]
+    fn a_walk_read_compared_with_one_value_waits_for_all() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let source = lairs("  v = monster-[:Lair]->.Title == \"x\"");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert_eq!(upgraded.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"]);
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, lairs("  v = only(monster-[:Lair]->)?.Title == \"x\""));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// `Home` holds one note or none (`holds` in the catalog the host hands
+    /// the checker, as a module's `cardinality: 'one'` becomes).
+    const HOMES: &str = r#"{"adapters":{
+      "world":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+        "Monster":{"properties":{"Name":"text"},"edges":{"Home":{"target":"Note","holds":"oneOrZero"}}},
+        "Note":{"properties":{"Title":"text"},"edges":{}}},
+        "collections":{"Monsters":{"target":"Monster"}},"writableRoots":{}}}}
+    },"credentials":{},"plugins":{}}"#;
+
+    /// A field read off a walk over an edge that may hold no record, under a
+    /// plain `upgrade`: the `?` is inserted unasked, in place, in text and off
+    /// a name, nothing is left, and the pin moves (the run writes what the
+    /// 0.16 read wrote for none and one: movement-engine embed::walk_parts).
+    #[test]
+    fn a_read_off_an_edge_that_may_hold_none_is_made_optional_unasked() {
+        let catalog = CatalogSnapshot::load(HOMES).unwrap();
+        let source = lairs("  home = monster-[:Home]->\n  a = monster-[:Home]->.Title\n  b = \"${monster-[:Home]->.Title}\"\n  c = home.Title");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(
+            upgraded.source,
+            lairs("  home = monster-[:Home]->\n  a = monster-[:Home]->?.Title\n  b = \"${monster-[:Home]->?.Title}\"\n  c = home?.Title")
+        );
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        let PinStep::Set(pinned) = pin_step("engine: 0.15.0\nmovements: m\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap() else { panic!("the pin is held") };
+        assert_eq!(pinned, format!("engine: {LANGUAGE_VERSION}\nmovements: m\n"));
+    }
+
     const KEPT: &str = r#"{"adapters":{
       "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
         "Order":{"properties":{"Status":{"kind":"enum","options":["open","paid"]},"Note":"text",
