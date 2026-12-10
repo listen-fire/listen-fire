@@ -151,7 +151,7 @@ $ npx lf-build-component
 lf-build-component needs esbuild and componentize-qjs, which this package does not have. The module kit uses them only to build a module. Add them to the module's development dependencies: "esbuild@^0.27.4" and "componentize-qjs@^0.6.1". With npm: npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"
 ```
 
-Run the command in that message, then build again. The build turns `component.ts` into `dist/weather.wasm`, the file you test and publish:
+Run the command in that message, then build again. If you type-check your module, add `typescript` and `@types/node` to its development dependencies too. The build turns `component.ts` into `dist/weather.wasm`, the file you test and publish:
 
 ```
 $ npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"

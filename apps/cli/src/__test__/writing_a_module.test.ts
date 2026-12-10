@@ -88,6 +88,16 @@ test('the page shows the files it builds, and the versions the module kit asks f
   assert.ok(page.includes(`Node ${major}.${minor} or a later Node ${major}.`), `the page does not say the kit needs Node ${major}.${minor} or a later Node ${major}`);
 });
 
+test('the page names only development packages the module has', () => {
+  const page = readFileSync(join(WT, 'docs/writing-a-module.md'), 'utf8');
+  const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
+  const sentence = page.split(/(?<=\.) /).find((each) => each.includes('type-check'));
+  assert.ok(sentence, 'the page says nothing to an author who type-checks');
+  const named = [...sentence.matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? '');
+  assert.deepEqual(named, ['typescript', '@types/node']);
+  for (const name of named) assert.ok(name in tracked.devDependencies, `the page names ${name}, which test-modules/weather does not list as a development dependency`);
+});
+
 test('lf-build-component builds the module named in package.json', () => {
   rmSync(join(WEATHER, 'dist'), { recursive: true, force: true });
   const built = spawnSync(join(WEATHER, 'node_modules/.bin/lf-build-component'), [], { cwd: WEATHER, encoding: 'utf8' });
