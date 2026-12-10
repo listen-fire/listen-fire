@@ -494,6 +494,11 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 if !offered.is_empty() {
                     field_functions.insert(field_name.clone(), Js::strings(&offered));
                 }
+            } else if was_required {
+                // A later field of the name that cannot be written does not
+                // lift the requirement an earlier one made: the engine counts
+                // each field of the name on its own.
+                required_fields.push(field_name.clone());
             }
         }
 
@@ -1746,6 +1751,40 @@ mod tests {
     /// Two fields of one display name: a write is held to the last, as the
     /// engine writes the last of a name (its type, whether required, its
     /// functions); a read stays the first.
+    /// The engine requires a name on a create where ANY field of that name
+    /// is required and writable (write.rs `apply_create`, which also skips a
+    /// field hidden for that kind of create; the projection has one list for
+    /// both kinds, so a hidden field counts). A read only field never counts,
+    /// whatever its flag, and wherever it stands among the fields.
+    #[test]
+    fn a_shared_name_is_required_when_any_writable_field_of_it_is_in_every_order() {
+        let entries = [js(r#"{"typeId":"Msg","displayName":"Message","writable":true,"readable":true}"#)];
+        // (name, field json without the id and display name, counts as required)
+        let states: [(&str, &str, bool); 4] = [
+            ("required writable", r#""writable":true,"required":true"#, true),
+            ("writable", r#""writable":true,"required":false"#, false),
+            ("read only, flagged required", r#""writable":false,"required":true"#, false),
+            ("required writable, hidden on root", r#""writable":true,"required":true,"hideOn":"root""#, true),
+        ];
+        for (first_name, first, first_counts) in states {
+            for (second_name, second, second_counts) in states {
+                for third in [None, Some(states[2]), Some(states[1])] {
+                    let mut fields = vec![(first, first_counts), (second, second_counts)];
+                    fields.extend(third.map(|(_, json, counts)| (json, counts)));
+                    let listed: Vec<String> = fields.iter().enumerate().map(|(i, (json, _))| format!(r#"{{"fieldId":"f{i}","displayName":"Body","kind":"string",{json}}}"#)).collect();
+                    // A field of another name keeps the type writable at all.
+                    let descriptor = format!(r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"t","displayName":"Title","kind":"string","writable":true}},{}],"references":[]}}"#, listed.join(","));
+                    let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&descriptor))].into_iter().collect();
+                    let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+                    let shape = schema.get("writableRoots").and_then(|w| w.get("Message"));
+                    let listed = shape.and_then(|shape| shape.get("requiredFields")).is_some_and(|r| r.to_json().contains("Body"));
+                    let expected = fields.iter().any(|(_, counts)| *counts);
+                    assert_eq!(listed, expected, "{first_name}, {second_name}, then {:?}: {}", third.map(|(name, _, _)| name), shape.map(|s| s.to_json()).unwrap_or_default());
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_write_to_a_name_two_fields_share_is_held_to_the_last() {
         let entries = [js(r#"{"typeId":"Msg","displayName":"Message","writable":true,"readable":true}"#)];
