@@ -277,11 +277,11 @@ Take one record when several may match
 search: one of several pick choose any single first match unordered set no order which arbitrary only first needs order newest oldest
 
 ```body
-newest = first(gh-[r:Repositories WHERE r.Name == "api"]->-[i:Issues ORDER BY i.`Created At` DESC]->)
+newest = first(gh-[r:Repositories WHERE r.Name == "api" ORDER BY r.Name]->-[i:Issues ORDER BY i.`Created At` DESC]->)
 api    = only(gh-[r:Repositories WHERE r.Name == "api"]->)
 ```
 
-A walk comes back in no order, so `first` needs `ORDER BY`; `only` fails the run if more than one matches.
+A walk comes back in no order, so `first` needs `ORDER BY` on every hop that holds many; `only` fails the run if more than one matches.
 
 ### read-a-table
 

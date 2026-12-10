@@ -32,9 +32,12 @@ const AUTHORING_TOOL_NAMES = [
 const RETIRED_SURFACE: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /EXTRACT_VALUE/, label: 'EXTRACT_VALUE' },
   { pattern: /#extract/, label: '#extract' },
-  { pattern: /\bfor\s+each\b/i, label: 'for each' },
+  { pattern: /\bfor\s+each\s+\w+\s+in\b/i, label: 'for each' },
   { pattern: /\bcallback\(/, label: 'callback(…) — buttons on the message, or a form from `@lf/forms`, then `await` the edge the answer lands on' },
   { pattern: /\bawait\s+first\(/, label: 'await first(…) — write `await x-[:Edge]->`' },
+  { pattern: /\bList\.(?:sum|avg|min|max)\(/, label: 'List.sum, List.avg, List.min, List.max — the `Number.` names (`Number.sum`, `Number.average`, `Number.smallest`, `Number.largest`)' },
+  { pattern: /(?<![.\w])sort\(/, label: 'sort(…) — `Number.sort`, `Text.sort`, `Date.sort`, `DateTime.sort`' },
+  { pattern: /\bNumber\.round\([^()]*,/, label: 'Number.round(x, places) — `Number.toPrecision(x, places)`' },
 ];
 
 /**

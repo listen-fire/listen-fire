@@ -100,7 +100,7 @@ export const TS_EXCEPT: readonly FrontEntry[] = [
   {
     anchor: 'immutable-values',
     title: 'Only the graph changes',
-    text: 'Values never change (no `x.field = …`); build a record with `graph<Shape> { … }`. Systems change only via `write`, `link`, `unlink`, `delete`.',
+    text: 'Values never change; build a record with `graph<Shape> { … }`. Systems change only via `write`, `link`, `unlink`, `delete`.',
   },
   {
     anchor: 'await',

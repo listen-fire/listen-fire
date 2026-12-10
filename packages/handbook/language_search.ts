@@ -197,7 +197,8 @@ export function builtinSignature(entry: StandardBuiltin): string {
  *  call the surface writes as an operator (`x == null`, `xs[i]`) is not a
  *  function an author calls. */
 function isRetired(entry: StandardBuiltin): boolean {
-  return entry.summary.startsWith('RETIRED') || spelling(entry)?.oldOnly === true;
+  const row = spelling(entry);
+  return entry.summary.startsWith('RETIRED') || row?.oldOnly === true || row?.retired === true || row?.removed === true;
 }
 
 /** The registry's name for each built-in an author writes under another one
@@ -414,6 +415,9 @@ export function scoreEntry(entry: LanguageEntry, query: string, aliases = regist
   ]);
   const folded = query.trim().toLowerCase();
   if (folded === entry.name.toLowerCase() || folded === entry.name.toLowerCase().split('.').pop()) score += 20;
+  // The old registry name, whole, is a name: `TEXT.SERIALISE` is Json.stringify
+  // however many words of it another function's own name shares.
+  if (alias !== undefined && folded === alias.toLowerCase()) score += 20;
   return score;
 }
 

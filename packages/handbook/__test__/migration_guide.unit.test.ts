@@ -57,11 +57,16 @@ describe('the programs the 0.15 migration guide shows', () => {
     expect(programs15.length).toBeGreaterThanOrEqual(1);
   });
 
-  it.each(programs15.map((source, i) => [i + 1, source]))('program %i checks clean under this release', (_i, source) => {
+  // The guide is history: it shows the 0.15 spelling of a sort, which 0.17
+  // retires (docs/language/migrating-to-0.17.md, section 3). Under this
+  // release each program draws that refusal and no other.
+  const RETIRED_IN_0_17 = ['MOV_V5_SPELLING: the retired spelling `sort` of a list of text is written `Text.sort`'];
+
+  it.each(programs15.map((source, i) => [i + 1, source]))('program %i checks clean under this release, but for the sort 0.17 renamed', (_i, source) => {
     const errors = checkSourceInRust(source, HANDBOOK_CATALOG, { languageVersion: LANGUAGE_VERSION })
       .filter((d) => (d.severity ?? 'error') === 'error')
       .map((d) => `${d.code}: ${d.message}`);
-    expect(errors).toEqual([]);
+    expect(errors).toEqual(RETIRED_IN_0_17);
   });
 });
 

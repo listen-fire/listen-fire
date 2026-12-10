@@ -38,8 +38,12 @@ describe('built-ins come from the registry', () => {
     const left = retiredBuiltins();
     expect(left.some((b) => searchableBuiltins().includes(b))).toBe(false);
     expect(left.length).toBeGreaterThan(0);
-    // Retired, or written as an operator rather than called (`x == null`, `xs[i]`).
-    for (const b of left) expect(b.summary.startsWith('RETIRED') || ['ISNULL', 'AT', 'TONUMBER'].includes(b.name)).toBe(true);
+    // Retired (a summary that says so, or a spelling row the release refuses by
+    // name: the folds and the sort 0.17 renamed), or written as an operator
+    // rather than called (`x == null`, `xs[i]`).
+    const refusedByName = ['SUM', 'AVG', 'MIN', 'MAX', 'SORT'];
+    const unexplained = left.filter((b) => !(b.summary.startsWith('RETIRED') || ['ISNULL', 'AT', 'TONUMBER', ...refusedByName].includes(b.name))).map((b) => b.name);
+    expect(unexplained).toEqual([]);
     for (const b of left) expect(index.some((e) => e.name === b.name)).toBe(false);
   });
 
