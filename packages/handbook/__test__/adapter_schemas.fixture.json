@@ -4144,7 +4144,7 @@
             "Plain Body": "The plain-text alternative exactly as it arrived, or nothing when the message was HTML only. Read-only — `Body` is what a send sets.",
             "HTML Body": "The HTML alternative. Set it alongside `Body` on a send and the message goes out as both, so a reader that cannot show HTML still sees the text.",
             "Files": "Files to attach to a message being sent — a list of file values the run already holds (an attachment read off another message, a document a movement produced). Send-side only: the files on a RECEIVED message are on its `Attachments` edge.",
-            "Labels": "Label names — a user label as the mailbox calls it (Deals), Gmail’s own in capitals (INBOX, UNREAD, IMPORTANT), in a walk and in a listen alike. A WHERE reaches the search as `label:`, and an OR of `CONTAINS` hears mail carrying any of them (`m.Labels CONTAINS \"Deals\" OR m.Labels CONTAINS \"Hiring\"`). This connection can read them and can never set one.",
+            "Labels": "Label names — a user label as the mailbox calls it (Deals), Gmail’s own in capitals (INBOX, UNREAD, IMPORTANT), in a walk and in a listen alike. A WHERE reaches the search as `label:`, and an OR of `List.includes` hears mail carrying any of them (`List.includes(m.Labels, \"Deals\") OR List.includes(m.Labels, \"Hiring\")`). This connection can read them and can never set one.",
             "Has Attachments": "Whether walking `Attachments` would find anything — true without fetching a single byte.",
             "Query": "A Gmail search written exactly as in Gmail’s own search box (`m.Query == \"from:@acme.com has:attachment\"`): what is searched for comes back. Compared with `==` only. Read, it is the search the message was found by (what its listen or walk compared it with), and nothing on a message found otherwise."
           },
@@ -4318,7 +4318,7 @@
             "Body": "On a read, the normalised body — plain text, derived from the HTML when only HTML arrived; use this for \"what it says\", and a `contains` reaches Gmail as a word search. On a send, the plain-text body. Every send needs a `Body` or an `HTML Body`.",
             "Plain Body": "The plain-text alternative exactly as it arrived, or nothing when the message was HTML only. Read-only — `Body` is what a send sets.",
             "HTML Body": "The HTML alternative. Set it alongside `Body` on a send and the message goes out as both, so a reader that cannot show HTML still sees the text.",
-            "Labels": "Label names — a user label as the mailbox calls it (Deals), Gmail’s own in capitals (INBOX, UNREAD, IMPORTANT), in a walk and in a listen alike. A WHERE reaches the search as `label:`, and an OR of `CONTAINS` hears mail carrying any of them (`m.Labels CONTAINS \"Deals\" OR m.Labels CONTAINS \"Hiring\"`). This connection can read them and can never set one.",
+            "Labels": "Label names — a user label as the mailbox calls it (Deals), Gmail’s own in capitals (INBOX, UNREAD, IMPORTANT), in a walk and in a listen alike. A WHERE reaches the search as `label:`, and an OR of `List.includes` hears mail carrying any of them (`List.includes(m.Labels, \"Deals\") OR List.includes(m.Labels, \"Hiring\")`). This connection can read them and can never set one.",
             "Has Attachments": "Whether walking `Attachments` would find anything — true without fetching a single byte."
           },
           "fieldIds": {
