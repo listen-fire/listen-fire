@@ -2649,10 +2649,11 @@ describe('AttioAdapter — a single valued record reference answers its active e
 });
 
 // ---------------------------------------------------------------------------
-// 0.17 tests a list field by membership (`"Lead" IN c.Categories`) where 0.16
-// wrote `c.Categories == "Lead"`. The engine sends each as written: `eq` with
-// the field on the left, `in` with the literal on the left and the field
-// (an `edge_property`) on the right. Attio must receive the same request.
+// 0.17 tests a list field by membership (`List.includes(c.Categories, "Lead")`,
+// sent as `contains` with the field on the left) where 0.16 wrote
+// `c.Categories == "Lead"`; an older core still sends `"Lead" IN c.Categories`,
+// `in` with the literal on the left and the field (an `edge_property`) on the
+// right. Attio must receive the same request for each.
 // ---------------------------------------------------------------------------
 
 describe('AttioAdapter.translateFilter — membership of a multiselect keeps the pushed filter', () => {
@@ -2677,7 +2678,7 @@ describe('AttioAdapter.translateFilter — membership of a multiselect keeps the
   const translate = (expression: unknown) =>
     makeMembershipAdapter().translateFilter({ expression: expression as never, entityType: 'Company' });
 
-  it('sends the request `==` sent for `"Lead" IN c.Categories`, with nothing left over', async () => {
+  it('sends the request `==` sent for the value-on-the-left wire form `"Lead" IN c.Categories` (older cores), with nothing left over', async () => {
     const written = await translate({ type: 'compare', op: 'eq', left: field('Categories'), right: text('Lead') });
     const membership = await translate({ type: 'compare', op: 'in', left: text('Lead'), right: field('Categories') });
     expect(written.native).toEqual({ kind: 'records', filter: { categories: { $eq: 'Lead' } } });

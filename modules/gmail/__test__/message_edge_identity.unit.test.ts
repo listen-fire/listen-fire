@@ -109,7 +109,7 @@ function Triage(m: <mail-[:Message]->>) {
 function main(msg: <mail-[:Messages]->>) {
   Triage(msg)
 }
-listen to mail-[m:Messages WHERE m.Labels CONTAINS "INBOX"]-> fire main
+listen to mail-[m:Messages WHERE List.includes(m.Labels, "INBOX")]-> fire main
 `;
     expect(errors(source)).toEqual([]);
   });

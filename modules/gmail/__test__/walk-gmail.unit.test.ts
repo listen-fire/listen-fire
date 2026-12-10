@@ -1,6 +1,6 @@
 // A walk of `Messages`: the mailbox's search reads a label by its name, and
 // the message it hands back names its labels the same way, so the engine's
-// own check of `m.Labels CONTAINS "Deals"` over what came back agrees.
+// own check of `List.includes(m.Labels, "Deals")` over what came back agrees.
 
 import type { Expression } from 'engine-contracts/expression/expression';
 import { makeMetaPosition } from 'movement-engine/public/catalog';
