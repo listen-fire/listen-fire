@@ -72,6 +72,12 @@ function conjunctsOf(where: Expression | undefined): Conjunct[] {
     if (op === 'in' || op === 'contains') {
       const field = propertyName(expr.left);
       if (field !== undefined) out.push({ field, op, value: expr.right });
+      // `"x" IN field`: membership of a literal in a list field, the spelling
+      // that replaced `field == "x"`, so it pushes what `eq` pushed.
+      else if (op === 'in' && expr.left.type === 'static') {
+        const member = propertyName(expr.right);
+        if (member !== undefined) out.push({ field: member, op, value: expr.left });
+      }
       return;
     }
     if (op !== 'eq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte') return;
