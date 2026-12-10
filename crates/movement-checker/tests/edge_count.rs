@@ -512,6 +512,10 @@ fn a_walk_with_no_root_is_refused_as_that_and_no_absence_is_drawn() {
     // follow on of the first, whose membership form is rootless too. One fault, one diagnostic.
     assert_eq!(codes("  v = only(game-[c:notes WHERE -[:Owner]->.Title == \"a\"]->)"), ["MOV_WALK_ROOTLESS"]);
     assert_eq!(codes("  v = only(game-[c:notes WHERE -[:Owner]->.Title != \"a\"]->)"), ["MOV_WALK_ROOTLESS"]);
+    // Keyed on that refusal being drawn, wherever the comparison stands.
+    for body in ["  v = -[:Lair]->.Title == \"a\"", "  if (-[:Lair]->.Title == \"a\") {\n    v = 1\n  }", "  v = only(game-[c:notes WHERE -[:Team]->.Title == \"a\"]->)"] {
+        assert_eq!(codes(body), ["MOV_WALK_ROOTLESS"], "{body}");
+    }
 }
 
 /// A read off an edge that holds one or none is refused once wherever it
@@ -608,3 +612,65 @@ fn a_name_typed_as_a_record_that_may_be_absent_is_read_once_it_is_proved_present
     // A test of the name does not clear another name for another record.
     assert_eq!(codes(&format!("{bound}  y = flag ? only(monster-[:Lair]->) : null\n  if (exists(x)) {{\n    v = y.Title\n  }}")), ["MOV_ABSENT_REQUIRED"]);
 }
+
+/// More forms that narrow, or do not: a negated test with an early exit, a
+/// `fail`, the else arm of a test of absence; an `||` after `exists(x)`
+/// does not narrow its right side (it runs where `x` is absent), and a
+/// test in the `if` does not reach its else arm. A name cannot be bound
+/// again inside the guard.
+#[test]
+fn a_name_that_may_be_absent_is_narrowed_by_these_forms_and_not_by_those() {
+    let bound = "  x = flag ? only(monster-[:Lair]->) : null\n";
+    for (body, expected) in [
+        ("  if (!exists(x)) {\n    return 0\n  }\n  v = x.Title", vec![]),
+        ("  if (x == null) {\n    fail(\"none\")\n  }\n  v = x.Title", vec![]),
+        ("  if (x == null) {\n    v = 1\n  } else {\n    v = x.Title\n  }", vec![]),
+        ("  if (exists(x)) {\n    v = 1\n  } else {\n    v = x.Title\n  }", vec!["MOV_ABSENT_REQUIRED"]),
+        ("  v = exists(x) || x.Title == \"a\"", vec!["MOV_ABSENT_REQUIRED"]),
+        ("  v = x == null || x.Title == \"a\"", vec![]),
+        ("  if (exists(x)) {\n    x = flag ? only(monster-[:Lair]->) : null\n    v = x.Title\n  }", vec!["MOV_SHADOWED_NAME", "MOV_REBOUND_NAME", "MOV_ABSENT_REQUIRED"]),
+    ] {
+        assert_eq!(codes(&format!("{bound}{body}")), expected, "{body}");
+    }
+}
+
+/// A name that may hold a record of one of two positions, or nothing,
+/// however its conditions nest, is refused where it is read unguarded, as
+/// the same choice written flat is.
+#[test]
+fn a_name_that_may_hold_records_of_two_positions_or_nothing_is_refused_unguarded() {
+    for x in [
+        "flag ? only(monster-[:Lair]->) : only(monster-[:Lair]->-[:Keeper]->)",
+        "flag ? only(monster-[:Lair]->) : (flag ? only(monster-[:Lair]->-[:Keeper]->) : null)",
+        "flag ? (flag ? only(monster-[:Lair]->) : null) : only(monster-[:Lair]->-[:Keeper]->)",
+        "flag ? monster-[:Den]-> : (flag ? monster-[:Den]->-[:Keeper]-> : null)",
+    ] {
+        assert_eq!(type_of(&format!("  x = {x}\n  v = x"), "v").as_deref(), Some("Note | Monster | null"), "{x}");
+        assert_eq!(codes(&format!("  x = {x}\n  v = x.Name")), ["MOV_ABSENT_REQUIRED", "MOV_UNKNOWN_PROPERTY"], "{x}");
+        assert_eq!(codes(&format!("  x = {x}\n  if (exists(x)) {{\n    v = x.Name\n  }}")), ["MOV_UNKNOWN_PROPERTY"], "{x}");
+    }
+    // One position nested the same way.
+    let x = "flag ? only(monster-[:Lair]->) : (flag ? only(monster-[:Lair]->) : null)";
+    assert_eq!(codes(&format!("  x = {x}\n  v = x.Title")), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes(&format!("  x = {x}\n  v = x?.Title")), Vec::<String>::new());
+}
+
+/// An update in place refuses the absent value written into a required
+/// field, as a create does; a field that is not required takes it.
+#[test]
+fn an_update_refuses_null_in_a_required_field_as_a_create_does() {
+    let world = WORLD.replace("\"resultShape\":{\"externalId\":\"text\"}}}}}}", "\"resultShape\":{\"externalId\":\"text\"}}},\"supportsInPlaceUpdate\":true}}}");
+    assert_ne!(world, WORLD);
+    let codes = |body: &str| -> Vec<String> {
+        check_source(&src(body), &CatalogSnapshot::load(&world).unwrap(), options()).unwrap().into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+    };
+    let update = |fields: &str| format!("  monster-[n:Den]-> {{\n    write n {{ {fields} }}\n  }}");
+    for fields in ["Title: null", "Title: first([])"] {
+        assert_eq!(codes(&update(fields)), ["MOV_ABSENT_REQUIRED"], "{fields}");
+    }
+    assert_eq!(codes("  write game-[:notes]-> { Title: null }"), ["MOV_ABSENT_REQUIRED"]);
+    for fields in ["Body: null", "Title: \"a\""] {
+        assert_eq!(codes(&update(fields)), Vec::<String>::new(), "{fields}");
+    }
+}
+

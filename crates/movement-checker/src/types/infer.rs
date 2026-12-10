@@ -2251,24 +2251,37 @@ fn holds_record(record: &Position, property: &str) -> bool {
     matches!(held, FieldType::Composite(Composite::Record { .. })) && held.is_schema()
 }
 
-/// The one record position a value holds where it may also hold nothing
-/// (`Note | null`, as a union of what its arms may hold); `None` where it
-/// cannot be absent, holds anything else, or holds records of more than one
-/// position.
+/// The record position a value holds where it may also hold nothing
+/// (`Note | null`, as a union of what its arms may hold, however nested);
+/// records of several positions are the one of them it may be
+/// (`Position::OneOf`). `None` where it cannot be absent or may hold
+/// anything but a record.
 pub(crate) fn absent_record_position(held: &Ty) -> Option<Position> {
-    let members: Vec<&Ty> = match held {
-        Ty::Union(members) => members.iter().collect(),
-        one => vec![one],
-    };
-    let mut absent = false;
-    let mut found: Option<&Position> = None;
-    for member in members {
-        absent |= is_maybe_absent(Some(member)) || matches!(member, Ty::Absent);
-        match strip_absent(member) {
-            Ty::Absent => {}
-            Ty::Record(Some(position)) if found.is_none_or(|first| crate::types::position::positions_match(first, position) == Some(true)) => found = Some(position),
-            _ => return None,
+    fn gather<'t>(ty: &'t Ty, absent: &mut bool, found: &mut Vec<&'t Position>) -> bool {
+        match ty {
+            Ty::Union(members) => members.iter().all(|member| gather(member, absent, found)),
+            one => {
+                *absent |= is_maybe_absent(Some(one)) || matches!(one, Ty::Absent);
+                match strip_absent(one) {
+                    Ty::Absent => true,
+                    Ty::Union(_) => gather(strip_absent(one), absent, found),
+                    Ty::Record(Some(position)) => {
+                        found.push(position);
+                        true
+                    }
+                    _ => false,
+                }
+            }
         }
     }
-    found.filter(|_| absent).cloned()
+    let mut absent = false;
+    let mut found = Vec::new();
+    if !gather(held, &mut absent, &mut found) || !absent {
+        return None;
+    }
+    let joined = super::unions::join_positions(&found)?.position;
+    Some(match joined {
+        Position::MaybeEmpty(of) => *of,
+        one => one,
+    })
 }
