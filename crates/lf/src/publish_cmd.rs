@@ -116,6 +116,12 @@ fn starting_loading(limit: Duration) -> Loading {
     }
 }
 
+/// The module loaded as publish starts it, with no host to reach, for `modules show <module folder>`, which asks
+/// a folder's file what it states and has no more reason to give it the network than publish has.
+pub fn unreaching_component(bytes: &[u8]) -> Result<ComponentModule, String> {
+    ComponentModule::load_bytes(bytes, starting_loading(MANIFEST_CALL_LIMIT)).map_err(|e| escaped(&e.to_string()))
+}
+
 /// Why asking a module for its manifest failed. Both variants are already safe to print as they are:
 /// every control character, line separator and bidirectional control in them is escaped. They differ in
 /// who chose the words, and what the command may do with them.
@@ -367,8 +373,18 @@ fn too_large(shown_path: &str, size: u64) -> Refusal {
 
 /// The module file's path as a message names it, as `read_module_folder` named it.
 fn file_shown(module: &ModuleFolder) -> String {
-    let component = module.wasm.strip_prefix(&module.folder).unwrap_or(&module.wasm);
-    format!("{}/{}", in_folder(&module.folder), shown(&component.display().to_string()))
+    shown_in(&ComponentAt { folder: &module.folder, wasm: &module.wasm })
+}
+
+fn shown_in(at: &ComponentAt<'_>) -> String {
+    let component = at.wasm.strip_prefix(at.folder).unwrap_or(at.wasm);
+    format!("{}/{}", in_folder(at.folder), shown(&component.display().to_string()))
+}
+
+/// A module file and the folder whose `lf.component` names it.
+pub struct ComponentAt<'a> {
+    pub folder: &'a Path,
+    pub wasm: &'a Path,
 }
 
 /// The module file, read once: these bytes are what starts, what is hashed and what is uploaded.
@@ -376,10 +392,14 @@ fn file_shown(module: &ModuleFolder) -> String {
 /// since: it is opened without following a link there (nor waiting on a pipe), its size is taken
 /// from the open file, and no more than the limit and one byte is read, however much it has grown.
 fn read_module_file(module: &ModuleFolder) -> Result<Vec<u8>, Refusal> {
+    read_component_file(&ComponentAt { folder: &module.folder, wasm: &module.wasm })
+}
+
+pub fn read_component_file(at: &ComponentAt<'_>) -> Result<Vec<u8>, Refusal> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let shown_path = file_shown(module);
-    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&module.wasm);
+    let shown_path = shown_in(at);
+    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(at.wasm);
     let file = match opened {
         Ok(file) => file,
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(cannot_publish(&shown_path, A_LINK)),

@@ -393,6 +393,72 @@ test('a folder with no package.json is refused as the kit\'s own error, in the w
   assert.equal(ran.out, `listen-fire: the kit's own error, not a verdict on the module: ${empty}/package.json cannot be read: it is not there.\n`);
 });
 
+const WEATHER = join(REPO, 'test-modules/weather');
+
+/** `listen-fire modules show <folder>` run from `cwd`, its output and its error output apart. */
+function show(cwd: string, folder: string, args: string[] = []): { code: number; out: string; err: string } {
+  const [bin, argv] = lfCommand(['modules', 'show', folder, ...args]);
+  const ran = spawnSync(bin, argv, { cwd, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+  return { code: ran.status ?? -1, out: ran.stdout, err: ran.stderr };
+}
+
+/** A folder with no lf.yaml in it or above it. */
+function noProject(t: { after(fn: () => void): void }): string {
+  const outside = mkdtempSync(join(tmpdir(), 'lf-show-outside-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  for (let folder = outside; folder !== resolve(folder, '..'); folder = resolve(folder, '..')) {
+    assert.ok(!existsSync(join(folder, 'lf.yaml')), `${folder} holds an lf.yaml`);
+  }
+  return outside;
+}
+
+test("a built module's folder is shown by modules show <folder>, with no project, protocolMinor and all", (t) => {
+  const outside = noProject(t);
+  const folder = join(outside, 'weather');
+  cpSync(WEATHER, folder, { recursive: true, filter: (from) => from === WEATHER || basename(from) !== 'node_modules' });
+  const shown = show(outside, './weather', ['--json']);
+  assert.equal(shown.code, 0, `${shown.out}${shown.err}`);
+  const doc: unknown = JSON.parse(shown.out);
+  assert.ok(typeof doc === 'object' && doc !== null && 'module' in doc && 'protocolMinor' in doc && 'folder' in doc && 'installedAs' in doc, shown.out);
+  assert.equal(doc.module, '@acme/weather');
+  assert.equal(typeof doc.protocolMinor, 'number', shown.out);
+  assert.equal(doc.folder, realpathSync(folder));
+  assert.equal(doc.installedAs, null);
+  const text = show(outside, folder);
+  assert.equal(text.code, 0, `${text.out}${text.err}`);
+  assert.ok(text.out.includes(`from the folder ${realpathSync(folder)}, as its WebAssembly file dist/weather.wasm`), text.out);
+});
+
+test("a module's folder served from its source is shown by modules show <folder>, with no project", (t) => {
+  const outside = noProject(t);
+  const folder = join(outside, 'fixture');
+  const generated = ['node_modules', 'kit-report.json', 'kit-shapes.json'];
+  cpSync(FIXTURE, folder, { recursive: true, filter: (from) => from === FIXTURE || !generated.includes(basename(from)) });
+  symlinkSync(join(FIXTURE, 'node_modules'), join(folder, 'node_modules'));
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  manifest.lf.name = '@acme/kit-fixture';
+  writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
+  const shown = show(outside, folder, ['--json']);
+  assert.equal(shown.code, 0, `${shown.out}${shown.err}`);
+  const doc: unknown = JSON.parse(shown.out);
+  assert.ok(typeof doc === 'object' && doc !== null && 'module' in doc && 'protocolMinor' in doc && 'folder' in doc, shown.out);
+  assert.equal(doc.module, '@acme/kit-fixture');
+  assert.equal(typeof doc.protocolMinor, 'number', shown.out);
+  assert.equal(doc.folder, realpathSync(folder));
+  const text = show(outside, folder);
+  assert.equal(text.code, 0, `${text.out}${text.err}`);
+  assert.ok(text.out.includes(`from the folder ${realpathSync(folder)}, run from its source with Node`), text.out);
+});
+
+test('a folder modules show refuses is refused in the words modules test uses', (t) => {
+  const outside = noProject(t);
+  const shown = show(outside, outside, ['--json']);
+  assert.equal(shown.code, 1, `${shown.out}${shown.err}`);
+  assert.deepEqual(JSON.parse(shown.out), { error: `${outside}/package.json cannot be read: it is not there.` });
+  const tested = kit([], { module: outside });
+  assert.equal(tested.out, `listen-fire: the kit's own error, not a verdict on the module: ${outside}/package.json cannot be read: it is not there.\n`);
+});
+
 const PIPEDRIVE = join(REPO, 'test-modules/pipedrive');
 const PIPEDRIVE_WASM = join(PIPEDRIVE, 'dist/pipedrive.wasm');
 

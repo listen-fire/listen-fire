@@ -155,9 +155,15 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 - `kind` is `package`, with `state` (`not installed`) and `bundled`.
 - A module that comes with the release also has `description`, the first sentence of its package's description.
 
-## `listen-fire modules show <module> --json`
+## `listen-fire modules show <module or module folder> --json`
 
-`{ "module", "kind", "description", "installedAs", "readOnly", "schema": { "source", "why"? }, "collections", "records", "writes", "listens", "credentials", "settings", "plugins", "connectNeeds", "protocolMinor" }`
+`{ "module", "kind", "description", "installedAs", "folder", "readOnly", "schema": { "source", "why"? }, "collections", "records", "writes", "listens", "credentials", "settings", "plugins", "connectNeeds", "protocolMinor" }`
+
+- Give a module's name (`@lf/airtable`) inside a project. Give a module's folder (`./weather`) anywhere: no project is needed, and the module can have any name. A word that names a module the project here has, such as `airtable`, shows that module.
+- `module` is the name. For a folder, it is `lf.name` from the folder's `package.json`.
+- `installedAs` is what the project calls the module, or `null` when it is not installed here. It is always `null` for a folder.
+- `folder` is the folder the module was read from, as a whole path, or `null` for a module given by name.
+- It exits 0 when it read the module. It exits 1 and prints `{"error"}` when it could not, for example when the folder has no `package.json` or its module file is not built. A refused folder gets the words `modules test` uses.
 
 - `kind` is `adapter`, `plugin` or `<slot> slot`.
 - `schema.source` is one of:

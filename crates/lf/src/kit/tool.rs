@@ -34,6 +34,12 @@ pub struct Place {
     pub dir: PathBuf,
 }
 
+/// The module every command a tool runs finds in its folder. The folder is whole: the commands work in a project of their own.
+pub struct UnderTest<'a> {
+    pub module: &'a str,
+    pub folder: &'a std::path::Path,
+}
+
 pub struct Ran {
     pub code: i32,
     pub out: String,
@@ -101,17 +107,25 @@ fn piped<T>(pipe: Option<T>, what: &str) -> Result<T, Stop> {
 impl Tool {
     /// This same binary, in a new empty folder that is removed when the tool is dropped.
     pub fn in_temp_project(facts: &Facts) -> Result<Tool, Stop> {
+        Tool::in_temp_project_for(UnderTest { module: &facts.module, folder: &facts.folder })
+    }
+
+    /// `in_temp_project`, for a module whose facts are not read: `modules show <module folder>` asks only what it states.
+    pub fn in_temp_project_for(under: UnderTest<'_>) -> Result<Tool, Stop> {
         let exe = std::env::current_exe().map_err(|e| Stop::Kit(format!("cannot find this listen-fire: {e}")))?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let dir = std::env::temp_dir().join(format!("lf-kit-{}-{stamp}", std::process::id()));
         private_folder(&dir).map_err(Stop::Kit)?;
-        Ok(Tool::at(Place { exe, dir }, facts))
+        Ok(Tool::placed(Place { exe, dir }, under))
+    }
+
+    pub(super) fn at(place: Place, facts: &Facts) -> Tool {
+        Tool::placed(place, UnderTest { module: &facts.module, folder: &facts.folder })
     }
 
     /// Every command it runs finds the module in its folder by the module's own name, wherever the folder is.
-    /// `facts.folder` is whole already: the commands work in a project of their own.
-    pub(super) fn at(place: Place, facts: &Facts) -> Tool {
-        Tool { exe: place.exe, dir: place.dir, withholding: false, module_under_test: format!("{}={}", facts.module, facts.folder.display()) }
+    fn placed(place: Place, under: UnderTest<'_>) -> Tool {
+        Tool { exe: place.exe, dir: place.dir, withholding: false, module_under_test: format!("{}={}", under.module, under.folder.display()) }
     }
 
     /// Only a command in this project finds the module there, so the values mean nothing to a person's own commands.
@@ -157,7 +171,7 @@ impl Tool {
     }
 
     /// `init`, and the secrets file every later command is pointed at.
-    async fn init(&self) -> Result<(), Stop> {
+    pub(crate) async fn init(&self) -> Result<(), Stop> {
         self.must(&["init"], &[]).await?;
         let _ = std::fs::remove_file(self.dir.join("movements/hello.mvt"));
         let secrets = self.secrets_file();

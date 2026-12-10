@@ -818,6 +818,14 @@ fn inbound_url(base: &str, running: &RunningExternal, credentials: &Credentials)
     Some(url.to_string())
 }
 
+/// A component listen-fire was handed already loaded, started with no project around it and no credential,
+/// to be asked what it states (`modules show <module folder>`).
+#[cfg(feature = "wasm")]
+pub async fn start_component_alone(external: &External, component: Rc<ComponentModule>) -> Result<RunningExternal, String> {
+    let starting = Starting { external, reach: Reach::Component(component), package: Package::in_dir(&external.dir) };
+    start_external(starting, &Vec::new(), crate::check::LOCAL_TENANT).await
+}
+
 /// An external about to start: how it is reached, and the package a refusal of its protocol names.
 struct Starting<'e> {
     external: &'e External,
@@ -1434,7 +1442,13 @@ pub const KIT_PROJECT_ENV: &str = "LF_KIT_PROJECT";
 /// kit's own project and `module` that module, else the built-in module's
 /// folder (`release_module`).
 pub fn bundled_module(project_root: &Path, module: &str) -> Option<String> {
-    KitTold::from_env().and_then(|told| told.folder_of(project_root, module)).or_else(|| release_module(module))
+    kit_module_folder(project_root, module).or_else(|| release_module(module))
+}
+
+/// The folder of the module `modules test` or `modules show` is reading, for a command in the
+/// project the kit made for it and `module` that module; None anywhere else.
+pub fn kit_module_folder(project_root: &Path, module: &str) -> Option<String> {
+    KitTold::from_env().and_then(|told| told.folder_of(project_root, module))
 }
 
 /// What `modules test` told the command it started.

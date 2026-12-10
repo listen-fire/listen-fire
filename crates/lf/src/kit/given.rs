@@ -1,5 +1,4 @@
-//! What `listen-fire modules test` was given: an argument that starts with `@` is a
-//! module's name, and any other argument is the module's folder.
+//! What `listen-fire modules test` was given (crate::module_argument): a module's name, or its folder.
 
 use std::path::Path;
 
@@ -8,18 +7,7 @@ use serde_json::Value;
 use super::facts::{facts_in, facts_of, Declared, Facts};
 use super::Stop;
 use crate::installed::escaped;
-use crate::publish_cmd::{component_file, read_named_folder, NamedFolder};
-
-#[derive(Debug, PartialEq)]
-pub enum Given<'a> {
-    /// A module that comes with this listen-fire, which the gate and the bundled modules' own tests name.
-    Name(&'a str),
-    Folder(&'a Path),
-}
-
-pub fn given(argument: &str) -> Given<'_> {
-    if argument.starts_with('@') { Given::Name(argument) } else { Given::Folder(Path::new(argument)) }
-}
+use crate::module_argument::{given, module_in_folder, unresolved, FolderModule, Given};
 
 /// The module's facts. An argument the kit cannot test is a wrong use of it, so its refusal is the kit's own error;
 /// facts that are not valid are the module's failure, as they are for a module tested by name.
@@ -28,38 +16,19 @@ pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
         Given::Name(name) => {
             let folder = crate::externals::release_module(name).ok_or_else(|| Stop::Kit(no_such_module(name)))?;
             // The commands the kit runs work in a project of their own, so they are told the folder whole.
-            let whole = std::path::absolute(&folder).map_err(|e| unresolved(Path::new(&folder), &e))?;
+            let whole = std::path::absolute(&folder).map_err(|e| Stop::Kit(unresolved(Path::new(&folder), &e)))?;
             Ok(facts_in(name, &whole)?)
         }
-        Given::Folder(folder) => facts_in_folder(folder),
+        Given::Folder(folder) => {
+            // The kit runs the file publish would send; a module that declares none is served from its source, as a bundled one is.
+            let FolderModule { name, package, folder: whole, component: _ } = module_in_folder(folder).map_err(Stop::Kit)?;
+            Ok(facts_of(Declared { module: &name, folder: &whole, package: &Value::Object(package) })?)
+        }
     }
 }
 
 fn no_such_module(name: &str) -> String {
     format!("{} is read as a module's name, since it starts with @. No module of that name comes with this listen-fire. To test a module in a folder, give the folder. A folder whose path starts with @ is given with ./ in front.", escaped(name))
-}
-
-fn unresolved(folder: &Path, e: &std::io::Error) -> Stop {
-    Stop::Kit(format!("cannot tell where {} is: {e}", escaped(&folder.display().to_string())))
-}
-
-/// Read by `modules publish`'s rules, so a folder the kit takes is one publish takes, but for its version: a module is tested before it is given one.
-fn facts_in_folder(folder: &Path) -> Result<Facts, Stop> {
-    let shown = escaped(&folder.display().to_string());
-    if !folder.exists() {
-        return Err(Stop::Kit(format!("there is no folder at {shown}. Give the folder that holds the module's package.json.")));
-    }
-    if !folder.is_dir() {
-        return Err(Stop::Kit(format!("{shown} is not a folder. Give the folder that holds the module's package.json.")));
-    }
-    let NamedFolder { package, name } = read_named_folder(folder).map_err(|refusal| Stop::Kit(refusal.message))?;
-    // The kit runs the file publish would send; a module that declares none is served from its source, as a bundled one is.
-    if let Some(component) = package.get("lf").and_then(|lf| lf.get("component")).and_then(Value::as_str) {
-        component_file(folder, component).map_err(|refusal| Stop::Kit(refusal.message))?;
-    }
-    // The commands the kit runs work in a project of their own, so they are told the folder whole. A link on the way to the folder is the person's own.
-    let whole = folder.canonicalize().map_err(|e| unresolved(folder, &e))?;
-    Ok(facts_of(Declared { module: &name, folder: &whole, package: &Value::Object(package) })?)
 }
 
 #[cfg(test)]
@@ -98,15 +67,6 @@ mod tests {
             Err(Stop::Module(why)) => panic!("the module's failure, not the kit's own error: {why}"),
             Ok(facts) => panic!("{argument} was taken, as {}", facts.module),
         }
-    }
-
-    #[test]
-    fn an_argument_that_starts_with_at_is_a_name_and_any_other_is_a_folder() {
-        assert_eq!(given("@lf/airtable"), Given::Name("@lf/airtable"));
-        assert_eq!(given("@acme/weather"), Given::Name("@acme/weather"));
-        assert_eq!(given("./weather"), Given::Folder(Path::new("./weather")));
-        assert_eq!(given("weather"), Given::Folder(Path::new("weather")));
-        assert_eq!(given("/work/@acme/weather"), Given::Folder(Path::new("/work/@acme/weather")));
     }
 
     #[test]
