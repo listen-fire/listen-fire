@@ -175,3 +175,47 @@ fn either_call_on_the_other_kind_is_a_misuse_inside_the_brackets() {
     let found = diagnostics("List.includes(m.Subject, \"u\")");
     assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_BUILTIN_ARG_TYPE", "`List.includes` takes a list; text holds text by `Text.includes(t, v)`")]);
 }
+
+/// In a hop with an alias a name written bare is a variable, a value like
+/// any other: a list the movement holds tested for it is one tree however
+/// it is spelled, so the fix is safe. In a hop with no alias the bare name
+/// may be the record's field, which the lowering keeps on the left of
+/// `in`: there the call is not the tree `CONTAINS` built, and the fix
+/// waits for `--all`.
+#[test]
+fn a_bare_name_in_a_hop_with_an_alias_is_a_value() {
+    let old = "ls CONTAINS s";
+    let (_, fix, safe) = retired(old);
+    let new = "List.includes(ls, s)";
+    assert_eq!(fix.as_deref(), Some(new));
+    assert!(safe, "{old}");
+    assert_eq!(lowered(new), lowered(old));
+    assert_eq!(lowered("s IN ls"), lowered(old));
+    assert_eq!(diagnostics(new), vec![]);
+    let unaliased = |where_: &str| source(where_).replace("[m:Messages", "[:Messages");
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let found: Vec<Diagnostic> = check_source(&unaliased(old), &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].fix.as_ref().unwrap()["edits"][0]["text"], new);
+    assert_eq!(found[0].fix.as_ref().unwrap().get("safe"), None, "{found:#?}");
+}
+
+/// On a source whose edges carry properties of their own, one read bare in
+/// a hop with an alias is not taken for the edge's: it draws the walk
+/// field finding, as any bare name no variable binds does. The edge's
+/// property is read `edge.Role`, a value that reads nothing off the record,
+/// so its membership is `contains`, the list on the left (the engine's to
+/// test, which reads `edge.Role` off the edge first).
+#[test]
+fn an_edge_property_is_read_through_edge_not_bare() {
+    let catalog = CatalogSnapshot::load(&CATALOG.replace(r#""writableRoots":{}"#, r#""writableRoots":{},"edgesCarryProperties":true"#)).unwrap();
+    let options = || CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let errors = |where_: &str| -> Vec<Diagnostic> { check_source(&source(where_), &catalog, options()).unwrap().into_iter().filter(|d| d.is_error()).collect() };
+    let bare = errors("Role IN [\"a\", \"b\"]");
+    assert!(bare.iter().any(|d| d.message.starts_with("a walk's field is read through the hop's alias: `m.Role`")), "{bare:#?}");
+    assert_eq!(errors("List.includes([\"a\", \"b\"], edge.Role)"), vec![]);
+    let tree = lowered("edge.Role IN [\"a\", \"b\"]");
+    let where_ = &tree["steps"][0]["expressionFilter"];
+    assert_eq!((&where_["op"], &where_["left"]["type"], &where_["right"]["type"]), (&serde_json::json!("contains"), &serde_json::json!("list"), &serde_json::json!("edge_property")), "{tree}");
+}

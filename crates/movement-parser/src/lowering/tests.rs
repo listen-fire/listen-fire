@@ -844,16 +844,29 @@ fn a_value_that_reads_nothing_off_the_record_is_contains_whatever_the_list() {
     assert_eq!(earlier["op"], "contains", "{earlier}");
     assert_eq!(earlier["left"]["aliasRoot"], "y", "{earlier}");
     assert_eq!(later("List.includes(y.Labels, \"u\")"), earlier);
-    // A field of the record on the left, bare or read on through: `in`. So
-    // is a name written bare against a list that reads nothing off the
-    // record: the engine reads it as the record's field where no variable of
-    // that name is bound.
-    for kept in ["x.Stage IN [\"a\", \"b\"]", "x.Meta.Stage IN [\"a\", \"b\"]", "x.Stage IN outer", "x.Stage IN y.Stages", "Stage IN [\"a\", \"b\"]"] {
+    // A field of the record on the left, bare or read on through: `in`.
+    for kept in ["x.Stage IN [\"a\", \"b\"]", "x.Meta.Stage IN [\"a\", \"b\"]", "x.Stage IN outer", "x.Stage IN y.Stages"] {
         let tree = later(kept);
         assert_eq!(tree["op"], "in", "{kept}: {tree}");
     }
-    // A name written bare held by the record's list field is the value.
+    // In a hop with an alias a name written bare is a variable (a field
+    // written bare there is refused): a value like any other, whatever
+    // holds it.
     assert_eq!(later("s IN x.Labels"), later("x.Labels CONTAINS s"));
+    for (old, list) in [("Stage IN [\"a\", \"b\"]", "[\"a\", \"b\"]"), ("s IN labels", "labels"), ("s IN y.Labels", "y.Labels")] {
+        let tree = later(old);
+        assert_eq!(tree["op"], "contains", "{old}: {tree}");
+        assert_eq!(tree["left"], later(&format!("{list} == 0"))["left"], "{old}: {tree}");
+        assert_eq!(later(&format!("List.includes({list}, {})", old.split_once(" IN ").unwrap().0)), tree, "{old}");
+    }
+    // In a hop with no alias a bare name may be the record's field (the
+    // spelling the walk field fix rewrites to `d.Stage`): `in`, the name on
+    // the left, as its fix lowers.
+    let bare = hop_where("crm-[:Companies WHERE Stage IN [\"a\", \"b\"]]->");
+    assert_eq!((&bare["op"], &bare["left"]["propertyTypeId"]), (&json!("in"), &json!("Stage")), "{bare}");
+    let fixed = hop_where("crm-[c:Companies WHERE c.Stage IN [\"a\", \"b\"]]->");
+    assert_eq!(fixed["op"], "in", "{fixed}");
+    assert_eq!(fixed["right"], bare["right"], "{fixed}");
     // Outside brackets nothing changes.
     assert_eq!(value("msg.kind IN [\"a\", \"b\"]")["op"], "in");
 }

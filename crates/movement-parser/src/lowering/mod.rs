@@ -432,17 +432,20 @@ pub fn reads_own_record(e: &MExpr, own: Option<&str>) -> bool {
 }
 
 /// Whether `value IN list` inside a hop's brackets keeps `in`, the value on
-/// the left: the value reads the record (`reads_own_record`), or it is a
-/// name written bare, which the engine reads as the record's field where no
-/// variable of that name is bound (the spelling before alias reads,
-/// `name IN ["a", "b"]`), against a list that reads nothing off the record.
-/// Any other is built `list contains value` (`membership`).
+/// the left: the value reads the record (`reads_own_record`), or, in a hop
+/// with no alias, it is a name written bare against a list that reads
+/// nothing off the record: there a bare name may be the record's field (the
+/// spelling before alias reads, `Stage IN ["a", "b"]`, whose fix is the
+/// alias read `d.Stage`, which lowers the same). In a hop with an alias a
+/// bare name is a variable (a field written bare there is refused), so it is
+/// a value like any other. Any other is built `list contains value`
+/// (`membership`).
 pub fn keeps_in(value: &MExpr, list: &MExpr, own: Option<&str>) -> bool {
     let mut bare = value;
     while let MExpr::Paren { expr, .. } = bare {
         bare = expr;
     }
-    reads_own_record(value, own) || (matches!(bare, MExpr::Name { field: false, .. }) && !reads_own_record(list, own))
+    reads_own_record(value, own) || (own.is_none() && matches!(bare, MExpr::Name { field: false, .. }) && !reads_own_record(list, own))
 }
 
 /// Whether `e` is a field of the record whose brackets it is in: `d.Stage`
