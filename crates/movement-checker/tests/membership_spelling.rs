@@ -213,9 +213,32 @@ fn an_edge_property_is_read_through_edge_not_bare() {
     let options = || CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
     let errors = |where_: &str| -> Vec<Diagnostic> { check_source(&source(where_), &catalog, options()).unwrap().into_iter().filter(|d| d.is_error()).collect() };
     let bare = errors("Role IN [\"a\", \"b\"]");
-    assert!(bare.iter().any(|d| d.message.starts_with("a walk's field is read through the hop's alias: `m.Role`")), "{bare:#?}");
+    assert_eq!(bare.len(), 1, "{bare:#?}");
+    assert!(bare[0].message.starts_with("a walk's field is read through the hop's alias: `m.Role`"), "{bare:#?}");
     assert_eq!(errors("List.includes([\"a\", \"b\"], edge.Role)"), vec![]);
     let tree = lowered("edge.Role IN [\"a\", \"b\"]");
     let where_ = &tree["steps"][0]["expressionFilter"];
     assert_eq!((&where_["op"], &where_["left"]["type"], &where_["right"]["type"]), (&serde_json::json!("contains"), &serde_json::json!("list"), &serde_json::json!("edge_property")), "{tree}");
+}
+
+/// A field written bare on the left of `IN`, in a hop with no alias: the
+/// walk field finding is the one diagnostic (its fix the alias read, after
+/// which the test is the shape `IN` keeps). The retired `IN` finding is
+/// not drawn beside it, whose fix would overlap. So with an alias, and
+/// with the field written bare on either side of a `CONTAINS`.
+#[test]
+fn a_field_written_bare_in_a_membership_draws_only_the_walk_field_finding() {
+    let unaliased = |where_: &str| source(where_).replace("[m:Messages", "[:Messages");
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let errors = |text: &str| -> Vec<Diagnostic> {
+        let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+        check_source(text, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).collect()
+    };
+    for text in [unaliased("Subject IN [\"Won\", \"Lost\"]"), source("Subject IN [\"Won\", \"Lost\"]"), unaliased("Labels CONTAINS \"u\""), unaliased("ls CONTAINS Subject")] {
+        let found = errors(&text);
+        assert_eq!(found.len(), 1, "{text}: {found:#?}");
+        assert!(found[0].message.starts_with("a walk's field is read through the hop's alias"), "{text}: {found:#?}");
+    }
+    // A name the scope binds is a variable: the retirement stands.
+    assert_eq!(errors(&unaliased("s IN [\"Won\", \"Lost\"]")).iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["the retired spelling `IN` is written `List.includes(xs, v)` for a list"]);
 }

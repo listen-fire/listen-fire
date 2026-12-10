@@ -67,6 +67,11 @@ pub enum Found {
     /// the parser's finding at `at` is withdrawn, so the call draws one
     /// diagnostic.
     Withdrawn,
+    /// A retired membership test inside walk brackets an operand of which is
+    /// a field written bare: the walk field finding (its fix the alias read)
+    /// is the one diagnostic, so the parser's finding at `at` is withdrawn.
+    /// Once that fix is applied the test is judged again as written then.
+    Covered,
     /// A current-spelling call in a shape this release refuses, which the
     /// parser reads as written (MOV_V5_SPELLING).
     OldShape,
@@ -292,6 +297,11 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
 /// A retired fold is judged as it is outside them, the field read off the
 /// hop's record typed as that record's own (`List.sum(o.Scores)`).
 fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+    if let MExpr::Binary { op: BinaryOp::In | BinaryOp::Contains, left, right, at, spelled: Spelled::Operator } = e
+        && [left, right].into_iter().any(|operand| is_bare_field(operand, scope, names))
+    {
+        return Some(TypedSpelling { found: Found::Covered, at: *at, message: String::new(), fix: None, replaces_arity_of: None });
+    }
     if let MExpr::Binary { .. } = e {
         let mut kind_of_operand = |mut operand: &MExpr| {
             while let MExpr::Paren { expr, .. } = operand {
@@ -521,6 +531,17 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
         MExpr::Binary { .. } => membership(e, (Place::Outside, None), (src, names), &mut |operand| kind_of(operand, Reading::Value, false)),
         _ => None,
     }
+}
+
+/// A name written bare inside walk brackets that the walk field finding
+/// takes for a field (`walk_fields`' `is_field`): no alias, no `edge`, no
+/// name the scope binds.
+fn is_bare_field(mut operand: &MExpr, scope: &WalkScope, names: &Names<'_>) -> bool {
+    while let MExpr::Paren { expr, .. } = operand {
+        operand = expr;
+    }
+    let MExpr::Name { name, field: false, .. } = operand else { return false };
+    scope.alias(&name.text).is_none() && !name.text.eq_ignore_ascii_case("edge") && !(names.bound)(&name.text)
 }
 
 /// A list holding a value, or text holding text, by what the operand IS:
@@ -1861,6 +1882,9 @@ impl Checker<'_> {
                 Found::Withdrawn => {
                     self.respelled.insert(span_key(&span), Respelled::Withdrawn { tree: place.tree_span() });
                 }
+                Found::Covered => {
+                    self.respelled.insert(span_key(&span), Respelled::Covered);
+                }
                 Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
                 Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
                 Found::ListPart => self.push(Diagnostic { fix, ..Diagnostic::error(codes::TEXT_PART_LIST, f.message, span) }),
@@ -1900,6 +1924,8 @@ pub enum Respelled {
     /// Another rule refuses the call (`Found::Withdrawn`), in the tree at
     /// `tree`: the finding is withdrawn once that rule has said so there.
     Withdrawn { tree: Span },
+    /// The walk field finding covers the test (`Found::Covered`): withdrawn.
+    Covered,
 }
 
 impl Respelled {
@@ -1909,7 +1935,11 @@ impl Respelled {
     /// does not read (a write target's WHERE) keeps the retirement and a
     /// retired call never passes unsaid.
     pub fn withdrawn(&self, reported: &[Diagnostic]) -> bool {
-        let Respelled::Withdrawn { tree } = self else { return false };
+        let tree = match self {
+            Respelled::Withdrawn { tree } => tree,
+            Respelled::Covered => return true,
+            Respelled::Said { .. } => return false,
+        };
         let within = (tree.start.line, tree.start.col)..=(tree.end.line, tree.end.col);
         reported.iter().any(|d| d.code == codes::JSON_OPAQUE && within.contains(&(d.span.start.line, d.span.start.col)))
     }

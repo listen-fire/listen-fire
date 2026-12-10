@@ -664,6 +664,21 @@ mod tests {
         "collections":{"Tables":{"target":"Table"}},"writableRoots":{}}}}
     },"credentials":{},"plugins":{}}"#;
 
+    /// A field written bare on the left of `IN` in a hop with no alias draws
+    /// one finding, the walk field's: its fix names the hop and reads the
+    /// field through it, which is the shape `IN` keeps, clean in one pass.
+    #[test]
+    fn a_bare_field_in_an_unaliased_hop_is_read_through_an_alias_and_keeps_in() {
+        let catalog = CatalogSnapshot::load(STORE).unwrap();
+        let source = "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[:Tables WHERE Name IN [\"Won\", \"Lost\"]]->)\n}\n";
+        let found: Vec<Diagnostic> = check_text(source, &catalog, Some("0.16.5")).into_iter().filter(stands).collect();
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let upgraded = upgrade_source(source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source.replace("[:Tables WHERE Name", "[t:Tables WHERE t.Name"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(rounds(source, &catalog, false), 1);
+    }
+
     /// `lazy` is replaced by hand: even `--all` rewrites none of it, and each
     /// stands, holding the pin (`pin_step`).
     #[test]
