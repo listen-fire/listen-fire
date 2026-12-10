@@ -473,6 +473,7 @@ reads every declaration from it, the listen declarations included.
 - Fields and references pass through with whatever extra keys you declare.
   On a reference Listen-Fire reads:
   - `readable` — defaults to true; `false` marks a write-only edge;
+  - `cardinality` and `neverEmpty` — how many records the edge holds off one record: `"many"` any number, `"one"` one or none, `"one"` with `"neverEmpty": true` exactly one. `neverEmpty` beside `"many"` is refused, saying why. A host that does not read it treats the edge as many;
   - `writable` — only an explicit `true` allows creating along the edge;
     absent means read-only;
   - `listenable`, `cursor`, `identity`, `version` (see
