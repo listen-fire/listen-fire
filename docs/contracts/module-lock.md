@@ -198,7 +198,7 @@ interface LockedModule {
   - A number is written in decimal digits.
   - The text ends with one `\n` after the closing `}`.
   - A file that differs only by `\r\n` line endings counts as the same text. `install --frozen` refuses a lock file whose text differs in any other way (`LOCK_WOULD_CHANGE`). `install` without `--frozen` rewrites it.
-- **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So any new field there ships with a new `lockVersion`.
+- **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So once a release has read `lf.lock`, any new field there ships with a new `lockVersion`. No release has read it yet.
 - **Fields inside `manifest` are kept whole.** A reader ignores those it does not know, except that their numbers must be whole numbers, and a rewrite keeps them.
 - **`digest`** lets an install fetch exactly what was locked, even if a tag has since moved.
 - **`listed`** is `true` when `add` found the module by name in the modules list. `update` then reads the module's entry in the list again, and takes only a version the list records, with the checksum the list records for it. A writer writes the field only when it is `true`. A reader reads `false` as it reads an absent field. `install`, `check` and `run` never read the list.
@@ -304,4 +304,4 @@ A module's allowed hosts are its manifest's `reaches`, plus whatever the host's 
 - **Version 1:** first version (0.16.x, the release that ships `listen-fire add`).
 - **Version 1, next release:** the rules a second reader needs, written down; no lock file changes meaning.
 - **Version 1, the release that ships `listen-fire modules publish`:** a registry entry may carry the annotation `org.opencontainers.image.source`, and a writer's config blob and JSON texts follow [What a writer writes](#what-a-writer-writes). A reader reads every entry as it did, and `lockVersion` stays 1.
-- **Version 1, the release that ships the modules list:** a lock entry may carry `listed`. No release before it reads `lf.lock`, so `lockVersion` stays 1.
+- **Version 1, the release that ships the modules list:** a lock entry may carry `listed`. `lockVersion` stays 1, as the rule for a field a reader does not know allows.

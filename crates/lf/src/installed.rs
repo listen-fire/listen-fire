@@ -233,7 +233,7 @@ pub fn unreadable(what: impl fmt::Display) -> Refusal {
 }
 
 /// A field this release does not know is refused rather than ignored: the next write would drop it.
-/// So a new field ships with a new `lockVersion`. Fields inside `manifest` are kept whole instead.
+/// When a new field needs a new `lockVersion`: docs/contracts/module-lock.md. Fields inside `manifest` are kept whole instead.
 const LOCK_FIELDS: &[&str] = &["lockVersion", "modules"];
 const ENTRY_FIELDS: &[&str] = &["checksum", "digest", "listed", "manifest", "range", "source", "version"];
 

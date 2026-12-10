@@ -233,7 +233,7 @@ fn entry_invalid(at: &EntryAt<'_>, why: String) -> Refusal {
 fn unreachable(at: &EntryAt<'_>, why: String) -> Refusal {
     let after = match at.purpose {
         Purpose::Adding => "Nothing was added. To add a module without the list, give its address: listen-fire add <registry>/<path>.".to_string(),
-        purpose @ Purpose::Updating { .. } => purpose.outcome(at.name),
+        purpose @ Purpose::Updating { .. } => format!("{} Try again later.", purpose.outcome(at.name)),
     };
     Refusal { code: "MODULES_LIST_UNREACHABLE", message: format!("The modules list could not be read at {}: {why}. {after}", shown(at.url)) }
 }
@@ -284,7 +284,10 @@ fn answered(at: &EntryAt<'_>, answer: Answered<'_>) -> Refusal {
                     "{name} is not in the modules list ({}). If you know where it is published, add it by its address: listen-fire add <registry>/<path>. To get a module listed, see {HOW_TO_GET_LISTED}.",
                     shown(url)
                 ),
-                Purpose::Updating { held } => format!("{name} is no longer in the modules list ({}). It was not updated. The project keeps running {held}.", shown(url)),
+                Purpose::Updating { held } => format!(
+                    "{name} is no longer in the modules list ({}). It was not updated. The project keeps running {held}. To keep that version, do nothing. To stop using it, run listen-fire remove {name}.",
+                    shown(url)
+                ),
             },
         },
         300..=399 => unreachable(
@@ -468,11 +471,11 @@ mod tests {
         let at = EntryAt { name: "@acme/weather", url: URL, purpose: Purpose::Updating { held: "1.0.0" } };
         assert_eq!(
             answered(&at, Answered { status: 404, location: None }).message,
-            format!("@acme/weather is no longer in the modules list ({URL}). It was not updated. The project keeps running 1.0.0.")
+            format!("@acme/weather is no longer in the modules list ({URL}). It was not updated. The project keeps running 1.0.0. To keep that version, do nothing. To stop using it, run listen-fire remove @acme/weather.")
         );
         assert_eq!(
             answered(&at, Answered { status: 500, location: None }).message,
-            format!("The modules list could not be read at {URL}: it answered HTTP 500. @acme/weather was not updated. The project keeps running 1.0.0.")
+            format!("The modules list could not be read at {URL}: it answered HTTP 500. @acme/weather was not updated. The project keeps running 1.0.0. Try again later.")
         );
     }
 
@@ -534,6 +537,6 @@ mod tests {
         assert!(with_location.message.contains("(https://evil.example/\\u{1b}[2K)") && !with_location.message.contains('\u{1b}'), "{}", with_location.message);
         let broken = said(500, None, Purpose::Updating { held: "1.2.0" });
         assert_eq!(broken.code, "MODULES_LIST_UNREACHABLE");
-        assert_eq!(broken.message, format!("The modules list could not be read at {URL}: it answered HTTP 500. @acme/weather was not updated. The project keeps running 1.2.0."));
+        assert_eq!(broken.message, format!("The modules list could not be read at {URL}: it answered HTTP 500. @acme/weather was not updated. The project keeps running 1.2.0. Try again later."));
     }
 }

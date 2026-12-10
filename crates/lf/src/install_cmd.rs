@@ -56,8 +56,15 @@ impl Found {
     }
 }
 
+/// The list's entry a module's hosts are checked against, and why.
+struct HostCheck<'a> {
+    listing: &'a Listing,
+    purpose: Purpose<'a>,
+}
+
 /// A listed module may send requests only to the hosts its entry in the modules list allows, with or without `--yes`.
-fn host_check(manifest: &ModuleManifest, listing: &Listing, purpose: Purpose<'_>) -> Result<(), Refusal> {
+fn host_check(manifest: &ModuleManifest, check: HostCheck<'_>) -> Result<(), Refusal> {
+    let HostCheck { listing, purpose } = check;
     let outside = unlisted(reaches_of(&manifest.runs), listing);
     if outside.is_empty() {
         return Ok(());
@@ -118,7 +125,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     })?;
     check_entry(&entry, EntryCheck { at: &at, name: asked_name.as_deref(), version: &version })?;
     if let Some(listing) = found.listed() {
-        host_check(&entry.manifest, listing, Purpose::Adding)?;
+        host_check(&entry.manifest, HostCheck { listing, purpose: Purpose::Adding })?;
     }
     let locked = locked_from(&entry, Pinning { at: &at, range: asked.range.clone().unwrap_or_else(|| range_of(&picked)), listed: listed_version.is_some() })?;
     let name = entry.manifest.name.clone();
@@ -441,7 +448,7 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
     })?;
     check_entry(&entry, EntryCheck { at, name: Some(name), version: &version })?;
     if let Some((listing, _)) = &listed {
-        host_check(&entry.manifest, listing, purpose)?;
+        host_check(&entry.manifest, HostCheck { listing, purpose })?;
     }
     let held_manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
     let known = reaches_of(&held_manifest.runs);

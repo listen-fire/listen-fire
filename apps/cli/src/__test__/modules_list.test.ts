@@ -401,7 +401,7 @@ test('update of a listed module with the list down changes nothing and says why'
   assert.equal(updated.code, 1, updated.out);
   assert.ok(
     updated.out.includes(`The modules list could not be read at ${at.list.base}/${NAME}.json: `) &&
-      updated.out.includes(`. ${NAME} was not updated. The project keeps running 1.0.0. (MODULES_LIST_UNREACHABLE)`),
+      updated.out.includes(`. ${NAME} was not updated. The project keeps running 1.0.0. Try again later. (MODULES_LIST_UNREACHABLE)`),
     updated.out,
   );
   assert.match(updated.out, /^@acme\/other: 1\.0\.0 to 1\.0\.1$/m);
@@ -417,7 +417,12 @@ test('update of a module whose entry is gone, or names another address, is refus
   at.list.remove(NAME);
   const gone = await run(at, 'update');
   assert.equal(gone.code, 1, gone.out);
-  assert.ok(gone.out.includes(`${NAME} is no longer in the modules list (${at.list.base}/${NAME}.json). It was not updated. The project keeps running 1.0.0. (MODULE_NOT_LISTED)`), gone.out);
+  assert.ok(
+    gone.out.includes(
+      `${NAME} is no longer in the modules list (${at.list.base}/${NAME}.json). It was not updated. The project keeps running 1.0.0. To keep that version, do nothing. To stop using it, run listen-fire remove ${NAME}. (MODULE_NOT_LISTED)`,
+    ),
+    gone.out,
+  );
   assert.deepEqual(projectFiles(at.dir), before);
   assert.equal((await run(at, 'check')).code, 0);
   const moved = `${at.registry.address}/acme/weather`;
