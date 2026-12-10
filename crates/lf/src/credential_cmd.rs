@@ -351,7 +351,7 @@ fn user_name() -> String {
 pub const COMMANDS: &[&str] = &["connect", "credential", "completion", "modules"];
 
 pub const USAGE: &str = "  listen-fire modules [--json]                  the modules this listen-fire can install (the bundled @lf/* ones, each with a line on what it is) and the ones this project has
-  listen-fire modules show <module or module folder> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so); give a folder to read a module you are writing, with no project
+  listen-fire modules show <module or module folder> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so); give a path to a folder (./weather) to read a module you are writing, with no project; showing a module that runs from its source starts that module with Node on this machine, as modules test does
   listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
   listen-fire modules publish <module folder> [--to <registry address>] [--dry-run] [--json]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
@@ -452,26 +452,52 @@ pub async fn dispatch(argv: &[String]) -> Option<Result<i32, String>> {
     Some(run(argv).await)
 }
 
-fn project_at(line: &Line) -> Result<Project, String> {
-    let dir = match &line.dir {
-        Some(dir) => dir.clone(),
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    load_project(&dir)
+/// Where the command looks for its project: `--dir`, or the folder it runs in.
+fn project_dir(line: &Line) -> Result<std::path::PathBuf, String> {
+    match &line.dir {
+        Some(dir) => Ok(dir.clone()),
+        None => std::env::current_dir().map_err(|e| e.to_string()),
+    }
 }
 
-/// The project `modules show <module folder>` is given in, when there is one: it has no need of one, but a
-/// word the project has a module by still shows that module. A project that is there but does not load is an error.
+fn project_at(line: &Line) -> Result<Project, String> {
+    load_project(&project_dir(line)?)
+}
+
+/// The project the command runs in, or None when no `lf.yaml` is in the folder or above it. A project that is there but does not load is an error.
 fn project_here(line: &Line) -> Result<Option<Project>, String> {
-    let dir = match &line.dir {
-        Some(dir) => dir.clone(),
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    let whole = std::path::absolute(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if !whole.ancestors().any(|folder| folder.join(crate::project::PROJECT_FILE).exists()) {
-        return Ok(None);
+    let dir = project_dir(line)?;
+    match crate::project::project_root_above(&dir)? {
+        Some(_) => load_project(&dir).map(Some),
+        None => Ok(None),
     }
-    load_project(&dir).map(Some)
+}
+
+/// `modules show <argument>`: a name needs a project, a path never looks for one, and a bare word is a
+/// module of the project when it has one by that word and a folder of that name otherwise.
+async fn show_module(line: &Line, rest: &[String]) -> Result<i32, String> {
+    use crate::modules::Showing;
+    let argument = &rest[1];
+    match crate::modules::showing(argument) {
+        Showing::Name(_) => {
+            let project = project_here(line)?.ok_or_else(|| format!("{}. A module's folder is given as a path, such as ./weather, and needs no project.", crate::project::no_project()))?;
+            crate::modules::run(&project, rest, line.json).await
+        }
+        Showing::Path(folder) => crate::modules::show_folder(folder, line.json).await,
+        Showing::Word(word) => {
+            let project = project_here(line)?;
+            if let Some(project) = &project
+                && crate::modules::known_here(project, word)?
+            {
+                return crate::modules::run(project, rest, line.json).await;
+            }
+            let folder = std::path::Path::new(word);
+            if !folder.exists() {
+                return Err(crate::modules::unknown_word(word, project.is_some()));
+            }
+            crate::modules::show_folder(folder, line.json).await
+        }
+    }
 }
 
 async fn run(argv: &[String]) -> Result<i32, String> {
@@ -504,21 +530,7 @@ async fn run(argv: &[String]) -> Result<i32, String> {
             let publishing = crate::publish_cmd::Publishing { folder: std::path::Path::new(folder), to: line.to.as_deref(), dry_run: line.dry_run, json: line.json, out: &mut out };
             crate::publish_cmd::publish(publishing).await
         }
-        "modules" if rest.first().map(String::as_str) == Some("show") && rest.len() == 2 => {
-            let argument = &rest[1];
-            let project = match crate::module_argument::given(argument) {
-                crate::module_argument::Given::Name(_) => Some(project_at(&line)?),
-                crate::module_argument::Given::Folder(_) => project_here(&line)?,
-            };
-            let known = match &project {
-                Some(project) => crate::modules::known_here(project, argument)?,
-                None => false,
-            };
-            match crate::modules::showing(argument, known) {
-                crate::module_argument::Given::Name(_) => crate::modules::run(&project.map_or_else(|| project_at(&line), Ok)?, rest, line.json).await,
-                crate::module_argument::Given::Folder(folder) => crate::modules::show_folder(folder, line.json).await,
-            }
-        }
+        "modules" if rest.first().map(String::as_str) == Some("show") && rest.len() == 2 => show_module(&line, rest).await,
         "modules" => crate::modules::run(&project_at(&line)?, rest, line.json).await,
         "connect" => {
             let project = project_at(&line)?;

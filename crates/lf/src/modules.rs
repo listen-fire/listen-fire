@@ -85,11 +85,14 @@ enum Runs {
 }
 
 impl Origin {
-    /// A folder the kit's project was told of: its `package.json` was read and found sound before the kit was started.
-    fn of_kit_folder(folder: &str) -> Origin {
-        let package = std::fs::read(std::path::Path::new(folder).join("package.json")).ok().and_then(|bytes| Js::parse(&bytes).ok());
-        let component = package.as_ref().and_then(|package| package.get("lf")?.get("component")?.as_str().map(str::to_string));
-        Origin::Folder { folder: folder.into(), runs: component.map_or(Runs::Source, Runs::File) }
+    /// A folder the kit's project was told of. The kit read its `package.json` before it started, but a folder that
+    /// cannot be read now is said so, not shown as a module run from its source.
+    fn of_kit_folder(folder: &str) -> Result<Origin, String> {
+        let file = std::path::Path::new(folder).join("package.json");
+        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let package = Js::parse(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        let component = package.get("lf").and_then(|lf| lf.get("component")).and_then(Js::as_str).map(str::to_string);
+        Ok(Origin::Folder { folder: folder.into(), runs: component.map_or(Runs::Source, Runs::File) })
     }
 }
 
@@ -115,12 +118,28 @@ struct Summary {
     protocol_minor: Option<u64>,
 }
 
-async fn summarize(project: &Project, reference: &str) -> Result<Summary, String> {
+/// What a project holds by a module's name.
+enum Held {
+    /// A module that fills a slot of listen-fire itself.
+    Core(crate::core::CoreModule),
+    /// A module installed in the project's `externals/`.
+    External(External),
+}
+
+fn held(project: &Project, reference: &str) -> Result<Option<Held>, String> {
     let core = crate::core::builtin(reference).cloned().or_else(|| crate::externals::core_modules_in(&project.externals_dir).ok()?.into_iter().find(|m| m.name == reference));
-    if let Some(module) = core {
-        return Ok(core_summary(reference, &module));
+    match core {
+        Some(module) => Ok(Some(Held::Core(module))),
+        None => Ok(find_external(project, reference)?.map(Held::External)),
     }
-    let installed = find_external(project, reference)?;
+}
+
+async fn summarize(project: &Project, reference: &str) -> Result<Summary, String> {
+    let installed = match held(project, reference)? {
+        Some(Held::Core(module)) => return Ok(core_summary(reference, &module)),
+        Some(Held::External(external)) => Some(external),
+        None => None,
+    };
     let (external, scratch) = match &installed {
         Some(external) => (external.clone(), None),
         None => {
@@ -138,10 +157,13 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
         None => Vec::new(),
     };
     let origin = match &installed {
-        Some(external) => Origin::Installed(external.manifest.name.clone()),
-        None => crate::externals::kit_module_folder(&project.root, reference).map_or(Origin::NotInstalled, |folder| Origin::of_kit_folder(&folder)),
+        Some(external) => Ok(Origin::Installed(external.manifest.name.clone())),
+        None => crate::externals::kit_module_folder(&project.root, reference).map_or(Ok(Origin::NotInstalled), |folder| Origin::of_kit_folder(&folder)),
     };
-    let summary = read_module(project, Reading { reference, external: &external, credentials: &credentials, origin }).await;
+    let summary = match origin {
+        Ok(origin) => read_module(project, Reading { reference, external: &external, credentials: &credentials, origin }).await,
+        Err(why) => Err(why),
+    };
     if let Some(scratch) = scratch {
         let _ = std::fs::remove_dir_all(scratch);
         if !state_existed {
@@ -343,16 +365,42 @@ fn needs_of(running: &RunningExternal) -> Vec<String> {
 
 // ── A module's folder ────────────────────────────────────────────────────────
 
-/// What `modules show <argument>` reads: a module's name or folder (crate::module_argument), except
-/// that a word the project here has a module by is that module, as it was before a folder could be shown.
-pub fn showing(argument: &str, known_here: bool) -> crate::module_argument::Given<'_> {
-    if known_here { crate::module_argument::Given::Name(argument) } else { crate::module_argument::given(argument) }
+/// What `modules show <argument>` was given.
+#[derive(Debug, PartialEq)]
+pub enum Showing<'a> {
+    /// Starts with `@`: a module's name.
+    Name(&'a str),
+    /// Holds a path separator, is `.` or `..`, or is absolute: a module's folder, whatever a project holds.
+    Path(&'a std::path::Path),
+    /// Anything else: a module of the project here if it has one by that word (so `modules show airtable`
+    /// works as it did before a folder could be shown), else a folder of that name in the current folder.
+    Word(&'a str),
+}
+
+pub fn showing(argument: &str) -> Showing<'_> {
+    let path = std::path::Path::new(argument);
+    if argument.starts_with('@') {
+        Showing::Name(argument)
+    } else if path.is_absolute() || argument.contains(std::path::is_separator) || argument == "." || argument == ".." {
+        Showing::Path(path)
+    } else {
+        Showing::Word(argument)
+    }
 }
 
 /// Whether `reference` names a module this project has, as `summarize` finds one.
 pub fn known_here(project: &Project, reference: &str) -> Result<bool, String> {
-    let core = crate::externals::core_modules_in(&project.externals_dir)?.into_iter().any(|m| m.name == reference);
-    Ok(core || find_external(project, reference)?.is_some())
+    Ok(held(project, reference)?.is_some())
+}
+
+/// A bare word that is no module of the project (when there is one) and no folder here.
+pub fn unknown_word(word: &str, in_project: bool) -> String {
+    let path = format!("A module's folder is given as a path, such as ./{word}.");
+    if in_project {
+        format!("{word} is not a module of this project and not a folder here. listen-fire modules lists the project's modules. {path}")
+    } else {
+        format!("there is no folder named {word} here. {path}")
+    }
 }
 
 /// `modules show <module folder>`, with no project. A built file is asked what it states as publish asks it,
@@ -361,10 +409,8 @@ pub fn known_here(project: &Project, reference: &str) -> Result<bool, String> {
 #[cfg(feature = "kit")]
 pub async fn show_folder(folder: &std::path::Path, json: bool) -> Result<i32, String> {
     let module = crate::module_argument::module_in_folder(folder)?;
-    if module.component.is_none() {
-        return shown_by_the_kit(&module, json).await;
-    }
-    let summary = folder_summary(&module).await?;
+    let Some(file) = &module.component else { return shown_by_the_kit(&module, json).await };
+    let summary = folder_summary(&module, file).await?;
     println!("{}", if json { summary.to_json() } else { summary.to_text() });
     Ok(0)
 }
@@ -375,9 +421,8 @@ pub async fn show_folder(_: &std::path::Path, _: bool) -> Result<i32, String> {
 }
 
 #[cfg(feature = "kit")]
-async fn folder_summary(module: &crate::module_argument::FolderModule) -> Result<Summary, String> {
+async fn folder_summary(module: &crate::module_argument::FolderModule, file: &std::path::Path) -> Result<Summary, String> {
     use crate::publish_cmd::{read_component_file, unreaching_component, ComponentAt};
-    let Some(file) = &module.component else { return Err(format!("{} names no lf.component", module.name)) };
     let bytes = read_component_file(&ComponentAt { folder: &module.folder, wasm: file }).map_err(|refusal| refusal.message)?;
     let component = std::rc::Rc::new(unreaching_component(&bytes)?);
     let name = crate::connect::external_name_of(&module.name);
@@ -513,10 +558,16 @@ impl Summary {
         }
 
         line(String::new());
-        let needs = if self.needs.is_empty() { String::new() } else { format!(" {}", self.needs.join(" ")) };
-        line(format!("set up: listen-fire connect {} --yes{needs}", self.reference));
-        if !self.credentials.is_empty() {
-            line(format!("then: listen-fire credential add --module {} <name>", self.module_name()));
+        match &self.origin {
+            // `connect` cannot set up a module that no project holds, and a project that lacks it cannot connect it.
+            Origin::Folder { .. } => line("to get it into a project: listen-fire modules publish its folder, then listen-fire add <the address it was published to>".into()),
+            Origin::Installed(_) | Origin::NotInstalled => {
+                let needs = if self.needs.is_empty() { String::new() } else { format!(" {}", self.needs.join(" ")) };
+                line(format!("set up: listen-fire connect {} --yes{needs}", self.reference));
+                if !self.credentials.is_empty() {
+                    line(format!("then: listen-fire credential add --module {} <name>", self.module_name()));
+                }
+            }
         }
         let name = self.module_name();
         match (self.kind.as_str(), self.credentials.is_empty()) {
@@ -583,7 +634,6 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::module_argument::Given;
 
     struct Folder(PathBuf);
 
@@ -615,12 +665,25 @@ mod tests {
     }
 
     #[test]
-    fn show_reads_a_name_as_a_name_and_anything_else_as_a_folder_unless_the_project_here_has_a_module_by_that_name() {
-        assert_eq!(showing("@acme/weather", false), Given::Name("@acme/weather"));
-        assert_eq!(showing("@lf/airtable", true), Given::Name("@lf/airtable"));
-        assert_eq!(showing("weather", false), Given::Folder(Path::new("weather")));
-        assert_eq!(showing("./weather", false), Given::Folder(Path::new("./weather")));
-        assert_eq!(showing("airtable", true), Given::Name("airtable"));
+    fn show_reads_an_at_name_as_a_name_a_path_as_a_folder_and_a_bare_word_as_either() {
+        for name in ["@acme/weather", "@lf/airtable", "@a"] {
+            assert_eq!(showing(name), Showing::Name(name));
+        }
+        for path in ["./weather", "../weather", "modules/weather", "weather/", "/work/weather", "/work/@acme/weather", ".", ".."] {
+            assert_eq!(showing(path), Showing::Path(Path::new(path)));
+        }
+        for word in ["weather", "airtable", "kit-fixture", ".hidden"] {
+            assert_eq!(showing(word), Showing::Word(word));
+        }
+    }
+
+    #[test]
+    fn an_unknown_word_says_what_was_looked_for_in_a_project_and_outside_one() {
+        assert_eq!(
+            unknown_word("nothing", true),
+            "nothing is not a module of this project and not a folder here. listen-fire modules lists the project's modules. A module's folder is given as a path, such as ./nothing."
+        );
+        assert_eq!(unknown_word("nothing", false), "there is no folder named nothing here. A module's folder is given as a path, such as ./nothing.");
     }
 
     #[test]
@@ -653,11 +716,29 @@ mod tests {
     }
 
     #[test]
+    fn a_kit_folder_that_cannot_be_read_fails_with_its_error_and_is_not_shown_as_run_from_source() {
+        let empty = folder_with(None);
+        let why = Origin::of_kit_folder(&empty.display().to_string()).err().expect("no package.json is an error");
+        assert!(why.starts_with(&format!("{}/package.json: ", empty.display())), "{why}");
+        let unparsed = folder_with(Some("{ not json"));
+        assert!(Origin::of_kit_folder(&unparsed.display().to_string()).is_err());
+    }
+
+    #[test]
+    fn the_component_show_loads_may_reach_no_host_not_even_the_one_it_declares() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/weather/dist/weather.wasm");
+        let component = crate::publish_cmd::unreaching_component(&std::fs::read(&file).expect("test-modules/weather is built")).unwrap();
+        let declared: hyper::http::Uri = "https://api.weather.example/cities".parse().unwrap();
+        assert!(!component.may_reach(&declared));
+    }
+
+    #[test]
     fn a_built_module_s_folder_is_shown_from_its_file_with_no_project() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/weather");
         assert!(folder.join("dist/weather.wasm").is_file(), "test-modules/weather is not built. Build it: cd test-modules/weather && corepack pnpm build:component");
         let module = crate::module_argument::module_in_folder(&folder).unwrap();
-        let summary = block_on(folder_summary(&module)).unwrap();
+        let file = module.component.clone().unwrap();
+        let summary = block_on(folder_summary(&module, &file)).unwrap();
         let shown = Js::parse(summary.to_json().as_bytes()).unwrap();
         assert_eq!(shown.get("module").and_then(Js::as_str), Some("@acme/weather"));
         assert_eq!(shown.get("kind").and_then(Js::as_str), Some("adapter"));
@@ -668,5 +749,7 @@ mod tests {
         assert_eq!(shown.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str), Some("module"), "{}", summary.to_json());
         let text = summary.to_text();
         assert!(text.contains(&format!("from the folder {whole}, as its WebAssembly file dist/weather.wasm")), "{text}");
+        assert!(!text.contains("listen-fire connect") && !text.contains("then:"), "{text}");
+        assert!(text.contains("to get it into a project: listen-fire modules publish its folder, then listen-fire add <the address it was published to>"), "{text}");
     }
 }

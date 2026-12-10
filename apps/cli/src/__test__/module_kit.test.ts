@@ -394,6 +394,15 @@ test('a folder with no package.json is refused as the kit\'s own error, in the w
 });
 
 const WEATHER = join(REPO, 'test-modules/weather');
+/** What each module's own manifest states (modules publish prints the same for weather). */
+const WEATHER_PROTOCOL_MINOR = 0;
+const FIXTURE_PROTOCOL_MINOR = 0;
+
+/** A folder's module is in no project, so the lines that set a module up in one would be false for it. */
+function assertNoSetUpLines(text: string): void {
+  assert.ok(!/^set up:|^then:/m.test(text), text);
+  assert.ok(!text.includes('listen-fire connect'), text);
+}
 
 /** `listen-fire modules show <folder>` run from `cwd`, its output and its error output apart. */
 function show(cwd: string, folder: string, args: string[] = []): { code: number; out: string; err: string } {
@@ -421,12 +430,13 @@ test("a built module's folder is shown by modules show <folder>, with no project
   const doc: unknown = JSON.parse(shown.out);
   assert.ok(typeof doc === 'object' && doc !== null && 'module' in doc && 'protocolMinor' in doc && 'folder' in doc && 'installedAs' in doc, shown.out);
   assert.equal(doc.module, '@acme/weather');
-  assert.equal(typeof doc.protocolMinor, 'number', shown.out);
+  assert.equal(doc.protocolMinor, WEATHER_PROTOCOL_MINOR, shown.out);
   assert.equal(doc.folder, realpathSync(folder));
   assert.equal(doc.installedAs, null);
   const text = show(outside, folder);
   assert.equal(text.code, 0, `${text.out}${text.err}`);
   assert.ok(text.out.includes(`from the folder ${realpathSync(folder)}, as its WebAssembly file dist/weather.wasm`), text.out);
+  assertNoSetUpLines(text.out);
 });
 
 test("a module's folder served from its source is shown by modules show <folder>, with no project", (t) => {
@@ -443,11 +453,12 @@ test("a module's folder served from its source is shown by modules show <folder>
   const doc: unknown = JSON.parse(shown.out);
   assert.ok(typeof doc === 'object' && doc !== null && 'module' in doc && 'protocolMinor' in doc && 'folder' in doc, shown.out);
   assert.equal(doc.module, '@acme/kit-fixture');
-  assert.equal(typeof doc.protocolMinor, 'number', shown.out);
+  assert.equal(doc.protocolMinor, FIXTURE_PROTOCOL_MINOR, shown.out);
   assert.equal(doc.folder, realpathSync(folder));
   const text = show(outside, folder);
   assert.equal(text.code, 0, `${text.out}${text.err}`);
   assert.ok(text.out.includes(`from the folder ${realpathSync(folder)}, run from its source with Node`), text.out);
+  assertNoSetUpLines(text.out);
 });
 
 test('a folder modules show refuses is refused in the words modules test uses', (t) => {
@@ -457,6 +468,83 @@ test('a folder modules show refuses is refused in the words modules test uses', 
   assert.deepEqual(JSON.parse(shown.out), { error: `${outside}/package.json cannot be read: it is not there.` });
   const tested = kit([], { module: outside });
   assert.equal(tested.out, `listen-fire: the kit's own error, not a verdict on the module: ${outside}/package.json cannot be read: it is not there.\n`);
+});
+
+/** A weather copy as `<dir>/<name>`, a module's folder with no `node_modules`. */
+function weatherCopy(dir: string, name: string): string {
+  const folder = join(dir, name);
+  cpSync(WEATHER, folder, { recursive: true, filter: (from) => from === WEATHER || basename(from) !== 'node_modules' });
+  return folder;
+}
+
+test('a bare word is the project\'s module when it has one, and ./word is always the folder', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'lf-show-word-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(lfSync(root, 'init', 'proj').code, 0);
+  const project = join(root, 'proj');
+  // The project holds a module of the release's own bundle; this file points the bundle at the test modules.
+  const bundle = process.env.LF_MODULES_DIR;
+  process.env.LF_MODULES_DIR = join(REPO, 'modules');
+  t.after(() => {
+    process.env.LF_MODULES_DIR = bundle;
+  });
+  const connected = lfSync(project, 'connect', '@lf/stripe', '--yes');
+  assert.equal(connected.code, 0, connected.out);
+  weatherCopy(project, 'stripe');
+
+  const word = show(project, 'stripe', ['--json']);
+  assert.equal(word.code, 0, `${word.out}${word.err}`);
+  assert.equal(JSON.parse(word.out).installedAs, 'stripe', word.out);
+  const path = show(project, './stripe', ['--json']);
+  assert.equal(path.code, 0, `${path.out}${path.err}`);
+  assert.equal(JSON.parse(path.out).module, '@acme/weather');
+});
+
+test('a bare word is a folder of that name when the project has no module by it', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'lf-show-word-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(lfSync(root, 'init', 'proj').code, 0);
+  const project = join(root, 'proj');
+  weatherCopy(project, 'weather');
+  const shown = show(project, 'weather', ['--json']);
+  assert.equal(shown.code, 0, `${shown.out}${shown.err}`);
+  assert.equal(JSON.parse(shown.out).module, '@acme/weather');
+});
+
+test('a path never looks for a project, so an lf.yaml above that does not parse does not stop it', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'lf-show-broken-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'lf.yaml'), 'core: [unclosed\n');
+  const inside = join(root, 'work');
+  mkdirSync(inside);
+  weatherCopy(inside, 'x');
+  const shown = show(inside, './x', ['--json']);
+  assert.equal(shown.code, 0, `${shown.out}${shown.err}`);
+  assert.equal(JSON.parse(shown.out).module, '@acme/weather');
+});
+
+test('a bare word that is neither a module of the project nor a folder says both, and what to do', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'lf-show-word-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(lfSync(root, 'init', 'proj').code, 0);
+  const inProject = show(join(root, 'proj'), 'nothing', ['--json']);
+  assert.equal(inProject.code, 1, `${inProject.out}${inProject.err}`);
+  assert.deepEqual(JSON.parse(inProject.out), {
+    error: "nothing is not a module of this project and not a folder here. listen-fire modules lists the project's modules. A module's folder is given as a path, such as ./nothing.",
+  });
+  const outside = noProject(t);
+  const alone = show(outside, 'nothing', ['--json']);
+  assert.equal(alone.code, 1, `${alone.out}${alone.err}`);
+  assert.deepEqual(JSON.parse(alone.out), { error: "there is no folder named nothing here. A module's folder is given as a path, such as ./nothing." });
+});
+
+test("a module's name outside a project says that a folder is given as a path", (t) => {
+  const outside = noProject(t);
+  const shown = show(outside, '@lf/airtable', ['--json']);
+  assert.equal(shown.code, 1, `${shown.out}${shown.err}`);
+  assert.deepEqual(JSON.parse(shown.out), {
+    error: "no lf.yaml here or in any folder above (run `listen-fire init`). A module's folder is given as a path, such as ./weather, and needs no project.",
+  });
 });
 
 const PIPEDRIVE = join(REPO, 'test-modules/pipedrive');

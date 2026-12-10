@@ -159,11 +159,12 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 
 `{ "module", "kind", "description", "installedAs", "folder", "readOnly", "schema": { "source", "why"? }, "collections", "records", "writes", "listens", "credentials", "settings", "plugins", "connectNeeds", "protocolMinor" }`
 
-- Give a module's name (`@lf/airtable`) inside a project. Give a module's folder (`./weather`) anywhere: no project is needed, and the module can have any name. A word that names a module the project here has, such as `airtable`, shows that module.
+- Give a module's name (`@lf/airtable`) inside a project. Give a module's folder as a path (`./weather`, `../weather`, `/work/weather`) anywhere: a path never looks for a project, and the module can have any name. A bare word such as `airtable` is the module of that name when the project here has one, and a folder of that name in the current folder when it does not.
+- A module that runs from its source is started with Node on this machine, as `modules test` does. A built WebAssembly file is not started that way.
 - `module` is the name. For a folder, it is `lf.name` from the folder's `package.json`.
 - `installedAs` is what the project calls the module, or `null` when it is not installed here. It is always `null` for a folder.
 - `folder` is the folder the module was read from, as a whole path, or `null` for a module given by name.
-- It exits 0 when it read the module. It exits 1 and prints `{"error"}` when it could not, for example when the folder has no `package.json` or its module file is not built. A refused folder gets the words `modules test` uses.
+- It exits 0 when it read the module. It exits 1 and prints `{"error"}` when it could not, for example when the folder has no `package.json` or its module file is not built, when a name is given outside a project, or when a bare word is neither a module of the project nor a folder. A refused folder gets the same words `modules test` gives it, without the kit's prefix. It exits 2, with the usage on stderr and nothing on stdout, when it is given no module or more than one and the command runs in a project; outside a project it exits 1, for want of one.
 
 - `kind` is `adapter`, `plugin` or `<slot> slot`.
 - `schema.source` is one of:
@@ -190,6 +191,7 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 - `protocol` and `protocolMinor` are the adapter protocol the module states when it starts.
 - `published` is `false` with `--dry-run`, which sends nothing.
 - It exits 0 when it published the module, or found nothing to refuse with `--dry-run`.
+- It exits 2, with the usage on stderr and nothing on stdout, when it is given no folder or more than one.
 - It exits 1 when it refused the module or the registry refused it. It prints `{ "error", "code" }`: the message, and its code apart from it, such as `PUBLISH_VERSION_EXISTS` when the registry already has the version. Without `--json` the same message ends with the code in brackets.
 
 ## `listen-fire modules test <module folder> --json`
