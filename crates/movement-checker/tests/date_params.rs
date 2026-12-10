@@ -314,8 +314,10 @@ fn a_fix_leaves_the_argument_as_written() {
 /// what to write with, not a call over text that is not the author's.
 #[test]
 fn a_hoisted_argument_prints_no_call() {
-    let with = |body: &str| format!("{PRELUDE}function h(t: <text>) {{\n  return t\n}}\nfunction go({PARAMS}) {{\n{body}\n  return 1\n}}\n");
+    let with = |body: &str| format!("{PRELUDE}function h(t: <text>) {{\n  return t\n}}\nfunction k(at: <datetime>) {{\n  return at\n}}\nfunction go({PARAMS}) {{\n{body}\n  return 1\n}}\n");
     for (body, message) in [
+        // Only the callee changes: the call is named, not printed.
+        ("  s = Date.format(k(@current_timestamp), \"D\")", "Date.format takes a date, and this is a date and time: write it with `DateTime.format`".to_string()),
         ("  s = Date.addDays(h(t), 1)", "Date.addDays takes a date, and this is text: read it first, with `Date.parse`".to_string()),
         ("  s = Date.format(h(t), \"D\")", "Date.format takes a date, and this is text: read it first, with `DateTime.parse`, and call `DateTime.format`".to_string()),
         ("  s = DateTime.toIso(h(t))", "DateTime.toIso takes a date and time, and this is text: read it first, with `DateTime.parse`".to_string()),

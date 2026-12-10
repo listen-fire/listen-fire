@@ -19,7 +19,7 @@ fn codes(found: &[Diagnostic]) -> Vec<&str> {
 }
 
 #[test]
-fn a_day_count_between_dates_and_datetimes_is_a_number() {
+fn a_day_count_between_dates_and_the_utc_day_of_a_datetime_is_a_number() {
     for (from, to) in [
         ("Date.today(\"Europe/London\")", "Date.addDays(Date.today(\"Europe/London\"), 30)"),
         ("Date.today(\"UTC\")", "DateTime.toDate(i.At)"),
@@ -31,10 +31,11 @@ fn a_day_count_between_dates_and_datetimes_is_a_number() {
 
 #[test]
 fn only_a_date_is_a_day() {
-    for arg in ["14", "true", "[\"2026-03-12\"]"] {
+    for (arg, is) in [("14", "number"), ("true", "boolean"), ("[\"2026-03-12\"]", "text[]")] {
         let found = check(&format!("  return Date.daysBetween({arg}, Date.today(\"UTC\")) + 1"));
         assert_eq!(codes(&found), ["MOV_BUILTIN_ARG_TYPE"], "{arg}: {found:?}");
-        assert!(found[0].message.contains("takes a date, and this is"), "{}", found[0].message);
+        assert_eq!(found[0].message, format!("Date.daysBetween's 'from' takes a date, and this is {is} — Date.daysBetween(from, to)"), "{arg}");
+        assert!(found[0].fix.is_none(), "{arg}");
     }
 }
 
