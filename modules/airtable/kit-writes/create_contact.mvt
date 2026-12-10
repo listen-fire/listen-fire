@@ -1,0 +1,7 @@
+crm = connect `@lf/airtable` using kit_test { base: "Pipeline Tracker" }
+
+function create_contact(run: <manual-[:Invocations]->>) {
+  write crm-[:Contacts]-> { `Full Name`: "Made by the kit", Email: "kit@example.com" }
+}
+
+listen to manual-[:Invocations]-> fire create_contact
