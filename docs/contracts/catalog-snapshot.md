@@ -178,6 +178,7 @@ interface WritableRootSchema {
   edges?: Record<string, EdgeSchema>;
   requiredFields?: string[];
   fieldDocs?: Record<string, string>;             // the writable fields' words only; the position's `fieldDocs` holds every field's
+  fieldFunctions?: Record<string, string[]>;      // the functions each field offers as its value (its describe's `functions`), by the field's name: each one's name as advertised; absent: none
   fuzzyResolution?: true | string[];
   uniquenessAuthorable?: boolean;
 }
@@ -253,6 +254,7 @@ interface FieldCapability {
 
 ## Changes
 
+- **Version 3, with 0.17:** a `WritableRootSchema` gains `fieldFunctions?`, the functions each writable field offers as its value (a module's field `functions`: Slack's `SLACK_MESSAGE` on a message's text), by name. The checker accepts a plain call of such a name only inside the value written to a field that offers it, compared lower cased as the engine runs it, and refuses it elsewhere (`MOV_FUNCTION_UNKNOWN`, saying which field offers it). It is optional and additive, so the version stays 3. A catalog built without it offers no function: such a call is refused by the check, though the run would call it. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, after 0.16:** an `InstanceSchema` gains `updateShapes?`, the fields an update in place (`write t { … }`) takes on a type nothing may create, on an instance that updates in place. Membership of `writableRoots` or `createShapes` says a type may be created, so such a type had no shape anywhere, and the checker let any field, value or enum option through an update. The three registries are disjoint. It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, with 0.16:** an `AdapterSpec` gains `listensLimitedBefore?`, the release before which a host may have let only registered senders set a listen on the module off (its manifest's; Slack declares `0.16.0`). The checker reads it on an upgrade from an older key to tell each listen whose filter calls no pure function taking a claim (`MOV_LISTEN_NOW_OPEN`). It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, with 0.16:** a `SchemaFieldType` gains `branded` (`{ kind: 'branded', of, brands }`, spelled `text & Brand<"claim:email/address">`): a module's field or a plugin's argument or answer narrowed by brands, each a name compared whole. The checker refuses a value without the brand where one is asked for (`MOV_BRAND_REQUIRED`). It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.

@@ -183,6 +183,9 @@ pub struct SlotOptions<'f> {
     /// Asked of every object of a kind `held_takes` names, wherever the walk
     /// meets it, with the type of the whole value (`inspectHeld`).
     pub inspect_held: Option<&'f SlotInspect>,
+    /// A write's field value: the functions its destination field offers
+    /// (`WritableRootSchema::field_functions`), which a plain call may name.
+    pub offered: &'f [String],
 }
 
 /// `SlotOptions::inspect_held`: an accepted object and the whole value's type.
@@ -743,7 +746,7 @@ impl<'c> Checker<'c> {
     /// its nested calls hoisted out, is parsed, every name it reads resolves,
     /// and it is typed, what the typing reports surfacing here.
     pub fn check_expr_slot_with(&mut self, slot: &ExprSlot, scope: ScopeId, options: SlotOptions) -> SlotTyped {
-        let SlotOptions { holds_value, fields, held_takes, inspect_held } = options;
+        let SlotOptions { holds_value, fields, held_takes, inspect_held, offered } = options;
         let trimmed = slot.raw.trim();
         if is_bare_ident(trimmed) {
             if is_literal_word(trimmed) {
@@ -784,7 +787,7 @@ impl<'c> Checker<'c> {
                 self.resolve_name_with_fields(name, slot.span, scope, fields);
             }
         }
-        self.check_slot_expression(slot, scope);
+        self.check_slot_expression(slot, scope, offered);
         self.report_block_read_back(&names, scope, slot.span);
         self.type_function_values(names.distinct_refs(), scope);
         let (ty, may_hold, held, diagnostics, watchable, observed) = {
@@ -948,7 +951,7 @@ impl<'c> Checker<'c> {
             Ok(condition) => condition,
             Err(error) => return self.report_slot_error(&error, slot),
         };
-        self.check_slot_expression(slot, scope);
+        self.check_slot_expression(slot, scope, &[]);
         self.check_condition(&condition, slot, scope, narrow_into);
     }
 

@@ -1048,6 +1048,13 @@ export interface WritableRootSchema {
    */
   fieldDocs?: Record<string, string>;
   /**
+   * The functions a field offers as its value (its describe's `functions`,
+   * Slack's `SLACK_MESSAGE` on a message's text), by the field's name: each
+   * one's name as the module advertises it. The checker accepts a plain call
+   * of one of these names only in that field's value. Absent: none.
+   */
+  fieldFunctions?: Record<string, string[]>;
+  /**
    * Which fields this target's adapter can resolve by SIMILARITY, not just
    * equality — surfacing close candidates for the engine to arbitrate. Gates
    * the `FUZZY` modifier on a `unique by` component: an author may only mark a

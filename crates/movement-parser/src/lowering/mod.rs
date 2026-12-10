@@ -116,6 +116,19 @@ fn refuse<T>(message: impl Into<String>) -> Lowered<T> {
     Err(LoweringRefusal::new(message))
 }
 
+/// The id a plain call runs by: its name upper cased, as a built-in is told
+/// by it, then lower cased.
+pub fn call_id(written: &str) -> String {
+    written.to_uppercase().to_lowercase()
+}
+
+/// The id a function a write's field advertises is called by: its name lower
+/// cased. A plain call runs it where `call_id` of the call equals it (the
+/// engine's `FieldFunctions::has`; the checker's rule for a write's value).
+pub fn field_function_id(advertised: &str) -> String {
+    advertised.to_lowercase()
+}
+
 /// Lower one expression; `source` is the text `tree` was parsed from.
 pub fn lower_expression(tree: &MExpr, source: &str) -> Lowered<Expression> {
     Lowering::new(source).lower(tree, TOP)
@@ -1080,7 +1093,7 @@ impl Lowering {
                 Ok(Expression::At { expression: Box::new(expression), index: Box::new(index) })
             }
             _ => {
-                let fn_ = upper.to_lowercase();
+                let fn_ = call_id(upper);
                 call_shape::validate(&fn_, &args)?;
                 Ok(Expression::Function { fn_, args })
             }

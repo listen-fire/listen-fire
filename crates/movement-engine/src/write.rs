@@ -143,7 +143,7 @@ impl FieldFunctions {
         let mut names: Vec<(String, String)> = Vec::new();
         for function in functions.items().iter() {
             let name = unique::get(function, "name").to_js_string();
-            let lowered = crate::js::to_lower_case(&name);
+            let lowered = movement_parser::lowering::field_function_id(&name);
             names.retain(|(l, _)| *l != lowered);
             names.push((lowered, name));
         }

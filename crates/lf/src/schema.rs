@@ -280,6 +280,9 @@ fn merge_variant_shape(base: &Obj, variant: Option<&Obj>) -> Obj {
     if base.get("fieldDocs").is_some() || variant.get("fieldDocs").is_some() {
         rest.insert("fieldDocs".into(), spread(base.get("fieldDocs"), variant.get("fieldDocs")));
     }
+    if base.get("fieldFunctions").is_some() || variant.get("fieldFunctions").is_some() {
+        rest.insert("fieldFunctions".into(), spread(base.get("fieldFunctions"), variant.get("fieldFunctions")));
+    }
     if let Some(write_union) = variant.get("writeUnion") {
         rest.insert("writeUnion".into(), write_union.clone());
     }
@@ -418,6 +421,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
         let mut pinned_properties: Vec<String> = Vec::new();
         let mut required_fields: Vec<String> = Vec::new();
         let mut field_docs = Obj::new();
+        let mut field_functions = Obj::new();
         let mut position_field_docs = Obj::new();
         let mut field_ids = Obj::new();
         let mut changed_fields = Obj::new();
@@ -473,6 +477,10 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 }
                 if let Some(description) = description {
                     field_docs.insert(field_name.clone(), Js::str(description));
+                }
+                let offered: Vec<String> = items(field.get("functions")).iter().map(|function| key(function.get("name"))).collect();
+                if !offered.is_empty() {
+                    field_functions.insert(field_name.clone(), Js::strings(&offered));
                 }
             }
         }
@@ -597,6 +605,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             }
             if !field_docs.is_empty() {
                 shape.insert("fieldDocs".into(), Js::from(field_docs));
+            }
+            if !field_functions.is_empty() {
+                shape.insert("fieldFunctions".into(), Js::from(field_functions));
             }
             if let Some(fuzzy) = fuzzy_resolution {
                 shape.insert("fuzzyResolution".into(), fuzzy);
@@ -1700,6 +1711,24 @@ mod tests {
         assert_eq!(collection("Deals").and_then(|c| c.get("description")), None);
         assert_eq!(schema.get("positions").and_then(|p| p.get("Deals")).and_then(|d| d.get("description")).and_then(Js::as_str), Some("What a Deals is."));
         assert_eq!(schema.get("writableRoots").and_then(|w| w.get("Ask")).and_then(|f| f.get("fieldDocs")).and_then(|d| d.get("Title")).and_then(Js::as_str), Some("Its title."));
+    }
+
+    #[test]
+    fn a_field_s_advertised_functions_ride_its_write_shape_by_name() {
+        let entries = [js(r#"{"typeId":"Msg","displayName":"Message","writable":true,"readable":true}"#)];
+        let function = r#"{"name":"SLACK_MESSAGE","displayName":"Compose","summary":"s","params":[{"name":"instructions","kind":"string","doc":"d"}]}"#;
+        let descriptor = format!(
+            r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"text","displayName":"Message","kind":"string","writable":true,"functions":[{function}]}},{{"fieldId":"ts","displayName":"Ts","kind":"string","writable":true}}],"references":[]}}"#
+        );
+        let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&descriptor))].into_iter().collect();
+        let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        let shape = schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap();
+        assert_eq!(shape.get("fieldFunctions").unwrap().to_json(), r#"{"Message":["SLACK_MESSAGE"]}"#);
+        // A shape no field of which offers one says nothing.
+        let plain = format!(r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"ts","displayName":"Ts","kind":"string","writable":true}}],"references":[]}}"#);
+        let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&plain))].into_iter().collect();
+        let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        assert!(schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap().get("fieldFunctions").is_none());
     }
 
     #[test]

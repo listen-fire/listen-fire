@@ -825,10 +825,11 @@ impl<'a> Evaluator<'a> {
                 return Err(EvalError::Fallback(format!("{id} is not a built-in this engine runs")));
             };
             // Built-ins always win; any other name is a function the write
-            // field advertises. The checker lets one through only in a write
-            // field's value, and which functions a field offers is what the
-            // system describes at run time: one it does not offer fails the
-            // run on that answer, named, before its arguments are read.
+            // field advertises. The checker lets one through only in the
+            // value of a field its catalog says offers it, and which
+            // functions a field offers is what the system describes at run
+            // time: one it does not offer then fails the run on that answer,
+            // named, before its arguments are read.
             if !reader.field_function(id) {
                 return Err(EvalError::engine(
                     "MOVENG_RUNTIME",

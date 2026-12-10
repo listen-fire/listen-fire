@@ -332,7 +332,8 @@ impl Checker<'_> {
                 continue;
             }
             if field.spread.is_none() {
-                self.check_expr_slot_with(&field.value, scope, crate::checker::SlotOptions::default());
+                let offered = root.as_ref().and_then(|r| r.field_functions.as_ref()?.get(&field.name)).map(Vec::as_slice).unwrap_or_default();
+                self.check_expr_slot_with(&field.value, scope, crate::checker::SlotOptions { offered, ..crate::checker::SlotOptions::default() });
             }
             let path = root_address.as_ref().map(|address| format!("{address}.{}", spell_name(&field.name)));
             let (value_type, held) = self.write_field_value(&field.value, scope, target_type.as_ref(), path);

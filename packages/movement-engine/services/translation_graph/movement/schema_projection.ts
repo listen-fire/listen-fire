@@ -608,6 +608,8 @@ export function instanceSchemaFromDescriptors(input: {
     const pinnedProperties: string[] = [];
     const requiredFields: string[] = [];
     const fieldDocs: Record<string, string> = {};
+    /** Each writable field's advertised functions, by name: the checker's. */
+    const fieldFunctions: Record<string, string[]> = {};
     /** Every described field's words, readable or write-only: the position's. */
     const positionFieldDocs: Record<string, string> = {};
     const fieldIds: Record<string, string> = {};
@@ -672,6 +674,8 @@ export function instanceSchemaFromDescriptors(input: {
         // workspace facts (e.g. Slack's actual channel names) that an
         // author can't know from the type alone.
         if (description !== undefined) fieldDocs[fieldName] = description;
+        const offered = (field.functions ?? []).map((fn) => fn.name);
+        if (offered.length > 0) fieldFunctions[fieldName] = offered;
       }
     }
 
@@ -921,6 +925,7 @@ export function instanceSchemaFromDescriptors(input: {
         ...(requiredEdges.length > 0 ? { requiredEdges } : {}),
         ...(requiredFields.length > 0 ? { requiredFields } : {}),
         ...(Object.keys(fieldDocs).length > 0 ? { fieldDocs } : {}),
+        ...(Object.keys(fieldFunctions).length > 0 ? { fieldFunctions } : {}),
         ...(fuzzyResolution !== undefined ? { fuzzyResolution } : {}),
         ...(descriptor.uniquenessAuthorable === false
           ? { uniquenessAuthorable: false }
@@ -1118,6 +1123,9 @@ function mergeVariantShape(
       : {}),
     ...(base.fieldDocs !== undefined || variant.fieldDocs !== undefined
       ? { fieldDocs: { ...(base.fieldDocs ?? {}), ...(variant.fieldDocs ?? {}) } }
+      : {}),
+    ...(base.fieldFunctions !== undefined || variant.fieldFunctions !== undefined
+      ? { fieldFunctions: { ...(base.fieldFunctions ?? {}), ...(variant.fieldFunctions ?? {}) } }
       : {}),
     // A variant TYPE may itself declare an untagged write union over its own
     // fields (the base cannot — a type declaring both write unions is a schema

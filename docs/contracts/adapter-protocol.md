@@ -473,6 +473,11 @@ reads every declaration from it, the listen declarations included.
   misspelt tag in a listen on an open list only warns, and the listen never
   fires.
 - Fields and references pass through with whatever extra keys you declare.
+  On a writable field Listen-Fire reads `functions`: the functions the field
+  offers as its value (Slack's `SLACK_MESSAGE`), each by its `name`. A program
+  calls one by that name, in any letter case, inside the value it writes to
+  that field, and the run answers it with `invokeFieldFunction`; the check
+  refuses the name anywhere else.
   On a reference Listen-Fire reads:
   - `readable` — defaults to true; `false` marks a write-only edge;
   - `cardinality` and `neverEmpty` — how many records the edge holds off one record: `"many"` any number, `"one"` one or none, `"one"` with `"neverEmpty": true` exactly one. `neverEmpty` beside `"many"` is refused, saying why. A host that does not read it treats the edge as many;

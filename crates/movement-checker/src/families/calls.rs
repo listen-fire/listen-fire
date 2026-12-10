@@ -1237,12 +1237,16 @@ fn kg_query_retired_message(retired: &str) -> String {
 /// of an EXISTS read inside a hop's scope), and inside a WHERE the host
 /// judges on each arrival (a listen's, a wait's).
 #[derive(Clone, Copy, Default)]
-struct Within {
+struct Within<'o> {
     per_member: bool,
     in_resource_where: bool,
     in_hop: bool,
     rootless_ok: bool,
     judged: bool,
+    /// The functions the write's field this value is written to offers
+    /// (`WritableRootSchema::field_functions`): a plain call of one runs
+    /// anywhere inside the value, as the engine binds them to all of it.
+    offered: &'o [String],
 }
 
 /// The walk a head's probe reads a field off, which is the head, and which
@@ -1419,6 +1423,10 @@ impl Checker<'_> {
 
     /// `unknownFunctionMessage`.
     pub fn unknown_function_message(&self, name: &str, scope: ScopeId, corrected: Option<&str>) -> String {
+        let offering = self.fields_offering(name);
+        if !offering.is_empty() {
+            return offered_elsewhere_message(name, &offering);
+        }
         let hint = match (self.closest_function_name(name, scope), corrected) {
             (None, _) => String::new(),
             (Some(closest), Some(corrected)) => format!(" — did you mean '{closest}'? Write '{corrected}'"),
@@ -1427,14 +1435,41 @@ impl Checker<'_> {
         format!("Unknown function '{name}'{hint} — a call names a movement or function declared or imported here, or a built-in")
     }
 
+    /// The fields of the catalog that offer a function this plain call
+    /// names, each as "'Field' of Type", in the catalog's order.
+    fn fields_offering(&self, written: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        for adapter in self.catalog.adapters.values() {
+            for schema in adapter.schemas.values() {
+                let shapes = schema
+                    .writable_roots
+                    .iter()
+                    .chain(schema.create_shapes.iter().flat_map(|shapes| shapes.iter()))
+                    .chain(schema.update_shapes.iter().flat_map(|shapes| shapes.iter()));
+                for (type_name, shape) in shapes {
+                    let variants = shape.discriminated.iter().flat_map(|d| d.variants.iter());
+                    for (owner, shape) in std::iter::once((type_name, shape)).chain(variants) {
+                        for (field, offered) in shape.field_functions.iter().flat_map(|fields| fields.iter()) {
+                            let place = format!("'{field}' of {owner}");
+                            if is_offered(offered, written) && !found.contains(&place) {
+                                found.push(place);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// `checkSlotExpression` / `checkExpressionTree`: what the lowering would
     /// otherwise decide silently about an expression's calls and `IF`s.
-    pub fn check_slot_expression(&mut self, slot: &ExprSlot, scope: ScopeId) {
+    pub fn check_slot_expression(&mut self, slot: &ExprSlot, scope: ScopeId, offered: &[String]) {
         let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
         let written = self.written_text(slot).to_string();
         self.check_typed_spelling(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope, None);
         self.check_walk_fields(&tree, (&written, &slot.raw), TreeAt::Slot(slot), scope);
-        self.visit_expression_tree(&tree, Within::default(), (TreeAt::Slot(slot), None), scope);
+        self.visit_expression_tree(&tree, Within { offered, ..Within::default() }, (TreeAt::Slot(slot), None), scope);
     }
 
     /// The calls in a block head's hops, read through the probe the head is
@@ -1456,7 +1491,7 @@ impl Checker<'_> {
     }
 
     fn visit_expression_tree(&mut self, expr: &MExpr, within: Within, place: (TreeAt, Option<HeadAt>), scope: ScopeId) {
-        let Within { per_member, in_resource_where, in_hop, rootless_ok, judged } = within;
+        let Within { per_member, in_resource_where, in_hop, rootless_ok, judged, offered } = within;
         let (at_, head_at) = place;
         let head = head_at.map(|h| h.walk);
         if let MExpr::Path { root, hops, at } = expr {
@@ -1507,7 +1542,12 @@ impl Checker<'_> {
                         self.report(codes::CALL_NESTED, sort_key_nested_message(written), at_.span_of(*at));
                         return;
                     }
-                    self.check_call_in_expression(expr, written, args, at_, scope);
+                    // A language's function wins over one the field offers,
+                    // as the engine runs a built-in first.
+                    let runs_offered = is_offered(offered, written) && matches!(self.resolve_callee(written, scope), Callee::Unknown);
+                    if !runs_offered {
+                        self.check_call_in_expression(expr, written, args, at_, scope);
+                    }
                 }
                 MExpr::Member { object, property, .. } => match self.package_member_callee(callee, scope) {
                     // A pure one is the host's to judge in a WHERE it judges,
@@ -1580,7 +1620,7 @@ impl Checker<'_> {
             let scoped = in_hop || hop_scoped.iter().any(|w| std::ptr::eq(*w, child));
             let walked = in_hop && exists_walk.is_some_and(|w| std::ptr::eq(w, child));
             let judged = judged || judged_wheres.iter().any(|w| std::ptr::eq(*w, child));
-            let within = Within { per_member: per_member || keyed, in_resource_where: in_where, in_hop: scoped, rootless_ok: walked, judged };
+            let within = Within { per_member: per_member || keyed, in_resource_where: in_where, in_hop: scoped, rootless_ok: walked, judged, offered };
             self.visit_expression_tree(child, within, place, scope);
         }
     }
@@ -1753,6 +1793,8 @@ impl Checker<'_> {
                     );
                     (corrected, serde_json::json!({ "edits": [{ "span": span_of_extent(slot, c), "text": spelled }] }))
                 });
+                // A name a field offers is no typo: no other name is offered for it.
+                let fix = if self.fields_offering(written).is_empty() { fix } else { None };
                 let message = self.unknown_function_message(written, scope, fix.as_ref().map(|(c, _)| c.as_str()));
                 let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::FUNCTION_UNKNOWN, message, span);
                 diagnostic.fix = fix.map(|(_, edit)| edit);
@@ -1777,6 +1819,23 @@ impl Checker<'_> {
             }
         })
     }
+}
+
+/// Whether a plain call named `written` runs one of the functions the
+/// field it stands in offers: by the ids the engine compares
+/// (`FieldFunctions::has`).
+fn is_offered(offered: &[String], written: &str) -> bool {
+    let id = movement_parser::lowering::call_id(written);
+    offered.iter().any(|name| movement_parser::lowering::field_function_id(name) == id)
+}
+
+/// `MOV_FUNCTION_UNKNOWN` for a function a field offers, called where it
+/// does not run: anywhere but in the value of that field.
+fn offered_elsewhere_message(written: &str, offering: &[String]) -> String {
+    format!(
+        "'{written}' is no function of the language: it is offered by {}, and runs only as the value written to the field that offers it. Call it in that field's value, or call a function of the language here",
+        offering.join(", ")
+    )
 }
 
 /// `callArgSpan`.

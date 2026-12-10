@@ -604,6 +604,11 @@ pub struct WritableRootSchema {
     /// reads; this checker reads the position's (`PositionSchema::field_docs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_docs: Option<JsMap<String>>,
+    /// The functions a field offers as its value (its describe's `functions`,
+    /// Slack's `SLACK_MESSAGE` on a message's text), by the field's name:
+    /// each one's name as the module advertises it. Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_functions: Option<JsMap<Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuzzy_resolution: Option<FuzzyResolution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
