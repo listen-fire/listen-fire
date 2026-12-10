@@ -153,10 +153,10 @@ fn an_untyped_value_with_no_error_is_still_refused() {
     }
 }
 
-/// A call with no parentheses content is a call of a movement function
-/// named `ai`, which nothing binds: one diagnostic, the unknown name's (a
-/// call written whole as its slot is read that way; inside an expression it
-/// is the removed call).
+/// A call with no parentheses content bound to a name is read as a call of
+/// a movement function named `ai`, which nothing binds: one diagnostic, the
+/// unknown name's (a call written whole as its slot is read that way; inside
+/// an expression, or as a statement, it is the removed call).
 #[test]
 fn a_call_with_no_argument_draws_one_diagnostic() {
     let found = crm("", "  s = ai()");
@@ -177,4 +177,23 @@ fn the_form_the_llm_agg_message_prints_checks_clean() {
     let source = format!("{node}function m(xs: <text[]>) {{\n  s = {printed}\n  return 1\n}}\n");
     let found = check_source(&source, &CatalogSnapshot::load(CRM).unwrap(), options()).unwrap();
     assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), vec![]);
+}
+
+/// A whole statement that is the call says the removal, not that a value is
+/// lost; the removal stands at the call, not the slot around it.
+#[test]
+fn a_statement_call_says_the_removal_and_the_removal_stands_at_the_call() {
+    for body in ["  ai(\"x\")", "  ai()"] {
+        removed_once(&crm("", body), body);
+    }
+    for (body, (start, end)) in [
+        ("  s = ai(\"x\") + 1", ((4, 7), (4, 14))),
+        ("  s = Text.concat(\"a\",\n    ai(\"x\"))", ((5, 5), (5, 12))),
+        ("  ai(\"x\")", ((4, 3), (4, 10))),
+    ] {
+        let found = crm("", body);
+        removed_once(&found, body);
+        let span = found[0].span;
+        assert_eq!(((span.start.line, span.start.col), (span.end.line, span.end.col)), (start, end), "{body}");
+    }
 }

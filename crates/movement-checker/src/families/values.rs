@@ -974,6 +974,29 @@ pub fn list_condition_refusal(condition: &Expression, ty: Option<&Ty>, span: Spa
 /// diagnostics do not say which occurrence they are about). Elsewhere (a
 /// WHERE's alias read, which lowers otherwise alone) the message stays in
 /// words.
+/// The span of the removal of `ai(…)` (`AI_REMOVED`), raised at the slot
+/// while typing, narrowed to the call where the slot holds exactly one call
+/// that lowers to one (found by its kind in the lowered tree) and the slot
+/// raised exactly one removal.
+pub fn place_ai_removed(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
+    let mut removed = diagnostics.iter_mut().filter(|d| d.code == codes::V5_SPELLING && d.message == AI_REMOVED);
+    let (Some(diagnostic), None) = (removed.next(), removed.next()) else { return };
+    let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
+    fn calls<'t>(e: &'t MExpr, raw: &str, into: &mut Vec<&'t MExpr>) {
+        if matches!(e, MExpr::Call { .. }) && matches!(movement_parser::lowering::lower_expression(e, raw), Ok(Expression::Llm { .. })) {
+            into.push(e);
+        }
+        for child in crate::families::calls::expression_children(e) {
+            calls(child, raw, into);
+        }
+    }
+    let mut found = Vec::new();
+    calls(&tree, &slot.raw, &mut found);
+    if let [call] = found.as_slice() {
+        diagnostic.span = crate::families::calls::span_of_extent(slot, call.at());
+    }
+}
+
 pub fn place_never_absent(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
     if !diagnostics.iter().any(|d| d.never_absent.is_some()) {
         return;

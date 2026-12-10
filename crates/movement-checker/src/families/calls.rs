@@ -940,6 +940,15 @@ pub(crate) fn read_one_call(call: &CallStatement, resolution: &Callee, position:
     }
     match form {
         BuiltinForm::Value => {
+            // Removed: said once, by its kind in the tree (or, with no prompt
+            // to lower, by its library row), not as a value lost.
+            let removed = match &call.expression {
+                Some(slot) => matches!(crate::slots::expression_of_slot(slot), Ok(movement_parser::lowering::expression::Expression::Llm { .. })),
+                None => builtin.name == "AI",
+            };
+            if removed && (position == CallPosition::Statement || call.expression.is_none()) {
+                return CallReading::Refused { code: codes::V5_SPELLING, message: crate::families::values::AI_REMOVED.to_string(), span: call.span };
+            }
             if position == CallPosition::Statement {
                 return CallReading::Refused {
                     code: codes::BUILTIN_UNUSED,
