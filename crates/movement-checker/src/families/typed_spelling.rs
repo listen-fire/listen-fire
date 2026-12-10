@@ -897,7 +897,14 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
     let (members, may_be_absent) = match kind {
         ValueKind::MayBeList(spelled) => return refuse(format!("{}: write each kind of value it may be as text first, a list with `{join}`", part.written.lead(&format!("{spelled}, which may be a list"))), None),
         ValueKind::Joined { in_no_order: true, .. } => {
-            return refuse(format!("{}: it comes back in no particular order, so order it first (`ORDER BY` on the hop it is read from), then join it with `{join}`", part.written.lead("a list")), None);
+            // A walk read for a field that holds one record (an edge to one
+            // sender) is read off that record.
+            let one = match part.list {
+                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. }) => quotable(object, src).map(|walk| format!("only({walk})?{}", src.text(object.at().end, part.list.at().end))),
+                _ => None,
+            };
+            let one = one.map(|read| format!("where it holds one record, read the field off that one — `{read}`, which fails the run where there are more; otherwise ")).unwrap_or_default();
+            return refuse(format!("{}: it comes back in no particular order: {one}order it first (`ORDER BY` on the hop it is read from), then join it with `{join}`", part.written.lead("a list")), None);
         }
         ValueKind::Joined { members, may_be_absent, each_interpolated, .. } => match members.kind {
             MemberKind::Of(_) | MemberKind::Nothing => (members, *may_be_absent),

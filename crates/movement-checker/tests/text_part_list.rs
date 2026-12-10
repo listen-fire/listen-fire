@@ -120,7 +120,8 @@ fn each_kind_of_list_is_refused_by_what_its_members_are() {
         ("  s = \"${[n, t]}\"", format!("{LEAD}; this list's members are number | text: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text; it is not for records or lists — `Text.join(map([n, t], (x) => \"${{x}}\"), \",\")`"), None),
         ("  s = \"${ls}\"", format!("{LEAD}; this list's members are text[]: write each as text first, then join them with `Text.join`"), None),
         // In no particular order: the join is refused until it is ordered.
-        ("  s = \"${co-[q:Orders]->.Note}\"", format!("{LEAD}: it comes back in no particular order, so order it first (`ORDER BY` on the hop it is read from), then join it with `Text.join`"), None),
+        ("  s = \"${co-[q:Orders]->.Note}\"", format!("{LEAD}: it comes back in no particular order: where it holds one record, read the field off that one — `only(co-[q:Orders]->)?.Note`, which fails the run where there are more; otherwise order it first (`ORDER BY` on the hop it is read from), then join it with `Text.join`"), None),
+        ("  ns = co-[q:Orders WHERE q.Amount > 1]->.Note\n  s = \"${ns}\"", format!("{LEAD}: join it first — `Text.join(ns, \",\")`"), Some("  ns = co-[q:Orders WHERE q.Amount > 1]->.Note\n  s = \"${Text.join(ns, \",\")}\"")),
         // No member at all.
         ("  s = \"${[]}\"", format!("{LEAD}: join it first — `Text.join([], \",\")`"), None),
     ] {
