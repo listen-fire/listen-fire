@@ -197,6 +197,9 @@ fn edge_json(edge: &DescribedEdge, levels: Levels, deep: bool) -> Value {
         "update": edge.can.update,
         "fires": edge.can.fires,
     });
+    if edge.lands.is_some() {
+        value["lands"] = json!(edge.lands);
+    }
     if let Some(description) = &edge.description {
         value["description"] = json!(description);
     }

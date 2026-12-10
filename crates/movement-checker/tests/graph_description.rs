@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use movement_checker::description::{Description, DescribedEdge, DescribedField, EdgeCan, Known, Mark, Showing, connection_root, describe_landing};
+use movement_checker::description::{Description, DescribedEdge, DescribedField, EdgeCan, Known, LEGEND, Mark, Showing, connection_root, describe_landing};
 use movement_checker::host::native::NativeZones;
 use movement_checker::query::{Analysis, WalkQuery, WalkTyped, analyze};
 use movement_checker::types::field::{HeldRecord, Ty, spell_type};
@@ -621,4 +621,28 @@ fn a_types_spelling_is_the_parsers_whichever_holds_it() {
 
     let union = serde_json::from_value::<FieldType>(json!({ "kind": "list", "of": { "kind": "union", "of": ["text", "number"] } })).unwrap();
     assert_eq!(spell_type(&Ty::from_schema(&union)), "(number | text)[]");
+}
+
+#[test]
+fn an_edge_says_how_many_records_it_holds_in_words_beside_its_target() {
+    let schema: InstanceSchema = serde_json::from_value(json!({
+        "positions": {
+            "Page": { "properties": {}, "edges": {
+                "Notes": { "target": "Note" },
+                "Owner": { "target": "Note", "lands": "oneOrZero" },
+                "Site": { "target": "Note", "lands": "one", "writable": true }
+            } },
+            "Note": { "properties": {}, "edges": {} }
+        },
+        "collections": { "Pages": { "target": "Page" } },
+        "writableRoots": {}
+    }))
+    .unwrap();
+    let root = connection_root("site", Rc::new(schema));
+    let description = describe_landing(&root, Showing::default());
+    let page = describe_landing(edge(&description, "Pages").landing.as_ref().expect("it lands"), Showing::default());
+    assert_eq!(edge(&page, "Notes").hop(), "-[:Notes]-> Note");
+    assert_eq!(edge(&page, "Owner").hop(), "-[:Owner]-> Note (one or none)");
+    assert_eq!(edge(&page, "Site").hop(), "-[:Site]-> Note (one) [r w]");
+    assert!(LEGEND.contains("(one) holds one record, (one or none) at most one"));
 }

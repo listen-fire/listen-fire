@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use movement_parser::catalog::types::{EdgeSchema, InstanceSchema, PositionSchema, WritableRootSchema};
+use movement_parser::catalog::types::{EdgeLands, EdgeSchema, InstanceSchema, PositionSchema, WritableRootSchema};
 use movement_parser::catalog::written_type::WrittenType;
 
 use crate::types::field::{Ty, written_type};
@@ -21,7 +21,7 @@ use crate::types::position::{
 };
 
 /// Said once, at the top of any text in this notation.
-pub const LEGEND: &str = "plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only";
+pub const LEGEND: &str = "plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number";
 
 /// How much of a landing a caller wants. The default is all of it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -109,6 +109,8 @@ pub struct DescribedEdge {
     pub landing: Option<Position>,
     /// What a write along it takes, where one can be written.
     pub write_fields: Option<FieldList>,
+    /// How many records it holds off one; none means any number.
+    pub lands: Option<EdgeLands>,
 }
 
 /// What a program can do along an edge.
@@ -158,7 +160,7 @@ impl Asked<'_> {
                     .collections
                     .iter()
                     .map(|(name, collection)| {
-                        let along = Along { read: collection.readable != Some(false), write: instance.schema.writable_roots.contains_key(&collection.target), fires: collection.listenable == Some(true) };
+                        let along = Along { read: collection.readable != Some(false), write: instance.schema.writable_roots.contains_key(&collection.target), fires: collection.listenable == Some(true), lands: None };
                         self.edge(at, name, EdgeFacts { along, target: &collection.target, description: collection.description.as_deref(), instance: Some(instance) })
                     })
                     .collect(),
@@ -173,7 +175,7 @@ impl Asked<'_> {
             Position::Extract { node, .. } => Description {
                 known: if node.declared { Known::Undescribed } else { Known::Whole },
                 fields: self.read_fields(),
-                edges: node.children.keys().map(|name| self.edge(at, name, EdgeFacts { along: Along { read: true, write: false, fires: false }, target: name, description: None, instance: None })).collect(),
+                edges: node.children.keys().map(|name| self.edge(at, name, EdgeFacts { along: Along { read: true, write: false, fires: false, lands: None }, target: name, description: None, instance: None })).collect(),
                 ..Description::default()
             },
             Position::Local(local) => Description {
@@ -271,7 +273,7 @@ impl Asked<'_> {
             .filter(|(name, _)| rest.iter().all(|schema| schema.edges.contains_key(*name)))
             .map(|(name, edge)| {
                 let each: Vec<&EdgeSchema> = schemas.iter().filter_map(|schema| schema.edges.get(name)).collect();
-                let along = Along { read: each.iter().all(|e| e.readable != Some(false)), write: each.iter().all(|e| e.writable == Some(true)), fires: each.iter().all(|e| e.listenable == Some(true)) };
+                let along = Along { read: each.iter().all(|e| e.readable != Some(false)), write: each.iter().all(|e| e.writable == Some(true)), fires: each.iter().all(|e| e.listenable == Some(true)), lands: agreed_lands(each.iter().map(|e| e.lands)) };
                 let described = self.edge(at, name, EdgeFacts { along, target: &edge.target, description: edge.description.as_deref(), instance: Some(&union.instance) });
                 DescribedEdge { target: described.target.filter(|_| each.iter().all(|e| e.target == edge.target)), ..described }
             })
@@ -285,6 +287,7 @@ impl Asked<'_> {
         let edges = each.first().into_iter().flat_map(|first| first.edges.iter()).filter(|edge| each.iter().all(|d| d.edges.iter().any(|e| e.name == edge.name))).map(|edge| DescribedEdge {
             target: None,
             landing: landing_of_edge(at, &edge.name),
+            lands: agreed_lands(each.iter().filter_map(|d| d.edges.iter().find(|e| e.name == edge.name)).map(|e| e.lands)),
             ..edge.clone()
         });
         Description { members: members.iter().map(landing_name).collect(), fields: self.read_fields(), edges: edges.collect(), ..Description::default() }
@@ -301,6 +304,7 @@ impl Asked<'_> {
             target: Some(instance.map_or_else(|| target.to_string(), |instance| shown_type(instance, target))),
             landing: landing_of_edge(from, name),
             write_fields: shape.map(|shape| self.list(self.written_fields(Some(shape)))),
+            lands: along.lands,
         }
     }
 
@@ -393,11 +397,27 @@ impl DescribedEdge {
         format!("-[:{}]->", self.spelled_name())
     }
 
+    /// ` (one)` or ` (one or none)`; nothing where it holds any number.
+    pub fn lands_mark(&self) -> &'static str {
+        match self.lands {
+            Some(EdgeLands::One) => " (one)",
+            Some(EdgeLands::OneOrZero) => " (one or none)",
+            None => "",
+        }
+    }
+
     /// The hop, then where it lands and what it can do:
     /// ``-[:`Linked Users`]-> Linked User [w]``.
     pub fn hop(&self) -> String {
-        format!("{} {}{}", self.step(), self.target_name(), self.can.mark())
+        format!("{} {}{}{}", self.step(), self.target_name(), self.lands_mark(), self.can.mark())
     }
+}
+
+/// The count several edges agree on; where they differ, none, which says any number.
+fn agreed_lands(each: impl IntoIterator<Item = Option<EdgeLands>>) -> Option<EdgeLands> {
+    let mut each = each.into_iter();
+    let first = each.next()?;
+    each.all(|lands| lands == first).then_some(first).flatten()
 }
 
 /// A landing, by its type's name as its module shows it.
@@ -417,10 +437,11 @@ struct Along {
     read: bool,
     write: bool,
     fires: bool,
+    lands: Option<EdgeLands>,
 }
 
 fn along_of(edge: &EdgeSchema) -> Along {
-    Along { read: edge.readable != Some(false), write: edge.writable == Some(true), fires: edge.listenable == Some(true) }
+    Along { read: edge.readable != Some(false), write: edge.writable == Some(true), fires: edge.listenable == Some(true), lands: edge.lands }
 }
 
 /// A record of `record_type` can be changed in place: its module updates in
