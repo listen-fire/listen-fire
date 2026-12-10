@@ -557,7 +557,9 @@ export interface EdgeSchema extends EdgeListening {
   required?: boolean;
   /**
    * How many records the edge holds off one record. Absent ⇒ many, so a host
-   * that says nothing behaves as before. Nothing reads it yet.
+   * that says nothing behaves as before. The checker reads it (a read over an
+   * edge that holds one or none needs `?.`), and the engine fails a run where
+   * a module answers more records than it declares.
    */
   holds?: EdgeHolds;
   /**
