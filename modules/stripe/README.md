@@ -122,7 +122,8 @@ reason = coalesce(last.`Failure Message`, last.`Outcome Seller Message`)
 | unsigned, mis-signed, or older than five minutes | 401, nothing runs |
 | to a connection whose credential has no `webhookSecret` | 401, nothing runs; `listen-fire serve` says what to set |
 | of a type this module does not type (`charge.dispute.*`, `payout.*`, …) | 2xx, nothing runs |
-| not a Stripe event | 400 `not_a_stripe_event` |
+| signed, but no event this module can use (a thin event, no `data.object`, an object of another kind than its type) | 2xx, nothing runs; `listen-fire serve` logs why |
+| a body that is not JSON | 400 `not_json` |
 
 ## Not in v1
 
