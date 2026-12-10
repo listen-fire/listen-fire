@@ -122,3 +122,32 @@ fn a_retired_date_of_a_value_a_module_should_not_hand_back_answers_otherwise() {
     assert!(same(&answer("Date.from(x)", &x), &answer("DateTime.toDate(x)", &x)));
     assert!(same(&answer("x", &x), &Js::Number(1.7e12)));
 }
+
+/// The refusals of a parse or `DateTime.toDate` given the type it already
+/// holds: the value itself, over the values the type allows (a date
+/// written, absent included).
+#[test]
+fn a_parse_given_its_own_type_is_the_value_itself() {
+    for day in ["2026-03-12", "2026-12-31"].into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("Date.parse(Date.parse(x))", &day), &answer("Date.parse(x)", &day)), "{day}");
+        assert!(same(&answer("DateTime.toDate(Date.parse(x))", &day), &answer("Date.parse(x)", &day)), "{day}");
+    }
+    // A date and time is the same instant, written as it is held.
+    let held = json!("2026-03-12T23:30:00-05:00");
+    let instant = answer("DateTime.parse(x)", &held);
+    assert!(same(&instant, &Js::str("2026-03-13T04:30:00.000Z")));
+    assert!(same(&answer("DateTime.parse(DateTime.parse(x))", &held), &instant));
+    assert!(same(&answer("DateTime.parse(x)", &json!("2026-03-12")), &answer("DateTime.at(Date.parse(x), \"00:00\", \"UTC\")", &json!("2026-03-12"))));
+}
+
+/// `Date.parse` of a date and time, and `DateTime.parse` of a date: the
+/// remedy the checker names answers the same.
+#[test]
+fn a_parse_given_the_other_type_is_its_remedy() {
+    for text in TEXTS.into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("Date.parse(DateTime.parse(x))", &text), &answer("DateTime.toDate(DateTime.parse(x))", &text)), "{text}");
+    }
+    for day in ["2026-03-12", "2026-12-31"].into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("DateTime.parse(Date.parse(x))", &day), &answer("DateTime.at(Date.parse(x), \"00:00\", \"UTC\")", &day)), "{day}");
+    }
+}

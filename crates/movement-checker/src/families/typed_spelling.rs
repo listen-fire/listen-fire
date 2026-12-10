@@ -571,7 +571,16 @@ fn is_primary(e: &MExpr) -> bool {
 fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Vec<TypedSpelling> {
     use crate::types::stdlib::Respelled;
     let MExpr::Call { callee, args, at } = e else { return Vec::new() };
-    let MExpr::Name { name, .. } = callee.as_ref() else { return Vec::new() };
+    // A namespace's function is a member of it (`DATETIME.TO_DATE`), a
+    // built-in where nothing binds the namespace's name.
+    let (name, builtin) = match callee.as_ref() {
+        MExpr::Name { name, .. } => (name.text.clone(), (names.builtin)(&name.text)),
+        MExpr::Member { object, property, .. } => match object.as_ref() {
+            MExpr::Name { name: namespace, .. } => (format!("{}.{}", namespace.text, property.text), !(names.bound)(&namespace.text)),
+            _ => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
     let read = |arg: &MExpr, reading: Reading, kind_of: &mut KindOf<'_>| {
         let typed = walk.and_then(|scope| read_off_hop(arg, scope));
         kind_of(typed.as_ref().unwrap_or(arg), reading)
@@ -580,16 +589,16 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         Some(ValueKind::One(one)) => one,
         _ => OneValue::Untyped,
     };
-    if let Some(retirement) = movement_parser::surface::table::retirement(&name.text).filter(|r| r.reads == Reads::Value && r.canonical.eq_ignore_ascii_case(&name.text))
+    if let Some(retirement) = movement_parser::surface::table::retirement(&name).filter(|r| r.reads == Reads::Value && r.canonical.eq_ignore_ascii_case(&name))
         && let [arg] = args.as_slice()
     {
         let one = one_of(&arg.value, kind_of);
         return retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some(), where_: walk.and_then(|scope| scope.where_) }).into_iter().collect();
     }
-    if movement_parser::surface::table::by_canonical(&name.text).is_some_and(|row| row.retired) || !(names.builtin)(&name.text) {
+    if movement_parser::surface::table::by_canonical(&name).is_some_and(|row| row.retired) || !builtin {
         return Vec::new();
     }
-    let Some(function) = crate::types::stdlib::builtin_under(&name.text.to_ascii_uppercase()).or_else(|| crate::types::stdlib::builtin_under(&name.text)) else { return Vec::new() };
+    let Some(function) = crate::types::stdlib::builtin_under(&name.to_ascii_uppercase()).or_else(|| crate::types::stdlib::builtin_under(&name)) else { return Vec::new() };
     let callee_said = movement_parser::surface::table::spell(function.name);
     // A remedy's closure takes a name nothing around it holds; inside walk
     // brackets no closure can be written.

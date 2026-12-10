@@ -105,10 +105,15 @@ fn the_parse_functions_take_a_value_the_checker_cannot_type() {
 /// Each row of the design's table, one diagnostic, its fix exact and
 /// checked again; the calls it prints checked too.
 fn respelled(rows: &[(&str, &str, Option<bool>, &str)]) {
+    respelled_as("MOV_V5_SPELLING", rows);
+}
+
+/// `respelled`, for a function of today's spelling (its argument refused).
+fn respelled_as(code: &str, rows: &[(&str, &str, Option<bool>, &str)]) {
     for (before, after, safe, message) in rows {
         let source = slot(before);
         let d = once(before, &source);
-        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_V5_SPELLING", *message), "{before}");
+        assert_eq!((d.code.as_str(), d.message.as_str()), (code, *message), "{before}");
         match safe {
             Some(safe) => {
                 assert_eq!(is_safe(&d), *safe, "{before}");
@@ -253,15 +258,25 @@ fn the_retired_dates_are_respelled_wherever_a_value_is_written() {
     assert_eq!(told(&slot("  s = DateTime.from(t) ?? DateTime.from(@current_date)")).len(), 2);
 }
 
-/// A JSON value is the opaque value rule's alone, in every place.
+/// A JSON value is the opaque value rule's alone, in every place: one
+/// diagnostic, no fix. The rule does not read a write target's WHERE (nor
+/// for any other function), so a retired call is still said there.
 #[test]
 fn a_retired_date_of_json_is_the_opaque_value_rule_s_alone() {
-    for call in ["Date.from(j)", "DateTime.from(j)"] {
+    for call in ["Date.from(j)", "DateTime.from(j)", "Number.parse(j)"] {
         assert_eq!(told(&slot(&format!("  s = {call}"))).into_iter().map(|d| d.code).collect::<Vec<_>>(), ["MOV_JSON_OPAQUE"], "{call}");
     }
-    for (place, source) in places("co-[o:Orders WHERE Date.from(o.Data) == Date.parse(\"2026-03-12\")]->") {
-        let codes: Vec<String> = told(&source).into_iter().map(|d| d.code).collect();
-        assert!(codes == ["MOV_JSON_OPAQUE"] || codes == ["MOV_V5_SPELLING"], "{place}: {codes:?}");
+    for (call, comparand) in [("Date.from(o.Data)", "Date.parse(\"2026-03-12\")"), ("DateTime.from(o.Data)", "DateTime.parse(\"2026-03-12T10:00:00Z\")"), ("Number.parse(o.Data)", "1")] {
+        for (place, source) in places(&format!("co-[o:Orders WHERE {call} == {comparand}]->")) {
+            let found = told(&source);
+            let expected: &[&str] = match (place, call.starts_with("Number")) {
+                ("write target", true) => &[],
+                ("write target", false) => &["MOV_V5_SPELLING"],
+                _ => &["MOV_JSON_OPAQUE"],
+            };
+            assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), expected, "{call} in a {place}");
+            assert!(found.iter().all(|d| d.fix.is_none()), "{call} in a {place}");
+        }
     }
 }
 
@@ -272,4 +287,57 @@ fn a_retired_date_in_a_type_address_is_refused_by_name() {
     let found: Vec<Diagnostic> = told(&source).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].message.starts_with("the retired spelling `Date.from` is replaced by the value itself for a date"), "{}", found[0].message);
+}
+
+/// A parse given the value it reads, or a date and time's date given a
+/// date, is the value itself; given another type, it says what to write.
+#[test]
+fn a_parse_given_its_own_type_says_what_to_write() {
+    respelled_as("MOV_BUILTIN_ARG_TYPE", &[
+        ("  s = DateTime.toDate(@current_date)", "  s = @current_date", Some(true), "DateTime.toDate takes a date and time, and this is already a date: write `@current_date`"),
+        ("  s = Date.parse(@current_date)", "  s = @current_date", Some(true), "Date.parse reads a date out of text, and this is already a date: write `@current_date`"),
+        (
+            "  s = DateTime.parse(@current_timestamp)",
+            "  s = @current_timestamp",
+            Some(false),
+            "DateTime.parse reads a date and time out of text, and this is already a date and time: write `@current_timestamp`; the old call rewrote its text in UTC, where the value itself is kept as it is held, so `listen-fire upgrade --all` applies it",
+        ),
+        ("  s = Date.parse(@current_timestamp)", "", None, "Date.parse reads a date out of text, and this is a date and time: write `DateTime.toDate(@current_timestamp)`"),
+        ("  s = DateTime.parse(@current_date)", "", None, "DateTime.parse reads a date and time out of text, and this is a date: write `DateTime.at(@current_date, \"00:00\", \"UTC\")`"),
+    ]);
+    let found: Vec<(String, String)> = errors(&slot("  s = DateTime.parse(2)")).into_iter().map(|d| (d.code, d.message)).collect();
+    assert_eq!(found, [("MOV_BUILTIN_ARG_TYPE".to_string(), "DateTime.parse's 'text' takes text, and this is number — DateTime.parse(text)".to_string())]);
+}
+
+/// A type address has no value to type, so `Number.parse` of a number
+/// there is not refused (nothing is retired by name; the call is left to
+/// the run, which answers as it did).
+#[test]
+fn number_parse_of_a_number_in_a_type_address_is_not_typed() {
+    let source = format!("{PRELUDE}function go(o: <co-[o:Orders WHERE Number.parse(o.Amount) > 1]->>) {{\n  return 1\n}}\n");
+    let found: Vec<Diagnostic> = told(&source).into_iter().filter(|d| d.code == "MOV_BUILTIN_ARG_TYPE").collect();
+    assert_eq!(found, vec![]);
+}
+
+/// A rewrite answers the type the old call did: the result goes on into a
+/// `??` and into arithmetic on dates with no new refusal and no warning
+/// (the old call was refused for its spelling alone).
+#[test]
+fn a_rewrite_has_the_type_the_old_call_had() {
+    for (before, after) in [
+        ("  a = Number.parse(n) ?? 0\n  b = a + 1", "  a = n ?? 0\n  b = a + 1"),
+        ("  m = only(co-[o:Orders]->)\n  a = Number.parse(m?.Amount) ?? 0\n  b = a + 1", "  m = only(co-[o:Orders]->)\n  a = m?.Amount ?? 0\n  b = a + 1"),
+        ("  a = Date.addDays(Date.from(t), 1)", "  a = Date.addDays(DateTime.toDate(DateTime.parse(t)), 1)"),
+        ("  a = Date.addDays(Date.from(@current_timestamp), 1)", "  a = Date.addDays(DateTime.toDate(@current_timestamp), 1)"),
+        ("  a = Date.addDays(Date.from(Date.parse(t)), 1)", "  a = Date.addDays(Date.parse(t), 1)"),
+        ("  a = Date.from(t) ?? @current_date", "  a = DateTime.toDate(DateTime.parse(t)) ?? @current_date"),
+        ("  a = DateTime.toIso(DateTime.from(t))", "  a = DateTime.toIso(DateTime.parse(t))"),
+    ] {
+        let source = slot(before);
+        let retired = told(&source);
+        assert_eq!(retired.iter().filter(|d| d.severity.is_none()).count(), 1, "{before}: {retired:#?}");
+        let fixed = applied(&source, &retired[0]);
+        assert_eq!(fixed, slot(after), "{before}");
+        assert_eq!(told(&fixed), vec![], "{after}");
+    }
 }
