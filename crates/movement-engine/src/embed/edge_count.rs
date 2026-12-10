@@ -199,6 +199,9 @@ fn rows() -> Vec<Row> {
         // then one is one.
         ("  v = monster-[:Den]->-[:Team]->.Title\n", Some("text[]"), [failed("Den", 0), ok(json!(["A"])), failed("Den", 2)]),
         ("  v = monster-[:Den]->-[:Site]->.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
+        // On from an edge that may hold none, in place: many (no home has no
+        // team).
+        ("  v = monster-[:Home]->-[:Team]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), failed("Home", 2)]),
         ("  v = monster-[:Lair]->-[:Site]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), Err(failed_site_off_many())]),
         // The forms the checker's fixes print, unasked: each member written
         // as text over the read off one record, over one that may be absent
