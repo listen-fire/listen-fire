@@ -129,7 +129,7 @@ fn refused_by_the_check(lines: &str, title: &str, code: &str) {
 /// an empty list for the read over no record is pinned by a test against
 /// `null` (`a_walk_read_compared_and_given_to_a_text_function`).
 #[test]
-fn a_walk_read_is_absent_one_value_or_many() {
+fn a_walk_read_written_into_a_text_field_is_refused_as_a_list() {
     for (lines, title) in [
         ("", "monster-[:Lair]->.Title"),
         ("  lair = monster-[:Lair]->\n", "lair.Title"),

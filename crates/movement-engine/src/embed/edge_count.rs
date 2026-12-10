@@ -464,6 +464,25 @@ fn the_record_before_a_write_is_read_as_the_checker_types_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// A field that holds a list, read off a walk over many: a list of the
+/// lists, one per record, so `count` counts records (0.16 flattened them:
+/// two for one lair).
+fn list_field_rows() -> Vec<Row> {
+    vec![
+        row("  v = monster-[:Lair]->.Counts\n", Some("number[][]"), [ok(json!([])), ok(json!([[1.0, 10.0]])), ok(json!([[1.0, 10.0], [2.0, 10.0]]))]),
+        row("  v = count(monster-[:Lair]->.Counts)\n", Some("number"), [ok(json!(0.0)), ok(json!(1.0)), ok(json!(2.0))]),
+        row("  v = monster-[:Den]->.Counts\n", Some("number[]"), [failed("Den", 0), ok(json!([1.0, 10.0])), failed("Den", 2)]),
+        row("  v = count(monster-[:Den]->.Counts)\n", Some("number"), [failed("Den", 0), ok(json!(2.0)), failed("Den", 2)]),
+    ]
+}
+
+/// A list field read off a walk over many is a list of lists.
+#[test]
+fn a_list_field_read_off_a_walk_over_many_is_a_list_of_lists() {
+    let wrong = disagreements(list_field_rows());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// Mixed counts, cell by cell.
 #[test]
 fn a_walk_over_edges_that_answer_different_counts() {
@@ -711,4 +730,35 @@ fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
     let records = "  s = monster-[:Den]->-[:Site]->\n  v = s.Title\n";
     assert_eq!(typed(records).as_deref(), Some("text"));
     assert_eq!(ran(2, records), Err(reached.to_string()));
+}
+
+/// A run parked under a pin of an older compatibility key is refused at the
+/// resume, by name and with the remedy, before any statement runs: no walk
+/// is read under rules the pin did not run under. The pin check runs for a
+/// resume as for a run; the park state's own version is not what refuses it.
+#[test]
+fn a_run_parked_under_an_older_compatibility_key_is_refused_at_the_resume_before_any_walk() {
+    let lines = "  await sleep(1h)\n  v = monster-[:Den]->-[:Site]->.Title\n";
+    let source = source(lines);
+    let mut input = input(&source, true);
+    let (mut world, mut parks) = (World::new(Answers::all(1)), super::end_to_end::Parks::default());
+    assert!(matches!(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap(), Outcome::Parked(_)));
+    let timer = parks.timers.remove(0);
+    assert_eq!(crate::park::version_refusal(&timer.state.0), None, "the park state itself is one this engine reads");
+    // A key older than this release's (under 0.x, the minor before it).
+    let own = movement_parser::version::LANGUAGE_VERSION;
+    let minor: u32 = own.split('.').nth(1).unwrap().parse().unwrap();
+    let older = format!("0.{}.9", minor - 1);
+    input.language_version = older.clone();
+    world.calls.clear();
+    let refused = match block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
+        Outcome::Failed(failure) => failure,
+        other => panic!("not refused: {other:?}"),
+    };
+    let remedy = movement_parser::version::refusal(&older, own).unwrap();
+    assert_eq!((refused.code.as_deref(), refused.message.as_str()), (Some("MOVENG_LANGUAGE_VERSION"), remedy.as_str()));
+    assert!(world.calls.is_empty(), "the refused resume asked the module nothing: {:?}", world.calls);
+    // The same rule refuses a 0.16 pin once this release is 0.17.
+    let at_017 = movement_parser::version::refusal("0.16.5", "0.17.0").unwrap();
+    assert!(at_017.contains("0.16.5") && at_017.contains("0.17"), "{at_017}");
 }
