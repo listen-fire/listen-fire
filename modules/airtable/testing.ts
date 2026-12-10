@@ -8,6 +8,7 @@ import type { FileRef } from '@listen-fire/engine/public/adapter';
 
 import { AirtableAdapter } from './adapter';
 import type { AirtableWebhookPayload } from './api_client';
+import type { AirtableTableMeta } from './types';
 
 /** The client every test replaces. */
 async function noClient(): Promise<never> {
@@ -149,7 +150,7 @@ export function tasksTable() {
  *  base/table LRU caches (keyed by team) never leak between cases. */
 export function makeMultiBaseAdapter(input: {
   teamId: string;
-  bases: Array<{ id: string; name: string; tables: ReturnType<typeof dealsTable>[] }>;
+  bases: Array<{ id: string; name: string; tables: AirtableTableMeta[] }>;
   base?: string;
   /** Rows the collection read lists back, and a read of one by id answers. */
   records?: FakeRecord[];

@@ -42,7 +42,7 @@ fn an_address_reads_the_event_through_the_hops_alias_from_5() {
 }
 
 #[test]
-fn length_and_exists_of_a_list_rewrite_to_count_marked_safe() {
+fn length_of_a_list_rewrites_to_count_asked_and_exists_marked_safe() {
     let source = "movement f(t: <text>) {\n  xs = [t, NULL]\n  n = LENGTH(xs)\n  ok = EXISTS(xs)\n  return n\n}";
     let fixes: Vec<(String, bool)> = check(source)
         .into_iter()
@@ -53,7 +53,7 @@ fn length_and_exists_of_a_list_rewrite_to_count_marked_safe() {
             text.starts_with("count").then(|| (text, fix["safe"].as_bool() == Some(true)))
         })
         .collect();
-    assert_eq!(fixes, vec![("count".to_string(), true), ("count(xs) > 0".to_string(), true)]);
+    assert_eq!(fixes, vec![("count".to_string(), false), ("count(xs) > 0".to_string(), true)]);
 }
 
 #[test]

@@ -96,11 +96,9 @@ function conjunctsOf(where: Expression | undefined): Conjunct[] {
     if (op === 'in' || op === 'contains') {
       const field = propertyName(expr.left);
       if (field !== undefined) out.push({ field, op, value: expr.right });
-      // `"x" IN field`: membership of a literal in a list field, the spelling
-      // that replaced `field == "x"`, so it pushes the terms `eq` pushed.
-      else if (op === 'in' && expr.left.type === 'static') {
-        const member = propertyName(expr.right);
-        if (member !== undefined) out.push({ field: member, op, value: expr.left });
+      else {
+        const member = valueLeftMembership(expr);
+        if (member !== undefined) out.push(member);
       }
       return;
     }
@@ -117,17 +115,27 @@ function conjunctsOf(where: Expression | undefined): Conjunct[] {
   return out;
 }
 
+/** `"x" IN field`, the value-on-the-left form an older core sends for a
+ *  literal's membership in a list field: read as the field-on-the-left
+ *  `contains` it means, so it pushes, and stamps, the same terms. */
+function valueLeftMembership(expr: Expression): Conjunct | undefined {
+  if (expr.type !== 'compare' || expr.op !== 'in' || expr.left.type !== 'static') return undefined;
+  const member = propertyName(expr.right);
+  return member === undefined ? undefined : { field: member, op: 'contains', value: expr.left };
+}
+
 /** An OR of `CONTAINS` on one field, read as one conjunct whose value lists
  *  the terms: Dealroom ORs a terms key's values. */
 function containsAnyOf(operands: readonly Expression[]): Conjunct | undefined {
   let field: string | undefined;
   const elements: Expression[] = [];
   for (const operand of operands) {
-    if (operand.type !== 'compare' || operand.op !== 'contains') return undefined;
-    const name = propertyName(operand.left);
-    if (name === undefined || (field !== undefined && name !== field)) return undefined;
+    if (operand.type !== 'compare') return undefined;
+    const contains = operand.op === 'contains' ? { field: propertyName(operand.left), value: operand.right } : valueLeftMembership(operand);
+    const name = contains?.field;
+    if (contains === undefined || name === undefined || (field !== undefined && name !== field)) return undefined;
     field = name;
-    elements.push(operand.right);
+    elements.push(contains.value);
   }
   if (field === undefined) return undefined;
   const value: Expression = { type: 'list', elements };

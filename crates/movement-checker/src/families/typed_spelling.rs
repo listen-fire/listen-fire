@@ -353,18 +353,25 @@ enum Place {
     InBrackets,
 }
 
+/// What `count` answers otherwise than the old length of a list: a list
+/// field a module hands back as the empty text (as a sheet does for an empty
+/// cell) was no characters long, and is one member to a count
+/// (`embed::parsed_answers`). Over a list, an empty one and an absent one
+/// they answer alike.
+const EMPTY_LIST_COUNTED: &str = "the old call answered 0 for a list field that holds an empty text, where `count` answers 1";
+
 /// The refusal of a list's length written as text's, and its remedy: the
 /// callee becomes `count`, the argument left as it is written (so the call
-/// printed is the author's own). The fix is safe wherever it is written:
-/// `count` of a list answers what the old length of it did, a walk pushes
-/// neither to a host (each is evaluated by the run), and a listen's judge
-/// and a wait fold `count` as a run does. An older spelling inside walk
-/// brackets is the parser's finding at its name alone (a walk word), outside
-/// at the whole call.
+/// printed is the author's own). The fix is made only when asked: see
+/// `EMPTY_LIST_COUNTED`. A walk pushes neither to a host (each is evaluated
+/// by the run), and a listen's judge and a wait fold `count` as a run does.
+/// An older spelling inside walk brackets is the parser's finding at its
+/// name alone (a walk word), outside at the whole call.
 fn list_length(length: &Length<'_>, place: Place) -> TypedSpelling {
     let Length { at, callee, written, list } = length;
     let (at, callee) = (*at, *callee);
-    let fix = Some(TypedFix { at: callee, text: "count".into(), also: Vec::new(), safe: true });
+    let fix = Some(TypedFix { at: callee, text: "count".into(), also: Vec::new(), safe: false });
+    let asked = format!("; {EMPTY_LIST_COUNTED}, so `listen-fire upgrade --all` applies it");
     let written_as = match list {
         Some(list) => format!("is written `count({list})`"),
         None => "is counted with `count`".to_string(),
@@ -374,17 +381,17 @@ fn list_length(length: &Length<'_>, place: Place) -> TypedSpelling {
             found: Found::Misuse,
             at,
             message: match list {
-                Some(list) => format!("`Text.length` takes text; a list's length is `count({list})`"),
-                None => "`Text.length` takes text; a list is counted with `count`".to_string(),
+                Some(list) => format!("`Text.length` takes text; a list's length is `count({list})`{asked}"),
+                None => format!("`Text.length` takes text; a list is counted with `count`{asked}"),
             },
             fix,
             replaces_arity_of: None,
         },
-        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}"), fix, replaces_arity_of: None },
+        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}{asked}"), fix, replaces_arity_of: None },
         (false, Place::InBrackets) => TypedSpelling {
             found: Found::Respell,
             at: callee,
-            message: format!("inside walk brackets `{written}` of a list {written_as}, as it is outside them"),
+            message: format!("inside walk brackets `{written}` of a list {written_as}, as it is outside them{asked}"),
             fix,
             replaces_arity_of: None,
         },
@@ -886,7 +893,7 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
     };
     let what = crate::families::members::explained(members, &[], None, movement_parser::surface::table::OverText::Converted);
     let successor = movement_parser::surface::table::as_text(of);
-    let change = |message: String| match successor.keeps.change(callee, false) {
+    let change = |message: String| match successor.keeps.change() {
         Some(change) => (format!("{message}; {change}"), false),
         None => (message, true),
     };
@@ -1281,7 +1288,7 @@ fn taken_value(function: &crate::types::stdlib::Builtin, row: &movement_parser::
 /// its name, which this says in its place.
 fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (MemberType, Converted), one: &OneValue, call: &AsWritten<'_>) -> TypedSpelling {
     let src = call.src;
-    let OneValue::Of { of, may_be_absent, .. } = *one else { unreachable!("converted reads one value of a type") };
+    let OneValue::Of { of, .. } = *one else { unreachable!("converted reads one value of a type") };
     let callee = movement_parser::surface::table::spell(function.name);
     let reads = match function.params.first().map(|p| p.ty) {
         Some(crate::types::stdlib::ParamType::Text) => format!("reads {} out of text", to.one()),
@@ -1304,7 +1311,7 @@ fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (Member
             let write = quoted.as_deref().map_or_else(|| "write the value alone".to_string(), |x| format!("write `{x}`"));
             let mut message = format!("{lead}, and this is already {}: {write}", of.one());
             let mut safe = true;
-            if let Some(change) = successor.keeps.change(&callee, may_be_absent) {
+            if let Some(change) = successor.keeps.change() {
                 message.push_str(&format!("; {change}"));
                 safe = false;
             }
@@ -1351,9 +1358,9 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     // A value the checker cannot type is given the successor of the type
     // the row names for it, only when asked.
     let untyped = retirement.untyped.as_ref().filter(|_| *one == OneValue::Untyped);
-    let (of, may_be_absent, kept) = match (one, untyped) {
-        (OneValue::Of { of, may_be_absent, kept }, _) => (*of, *may_be_absent, *kept),
-        (_, Some(untyped)) => (untyped.as_, false, None),
+    let (of, kept) = match (one, untyped) {
+        (OneValue::Of { of, kept, .. }, _) => (*of, *kept),
+        (_, Some(untyped)) => (untyped.as_, None),
         _ => {
             if *one == OneValue::Nothing {
                 return None;
@@ -1393,7 +1400,7 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
             let now = printed.as_deref().map_or_else(|| successor.now.named(), |call| format!("`{call}`"));
             (format!("the retired spelling `{written}` cannot tell what this value is: {now} reads text as before, and may be absent; {}, so `listen-fire upgrade --all` applies it", untyped.did), false)
         }
-        None => successor_said(&written, &format!("of {of_what}"), successor, may_be_absent, printed.as_deref()),
+        None => successor_said(&written, &format!("of {of_what}"), successor, printed.as_deref()),
     };
     // An option or an owned value read as itself keeps its type, where the
     // old call's text was plain text: asked.
@@ -1470,7 +1477,7 @@ pub fn not_taken(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -
         OneValue::Of { of, .. } => {
             let successor = taken.row.map_or_else(|| movement_parser::surface::table::as_text(*of), |row| &row.successor);
             let (before, after) = successor.now.around();
-            let change = successor.keeps.change(callee, false);
+            let change = successor.keeps.change();
             // The call itself is the remedy where only its callee changes.
             let renamed = taken.row.and_then(|row| row.callee).filter(|_| successor.now == Now::Itself);
             let first = match taken.row {
@@ -1552,14 +1559,14 @@ pub fn not_taken(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -
 /// applied unasked. `call` is the whole call as it is now written, where
 /// more than its name changes (`SORT(xs, DESC)`). Every retired spelling's
 /// rename is said here.
-pub fn successor_said(written: &str, of: &str, successor: &Successor, may_be_absent: bool, call: Option<&str>) -> (String, bool) {
+pub fn successor_said(written: &str, of: &str, successor: &Successor, call: Option<&str>) -> (String, bool) {
     let now = match (call, successor.now) {
         (Some(call), _) => format!("is written `{call}`"),
         (None, Now::Itself) => format!("is {}", successor.now.named()),
         (None, now) => format!("is written {}", now.named()),
     };
     let said = format!("the retired spelling `{written}` {of} {now}");
-    match (successor.keeps.change(written, may_be_absent), successor.keeps.also()) {
+    match (successor.keeps.change(), successor.keeps.also()) {
         (Some(change), _) => (format!("{said}; {change}"), false),
         (None, Some(also)) => (format!("{said}; {also}"), true),
         (None, None) => (said, true),
@@ -1625,7 +1632,7 @@ fn retired_fold(retirement: &Retirement, members: &Members, call: &Call<'_>, sor
     if let Some(successor) = successor {
         let now = movement_parser::surface::table::spell(successor.now.function()?);
         let (fix, whole) = call.renamed(&now, sort.map_or(&[], |s| s.edits.as_slice()), true);
-        let (message, safe) = successor_said(call.written, &format!("of {}", successor.members.list()), successor, members.may_be_absent, whole.as_deref());
+        let (message, safe) = successor_said(call.written, &format!("of {}", successor.members.list()), successor, whole.as_deref());
         return respell(message, Some(TypedFix { safe, ..fix }));
     }
     // Each successor is offered over the list as written, with the
@@ -1716,7 +1723,7 @@ pub fn retired_by_key(retirement: &Retirement, answers: &Members, written: &str,
         Rewrite::Whole(text) => Some(text.as_str()),
         Rewrite::Callee(_) | Rewrite::Unwritten => None,
     };
-    let (message, safe) = successor_said(written, &format!("by {} that answers {}", by.one(), successor.members.plural()), successor, answers.may_be_absent, call);
+    let (message, safe) = successor_said(written, &format!("by {} that answers {}", by.one(), successor.members.plural()), successor, call);
     let fix = (!matches!(rewrite, Rewrite::Unwritten)).then_some(KeyedFix { rewrite, safe });
     (message, fix)
 }

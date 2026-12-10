@@ -53,7 +53,7 @@ function invoice(msg: <mail-[:Messages]->>) {
   }
 }
 
-listen to mail-[m:Messages WHERE m.Labels CONTAINS "INBOX"]-> fire invoice
+listen to mail-[m:Messages WHERE List.includes(m.Labels, "INBOX")]-> fire invoice
 `;
 
 test('listen-fire serve: an extraction over a Gmail PDF attachment reads the PDF through Gmail, with no bytes-unavailable warning', async () => {

@@ -110,16 +110,29 @@ describe('a Stripe delivery', () => {
     expect(await stripe.checkInbound!(signed(dispute))).toMatchObject({ outcome: 'reply', status: 200, json: { received: true, ignored: expect.stringContaining('charge.dispute.created is not an event @lf/stripe types') } });
   });
 
-  it('is answered 400 when the body is not a Stripe event, and 405 when it is not a POST', async () => {
-    for (const body of ['not json', '{"id":"pay_1"}', JSON.stringify({ ...stripeEvent('invoice.paid', stripeInvoice()), data: {} })]) {
-      expect(await stripe.checkInbound!(signed(body))).toMatchObject({ outcome: 'reply', status: 400, json: { error: 'not_a_stripe_event' } });
-    }
+  // 400 makes Stripe retry a delivery for days: only a body that cannot be
+  // read at all gets one. A signed delivery the module will not use is
+  // Stripe's own (a thin event, a reshaped payload): 200, ignored, logged.
+  it('is answered 400 only when the body is not JSON, and 405 when it is not a POST', async () => {
+    expect(await stripe.checkInbound!(signed('not json'))).toMatchObject({ outcome: 'reply', status: 400, json: { error: 'not_json' } });
     expect(await stripe.checkInbound!(post('', {}, 'GET'))).toMatchObject({ outcome: 'reply', status: 405 });
   });
 
-  it('is answered 400 when its object is not the kind its type is about, so a change always holds its object', async () => {
+  it('is answered 200 ignored, with the reason logged, when a signed body is JSON but no event this module reads', async () => {
+    const thin = JSON.stringify({ id: 'evt_thin', object: 'v2.core.event', type: 'v1.billing.meter.error_report_triggered' });
+    const noObject = JSON.stringify({ ...stripeEvent('invoice.paid', stripeInvoice()), data: {} });
+    for (const [body, reason] of [['{"id":"pay_1"}', 'not a Stripe event'], [thin, 'not a Stripe event'], [noObject, 'carries no data.object']] as const) {
+      silent.warn.mockClear();
+      expect(await stripe.checkInbound!(signed(body))).toMatchObject({ outcome: 'reply', status: 200, json: { received: true, ignored: expect.stringContaining(reason) } });
+      expect(silent.warn).toHaveBeenCalledWith(expect.stringContaining(reason));
+    }
+  });
+
+  it('is answered 200 ignored, logged, when its object is not the kind its type is about, so no change is made without its object', async () => {
+    silent.warn.mockClear();
     const mismatched = JSON.stringify(stripeEvent('invoice.paid', stripeCustomer()));
-    expect(await stripe.checkInbound!(signed(mismatched))).toMatchObject({ outcome: 'reply', status: 400, json: { error: 'not_a_stripe_event', message: expect.stringContaining('invoice.paid') } });
+    expect(await stripe.checkInbound!(signed(mismatched))).toMatchObject({ outcome: 'reply', status: 200, json: { received: true, ignored: expect.stringContaining('invoice.paid') } });
+    expect(silent.warn).toHaveBeenCalledWith(expect.stringContaining('is not an invoice'));
   });
 
   it('carries the previous attributes of an update', async () => {

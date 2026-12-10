@@ -2649,10 +2649,11 @@ describe('AttioAdapter — a single valued record reference answers its active e
 });
 
 // ---------------------------------------------------------------------------
-// 0.17 tests a list field by membership (`"Lead" IN c.Categories`) where 0.16
-// wrote `c.Categories == "Lead"`. The engine sends each as written: `eq` with
-// the field on the left, `in` with the literal on the left and the field
-// (an `edge_property`) on the right. Attio must receive the same request.
+// 0.17 tests a list field by membership (`List.includes(c.Categories, "Lead")`,
+// sent as `contains` with the field on the left) where 0.16 wrote
+// `c.Categories == "Lead"`; an older core still sends `"Lead" IN c.Categories`,
+// `in` with the literal on the left and the field (an `edge_property`) on the
+// right. Attio must receive the same request for each.
 // ---------------------------------------------------------------------------
 
 describe('AttioAdapter.translateFilter — membership of a multiselect keeps the pushed filter', () => {
@@ -2677,7 +2678,7 @@ describe('AttioAdapter.translateFilter — membership of a multiselect keeps the
   const translate = (expression: unknown) =>
     makeMembershipAdapter().translateFilter({ expression: expression as never, entityType: 'Company' });
 
-  it('sends the request `==` sent for `"Lead" IN c.Categories`, with nothing left over', async () => {
+  it('sends the request `==` sent for the value-on-the-left wire form `"Lead" IN c.Categories` (older cores), with nothing left over', async () => {
     const written = await translate({ type: 'compare', op: 'eq', left: field('Categories'), right: text('Lead') });
     const membership = await translate({ type: 'compare', op: 'in', left: text('Lead'), right: field('Categories') });
     expect(written.native).toEqual({ kind: 'records', filter: { categories: { $eq: 'Lead' } } });
@@ -2766,5 +2767,159 @@ describe('AttioAdapter.translateFilter — membership of a multiselect keeps the
     const result = await translate(expression);
     expect(result.native).toEqual({ kind: 'all' });
     expect(result.residual).toEqual(expression);
+  });
+
+  // What reaches a program is what Attio answers for the pushed filter, then
+  // what the engine keeps of it by the residual. These rows play both: a
+  // small Attio (`$eq` on a multiselect holds the option; `$or`, `$and`) and
+  // the engine's own test of the WHERE over what came back.
+  const companies = [
+    { id: 'lead', categories: ['Lead'] },
+    { id: 'customer', categories: ['Customer'] },
+    { id: 'both', categories: ['Lead', 'Partner'] },
+    { id: 'partner', categories: ['Partner'] },
+    { id: 'none', categories: [] as string[] },
+  ];
+  type Company = (typeof companies)[number];
+  const attioHolds = (company: Company, filter: unknown): boolean => {
+    if (filter === null || typeof filter !== 'object') return true;
+    return Object.entries(filter as Record<string, unknown>).every(([key, value]) => {
+      if (key === '$or') return (value as unknown[]).some((branch) => attioHolds(company, branch));
+      if (key === '$and') return (value as unknown[]).every((branch) => attioHolds(company, branch));
+      if (key === 'categories') return company.categories.includes((value as { $eq: string }).$eq);
+      throw new Error(`this small Attio cannot answer ${key}`);
+    });
+  };
+  const answered = (native: unknown): Company[] => {
+    const pushed = native as { kind: string; filter?: unknown };
+    return pushed.kind === 'all' ? companies : companies.filter((c) => attioHolds(c, pushed.filter));
+  };
+  const ids = (rows: Company[]) => rows.map((c) => c.id);
+
+  it('leaves `NOT List.includes(c.Categories, "Lead")` to the engine, which keeps every company without Lead', async () => {
+    const expression = { type: 'not', expression: { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') } };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
+    const kept = answered(result.native).filter((c) => !c.categories.includes('Lead'));
+    expect(ids(kept)).toEqual(['customer', 'partner', 'none']);
+  });
+
+  it('pushes an OR of two memberships as Attio\'s $or, so Attio answers exactly the companies holding either', async () => {
+    const either = {
+      type: 'logical',
+      op: 'or',
+      operands: [
+        { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') },
+        { type: 'compare', op: 'in', left: text('Customer'), right: field('Categories') },
+      ],
+    };
+    const result = await translate(either);
+    expect(result.native).toEqual({ kind: 'records', filter: { $or: [{ categories: { $eq: 'Lead' } }, { categories: { $eq: 'Customer' } }] } });
+    expect(result.residual).toBeNull();
+    expect(ids(answered(result.native))).toEqual(['lead', 'customer', 'both']);
+  });
+
+  it('pushes an OR of memberships beside another membership as Attio\'s $and, and keeps what it cannot push', async () => {
+    const gt = { type: 'compare', op: 'gt', left: field('Stage'), right: text(5) };
+    const expression = {
+      type: 'logical',
+      op: 'and',
+      operands: [
+        { type: 'compare', op: 'contains', left: field('Categories'), right: text('Partner') },
+        {
+          type: 'logical',
+          op: 'or',
+          operands: [
+            { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') },
+            { type: 'compare', op: 'contains', left: field('Categories'), right: text('Customer') },
+          ],
+        },
+        gt,
+      ],
+    };
+    const result = await translate(expression);
+    expect(result.native).toEqual({
+      kind: 'records',
+      filter: { $and: [{ categories: { $eq: 'Partner' } }, { $or: [{ categories: { $eq: 'Lead' } }, { categories: { $eq: 'Customer' } }] }] },
+    });
+    expect(result.residual).toEqual(gt);
+    expect(ids(answered(result.native))).toEqual(['both']);
+  });
+
+  it('leaves an OR with a branch Attio cannot answer to the engine whole', async () => {
+    const expression = {
+      type: 'logical',
+      op: 'or',
+      operands: [
+        { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') },
+        { type: 'compare', op: 'gt', left: field('Stage'), right: text(5) },
+      ],
+    };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
+  });
+});
+
+describe('AttioAdapter.translateFilter — a null or empty literal is never pushed as membership', () => {
+  const adapterOver = () => {
+    const adapter = new AttioAdapter(testHost('team-null-member'));
+    const fakeClient = {
+      listObjects: async () => [{ id: 'companies', name: 'Company', singular: 'Company', slug: 'companies' }],
+      listLists: async () => [],
+      listAttributes: async () => [
+        { id: 'a-cats', name: 'Categories', type: 'select', apiSlug: 'categories', isWritable: true, isRequired: false, isMulti: true },
+        { id: 'a-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false },
+        { id: 'a-ppl', name: 'Contacts', type: 'record-reference', apiSlug: 'contacts', isWritable: true, isRequired: false, isMulti: true, relationshipObjectId: 'people' },
+      ],
+    } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
+    (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
+    return adapter;
+  };
+  const field = (propertyTypeId: string) => ({ type: 'edge_property', propertyTypeId, fieldOnly: true }) as const;
+  const literal = (value: unknown) => ({ type: 'static', value }) as const;
+
+  it.each([
+    ['contains', null],
+    ['contains', ''],
+    ['in', null],
+    ['in', ''],
+  ] as const)('%s with %j sends nothing for that conjunct and still pushes the rest', async (op, value) => {
+    const membership = op === 'contains'
+      ? { type: 'compare', op, left: field('Categories'), right: literal(value) }
+      : { type: 'compare', op, left: literal(value), right: field('Categories') };
+    const name = { type: 'compare', op: 'eq', left: field('Name'), right: literal('Acme') };
+    const result = await adapterOver().translateFilter({ expression: { type: 'logical', op: 'and', operands: [membership, name] } as never, entityType: 'Company' });
+    expect(result.native).toEqual({ kind: 'records', filter: { name: { $eq: 'Acme' } } });
+    expect(result.residual).toEqual(membership);
+  });
+
+  it.each([
+    ['contains', null],
+    ['in', ''],
+  ] as const)('%s with %j alone pushes nothing', async (op, value) => {
+    const membership = op === 'contains'
+      ? { type: 'compare', op, left: field('Categories'), right: literal(value) }
+      : { type: 'compare', op, left: literal(value), right: field('Categories') };
+    const result = await adapterOver().translateFilter({ expression: membership as never, entityType: 'Company' });
+    expect(result.native).toEqual({ kind: 'all' });
+  });
+});
+
+describe('AttioAdapter.translateFilter — a multi valued record reference is an edge, so membership on it is not pushed', () => {
+  it('sends nothing for contains and in on a record reference', async () => {
+    const adapter = new AttioAdapter(testHost('team-ref-member'));
+    const fakeClient = {
+      listObjects: async () => [{ id: 'companies', name: 'Company', singular: 'Company', slug: 'companies' }],
+      listLists: async () => [],
+      listAttributes: async () => [{ id: 'a-ppl', name: 'Contacts', type: 'record-reference', apiSlug: 'contacts', isWritable: true, isRequired: false, isMulti: true, relationshipObjectId: 'people' }],
+    } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
+    (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
+    const field = { type: 'edge_property', propertyTypeId: 'Contacts', fieldOnly: true } as const;
+    const value = { type: 'static', value: 'rec-1' } as const;
+    for (const expression of [{ type: 'compare', op: 'contains', left: field, right: value }, { type: 'compare', op: 'in', left: value, right: field }]) {
+      expect((await adapter.translateFilter({ expression: expression as never, entityType: 'Company' })).native).toEqual({ kind: 'all' });
+    }
   });
 });

@@ -1,17 +1,20 @@
 // What a message WHERE becomes in Gmail's search syntax. 0.17 tests a list
-// field by membership (`"INBOX" IN m.Labels`) where 0.16 wrote `m.Labels ==
-// "INBOX"`; both reach Gmail as one query, not a read of the whole mailbox.
+// field by membership (`List.includes(m.Labels, "INBOX")`) where 0.16 wrote
+// `m.Labels == "INBOX"`, and an older core sends `"INBOX" IN m.Labels`; each
+// reaches Gmail as one query, not a read of the whole mailbox.
 
 import type { Expression } from 'engine-contracts/expression/expression';
 
 import { gmailQueryFromWhere } from '../filter';
+import { describeGmailType } from '../schema';
+import { GMAIL_MESSAGE_TYPE_ID } from '../types';
 
 const field = (name: string): Expression => ({ type: 'edge_property', propertyTypeId: name });
 const text = (value: string): Expression => ({ type: 'static', value });
 const compare = (op: 'eq' | 'in' | 'contains', left: Expression, right: Expression): Expression => ({ type: 'compare', op, left, right });
 
 describe('gmailQueryFromWhere over a list field', () => {
-  it('sends `"INBOX" IN m.Labels` as it sends `m.Labels == "INBOX"`', () => {
+  it('sends the value-on-the-left wire form `"INBOX" IN m.Labels` (older cores) as it sends `m.Labels == "INBOX"`', () => {
     const written = gmailQueryFromWhere(compare('eq', field('Labels'), text('INBOX')));
     expect(written).toBe('label:INBOX');
     expect(gmailQueryFromWhere(compare('in', text('INBOX'), field('Labels')))).toBe(written);
@@ -20,5 +23,48 @@ describe('gmailQueryFromWhere over a list field', () => {
   it('still sends a field IN a list of literals as any of them', () => {
     const list: Expression = { type: 'list', elements: [text('INBOX'), text('IMPORTANT')] };
     expect(gmailQueryFromWhere(compare('in', field('Labels'), list))).toBe('{label:INBOX label:IMPORTANT}');
+  });
+});
+
+// Gmail's `to:` and `cc:` find a message by one of its recipients: the
+// meaning of membership (`List.includes(m.To, "rita@acme.com")`, which an
+// older core sends value on the left). Any other op on the list is the
+// engine's alone, and so is a recipient Gmail's term cannot spell.
+describe('gmailQueryFromWhere over To and Cc', () => {
+  for (const [name, operator] of [['To', 'to'], ['Cc', 'cc']] as const) {
+    it(`pushes membership of an address in ${name}, in either form, as ${operator}:`, () => {
+      expect(gmailQueryFromWhere(compare('contains', field(name), text('rita@acme.com')))).toBe(`${operator}:rita@acme.com`);
+      expect(gmailQueryFromWhere(compare('in', text('rita@acme.com'), field(name)))).toBe(`${operator}:rita@acme.com`);
+    });
+
+    it(`pushes a recipient written with its name in ${name} by its address`, () => {
+      expect(gmailQueryFromWhere(compare('contains', field(name), text('"Rita Okoye" <rita@acme.com>')))).toBe(`${operator}:rita@acme.com`);
+    });
+
+    it(`leaves == and a field IN a list on ${name} to the engine`, () => {
+      expect(gmailQueryFromWhere(compare('eq', field(name), text('rita@acme.com')))).toBeUndefined();
+      const list: Expression = { type: 'list', elements: [text('rita@acme.com'), text('anil@acme.com')] };
+      expect(gmailQueryFromWhere(compare('in', field(name), list))).toBeUndefined();
+    });
+
+    it(`leaves a ${name} value Gmail's term cannot spell to the engine`, () => {
+      expect(gmailQueryFromWhere(compare('contains', field(name), text('Rita Okoye')))).toBeUndefined();
+    });
+
+    it(`declares only contains on ${name}`, () => {
+      const message = describeGmailType(GMAIL_MESSAGE_TYPE_ID);
+      expect(message?.fields.find((f) => f.displayName === name)?.capability?.filterOperators).toEqual(['contains']);
+    });
+  }
+});
+
+describe('the To and Cc descriptions', () => {
+  it('say an entry is the whole header entry, matched exactly', () => {
+    const message = describeGmailType(GMAIL_MESSAGE_TYPE_ID);
+    for (const id of ['to', 'cc']) {
+      const description = message?.fields.find((f) => f.fieldId === id)?.description ?? '';
+      expect(description).toContain('whole');
+      expect(description).toContain('exactly');
+    }
   });
 });

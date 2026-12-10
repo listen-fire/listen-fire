@@ -301,6 +301,13 @@ function metaRecord(recordType: string, id: string, name: string | undefined): A
   return name === undefined ? { recordId: id, recordType, fields: { Id: id }, unknown: ['Name'] } : { recordId: id, recordType, fields: { Id: id, Name: name } };
 }
 
+/** Every field id a table's changes key a cell by: the fields the door must
+ *  know by name and type to read the rows. */
+export function cellFieldIds(changes: NonNullable<AirtableWebhookPayload['changedTablesById']>[string]): string[] {
+  const rows = [...Object.values(changes.createdRecordsById ?? {}), ...Object.values(changes.changedRecordsById ?? {})];
+  return rows.flatMap((row) => [row.cellValuesByFieldId, row.current?.cellValuesByFieldId, row.previous?.cellValuesByFieldId, row.unchanged?.cellValuesByFieldId].flatMap((cells) => Object.keys(cells ?? {})));
+}
+
 /** Whether a payload changed the base's tables (any arrival on `Tables`):
  *  what the module holds of them is then stale. */
 export function changesTables(payload: AirtableWebhookPayload): boolean {

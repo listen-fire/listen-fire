@@ -33,13 +33,13 @@ test('dealroom: a round walked or listened to by its company terms checks clean;
   const { dir, file } = await connected('dealroom');
   const fn = 'function triage(r: <source-[:`Funding Rounds`]->>) {\n  return r.Round\n}';
   // Dealroom takes a term, or any of several.
-  assert.deepEqual(codes(dir, file, 'dealroom', `${fn}\nlisten to source-[r:\`Funding Rounds\` WHERE r.\`Company Locations\` CONTAINS "Europe" OR r.\`Company Locations\` CONTAINS "US"]-> fire triage`), []);
-  assert.deepEqual(codes(dir, file, 'dealroom', `function rounds() {\n  return source-[r:\`Funding Rounds\` WHERE r.\`Company Industries\` CONTAINS "fintech"]->\n}`), []);
+  assert.deepEqual(codes(dir, file, 'dealroom', `${fn}\nlisten to source-[r:\`Funding Rounds\` WHERE List.includes(r.\`Company Locations\`, "Europe") OR List.includes(r.\`Company Locations\`, "US")]-> fire triage`), []);
+  assert.deepEqual(codes(dir, file, 'dealroom', `function rounds() {\n  return source-[r:\`Funding Rounds\` WHERE List.includes(r.\`Company Industries\`, "fintech")]->\n}`), []);
   // An OR across fields is judged on the host, which cannot judge a term.
-  assert.deepEqual(codes(dir, file, 'dealroom', `${fn}\nlisten to source-[r:\`Funding Rounds\` WHERE r.\`Company Locations\` CONTAINS "Europe" OR r.Amount > 5000000]-> fire triage`), ['MOV_FILTER_NOT_TAKEN']);
+  assert.deepEqual(codes(dir, file, 'dealroom', `${fn}\nlisten to source-[r:\`Funding Rounds\` WHERE List.includes(r.\`Company Locations\`, "Europe") OR r.Amount > 5000000]-> fire triage`), ['MOV_FILTER_NOT_TAKEN']);
   // A company's own rounds are listed whole: nothing reaches Dealroom's search.
   assert.deepEqual(
-    codes(dir, file, 'dealroom', `function rounds() {\n  c = only(source-[c:Companies WHERE c.Name == "Acme"]->)\n  if (c != null) {\n    return c-[r:\`Funding Rounds\` WHERE r.\`Company Locations\` CONTAINS "Europe"]->\n  }\n  return []\n}`),
+    codes(dir, file, 'dealroom', `function rounds() {\n  c = only(source-[c:Companies WHERE c.Name == "Acme"]->)\n  if (c != null) {\n    return c-[r:\`Funding Rounds\` WHERE List.includes(r.\`Company Locations\`, "Europe")]->\n  }\n  return []\n}`),
     ['MOV_FILTER_NOT_TAKEN'],
   );
 });

@@ -47,7 +47,7 @@ import {
   type AirtableFieldMeta,
   type AirtableTableMeta,
 } from './types';
-import { cachedTables } from './schema_catalog';
+import { cachedTables, fieldsForRows } from './schema_catalog';
 
 // ── Pure helpers (lifted verbatim from output_v3/adapters/airtable.ts) ──────
 
@@ -532,22 +532,23 @@ export async function getFieldValue(input: {
  */
 export async function listCollection(input: {
   client: AirtableAPIClient;
+  teamId: string;
   adapterType: string;
   baseId: string;
-  /** The table: its name types the emitted positions, and its fields say
-   *  what a cell Airtable left out holds. */
+  /** The table: its name types the emitted positions. */
   table: AirtableTableMeta;
 }): Promise<RelatedResult[]> {
   const records = await input.client.listRecords({
     baseId: input.baseId,
     tableId: input.table.id,
   });
+  const fields = await fieldsForRows({ client: input.client, teamId: input.teamId, baseId: input.baseId, tableId: input.table.id, rows: records.map((record) => record.fields ?? {}) });
   return records.map((record) => ({
     position: makeStablePosition({
       adapterType: input.adapterType,
       recordType: input.table.name,
       recordId: record.id,
-      data: withEmptyCells(record.fields ?? {}, input.table.fields),
+      data: withEmptyCells(record.fields ?? {}, fields),
     }),
   }));
 }
@@ -655,7 +656,7 @@ export async function getRelated(input: {
     }
   }
 
-  const linkedFields = (await cachedTables({ client: input.client, teamId: input.teamId, baseId: ids.baseId })).find((t) => t.id === linkedTableId)?.fields ?? [];
+  const linkedFields = await fieldsForRows({ client: input.client, teamId: input.teamId, baseId: ids.baseId, tableId: linkedTableId, rows: [...recordById.values()].map((record) => record.fields ?? {}) });
   // Emit in the link field's own order; drop any id the batch didn't return
   // (deleted/inaccessible record).
   const results: RelatedResult[] = [];
@@ -678,9 +679,8 @@ export async function getRelated(input: {
 
 export async function readRecord(input: {
   client: AirtableAPIClient;
+  teamId: string;
   ids: AirtableTableId;
-  /** The table's fields: what a cell Airtable left out holds. */
-  fields: AirtableFieldMeta[];
   read: ReadInput;
 }): Promise<Record<string, unknown> | null> {
   try {
@@ -689,7 +689,8 @@ export async function readRecord(input: {
       tableId: input.ids.tableId,
       recordId: input.read.externalId,
     });
-    return withEmptyCells(record.fields ?? {}, input.fields);
+    const cells = record.fields ?? {};
+    return withEmptyCells(cells, await fieldsForRows({ client: input.client, teamId: input.teamId, ...input.ids, rows: [cells] }));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (message.includes('404')) return null;

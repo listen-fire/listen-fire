@@ -1249,6 +1249,89 @@ mod tests {
         same(call("number.largest", vec![Js::Undefined]), Js::Null);
     }
 
+    /// What `List.sum`, `List.avg`, `List.min` and `List.max` answered in 0.16
+    /// (`git show 0002db8ae5:crates/movement-engine/src/eval.rs`, `aggregate`,
+    /// near line 753), written out here: the old fold no longer runs, and the
+    /// frozen record holds none of its answers, so this is a reading of that
+    /// code, not a recording. Every member was read as `+` reads it
+    /// (`to_number`), a number that is not one as 0 in a sum and an average.
+    fn old_fold(fold: &str, members: &[Js]) -> Js {
+        let or_zero = |n: f64| if n.is_nan() || n == 0.0 { 0.0 } else { n };
+        let sum = || members.iter().fold(0.0, |acc, v| acc + or_zero(v.to_number()));
+        match fold {
+            "sum" => Js::Number(sum()),
+            "avg" if members.is_empty() => Js::Null,
+            "avg" => Js::Number(sum() / members.len() as f64),
+            "min" if members.is_empty() => Js::Null,
+            "min" => Js::Number(math_min(members.iter().map(Js::to_number))),
+            "max" if members.is_empty() => Js::Null,
+            "max" => Js::Number(math_max(members.iter().map(Js::to_number))),
+            other => panic!("not a fold: {other}"),
+        }
+    }
+
+    const FOLDS: [(&str, &str); 4] = [("sum", "number.sum"), ("avg", "number.average"), ("min", "number.smallest"), ("max", "number.largest")];
+
+    /// The rewrites of the four folds answer what the old ones did over a
+    /// list of numbers none of which is absent or not a number: an ordinary
+    /// list, an empty one, a single member, negative, fractional and zero
+    /// members, a member that is the empty text (read as 0 by both), and
+    /// infinities. So the renames hold for those lists.
+    #[test]
+    fn the_number_folds_answer_what_the_old_folds_did_over_numbers() {
+        let n = |xs: &[f64]| xs.iter().map(|x| Js::Number(*x)).collect::<Vec<_>>();
+        let lists = [
+            n(&[3.0, 1.0, 2.0]),
+            n(&[]),
+            n(&[7.5]),
+            n(&[-3.0, -0.5, -10.0]),
+            n(&[0.1, 0.2, 0.3]),
+            n(&[0.0, -0.0]),
+            n(&[-0.0]),
+            n(&[1e308, 1e308]),
+            n(&[f64::INFINITY, 1.0]),
+            n(&[f64::NEG_INFINITY, 1.0]),
+            vec![Js::Number(4.0), s(""), Js::Number(2.0)],
+        ];
+        for list in lists {
+            for (old, new) in FOLDS {
+                same(call(new, vec![Js::array(list.clone())]), old_fold(old, &list));
+            }
+        }
+    }
+
+    /// The differences, each pinned: an absent member is 0 to the old
+    /// average, smallest and largest (the sum adds 0 alike), and a member
+    /// that is no number (one past the largest number makes it; a module may
+    /// hand back text for a number) was 0 in a sum and an average, and made
+    /// the smallest and largest one, where each rewrite answers absent. The
+    /// sum of an infinity and its opposite was such a number too. So the four
+    /// renames are made only with `--all`.
+    #[test]
+    fn the_number_folds_differ_from_the_old_folds_for_an_absent_member_and_a_number_that_is_not_one() {
+        let absent = vec![Js::Number(4.0), Js::Null, Js::Number(2.0)];
+        same(call("number.sum", vec![Js::array(absent.clone())]), old_fold("sum", &absent));
+        same(old_fold("avg", &absent), Js::Number(2.0));
+        same(call("number.average", vec![Js::array(absent.clone())]), Js::Number(3.0));
+        same(old_fold("min", &absent), Js::Number(0.0));
+        same(call("number.smallest", vec![Js::array(absent.clone())]), Js::Number(2.0));
+        same(old_fold("max", &vec![Js::Number(-3.0), Js::Null]), Js::Number(0.0));
+        same(call("number.largest", vec![Js::array(vec![Js::Number(-3.0), Js::Null])]), Js::Number(-3.0));
+        for no_number in [Js::Number(f64::NAN), s("abc")] {
+            let list = vec![Js::Number(4.0), no_number, Js::Number(2.0)];
+            same(old_fold("sum", &list), Js::Number(6.0));
+            same(old_fold("avg", &list), Js::Number(2.0));
+            same(old_fold("min", &list), Js::Number(f64::NAN));
+            same(old_fold("max", &list), Js::Number(f64::NAN));
+            for (_, new) in FOLDS {
+                same(call(new, vec![Js::array(list.clone())]), Js::Null);
+            }
+        }
+        let opposite = vec![Js::Number(f64::INFINITY), Js::Number(f64::NEG_INFINITY)];
+        same(old_fold("sum", &opposite), Js::Number(f64::NAN));
+        same(call("number.sum", vec![Js::array(opposite)]), Js::Null);
+    }
+
     /// Gleam's `float.to_precision`: multiply, round half away from zero,
     /// divide; a negative `places` rounds to tens, hundreds and so on.
     #[test]

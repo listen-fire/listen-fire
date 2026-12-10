@@ -43,7 +43,7 @@ import {
 import { coerceAirtableValue } from '../record';
 import { makeStablePosition, makeMetaPosition, makeUnstablePosition, positionData } from '@listen-fire/engine/public/catalog';
 import { arrivalsFromPayload, changeDataOf, changesTables } from '../webhook';
-import { mayBeEmpty, withEmptyCells } from '../types';
+import { mayBeEmpty, withEmptyCells, type AirtableTableMeta } from '../types';
 import { instanceSchemaFromDescriptors } from '@listen-fire/engine/public/catalog';
 
 
@@ -864,6 +864,100 @@ describe('a change → its record', () => {
     const { adapter } = makeMultiBaseAdapter({ teamId: 'team-air-change-del', bases: [crm()] });
     const deleted = { Id: '8:recOLD01', Kind: 'deleted', row: updated.row };
     expect(await adapter.getRelated({ position: change(deleted), fieldId: 'Record', direction: 'outgoing' })).toEqual([]);
+  });
+});
+
+// A field made after this module read the table's fields: the program was
+// checked against a catalog that declares it, so a list field must arrive as
+// a list (`[]` when empty), never absent. A row holding a cell the kept
+// fields lack, or a table they lack, says they are stale: read again.
+describe('a field made since the kept fields were read', () => {
+  const crmWith = (tables: AirtableTableMeta[]) => [{ id: 'appCRM01', name: 'CRM', tables }];
+  const grown = (table: AirtableTableMeta): AirtableTableMeta => ({
+    ...table,
+    fields: [...table.fields, { id: 'fldLABELS', name: 'Labels', type: 'multipleSelects' }, { id: 'fldNOTE', name: 'Note', type: 'singleLineText' }],
+  });
+  const change = (table: { id: string; name: string }) =>
+    makeUnstablePosition({ adapterType: 'airtable', recordType: 'Change', data: { Id: '7:recA', Kind: 'updated', row: { id: 'recA', baseId: 'appCRM01', tableId: table.id, table: table.name } } });
+
+  it("a change's Record: a row holding a cell the kept fields lack reads them again, so the new list is filled", async () => {
+    const deals = dealsTable();
+    const bases = crmWith([deals]);
+    const { adapter, listedTableBaseIds } = makeMultiBaseAdapter({ teamId: 'team-air-grown-change', bases, records: [{ id: 'recA', fields: { Name: 'Acme', Note: 'new' } }] });
+    await adapter.describe('Deals');
+    bases[0].tables = [grown(deals)];
+    const [row] = await adapter.getRelated({ position: change(deals), fieldId: 'Record', direction: 'outgoing' });
+    expect(positionData(row.position)).toMatchObject({ Note: 'new', Labels: [], Tags: [] });
+    expect(listedTableBaseIds).toEqual(['appCRM01', 'appCRM01']);
+  });
+
+  it("a change's Record: a table the kept fields lack reads them again", async () => {
+    const bases = crmWith([dealsTable()]);
+    const { adapter } = makeMultiBaseAdapter({ teamId: 'team-air-grown-table', bases, records: [{ id: 'recA', fields: { Title: 'Ship' } }] });
+    await adapter.describe('Deals');
+    const tasks = { ...tasksTable(), fields: [{ id: 'fldTITLE', name: 'Title', type: 'singleLineText' }, { id: 'fldLABELS', name: 'Labels', type: 'multipleSelects' }] };
+    bases[0].tables = [dealsTable(), tasks];
+    const [row] = await adapter.getRelated({ position: change(tasks), fieldId: 'Record', direction: 'outgoing' });
+    expect(positionData(row.position)).toEqual({ Title: 'Ship', Labels: [] });
+  });
+
+  it('a collection read: a row holding a cell the kept fields lack reads them again', async () => {
+    const deals = dealsTable();
+    const bases = crmWith([deals]);
+    const { adapter } = makeMultiBaseAdapter({ teamId: 'team-air-grown-coll', bases, base: 'CRM', records: [{ id: 'recA', fields: { Name: 'Acme' } }, { id: 'recB', fields: { Note: 'new' } }] });
+    await adapter.describe('Deals');
+    bases[0].tables = [grown(deals)];
+    const rows = await adapter.getRelated({ position: makeMetaPosition('airtable'), fieldId: 'Deals', direction: 'outgoing' });
+    expect(rows.map((r) => (positionData(r.position) as Record<string, unknown>).Labels)).toEqual([[], []]);
+  });
+
+  it('a linked record: a row holding a cell the kept fields lack reads them again', async () => {
+    const deals = dealsTable();
+    const bases = crmWith([deals, peopleTable()]);
+    const { adapter } = makeMultiBaseAdapter({ teamId: 'team-air-grown-link', bases, records: [{ id: 'recAlice', fields: { 'Full Name': 'Alice', Note: 'new' } }] });
+    await adapter.describe('Deals');
+    bases[0].tables = [deals, grown(peopleTable())];
+    const rows = await adapter.getRelated({
+      position: makeStablePosition({ adapterType: 'airtable', recordType: 'Deals', recordId: 'recDeal1', data: { Owner: ['recAlice'] } }),
+      fieldId: 'Owner',
+      direction: 'outgoing',
+    });
+    expect(rows.map((r) => (positionData(r.position) as Record<string, unknown>).Labels)).toEqual([[]]);
+  });
+
+  it('a record read by id: a row holding a cell the kept fields lack reads them again', async () => {
+    const deals = dealsTable();
+    const bases = crmWith([deals]);
+    const { adapter } = makeMultiBaseAdapter({ teamId: 'team-air-grown-read', bases, records: [{ id: 'recA', fields: { Name: 'Acme', Note: 'new' } }] });
+    await adapter.describe('Deals');
+    bases[0].tables = [grown(deals)];
+    expect(await adapter.readRecord({ recordType: 'Deals', externalId: 'recA' })).toMatchObject({ Note: 'new', Labels: [] });
+  });
+
+  it('a delivery: a cell keyed by a field id the kept fields lack reads them again, within the minute', async () => {
+    const deals = dealsTable();
+    const bases = crmWith([deals]);
+    const created = (recordId: string, cells: Record<string, unknown>) => ({ baseTransactionNumber: 1, changedTablesById: { tblDEALS01: { createdRecordsById: { [recordId]: { cellValuesByFieldId: cells } } } } });
+    const payloads = [created('recA', { fldName: 'Acme' })];
+    const { adapter } = makeMultiBaseAdapter({ teamId: 'team-air-grown-door', bases, payloads });
+    await adapter.preprocessInbound({ raw: { base: { id: 'appCRM01' }, webhook: { id: 'achDATA01' } } });
+    bases[0].tables = [grown(deals)];
+    payloads[0] = created('recB', { fldName: 'Beta', fldNOTE: 'new' });
+    const { arrivals } = await adapter.preprocessInbound({ raw: { base: { id: 'appCRM01' }, webhook: { id: 'achDATA01' } } });
+    expect(arrivals[0].landing.fields.Current).toMatchObject({ Name: 'Beta', Note: 'new', Labels: [] });
+  });
+
+  // The limit: a field made since, empty on every row answered, leaves no
+  // trace on a row; it is left out until the kept fields are read again
+  // (ten minutes at most; a delivery's, one). Only the engine, which holds
+  // the declared type, could close this.
+  it('a list field made since and empty on every row stays left out until the kept fields expire', async () => {
+    const deals = dealsTable();
+    const bases = crmWith([deals]);
+    const { adapter } = makeMultiBaseAdapter({ teamId: 'team-air-grown-silent', bases, records: [{ id: 'recA', fields: { Name: 'Acme' } }] });
+    await adapter.describe('Deals');
+    bases[0].tables = [grown(deals)];
+    expect(await adapter.readRecord({ recordType: 'Deals', externalId: 'recA' })).not.toHaveProperty('Labels');
   });
 });
 

@@ -593,7 +593,7 @@ describe('the WHERE pushdown', () => {
 
   // 0.17 tests a list field by membership where 0.16 wrote `Industries == 'x'`:
   // the same request goes to Dealroom, not a fetch of every company.
-  it('sends `"fintech" IN Industries` as it sends `Industries == "fintech"`', () => {
+  it('sends the value-on-the-left wire form `"fintech" IN Industries` (older cores) as it sends `Industries == "fintech"`', () => {
     const written = companySearchFromWhere(cmp(prop('Industries'), 'eq', value('fintech')));
     const membership = companySearchFromWhere(cmp(value('fintech'), 'in', prop('Industries')));
     expect(written.must).toEqual({ industries: ['fintech'] });
@@ -774,6 +774,30 @@ describe('DealroomAdapter.getRelated — root collections', () => {
     const read = await Promise.all(related.map(async (r) => [await adapter.getFieldValue({ position: r.position, fieldId: 'Id' }), await adapter.getFieldValue({ position: r.position, fieldId: 'Company Industries' })]));
     expect(read).toEqual([[401, ['fintech', 'climate']], [402, ['fintech', 'climate', 'ai']]]);
   });
+
+  // `"Europe" IN r.\`Company Locations\`` is the value-on-the-left wire form
+  // an older core still sends for `List.includes`: it asks and stamps the
+  // terms exactly as the field-on-the-left `contains` does.
+  for (const [field, term, key] of [['Company Industries', 'climate', 'industries'], ['Company Locations', 'Europe', 'hq_locations']] as const) {
+    it(`stamps ${field} for the value-on-the-left \`in\` form (older cores), as for \`contains\``, async () => {
+      for (const where of [cmp(prop(field), 'contains', value(term)), cmp(value(term), 'in', prop(field))]) {
+        const searchFundingRounds = jest.fn(async (_r: DealroomSearchRequest) => page([round()]));
+        const adapter = adapterWith(fakeClient({ searchFundingRounds }));
+        const related = await adapter.getRelated({ position: meta, fieldId: 'Funding Rounds', direction: 'outgoing', where });
+        expect(searchFundingRounds.mock.calls[0][0].must).toEqual({ [key]: [term] });
+        expect(await adapter.getFieldValue({ position: related[0].position, fieldId: field })).toEqual(expect.arrayContaining([term]));
+      }
+    });
+
+    it(`asks an OR of ${field} terms one at a time in the value-on-the-left \`in\` form (older cores), as for \`contains\``, async () => {
+      const either = { type: 'logical', op: 'or', operands: [cmp(value(term), 'in', prop(field)), cmp(value('other'), 'in', prop(field))] } as Expression;
+      const searchFundingRounds = jest.fn(async (_r: DealroomSearchRequest) => page([round()]));
+      const adapter = adapterWith(fakeClient({ searchFundingRounds }));
+      const related = await adapter.getRelated({ position: meta, fieldId: 'Funding Rounds', direction: 'outgoing', where: either });
+      expect(searchFundingRounds.mock.calls.map((call) => call[0].must)).toEqual([{ [key]: [term] }, { [key]: ['other'] }]);
+      expect(await adapter.getFieldValue({ position: related[0].position, fieldId: field })).toEqual(expect.arrayContaining([term, 'other']));
+    });
+  }
 
   it('refuses two company-term conjuncts on one field: Dealroom matches any of a field\'s terms, never all', async () => {
     const adapter = adapterWith(fakeClient());

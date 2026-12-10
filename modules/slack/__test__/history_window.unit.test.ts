@@ -158,7 +158,7 @@ describe('the window a real hop WHERE yields', () => {
 
   it('an ANDed text predicate rides along without disturbing the bound', () => {
     expect(
-      windowOf(hopFilter('`Timestamp` WITHIN 7d AND `Message` CONTAINS "Acme"')),
+      windowOf(hopFilter('`Timestamp` WITHIN 7d AND Text.includes(`Message`, "Acme")')),
     ).toEqual({ oldest: '1786622399.999000' });
   });
 

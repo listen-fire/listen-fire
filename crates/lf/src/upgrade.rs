@@ -686,12 +686,12 @@ mod tests {
         assert!(upgraded.remaining.iter().all(|d| d.code != "MOV_V5_SPELLING"), "{:?}", upgraded.remaining);
     }
 
-    /// The walk word `LENGTH` is rewritten unasked inside a walk's brackets
-    /// as outside them: of text to `Text.length`, of a list to `count`, the
-    /// argument as written (`count` of a list answers what the old length
-    /// did, and a walk pushes neither to a host).
+    /// The walk word `LENGTH` is rewritten inside a walk's brackets as
+    /// outside them: of text to `Text.length` unasked, of a list to `count`
+    /// with `--all`, the argument as written (`count` answers 1 for a list
+    /// field that holds an empty text, where the length was 0).
     #[test]
-    fn a_walk_s_length_of_a_list_is_counted_unasked() {
+    fn a_walk_s_length_of_a_list_is_counted_with_all() {
         const LISTS: &str = r#"{"adapters":{
           "store":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
             "Table":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"}},"edges":{}}},
@@ -699,7 +699,13 @@ mod tests {
         },"credentials":{},"plugins":{}}"#;
         let catalog = CatalogSnapshot::load(LISTS).unwrap();
         let source = "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[t:Tables WHERE LENGTH(t.Name) > 1 AND LENGTH(t.Tags) > 0]->)\n}\n";
-        let upgraded = upgrade_source(source, &catalog, false, "0.14.0");
+        let unasked = upgrade_source(source, &catalog, false, "0.14.0");
+        assert_eq!(
+            unasked.source,
+            "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[t:Tables WHERE Text.length(t.Name) > 1 AND LENGTH(t.Tags) > 0]->)\n}\n"
+        );
+        assert_eq!(unasked.remaining.len(), 1, "{:?}", unasked.remaining);
+        let upgraded = upgrade_source(source, &catalog, true, "0.14.0");
         assert_eq!(
             upgraded.source,
             "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[t:Tables WHERE Text.length(t.Name) > 1 AND count(t.Tags) > 0]->)\n}\n"
@@ -707,13 +713,15 @@ mod tests {
         assert!(upgraded.remaining.iter().all(|d| d.code != "MOV_V5_SPELLING"), "{:?}", upgraded.remaining);
     }
 
-    /// A list's length written as text's is counted unasked, the callee
-    /// renamed and the argument as written, in as many rounds as the
+    /// A list's length written as text's is counted with `--all` (a list
+    /// field that holds an empty text was no characters long and is one
+    /// member to a count), the callee renamed and the argument as written,
+    /// in as many rounds as the
     /// spelling needs: `Text.length` and `LENGTH` one, a namespace in the
     /// wrong letter case two (the letter case is read first, then the
     /// length of a list). The pin moves when nothing is left.
     #[test]
-    fn a_length_of_a_list_is_counted_unasked() {
+    fn a_length_of_a_list_is_counted_with_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let lengths = |body: &str| format!("function go(t: <text>, ys: <text[]>, rs: <{{ tags: text[] }}[]>) {{\n{body}\n}}\n");
         let cases: [(&str, &str, usize); 7] = [
@@ -727,20 +735,21 @@ mod tests {
         ];
         for (written, counted, passes) in cases {
             let source = lengths(&format!("  n = {written}\n  m = Text.length(t)\n  return n + m"));
-            for all in [false, true] {
-                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
-                assert_eq!(upgraded.source, lengths(&format!("  n = {counted}\n  m = Text.length(t)\n  return n + m")), "{written}, all: {all}");
-                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
-                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
-                assert_eq!(rounds(&source, &catalog, all), passes, "{written}");
-            }
+            let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert!(unasked.remaining.iter().any(|d| d.message.ends_with("so `listen-fire upgrade --all` applies it")), "{written}: {:?}", unasked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, lengths(&format!("  n = {counted}\n  m = Text.length(t)\n  return n + m")), "{written}");
+            assert!(upgraded.remaining.is_empty(), "{written}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+            assert_eq!(rounds(&source, &catalog, true), passes, "{written}");
         }
     }
 
-    /// A list's length inside a walk's brackets is counted unasked, as it
-    /// is outside them: the callee renamed and the argument as written.
+    /// A list's length inside a walk's brackets is counted with `--all`, as
+    /// it is outside them: the callee renamed and the argument as written.
     #[test]
-    fn a_length_of_a_list_inside_brackets_is_counted_unasked() {
+    fn a_length_of_a_list_inside_brackets_is_counted_with_all() {
         const LISTS: &str = r#"{"adapters":{
           "store":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
             "Table":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"}},"edges":{}}},
@@ -750,12 +759,29 @@ mod tests {
         let counted = "import { store } from adapters\ns = connect store\n\nfunction f() {\n  return count(s-[t:Tables WHERE count(t.Tags) > 1]->)\n}\n";
         for written in ["Text.length", "LENGTH", "length"] {
             let source = format!("import {{ store }} from adapters\ns = connect store\n\nfunction f() {{\n  return count(s-[t:Tables WHERE {written}(t.Tags) > 1]->)\n}}\n");
-            for all in [false, true] {
-                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
-                assert_eq!(upgraded.source, counted, "{written}, all: {all}");
-                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
-                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
-            }
+            let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(unasked.remaining.len(), 1, "{written}: {:?}", unasked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, counted, "{written}");
+            assert!(upgraded.remaining.is_empty(), "{written}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+        }
+    }
+
+    /// `EXISTS` of a list is `count(xs) > 0`, unasked: it answers alike for a
+    /// list, an empty one, an absent one and a list a module hands back as
+    /// the empty text (the engine's
+    /// `a_lists_existence_is_its_rewrite_and_its_length_is_not_for_an_empty_text`).
+    #[test]
+    fn exists_of_a_list_is_counted_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = EXISTS(ys)\n  return s");
+        for all in [false, true] {
+            let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, as_text("  s = count(ys) > 0\n  return s"), "all: {all}");
+            assert!(upgraded.remaining.is_empty(), "all: {all}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
         }
     }
 
@@ -765,12 +791,13 @@ mod tests {
     #[test]
     fn a_length_of_a_list_is_counted_across_crlf_and_wide_characters() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let all = true;
         let source = "function go(ys: <text[]>) {\r\n  label = \"é😀\"\r\n  n = Text.length(ys) + Text.length(\"é😀\") + Text.length(ys)\r\n  return n\r\n}\r\n";
-        let upgraded = upgrade_source(source, &catalog, false, "0.16.5");
+        let upgraded = upgrade_source(source, &catalog, all, "0.16.5");
         assert_eq!(upgraded.source, "function go(ys: <text[]>) {\r\n  label = \"é😀\"\r\n  n = count(ys) + Text.length(\"é😀\") + count(ys)\r\n  return n\r\n}\r\n");
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         let wide = "function go(ys: <text[]>) {\r\n  n = \"é😀\" == \"x\" ? 0 : Text.length(ys)\r\n  return n\r\n}\r\n";
-        assert_eq!(upgrade_source(wide, &catalog, false, "0.16.5").source, "function go(ys: <text[]>) {\r\n  n = \"é😀\" == \"x\" ? 0 : count(ys)\r\n  return n\r\n}\r\n");
+        assert_eq!(upgrade_source(wide, &catalog, all, "0.16.5").source, "function go(ys: <text[]>) {\r\n  n = \"é😀\" == \"x\" ? 0 : count(ys)\r\n  return n\r\n}\r\n");
     }
 
     /// `fire` is reserved from 0.17, and a name called `fire` is renamed by
@@ -842,6 +869,34 @@ mod tests {
             assert!(asked.remaining.is_empty(), "{written}: {:?}", asked.remaining);
             assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
             assert_eq!(rounds(&source, &catalog, true), 1, "{written}");
+        }
+    }
+
+    /// A date handed to `fail` or `File.from`, and written by the old
+    /// `TOSTRING`, is written as text only with `--all`, for the reason
+    /// `Text.from` of a date is: plain `upgrade` leaves the call and holds the
+    /// pin; `--all` applies it and the result checks clean.
+    #[test]
+    fn fail_file_from_and_tostring_of_a_date_wait_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let reason = "the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it";
+        let cases: [(&str, &str, &str); 3] = [
+            ("  if (n > 1) {\n    fail(d)\n  }\n  return 1", "  if (n > 1) {\n    fail(Date.format(d, \"YYYY-MM-DD\"))\n  }\n  return 1", "fail takes text, and this is a date: write it as text first — `fail(Date.format(d, \"YYYY-MM-DD\"))`"),
+            ("  f = File.from(d, \"text\")\n  return f", "  f = File.from(Date.format(d, \"YYYY-MM-DD\"), \"text\")\n  return f", "File.from takes text, and this is a date: write it as text first — `File.from(Date.format(d, \"YYYY-MM-DD\"), \"text\")`"),
+            ("  s = TOSTRING(d)\n  return s", "  s = Date.format(d, \"YYYY-MM-DD\")\n  return s", "the retired spelling `TOSTRING` of a date is written `Date.format(d, \"YYYY-MM-DD\")`"),
+        ];
+        for (body, rewritten, message) in cases {
+            let source = as_text(body);
+            let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(unasked.source, source, "{body}");
+            let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(left, [format!("{message}; {reason}")], "{body}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{body}");
+            let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(asked.source, as_text(rewritten), "{body}");
+            assert!(asked.remaining.is_empty(), "{body}: {:?}", asked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)), "{body}");
+            assert!(check_text(&asked.source, &catalog, Some("0.16.5")).is_empty(), "{body}: {:?}", check_text(&asked.source, &catalog, Some("0.16.5")));
         }
     }
 
@@ -1759,18 +1814,30 @@ mod tests {
         format!("function go(t: <text>, ys: <text[]>) {{\n  xs = [1, 2]\n{body}\n}}\n")
     }
 
-    /// Over numbers the 0.17 names answer what the 0.16 folds did, so the
-    /// upgrade renames them unasked and moves the pin. (`Number.largest` is
-    /// typed absent for an empty list, so one fed to arithmetic would hold
-    /// the pin, as an average does below.)
+    /// Over a list of numbers none of which is absent or no number, the 0.17
+    /// names answer what the 0.16 folds did (the engine's
+    /// `the_number_folds_answer_what_the_old_folds_did_over_numbers`), but a
+    /// checker cannot see that no member is one, so each rename waits for
+    /// `--all`, with the reason said once, and the pin with it.
     #[test]
-    fn the_number_folds_are_renamed_unasked() {
+    fn the_number_folds_wait_for_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  s = List.sum(xs) + count(xs)\n  m = List.max(xs)\n  return [s, m]");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        assert_eq!(upgraded.source, folds("  s = Number.sum(xs) + count(xs)\n  m = Number.largest(xs)\n  return [s, m]"));
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
-        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            left,
+            [
+                "the retired spelling `List.sum` of a list of numbers is written `Number.sum`; the old call added a member that is no number as 0 (arithmetic past the largest number makes one), and answered the sum of an infinity and its opposite as a number that is not one, where `Number.sum` answers absent for both, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `List.max` of a list of numbers is written `Number.largest`; the old call read an absent member as 0, and answered a number that is not one where a member is no number, where `Number.largest` skips an absent member and answers absent for a member that is no number, so `listen-fire upgrade --all` applies it",
+            ]
+        );
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 2, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, folds("  s = Number.sum(xs) + count(xs)\n  m = Number.largest(xs)\n  return [s, m]"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
     /// No function adds up text: the remedy is the author's.
@@ -1791,33 +1858,33 @@ mod tests {
     }
 
     /// Two renames in one expression, and one inside another's closure: all
-    /// made, and the pin moves.
+    /// made with `--all`, and the pin moves.
     #[test]
     fn two_folds_in_one_expression_and_a_nested_one_are_all_renamed() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  s = List.sum(xs) + List.sum([3, 4])
   return s");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, folds("  s = Number.sum(xs) + Number.sum([3, 4])
   return s"));
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         let nested = "function go(rs: <{ ys: number[] }[]>) {\n  s = List.sum(map(rs, (r) => List.max(r.ys)))\n  return s\n}\n";
-        let upgraded = upgrade_source(nested, &catalog, false, "0.16.5");
+        let upgraded = upgrade_source(nested, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, "function go(rs: <{ ys: number[] }[]>) {\n  s = Number.sum(map(rs, (r) => Number.largest(r.ys)))\n  return s\n}\n");
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
     /// An average over a list that may hold an absent member now skips it,
-    /// where `List.avg` counted it: renamed only when asked (`--all`). A sum
-    /// adds it up alike, so is renamed unasked.
+    /// where `List.avg` counted it: renamed only when asked (`--all`), as is
+    /// a sum, which adds an absent member as 0 and skips it alike.
     #[test]
     fn an_average_that_may_skip_an_absent_member_is_renamed_only_when_asked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  n = [1, null]\n  a = List.avg(n)\n  s = List.sum(n)\n  return [a, s]");
         let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
-        assert_eq!(unasked.source, folds("  n = [1, null]\n  a = List.avg(n)\n  s = Number.sum(n)\n  return [a, s]"));
-        assert_eq!(unasked.remaining.len(), 1, "{:?}", unasked.remaining);
+        assert_eq!(unasked.source, source);
+        assert_eq!(unasked.remaining.len(), 2, "{:?}", unasked.remaining);
         let asked = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(asked.source, folds("  n = [1, null]\n  a = Number.average(n)\n  s = Number.sum(n)\n  return [a, s]"));
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
@@ -2046,7 +2113,7 @@ mod tests {
     fn an_average_that_feeds_arithmetic_is_upgraded_and_the_pin_is_held() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  m = List.avg(xs) + 1\n  return m");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, folds("  m = Number.average(xs) + 1\n  return m"));
         let codes: Vec<&str> = upgraded.remaining.iter().map(|d| d.code.as_str()).collect();
         assert_eq!(codes, ["MOV_ABSENT_REQUIRED"], "{:?}", upgraded.remaining);

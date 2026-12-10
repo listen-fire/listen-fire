@@ -273,6 +273,26 @@ pub fn named_fields(fields: &Json, field_ids: &serde_json::Map<String, Json>) ->
     Json::Object(named)
 }
 
+/// The fields `position` declares a list and does not mark possibly absent:
+/// the checker types each never absent, so a run reads one its module left
+/// out as the empty list (crate::traverse::as_declared), and a judge must too.
+pub fn never_absent_lists(position: &movement_parser::catalog::types::PositionSchema) -> Vec<String> {
+    position.properties.iter().filter(|(_, ty)| matches!(crate::traverse::as_declared(Some(ty), Js::Undefined), Js::Array(_))).map(|(field, _)| field.clone()).collect()
+}
+
+/// A named record's `fields` (`named_fields`) with each of `lists` it leaves
+/// out or carries null read as the empty list, as a run reads it; a field its
+/// module could not read (`unknown`) is left for the judge to call undecided.
+pub fn with_empty_lists(fields: Json, lists: &[String], unknown: &[String]) -> Json {
+    let Json::Object(mut fields) = fields else { return fields };
+    for list in lists.iter().filter(|list| !unknown.contains(list)) {
+        if fields.get(list).is_none_or(Json::is_null) {
+            fields.insert(list.clone(), Json::Array(Vec::new()));
+        }
+    }
+    Json::Object(fields)
+}
+
 /// Whether `arrival` fires the listen `plan` describes, as of `judging`.
 ///
 /// A listen through or onto a union is judged once, as an OR of its

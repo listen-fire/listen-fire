@@ -367,15 +367,22 @@ impl Run<'_> {
         let (steps, terminal) = parts(expr);
         let holds = match &start {
             _ if steps.is_empty() => WalkHolds::One,
-            Start::One(start) => {
-                crate::edge_count::walk_holds(start.read.graph.schema.as_ref(), crate::traverse::surface_type(&start.position(), &start.read).as_deref(), steps)
-            }
+            Start::One(start) => crate::edge_count::walk_holds(start.read.graph.schema.as_ref(), start.read_as().as_deref(), steps),
             Start::Many(_) => WalkHolds::Many,
         };
         let (Start::One(start) | Start::Many(start)) = start;
         // No hops: the start itself, the very record, whose stamped surface
         // every read of it shares.
         let landed = if steps.is_empty() { vec![start.clone()] } else { self.walk_adapter(&start.position(), &start.read, steps, name, scope, span).await? };
+        // Each record reached is read on as the catalog lands it, whatever
+        // its module stamped: a name bound to it walks on as the checker
+        // typed it.
+        if !steps.is_empty() {
+            let declared = crate::edge_count::landing_type(start.read.graph.schema.as_ref(), start.read_as().as_deref(), steps);
+            for record in &landed {
+                record.declare(declared.clone());
+            }
+        }
         // Each hop held its edge to its count as it fetched; this holds the
         // walk to the count it is read by, so no record past the first is
         // dropped, and none is read as absent where the type says it is

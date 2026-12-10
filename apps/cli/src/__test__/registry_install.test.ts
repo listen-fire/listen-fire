@@ -9,11 +9,12 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
 import { lf as lfNow, lfCommand } from './example';
+import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -28,8 +29,13 @@ function component(wasm: Buffer = WASM, name = '@lf/airtable'): PushedEntry {
 }
 
 const opened: FakeRegistry[] = [];
+// One list for the file: each project points its entries at that test's registry, and the tests run one at a time.
+let list: FakeModulesList;
+before(async () => {
+  list = await startFakeModulesList();
+});
 after(async () => {
-  await Promise.all(opened.map((r) => r.close()));
+  await Promise.all([...opened.map((r) => r.close()), list.close()]);
 });
 
 async function registry(): Promise<FakeRegistry> {
@@ -44,11 +50,12 @@ interface Project {
   fake: FakeRegistry;
 }
 
-/** A project that has run `add @lf/airtable` against the fake. */
+/** A project that has run `add @lf/airtable` against the fake, whose list also holds the other names these tests add. */
 async function added(fake: FakeRegistry): Promise<Project> {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-install-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
-  const project = { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') } };
+  for (const name of ['@lf/airtable', '@lf/bravo', '@lf/charlie']) list.follow(name, fake, ['api.airtable.com']);
+  const project = { dir: join(parent, 'proj'), fake, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
   const run = await lf(project.dir, ['add', '@lf/airtable', '--yes'], { env: project.env }).done;
   assert.equal(run.code, 0, run.out);
   return project;
@@ -438,49 +445,6 @@ test('install checks a lock entry whose folder already verifies', async () => {
   assert.ok(run.out.includes('lf.lock cannot be read: the manifest for @lf/airtable says version 0.14.2, not 0.14.1'), run.out);
 });
 
-test('install refuses a lock that points an @lf/ name at another repository, and makes no request', async () => {
-  const fake = await registry();
-  fake.push(REPOSITORY, '0.14.1', component());
-  fake.push('acme/airtable', '0.14.1', component());
-  const made = await added(fake);
-  const clean = checkout(made, join(made.dir, '..', 'fresh-cache'));
-  editLock(clean.dir, (lock) => {
-    const pinned = lock.modules['@lf/airtable'];
-    assert.ok(pinned !== undefined);
-    pinned.source = `${fake.address}/acme/airtable`;
-  });
-  const before = fake.requests.length;
-  const run = await install(clean);
-  assert.equal(run.code, 1, run.out);
-  assert.ok(
-    run.out.includes(
-      `lf.lock names ${fake.address}/acme/airtable for @lf/airtable, but names under @lf/ come only from ${fake.address}/${REPOSITORY}. If ${fake.address}/acme/airtable is your mirror, set LF_REGISTRY_BASE to the mirror's address. (MODULE_NAME_RESERVED)`,
-    ),
-    run.out,
-  );
-  assert.equal(fake.requests.length, before);
-  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
-});
-
-test('a lock written under LF_REGISTRY_BASE installs only while the variable says so', async () => {
-  const fake = await registry();
-  fake.push(REPOSITORY, '0.14.1', component());
-  const made = await added(fake);
-  const unset = checkout(made);
-  const before = fake.requests.length;
-  const refused = await install({ ...unset, env: { ...unset.env, LF_REGISTRY_BASE: '' } });
-  assert.equal(refused.code, 1, refused.out);
-  assert.ok(
-    refused.out.includes(
-      `but names under @lf/ come only from ghcr.io/listen-fire/modules/airtable. If ${fake.address}/${REPOSITORY} is your mirror, set LF_REGISTRY_BASE to the mirror's address. (MODULE_NAME_RESERVED)`,
-    ),
-    refused.out,
-  );
-  assert.equal(fake.requests.length, before);
-  const set = await install(checkout(made));
-  assert.equal(set.code, 0, set.out);
-});
-
 test('install refuses a module folder reached through a link, and leaves what the link points at alone', async () => {
   const fake = await registry();
   fake.push(REPOSITORY, '0.14.1', component());
@@ -586,7 +550,7 @@ test('install asks the registry lf.lock names for a manifest another registry pu
     pinned.source = `${a.address}/${REPOSITORY}`;
   });
   const digest = JSON.parse(lockText(clean.dir)).modules['@lf/airtable'].digest;
-  const run = await install({ ...clean, fake: a, env: { ...clean.env, LF_REGISTRY_BASE: `${a.address}/listen-fire/modules` } });
+  const run = await install({ ...clean, fake: a });
   assert.equal(run.code, 1, run.out);
   assert.ok(run.out.includes(`the registry at ${a.address} has no ${REPOSITORY} at ${digest}. Check the module's name and version. (REGISTRY_NOT_FOUND)`), run.out);
   assert.ok(a.requests.some((r) => r.path === `/v2/${REPOSITORY}/manifests/${digest}`), JSON.stringify(a.requests));

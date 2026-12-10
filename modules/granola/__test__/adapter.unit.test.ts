@@ -393,7 +393,7 @@ describe('pollGranola', () => {
     expect(ids(await poll([stale, fresh], { cursor: { updatedAfter: '2026-06-19T10:00:00.000Z' } }))).toEqual(['b']);
   });
 
-  it('applies a Folders CONTAINS it takes, against the folder names lowercased', async () => {
+  it('applies a `List.includes(n.Folders, …)` it takes, against the folder names lowercased', async () => {
     const inFolder = note({ id: 'a', folder_membership: [{ id: 'f', name: 'Dealflow' }] });
     const outFolder = note({ id: 'b', folder_membership: [{ id: 'g', name: 'Personal' }] });
     const filter = { type: 'compare', op: 'contains', left: { type: 'property', propertyTypeId: 'Folders', fieldOnly: true }, right: { type: 'static', value: 'dealflow' } };

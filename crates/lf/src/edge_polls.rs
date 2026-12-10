@@ -378,6 +378,7 @@ mod tests {
             plan,
             trigger_awaits: Default::default(),
             field_ids: Default::default(),
+            lists: Default::default(),
         }
     }
 

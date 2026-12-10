@@ -109,6 +109,19 @@ fn clean(body: &str) -> bool {
 
 const FOLDS: [(&str, &str); 4] = [("List.sum", "Number.sum"), ("List.avg", "Number.average"), ("List.min", "Number.smallest"), ("List.max", "Number.largest")];
 
+/// What each fold's rename adds: the old call answered otherwise for an
+/// absent member and for a member that is no number (the engine's
+/// `the_number_folds_differ_from_the_old_folds_for_an_absent_member_and_a_number_that_is_not_one`).
+fn fold_change(old: &str) -> &'static str {
+    match old {
+        "List.sum" | "SUM" => "; the old call added a member that is no number as 0 (arithmetic past the largest number makes one), and answered the sum of an infinity and its opposite as a number that is not one, where `Number.sum` answers absent for both, so `listen-fire upgrade --all` applies it",
+        "List.avg" | "AVG" => "; the old call counted an absent member as 0 and in the divisor, and a member that is no number as 0, where `Number.average` skips an absent member and answers absent for a member that is no number, so `listen-fire upgrade --all` applies it",
+        "List.min" | "MIN" => "; the old call read an absent member as 0, and answered a number that is not one where a member is no number, where `Number.smallest` skips an absent member and answers absent for a member that is no number, so `listen-fire upgrade --all` applies it",
+        "List.max" | "MAX" => "; the old call read an absent member as 0, and answered a number that is not one where a member is no number, where `Number.largest` skips an absent member and answers absent for a member that is no number, so `listen-fire upgrade --all` applies it",
+        other => panic!("not a fold: {other}"),
+    }
+}
+
 #[test]
 fn number_folds_check_numbers_and_refuse_the_rest() {
     assert_eq!(errors("  s = Number.sum([1, 2])"), vec![]);
@@ -218,7 +231,7 @@ fn a_walk_argument_is_summed_and_runs() {
 #[test]
 fn the_canonical_spelling_of_an_old_fold_is_rewritten_alike() {
     let d = refused("  s = SUM([1, 2])");
-    assert_eq!(d.message, "the retired spelling `SUM` of a list of numbers is written `Number.sum`");
+    assert_eq!(d.message, format!("the retired spelling `SUM` of a list of numbers is written `Number.sum`{}", fold_change("SUM")));
     assert_eq!(applied("  s = SUM([1, 2])", &d), "  s = Number.sum([1, 2])");
     assert_eq!(applied("  s = List.sum([])", &refused("  s = List.sum([])")), "  s = Number.sum([])");
 }
@@ -226,8 +239,8 @@ fn the_canonical_spelling_of_an_old_fold_is_rewritten_alike() {
 #[test]
 fn the_old_folds_are_refused_with_their_rewrite() {
     let d = refused("  s = List.sum([1, 2])");
-    assert_eq!(d.message, "the retired spelling `List.sum` of a list of numbers is written `Number.sum`");
-    assert_eq!(d.fix.as_ref().unwrap()["safe"], true);
+    assert_eq!(d.message, format!("the retired spelling `List.sum` of a list of numbers is written `Number.sum`{}", fold_change("List.sum")));
+    assert!(!is_safe(&d));
     assert_eq!(applied("  s = List.sum([1, 2])", &d), "  s = Number.sum([1, 2])");
     assert_eq!(applied("  m = List.avg(xs)", &refused("  m = List.avg(xs)")), "  m = Number.average(xs)");
     assert_eq!(applied("  m = List.min(xs)", &refused("  m = List.min(xs)")), "  m = Number.smallest(xs)");
@@ -373,7 +386,7 @@ fn no_message_offers_a_retired_name() {
     // `list.sum` is the retired name in the wrong letter case: its own
     // refusal and fix, never "did you mean `List.sum`".
     let d = refused("  s = list.sum(xs)");
-    assert_eq!(d.message, "the retired spelling `list.sum` of a list of numbers is written `Number.sum`");
+    assert_eq!(d.message, format!("the retired spelling `list.sum` of a list of numbers is written `Number.sum`{}", fold_change("List.sum")));
     assert_eq!(applied("  s = list.sum(xs)", &d), "  s = Number.sum(xs)");
     assert_eq!(told("  s = list.sum(xs)").len(), 1);
     assert!(!refused("  s = list.sum(ys)").message.contains("List.sum"));
@@ -526,14 +539,14 @@ fn every_remedy_printed_checks_clean() {
     for list in ["ys", "xs", "ls", "rs", "[]", "[\"a\"]", "Text.sort(ys)", "co-[o:Orders]->", "co-[o:Orders]->.Tags"] {
         let found: Vec<String> = told(&format!("  s = Text.length({list})")).into_iter().map(|d| d.message).collect();
         let [message] = found.as_slice() else { panic!("{list}: {found:?}") };
-        let remedy = message.rsplit_once('`').and_then(|(rest, _)| rest.rsplit_once('`')).map(|(_, code)| code.to_string()).unwrap();
+        let remedy = message.split('`').nth(3).unwrap().to_string();
         assert_eq!(remedy, format!("count({list})"), "{message}");
         assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{message}");
         tried += 1;
     }
     for list in ["map(ys, (y) => y)", "filter(ys, (y) => true)"] {
         let found: Vec<String> = told(&format!("  s = Text.length({list})")).into_iter().map(|d| d.message).collect();
-        assert_eq!(found, ["`Text.length` takes text; a list is counted with `count`"], "{list}");
+        assert_eq!(found, ["`Text.length` takes text; a list is counted with `count`; the old call answered 0 for a list field that holds an empty text, where `count` answers 1, so `listen-fire upgrade --all` applies it"], "{list}");
     }
     // Whether a list holds anything, written with the retired `EXISTS`, is
     // its count above 0, over the argument as written; no call where it
@@ -556,7 +569,7 @@ fn every_remedy_printed_checks_clean() {
         }
     }
     let found: Vec<String> = told("  s = co-[o:Orders WHERE Text.length(o.Tags) > 1]->").into_iter().map(|d| d.message).collect();
-    assert_eq!(found, ["`Text.length` takes text; a list's length is `count(o.Tags)`"]);
+    assert_eq!(found, ["`Text.length` takes text; a list's length is `count(o.Tags)`; the old call answered 0 for a list field that holds an empty text, where `count` answers 1, so `listen-fire upgrade --all` applies it"]);
     assert!(clean("  s = co-[o:Orders WHERE count(o.Tags) > 1]->"), "the remedy inside brackets checks clean");
     tried += 1;
     // Each of the eight new folds over `ys`, `["a"]` and `j.items`; the
@@ -576,8 +589,8 @@ fn a_retired_fold_inside_walk_brackets_is_judged_as_outside() {
     let walk = |call: &str| format!("  s = co-[o:Orders WHERE {call} > 3]->");
     for (old, new) in FOLDS {
         let d = refused(&walk(&format!("{old}(o.Scores)")));
-        assert_eq!(d.message, format!("the retired spelling `{old}` of a list of numbers is written `{new}`"));
-        assert_eq!(d.fix.as_ref().unwrap()["safe"], true, "{old}");
+        assert_eq!(d.message, format!("the retired spelling `{old}` of a list of numbers is written `{new}`{}", fold_change(old)));
+        assert!(!is_safe(&d), "{old}");
         let fixed = applied(&walk(&format!("{old}(o.Scores)")), &d);
         assert_eq!(fixed, walk(&format!("{new}(o.Scores)")));
         // The new name is evaluable there: no refusal but what its answer
@@ -612,32 +625,29 @@ fn the_canonical_spellings_are_refused_inside_and_outside_brackets() {
         assert_eq!(applied(&outside, &d), format!("  s = {new}(xs)"));
         let inside = format!("  s = co-[o:Orders WHERE {canonical}(o.Scores) > 3]->");
         let d = refused(&inside);
-        assert_eq!(d.message, format!("the retired spelling `{canonical}` of a list of numbers is written `{new}`"));
+        assert_eq!(d.message, format!("the retired spelling `{canonical}` of a list of numbers is written `{new}`{}", fold_change(canonical)));
         assert_eq!(applied(&inside, &d), format!("  s = co-[o:Orders WHERE {new}(o.Scores) > 3]->"));
         let lower = canonical.to_ascii_lowercase();
         assert!(refused(&format!("  s = co-[o:Orders WHERE {lower}(o.Scores) > 3]->")).fix.is_some(), "{lower}");
     }
 }
 
-/// `List.avg`, `List.min` and `List.max` read an absent member as 0 (the
-/// average counted it in its divisor); their successors skip it. Over a list
-/// that may hold one the rename is asked, saying what changes; `List.sum`
-/// added it as 0, which skipping it adds up to.
+/// Every fold's rename is asked, saying what changes: the old calls read an
+/// absent member as 0 (`List.sum` added it as 0, which skipping it adds up
+/// to) and answered otherwise for a member that is no number, which the
+/// successors answer absent for. A list with neither (an ordinary one, an
+/// empty one) is answered alike (the engine's
+/// `the_number_folds_answer_what_the_old_folds_did_over_numbers`), but the
+/// checker cannot see that no member is one.
 #[test]
-fn a_rename_that_changes_an_absent_member_is_asked() {
-    for list in ["[1, null]", "co-[o:Orders]->.Opt"] {
-        let sum = refused(&format!("  s = List.sum({list})"));
-        assert_eq!(sum.fix.as_ref().unwrap()["safe"], true, "{list}");
-        for (old, new, did) in [("List.avg", "Number.average", "counted it as 0, and in the divisor"), ("List.min", "Number.smallest", "read it as 0"), ("List.max", "Number.largest", "read it as 0")] {
+fn a_rename_that_changes_an_absent_member_or_a_member_that_is_no_number_is_asked() {
+    for list in ["[1, null]", "co-[o:Orders]->.Opt", "xs"] {
+        for (old, new) in FOLDS {
             let d = refused(&format!("  s = {old}({list})"));
-            assert_eq!(d.message, format!("the retired spelling `{old}` of a list of numbers is written `{new}`; a member that is absent is now skipped, where `{old}` {did}"));
-            let fix = d.fix.as_ref().unwrap();
-            assert!(fix.get("safe").is_none_or(|s| s == false), "{old}({list})");
+            assert_eq!(d.message, format!("the retired spelling `{old}` of a list of numbers is written `{new}`{}", fold_change(old)), "{old}({list})");
+            assert!(!is_safe(&d), "{old}({list})");
             assert_eq!(applied(&format!("  s = {old}({list})"), &d), format!("  s = {new}({list})"));
         }
-    }
-    for (old, _) in FOLDS {
-        assert_eq!(refused(&format!("  s = {old}(xs)")).fix.as_ref().unwrap()["safe"], true, "{old}");
     }
 }
 
@@ -658,7 +668,7 @@ fn nested_old_folds_each_get_their_rename() {
     let body = "  s = List.sum(map(rs, (r) => List.max(r.ys)))";
     let found: Vec<Diagnostic> = check(body).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
     assert_eq!(found.len(), 2, "{found:?}");
-    assert!(found.iter().all(|d| d.fix.as_ref().is_some_and(|f| f["safe"] == true)), "{found:?}");
+    assert!(found.iter().all(|d| d.fix.is_some() && !is_safe(d)), "{found:?}");
     let outer = applied(body, &found[1]);
     let both = applied(&outer, &check(&outer).into_iter().find(|d| d.code == "MOV_V5_SPELLING").unwrap());
     assert_eq!(both, "  s = Number.sum(map(rs, (r) => Number.largest(r.ys)))");
@@ -1933,4 +1943,29 @@ fn a_remedy_quotes_a_hoisted_call_spaces_and_parentheses_as_written() {
             assert!(told_with_parts(&substituted).is_empty(), "{substituted}: {:?}", told_with_parts(&substituted));
         }
     }
+}
+
+/// A list's length and existence, rewritten to `count`: the result checks
+/// clean for a list that may be absent as for any other.
+#[test]
+fn a_length_and_an_existence_of_a_list_check_clean_once_counted_even_where_it_may_be_absent() {
+    let mut counted = 0;
+    for list in ["xs", "ys", "co-[o:Orders]->.Scores", "(n > 1 ? xs : null)", "co-[o:Orders]->.Opt"] {
+        for call in ["Text.length", "LENGTH", "length", "EXISTS"] {
+            let body = format!("  s = {call}({list})");
+            let found: Vec<Diagnostic> = check(&body).into_iter().filter(|d| d.fix.is_some()).collect();
+            if found.is_empty() {
+                continue;
+            }
+            assert_eq!(found.len(), 1, "{body}: {found:#?}");
+            let after = applied(&body, &found[0]);
+            // `EXISTS` of a walk's field is the parser's `!= null`, a
+            // different refusal.
+            if after.contains("count") {
+                assert_eq!(errors(&after), vec![], "{body} -> {after}");
+                counted += 1;
+            }
+        }
+    }
+    assert!(counted >= 8, "{counted}");
 }

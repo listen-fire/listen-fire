@@ -1012,6 +1012,7 @@ impl Run<'_> {
                         None => self.source.borrow().as_ref().map(|source| source.read.clone()).ok_or_else(|| malformed("a record read off a source this run has none of"))?,
                     };
                     let landed = Landed::new(position, properties, read);
+                    landed.declare(text(at(descriptor, "declaredType")).map(str::to_string));
                     *landed.waits.borrow_mut() = parked_waits(descriptor);
                     Binding::Landed(Rc::new(landed))
                 }

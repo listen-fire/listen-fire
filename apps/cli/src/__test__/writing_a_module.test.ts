@@ -59,7 +59,8 @@ test('the page shows the files it builds, and the versions the module kit asks f
   const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
   const kit = JSON.parse(readFileSync(join(WT, 'packages/module-kit/package.json'), 'utf8'));
 
-  const manifests = blocks(page, 'json');
+  // The page's other JSON block is the modules list entry, which has no `lf` section.
+  const manifests = blocks(page, 'json').filter((block) => 'lf' in JSON.parse(block));
   assert.equal(manifests.length, 1);
   assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   assert.deepEqual(blocks(page, 'ts'), [readFileSync(join(WEATHER, 'component.ts'), 'utf8')]);
@@ -169,6 +170,8 @@ test('publish, then add it to a project, connect it to its fake, and run a progr
       `Its file is ${megabytes} MB, checksum ${checksum.slice(0, 'sha256:'.length + 12)}.`,
       `published @acme/weather 0.1.0 to ${address}`,
       `checksum ${checksum}`,
+      `To list this release, add the next line to "versions" in the module's entry in the modules list. It is the checksum of the release, which covers the module's file and its manifest.`,
+      `"0.1.0": "${registry.tagged('acme/weather').get('0.1.0')}"`,
       `next: listen-fire add ${address}@0.1.0`,
       '',
     ].join('\n'),
@@ -181,6 +184,7 @@ test('publish, then add it to a project, connect it to its fake, and run a progr
     added,
     [
       `@acme/weather 0.1.0, from ${address}`,
+      'You gave its address, so it is not from the modules list.',
       'It runs inside listen-fire as a WebAssembly module.',
       'It may send requests to: api.weather.example',
       'It may also send requests to any address you give it when you connect it.',

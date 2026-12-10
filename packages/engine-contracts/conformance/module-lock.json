@@ -865,6 +865,45 @@
       "expect": {"lock": "LOCK_UNREADABLE", "naming": "checksum"}
     },
     {
+      "case": "a component whose entry says it came from the modules list is ready",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "listed": true, "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "an entry whose \"listed\" is false reads as one without it",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "listed": false, "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
+    },
+    {
+      "case": "a \"listed\" that is not true or false is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "listed": "true", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "listed"}
+    },
+    {
+      "case": "a \"listed\" of null is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "listed": null, "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "listed"}
+    },
+    {
+      "case": "a \"listed\" that is not true or false is refused before a range that is not a range",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "listed": 1, "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "0.14.1"}, "range": "^0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "listed"}
+    },
+    {
       "case": "a version with a leading v is not a version",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reaches": ["api.example.com"], "runs": "component", "version": "v1.0.0"}, "range": "v1.0.0", "source": "ghcr.io/acme/crm", "version": "v1.0.0"}}}}

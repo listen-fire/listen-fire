@@ -321,7 +321,7 @@ listen to crm-[:\`List Entry — Hot Leads\`]->-[c:Changes WHERE c.Field == "${f
 
   it("checks a change's value against the record's own field, and how it changed against set, changed and cleared", async () => {
     expect(await errors(valued('c.`Field Change` == "set" AND exists(c.Current) AND c.Current.`List Score` > 3'))).toEqual([]);
-    expect(await errors(valued('exists(c.Previous) AND c.Previous.Tags CONTAINS "fintech"'))).toEqual([]);
+    expect(await errors(valued('exists(c.Previous) AND List.includes(c.Previous.Tags, "fintech")'))).toEqual([]);
     expect((await errors(valued('exists(c.Current) AND c.Current.`Lst Score` > 3'))).join('\n')).toMatch(/Lst Score/);
     expect((await errors(valued('c.`Field Change` == "cleard"'))).join('\n')).toMatch(/MOV_ENUM_UNKNOWN_VALUE[\s\S]*cleard/);
   });

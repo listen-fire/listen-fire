@@ -72,11 +72,12 @@ function conjunctsOf(where: Expression | undefined): Conjunct[] {
     if (op === 'in' || op === 'contains') {
       const field = propertyName(expr.left);
       if (field !== undefined) out.push({ field, op, value: expr.right });
-      // `"x" IN field`: membership of a literal in a list field, the spelling
-      // that replaced `field == "x"`, so it pushes what `eq` pushed.
+      // `"x" IN field`: membership of a literal in a list field, the form an
+      // older core sends for `List.includes(field, "x")`: read as the
+      // `contains` it means.
       else if (op === 'in' && expr.left.type === 'static') {
         const member = propertyName(expr.right);
-        if (member !== undefined) out.push({ field: member, op, value: expr.left });
+        if (member !== undefined) out.push({ field: member, op: 'contains', value: expr.left });
       }
       return;
     }
@@ -111,6 +112,22 @@ function anyOf(operator: string, values: string[]): string | undefined {
   if (values.length === 0) return undefined;
   if (values.length === 1) return term(operator, values[0]);
   return `{${values.map((value) => term(operator, value)).join(' ')}}`;
+}
+
+/**
+ * Gmail's `to:` / `cc:` find a message by one of its recipients, which is
+ * what membership in the list means (`List.includes(m.To, "rita@acme.com")`,
+ * the `contains` that conjunctsOf also reads an older core's `"x" IN m.To`
+ * as). A recipient written with its name pushes its address. Any other op on
+ * the list, or a value with no address Gmail's term can spell, is left to
+ * the engine: pushing it could leave out a message the engine keeps.
+ */
+function recipientTerm(operator: 'to' | 'cc', conjunct: Conjunct): string | undefined {
+  if (conjunct.op !== 'contains') return undefined;
+  const value = scalarOf(conjunct.value);
+  if (typeof value !== 'string') return undefined;
+  const address = (/<([^<>]*)>\s*$/.exec(value)?.[1] ?? value).trim();
+  return /^[^\s"'()<>{}]+$/.test(address) ? term(operator, address) : undefined;
 }
 
 /** Gmail's `after:` / `before:` take whole epoch SECONDS. Both are inclusive
@@ -153,12 +170,12 @@ export function gmailQueryFromWhere(where: Expression | undefined): string | und
       continue;
     }
     if (has(conjunct, 'to', 'To')) {
-      const pushed = anyOf('to', stringsOf(conjunct.value) ?? []);
+      const pushed = recipientTerm('to', conjunct);
       if (pushed) terms.push(pushed);
       continue;
     }
     if (has(conjunct, 'cc', 'Cc')) {
-      const pushed = anyOf('cc', stringsOf(conjunct.value) ?? []);
+      const pushed = recipientTerm('cc', conjunct);
       if (pushed) terms.push(pushed);
       continue;
     }

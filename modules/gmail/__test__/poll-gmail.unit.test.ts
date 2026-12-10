@@ -183,7 +183,7 @@ describe('a listen on Messages', () => {
     expect(landed(answer)[0]?.landing.fields).toMatchObject({ Query: 'to:rita' });
   });
 
-  it('holds every label it CONTAINS: a user label by its name, a message lacking one is not delivered', async () => {
+  it('holds every label List.includes names: a user label by its name, a message lacking one is not delivered', async () => {
     const { source, calls } = pollWith({
       messages: [wireMessage('both', ['INBOX', 'Label_deals']), wireMessage('inbox', ['INBOX'])],
       history: { INBOX: [{ added: [added('both', '4001'), added('inbox', '4002')], historyId: '5000' }] },
@@ -196,7 +196,7 @@ describe('a listen on Messages', () => {
     expect(ids(answer)).toEqual(['both']);
   });
 
-  it('hears mail carrying any label of an OR of CONTAINS, each user label by its name', async () => {
+  it('hears mail carrying any label of an OR of List.includes, each user label by its name', async () => {
     const { source, calls } = pollWith({
       messages: [wireMessage('deals', ['INBOX', 'Label_deals']), wireMessage('other', ['Label_other']), wireMessage('plain', ['INBOX'])],
       history: { '*': [{ added: [added('deals', '4001'), added('other', '4002'), added('plain', '4003')], historyId: '5000' }] },

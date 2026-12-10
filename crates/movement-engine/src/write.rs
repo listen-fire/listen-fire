@@ -1689,7 +1689,12 @@ impl Run<'_> {
             Binding::Extracted { emission, .. } => return emission_field(emission, field),
             other => return Err(EvalError::engine("MOVENG_RUNTIME", format!("{} is not a record in hand", describe_binding(other)))),
         };
-        let value = handle.record().field(field)?;
+        let schema = handle.graph.schema.as_ref();
+        let position = schema.and_then(|s| match s.positions.contains_key(&handle.target_type) {
+            true => Some(handle.target_type.as_str()),
+            false => s.collections.get(&handle.target_type).map(|c| c.target.as_str()),
+        });
+        let value = crate::traverse::as_declared(crate::file::declared_field_type(schema, position, field), handle.record().field(field)?);
         let trail = match handle.record().get("origin") {
             Js::Object(origin) => {
                 let mut read = JsObject::clone_of(&origin);

@@ -75,18 +75,49 @@ function readRecently(key: string): boolean {
   return at !== undefined && Date.now() - at <= DOOR_NAMES_MAX_AGE_MS;
 }
 
+/** Reads one base's tables from Airtable and keeps them. Reads in flight for
+ *  one base share the one request. */
+const tablesInFlight = new Map<string, Promise<AirtableTableMeta[]>>();
+
+function readTables(input: { client: AirtableAPIClient; teamId: string; baseId: string }): Promise<AirtableTableMeta[]> {
+  const key = tableCacheKey(input.teamId, input.baseId);
+  const pending = tablesInFlight.get(key);
+  if (pending !== undefined) return pending;
+  const read = (async () => {
+    const tables = (await input.client.listTables({ baseId: input.baseId })) as AirtableTableMeta[];
+    tableCatalogCache.set(key, tables);
+    readAt.set(`tables:${key}`, Date.now());
+    return tables;
+  })().finally(() => tablesInFlight.delete(key));
+  tablesInFlight.set(key, read);
+  return read;
+}
+
+/** How soon after a base's tables were read again on the evidence of a cell
+ *  or field the kept ones lack that evidence may send them to be read again.
+ *  A field deleted since still appears in change payloads, so without this
+ *  every delivery would read again; within the window it is left as it is. */
+const EVIDENCE_REREAD_MIN_AGE_MS = 30 * 1000;
+
+const evidenceReadAt = new LRUCache<string, number>({ max: 250 });
+
+/** Whether evidence may read the base's tables again now; says yes at most
+ *  once per window, and starts the window when it does. */
+function evidenceMayReread(key: string): boolean {
+  const at = evidenceReadAt.get(key);
+  if (at !== undefined && Date.now() - at < EVIDENCE_REREAD_MIN_AGE_MS) return false;
+  evidenceReadAt.set(key, Date.now());
+  return true;
+}
+
 export async function cachedTables(input: {
   client: AirtableAPIClient;
   teamId: string;
   baseId: string;
 }): Promise<AirtableTableMeta[]> {
-  const key = tableCacheKey(input.teamId, input.baseId);
-  const hit = tableCatalogCache.get(key);
+  const hit = tableCatalogCache.get(tableCacheKey(input.teamId, input.baseId));
   if (hit) return hit;
-  const tables = await input.client.listTables({ baseId: input.baseId });
-  tableCatalogCache.set(key, tables as AirtableTableMeta[]);
-  readAt.set(`tables:${key}`, Date.now());
-  return tables as AirtableTableMeta[];
+  return readTables(input);
 }
 
 /** A base's tables read now, past the cache, and kept in it: what a base's
@@ -99,20 +130,58 @@ export async function freshTables(input: {
   teamId: string;
   baseId: string;
 }): Promise<AirtableTableMeta[]> {
-  const tables = (await input.client.listTables({ baseId: input.baseId })) as AirtableTableMeta[];
-  tableCatalogCache.set(tableCacheKey(input.teamId, input.baseId), tables);
-  readAt.set(`tables:${tableCacheKey(input.teamId, input.baseId)}`, Date.now());
-  return tables;
+  return readTables(input);
 }
 
 /** A base's tables as the changes a delivery brings carry them: the kept
- *  ones while read within the last minute and naming every table the
- *  changes do, else read again (a table renamed or made since). */
-export async function doorTables(input: { client: AirtableAPIClient; teamId: string; baseId: string; tableIds: ReadonlySet<string> }): Promise<AirtableTableMeta[]> {
+ *  ones while read within the last minute and naming every table and field
+ *  the changes do, else read again (a table or field renamed or made since).
+ *  Evidence alone (an id the kept ones lack) reads again at most once per
+ *  half minute per base. */
+export async function doorTables(input: {
+  client: AirtableAPIClient;
+  teamId: string;
+  baseId: string;
+  tableIds: ReadonlySet<string>;
+  /** Every field id a cell of the changes is keyed by. */
+  fieldIds: ReadonlySet<string>;
+}): Promise<AirtableTableMeta[]> {
   const key = tableCacheKey(input.teamId, input.baseId);
   const kept = readRecently(`tables:${key}`) ? tableCatalogCache.get(key) : undefined;
-  if (kept !== undefined && [...input.tableIds].every((id) => kept.some((table) => table.id === id))) return kept;
+  if (kept === undefined) return freshTables(input);
+  const keptFieldIds = new Set(kept.flatMap((table) => table.fields.map((field) => field.id)));
+  const covered = [...input.tableIds].every((id) => kept.some((table) => table.id === id)) && [...input.fieldIds].every((id) => keptFieldIds.has(id));
+  if (covered || !evidenceMayReread(key)) return kept;
   return freshTables(input);
+}
+
+/**
+ * A table's fields, as rows answered now are filled by (`withEmptyCells`): the
+ * kept ones, or the base's read again when they lack the table or a cell one
+ * of the rows holds. Either says the kept ones predate a change to the table,
+ * and a list field made since would otherwise be left out of every row while
+ * the catalog the program was checked against declares it never absent. That
+ * read happens at most once per half minute per base; a name still unknown
+ * after it is left as it is until the window passes.
+ */
+export async function fieldsForRows(input: {
+  client: AirtableAPIClient;
+  teamId: string;
+  baseId: string;
+  tableId: string;
+  rows: ReadonlyArray<Record<string, unknown>>;
+}): Promise<AirtableFieldMeta[]> {
+  const covers = (tables: AirtableTableMeta[]): AirtableFieldMeta[] | undefined => {
+    const fields = tables.find((table) => table.id === input.tableId)?.fields;
+    if (fields === undefined) return undefined;
+    const named = new Set(fields.map((field) => field.name));
+    return input.rows.every((row) => Object.keys(row).every((name) => named.has(name))) ? fields : undefined;
+  };
+  const keptTables = await cachedTables(input);
+  const kept = covers(keptTables);
+  if (kept !== undefined) return kept;
+  const tables = evidenceMayReread(tableCacheKey(input.teamId, input.baseId)) ? await freshTables(input) : keptTables;
+  return tables.find((table) => table.id === input.tableId)?.fields ?? [];
 }
 
 async function cachedBases(input: {

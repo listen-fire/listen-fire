@@ -869,6 +869,9 @@ fn serialize_binding(run: &Run<'_>, name: &str, binding: &Binding, park: &mut Pa
             if let Some(properties) = &landed.edge_properties {
                 descriptor.push(("edgeProperties", json_round_trip(properties)));
             }
+            if let Some(declared) = landed.declared() {
+                descriptor.push(("declaredType", Js::str(declared)));
+            }
             let from_source = run.source.borrow().as_ref().is_some_and(|source| Rc::ptr_eq(&source.read, &landed.read));
             if !from_source || park.standing_alone {
                 let graph = &landed.read.graph;

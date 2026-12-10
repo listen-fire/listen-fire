@@ -245,7 +245,11 @@ fn optional_chaining_reads_a_row_in_a_listens_where_and_a_writes_field() {
     let (refused, after) = absent_fixed(&write("c.Previous.Name"));
     assert_eq!(refused, 1);
     assert!(after.contains("{ Name: c.Previous?.Name }"), "{after}");
-    assert_eq!(absent_fixed(&write("c.Previous?.Name")).0, 0);
+    // Fixed so, the read may be absent, which the field it is written to
+    // cannot be: refused, with the fallback to write.
+    let found: Vec<_> = errors_of(&write("c.Previous?.Name")).into_iter().filter(|(code, _)| code != "MOV_LINKED_UNKNOWN_EDGE").collect();
+    assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"]);
+    assert!(found[0].1.contains("'Name: c.Previous?.Name ?? \"unknown\"'"), "{found:#?}");
 }
 
 #[test]
@@ -521,4 +525,31 @@ fn a_head_at_column_one_reads_its_where_as_one_indented() {
     assert!(after.contains("WHERE c.Previous?.Stage != \"Interview\"]->"), "{after}");
     let rootless = errors_of("function g() {\n-[c:Changes WHERE c.Previous.Stage != \"Interview\"]-> {\n  x = 1\n}\n  return 1\n}\n");
     assert_eq!(rootless.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_WALK_ROOTLESS"], "{rootless:?}");
+}
+
+/// The type `x = expr` gives `x`, in a function over the Candidates
+/// table's changes.
+fn typed_x(expr: &str) -> Option<String> {
+    let source = format!("import {{ at as at_module }} from adapters\nat = connect at_module\nfunction f(c: <at-[:`Candidates Change`]->>) {{\n  x = {expr}\n  return x\n}}\n");
+    let program = movement_parser::stmt::parse_program(&source, false).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let analysis = movement_checker::query::analyze(&program, &catalog(), options);
+    let id = analysis.resolve(movement_parser::ast::Loc { line: 5, col: 3 }, "x")?;
+    analysis.type_text(id)
+}
+
+/// A field read with `?.` through a row that may be absent may be absent
+/// itself, as TypeScript types `a?.b` and as the run answers it (absent
+/// when the row is); through a row proved present, or with `.` (refused),
+/// it is the field's own type.
+#[test]
+fn a_field_read_with_optional_chaining_through_a_row_that_may_be_absent_may_be_absent() {
+    assert_eq!(typed_x("c.Previous?.Name").as_deref(), Some("text | null"));
+    assert_eq!(typed_x("c.Previous?.Rating").as_deref(), Some("number | null"));
+    assert_eq!(codes(&candidates("x = c.Previous.Name")), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes(&candidates("x = c.Previous?.Score + 1")), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(candidates("x = (c.Previous?.Score ?? 0) + 1"), Vec::<(String, String)>::new());
+    assert_eq!(typed_x("Text.upper(c.Previous?.Name)").as_deref(), Some("text | null"));
+    // Through a name bound to the row.
+    assert_eq!(typed_x("only([c.Previous])?.Name").as_deref(), Some("text | null"));
 }

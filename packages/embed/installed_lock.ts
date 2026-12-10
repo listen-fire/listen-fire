@@ -61,6 +61,8 @@ interface LockedFields {
   source: string;
   digest: string;
   range: string;
+  /** Added by name through the modules list; `false` when the entry says nothing. */
+  listed: boolean;
 }
 
 /** Told apart by the module's kind: a component entry has its checksum. */
@@ -346,7 +348,7 @@ function sortedFields(fields: ReadonlyMap<string, JsonValue>): [string, JsonValu
 }
 
 const TOP_FIELDS: ReadonlySet<string> = new Set(['lockVersion', 'modules']);
-const ENTRY_FIELDS: ReadonlySet<string> = new Set(['checksum', 'digest', 'manifest', 'range', 'source', 'version']);
+const ENTRY_FIELDS: ReadonlySet<string> = new Set(['checksum', 'digest', 'listed', 'manifest', 'range', 'source', 'version']);
 
 /** Strict UTF-8, with a byte order mark kept in the text so that the JSON
  *  reader refuses it; undefined for bytes that are not UTF-8. */
@@ -422,6 +424,9 @@ function readEntry(name: string, entry: JsonValue): LockedModule {
   const digest = checked({ key: 'digest', value: text('digest') }, sha256);
   const checksumText = optionalText('checksum');
   const checksum = checksumText === undefined ? undefined : checked({ key: 'checksum', value: checksumText }, sha256);
+  const listedValue = entry.fields.get('listed');
+  if (listedValue !== undefined && listedValue.kind !== 'boolean') throw lockUnreadable(`${name} has a "listed" that is not true or false`);
+  const listed = listedValue?.value === true;
   const rangeText = text('range');
   const range = rangeOf(rangeText);
   if (range === undefined) throw notA({ key: 'range', value: rangeText }, 'a version range');
@@ -432,7 +437,7 @@ function readEntry(name: string, entry: JsonValue): LockedModule {
   if (manifestValue === undefined) throw lockUnreadable(`${name} has no "manifest"`);
   if (manifestValue.kind !== 'object') throw lockUnreadable(`${name} has a "manifest" that is not an object`);
   const read = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue });
-  const fields = { name, version, source, digest, range: rangeText };
+  const fields = { name, version, source, digest, range: rangeText, listed };
   const kept = checksum === undefined ? {} : { checksum };
   switch (read.runs) {
     case 'component':

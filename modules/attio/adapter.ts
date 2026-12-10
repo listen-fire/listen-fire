@@ -254,6 +254,24 @@ interface SnapshotPage {
 
 /** Where the next snapshot page starts, given this page's offset and size —
  *  absent once a short page says the collection is exhausted. */
+/** A value holds from its `active_from` (unset: from always) until its
+ *  `active_until` (unset: for ever), the start inclusive and the end exclusive,
+ *  so a scheduled replacement — one entry ending at T, the next starting at T —
+ *  never holds two at once. A bound that cannot be read as a time is taken as
+ *  not holding. */
+function activeNow(entry: { active_from?: unknown; active_until?: unknown }): boolean {
+  const now = Date.now();
+  const from = entry.active_from;
+  if (from !== null && from !== undefined) {
+    const start = typeof from === 'string' ? Date.parse(from) : Number.NaN;
+    if (!Number.isFinite(start) || start > now) return false;
+  }
+  const until = entry.active_until;
+  if (until === null || until === undefined) return true;
+  const end = typeof until === 'string' ? Date.parse(until) : Number.NaN;
+  return Number.isFinite(end) && end > now;
+}
+
 function nextSnapshotOffset(offset: number, pageLength: number): { nextOffset?: number } {
   return pageLength < SNAPSHOT_PAGE_SIZE ? {} : { nextOffset: offset + pageLength };
 }
@@ -1902,11 +1920,12 @@ export class AttioAdapter extends BaseAdapter {
     for (const entry of valueEntries) {
       if (entry === null || typeof entry !== 'object') continue;
       const ref = entry as Record<string, unknown>;
-      // Attio stamps a value that no longer holds with `active_until`; the
+      // Attio stamps a value that no longer holds with `active_until`, and
+      // lets a value be scheduled to end: it holds until that time. The
       // records endpoints answer only active values, so this guards a value
       // read some other way. Every active entry is answered, never "the first":
       // two on a single valued attribute must fail the run, not be hidden.
-      if (ref.active_until !== null && ref.active_until !== undefined) continue;
+      if (!activeNow(ref)) continue;
       const targetRecordId = ref.target_record_id;
       const targetObjectKey = ref.target_object;
       if (typeof targetRecordId !== 'string' || targetRecordId.length === 0) continue;
@@ -2595,8 +2614,9 @@ export class AttioAdapter extends BaseAdapter {
     // purpose: a pushed filter must never UNDER-fetch (the engine satisfies the
     // predicate over what comes back, but can't recover records the API never
     // returned). So we push only top-level AND-ed `field == value` conjuncts
-    // whose field resolves to a real attribute slug; everything else (ranges,
-    // IN, OR, WITHIN, impure) stays in the residual for the engine to satisfy.
+    // (and ORs of them) whose field resolves to a real attribute slug;
+    // everything else (ranges, NOT, WITHIN, impure) stays in the residual for
+    // the engine to satisfy.
     const records = await this.pushdownEqualityFilter(expr, input.entityType);
     if (records !== undefined) {
       return { native: { kind: 'records', filter: records.filter }, residual: records.residual };
@@ -2625,6 +2645,7 @@ export class AttioAdapter extends BaseAdapter {
     const { attrBySlug, slugForField } = await this.attrTypesForObject(entityType);
 
     const entries: { propTypeId: string; value: unknown; fuzzy: boolean }[] = [];
+    const eitherFilters: Record<string, unknown>[] = [];
     const residualConjuncts: Expression[] = [];
     for (const c of conjuncts) {
       // Resolve the WHERE field (written as a slug OR a display name) to its
@@ -2635,13 +2656,22 @@ export class AttioAdapter extends BaseAdapter {
       const pushable = pushableEquality(c, slugForField, attrBySlug);
       if (pushable !== undefined) {
         entries.push({ propTypeId: pushable.slug, value: pushable.value, fuzzy: false });
-      } else {
-        residualConjuncts.push(c);
+        continue;
       }
+      // An OR whose every branch pushes is Attio's `$or` of those branches,
+      // as `resolveEntity` asks; one branch Attio cannot answer leaves the
+      // whole OR to the engine.
+      const branches = c.type === 'logical' && c.op === 'or' ? c.operands.map((operand) => pushableEquality(operand, slugForField, attrBySlug)) : [];
+      if (branches.length > 0 && branches.every((branch) => branch !== undefined)) {
+        eitherFilters.push({ $or: branches.map((branch) => buildAttioBranchFilter([{ propTypeId: branch.slug, value: branch.value, fuzzy: false }], attrBySlug, [])) });
+        continue;
+      }
+      residualConjuncts.push(c);
     }
-    if (entries.length === 0) return undefined;
+    const pieces = [...(entries.length > 0 ? [buildAttioBranchFilter(entries, attrBySlug, [])] : []), ...eitherFilters];
+    if (pieces.length === 0) return undefined;
 
-    const filter = buildAttioBranchFilter(entries, attrBySlug, []);
+    const filter = pieces.length === 1 ? pieces[0] : { $and: pieces };
     const residual: Expression | null =
       residualConjuncts.length === 0
         ? null
@@ -4330,6 +4360,19 @@ function flattenAndConjuncts(expr: Expression): Expression[] {
   return [expr];
 }
 
+/** An attribute whose membership test Attio's `$eq` answers. A record
+ *  reference is an edge, never a field a WHERE names, so it is not one. */
+function holdsSeveralValues(attr: { type: string; isMulti: boolean } | undefined): boolean {
+  return attr?.isMulti === true && attr.type !== 'record-reference';
+}
+
+/** A literal Attio's `$eq` can test membership of. An empty or null literal
+ *  stays with the engine: Attio reads `{$eq: null}` / `{$eq: ""}` as "has no
+ *  value", which is not what membership of an empty value means. */
+function isPushableMember(value: unknown): boolean {
+  return !Array.isArray(value) && value !== null && value !== undefined && value !== '';
+}
+
 /** The attribute and literal a WHERE conjunct pushes as Attio's `$eq`:
  *  `field == value`, and for a multiselect field `field contains value` (what
  *  `List.includes(field, value)` sends) and `value IN field` (older cores send
@@ -4351,13 +4394,13 @@ function pushableEquality(
   }
   if (conjunct.op === 'in' && conjunct.left.type === 'static') {
     const slug = slugOf(conjunct.right);
-    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && !Array.isArray(conjunct.left.value)
+    return slug !== undefined && holdsSeveralValues(attrBySlug.get(slug)) && isPushableMember(conjunct.left.value)
       ? { slug, value: conjunct.left.value }
       : undefined;
   }
   if (conjunct.op === 'contains' && conjunct.right.type === 'static') {
     const slug = slugOf(conjunct.left);
-    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && !Array.isArray(conjunct.right.value)
+    return slug !== undefined && holdsSeveralValues(attrBySlug.get(slug)) && isPushableMember(conjunct.right.value)
       ? { slug, value: conjunct.right.value }
       : undefined;
   }
