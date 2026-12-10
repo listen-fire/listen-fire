@@ -87,7 +87,12 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let asked = Asked::parse(asked)?;
     let found = match asked.wanted {
         Wanted::Named { name } => Found::Listed(listing(Reading { name: &name, base: &list_base()?, purpose: Purpose::Adding }).await?),
-        Wanted::At { address } => Found::Given(address),
+        Wanted::At { address } => {
+            if let Some(refusal) = added_by_name(&Lock::read(&project.root)?.unwrap_or_default(), &address) {
+                return Err(refusal.into());
+            }
+            Found::Given(address)
+        }
     };
     let at = found.address().clone();
     let asked_name = found.listed().map(|listing| listing.name.clone());
@@ -205,6 +210,10 @@ fn decide(project: &Project, deciding: Deciding<'_>) -> Result<Decision, String>
         }
         .into());
     }
+    // Read again under the project lock: another command may have added the module by name meanwhile.
+    if let Some(refusal) = added_by_name(&lock, at).filter(|_| !locked.listed) {
+        return Err(refusal.into());
+    }
     if let Some(other) = lock.modules.keys().find(|other| other.as_str() != name && external_name_of(other) == external_name) {
         return Err(name_taken(NameClash { name, external_name, other }).into());
     }
@@ -213,6 +222,19 @@ fn decide(project: &Project, deciding: Deciding<'_>) -> Result<Decision, String>
         return Ok(Decision::Pinned { intact });
     }
     Ok(Decision::Add { lock })
+}
+
+/// A module added by name stays under the list's checks: taking it by its address would rewrite its lock
+/// entry without them, and could take a version the list does not hold.
+fn added_by_name(lock: &Lock, at: &Address) -> Option<Refusal> {
+    let (name, _) = lock.modules.iter().find(|(_, pinned)| pinned.listed && &pinned.source == at)?;
+    let name = shown(name);
+    Some(Refusal {
+        code: "MODULE_ADDED_BY_NAME",
+        message: format!(
+            "{name} was added from the modules list, which checks every version of it. Nothing was added. To take it from its address instead, remove it first: listen-fire remove {name}"
+        ),
+    })
 }
 
 pub struct Installing<'a> {
@@ -762,6 +784,33 @@ mod tests {
         );
         let same = Entry { manifest: ModuleManifest::parse(&airtable_manifest()).unwrap(), manifest_text: airtable_manifest().to_string(), ..entry };
         assert!(entry_matches_lock(&module, &same).is_ok());
+    }
+
+    #[test]
+    fn only_a_module_added_by_name_from_that_address_refuses_its_address() {
+        let entry = |source: &str, listed: bool| Locked {
+            version: "1.0.0".into(),
+            range: crate::module_source::Range::parse("1").unwrap(),
+            source: Address::parse(source).unwrap(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            checksum: Some(format!("sha256:{}", "b".repeat(64))),
+            listed,
+            manifest: serde_json::json!({}),
+        };
+        let lock = |source: &str, listed: bool| {
+            let mut lock = Lock::default();
+            lock.modules.insert("@acme/crm".into(), entry(source, listed));
+            lock
+        };
+        let refused = added_by_name(&lock("ghcr.io/acme/crm", true), &address()).expect("refused");
+        assert_eq!(refused.code, "MODULE_ADDED_BY_NAME");
+        assert_eq!(
+            refused.message,
+            "@acme/crm was added from the modules list, which checks every version of it. Nothing was added. To take it from its address instead, remove it first: listen-fire remove @acme/crm"
+        );
+        assert_eq!(added_by_name(&lock("ghcr.io/acme/crm", false), &address()), None);
+        assert_eq!(added_by_name(&lock("ghcr.io/acme/other", true), &address()), None);
+        assert_eq!(added_by_name(&Lock::default(), &address()), None);
     }
 
     #[test]

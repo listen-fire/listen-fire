@@ -436,6 +436,40 @@ test('update of a module whose entry is gone, or names another address, is refus
   assert.equal(checked.code, 0, checked.out);
 });
 
+test('a module added by name is not replaced by adding its address', async () => {
+  const at = await listed();
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  at.registry.push(REPOSITORY, '1.1.0', weather('1.1.0'));
+  const before = projectFiles(at.dir);
+  const asked = at.registry.requests.length;
+  for (const args of [['add', `${at.registry.address}/${REPOSITORY}`, '--yes'], ['add', `${at.registry.address}/${REPOSITORY}`]]) {
+    const refused = await run(at, ...args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(
+      refused.out.includes(
+        `${NAME} was added from the modules list, which checks every version of it. Nothing was added. To take it from its address instead, remove it first: listen-fire remove ${NAME} (MODULE_ADDED_BY_NAME)`,
+      ),
+      refused.out,
+    );
+    assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
+  }
+  assert.equal(at.registry.requests.length, asked, 'the registry was asked nothing');
+});
+
+test('a module added by its address becomes listed when added by name', async () => {
+  const at = await listed();
+  assert.equal((await run(at, 'add', `${at.registry.address}/${REPOSITORY}`, '--yes')).code, 0);
+  assert.ok(!('listed' in (lockOf(at.dir).modules[NAME] ?? {})));
+  const added = await run(at, 'add', NAME, '--yes');
+  assert.equal(added.code, 0, added.out);
+  assert.equal(lockOf(at.dir).modules[NAME]?.listed, true);
+  // Every check of the list applies: a version the list does not hold is still refused.
+  at.registry.push(REPOSITORY, '1.1.0', weather('1.1.0'));
+  const unlisted = await run(at, 'add', `${NAME}@1.1.0`, '--yes');
+  assert.equal(unlisted.code, 1, unlisted.out);
+  assert.match(unlisted.out, /\(MODULE_VERSION_NOT_LISTED\)/);
+});
+
 test('a lock file says which modules came from the list', async () => {
   const at = await listed();
   pushOther(at, '1.0.0');
