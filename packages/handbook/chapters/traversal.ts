@@ -35,7 +35,7 @@ An edge holds a fixed number of records off one record, and \`listen-fire catalo
 - **One or none** (\`(one or none)\`): the read may be absent, so it takes \`?.\`. \`msg-[:Sender]->?.Name\`.
 - **One** (\`(one)\`): the read is the value. \`n-[:Repository]->.Name\`.
 - An edge that holds many but should hold one *here* (a \`WHERE\` on a name): \`only(chat-[ch:Channels WHERE ch.Name == "alerts"]->)\`. It fails the run on a second record.
-- A list is refused where one value is taken (text, a field, \`==\`). Test it with \`count(xs) == 0\`: \`??\`, \`== null\` and a bare condition on a list are refused, since a list is never absent. Membership: \`List.includes(xs, v)\`, or \`v IN xs\` inside a walk's brackets.
+- A list is refused where one value is taken (text, a field, \`==\`). Test it with \`count(xs) == 0\`: \`??\`, \`== null\` and a bare condition on a list are refused, since a list is never absent. Membership: \`List.includes(xs, v)\`.
 - Two fields deep through \`?.\` does not parse. Name the record, test it, read off the name: \`s = m-[:Sender]->\`, then \`if (exists(s)) { … s.Name … }\`.
 
 ### query-a-graph
@@ -44,13 +44,13 @@ A constructed instance can root a traversal directly. The first hop names a coll
 
 \`\`\`
 # The ten most recent Customer companies in the CRM, one block run each:
-crm-[c:Companies WHERE "Customer" IN c.Categories ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
+crm-[c:Companies WHERE List.includes(c.Categories, "Customer") ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
   …
 }
 
 # The same surface works in expressions and conditions:
 Message: "Top company: \${first(crm-[c:Companies ORDER BY c.\`Team Size\` DESC LIMIT 1]->.Name)}"
-if (exists(crm-[c:Companies WHERE m.sender_domain IN c.Domains]->)) { … }
+if (exists(crm-[c:Companies WHERE List.includes(c.Domains, m.sender_domain)]->)) { … }
 
 # Sort by something one hop along — the bracket's alias names the record being ranked:
 crm-[p:People ORDER BY p-[:Company]->?.Name]-> { … }
@@ -143,13 +143,13 @@ Message: "Logged \${count(orgs)} companies"
 crm  = connect \`@lf/attio\` using acme
 
 function \`Top Ten\`(go: <manual-[:Invocation]->>) {
-  crm-[c:Companies WHERE "Customer" IN c.Categories ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
+  crm-[c:Companies WHERE List.includes(c.Categories, "Customer") ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
     write crm-[:Companies]-> {
       unique by (\`Name\`)
       Name: c.Name
     }
   }
-  if (exists(crm-[k:Companies WHERE "Customer" IN k.Categories ORDER BY k.Name LIMIT 1]->)) {
+  if (exists(crm-[k:Companies WHERE List.includes(k.Categories, "Customer") ORDER BY k.Name LIMIT 1]->)) {
     crm-[top:Companies ORDER BY top.Name DESC LIMIT 1]-> {
       write top-[:Notes]-> { Title: "Last by name", Content: top.Name }
     }
@@ -184,7 +184,7 @@ listen to manual-[:Invocations]-> fire \`By Company\`
 crm  = connect \`@lf/attio\` using acme
 
 function \`Recent\`(go: <manual-[:Invocation]->>) {
-  customers = () => crm-[c:Companies WHERE "Customer" IN c.Categories ORDER BY c.\`Created At\` DESC LIMIT 5]->
+  customers = () => crm-[c:Companies WHERE List.includes(c.Categories, "Customer") ORDER BY c.\`Created At\` DESC LIMIT 5]->
   if (go.Text == "report") {
     write crm-[:Companies]-> {
       unique by (\`Name\`)

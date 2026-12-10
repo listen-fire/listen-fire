@@ -171,7 +171,7 @@ if (r[0] == "pursue") { … }
 Letting a person pick a **live record** — one company out of several you found — needs no special family. Offer the names, then filter the graph on the answer.
 
 \`\`\`
-found = crm-[c:Companies WHERE "Lead" IN c.Categories]-> {
+found = crm-[c:Companies WHERE List.includes(c.Categories, "Lead")]-> {
   return c.Name
 }
 
@@ -931,7 +931,7 @@ team = connect \`@lf/slack\` using team_workspace
 asks = connect \`@lf/ask\`
 
 function \`Pick The Company\`(go: <manual-[:Invocation]->>) {
-  found = crm-[c:Companies WHERE "Lead" IN c.Categories]-> {
+  found = crm-[c:Companies WHERE List.includes(c.Categories, "Lead")]-> {
     return c.Name
   }
 

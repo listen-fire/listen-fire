@@ -55,7 +55,7 @@ export const TS_EXCEPT: readonly FrontEntry[] = [
   {
     anchor: 'operators',
     title: 'Operators',
-    text: '`==` compares and never converts (no `===`). Inside a walk\'s brackets a test reads like SQL: `AND`, `OR`, `NOT`, `CONTAINS`, `IN`.',
+    text: '`==` compares and never converts (no `===`). Inside a walk\'s brackets a test reads like SQL: `AND`, `OR`, `NOT`, `IN`.',
   },
   {
     anchor: 'strings-and-names',

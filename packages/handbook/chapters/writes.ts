@@ -204,7 +204,7 @@ The first form joins two handles in the same graph, over an edge the from-side d
 Look up a record that must already exist with \`only\`, and guard it:
 
 \`\`\`
-company = only(crm-[c:Companies WHERE "acme.com" IN c.Domains]->)
+company = only(crm-[c:Companies WHERE List.includes(c.Domains, "acme.com")]->)
 if (company == null) { fail("no company at acme.com") }
 write company-[:Notes]-> { Title: "Enriched", Content: "found \${company.Name}" }
 \`\`\`
@@ -216,7 +216,7 @@ So: a lookup finds a record that must be there, and a miss fails the run; \`matc
 ### updating-a-record-in-place
 
 \`\`\`
-crm-[record:Companies WHERE "Lead" IN record.Categories]-> {
+crm-[record:Companies WHERE List.includes(record.Categories, "Lead")]-> {
   write record { Categories: "Customer" }
 }
 \`\`\`
@@ -376,7 +376,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 crm  = connect \`@lf/attio\` using acme
 
 function \`Reactivate\`(go: <manual-[:Invocation]->>) {
-  crm-[record:Companies WHERE "Lead" IN record.Categories]-> {
+  crm-[record:Companies WHERE List.includes(record.Categories, "Lead")]-> {
     write record { Categories: "Customer" }
   }
 }
@@ -391,7 +391,7 @@ listen to manual-[:Invocations]-> fire \`Reactivate\`
 crm  = connect \`@lf/attio\` using acme
 
 function \`Enrich\`(go: <manual-[:Invocation]->>) {
-  company = only(crm-[c:Companies WHERE "acme.com" IN c.Domains]->)
+  company = only(crm-[c:Companies WHERE List.includes(c.Domains, "acme.com")]->)
   if (company == null) { fail("no company at acme.com") }
   write company-[:Notes]-> { Title: "Enriched", Content: "found \${company.Name}" }
 }

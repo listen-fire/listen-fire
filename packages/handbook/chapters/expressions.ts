@@ -342,7 +342,7 @@ inbox = connect \`@lf/email\`
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
-  if (exists(m-[a:Attachments WHERE a.Name CONTAINS "pdf"]->)) {
+  if (exists(m-[a:Attachments WHERE Text.includes(a.Name, "pdf")]->)) {
     write crm-[:Companies]-> { Name: m.Subject }
   }
 }
