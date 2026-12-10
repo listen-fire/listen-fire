@@ -95,7 +95,7 @@ fn ran(lines: &str, title: &str, titles: &[&'static str]) -> Result<Data, String
 
 /// The run's failure where `Home`, which holds one record or none, answers
 /// two.
-const HOME_TWO: &str = "'Monster-[:Home]->' answered 2 records for one Monster, and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.";
+const HOME_TWO: &str = "'Monster-[:Home]->' answered 2 records for the Monster 'm1' in module 'world', and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.";
 
 /// For no record, one and two.
 fn over(lines: &str, title: &str) -> [Result<Data, String>; 3] {

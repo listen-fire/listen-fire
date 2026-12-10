@@ -228,8 +228,10 @@ fn failed_off(from: &str, id: &str, edge: &str, n: usize) -> Result<Json, String
 fn count_failure(from: &str, id: &str, edge: &str, n: usize) -> String {
     let one = edge == "Den" || edge == "Site";
     let held = if one { "exactly one record" } else { "one record or none" };
-    let _ = id;
-    format!("'{from}-[:{edge}]->' answered {n} records for one {from}, and the module declares the edge holds {held}. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.")
+    match n {
+        0 => format!("'{from}-[:{edge}]->' answered no record for the {from} '{id}' in module 'world', and the module declares the edge holds {held}. The module declares the edge is never empty, so its declaration or its data is wrong."),
+        n => format!("'{from}-[:{edge}]->' answered {n} records for the {from} '{id}' in module 'world', and the module declares the edge holds {held}. The module's declaration or its data is wrong: a walk over this edge cannot be read as many."),
+    }
 }
 
 /// Off the event's monster.
@@ -482,8 +484,8 @@ fn a_backwards_hop_over_a_counted_edge_is_many_and_not_held_to_the_count() {
     let crate::traverse::Probe::Walk(steps) = crate::traverse::head_probe("m", "<-[:Den]-", &[]).unwrap() else { panic!("a walk") };
     let movement_parser::lowering::expression::TraversalStep::Edge(step) = &steps[0] else { panic!("an edge") };
     assert_eq!(crate::edge_count::walk_holds(Some(&schema), Some("Monster"), &steps), crate::edge_count::WalkHolds::Many);
-    assert!(crate::edge_count::enforce(Some(&schema), Some("Monster"), step, 2).is_ok());
-    assert!(crate::edge_count::enforce(Some(&schema), Some("Monster"), step, 0).is_ok());
+    // What `enforce` holds a hop to: nothing, for any number answered.
+    assert_eq!(crate::edge_count::declared(Some(&schema), Some("Monster"), step), None);
 }
 
 /// A field of a record held in a field, read off a walk over each count.

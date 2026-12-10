@@ -25,8 +25,9 @@ pub(crate) enum WalkHolds {
 }
 
 /// What `step`'s edge declares it holds off a record of type `from`, and
-/// the type it lands on; `None` where it holds any number.
-fn declared(schema: Option<&InstanceSchema>, from: Option<&str>, step: &EdgeStep) -> Option<(EdgeHolds, String)> {
+/// the type it lands on; `None` where it holds any number (and `enforce`
+/// holds a hop to nothing).
+pub(crate) fn declared(schema: Option<&InstanceSchema>, from: Option<&str>, step: &EdgeStep) -> Option<(EdgeHolds, String)> {
     let schema = schema?;
     if step.direction != EdgeDirection::Outgoing {
         return None;
@@ -55,30 +56,32 @@ pub(crate) fn walk_holds(schema: Option<&InstanceSchema>, from: Option<&str>, st
     holds
 }
 
-/// A hop's fetch off one record of type `from` answered `answered` records
-/// (before the hop's WHERE): more than one on an edge that holds one, or
-/// none on one that holds exactly one and whose hop neither filters nor
-/// limits, fails the run. A pushed LIMIT the module honours may hide a
+/// A hop's fetch off `start` (read through `read`) answered `answered`
+/// records (before the hop's WHERE): more than one on an edge that holds
+/// one, or none on one that holds exactly one and whose hop neither filters
+/// nor limits, fails the run. A pushed LIMIT the module honours may hide a
 /// record past it: the author asked for no more.
-pub(crate) fn enforce(schema: Option<&InstanceSchema>, from: Option<&str>, step: &EdgeStep, answered: usize) -> Result<(), Failure> {
-    let Some((declared, _)) = declared(schema, from, step) else { return Ok(()) };
+pub(crate) fn enforce(start: &Js, read: &Read, step: &EdgeStep, answered: usize) -> Result<(), Failure> {
+    let from = surface_type(start, read);
+    let Some((declared, _)) = declared(read.graph.schema.as_ref(), from.as_deref(), step) else { return Ok(()) };
     let narrowed = step.expression_filter.is_some() || step.cardinality.as_ref().is_some_and(|c| c.limit.is_some());
-    let wrong = answered > 1 || (answered == 0 && declared == EdgeHolds::One && !narrowed);
-    if !wrong {
+    let none = answered == 0 && declared == EdgeHolds::One && !narrowed;
+    if answered <= 1 && !none {
         return Ok(());
     }
     let from = from.unwrap_or_default();
-    let holds = match declared {
-        EdgeHolds::One => "exactly one record",
-        EdgeHolds::OneOrZero => "one record or none",
+    let walk = format!("'{from}-[:{edge}]->'", edge = step.edge_type_id);
+    let off = off_the_record(&from, start, read);
+    let message = if none {
+        format!("{walk} answered no record {off}, and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong.")
+    } else {
+        let holds = match declared {
+            EdgeHolds::One => "exactly one record",
+            EdgeHolds::OneOrZero => "one record or none",
+        };
+        format!("{walk} answered {answered} records {off}, and the module declares the edge holds {holds}. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.")
     };
-    Err(Failure::engine(
-        "MOVENG_RUNTIME",
-        format!(
-            "'{from}-[:{edge}]->' answered {answered} records for one {from}, and the module declares the edge holds {holds}. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.",
-            edge = step.edge_type_id
-        ),
-    ))
+    Err(Failure::engine("MOVENG_RUNTIME", message))
 }
 
 /// A walk read as one record (every hop's edge holds one, off the start's

@@ -190,7 +190,7 @@ fn a_walk_is_checked_and_run_by_the_count_its_module_declares() {
     // Two homes: the edge holds one record or none, so the run fails.
     lairs.answer("Home", &["Hut", "Shed"]);
     let (run, shown) = project.run("third");
-    let home = "'Monster-[:Home]->' answered 2 records for one Monster, and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.";
+    let home = "'Monster-[:Home]->' answered 2 records for the Monster 'third' in module 'lairs', and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.";
     let failed = |message: &str| Some(format!("MOVENG_RUNTIME: {message}"));
     assert_eq!((run["status"].as_str(), run["error"].as_str().map(String::from)), (Some("failed"), failed(home)), "{run}");
     assert_eq!((shown["status"].as_str(), shown["error"].as_str().map(String::from)), (Some("failed"), failed(home)), "{shown}");
@@ -199,7 +199,7 @@ fn a_walk_is_checked_and_run_by_the_count_its_module_declares() {
     lairs.answer("Home", &[]);
     lairs.answer("Den", &[]);
     let (run, _) = project.run("fourth");
-    let den = "'Monster-[:Den]->' answered 0 records for one Monster, and the module declares the edge holds exactly one record. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.";
+    let den = "'Monster-[:Den]->' answered no record for the Monster 'fourth' in module 'lairs', and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong.";
     assert_eq!((run["status"].as_str(), run["error"].as_str().map(String::from)), (Some("failed"), failed(den)), "{run}");
     assert_eq!(lairs.written().len(), 2, "nothing written by a failed run");
 
