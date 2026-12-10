@@ -389,6 +389,22 @@ test('an update to a version pushed again with the same file and other hosts is 
   assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
 });
 
+test('update refuses a listed release that reaches a host the entry does not allow', async () => {
+  const at = await listed();
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  release(at, '1.1.0', { reaches: [HOST, STATS] });
+  const before = projectFiles(at.dir);
+  const refused = await run(at, 'update');
+  assert.equal(refused.code, 1, refused.out);
+  assert.ok(
+    refused.out.includes(
+      `${NAME} 1.1.0 may send requests to hosts its entry in the modules list does not allow: ${STATS}. The entry allows: ${HOST}. ${NAME} was not updated. The project keeps running 1.0.0. Ask the module's author to get the entry changed. (MODULE_HOST_NOT_LISTED)`,
+    ),
+    refused.out,
+  );
+  assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
+});
+
 test('a replaced release that also reaches a new host is reported as replaced', async () => {
   const at = await world();
   at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
