@@ -581,6 +581,17 @@ describe('the WHERE pushdown', () => {
     });
   });
 
+  // 0.17 tests a list field by membership where 0.16 wrote `Industries == 'x'`:
+  // the same request goes to Dealroom, not a fetch of every company.
+  it('sends `"fintech" IN Industries` as it sends `Industries == "fintech"`', () => {
+    const written = companySearchFromWhere(cmp(prop('Industries'), 'eq', value('fintech')));
+    const membership = companySearchFromWhere(cmp(value('fintech'), 'in', prop('Industries')));
+    expect(written.must).toEqual({ industries: ['fintech'] });
+    expect(membership).toEqual(written);
+    const bare = { type: 'edge_property', propertyTypeId: 'Tags' } as Expression;
+    expect(companySearchFromWhere(cmp(value('saas'), 'in', bare)).must).toEqual({ tags: ['saas'] });
+  });
+
   it('pushes nothing from an OR — a disjunct need not hold of every matching row', () => {
     const or: Expression = {
       type: 'logical',
