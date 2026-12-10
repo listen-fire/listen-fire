@@ -340,7 +340,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("JOIN", [Param { respelled: Respelled::TextMembers, ..p("list", T::Texts) }, opt("separator", T::Text)], R::Text, "the members joined into text"),
     b!("COLLECT", [p("collection", T::Any)], R::Derived, "the members as a list"),
     b!("LLM_AGG", [p("collection", T::Any), opt("instruction", T::Text)], R::Derived, "the members summarised by a model", effects: AI_ROW),
-    b!("AI", [p("prompt", T::Text), opt("tier", T::Text)], R::Derived, "RETIRED — removed in 0.17: a model's answer to the prompt's text alone; a value drawn from data is EXTRACT_ONE's", effects: AI_ROW),
+    b!("AI", [p("prompt", T::Text), opt("tier", T::Text)], R::Derived, "RETIRED — removed in 0.17: a model's answer to the prompt's text alone; a value drawn from data is read off extractOne", effects: AI_ROW),
     b!("CONCAT", [Param { respelled: Respelled::TextPart { joined_by: LIST_IN_TEXT_JOINED_BY }, ..rest("parts", T::Text).known() }], R::Text, "the arguments joined into one text"),
     b!("KG_EXISTS", [p("query", T::Text), rest("params", T::Any)], R::Boolean, "RETIRED — whether a knowledge-graph query finds anything", effects: reads(&["the knowledge graph"])),
     b!("KG_VALUE", [p("query", T::Text), rest("params", T::Any)], R::Derived, "RETIRED — a value a knowledge-graph query reads", effects: reads(&["the knowledge graph"])),

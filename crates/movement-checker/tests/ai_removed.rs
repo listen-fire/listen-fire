@@ -11,7 +11,7 @@ mod places;
 use movement_parser::catalog::types::CatalogSnapshot;
 use places::*;
 
-const REMOVED: &str = "`ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself.";
+const REMOVED: &str = "`ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself. A required field takes the read with a fallback: `?? \"…\"`.";
 
 /// A system `crm` whose `Company` takes a field of each kind.
 const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{"Company":{"properties":{"Name":"text","Note":"text","Stage":{"kind":"enum","options":["Lead","Won"]},"Size":"number","Close":"date"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{"Company":{"fields":{"Name":"text","Note":"text","Stage":{"kind":"enum","options":["Lead","Won"]},"Size":"number","Close":"date"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{}}"#;
@@ -111,6 +111,9 @@ fn the_remedies_the_message_gives_check_clean() {
     let stage = printed.replace("[…]", "[t]").replace("Node", "Pick").replace("Field", "stage");
     let pick = "type Stage = <\"Lead\" | \"Won\">\nnode Pick: \"the company in this text\" {\n  stage: <Stage> \"where it stands\"\n}\n";
     assert_eq!(crm(pick, &format!("  write c-[:Companies]-> {{ Name: \"a\", Stage ?: {stage} }}")), vec![]);
+    // A required field takes the read with a fallback, as the message ends by saying.
+    let required = printed.replace("[…]", "[t]").replace("Node", "Reply").replace("Field", "Line");
+    assert_eq!(crm(reply, &format!("  write c-[:Companies]-> {{ Name: {required} ?? \"none\" }}")), vec![]);
     // Where no data is fed in, the text itself.
     assert_eq!(crm("", "  write c-[:Companies]-> { Name: \"a\", Note: \"Thanks for writing to us.\" }"), vec![]);
 }
@@ -159,4 +162,19 @@ fn a_call_with_no_argument_draws_one_diagnostic() {
     let found = crm("", "  s = ai()");
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"], "{found:#?}");
     removed_once(&crm("", "  s = ai() + 1"), "inside an expression");
+}
+
+/// `LLM_AGG`'s message prints a form: a node whose described text field is
+/// what is wanted, read off `extractOne` over the members. It checks clean as
+/// printed, with a real node substituted.
+#[test]
+fn the_form_the_llm_agg_message_prints_checks_clean() {
+    let printed = "extractOne(xs, Summary)?.Text";
+    let refused = crm("", "  s = LLM_AGG([t], \"say\")");
+    assert_eq!(refused.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_NOT_RUN"], "{refused:#?}");
+    assert!(refused[0].message.contains(&format!("`{printed}`")), "{refused:#?}");
+    let node = "node Summary: \"a summary of these\" {\n  Text: <text> \"two sentences on what they have in common\"\n}\n";
+    let source = format!("{node}function m(xs: <text[]>) {{\n  s = {printed}\n  return 1\n}}\n");
+    let found = check_source(&source, &CatalogSnapshot::load(CRM).unwrap(), options()).unwrap();
+    assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), vec![]);
 }

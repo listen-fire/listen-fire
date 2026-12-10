@@ -1810,7 +1810,7 @@
    "snapshot": "polls",
    "source": "import { polls } from adapters\nimport { probe } from credentials\n\np = connect polls using probe\n\nfunction m() {\n  a = write p-[:Poll]-> { Question: \"Round?\", Choices: [\"Seed\"] }\n  r = await a-[:Result WHERE AI(\"is it good?\")]->\n}\n",
    "expected": [
-    "MOV_V5_SPELLING 8:13-8:50 `ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself."
+    "MOV_V5_SPELLING 8:13-8:50 `ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself. A required field takes the read with a fallback: `?? \"…\"`."
    ]
   },
   {

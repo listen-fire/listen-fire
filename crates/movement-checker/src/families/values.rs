@@ -988,38 +988,7 @@ pub fn address_pin_diagnostics(schema: &movement_parser::catalog::types::Instanc
 
 /// What the removed `ai(…)` call is refused with: why, and what is written
 /// in its place.
-pub const AI_REMOVED: &str = "`ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself.";
-
-const AI_TIERS: [&str; 3] = ["quick", "careful", "thorough"];
-
-/// `aiTierDiagnostics`: a written tier, judged.
-pub fn ai_tier_diagnostics(written: Option<&str>) -> Vec<(&'static str, String, Option<Severity>)> {
-    let Some(written) = written else { return Vec::new() };
-    if AI_TIERS.contains(&written) {
-        return Vec::new();
-    }
-    let tiers = AI_TIERS.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" | ");
-    if written == "smart" {
-        let legacy = "careful";
-        return vec![(
-            codes::AI_TIER_LEGACY,
-            format!(
-                "\"{written}\" is the old spelling of the \"{legacy}\" tier and still means it — write `\"{legacy}\"` instead, which is the word the tiers are named in ({tiers})."
-            ),
-            Some(Severity::Info),
-        )];
-    }
-    let candidates: Vec<String> = AI_TIERS.iter().map(|t| t.to_string()).collect();
-    let closest = closest_by_edit_distance(written, &candidates);
-    vec![(
-        codes::ENUM_UNKNOWN_VALUE,
-        format!(
-            "\"{written}\" isn't a tier — expected one of: {tiers}.{}",
-            closest.map_or(String::new(), |c| format!(" Did you mean \"{c}\"?"))
-        ),
-        None,
-    )]
-}
+pub const AI_REMOVED: &str = "`ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself. A required field takes the read with a fallback: `?? \"…\"`.";
 
 // ── Dicts ──
 

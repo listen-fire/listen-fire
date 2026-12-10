@@ -661,8 +661,7 @@ search: ai model llm judgement classify categorise summarise summary prompt gene
 ```program
 type Kind = <"bug" | "question" | "other">
 node Triage: "how to file this email" {
-  kind:  <Kind> "what the email is"
-  reply: <text> "one line that thanks the sender for writing"
+  kind: <Kind> "what the email is"
 }
 function `File Mail`(m: <mail-[:Message]->>) {
   return extractOne([m.Subject, m.Body], Triage)?.kind
