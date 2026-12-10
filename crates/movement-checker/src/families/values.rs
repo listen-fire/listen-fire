@@ -867,10 +867,9 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
         if is_null_literal(subject) {
             continue;
         }
-        // Where a presence test is judged at all: a name, a field read off
-        // one, or a walk read. A read deeper in a record (`c.Current.Files`)
-        // is not, as before this rule.
-        if subject_ty.is_some_and(is_list_never_absent) && (subject_label(subject).is_some() || reads_a_walk(subject)) {
+        // By the type alone, whatever the value's shape: a call, a deep
+        // read, an index or a parenthesised value as much as a name.
+        if subject_ty.is_some_and(is_list_never_absent) {
             report_list_null_test(typing, subject_label(subject).as_deref(), !eq);
             continue;
         }
@@ -898,10 +897,6 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
 }
 
 // ── A list that is never absent ──
-
-fn reads_a_walk(expr: &Expression) -> bool {
-    matches!(expr, Expression::Traverse { steps, .. } if !steps.is_empty())
-}
 
 /// How a message names a list: quoted where it is a name or a field read
 /// (which is also what `count(…)` is given), else "this value" and `…`.

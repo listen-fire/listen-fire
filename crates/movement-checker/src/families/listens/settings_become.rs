@@ -18,7 +18,7 @@ use crate::diagnostic::Diagnostic;
 use crate::families::filter_split::{EdgeView, spell, split_where};
 use crate::families::names::spell_name;
 use crate::families::values::owned_value_error;
-use crate::types::field::{OwnedScalar, Ty, spell_type, strip_absent};
+use crate::types::field::{OwnedScalar, Ty, is_list_never_absent, spell_type, strip_absent};
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::slots::expression_of_slot;
 
@@ -361,16 +361,44 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
         let comparison = absent_comparison(key, &meant).ok_or(NoRewrite::Unmapped)?;
         conjuncts.get_mut(key.hop).ok_or(NoRewrite::Unmapped)?.push(comparison);
     }
+    let kept = &become_.path[consumed.min(become_.path.len())..];
+    if kept.is_empty() {
+        return Err(NoRewrite::Unmapped);
+    }
+    let spell_path = |conjuncts: &[Vec<Expression>]| -> Result<String, NoRewrite> {
+        let mut path = spell_name(&statement.instance);
+        for (offset, edge) in kept.iter().enumerate() {
+            let hop = consumed + offset;
+            let mut where_ = conjuncts[hop].clone();
+            let alias = become_.aliases.get(hop).ok_or(NoRewrite::Unmapped)?;
+            let hop_text = match where_.len() {
+                0 => format!("-[:{}]->", spell_name(edge)),
+                1 => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell(&where_.remove(0), Some(alias))),
+                _ => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell(&Expression::Logical { op: LogicalOp::And, operands: where_ }, Some(alias))),
+            };
+            path.push_str(&hop_text);
+        }
+        path.push_str(landing.as_deref().unwrap_or_default());
+        Ok(path)
+    };
     let changed_field = match &become_.field_change {
-        Some(change) => field_change(statement, change, become_.aliases.get(change.hop).ok_or(NoRewrite::Unmapped)?)?,
+        Some(change) => {
+            // The row's field as the module types it, on the path without the
+            // field's own comparisons (they narrow nothing the landing is
+            // typed by): a list that is never absent is never null, so a test
+            // of it for null is left out, keeping the run's answer.
+            let probe = spell_path(&conjuncts)?;
+            let never_absent = |field: &str| {
+                walked_landing(schema, &probe)
+                    .and_then(|(landing, _)| held_field(schema, &landing, &change.current, field).ok().map(|declared| is_list_never_absent(&Ty::from_schema(declared))))
+                    .unwrap_or(false)
+            };
+            field_change(statement, change, become_.aliases.get(change.hop).ok_or(NoRewrite::Unmapped)?, &never_absent)?
+        }
         None => None,
     };
     if let (Some(change), Some((_, comparisons))) = (&become_.field_change, &changed_field) {
         conjuncts.get_mut(change.hop).ok_or(NoRewrite::Unmapped)?.extend(comparisons.iter().cloned());
-    }
-    let kept = &become_.path[consumed.min(become_.path.len())..];
-    if kept.is_empty() {
-        return Err(NoRewrite::Unmapped);
     }
     if !unbounded_hops(schema, &become_.path, consumed, &conjuncts).is_empty() {
         return Err(NoRewrite::Unbounded);
@@ -379,19 +407,7 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
         return Err(NoRewrite::Refused(reason));
     }
     let host_judged = untaken_ors(schema, &become_.path, &conjuncts);
-    let mut path = spell_name(&statement.instance);
-    for (offset, edge) in kept.iter().enumerate() {
-        let hop = consumed + offset;
-        let mut where_ = std::mem::take(&mut conjuncts[hop]);
-        let alias = become_.aliases.get(hop).ok_or(NoRewrite::Unmapped)?;
-        let hop_text = match where_.len() {
-            0 => format!("-[:{}]->", spell_name(edge)),
-            1 => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell(&where_.remove(0), Some(alias))),
-            _ => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell(&Expression::Logical { op: LogicalOp::And, operands: where_ }, Some(alias))),
-        };
-        path.push_str(&hop_text);
-    }
-    path.push_str(landing.as_deref().unwrap_or_default());
+    let path = spell_path(&conjuncts)?;
     // Where the host narrowed the path's hops by their WHEREs, the landing
     // is the narrowed type (one table's changes). Narrowed or not, its rows
     // hold the compared field or the rewrite would not check.
@@ -423,7 +439,7 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
 /// What a listen's `field` and `becomes` compare (`fieldChange`), on the
 /// hop's alias: the field alone changed, or came to hold the value. A value
 /// with no field compares nothing, as 0.12's did not. The field as written.
-fn field_change(statement: &ListenDeclaration, change: &FieldChange, alias: &str) -> Result<Option<(String, Vec<Expression>)>, NoRewrite> {
+fn field_change(statement: &ListenDeclaration, change: &FieldChange, alias: &str, never_absent: &dyn Fn(&str) -> bool) -> Result<Option<(String, Vec<Expression>)>, NoRewrite> {
     let literal = |key: &str| -> Result<Option<StaticValue>, NoRewrite> {
         let Some(arg) = statement.config.iter().find(|a| a.name == key) else { return Ok(None) };
         match expression_of_slot(&arg.value).map_err(|_| NoRewrite::Unmapped)? {
@@ -458,11 +474,17 @@ fn field_change(statement: &ListenDeclaration, change: &FieldChange, alias: &str
     let comparisons = match literal(&change.becomes)? {
         // 0.12 compared the field on both sides, an absent row's as absent:
         // a created row with the field set changed it, as a deleted one did.
-        None => vec![or(vec![
-            and(vec![exists(current), exists(previous), compare(FilterOperator::Neq, read(current), read(previous))]),
-            and(vec![exists(current), missing(previous), compare(FilterOperator::Neq, read(current), null())]),
-            and(vec![missing(current), exists(previous), compare(FilterOperator::Neq, read(previous), null())]),
-        ])],
+        // A field that is never absent (a list Airtable fills with `[]`) is
+        // set on every row there is: its test for null, always true, is left
+        // out, as the check refuses it.
+        None => {
+            let set = |row: &str| (!never_absent(&field)).then(|| compare(FilterOperator::Neq, read(row), null()));
+            vec![or(vec![
+                and(vec![exists(current), exists(previous), compare(FilterOperator::Neq, read(current), read(previous))]),
+                and([exists(current), missing(previous)].into_iter().chain(set(current)).collect()),
+                and([missing(current), exists(previous)].into_iter().chain(set(previous)).collect()),
+            ])]
+        }
         Some(value) => vec![
             exists(current),
             compare(FilterOperator::Eq, read(current), Expression::Static { value: value.clone() }),

@@ -211,3 +211,27 @@ fn the_condition_message_says_what_it_was_and_what_to_write() {
         ["'ys' is a list, and a list is never absent (an empty list is not absent), so as a condition it is always true. Under 0.16 a read over an edge with no record was absent, which a condition took as false; to ask whether it holds anything, test `count(ys) > 0`."]
     );
 }
+
+// ── The null test goes by type alone, whatever the value's shape ──
+
+/// A list that is never absent, tested for null, is refused whether it is a
+/// name, a call, a read two fields deep, an index read or a parenthesised
+/// value: the fallback and condition rules went by type alone already.
+#[test]
+fn a_null_test_on_a_list_is_judged_by_its_type_whatever_its_shape() {
+    for subject in [
+        "(ys)",
+        "(monster-[:Lair]->.Title)",
+        "lists[0]",
+        "r.inner.tags",
+        "Text.split(tx, \",\")",
+        "f(monster)",
+    ] {
+        for test in [format!("{subject} == null"), format!("{subject} != null"), format!("null == {subject}")] {
+            let body = format!("  lists = [ys, ys]\n  r = {{ inner: {{ tags: ys }} }}\n  f = (x: <game-[:Monster]->>) => x-[:Lair]->.Title\n  v = {test}");
+            assert_eq!(codes(&body), [NEVER], "{body}: {:?}", messages(&body));
+        }
+    }
+    // `exists` of a value is its null test.
+    refused("  r = { inner: { tags: ys } }\n  v = exists(r.inner.tags)");
+}

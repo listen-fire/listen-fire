@@ -383,6 +383,14 @@ fn a_field_compared_by_identity_is_rewritten_unsafely_and_says_why() {
     assert!(told.message.contains("`Files` holds file[], which a listen compares by identity"), "{}", told.message);
     let text = fixed(&source, &d);
     assert!(text.contains("c.Current.Files != c.Previous.Files"), "{text}");
+    // `Files` is a list, never absent (the module fills an empty cell with
+    // `[]`): its test for null, always true, is left out, so the rewrite
+    // answers as written with it and checks clean under the rule that
+    // refuses such a test (MOV_LIST_NEVER_ABSENT).
+    assert_eq!(
+        text.lines().last().unwrap(),
+        "listen to hiring-[t:Tables WHERE t.Id == \"tblCAND01\"]->-[c:Changes WHERE (exists(c.Current) AND exists(c.Previous) AND c.Current.Files != c.Previous.Files) OR (exists(c.Current) AND NOT exists(c.Previous)) OR (NOT exists(c.Current) AND exists(c.Previous))]-> fire moved"
+    );
     assert_rechecks_clean(&text);
 }
 
