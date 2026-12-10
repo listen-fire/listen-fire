@@ -60,6 +60,8 @@ mod empty_date;
 mod missing_list;
 #[cfg(test)]
 mod field_function_values;
+#[cfg(test)]
+mod written_list;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;

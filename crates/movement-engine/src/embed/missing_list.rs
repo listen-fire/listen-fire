@@ -303,11 +303,11 @@ fn a_list_field_the_module_could_not_read_is_never_filled() {
             assert_eq!(arrived(write_back, book_arrival(cell, named, &["Tags"])), Err(SPLICED_NULL.to_string()), "{what}");
             assert_eq!(arrived(value, book_arrival(cell, named, &["Tags"])).map(tags), Ok(vec![Json::Null]), "{what}");
             // Read, and left out: the empty list.
-            assert_eq!(arrived(write_back, book_arrival(cell, named, &[])).map(tags), Ok(vec![json!("n")]), "{what}");
+            assert_eq!(arrived(write_back, book_arrival(cell, named, &[])).map(tags), Ok(vec![json!(["n"])]), "{what}");
             assert_eq!(arrived(value, book_arrival(cell, named, &[])).map(tags), Ok(vec![json!([])]), "{what}");
         }
         // A value the module did answer is read as it is.
-        assert_eq!(arrived(write_back, book_arrival(Cell::Present, named, &["Tags"])).map(tags), Ok(vec![json!("x, n")]), "named {named}");
+        assert_eq!(arrived(write_back, book_arrival(Cell::Present, named, &["Tags"])).map(tags), Ok(vec![json!(["x", "n"])]), "named {named}");
     }
 }
 
@@ -346,7 +346,7 @@ fn a_field_the_module_could_not_read_stays_unfilled_across_a_park() {
             other => panic!("not finished: {other:?}"),
         }
     };
-    assert_eq!(resumed(&[]), Ok(vec![json!("n")]));
+    assert_eq!(resumed(&[]), Ok(vec![json!(["n"])]));
     assert_eq!(resumed(&["Tags"]), Err("'...' splices a list's members into a list, and this value is null".to_string()));
 }
 

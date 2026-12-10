@@ -391,7 +391,7 @@ impl Run<'_> {
         appendable(&node, &edge_name, &at, &root)?;
         let store = Rc::new(TargetAdapter::local(LocalEdge::of_edge(node, &edge_name, scope)));
         let target = Target::local(store.clone(), &edge_name);
-        let fields = self.write_fields(lines, &store, &edge_name, scope).await?;
+        let fields = self.write_fields(lines, &target, scope).await?;
         let identity = self.unique_by_identity(&write.unique_by, &target)?;
         let constraints = unique::merge(&Js::Undefined, identity.branches.clone());
         let resolve_record = overlaid(&fields.fields, &identity.overlay);
@@ -448,7 +448,7 @@ impl Run<'_> {
         };
         let store = Rc::new(TargetAdapter::local(LocalEdge::of_landing(landing.clone(), &edge_name, scope)));
         let target = Target::local(store.clone(), &edge_name);
-        let fields = self.write_fields(lines, &store, &edge_name, scope).await?;
+        let fields = self.write_fields(lines, &target, scope).await?;
         // The landing's own lock is the run's alone.
         let Some(crate::write::Written { record, .. }) = self.apply_update(&target, &Js::str("0"), &fields, &[], Vec::new(), None).await? else {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'write {alias} {{ … }}' — the landing on '{edge_name}' is gone"))));
@@ -484,7 +484,7 @@ impl Run<'_> {
         let store = Rc::new(TargetAdapter::local(LocalEdge::of_edge(node, &edge_name, scope)));
         let target = Target::local(store.clone(), &edge_name);
         let lines: Vec<Line> = m.fields.iter().map(Line::of).collect();
-        let fields = self.write_fields(&lines, &store, &edge_name, scope).await?;
+        let fields = self.write_fields(&lines, &target, scope).await?;
         let identity = self.unique_by_identity(&m.unique_by, &target)?;
         let constraints = unique::merge(&Js::Undefined, identity.branches.clone());
         let resolve_record = overlaid(&fields.fields, &identity.overlay);

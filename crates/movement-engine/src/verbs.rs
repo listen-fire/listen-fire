@@ -169,7 +169,7 @@ impl Run<'_> {
         }
         let resolved = self.write_target(&m.target, scope, Verb::Match).await?;
         let lines: Vec<Line> = m.fields.iter().map(Line::of).collect();
-        let evaluated = self.write_fields(&lines, &resolved.adapter, &resolved.record_type, scope).await?;
+        let evaluated = self.write_fields(&lines, &resolved, scope).await?;
         let handle_type = crate::write::discriminated_handle_type(resolved.graph.as_ref().and_then(|g| g.schema.as_ref()), &resolved.record_type, &evaluated.fields);
         let target = Target { handle_type, ..resolved };
         let identity = self.unique_by_identity(&m.unique_by, &target)?;

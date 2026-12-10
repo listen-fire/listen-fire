@@ -480,7 +480,7 @@ impl Run<'_> {
             WriteTarget::Linked { .. } | WriteTarget::Tuple { .. } => {}
         }
         let resolved = self.write_target(&self.checked_write_target(&write.target, path), scope, Verb::Write).await?;
-        let evaluated = self.write_fields(&lines, &resolved.adapter, &resolved.record_type, scope).await?;
+        let evaluated = self.write_fields(&lines, &resolved, scope).await?;
         let handle_type = discriminated_handle_type(resolved.graph.as_ref().and_then(|g| g.schema.as_ref()), &resolved.record_type, &evaluated.fields);
         let target = Target { handle_type, ..resolved };
         let identity = self.unique_by_identity(&write.unique_by, &target)?;
@@ -839,7 +839,9 @@ impl Run<'_> {
     }
 
     /// `evaluateWriteFields`: `describe`, then each line in order.
-    pub(crate) async fn write_fields(&self, lines: &[Line], adapter: &TargetAdapter, record_type: &str, scope: &Rc<Scope>) -> Result<Fields, Stop> {
+    pub(crate) async fn write_fields(&self, lines: &[Line], target: &Target, scope: &Rc<Scope>) -> Result<Fields, Stop> {
+        let (adapter, record_type) = (&*target.adapter, target.record_type.as_str());
+        let schema = target.graph.as_ref().and_then(|graph| graph.schema.as_ref());
         let descriptor = self.store_call(adapter, "describe", env::object_of(vec![("typeId", Js::str(record_type))])).await.map_err(thrown)?;
         let described: Vec<Js> = match unique::get(&descriptor, "fields") {
             Js::Array(list) => list.items().clone(),
@@ -873,7 +875,8 @@ impl Run<'_> {
             if matches!(evaluated.value, Js::Undefined) {
                 continue;
             }
-            fields.set(line.name.clone(), coerce_for_cardinality(evaluated.value, field));
+            let declared_list = declares_a_list(schema, record_type, &line.name);
+            fields.set(line.name.clone(), coerce_for_cardinality(evaluated.value, field, declared_list));
             let trail = self.trail_of(&evaluated.prov, scope);
             match provenance.iter_mut().find(|(n, _)| *n == line.name) {
                 Some(slot) => slot.1 = trail,
@@ -1515,7 +1518,7 @@ impl Run<'_> {
     async fn position_write(&self, alias: &str, lines: &[Line], binding_name: Option<&str>, scope: &Rc<Scope>) -> Result<Binding, Stop> {
         let binding = self.record_in_scope(alias, scope).map_err(thrown)?;
         let PositionTarget { target, graph, external_id } = self.position_target_of(alias, binding.clone(), "update").await?;
-        let fields = self.write_fields(lines, &target.adapter, &target.record_type, scope).await?;
+        let fields = self.write_fields(lines, &target, scope).await?;
         let lock = unique::record_lock_name(&target.adapter.adapter_type, &external_id);
         let prior = Prior {
             data: known_record_data(binding.as_ref()),
@@ -1979,8 +1982,12 @@ fn write_result_data(written: &Js) -> Js {
     Js::object(data)
 }
 
-/// `coerceValueForFieldCardinality`.
-fn coerce_for_cardinality(value: Js, field: Option<&Js>) -> Js {
+/// `coerceValueForFieldCardinality`, by the module's `describe` entry for
+/// the field; except that a list written to a field the catalog declares a
+/// list (`declared_list`) is sent as the list: the checker typed the write by
+/// the catalog, and a module whose `describe` leaves out `many` would
+/// otherwise store the program's list as one joined text.
+fn coerce_for_cardinality(value: Js, field: Option<&Js>, declared_list: bool) -> Js {
     if value.is_nullish() {
         return value;
     }
@@ -1988,6 +1995,7 @@ fn coerce_for_cardinality(value: Js, field: Option<&Js>) -> Js {
     match (&value, many) {
         (Js::Array(_), true) => value,
         (_, true) => Js::array(vec![value]),
+        (Js::Array(_), false) if declared_list => value,
         (Js::Array(list), false) => {
             if field.is_some_and(|f| matches!(unique::get(f, "kind"), Js::String(k) if k == "json")) {
                 return value.clone();
@@ -1995,6 +2003,34 @@ fn coerce_for_cardinality(value: Js, field: Option<&Js>) -> Js {
             Js::str(list.items().iter().filter(|v| !v.is_nullish()).map(Js::to_js_string).collect::<Vec<_>>().join(", "))
         }
         _ => value,
+    }
+}
+
+/// Whether the catalog declares `field` of a record written as `record_type`
+/// a list (possibly absent, or branded): in the write shape the checker types
+/// the write by (a root's, a create shape's, an update shape's, by the type
+/// or the collection named), or in one of its discriminated variants.
+fn declares_a_list(schema: Option<&InstanceSchema>, record_type: &str, field: &str) -> bool {
+    use movement_parser::catalog::types::{Composite, FieldType};
+    fn is_list(ty: &FieldType) -> bool {
+        match ty {
+            FieldType::Composite(Composite::List { .. }) => true,
+            FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => is_list(of),
+            _ => false,
+        }
+    }
+    let Some(schema) = schema else { return false };
+    let shape_of = |written: &str| {
+        schema
+            .writable_roots
+            .get(written)
+            .or_else(|| schema.create_shapes.as_ref().and_then(|shapes| shapes.get(written)))
+            .or_else(|| schema.update_shapes.as_ref().and_then(|shapes| shapes.get(written)))
+    };
+    let Some(shape) = shape_of(record_type).or_else(|| position_type(Some(schema), record_type).and_then(shape_of)) else { return false };
+    match shape.fields.get(field) {
+        Some(ty) => is_list(ty),
+        None => shape.discriminated.as_ref().is_some_and(|d| d.variants.values().any(|variant| variant.fields.get(field).is_some_and(is_list))),
     }
 }
 
