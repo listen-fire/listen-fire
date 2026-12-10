@@ -1,5 +1,5 @@
-// Runs of `fail(…)` inside an expression and `sort` by a
-// function key, on the Rust engine (the reference). The checkers'
+// Runs of `fail(…)` inside an expression and a typed sort (`Number.sort`,
+// `Text.sort`) by a function key, on the Rust engine (the reference). The checkers'
 // twins are
 // crates/movement-checker/tests/v5_never_sort.rs and
 // checker/__test__/v5_never_sort.unit.test.ts.
@@ -188,17 +188,17 @@ describe('sort by a function key runs on the Rust engine', () => {
       'a computed key, descending',
       [
         '  words = Text.split(msg.text, " ")',
-        '  ranked = sort(words, (w) => Text.upper(w), { order: "desc" })',
+        '  ranked = Text.sort(words, (w) => Text.upper(w), { order: "desc" })',
         '  write inbox-[:note]-> { body: Text.join(ranked, ",") }',
       ],
       'c,b,a',
     ],
     [
-      'records by a field, a missing key last whichever the order',
+      'records by a field, an absent key last whichever the order',
       [
-        '  rows = [{ n: "b", s: 2 }, { n: "a", s: 9 }, { n: "c" }, { n: "d", s: 5 }]',
-        '  up = sort(rows, (r) => r.s)',
-        '  down = sort(rows, (r) => r.s, { order: "desc" })',
+        '  rows = [{ n: "b", s: 2 }, { n: "a", s: 9 }, { n: "c", s: Number.parse("none") }, { n: "d", s: 5 }]',
+        '  up = Number.sort(rows, (r) => r.s)',
+        '  down = Number.sort(rows, (r) => r.s, { order: "desc" })',
         '  write inbox-[:note]-> { body: "${Text.join(map(up, (r) => r.n), ",")}|${Text.join(map(down, (r) => r.n), ",")}" }',
       ],
       'b,d,a,c|a,d,b,c',
@@ -207,7 +207,7 @@ describe('sort by a function key runs on the Rust engine', () => {
       'stable over equal keys',
       [
         '  rows = [{ n: "x", s: 1 }, { n: "y", s: 1 }, { n: "z", s: 0 }]',
-        '  down = sort(rows, (r) => r.s, { order: "desc" })',
+        '  down = Number.sort(rows, (r) => r.s, { order: "desc" })',
         '  write inbox-[:note]-> { body: Text.join(map(down, (r) => r.n), ",") }',
       ],
       'x,y,z',
@@ -217,7 +217,7 @@ describe('sort by a function key runs on the Rust engine', () => {
       [
         '  s = 100',
         '  rows = [{ n: "b", s: 2 }, { n: "a", s: 1 }]',
-        '  up = sort(rows, (r) => r.s)',
+        '  up = Number.sort(rows, (r) => r.s)',
         '  write inbox-[:note]-> { body: Text.join(map(up, (r) => r.n), ",") }',
       ],
       'a,b',
@@ -226,7 +226,7 @@ describe('sort by a function key runs on the Rust engine', () => {
       'inside an expression',
       [
         '  words = Text.split(msg.text, " ")',
-        '  write inbox-[:note]-> { body: coalesce(first(sort(words, (w) => w == "a" ? 0 : 1)), fail("no words")) }',
+        '  write inbox-[:note]-> { body: coalesce(first(Number.sort(words, (w) => w == "a" ? 0 : 1)), fail("no words")) }',
       ],
       'a',
     ],
