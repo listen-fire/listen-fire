@@ -149,7 +149,7 @@ A movement's `effects` come from the sites inside its span, closures written ins
 - **Link, unlink and delete** add the instance of the subject's type to `writes`. **Refresh** adds it to `reads`.
 - **Walks.** A traversal head that was walked, a value path with steps, or a walk inside `exists(…)` (a hop `WHERE` included) adds to `reads` the instance of its start and of each landing.
 - **Built-ins.** A built-in called inside an expression folds in what the standard library declares it does: `File.read` reads `files`, the retired `KG_EXISTS` and `KG_VALUE` read `the knowledge graph`.
-- **`ai`.** Any extraction sets it. Inside an expression, `ai(…)`, an `llm` aggregate and `extract_value` set it.
+- **`ai`.** Any extraction sets it. Inside an expression, an `llm` aggregate and `extract_value` set it.
 - **`now`.** Reading `@current_date` or `@current_timestamp` sets it, and so does `Date.today(zone)`, the one built-in that reads the clock. `DateTime.at` and the other `Date.*` members read only their arguments.
 - **`suspend`** is the checker's own inference for the movement.
 - **Calls.**

@@ -16,4 +16,4 @@ With Listen-Fire the agent is asked once. Tell it "when I label an email Dealflo
 
 - Claim under test: an agent writes the automation once and it runs on every event after that, without the agent.
 - The reader should be able to say back: "my agent writes the automation, then the automation runs by itself."
-- Watch for: readers who hear "no model in the loop" as "no AI at all". The program can still call a model when it chooses to (`ai(…)`, `extract(…)`); the point is that the engine does not need one to run.
+- Watch for: readers who hear "no model in the loop" as "no AI at all". The program can still call a model when it chooses to (`extract(…)`); the point is that the engine does not need one to run.

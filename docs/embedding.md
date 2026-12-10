@@ -27,7 +27,7 @@ The packages run on Node 24, from 24.20.0. With TypeScript, set `moduleResolutio
 | `@listen-fire/module-kit` | `defineModule`, to write a module, and the code that loads one, in your process or as a process of its own. |
 | `@listen-fire/movement-lang` | The language's parser and checker. The engine depends on it. |
 | `@listen-fire/authoring-mcp` | The tools an AI agent uses to write, check, save and run a customer's programs, over MCP (section 7). Optional. |
-| `@listen-fire/model-providers` | OpenAI, Gemini and Claude on Vertex, for a program's `ai(…)` and `extract(…)` calls. For Claude itself, see section 4. Optional. |
+| `@listen-fire/model-providers` | OpenAI, Gemini and Claude on Vertex, for a program's `extract(…)` calls. For Claude itself, see section 4. Optional. |
 | `@listen-fire/file-text` | Reads the text of a PDF, a deck, a spreadsheet or an audio file. Without it, a program that extracts from a file fails, naming the file. Optional. |
 | `@listen-fire/ocr-google` | Reads scanned PDFs through Google Document AI, for `file-text`'s `ocrPdf`. Optional. |
 | `@listen-fire/files-s3` | Keeps files in S3, or in any service compatible with it. Optional. |
@@ -328,7 +328,7 @@ A run needs four more things from its host besides your modules: AI models, a ju
 
 | what | a run uses it for | how you provide it |
 |---|---|---|
-| AI models | `ai(…)` and `extract(…)` | `llm: pricedModels({ client, extractCall })`. A client answers `{ parsedJson }`, and may say what the call cost. For Claude, use `makeAnthropicLlmClient` and `makeAnthropicExtractCallClient` over `anthropicClient`, all from `@listen-fire/anthropic`, which also holds Claude's prices. |
+| AI models | `extract(…)` | `llm: pricedModels({ client, extractCall })`. A client answers `{ parsedJson }`, and may say what the call cost. For Claude, use `makeAnthropicLlmClient` and `makeAnthropicExtractCallClient` over `anthropicClient`, all from `@listen-fire/anthropic`, which also holds Claude's prices. |
 | A judge | deciding whether a record a program writes is one already there, when the rules alone can't tell | `llm.arbitrateEntities`. Without it, such a write fails and says so. |
 | Storage | runs that wait (`await`, `sleep`) | The embedded host's `store` (below). |
 | Files | reading a file's text, and making a file | `files.resolveFileText` (`@listen-fire/file-text` reads PDFs, decks and spreadsheets) and `files.render`. |

@@ -119,7 +119,7 @@ A step in an address can have a `WHERE` that compares with literal values. If yo
 
 `listen-fire connect <module> --yes` asks nothing, so it works in scripts and CI. Give each answer as a flag: `--setting <name>=<value>`, `--client-id`, `--client-secret`, `--redirect-port`, `--server-secret` or `--webhook-secret`. If you leave out the webhook secret, one is generated. If any other answer is missing, the command names the flag it needs and writes nothing. `modules show` prints the whole command under `set up`.
 
-`ai(…)` and `extract(…)` call AI models. `listen-fire connect @lf/anthropic` stores your Anthropic API key.
+`extract(…)` and `extractOne(…)` call AI models. `listen-fire connect @lf/anthropic` stores your Anthropic API key.
 
 To point a module at a fake or a proxy instead of the real provider, add `--base-url <url>`, and `--oauth-authorize-url` and `--oauth-token-url` for its sign in. [`examples/lf-attio`](../examples/lf-attio) walks through Attio end to end, against real Attio or a fake one.
 

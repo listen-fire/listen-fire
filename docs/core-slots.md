@@ -1,6 +1,6 @@
 # Core slots
 
-A new project keeps its runs in a SQLite file, sends `ai(…)` and `extract(…)` to Anthropic, and keeps files under `.lf/files/`. You can keep runs in Postgres instead, use Gemini or OpenAI, or keep files in a bucket. Each of these is a slot, and you choose the module that fills it under `core:` in `lf.yaml`:
+A new project keeps its runs in a SQLite file, sends `extract(…)` to Anthropic, and keeps files under `.lf/files/`. You can keep runs in Postgres instead, use Gemini or OpenAI, or keep files in a bucket. Each of these is a slot, and you choose the module that fills it under `core:` in `lf.yaml`:
 
 ```yaml
 core:
@@ -12,7 +12,7 @@ core:
 | slot | what it decides | default | other modules |
 |---|---|---|---|
 | `store` | where your runs are kept, with the runs that are waiting and the work queued for workers | `@lf/sqlite-store`, in `.lf/state.db` | `@lf/postgres-store` |
-| `models` | which AI models answer `ai(…)` and `extract(…)` | `@lf/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
+| `models` | which AI models answer `extract(…)` | `@lf/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
 | `files` | where the files a run stores are kept | `@lf/local-files`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
 | `judge` | whether a record you write is one that is already there, when the rules can't tell | `@lf/judge`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model |
 | `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@lf/memory-limiter`, counting inside one listen-fire process | `@listen-fire/postgres-limiter`: one count for all your workers |

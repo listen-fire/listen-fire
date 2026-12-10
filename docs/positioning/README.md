@@ -22,7 +22,7 @@ Personas: an engineer at a startup building a support agent (A's target); a reve
 
 **Shared gaps in hero A**, each now answered in the README's "How it works" section:
 
-- "No model in the loop" read as "no AI at all" to two of four. Both asked whether a program can call a model for one fuzzy step and stay deterministic around it. (It can: `ai(…)` and `extract(…)`.)
+- "No model in the loop" read as "no AI at all" to two of four. Both asked whether a program can call a model for one fuzzy step and stay deterministic around it. (It can: `extract(…)`.)
 - Three of four could not tell which systems it connects. Hero A names none.
 - Two of four could not tell whether they install it or someone hosts it.
 - "Compiled", "engine", "layer", "handbook" and "deterministic" were called developer words by the two non-engineers.
