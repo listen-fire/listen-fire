@@ -5,6 +5,7 @@ The handbook teaches the language itself: [`packages/handbook`](../packages/hand
 - [`getting-started-lf.md`](getting-started-lf.md): make a project folder, write a program, connect a system and run it with the `listen-fire` command.
 - [`core-slots.md`](core-slots.md): keep your runs in Postgres, use another AI vendor, keep files in a bucket, and the other choices under `core:` in `lf.yaml`.
 - [`lf-json.md`](lf-json.md): the JSON each `listen-fire` command prints under `--json`, for an agent that drives it.
+- [`writing-a-module.md`](writing-a-module.md): write a module for a system listen-fire has no module for, test it and publish it.
 - [`embedding.md`](embedding.md): run the engine inside your own product.
 - [`editor-zed.md`](editor-zed.md): highlighting, errors and completion for `.mvt` files in the Zed editor.
 - [`contracts/`](contracts/README.md): the versioned formats and protocols between the engine, the code that runs it and the modules, such as the adapter protocol a module serves, with the versions each release supports and deprecates.
@@ -34,7 +35,7 @@ The hosted platform that runs programs for teams (its API, web app, admin app an
 The language server links into the site, so its URLs stay stable:
 
 - A URL is `/docs/<key>/<page>#<anchor>`. `<key>` is the release's compatibility key: `0.12` for every 0.12.x, and `1` from 1.0. A pre-release is published under `/docs/next/`. A link from before keys, `/docs/v5/<page>#<anchor>`, redirects to the same page and anchor under the key.
-- `<page>` is a handbook chapter id (`foundations`, `anatomy`, `expressions`, `writes`, `traversal`, `extraction`, `branching`, `listeners`, `asks`, `patterns`, `use-cases`, `runs`, `reference`, `builtins`), a guide (`getting-started-lf`, `core-slots`, `lf-json`, `embedding`, `adapter-protocol`, and `migrating-to-0.12` to `migrating-to-0.16`), `contracts`, or `contracts-<name>`.
+- `<page>` is a handbook chapter id (`foundations`, `anatomy`, `expressions`, `writes`, `traversal`, `extraction`, `branching`, `listeners`, `asks`, `patterns`, `use-cases`, `runs`, `reference`, `builtins`), a guide (`getting-started-lf`, `writing-a-module`, `core-slots`, `lf-json`, `embedding`, `adapter-protocol`, and `migrating-to-0.12` to `migrating-to-0.16`), `contracts`, or `contracts-<name>`.
 - `<anchor>` is the heading's GitHub style slug. The handbook's `###` section names (`writes#identity`) are the same anchors the in-app handbook uses.
 - Pages are files, so `.html` works too (`/docs/0.12/writes.html#identity`).
 - A new compatibility key appears in the version selector from the Cargo version. Older keys stay at their URLs.

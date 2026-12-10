@@ -2200,7 +2200,7 @@ from `apps/cli`.
 
 ## Testing a module: `listen-fire modules test`
 
-`listen-fire modules test <module folder>` is the module test kit, called the kit below. It checks a module against its fake without a real account.
+`listen-fire modules test <module folder>` is the module test kit, called the kit below. It checks a module against its fake without a real account. [Writing a module](../writing-a-module.md) runs it on a small module from start to finish.
 
 ```
 listen-fire modules test ./weather

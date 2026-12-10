@@ -66,7 +66,7 @@ To let programs listen for new records of a type, mark it `listenable`, and say 
 listEntryPoints: async () => [{ typeId: 'Company', displayName: 'Company', readable: true, writable: true, listenable: true, delivery: 'connection' }],
 ```
 
-You then report each new record to the host (section 2). [`examples/embed-saas/src/crm.ts`](../examples/embed-saas/src/crm.ts) is a whole module.
+You then report each new record to the host (section 2). [`examples/embed-saas/src/crm.ts`](../examples/embed-saas/src/crm.ts) is a whole module. [Writing a module](writing-a-module.md) builds, tests and publishes a smaller one.
 
 ## 2. The embedded host
 
