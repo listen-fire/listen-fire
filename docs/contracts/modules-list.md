@@ -119,7 +119,7 @@ Each code is stable. The text is the program's own. The codes below are every on
 | `MODULE_VERSION_NOT_LISTED` | The entry lists no version the range holds. |
 | `MODULE_NAME_MISMATCH` | The registry's entry for the version holds a module with another name than the one asked for (`add` and `update`). |
 | `MODULE_HOST_NOT_LISTED` | The version reaches a host the entry does not list (`add` and `update`). |
-| `UPDATE_NEW_HOSTS` | `update` picks a version that reaches a host the pinned version did not. The person runs `add <name>@<version>`, which shows the host and asks. |
+| `UPDATE_NEW_HOSTS` | `update` picks a version that reaches a host the pinned version did not. The message gives the command that shows the host and asks: `add <name>@<version>` for a module added by name, and `add <address>@<version>` for one added by its address. |
 | `MODULE_CHECKSUM_NOT_LISTED` | The registry's entry for the version is not the one the list recorded (`add` and `update`). |
 | `MODULE_ADDED_BY_NAME` | `add <address>` of a module whose lock entry has `listed: true` from that address. |
 | `MODULE_SOURCE_DIFFERS` | `add <name>` when the project already holds that name from another address, and `update` when the entry names another address than the lock's source. |

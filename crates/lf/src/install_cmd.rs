@@ -454,10 +454,15 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
     let known = reaches_of(&held_manifest.runs);
     let new_hosts: Vec<&str> = reaches_of(&entry.manifest.runs).iter().map(String::as_str).filter(|host| !known.iter().any(|k| k == host)).collect();
     if !new_hosts.is_empty() {
+        // `add` of a name goes through the list, so a module added by its address is taken again by its address.
+        let asked = match locked.listed {
+            true => name.to_string(),
+            false => at.to_string(),
+        };
         return Err(Refusal {
             code: "UPDATE_NEW_HOSTS",
             message: format!(
-                "{name} {version} may send requests to hosts {} could not: {}. It was not updated. To take it, run listen-fire add {name}@{version}, which shows what it may reach and asks.",
+                "{name} {version} may send requests to hosts {} could not: {}. It was not updated. To take it, run listen-fire add {asked}@{version}, which shows what it may reach and asks.",
                 locked.version,
                 new_hosts.join(", ")
             ),

@@ -17,6 +17,7 @@ import { lf } from './interactive';
 
 const REPOSITORY = 'listen-fire/modules/airtable';
 const OTHER_REPOSITORY = 'listen-fire/modules/other';
+const CRM_REPOSITORY = 'acme/crm';
 
 const sha = (bytes: Buffer): string => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 const wasmOf = (version: string): Buffer => Buffer.from(`\0asm airtable component bytes ${version}`);
@@ -73,6 +74,15 @@ async function update(at: Project, ...args: string[]): Promise<{ code: number; o
 
 async function remove(at: Project, ...args: string[]): Promise<{ code: number; out: string }> {
   return lf(at.dir, ['remove', ...args], { env: at.env }).done;
+}
+
+/** Runs the command UPDATE_NEW_HOSTS advises, as a person would type it, and expects it to add the version. */
+async function runAdvice(at: Project, out: string): Promise<{ code: number; out: string }> {
+  const advised = /To take it, run listen-fire (add \S+), which shows what it may reach and asks\./.exec(out)?.[1];
+  assert.ok(advised !== undefined, out);
+  const taken = await lf(at.dir, advised.split(' '), { env: at.env }).done;
+  assert.equal(taken.code, 0, taken.out);
+  return taken;
 }
 
 function fileRequests(fake: FakeRegistry): string[] {
@@ -184,6 +194,32 @@ test('update stops at a version that reaches a new host', async () => {
   );
   assert.equal(lockText(at.dir), before);
   assert.equal(lockedVersion(at.dir), '0.14.3');
+  const taken = await runAdvice(at, run.out);
+  assert.ok(taken.out.includes('It may send requests to: api.airtable.com, api2.airtable.com'), taken.out);
+  assert.equal(lockedVersion(at.dir), '0.14.4');
+});
+
+test('update of a module added by its address advises adding that address at the new version', async () => {
+  const fake = await registry();
+  // A name the list does not hold, so only its address can add it.
+  fake.push(CRM_REPOSITORY, '1.0.0', component('1.0.0', {}, '@acme/crm'));
+  const at = project(fake);
+  const address = `${fake.address}/${CRM_REPOSITORY}`;
+  await add(at, address);
+  fake.push(CRM_REPOSITORY, '1.1.0', component('1.1.0', { reaches: ['api.airtable.com', 'api2.airtable.com'] }, '@acme/crm'));
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      `@acme/crm 1.1.0 may send requests to hosts 1.0.0 could not: api2.airtable.com. It was not updated. To take it, run listen-fire add ${address}@1.1.0, which shows what it may reach and asks. (UPDATE_NEW_HOSTS)`,
+    ),
+    run.out,
+  );
+  assert.equal(lockText(at.dir), before);
+  const taken = await runAdvice(at, run.out);
+  assert.ok(taken.out.includes('It may send requests to: api.airtable.com, api2.airtable.com'), taken.out);
+  assert.equal(lockedVersion(at.dir, '@acme/crm'), '1.1.0');
 });
 
 test('update stops at a version whose protocol this listen-fire does not speak', async () => {
