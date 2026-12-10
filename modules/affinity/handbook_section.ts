@@ -48,7 +48,7 @@ d-[o:owners]-> {
 }
 \`\`\`
 
-\`entry\` is the handle the write above handed back, and it stands on the list it named — so that list's own relationships (\`Owners\`, \`Scouted By\`) are reachable from it, and nothing else's are.
+\`entry\` is the handle the write above handed back, and it stands on the list it named — so that list's own relationships (\`Owners\`, \`Scouted By\`) are reachable from it for \`match\` and \`link\`, and nothing else's are. A walk that reads one (\`entry-[:Owners]->.Name\`) fails the run, since Affinity's custom references cannot be walked yet.
 
 Affinity decides who a person is itself, so the \`match\` body is only what it looks them up by: nobody is created, and nothing about the person found is changed. Somebody who cannot be found is absent, so guard the link (\`if (owner != null)\`); walking a list of names then attaches the ones that resolve. \`unlink\` takes one back off; severing what was never there does nothing.
 
@@ -79,6 +79,5 @@ Affinity does not send the value a change replaced, so a filter reading \`Previo
 ### Common mistakes
 
 - **Writing one block per name.** A name is a value like any other — walk the names you have and \`match\`, guard and \`link\` inside the walk.
-- **Computing the list name.** The list decides which fields exist, so it has to be known while the program is being written, not while it runs.
-- **Walking a list's reference field.** \`match\` and \`link\` reach a field such as \`Owners\`, but a walk that reads it (\`entry-[:Owners]->.Name\`) fails the run: Affinity's custom references cannot be walked yet.`,
+- **Computing the list name.** The list decides which fields exist, so it has to be known while the program is being written, not while it runs.`,
 };

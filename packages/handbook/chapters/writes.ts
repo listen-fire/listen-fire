@@ -204,7 +204,7 @@ The first form joins two handles in the same graph, over an edge the from-side d
 Look up a record that must already exist with \`only\`, and guard it:
 
 \`\`\`
-company = only(crm-[c:Companies WHERE c.Domains CONTAINS "acme.com"]->)
+company = only(crm-[c:Companies WHERE "acme.com" IN c.Domains]->)
 if (company == null) { fail("no company at acme.com") }
 write company-[:Notes]-> { Title: "Enriched", Content: "found \${company.Name}" }
 \`\`\`
@@ -391,7 +391,7 @@ listen to manual-[:Invocations]-> fire \`Reactivate\`
 crm  = connect \`@lf/attio\` using acme
 
 function \`Enrich\`(go: <manual-[:Invocation]->>) {
-  company = only(crm-[c:Companies WHERE c.Domains CONTAINS "acme.com"]->)
+  company = only(crm-[c:Companies WHERE "acme.com" IN c.Domains]->)
   if (company == null) { fail("no company at acme.com") }
   write company-[:Notes]-> { Title: "Enriched", Content: "found \${company.Name}" }
 }

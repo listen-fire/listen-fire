@@ -17,7 +17,7 @@ export const builtins: Chapter = {
   content: readFileSync(BUILTINS_REFERENCE, 'utf8'),
   engineClaims: [
     {
-      construct: 'text and number helpers (Text.trim/lower/upper/length/split/concat/from, Number.abs/round/floor/ceil/parse, List.compact, == null)',
+      construct: 'text and number helpers (Text.trim/lower/upper/length/split/concat, Number.abs/round/floor/ceil/parse/toText, List.compact, == null)',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/email\`
@@ -55,7 +55,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 `,
     },
     {
-      construct: 'the commutative aggregates (count, only) over a captured relationship, plus Text.join/first/List.last/xs[n] each ordered inline with sort',
+      construct: 'the commutative aggregates (count, only) over a captured relationship, plus Text.join/first/List.last/xs[n] each over Text.sort',
       status: 'runs',
       probe: `
 crm = connect \`@lf/attio\` using acme
@@ -76,7 +76,7 @@ function m(evt: <crm-[:CompanyChange]->>) {
 `,
     },
     {
-      construct: 'Number.sum/avg/min/max over a list of numbers',
+      construct: 'Number.sum/average/smallest/largest over a list of numbers',
       status: 'runs',
       probe: `
 crm = connect \`@lf/attio\` using acme
@@ -157,7 +157,7 @@ listen to manual-[:Invocations]-> fire \`Recap\`
 `,
     },
     {
-      construct: 'File.from/File.read/Text.chunks/pdf.render and the coercers Date.from/DateTime.from/Number.parse',
+      construct: 'File.read/Text.chunks/pdf.render, Number.parse, @current_date and DateTime.at',
       status: 'runs',
       probe: `
 import { \`@lf/pdf\` as pdf } from plugins

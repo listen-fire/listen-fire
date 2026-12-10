@@ -114,7 +114,7 @@ export const CONCEPTS: readonly FrontEntry[] = [
   {
     anchor: 'systems',
     title: 'Connect each system once',
-    text: 'Connect a system once, naming its adapter and the stored connection it signs in with (``gh = connect `@lf/github` using my_github``); neither is imported. What `only` returns may be missing: test it. A channel found by name takes its post inside its block.',
+    text: 'Connect a system once, naming its adapter and the stored connection it signs in with (``gh = connect `@lf/github` using my_github``); neither is imported. A record that may be missing is tested before it is read. A channel found by name takes its post inside its block.',
     example: {
       file: 'gh = connect `@lf/github` using my_github\nmail = connect `@lf/gmail` using team_mail\nchat = connect `@lf/slack` using team_chat\n\nlisten to gh-[n:Notifications WHERE n.Reason == "assign"]-> fire Assigned {\n  issue = n-[:Issue]->\n  if (issue == null) { fail("not an issue") }\n  write mail-[:Messages]-> { To: ["ops@example.com"], Subject: "Assigned", Body: issue.Title }\n  chat-[ch:Channels WHERE ch.Name == "general"]-> {\n    write ch-[:Messages]-> { Message: issue.Title }\n  }\n}',
     },

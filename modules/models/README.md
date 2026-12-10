@@ -1,6 +1,6 @@
 # @lf/models
 
-The models slot on the vendor you choose: Gemini, OpenAI, Claude on Anthropic's API, or Claude on Google Cloud (Vertex). A project that names it needs no Anthropic key: every `ai(…)` and `extract(…)` call, and every model call a plugin asks the host for, goes to your vendor.
+The models slot on the vendor you choose: Gemini, OpenAI, Claude on Anthropic's API, or Claude on Google Cloud (Vertex). A project that names it needs no Anthropic key: every `extract(…)` call, and every model call a plugin asks the host for, goes to your vendor.
 
 It is the platform's own model layer, served as a module: the platform's model map decides which vendor model answers each name, the platform's translators speak to the vendor, and the shared price table prices each answer.
 
@@ -61,4 +61,4 @@ On Gemini, whose models read PDFs and images themselves, the package also fills 
 
 ## Tests
 
-`pnpm test` in this folder runs the models and ocr slots' conformance kits and the module's own cases against fake Gemini and OpenAI APIs, driven by the real vendor SDKs. No key reaches a vendor. `apps/cli/src/__test__/models.test.ts` runs it under the real `listen-fire` against the fake Gemini: an `ai(…)` call completes and its price lands on the run.
+`pnpm test` in this folder runs the models and ocr slots' conformance kits and the module's own cases against fake Gemini and OpenAI APIs, driven by the real vendor SDKs. No key reaches a vendor. `apps/cli/src/__test__/models.test.ts` runs it under the real `listen-fire` against the fake Gemini: an extraction completes and its price lands on the run.

@@ -201,7 +201,7 @@ merged = { ...c, ...details }
 Name: msg-[:Sender]->?.Name ?? msg-[:Sender]->?.Email
 \`\`\`
 
-A read that finds nothing makes the value empty rather than failing, and \`??\` takes the first side that has a value (an empty text is one). \`??\`, \`== null\` and a bare condition are for a value that may be absent — a read off an edge that holds one or none (see *how-many-records* in the traversal chapter). A read off an edge that holds many is a list, never absent: test it with \`count(xs) == 0\`. To test rather than fall back: \`exists(msg-[:Sender]->)\` tells whether a relationship has any records, and \`x != null\` or \`x == null\` tells whether a binding or a field read off one has a value — \`\`Suggested Action\` != null\`, \`channel.Topic == null\`.
+A read that finds nothing makes the value empty rather than failing, and \`??\` takes the first side that has a value (an empty text is one). \`??\`, \`== null\` and a bare condition are for a value that may be absent — a read off an edge that holds one or none (see *how-many-records* in the traversal chapter). To test rather than fall back: \`exists(msg-[:Sender]->)\` tells whether a relationship has any records, and \`x != null\` or \`x == null\` tells whether a binding or a field read off one has a value — \`\`Suggested Action\` != null\`, \`channel.Topic == null\`.
 
 A separate and stronger thing is a value typed as *possibly not there at all* — \`T | absent\`. That is a real part of the type, not a caution. These produce one:
 
@@ -260,7 +260,7 @@ Both the zone (\`"Europe/Berlin"\`, \`"America/New_York"\`, \`"UTC"\`) and the t
 
 Prefer a helper over extraction whenever one fits: it is instant, free, and gives the same answer every run.
 
-Beyond the built-ins, a target system may supply functions of its own on particular fields — a chat system's message formatter on a message's text, say. Each is called by its plain name and runs **as the value of the write field that offers it** (\`Message: SLACK_MESSAGE("Announce this email", m.Subject)\`). The check refuses a call anywhere else, and a name no field advertises, naming the field that offers it.
+Beyond the built-ins, a target system may supply functions of its own on particular fields — a chat system's message formatter on a message's text, say. Each is called by its plain name and runs **as the value of the write field that offers it** (\`Message: SLACK_MESSAGE("Announce this email", m.Subject)\`). The check refuses the call anywhere else and names the field that offers it.
 
 ### file-artifacts
 
@@ -393,7 +393,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 `,
     },
     {
-      construct: 'namespace functions (Currency, Date, Text, Number) and the coercers Date.from/DateTime.from/Number.parse',
+      construct: 'namespace functions (Currency, Date, Text, Number), Number.parse, DateTime.parse and @current_date',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/email\`
