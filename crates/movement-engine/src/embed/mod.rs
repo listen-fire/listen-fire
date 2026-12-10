@@ -44,6 +44,8 @@ mod text_joined;
 mod to_iso_value;
 #[cfg(test)]
 mod parsed_answers;
+#[cfg(test)]
+mod date_params;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;
