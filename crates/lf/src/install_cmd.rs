@@ -124,14 +124,13 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name: asked_name.as_deref().unwrap_or(&at.repository), version: &version, named_by: NamedBy::RegistryEntry }),
     })?;
     check_entry(&entry, EntryCheck { at: &at, name: asked_name.as_deref(), version: &version })?;
-    if let Some(listing) = found.listed() {
+    // The checksum first: the hosts of a release that was replaced are not what its author released.
+    if let (Some(listing), Some(listed)) = (found.listed(), listed_version) {
+        release_is_listed(&listing.name, ReleaseCheck { listed, found: &entry.digest, purpose: Purpose::Adding })?;
         host_check(&entry.manifest, HostCheck { listing, purpose: Purpose::Adding })?;
     }
     let locked = locked_from(&entry, Pinning { at: &at, range: asked.range.clone().unwrap_or_else(|| range_of(&picked)), listed: listed_version.is_some() })?;
     let name = entry.manifest.name.clone();
-    if let Some(listed) = listed_version {
-        release_is_listed(&name, ReleaseCheck { listed, found: &locked.digest, purpose: Purpose::Adding })?;
-    }
     let external_name = external_name_of(&name);
     let settings = match settings_file_for(project, ModuleNames { name: &name, external_name: &external_name })? {
         SettingsFile::Conflicts(refusal) => return Err(refusal.into()),
@@ -447,7 +446,9 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &version, named_by: NamedBy::RegistryEntry }),
     })?;
     check_entry(&entry, EntryCheck { at, name: Some(name), version: &version })?;
-    if let Some((listing, _)) = &listed {
+    // The checksum first: the hosts of a release that was replaced are not what its author released.
+    if let Some((listing, listed)) = &listed {
+        release_is_listed(name, ReleaseCheck { listed, found: &entry.digest, purpose })?;
         host_check(&entry.manifest, HostCheck { listing, purpose })?;
     }
     let held_manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
@@ -469,9 +470,6 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         });
     }
     let updated = locked_from(&entry, Pinning { at, range: locked.range.clone(), listed: locked.listed })?;
-    if let Some((_, listed)) = &listed {
-        release_is_listed(name, ReleaseCheck { listed, found: &updated.digest, purpose })?;
-    }
     let note = match dry_run {
         true => None,
         false => fetch_and_place(project, Fetching { client, at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?,

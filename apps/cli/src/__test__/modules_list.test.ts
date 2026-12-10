@@ -389,6 +389,36 @@ test('an update to a version pushed again with the same file and other hosts is 
   assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
 });
 
+test('a replaced release that also reaches a new host is reported as replaced', async () => {
+  const at = await world();
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  const held = release(at, '1.0.0');
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  const reviewed = release(at, '1.1.0');
+  const replaced = at.registry.push(REPOSITORY, '1.1.0', { ...weather('1.1.0', { reaches: [HOST, STATS] }), wasm: REPLACED });
+  const before = projectFiles(at.dir);
+  const adding = await run(at, 'add', `${NAME}@1.1.0`, '--yes');
+  assert.equal(adding.code, 1, adding.out);
+  assert.ok(
+    adding.out.includes(`${differs('1.1.0', replaced, reviewed)} Nothing was added. Add another version the list holds, or tell the module's author. (MODULE_CHECKSUM_NOT_LISTED)`),
+    adding.out,
+  );
+  assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
+  const updated = `${differs('1.1.0', replaced, reviewed)} ${NAME} was not updated. The project keeps running 1.0.0. Tell the module's author. (MODULE_CHECKSUM_NOT_LISTED)`;
+  // The entry does not allow the new host: its hosts would refuse the release first.
+  const byEntry = await run(at, 'update', NAME);
+  // The entry allows the new host, but the version held does not reach it: the version held would refuse it first.
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST, STATS]));
+  at.list.listVersion(NAME, '1.0.0', held);
+  at.list.listVersion(NAME, '1.1.0', reviewed);
+  const byHeld = await run(at, 'update', NAME);
+  for (const refused of [byEntry, byHeld]) {
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(refused.out.includes(updated), refused.out);
+  }
+  assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
+});
+
 test('update of a listed module with the list down changes nothing and says why', async () => {
   const at = await listed();
   assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
