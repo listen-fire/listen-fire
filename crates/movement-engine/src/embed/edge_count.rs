@@ -132,11 +132,14 @@ pub(super) struct World {
     /// What each note leaves out, by title: a field's path
     /// (`Extra.Inner.Name`), the last name of it left out.
     pub(super) gaps: Vec<(&'static str, &'static str)>,
+    /// What an edge answers off one record, by the record's id, before
+    /// `answers`: (edge, record id, titles).
+    pub(super) off: Vec<(&'static str, &'static str, Vec<&'static str>)>,
 }
 
 impl World {
     fn new(answers: Answers) -> Self {
-        World { answers, answered_as: None, calls: Vec::new(), gaps: Vec::new() }
+        World { answers, answered_as: None, calls: Vec::new(), gaps: Vec::new(), off: Vec::new() }
     }
 }
 
@@ -190,10 +193,11 @@ impl Adapters for World {
         ready(Ok(match call.method.as_str() {
             "getRelated" => {
                 let edge = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
+                let from = call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("recordId")).and_then(Data::as_text).unwrap_or_default().to_string();
                 let record_type = self.answered_as.unwrap_or("Note");
+                let answered = self.off.iter().find(|(e, id, _)| *e == edge && *id == from).map_or_else(|| self.answers.of(&edge), |(_, _, titles)| titles.as_slice());
                 AdapterReply::ok(Data::List(
-                    self.answers
-                        .of(&edge)
+                    answered
                         .iter()
                         .enumerate()
                         .map(|(i, title)| {
@@ -507,6 +511,12 @@ fn old_rows() -> Vec<Row> {
         one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = only(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null)),
         one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = count(u-[:@old]->)\n", Some("number"), ok(json!(1.0))),
         one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = exists(h-[:@old]->)\n", Some("boolean"), ok(json!(false))),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = exists(u-[:@old]->)\n", Some("boolean"), ok(json!(true))),
+        // The record before, picked: none after a create, the record as it
+        // stood after an update.
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = first(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null)),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = first(u-[:@old]->)?.Title\n", Some("text | null"), ok(json!("x"))),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = List.last(u-[:@old]->)?.Title\n", Some("text | null"), ok(json!("x"))),
         one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = \"${u-[:@old]->.Title}\"\n", Some("text"), Err("refused MOV_TEXT_PART_LIST".into())),
     ]
 }
@@ -538,6 +548,15 @@ fn spread_rows() -> Vec<Row> {
         row("  v = [...monster-[:Lair]->.Title]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
         row("  t = monster-[:Lair]->.Title\n  v = [...t]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
         row("  v = [...monster-[:Den]->.Counts]\n", Some("number[]"), [failed("Den", 0), ok(json!([1.0, 10.0])), failed("Den", 2)]),
+        // The mark a name bound to a walk read carries, carried on by a
+        // second name, never changes what the list holds: none, one or two
+        // members, a list field's lists kept whole (never flattened), and
+        // beside a member written out.
+        row("  t = monster-[:Lair]->.Title\n  u = t\n  v = [...u]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  t = monster-[:Lair]->.Title\n  v = [...t, ...t]\n", Some("text[]"), [ok(json!([])), ok(json!(["A", "A"])), ok(json!(["A", "B", "A", "B"]))]),
+        row("  t = monster-[:Lair]->.Counts\n  v = [...t]\n", Some("number[][]"), [ok(json!([])), ok(json!([[1.0, 10.0]])), ok(json!([[1.0, 10.0], [2.0, 10.0]]))]),
+        row("  t = monster-[:Den]->.Counts\n  v = [...t]\n", Some("[...number[]]"), [failed("Den", 0), ok(json!([1.0, 10.0])), failed("Den", 2)]),
+        row("  t = monster-[:Lair]->.Title\n  v = [\"x\", ...t]\n", Some("text[]"), [ok(json!(["x"])), ok(json!(["x", "A"])), ok(json!(["x", "A", "B"]))]),
         // One value spread is refused by the check, so the mark (which
         // would read it as a list of one) never decides a checked value.
         row("  v = [...monster-[:Den]->.Title]\n", Some("[...?[]]"), refused("MOV_LIST_SPREAD_NOT_A_LIST")),
@@ -549,6 +568,11 @@ fn spread_rows() -> Vec<Row> {
 fn a_walk_read_spread_into_a_list() {
     let wrong = disagreements(spread_rows());
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    // A park saves the mark beside the value: the resumed spread holds the
+    // same list.
+    let titles = |t: &[&'static str]| Answers { rest: t.to_vec(), edges: Vec::new() };
+    let spread = "  t = monster-[:Lair]->.Title\n  await sleep(1h)\n  v = [...t]\n";
+    assert_eq!([&[][..], &["A"], &["A", "B"]].map(|before| parked_and_resumed(spread, titles(before), titles(&["X"]))), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]);
 }
 
 /// A list field read off a walk over many is a list of lists.
@@ -580,6 +604,34 @@ fn a_backwards_hop_over_a_counted_edge_is_many_and_not_held_to_the_count() {
     assert_eq!(crate::edge_count::walk_holds(Some(&schema), Some("Monster"), &steps), crate::edge_count::WalkHolds::Many);
     // What `enforce` holds a hop to: nothing, for any number answered.
     assert_eq!(crate::edge_count::declared(Some(&schema), Some("Monster"), step), None);
+}
+
+/// An ordered hop, then a hop over an edge that holds one or none, picked
+/// with `first` and `last`: the records in the ordered hop's order, a start
+/// with no record at the second hop dropped and the rest kept in order.
+/// The lair notes answer A, B, C (ranks 1 to 3), ordered by rank down: C,
+/// B, A; off C `Spot` holds none, off B `Y`, off A `X`.
+#[test]
+fn an_ordered_hop_then_a_hop_that_holds_one_or_none_is_picked_in_its_order() {
+    let off = |spots: [Vec<&'static str>; 3]| {
+        let [a, b, c] = spots;
+        World { off: vec![("Spot", "note-A", a), ("Spot", "note-B", b), ("Spot", "note-C", c)], ..World::new(Answers::each(&[("Lair", 3)])) }
+    };
+    let ran = |lines: &str, world: World| as_row(written_by(&source(lines), world, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null)));
+    let walk = "monster-[a:Lair ORDER BY a.Rank DESC]->-[:Spot]->";
+    let some = || off([vec!["X"], vec!["Y"], vec![]]);
+    let none = || off([vec![], vec![], vec![]]);
+    let rows: [(String, &str, Result<Json, String>, Result<Json, String>); 3] = [
+        (format!("  v = {walk}.Title\n"), "text[]", ok(json!(["Y", "X"])), ok(json!([]))),
+        (format!("  v = first({walk}.Title)\n"), "text | null", ok(json!("Y")), ok(Json::Null)),
+        (format!("  v = List.last({walk}.Title)\n"), "text | null", ok(json!("X")), ok(Json::Null)),
+    ];
+    for (lines, ty, with_some, with_none) in rows {
+        assert_eq!(typed(&lines).as_deref(), Some(ty), "{lines}");
+        assert_eq!((ran(&lines, some()), ran(&lines, none())), (with_some, with_none), "{lines}");
+    }
+    // Two records off a start: the edge holds one or none, so the run fails.
+    assert_eq!(ran(&format!("  v = first({walk}.Title)\n"), off([vec!["X"], vec!["Y", "Z"], vec![]])), failed_off("Note", "note-B", "Spot", 2));
 }
 
 /// A field of a record held in a field, read off a walk over each count.
@@ -874,7 +926,7 @@ fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
     let lines = "  v = monster-[:Den]->-[:Site]->.Title\n";
     assert_eq!(typed(lines).as_deref(), Some("text"));
     let ran = |n: usize, lines: &str| {
-        let world = World { answers: Answers::each(&[("Den", 1), ("Site", n)]), answered_as: Some("Monster"), calls: Vec::new(), gaps: Vec::new() };
+        let world = World { answers: Answers::each(&[("Den", 1), ("Site", n)]), answered_as: Some("Monster"), ..World::new(Answers::each(&[("Den", 1), ("Site", n)])) };
         written_by(&source(lines), world, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null))
     };
     let reached = "'Monster-[:Den]->-[:Site]->' reached 2 records for the Monster 'm1' in module 'world', and the module declares each edge along it holds at most one record. The module's declaration or its data is wrong: a walk read as one record cannot hold many.";

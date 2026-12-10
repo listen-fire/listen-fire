@@ -242,7 +242,6 @@ pub fn own_property(binding: &Binding, key: &str) -> Result<Js, EvalError> {
         (Binding::ShapePosition(position), "fieldProvenance") => Ok(position.field_provenance.clone()),
         (Binding::Resource(resource), "resource") => Ok((**resource).clone()),
         (Binding::Value(value), "value") => Ok(value.value.clone()),
-        (Binding::Value(value), "many") if value.many => Ok(Js::Bool(true)),
         (Binding::Value(_), "provenance") => internal("provenance"),
         (Binding::Handle(handle), "targetType") => Ok(Js::str(handle.target_type.clone())),
         (Binding::Handle(handle), "handle") => Ok(handle.record().object.clone()),

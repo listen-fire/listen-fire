@@ -44,9 +44,9 @@ fn a_list_written_into_text_is_its_members_joined_by_a_comma() {
     assert_eq!((written("\"${xs}\"", &numbers), written("Text.join(xs, \",\")", &numbers)), (json!("1,2.5,1e+21"), json!("1,2.5,1e+21")));
     let numbers = json!([1, null, 2.5]);
     assert_eq!((written("\"${xs}\"", &numbers), written("Text.join(xs, \",\")", &numbers)), (json!("1,,2.5"), json!("1,2.5")));
-    // A number that is not one (`0 / 0`), which a list of numbers may hold:
-    // written as empty text by the part, skipped by the join. So a list of
-    // numbers gets no fix.
+    // An absent member (`0 / 0` answers absent), which a list of numbers may
+    // hold: written as empty text by the part, skipped by the join. So a
+    // list of numbers gets no fix.
     let nan = evaluated("\"${[1, 0 / 0, 2]}\"", json!({}));
     assert_eq!((nan, evaluated("Text.join([1, 0 / 0, 2], \",\")", json!({}))), (json!("1,,2"), json!("1,2")));
     let booleans = json!([true, false]);
