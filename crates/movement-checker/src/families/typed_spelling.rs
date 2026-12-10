@@ -948,6 +948,8 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
             // unasked, as it fails the run where the walk lands on more.
             let one = match part.list {
                 MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => read_off_its_one_record(object, ")?", &src.text(object.at().end, part.list.at().end), src),
+                // Written with `?.` already: only the `only(` and the `)` are added.
+                MExpr::Member { object, optional: true, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => read_off_its_one_record(object, ")", &src.text(object.at().end, part.list.at().end), src),
                 MExpr::Name { .. } => read_off_its_one_record(part.list, ")", "", src),
                 _ => None,
             };

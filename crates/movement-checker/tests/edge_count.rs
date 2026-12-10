@@ -396,3 +396,65 @@ fn a_join_over_a_walk_read_names_the_remedy_its_count_needs() {
     assert!(drawn[0].contains(&format!("`{printed}`")), "{drawn:?}");
     assert_eq!(said(&format!("  v = {printed}")), Vec::<String>::new(), "{printed}");
 }
+
+/// `"${m-[:Lair]->?.Title}"` over an edge that holds many is refused as the
+/// plain read is, and `--all` offers the same fix: `only(` before the walk
+/// and `)` after it, the `?.` already there. Applied, it checks clean.
+#[test]
+fn an_optional_read_over_many_in_text_has_the_same_fix() {
+    for (written, fixed) in [
+        ("  v = \"${monster-[:Lair]->?.Title}\"", "  v = \"${only(monster-[:Lair]->)?.Title}\""),
+        ("  v = \"${monster-[:Lair]->.Title}\"", "  v = \"${only(monster-[:Lair]->)?.Title}\""),
+    ] {
+        let found = told_of(&src(written));
+        assert_eq!(found.len(), 1, "{written}: {found:#?}");
+        assert!(found[0].message.contains("`only(monster-[:Lair]->)?.Title`"), "{}", found[0].message);
+        let fix = found[0].fix.as_ref().unwrap_or_else(|| panic!("{written}: no fix"));
+        assert_eq!(fix["safe"].as_bool(), None, "never unasked: {written}");
+        let source = src(written);
+        let mut edits: Vec<(usize, String)> = fix["edits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let at = &e["span"]["start"];
+                let line: usize = source.lines().take(at["line"].as_u64().unwrap() as usize - 1).map(|l| l.len() + 1).sum();
+                (line + at["col"].as_u64().unwrap() as usize - 1, e["text"].as_str().unwrap().to_string())
+            })
+            .collect();
+        edits.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let mut after = source.clone();
+        for (at, text) in edits {
+            after.insert_str(at, &text);
+        }
+        assert_eq!(after, src(fixed), "{written}");
+        assert_eq!(said(fixed), Vec::<String>::new(), "{fixed}");
+    }
+}
+
+/// Where a walk starts decides its count: off a parameter typed as one
+/// record or a block's variable it is the edge's; off a name that holds a
+/// list of records (a function's answer, a walk's records) it is many.
+#[test]
+fn where_a_walk_starts_decides_its_count() {
+    let with = |body: &str| {
+        let source = format!("import {{ world }} from adapters\ngame = connect world\nfunction lairs(x: <game-[:Monster]->>) {{\n  return x-[:Lair]->\n}}\nfunction m(monster: <game-[:Monster]->>, flag: <boolean>, one: <game-[:notes]->>) {{\n{body}\n  return 1\n}}\n");
+        let found = told_of(&source);
+        let errors: Vec<String> = found.iter().filter(|d| d.severity.is_none()).map(|d| d.code.clone()).collect();
+        let parsed = parse_program(&source, false).unwrap();
+        let analysis = movement_checker::query::analyze(&parsed, &CatalogSnapshot::load(WORLD).unwrap(), options());
+        let ty = analysis.resolve(Loc { line: body.lines().count() + 6, col: 3 }, "v").and_then(|id| analysis.type_text(id));
+        (ty, errors)
+    };
+    // A parameter typed as one record.
+    assert_eq!(with("  v = one-[:Site]->.Title"), (Some("text".into()), vec![]));
+    assert_eq!(with("  v = one-[:Owner]->?.Title"), (Some("text | null".into()), vec![]));
+    assert_eq!(with("  v = one-[:Team]->.Title"), (Some("text[]".into()), vec![]));
+    // A function's answer that is a list of records, walked.
+    assert_eq!(with("  ms = lairs(monster)\n  v = ms-[:Site]->.Title"), (Some("text[]".into()), vec![]));
+    assert_eq!(with("  ms = lairs(monster)\n  v = ms.Title"), (Some("text[]".into()), vec![]));
+    assert_eq!(with("  v = lairs(monster)-[:Site]->.Title").1, Vec::<String>::new());
+    // A name bound to a name that holds one record, one that may hold none.
+    assert_eq!(with("  a = monster-[:Den]->\n  b = a\n  v = b-[:Site]->.Title"), (Some("text".into()), vec![]));
+    assert_eq!(with("  a = monster-[:Home]->\n  b = a\n  v = b.Title"), (Some("text".into()), vec!["MOV_ABSENT_REQUIRED".into()]));
+}
