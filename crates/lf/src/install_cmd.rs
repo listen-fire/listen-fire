@@ -56,7 +56,7 @@ impl Found {
     }
 }
 
-/// A listed module may reach only the hosts its entry allows, with or without `--yes`: the review stands behind those.
+/// A listed module may send requests only to the hosts its entry in the modules list allows, with or without `--yes`.
 fn host_check(manifest: &ModuleManifest, listing: &Listing, purpose: Purpose<'_>) -> Result<(), Refusal> {
     let outside = unlisted(reaches_of(&manifest.runs), listing);
     if outside.is_empty() {

@@ -3,6 +3,7 @@
 //! checksum of its file. `add` reads it for a name, and `update` for a module added by name;
 //! an address needs no list, and `install`, `check` and `run` never read it.
 
+use std::ffi::OsStr;
 use std::time::Duration;
 
 use semver::Version;
@@ -25,14 +26,26 @@ const WITHIN: Duration = Duration::from_secs(30);
 
 /// `LF_MODULES_LIST`, without its trailing `/`; unset or empty is the default.
 pub fn list_base() -> Result<String, Refusal> {
-    base_of(std::env::var("LF_MODULES_LIST").ok().as_deref())
+    base_of(std::env::var_os("LF_MODULES_LIST").as_deref())
 }
 
 /// What `list_base` makes of the setting's value: tests read this, never the process's variables.
-fn base_of(setting: Option<&str>) -> Result<String, Refusal> {
+/// A value that is not text is refused, never read as unset, or the default list would be read unannounced.
+fn base_of(setting: Option<&OsStr>) -> Result<String, Refusal> {
     match setting {
-        Some(base) if !base.is_empty() => checked_base(base),
-        _ => Ok(MODULES_LIST_DEFAULT.to_string()),
+        None => Ok(MODULES_LIST_DEFAULT.to_string()),
+        Some(value) => match value.to_str() {
+            Some("") => Ok(MODULES_LIST_DEFAULT.to_string()),
+            Some(base) => checked_base(base),
+            None => Err(address_invalid(&value.to_string_lossy())),
+        },
+    }
+}
+
+fn address_invalid(text: &str) -> Refusal {
+    Refusal {
+        code: "MODULES_LIST_ADDRESS_INVALID",
+        message: format!("LF_MODULES_LIST is \"{}\", which is not the address of a modules list. It is an https address, such as https://example.com/list.", shown(text)),
     }
 }
 
@@ -40,10 +53,7 @@ fn base_of(setting: Option<&str>) -> Result<String, Refusal> {
 /// entry's address once a name is appended: no user, no query, no fragment.
 fn checked_base(text: &str) -> Result<String, Refusal> {
     let base = text.trim_end_matches('/');
-    let invalid = || Refusal {
-        code: "MODULES_LIST_ADDRESS_INVALID",
-        message: format!("LF_MODULES_LIST is \"{}\", which is not the address of a modules list. It is an https address, such as https://example.com/list.", shown(text)),
-    };
+    let invalid = || address_invalid(text);
     // The URL parser drops tabs and line breaks silently, so they are refused before it sees them.
     if base.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(invalid());
@@ -309,13 +319,24 @@ mod tests {
     fn the_default_list_is_listen_fires() {
         assert_eq!(MODULES_LIST_DEFAULT, "https://raw.githubusercontent.com/listen-fire/modules/main/list");
         assert_eq!(base_of(None).unwrap(), MODULES_LIST_DEFAULT);
-        assert_eq!(base_of(Some("")).unwrap(), MODULES_LIST_DEFAULT);
+        assert_eq!(base_of(Some(OsStr::new(""))).unwrap(), MODULES_LIST_DEFAULT);
+    }
+
+    #[test]
+    fn a_setting_that_is_not_text_is_refused_not_read_as_unset() {
+        use std::os::unix::ffi::OsStrExt;
+        let refused = base_of(Some(OsStr::from_bytes(b"https://x.example/\xff\x1b[2K"))).unwrap_err();
+        assert_eq!(refused.code, "MODULES_LIST_ADDRESS_INVALID");
+        assert_eq!(
+            refused.message,
+            "LF_MODULES_LIST is \"https://x.example/\u{fffd}\\u{1b}[2K\", which is not the address of a modules list. It is an https address, such as https://example.com/list."
+        );
     }
 
     #[test]
     fn a_list_address_drops_trailing_slashes() {
-        assert_eq!(base_of(Some("https://x.example/list//")).unwrap(), "https://x.example/list");
-        assert_eq!(base_of(Some("http://127.0.0.1:9/list/")).unwrap(), "http://127.0.0.1:9/list");
+        assert_eq!(base_of(Some(OsStr::new("https://x.example/list//"))).unwrap(), "https://x.example/list");
+        assert_eq!(base_of(Some(OsStr::new("http://127.0.0.1:9/list/"))).unwrap(), "http://127.0.0.1:9/list");
     }
 
     #[test]
@@ -491,5 +512,23 @@ mod tests {
         assert_eq!(unlisted(&reaches(&["*.x.example"]), &listing(&["*.x.example"])), Vec::<&str>::new());
         assert_eq!(unlisted(&reaches(&["a.x.example"]), &listing(&["*.x.example"])), vec!["a.x.example"]);
         assert_eq!(unlisted(&reaches(&["api.x.example ", "api.x.example"]), &listing(&["api.x.example"])), vec!["api.x.example "]);
+    }
+
+    #[test]
+    fn an_answer_that_is_not_the_entry_says_what_happened() {
+        let said = |status: u16, location: Option<&str>, purpose| answered(&EntryAt { name: "@acme/weather", url: URL, purpose }, Answered { status, location });
+        let elsewhere = said(302, None, Purpose::Adding);
+        assert_eq!(elsewhere.code, "MODULES_LIST_UNREACHABLE");
+        assert_eq!(
+            elsewhere.message,
+            format!("The modules list could not be read at {URL}: it sent the request elsewhere, and listen-fire does not follow that. Nothing was added. To add a module without the list, give its address: listen-fire add <registry>/<path>.")
+        );
+        // A redirect whose body was too long arrives here the same way: `listing` has no `Location` left to give.
+        assert_eq!(said(301, None, Purpose::Adding).message, elsewhere.message);
+        let with_location = said(302, Some("https://evil.example/\u{1b}[2K"), Purpose::Adding);
+        assert!(with_location.message.contains("(https://evil.example/\\u{1b}[2K)") && !with_location.message.contains('\u{1b}'), "{}", with_location.message);
+        let broken = said(500, None, Purpose::Updating { held: "1.2.0" });
+        assert_eq!(broken.code, "MODULES_LIST_UNREACHABLE");
+        assert_eq!(broken.message, format!("The modules list could not be read at {URL}: it answered HTTP 500. @acme/weather was not updated. The project keeps running 1.2.0."));
     }
 }
