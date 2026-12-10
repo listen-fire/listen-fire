@@ -61,14 +61,15 @@ async function serve(answer: (request: Received) => string[]): Promise<FakeVendo
   };
 }
 
-export function fakeGemini(): Promise<FakeVendor> {
+/** `text`: what a plain request is answered with. */
+export function fakeGemini(text = FAKE_TEXT): Promise<FakeVendor> {
   return serve(({ body }) => {
     const ceiling = field(body, 'generationConfig', 'maxOutputTokens');
     const output = Math.min(OUTPUT_TOKENS, typeof ceiling === 'number' ? ceiling : OUTPUT_TOKENS);
     const forced = field(body, 'toolConfig', 'functionCallingConfig', 'mode') === 'ANY';
     const declarations = field(body, 'tools', '0', 'functionDeclarations');
     const name = Array.isArray(declarations) ? field(declarations[0], 'name') : undefined;
-    const part = forced ? { functionCall: { name, args: { greeting: 'hello' } } } : { text: FAKE_TEXT };
+    const part = forced ? { functionCall: { name, args: { greeting: 'hello' } } } : { text };
     return [
       JSON.stringify({
         candidates: [{ content: { role: 'model', parts: [part] }, finishReason: 'STOP', index: 0 }],

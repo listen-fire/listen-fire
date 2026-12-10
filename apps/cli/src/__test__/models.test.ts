@@ -22,9 +22,15 @@ interface Received {
   body: { model: string; messages: Array<{ content: unknown }> };
 }
 
+// An extraction's reply as the model writes it: the one record's `Line`, with
+// the content item and the words of it the value rests on.
+export function extractionReply(line: string): string {
+  return JSON.stringify({ record: { Line: { value: line, evidence: { item: 0, quote: 'Vireo Robotics' } } } });
+}
+
 // Answers every request as a stream, the way the shared client asks for it,
-// spending 10 input tokens and `outputTokens` output tokens.
-async function fakeAnthropic(outputTokens = 8): Promise<{ url: string; received: Received[]; close: () => void }> {
+// with `text`, spending 10 input tokens and `outputTokens` output tokens.
+async function fakeAnthropic(outputTokens = 8, text = extractionReply(ANSWER)): Promise<{ url: string; received: Received[]; close: () => void }> {
   const received: Received[] = [];
   const server = createServer((req, res) => {
     let raw = '';
@@ -34,7 +40,7 @@ async function fakeAnthropic(outputTokens = 8): Promise<{ url: string; received:
       const events: Array<[string, object]> = [
         ['message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } }],
         ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
-        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ANSWER } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }],
         ['content_block_stop', { type: 'content_block_stop', index: 0 }],
         ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: outputTokens } }],
         ['message_stop', { type: 'message_stop' }],
@@ -60,7 +66,20 @@ function lfAsync(dir: string, ...args: string[]): Promise<{ code: number; out: s
   });
 }
 
-test('listen-fire run: AI() calls Anthropic on the secrets key and its answer is written', async () => {
+// What the model is asked for: a described field on a declared node, read with
+// extractOne. The model sees the content handed in and these words.
+const NODES = [
+  'node Welcome: "a welcome for a company" {',
+  '  Line: <text> "one friendly line welcoming the company, by name"',
+  '}',
+  '',
+  'node Shorter: "a shorter line" {',
+  '  Line: <text> "the same line, shortened"',
+  '}',
+  '',
+];
+
+test('listen-fire run: an extraction calls Anthropic on the secrets key and its answer is written', async () => {
   const fake = await fakeAnthropic();
   try {
     const dir = project();
@@ -76,8 +95,9 @@ test('listen-fire run: AI() calls Anthropic on the secrets key and its answer is
         '',
         'crm = connect acme_crm using acme',
         '',
+        ...NODES,
         'function name_it(company: <crm-[:Company]->>) {',
-        '  write crm-[:Company]-> { Name: ai("Write a welcome line for ${company.Name}") }',
+        '  write crm-[:Company]-> { Name: extractOne([company.Name], Welcome)?.Line ?? "unnamed" }',
         '}',
         '',
         'listen to crm-[:Company]-> fire name_it',
@@ -91,7 +111,8 @@ test('listen-fire run: AI() calls Anthropic on the secrets key and its answer is
     assert.equal(fake.received.length, 1, run.out);
     const [request] = fake.received;
     assert.equal(request?.headers['x-api-key'], 'test-key');
-    assert.match(JSON.stringify(request?.body.messages), /Write a welcome line for Vireo Robotics/);
+    assert.match(JSON.stringify(request?.body.messages), /Vireo Robotics/);
+    assert.match(JSON.stringify(request?.body.messages), /one friendly line welcoming the company/);
     assert.ok(companies(dir).includes(ANSWER), `${companies(dir).join(', ')}\n${run.out}`);
   } finally {
     fake.close();
@@ -108,8 +129,9 @@ test('listen-fire run: a model call with no provider key fails naming the secret
       '',
       'crm = connect acme_crm using acme',
       '',
+      ...NODES,
       'function name_it(company: <crm-[:Company]->>) {',
-      '  write crm-[:Company]-> { Name: ai("Write a welcome line for ${company.Name}") }',
+      '  write crm-[:Company]-> { Name: extractOne([company.Name], Welcome)?.Line ?? "unnamed" }',
       '}',
       '',
       'listen to crm-[:Company]-> fire name_it',
@@ -155,9 +177,10 @@ test('listen-fire run: lf.yaml maxRunCostUsd pauses a run at its cap; listen-fir
         '',
         'crm = connect acme_crm using acme',
         '',
+        ...NODES,
         'function name_it(company: <crm-[:Company]->>) {',
-        '  line = ai("Write a welcome line for ${company.Name}")',
-        '  write crm-[:Company]-> { Name: ai("Shorten: ${line}") }',
+        '  line = extractOne([company.Name], Welcome)?.Line ?? "unnamed"',
+        '  write crm-[:Company]-> { Name: extractOne([line], Shorter)?.Line ?? line }',
         '}',
         '',
         'listen to crm-[:Company]-> fire name_it',
@@ -173,7 +196,7 @@ test('listen-fire run: lf.yaml maxRunCostUsd pauses a run at its cap; listen-fir
     const resumed = await lfAsync(dir, 'resume', paused);
     assert.match(resumed.out, new RegExp(`^run ${paused} named:name_it completed`, 'm'));
     assert.equal(fake.received.length, 2, resumed.out);
-    assert.match(JSON.stringify(fake.received[1]?.body.messages), /Shorten:/);
+    assert.match(JSON.stringify(fake.received[1]?.body.messages), /the same line, shortened/);
     assert.ok(companies(dir).includes(ANSWER), `${companies(dir).join(', ')}\n${resumed.out}`);
   } finally {
     fake.close();
@@ -186,9 +209,10 @@ const TWO_CALLS = [
   '',
   'crm = connect acme_crm using acme',
   '',
+  ...NODES,
   'function name_it(company: <crm-[:Company]->>) {',
-  '  line = ai("Write a welcome line for ${company.Name}")',
-  '  write crm-[:Company]-> { Name: ai("Shorten: ${line}") }',
+  '  line = extractOne([company.Name], Welcome)?.Line ?? "unnamed"',
+  '  write crm-[:Company]-> { Name: extractOne([line], Shorter)?.Line ?? line }',
   '}',
   '',
   'listen to crm-[:Company]-> fire name_it',
@@ -234,7 +258,7 @@ test('listen-fire run: a models module answer without its token usage is refused
 // plain `listen-fire run` too, not only `listen-fire serve`, listen-fire serves the models door and
 // tells the externals it starts where it is (LF_HOST_URL, LF_HOST_TOKEN).
 test('listen-fire run: a plugin module asks the host for a model call through the models door', async () => {
-  const fake = await fakeAnthropic();
+  const fake = await fakeAnthropic(8, ANSWER);
   try {
     const dir = project();
     appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "@lf/anthropic"\n  api_key: test-key\n  base_url: ${fake.url}\n`);
@@ -295,11 +319,11 @@ test('listen-fire run: a plugin module asks the host for a model call through th
 });
 
 // @lf/models (modules/models) filling the models slot on Gemini, its settings
-// in the secrets file as `listen-fire connect models` writes them: AI() reaches the
+// in the secrets file as `listen-fire connect models` writes them: an extraction reaches the
 // fake Gemini API on the install's key, and what the module priced the call
 // at (from the shared price table) is the run's spend.
-test('listen-fire run: @lf/models on Gemini answers AI() and its priced cost is the run\'s spend', async () => {
-  const gemini = await fakeGemini();
+test('listen-fire run: @lf/models on Gemini answers an extraction and its priced cost is the run\'s spend', async () => {
+  const gemini = await fakeGemini(extractionReply(GEMINI_TEXT));
   try {
     const dir = project();
     const serve = resolve(__dirname, '../../../../modules/models/serve.ts');
@@ -317,7 +341,8 @@ test('listen-fire run: @lf/models on Gemini answers AI() and its priced cost is 
     assert.ok(companies(dir).includes(GEMINI_TEXT), `${companies(dir).join(', ')}\n${run.out}`);
     assert.equal(gemini.received.length, 2, run.out);
     assert.match(gemini.received[0]?.path ?? '', /\/models\/gemini-3\.8-flash:streamGenerateContent/);
-    assert.match(JSON.stringify(gemini.received[0]?.body), /Write a welcome line for Vireo Robotics/);
+    assert.match(JSON.stringify(gemini.received[0]?.body), /Vireo Robotics/);
+    assert.match(JSON.stringify(gemini.received[0]?.body), /one friendly line welcoming the company/);
     const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
     try {
       const rows = db.prepare('select spent_microdollars as spent from run').all() as Array<{ spent: number }>;
