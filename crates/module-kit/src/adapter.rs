@@ -210,6 +210,13 @@ impl Reference {
         self.rest.insert("description".into(), Js::Str(text.into()));
         self
     }
+
+    /// The edge always holds a record: with `cardinality: "one"` it holds
+    /// exactly one, not one or none. The host refuses it beside `"many"`.
+    pub fn never_empty(mut self) -> Reference {
+        self.rest.insert("neverEmpty".into(), Js::Bool(true));
+        self
+    }
 }
 
 /// An edge to another type. Only an explicit `writable: true` allows
@@ -223,7 +230,8 @@ pub struct Reference {
     pub cardinality: String,
     pub direction: String,
     pub writable: bool,
-    /// `readable`; `listenable`, `cursor`, `identity`, `version`; and how a
+    /// `readable`; `neverEmpty` (set by `never_empty`, beside `cardinality: "one"`);
+    /// `listenable`, `cursor`, `identity`, `version`; and how a
     /// listen reads it: `delivery`, `pollEverySeconds`, `bounded`,
     /// `boundedBy`, `carries`, `scopedBy`, `attributes`, `addressed`,
     /// `membersChange` (docs/contracts/adapter-protocol.md, "Declaring a
@@ -449,5 +457,30 @@ impl<A: Adapter> Module for AdapterModule<A> {
 
     fn call<'a>(&'a self, ctx: &'a Ctx, method: &'a str, params: Js) -> LocalFuture<'a, Answer<Js>> {
         Box::pin(self.answer(ctx, method, params))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner(cardinality: &str) -> Reference {
+        Reference {
+            field_id: "owner".into(),
+            name: "Owner".into(),
+            target_type_id: "user".into(),
+            cardinality: cardinality.into(),
+            direction: "outgoing".into(),
+            writable: false,
+            rest: Obj::new(),
+        }
+    }
+
+    #[test]
+    fn a_reference_says_it_is_never_empty_on_the_wire() {
+        let json = serde_json::to_value(owner("one").never_empty()).unwrap();
+        assert_eq!(json["neverEmpty"], true);
+        assert_eq!(json["cardinality"], "one");
+        assert!(serde_json::to_value(owner("one")).unwrap().get("neverEmpty").is_none());
     }
 }

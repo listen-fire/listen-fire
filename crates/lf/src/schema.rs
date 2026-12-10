@@ -705,6 +705,17 @@ fn undescribed() -> Js {
     Js::from(obj! { "properties" => Js::from(Obj::new()), "edges" => Js::from(Obj::new()), "undescribed" => Js::Bool(true) })
 }
 
+/// How many records a reference's edge holds, in the catalog's words: a
+/// module's `cardinality: 'one'` is one or none, and only `neverEmpty` beside
+/// it makes it exactly one. `many`, or nothing said, projects nothing.
+fn lands_of(reference: &Js) -> Option<&'static str> {
+    match (reference.get("cardinality").and_then(Js::as_str), Js::is_true(reference.get("neverEmpty"))) {
+        (Some("one"), true) => Some("one"),
+        (Some("one"), false) => Some("oneOrZero"),
+        _ => None,
+    }
+}
+
 /// One reference's edge, its members in the TypeScript's order.
 fn edge_schema(reference: &Js, target: Option<&str>, polymorphic: bool, field_id: &str) -> Obj {
     let mut edge = Obj::new();
@@ -718,6 +729,9 @@ fn edge_schema(reference: &Js, target: Option<&str>, polymorphic: bool, field_id
     };
     flag("polymorphic", polymorphic, Js::Bool(true));
     flag("required", Js::is_true(reference.get("required")), Js::Bool(true));
+    if let Some(lands) = lands_of(reference) {
+        flag("lands", true, Js::str(lands));
+    }
     for passed in ["capability", "sequenced"] {
         if let Some(value) = reference.get(passed) {
             flag(passed, true, value.clone());
@@ -760,6 +774,19 @@ pub fn retired_reference_key(reference: &Js) -> Option<String> {
         "declare 'listenable: true' (and, optionally, 'identity': the landing's field that names an arrival)"
     };
     Some(format!("'{name}' declares '{retired}', retired in 0.13: {instead}"))
+}
+
+/// The refusal of a reference that says `neverEmpty` beside anything but
+/// `cardinality: 'one'` (engine-contracts says the same in the same words).
+pub fn never_empty_beside_many(reference: &Js) -> Option<String> {
+    let cardinality = reference.get("cardinality").and_then(Js::as_str).unwrap_or("missing");
+    if !Js::is_true(reference.get("neverEmpty")) || cardinality == "one" {
+        return None;
+    }
+    let name = reference_name(reference);
+    Some(format!(
+        "'{name}' declares 'neverEmpty: true' beside cardinality '{cardinality}': an edge that holds many records is not never empty. Say cardinality 'one' to declare exactly one, or drop 'neverEmpty'"
+    ))
 }
 
 /// The keys 0.13 retired from an entry point (`fires`, `firesOn`) and from a
@@ -1433,6 +1460,26 @@ mod tests {
         assert_eq!(docs.get("Secret").and_then(Js::as_str), Some("Read it on the Notes edge."));
         assert!(docs.get("Tag").is_none(), "an empty description says nothing");
         assert_eq!(company.get("edges").and_then(|e| e.get("Notes")).and_then(|e| e.get("description")).and_then(Js::as_str), Some("What people wrote."));
+    }
+
+    #[test]
+    fn a_reference_projects_how_many_records_its_edge_holds() {
+        let lands = |reference: &str| Js::from(edge_schema(&js(reference), Some("Row"), false, "owner")).to_json();
+        assert_eq!(lands(r#"{"name":"Owner","cardinality":"many"}"#), r#"{"target":"Row"}"#);
+        assert_eq!(lands(r#"{"name":"Owner","cardinality":"one"}"#), r#"{"target":"Row","lands":"oneOrZero"}"#);
+        assert_eq!(lands(r#"{"name":"Owner","cardinality":"one","neverEmpty":true}"#), r#"{"target":"Row","lands":"one"}"#);
+        assert_eq!(lands(r#"{"name":"Owner","cardinality":"one","neverEmpty":false}"#), r#"{"target":"Row","lands":"oneOrZero"}"#);
+        assert_eq!(lands(r#"{"name":"Owner"}"#), r#"{"target":"Row"}"#);
+    }
+
+    #[test]
+    fn a_reference_never_empty_beside_many_is_refused_saying_why() {
+        assert_eq!(
+            never_empty_beside_many(&js(r#"{"name":"Owner","cardinality":"many","neverEmpty":true}"#)).unwrap(),
+            "'Owner' declares 'neverEmpty: true' beside cardinality 'many': an edge that holds many records is not never empty. Say cardinality 'one' to declare exactly one, or drop 'neverEmpty'"
+        );
+        assert_eq!(never_empty_beside_many(&js(r#"{"name":"Owner","cardinality":"one","neverEmpty":true}"#)), None);
+        assert_eq!(never_empty_beside_many(&js(r#"{"name":"Owner","cardinality":"many"}"#)), None);
     }
 
     #[test]

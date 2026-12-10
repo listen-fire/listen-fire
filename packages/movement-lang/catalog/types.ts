@@ -533,6 +533,12 @@ export interface EdgeListening {
   membersChange?: 'pushed' | { relistEverySeconds: number };
 }
 
+/**
+ * How many records an edge holds off one record: exactly one, or one or none.
+ * An edge that says nothing holds many.
+ */
+export type EdgeLands = 'one' | 'oneOrZero';
+
 /** A reference (edge) declared by a position type. */
 export interface EdgeSchema extends EdgeListening {
   /** The position type (or union) the edge points at. */
@@ -549,6 +555,11 @@ export interface EdgeSchema extends EdgeListening {
    * type's `WritableRootSchema.requiredEdges`.
    */
   required?: boolean;
+  /**
+   * How many records the edge holds off one record. Absent ⇒ many, so a host
+   * that says nothing behaves as before. Nothing reads it yet.
+   */
+  lands?: EdgeLands;
   /**
    * Whether — and how — filter / order / limit push across this edge
    * (adapter-capability-contract chunk 4). The gate (chunk 6) combines this

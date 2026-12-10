@@ -9,7 +9,7 @@ use super::helpers::*;
 use super::written_type::spell_field_type;
 use super::query::query_json;
 use super::snapshot::{Args, instance_schema_key};
-use super::types::{CatalogSnapshot, FieldType, InstanceSchema, PluginSpec, read_catalog};
+use super::types::{CatalogSnapshot, EdgeLands, FieldType, InstanceSchema, PluginSpec, read_catalog};
 
 fn ty(v: Value) -> FieldType {
     serde_json::from_value(v).unwrap()
@@ -206,6 +206,29 @@ fn the_adapter_s_own_words_are_read_wherever_it_may_write_them() {
     assert_eq!(row.field_docs.as_ref().and_then(|d| d.get("Name")).map(String::as_str), Some("What the row is called."));
     assert_eq!(row.edges["Cells"].description.as_deref(), Some("The row's cells."));
     assert_eq!(catalog.plugins["shout"].description.as_deref(), Some("Says it louder."));
+}
+
+fn catalog_with_edge(edge: Value) -> Result<CatalogSnapshot, String> {
+    let schema = json!({ "positions": { "Row": { "properties": {}, "edges": { "Owner": edge } } }, "collections": {}, "writableRoots": {} });
+    sheets_result(json!({ "": schema }))
+}
+
+fn owner_lands(catalog: &CatalogSnapshot) -> Option<EdgeLands> {
+    catalog.adapters["a"].schemas[""].positions["Row"].edges["Owner"].lands
+}
+
+#[test]
+fn an_edge_says_how_many_records_it_holds_and_saying_nothing_means_many() {
+    let read = |edge: Value| owner_lands(&catalog_with_edge(edge).unwrap());
+    assert_eq!(read(json!({ "target": "Row", "lands": "one" })), Some(EdgeLands::One));
+    assert_eq!(read(json!({ "target": "Row", "lands": "oneOrZero" })), Some(EdgeLands::OneOrZero));
+    assert_eq!(read(json!({ "target": "Row" })), None);
+}
+
+#[test]
+fn an_edge_count_that_is_neither_one_nor_one_or_zero_is_refused() {
+    let refused = catalog_with_edge(json!({ "target": "Row", "lands": "many" })).unwrap_err();
+    assert!(refused.contains("lands") || refused.contains("many"), "{refused}");
 }
 
 #[test]

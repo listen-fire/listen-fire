@@ -511,3 +511,23 @@ describe('a key 0.13 retired from an entry point, a reference or a manifest', ()
     });
   }
 });
+
+describe('a reference that says it is never empty', () => {
+  it('reads beside cardinality one', () => {
+    const read = schemaReferenceDescriptorSchema.safeParse({ ...reference, cardinality: 'one', neverEmpty: true });
+    expect(read.success).toBe(true);
+    expect(read.data).toMatchObject({ cardinality: 'one', neverEmpty: true });
+  });
+
+  it('is refused beside cardinality many, saying why', () => {
+    const read = schemaReferenceDescriptorSchema.safeParse({ ...reference, cardinality: 'many', neverEmpty: true });
+    expect(read.success).toBe(false);
+    expect(read.error?.issues.map((issue) => issue.message)).toContain(
+      "'Replies' declares 'neverEmpty: true' beside cardinality 'many': an edge that holds many records is not never empty. Say cardinality 'one' to declare exactly one, or drop 'neverEmpty'",
+    );
+  });
+
+  it('reads as before when it is not said', () => {
+    expect(schemaReferenceDescriptorSchema.safeParse({ ...reference, cardinality: 'one' }).success).toBe(true);
+  });
+});

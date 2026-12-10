@@ -25,7 +25,7 @@ use crate::json::Js;
 use crate::project::Project;
 use crate::refinements::{InstanceChain, Refining, refine_instance_schema};
 use crate::protocol::shape_error;
-use crate::schema::{Declarant, Introspected, RETIRED_ENTRY_KEYS, RETIRED_MANIFEST_KEYS, ambiguous_arrivals, describe_external_schema, reference_name, retired_entry_key, retired_reference_key, undeclared_arrival_field, unreadable_answer_shape_from, unreadable_listening, unreadable_literals_from, unreadable_owned_field, unreadable_record_field, unreadable_settings_become};
+use crate::schema::{Declarant, Introspected, RETIRED_ENTRY_KEYS, RETIRED_MANIFEST_KEYS, ambiguous_arrivals, describe_external_schema, never_empty_beside_many, reference_name, retired_entry_key, retired_reference_key, undeclared_arrival_field, unreadable_answer_shape_from, unreadable_listening, unreadable_literals_from, unreadable_owned_field, unreadable_record_field, unreadable_settings_become};
 use crate::secrets::{Construction, Credential, Credentials, Imported, MissingCredential, Secrets, imported_credentials, missing_credentials};
 use crate::sources::{MovementFile, Parsed, scan_movements};
 
@@ -453,6 +453,7 @@ pub(crate) async fn describe_as(running: &RunningExternal, credentials: &Credent
         let mut references = descriptor.get("references").and_then(Js::as_array).into_iter().flatten();
         if let Some(refusal) = references.find_map(|r| {
             retired_reference_key(r)
+                .or_else(|| never_empty_beside_many(r))
                 .or_else(|| retired_entry_key(&reference_name(r), r, &RETIRED_ENTRY_KEYS))
                 .or_else(|| undeclared_arrival_field(r, &descriptors))
                 .or_else(|| unreadable_literals_from(r, &descriptors))

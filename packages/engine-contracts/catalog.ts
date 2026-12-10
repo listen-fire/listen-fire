@@ -1084,6 +1084,13 @@ const referenceDescriptorFieldsSchema = z.object({
   targetTypeIds: z.array(z.string()).optional(),
   cardinality: z.enum(['one', 'many']),
   /**
+   * Beside `cardinality: 'one'`: the edge holds exactly one record, never none.
+   * Without it, `'one'` holds one or none, which is what modules mean by it
+   * today. Refused beside `'many'`. Absent says nothing; the checker is told
+   * the count as `lands` (docs/contracts/catalog-snapshot.md).
+   */
+  neverEmpty: z.boolean().optional(),
+  /**
    * The declaring type cannot exist without this edge — a required
    * FK/reference field IS a required edge (the movement language's
    * projection rule). Set from what the adapter honestly exposes: Attio's
@@ -1314,6 +1321,13 @@ const referenceDescriptorFieldsSchema = z.object({
    */
   answerShapeFrom: z.string().min(1).optional(),
 }).superRefine((reference, ctx) => {
+  if (reference.neverEmpty === true && reference.cardinality !== 'one') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['neverEmpty'],
+      message: `'${reference.name ?? reference.fieldId}' declares 'neverEmpty: true' beside cardinality '${reference.cardinality}': an edge that holds many records is not never empty. Say cardinality 'one' to declare exactly one, or drop 'neverEmpty'`,
+    });
+  }
   if (reference.targetTypeIds === undefined) return;
   const members = [...new Set(reference.targetTypeIds)];
   if (members.length < 2) {

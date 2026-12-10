@@ -337,6 +337,17 @@ pub enum EdgeSequencing {
     Arrival,
 }
 
+/// How many records an edge holds off one record. Absent on an edge means
+/// many; the two values are the only ones a host can say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EdgeLands {
+    /// Exactly one.
+    One,
+    /// One, or none.
+    OneOrZero,
+}
+
 // ── Per-instance schema ──
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,6 +384,9 @@ pub struct EdgeSchema {
     pub polymorphic: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,
+    /// How many records the edge holds off one record; absent means many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lands: Option<EdgeLands>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<EdgeCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
