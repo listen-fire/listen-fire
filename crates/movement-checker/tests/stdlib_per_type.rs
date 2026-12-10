@@ -1969,3 +1969,25 @@ fn a_length_and_an_existence_of_a_list_check_clean_once_counted_even_where_it_ma
     }
     assert!(counted >= 8, "{counted}");
 }
+
+/// An unknown function draws the unknown name and nothing else, and a name
+/// bound to a refused fold keeps its own checks, its type being known (a
+/// fold answers a number, whatever its spelling or its argument) and draws
+/// no cascade where it is not (a call with no type).
+#[test]
+fn what_follows_a_refused_call_is_judged_as_far_as_its_type_is_known() {
+    assert_eq!(codes("  s = nope()"), ["MOV_NAME_UNRESOLVED"]);
+    assert_eq!(codes("  s = nope() + 1"), ["MOV_FUNCTION_UNKNOWN"]);
+    for list in ["xs", "ys"] {
+        assert_eq!(codes(&format!("  total = List.sum({list})\n  s = total + 1")), ["MOV_V5_SPELLING"], "{list}");
+    }
+    // The type is known: the consumer's own refusal is drawn beside the retired spelling's.
+    assert_eq!(codes("  total = List.sum(xs)\n  s = Text.lower(total)"), ["MOV_V5_SPELLING", "MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  total = List.sum(xs)\n  s = Text.from(total)"), ["MOV_V5_SPELLING", "MOV_V5_SPELLING"]);
+    assert_eq!(codes("  total = List.sum(ys)\n  s = Text.lower(total)"), ["MOV_V5_SPELLING", "MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  total = List.sum(t)\n  s = total + 1"), ["MOV_V5_SPELLING"]);
+    assert_eq!(codes("  total = List.sum(t)\n  s = Text.lower(total)"), ["MOV_V5_SPELLING", "MOV_BUILTIN_ARG_TYPE"]);
+    // The type is not known (the removed `ai`, which has none): nothing else is said.
+    assert_eq!(codes("  total = ai(\"p\")\n  s = Text.lower(total)"), ["MOV_V5_SPELLING"]);
+    assert_eq!(codes("  total = ai(\"p\")\n  s = total + 1"), ["MOV_V5_SPELLING"]);
+}
