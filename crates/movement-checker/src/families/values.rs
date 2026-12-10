@@ -1670,6 +1670,18 @@ pub struct WriteFieldAbsence<'a> {
 /// absent can't fill a plain field (`?:` is its home), unless the field itself
 /// may be absent. `None` when the field takes the value.
 pub fn write_field_absence(input: WriteFieldAbsence) -> Option<crate::diagnostic::Diagnostic> {
+    if matches!(input.value_type, Some(Ty::Absent)) {
+        return Some(crate::diagnostic::Diagnostic::error(
+            codes::ABSENT_REQUIRED,
+            format!(
+                "'{}' on {} needs a value, but '{}' is always absent — write a value that is there",
+                input.field.name,
+                input.root_description,
+                input.field.value.raw.trim()
+            ),
+            input.field.value.span,
+        ));
+    }
     let value_type = input.value_type.filter(|t| is_maybe_absent(Some(t)))?;
     if matches!(input.field.semantics, Some(movement_parser::ast::FieldWriteMode::Fill)) || is_maybe_absent(input.target_type) {
         return None;

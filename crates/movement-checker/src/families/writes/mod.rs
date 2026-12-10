@@ -340,13 +340,16 @@ impl Checker<'_> {
             // (a maybe-empty parent): the TypeScript holds every field to it.
             // Not against a node this run built that the walk could not
             // type: it may declare the field maybe-absent itself.
+            let required = root.as_ref().and_then(|r| r.required_fields.as_ref()).is_some_and(|r| r.contains(&field.name));
+            // `null` itself (or a value typed exactly absent, `first([])`) clears a field that is
+            // not required, and writes nothing a required one can keep.
+            let absent_for_required = matches!(value_type, Some(Ty::Absent)) && required;
             if (root.is_some() || (matches!(write.target, WriteTarget::Linked { .. }) && !local))
-                && is_maybe_absent(value_type.as_ref())
+                && (is_maybe_absent(value_type.as_ref()) || absent_for_required)
                 && field.semantics != Some(FieldWriteMode::Fill)
                 && !is_maybe_absent(target_type.as_ref())
             {
-                let may_leave_unset = matches!(write.target, WriteTarget::Position { .. })
-                    || !root.as_ref().and_then(|r| r.required_fields.as_ref()).is_some_and(|r| r.contains(&field.name));
+                let may_leave_unset = matches!(write.target, WriteTarget::Position { .. }) || !required;
                 let identifies = field.spread.is_none()
                     && write.unique_by.iter().any(|clause| identity::unique_clause_refs(clause).is_some_and(|refs| refs.contains(&field.name)));
                 let entry = FieldEntry { name: field.name.clone(), value: field.value.clone().into_owned(), semantics: field.semantics, span: field.span };

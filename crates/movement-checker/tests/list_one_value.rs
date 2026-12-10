@@ -655,15 +655,18 @@ fn a_field_that_holds_one_record_takes_no_list() {
 /// What an empty list's members are: `first(e)` and `only(e)` are the absent
 /// value (typed `null`), and arithmetic on `[]` is refused.
 ///
-/// KNOWN GAP, not fixed here: the absent value written into a field that
-/// needs one is accepted without a word, as `Title: null` is (a literal `null`
-/// into a required text field draws nothing either). It is older than the
-/// empty list's typing; flip these rows when a required field refuses `null`.
+/// The absent value written into a field the catalog requires is refused,
+/// whether written as `null`, as an answer typed exactly absent, or through
+/// a name; a field that is not required takes it (it clears the field).
 #[test]
 fn an_empty_list_s_first_and_only_are_absent_and_arithmetic_on_it_is_refused() {
     assert_eq!(type_of("  e = []\n  v = first(e)").as_deref(), Some("null"));
     assert_eq!(type_of("  e = []\n  v = only(e)").as_deref(), Some("null"));
     for body in ["  e = []\n  x = first(e)\n  write game-[:notes]-> { Title: x }", "  e = []\n  x = only(e)\n  write game-[:notes]-> { Title: x }", "  write game-[:notes]-> { Title: first([]) }", "  write game-[:notes]-> { Title: null }"] {
+        assert_eq!(codes(body), ["MOV_ABSENT_REQUIRED"], "{body}");
+    }
+    // Not required: a field the catalog does not require takes it, clearing the field; so does a fill.
+    for body in ["  write game-[:notes]-> { Title: \"t\", Kind: null }", "  write game-[:notes]-> { Title: \"t\", Kind: first([]) }", "  write game-[:notes]-> { Title: \"t\", Body: null }", "  write game-[:notes]-> { Title: \"t\", Kind ?: null }"] {
         assert_eq!(codes(body), Vec::<String>::new(), "{body}");
     }
     assert_eq!(codes("  e = []\n  x = only(e) ?? \"d\"\n  write game-[:notes]-> { Title: x }"), Vec::<String>::new());
