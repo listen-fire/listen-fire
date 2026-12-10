@@ -218,7 +218,8 @@ pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
     let mut fields = js::JsObject::new();
     for (name, ty) in declared.properties.iter() {
         let id = declared.field_ids.as_ref().and_then(|ids| ids.get(name)).filter(|id| !matches!(get(&data, id), Js::Undefined));
-        let value = as_declared(Some(ty), get(&data, id.unwrap_or(name)));
+        let value = get(&data, id.unwrap_or(name));
+        let value = if landed.could_not_read(name) { value } else { as_declared(Some(ty), value) };
         if !matches!(value, Js::Undefined) {
             fields.set(name.clone(), value);
         }
@@ -1439,7 +1440,7 @@ impl Run<'_> {
         if value.is_nullish() && !stable {
             self.trace_miss_in(&read.graph.name, &position_data(&landed.position()), field);
         }
-        let value = as_declared(typed, value);
+        let value = if landed.could_not_read(field) { value } else { as_declared(typed, value) };
         let mut entries = vec![
             ("kind", Js::str("source_field")),
             ("instance", Js::str(read.graph.name.clone())),

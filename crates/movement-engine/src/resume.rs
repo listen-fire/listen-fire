@@ -1011,7 +1011,11 @@ impl Run<'_> {
                         },
                         None => self.source.borrow().as_ref().map(|source| source.read.clone()).ok_or_else(|| malformed("a record read off a source this run has none of"))?,
                     };
-                    let landed = Landed::new(position, properties, read);
+                    let unread = match at(descriptor, "unknown") {
+                        Some(Js::Array(names)) => names.items().iter().filter_map(|name| text(Some(name)).map(str::to_string)).collect(),
+                        _ => Vec::new(),
+                    };
+                    let landed = Landed::new(position, properties, read).unread(unread);
                     landed.declare(text(at(descriptor, "declaredType")).map(str::to_string));
                     *landed.waits.borrow_mut() = parked_waits(descriptor);
                     Binding::Landed(Rc::new(landed))

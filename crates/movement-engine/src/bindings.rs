@@ -252,11 +252,29 @@ pub struct Landed {
     /// may stamp otherwise. A walk off the record is counted by it, as the
     /// checker counts it.
     declared: RefCell<Option<String>>,
+    /// The fields its module said it could not read (an arrival's
+    /// `unknown`): a read of one is never filled to what its type promises
+    /// (crate::traverse `as_declared`), so a program cannot write a guess
+    /// back over the real value.
+    unread: Vec<String>,
 }
 
 impl Landed {
     pub fn new(position: Js, edge_properties: Option<Js>, read: Rc<crate::traverse::Read>) -> Landed {
-        Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default(), declared: RefCell::default() }
+        Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default(), declared: RefCell::default(), unread: Vec::new() }
+    }
+
+    /// The record with the fields its module said it could not read.
+    pub(crate) fn unread(self, unread: Vec<String>) -> Landed {
+        Landed { unread, ..self }
+    }
+
+    pub(crate) fn unread_fields(&self) -> &[String] {
+        &self.unread
+    }
+
+    pub(crate) fn could_not_read(&self, field: &str) -> bool {
+        self.unread.iter().any(|name| name == field)
     }
 
     /// The type the program reads the record as: the one a walk declared

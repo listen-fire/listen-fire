@@ -373,12 +373,16 @@ impl Run<'_> {
 /// `declareAwaitResult`'s position: the landing's fields inline, read
 /// through the awaitable adapter itself (no read wrapper).
 fn awaited_landing(adapter_type: &str, read: &Rc<crate::traverse::Read>, fields: &Js, record_type: Option<Js>) -> Binding {
+    Binding::Landed(Rc::new(awaited_position(adapter_type, read, fields, record_type)))
+}
+
+fn awaited_position(adapter_type: &str, read: &Rc<crate::traverse::Read>, fields: &Js, record_type: Option<Js>) -> crate::bindings::Landed {
     let position = env::object_of(vec![
         ("adapterType", Js::str(adapter_type)),
         ("recordType", record_type.unwrap_or_else(|| Js::str("Response"))),
         ("identity", env::object_of(vec![("kind", Js::str("unstable")), ("data", fields.clone())])),
     ]);
-    Binding::Landed(Rc::new(crate::bindings::Landed::new(position, None, read.clone())))
+    crate::bindings::Landed::new(position, None, read.clone())
 }
 
 /// What an await on a wait judges arrivals with.
@@ -417,13 +421,21 @@ pub(crate) fn landing_binding(adapter_type: &str, landing: &Js, read: &Rc<crate:
         record_type @ Js::String(_) => Some(record_type),
         _ => None,
     };
-    match crate::unique::get(landing, "recordId") {
+    let unread: Vec<String> = match crate::unique::get(landing, "unknown") {
+        Js::Array(names) => names.items().iter().filter_map(|name| match name {
+            Js::String(name) => Some(name.to_string()),
+            _ => None,
+        }).collect(),
+        _ => Vec::new(),
+    };
+    let landed = match crate::unique::get(landing, "recordId") {
         Js::String(record_id) if !record_id.is_empty() => {
             let position = crate::traverse::stable_position(Js::str(adapter_type), record_type.unwrap_or_else(|| Js::str("Response")), Js::String(record_id), fields);
-            Binding::Landed(Rc::new(crate::bindings::Landed::new(position, None, read.clone())))
+            crate::bindings::Landed::new(position, None, read.clone())
         }
-        _ => awaited_landing(adapter_type, raw, &fields, record_type),
-    }
+        _ => awaited_position(adapter_type, raw, &fields, record_type),
+    };
+    Binding::Landed(Rc::new(landed.unread(unread)))
 }
 
 /// A listed member's identity and version, as the edge declares them (its

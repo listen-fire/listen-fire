@@ -872,6 +872,9 @@ fn serialize_binding(run: &Run<'_>, name: &str, binding: &Binding, park: &mut Pa
             if let Some(declared) = landed.declared() {
                 descriptor.push(("declaredType", Js::str(declared)));
             }
+            if !landed.unread_fields().is_empty() {
+                descriptor.push(("unknown", Js::array(landed.unread_fields().iter().map(|name| Js::str(name.clone())).collect())));
+            }
             let from_source = run.source.borrow().as_ref().is_some_and(|source| Rc::ptr_eq(&source.read, &landed.read));
             if !from_source || park.standing_alone {
                 let graph = &landed.read.graph;

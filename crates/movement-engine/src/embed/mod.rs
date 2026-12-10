@@ -482,14 +482,22 @@ pub struct Landing {
     pub record_type: Option<String>,
     /// Its fields, by the names a program reads them by (and its raw ones).
     pub fields: Data,
+    /// The fields its module could not read (adapter protocol 2.6
+    /// `unknown`): a filter reading one is undecided, and a run reads one as
+    /// its module answers it, never as what its type promises.
+    pub unknown: Vec<String>,
 }
 
 impl Landing {
     pub fn new(record_type: impl Into<String>, fields: Data) -> Landing {
-        Landing { record_id: None, record_type: Some(record_type.into()), fields }
+        Landing { record_id: None, record_type: Some(record_type.into()), fields, unknown: Vec::new() }
     }
     pub fn id(mut self, record_id: impl Into<String>) -> Landing {
         self.record_id = Some(record_id.into());
+        self
+    }
+    pub fn unknown(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Landing {
+        self.unknown = fields.into_iter().map(Into::into).collect();
         self
     }
 
@@ -502,6 +510,9 @@ impl Landing {
             out.push(("recordType".into(), Data::text(record_type.clone())));
         }
         out.push(("fields".into(), self.fields.clone()));
+        if !self.unknown.is_empty() {
+            out.push(("unknown".into(), Data::List(self.unknown.iter().map(|name| Data::text(name.clone())).collect())));
+        }
         Data::Map(out)
     }
 }

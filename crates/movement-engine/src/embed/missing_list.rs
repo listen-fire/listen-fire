@@ -249,3 +249,114 @@ fn a_whole_record_written_out_holds_its_declared_list_as_the_empty_list() {
     assert_eq!(whole(Cell::Null), json!({ "Title": "T", "Tags": [], "Maybe": null, "Blurb": null }));
     assert_eq!(whole(Cell::Present), json!({ "Title": "T", "Tags": ["x"], "Maybe": ["m"], "Blurb": "b" }));
 }
+
+/// A real arrival (adapter protocol 2.6) of the book answered with `cell`,
+/// naming its record or not, and saying its module could not read `unknown`.
+fn book_arrival(cell: Cell, named: bool, unknown: &[&str]) -> Arrival {
+    let landing = Landing::new("Book", book(cell)).unknown(unknown.iter().copied());
+    Arrival::new("shelf", "Book", if named { landing.id("b1") } else { landing })
+}
+
+/// What `body` (the arrival bound as `x`) writes to the shelf: each
+/// `createRecord`'s record type and fields; or the run's failure.
+fn arrived(body: &str, arrival: Arrival) -> Result<Vec<(String, Json)>, String> {
+    let source = format!("import {{ shelf }} from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {{\n{body}}}\nlisten to store-[:Book]-> fire m\n");
+    let catalog = catalog();
+    if let Some(problem) = check(&source, &catalog, LANGUAGE_VERSION).into_iter().find(|p| p.severity == Severity::Error) {
+        return Err(format!("refused {}", problem.code));
+    }
+    let input = RunInput::new(&source, arrival, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog);
+    let mut shelf = Shelf { cell: Cell::Missing, calls: Vec::new() };
+    let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap();
+    let written = shelf.calls.iter().filter(|(method, _)| method == "createRecord").map(|(_, args)| (args.get("recordType").and_then(Data::as_text).unwrap_or_default().to_string(), args.get("fields").map_or(Json::Null, Data::to_json))).collect();
+    match outcome {
+        Outcome::Finished(_) => Ok(written),
+        Outcome::Failed(failure) => Err(format!("{} (written: {written:?})", failure.message)),
+        other => panic!("not finished: {other:?}"),
+    }
+}
+
+const SPLICED_NULL: &str = "'...' splices a list's members into a list, and this value is null (written: [])";
+
+/// A field the module said it could not read (`unknown` on the arrival's
+/// landing) is read as its module answers it, never filled to the empty
+/// list: appended to and written back, it would replace the real list in
+/// the outside system with the one member appended. The run fails there,
+/// as it did before the fill existed, and writes nothing. A field it did
+/// read is filled as before.
+#[test]
+fn a_list_field_the_module_could_not_read_is_never_filled() {
+    let write_back = "  write store-[:Books]-> { Title: \"T\", Tags: [...x.Tags, \"n\"] }\n";
+    let value = "  write store-[:Notes]-> { Data: x.Tags }\n";
+    let tags = |written: Vec<(String, Json)>| written.into_iter().map(|(_, fields)| fields.get("Tags").or(fields.get("Data")).cloned().unwrap_or(Json::Null)).collect::<Vec<_>>();
+    for named in [true, false] {
+        for cell in [Cell::Missing, Cell::Null] {
+            let what = format!("named {named}, {cell:?}");
+            assert_eq!(arrived(write_back, book_arrival(cell, named, &["Tags"])), Err(SPLICED_NULL.to_string()), "{what}");
+            assert_eq!(arrived(value, book_arrival(cell, named, &["Tags"])).map(tags), Ok(vec![Json::Null]), "{what}");
+            // Read, and left out: the empty list.
+            assert_eq!(arrived(write_back, book_arrival(cell, named, &[])).map(tags), Ok(vec![json!("n")]), "{what}");
+            assert_eq!(arrived(value, book_arrival(cell, named, &[])).map(tags), Ok(vec![json!([])]), "{what}");
+        }
+        // A value the module did answer is read as it is.
+        assert_eq!(arrived(write_back, book_arrival(Cell::Present, named, &["Tags"])).map(tags), Ok(vec![json!("x, n")]), "named {named}");
+    }
+}
+
+/// The whole record as the run's recording writes it: a field the module
+/// could not read is left as answered (absent), the others filled.
+#[test]
+fn a_whole_record_written_out_leaves_a_field_the_module_could_not_read_as_answered() {
+    let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  y = x\n}\nlisten to store-[:Book]-> fire m\n";
+    let whole = |unknown: &[&str]| {
+        let input = RunInput::new(source, book_arrival(Cell::Missing, true, unknown), "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
+        let (mut shelf, mut traced) = (Shelf { cell: Cell::Missing, calls: Vec::new() }, Traced::default());
+        let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
+        assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        let assigned = traced.0.iter().find(|e| e["kind"] == "assign" && e["name"] == "y").unwrap_or_else(|| panic!("{:#?}", traced.0));
+        assigned["value"]["value"].clone()
+    };
+    assert_eq!(whole(&[]), json!({ "Title": "T", "Tags": [] }));
+    assert_eq!(whole(&["Tags"]), json!({ "Title": "T" }));
+}
+
+/// Held across a wait, the record keeps the fields its module could not
+/// read: the resumed run reads one as answered, never filled.
+#[test]
+fn a_field_the_module_could_not_read_stays_unfilled_across_a_park() {
+    let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  await sleep(1h)\n  write store-[:Books]-> { Title: \"T\", Tags: [...x.Tags, \"n\"] }\n}\nlisten to store-[:Book]-> fire m\n";
+    let resumed = |unknown: &[&str]| {
+        let input = RunInput::new(source, book_arrival(Cell::Missing, true, unknown), "2026-12-10T12:00:00.000Z").function("m").catalog(catalog());
+        let (mut shelf, mut parks) = (Shelf { cell: Cell::Missing, calls: Vec::new() }, super::end_to_end::Parks::default());
+        let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).store(&mut parks), &input)).unwrap();
+        assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+        let timer = parks.timers.remove(0);
+        assert_eq!(timer.state.0.to_string().contains(r#"["unknown",["l",["Tags"]]]"#), !unknown.is_empty(), "{}", timer.state.0);
+        match block_on(resume(&mut Hosts::new().adapters(&mut shelf).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
+            Outcome::Finished(_) => Ok(shelf.calls.iter().filter(|(m, _)| m == "createRecord").map(|(_, a)| a.get("fields").and_then(|f| f.get("Tags")).map_or(Json::Null, Data::to_json)).collect::<Vec<_>>()),
+            Outcome::Failed(failure) => Err(failure.message),
+            other => panic!("not finished: {other:?}"),
+        }
+    };
+    assert_eq!(resumed(&[]), Ok(vec![json!("n")]));
+    assert_eq!(resumed(&["Tags"]), Err("'...' splices a list's members into a list, and this value is null".to_string()));
+}
+
+/// The judge of a listen's filter: a field the module could not read is
+/// undecided, never judged as the empty list.
+#[test]
+fn a_listen_on_a_list_field_the_module_could_not_read_is_undecided() {
+    let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  return 1\n}\nlisten to store-[x:Book WHERE x.Tags == []]-> fire m\n";
+    let found = listens(source, &catalog(), LANGUAGE_VERSION).unwrap();
+    let arrival = |unknown: Vec<String>| PlanArrival {
+        edge: "Book".into(),
+        key: None,
+        landing: ArrivedRecord { record_type: Some("Book".into()), fields: Data::to_json(&book(Cell::Missing)), unknown },
+        parents: Vec::new(),
+        taken_applied: false,
+        scoped: false,
+    };
+    let none = PluginAnswers::default();
+    assert_eq!(found[0].judge(&arrival(Vec::new()), Judging { now_ms: 0.0, answers: &none }), ListenVerdict::Fires);
+    assert!(matches!(found[0].judge(&arrival(vec!["Tags".into()]), Judging { now_ms: 0.0, answers: &none }), ListenVerdict::Undecided { .. }), "a field it could not read is judged");
+}
