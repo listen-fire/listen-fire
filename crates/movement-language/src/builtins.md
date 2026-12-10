@@ -186,7 +186,7 @@ tags = Text.split(msg.Subject, ";")
 
 ### Text.concat
 
-`Text.concat(a, b, …)` → `text`, always present — joins its arguments, each of them text. An argument that may be absent is accepted and adds nothing. Any other value is written as text first, by its own type's function: `Text.concat("Total: ", Number.toText(n))`; a list is joined first (`Text.join`).
+`Text.concat(a, b, …)` → `text`, always present — joins its arguments, each of them text. An argument that may be absent is accepted and adds nothing. Any other value is written as text first, by its own type's function: `Text.concat("Total: ", Number.toText(n))`; a list is joined first (`Text.join`). A value the checker cannot type (a model's answer) is refused: write it with interpolation, `Text.concat("Total: ", "${x}")`.
 
 ```
 line = Text.concat(msg.From, " — ", msg.Subject)
@@ -305,7 +305,7 @@ batches = Number.ceil(count(rows) / 50)
 
 ### Number.parse
 
-`Number.parse(text)` → `number | absent` — the number a text holds, its spaces trimmed (`Number.parse(" 12 ")` is `12`), and absent when the text holds no number (`Number.parse("12 kg")`). It takes text, or a value the checker cannot type (a model's answer); a number is already a number, so write it alone. Guard it (`n != null`) or give it a fallback (`??`, `?:`) where a value is required.
+`Number.parse(text)` → `number | absent` — the number a text holds, its spaces trimmed (`Number.parse(" 12 ")` is `12`), and absent when the text holds no number (`Number.parse("12 kg")`). It takes text, or a value the checker cannot type (a model's answer): it is where such a value is read into a number. A number is already a number, so write it alone. Guard it (`n != null`) or give it a fallback (`??`, `?:`) where a value is required.
 
 ```
 n = Number.parse(msg.Subject) ?: 0
@@ -323,7 +323,7 @@ long  = Number.format(1200000, "grouped")   # "1,200,000"
 
 ### Number.toText
 
-`Number.toText(number)` → `text`, and `text | absent` when `number` may be absent — a number in its shortest digits, exactly as interpolation (`"${n}"`) writes it: `Number.toText(2)` is `"2"`, `Number.toText(1.5)` is `"1.5"`, `Number.toText(1e21)` is `"1e+21"`, and `-0` is `"0"`. It takes a number only; `Number.format` is the one that rounds and groups a number for a person to read.
+`Number.toText(number)` → `text`, and `text | absent` when `number` may be absent — a number in its shortest digits, exactly as interpolation (`"${n}"`) writes it: `Number.toText(2)` is `"2"`, `Number.toText(1.5)` is `"1.5"`, `Number.toText(1e21)` is `"1e+21"`, and `-0` is `"0"`. It takes a number only: a value the checker cannot type is read with `Number.parse` first. `Number.format` is the one that rounds and groups a number for a person to read.
 
 ```
 label = Number.toText(1.5)   # "1.5"
@@ -376,7 +376,7 @@ top_amount = first(Number.sort(co-[o:Orders]->.Amount, { order: "desc" })) ?? 0
 
 ### Date.parse
 
-`Date.parse(text)` → `date | absent` — a written date read as an ISO date; unreadable text (including an ambiguous numeric form like `"12/03/2026"`) is absent rather than a guess.
+`Date.parse(text)` → `date | absent` — a written date read as an ISO date; unreadable text (including an ambiguous numeric form like `"12/03/2026"`) is absent rather than a guess. It takes text, or a value the checker cannot type (a model's answer): it is where such a value is read into a date.
 
 ```
 d = Date.parse("12 March 2026")   # "2026-03-12"
@@ -392,7 +392,7 @@ crm-[s:Tasks WHERE s.`Snoozed Until` <= due]->
 
 ### Date.addDays
 
-`Date.addDays(date, days)` → `date`, and `date | absent` when `date` may be absent — a date shifted by whole days. It takes a date: text is read with `Date.parse` first, and a date and time is `DateTime.toDate` of it.
+`Date.addDays(date, days)` → `date`, and `date | absent` when `date` may be absent — a date shifted by whole days. It takes a date only: text, or a value the checker cannot type, is read with `Date.parse` first, and a date and time is `DateTime.toDate` of it.
 
 ```
 deadline = Date.addDays(@current_date, 14)
@@ -400,7 +400,7 @@ deadline = Date.addDays(@current_date, 14)
 
 ### Date.daysBetween
 
-`Date.daysBetween(from, to)` → `number`, and `number | absent` when either may be absent — the whole calendar days from `from` to `to`, negative when `to` is the earlier, so `Date.daysBetween(d, Date.addDays(d, n))` is `n`. It takes two dates: text is read with `Date.parse` first (text that reads as no date is absent: test it), and a date and time is `DateTime.toDate` of it. Dates can't be subtracted with `-`; this is the difference.
+`Date.daysBetween(from, to)` → `number`, and `number | absent` when either may be absent — the whole calendar days from `from` to `to`, negative when `to` is the earlier, so `Date.daysBetween(d, Date.addDays(d, n))` is `n`. It takes two dates only: text, or a value the checker cannot type, is read with `Date.parse` first (text that reads as no date is absent: test it), and a date and time is `DateTime.toDate` of it. Dates can't be subtracted with `-`; this is the difference.
 
 ```
 days   = Date.daysBetween(Date.today("Europe/London"), event)   # 14 when event is two weeks away
@@ -409,7 +409,7 @@ urgent = days < 14
 
 ### Date.format
 
-`Date.format(value, pattern)` → `text`, and `text | absent` when `value` may be absent — a date written out for a person to read, from the tokens `YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s`; anything that is not a letter prints as written, and a time token prints midnight. It takes a date: a date and time is written with `DateTime.format`. The pattern is a literal, checked when you save.
+`Date.format(value, pattern)` → `text`, and `text | absent` when `value` may be absent — a date written out for a person to read, from the tokens `YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s`; anything that is not a letter prints as written, and a time token prints midnight. It takes a date only: a date and time is written with `DateTime.format`, and a value the checker cannot type is read with `Date.parse` first. The pattern is a literal, checked when you save.
 
 ```
 line = Date.format(@current_date, "MMMM D, YYYY")   # "August 31, 2026"
@@ -451,7 +451,7 @@ by_close = Date.sort(deals, (d) => d.CloseDate)
 
 ### DateTime.at
 
-`DateTime.at(date, time, zone)` → `datetime`, and `datetime | absent` when `date` may be absent — the instant a wall-clock time on a date names in a place. It takes a date: text is read with `Date.parse` first, and a date and time is `DateTime.toDate` of it. `time` and `zone` are literals, checked when you save. Move days with `Date.addDays` and anchor each end of a window separately — a daylight-saving change then takes care of itself.
+`DateTime.at(date, time, zone)` → `datetime`, and `datetime | absent` when `date` may be absent — the instant a wall-clock time on a date names in a place. It takes a date only: text, or a value the checker cannot type, is read with `Date.parse` first, and a date and time is `DateTime.toDate` of it. `time` and `zone` are literals, checked when you save. Move days with `Date.addDays` and anchor each end of a window separately — a daylight-saving change then takes care of itself.
 
 ```
 win_end = DateTime.at(today, "07:00", "Europe/Berlin")
@@ -459,7 +459,7 @@ win_end = DateTime.at(today, "07:00", "Europe/Berlin")
 
 ### DateTime.toIso
 
-`DateTime.toIso(value)` → `text`, and `text | absent` when `value` may be absent — a date and time written as a full ISO 8601 UTC timestamp, with milliseconds. It takes a date and time: text is read with `DateTime.parse` first, and a date is midnight UTC with `DateTime.at(d, "00:00", "UTC")`.
+`DateTime.toIso(value)` → `text`, and `text | absent` when `value` may be absent — a date and time written as a full ISO 8601 UTC timestamp, with milliseconds. It takes a date and time only: text, or a value the checker cannot type, is read with `DateTime.parse` first, and a date is midnight UTC with `DateTime.at(d, "00:00", "UTC")`.
 
 ```
 iso = DateTime.toIso(DateTime.parse("2026-03-05 10:00:30+01:00"))   # "2026-03-05T09:00:30.000Z"
@@ -467,7 +467,7 @@ iso = DateTime.toIso(DateTime.parse("2026-03-05 10:00:30+01:00"))   # "2026-03-0
 
 ### DateTime.parse
 
-`DateTime.parse(text)` → `datetime | absent` — a written date and time read as an instant, written in UTC with milliseconds: `DateTime.parse("2026-03-12T10:00:00+01:00")` is `"2026-03-12T09:00:00.000Z"`. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`"2026-03-12 10:00:00+01:00"`, as Postgres writes one, is the same instant), and with no offset it is UTC; a date alone (any form `Date.parse` reads, such as `"12 March 2026"`) is midnight UTC. Unreadable text is absent.
+`DateTime.parse(text)` → `datetime | absent` — a written date and time read as an instant, written in UTC with milliseconds: `DateTime.parse("2026-03-12T10:00:00+01:00")` is `"2026-03-12T09:00:00.000Z"`. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`"2026-03-12 10:00:00+01:00"`, as Postgres writes one, is the same instant), and with no offset it is UTC; a date alone (any form `Date.parse` reads, such as `"12 March 2026"`) is midnight UTC. Unreadable text is absent. It takes text, or a value the checker cannot type (a model's answer): it is where such a value is read into a date and time.
 
 ```
 sent = DateTime.parse("2026-03-12T10:00:00+01:00")   # "2026-03-12T09:00:00.000Z"
@@ -481,7 +481,7 @@ sent = DateTime.parse(m.Date)
 
 ### DateTime.toDate
 
-`DateTime.toDate(datetime)` → `date`, and `date | absent` when `datetime` may be absent — the calendar date of the instant in UTC, whatever offset it was written with: `"2026-03-12T23:30:00-05:00"` is `"2026-03-13"`.
+`DateTime.toDate(datetime)` → `date`, and `date | absent` when `datetime` may be absent — the calendar date of the instant in UTC, whatever offset it was written with: `"2026-03-12T23:30:00-05:00"` is `"2026-03-13"`. It takes a date and time only: text, or a value the checker cannot type, is read with `DateTime.parse` first.
 
 ```
 day = DateTime.toDate(DateTime.parse("2026-03-12T23:30:00-05:00"))   # "2026-03-13"
@@ -489,7 +489,7 @@ day = DateTime.toDate(DateTime.parse("2026-03-12T23:30:00-05:00"))   # "2026-03-
 
 ### DateTime.format
 
-`DateTime.format(datetime, pattern)` → `text`, and `text | absent` when `datetime` may be absent — a date and time written out for a person to read, from its UTC fields, with the tokens of `Date.format` (`YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s`); anything that is not a letter prints as written. The pattern is a literal, checked when you save.
+`DateTime.format(datetime, pattern)` → `text`, and `text | absent` when `datetime` may be absent — a date and time written out for a person to read, from its UTC fields, with the tokens of `Date.format` (`YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s`); anything that is not a letter prints as written. It takes a date and time only: text, or a value the checker cannot type, is read with `DateTime.parse` first. The pattern is a literal, checked when you save.
 
 ```
 line = DateTime.format(DateTime.parse("2026-03-12T23:30:00-05:00"), "YYYY-MM-DD HH:mm")   # "2026-03-13 04:30"
@@ -523,7 +523,7 @@ newest_first = DateTime.sort(messages, (m) => m.Date, { order: "desc" })
 
 ### Boolean.toText
 
-`Boolean.toText(boolean)` → `text`, and `text | absent` when `boolean` may be absent — `"true"` or `"false"`, exactly as interpolation writes a boolean.
+`Boolean.toText(boolean)` → `text`, and `text | absent` when `boolean` may be absent — `"true"` or `"false"`, exactly as interpolation writes a boolean. It takes a boolean only: no function reads a value as a boolean, so the text of a value the checker cannot type is written with interpolation, `"${x}"`, in place of the call.
 
 ```
 shown = Boolean.toText(true)   # "true"
@@ -656,7 +656,7 @@ lines = map(Text.sort(Dict.entries(by), (e) => e.key), (e) => "${e.key}: ${count
 
 ### File.from
 
-`File.from(content, "text")` → a `file` value, always present — turns text into a text file for a file-typed field. The content is kept as written, line breaks preserved. It takes text: a number is written as text first (`File.from(Number.toText(n), "text")`), a list joined (`File.from(Text.join(lines, "\n"), "text")`).
+`File.from(content, "text")` → a `file` value, always present — turns text into a text file for a file-typed field. The content is kept as written, line breaks preserved. It takes text only: a number is written as text first (`File.from(Number.toText(n), "text")`), a list joined (`File.from(Text.join(lines, "\n"), "text")`), and a value the checker cannot type written with interpolation (`File.from("${x}", "text")`).
 
 ```
 File: File.from(digest, "text")
