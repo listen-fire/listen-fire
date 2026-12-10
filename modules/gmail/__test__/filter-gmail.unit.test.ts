@@ -57,3 +57,14 @@ describe('gmailQueryFromWhere over To and Cc', () => {
     });
   }
 });
+
+describe('the To and Cc descriptions', () => {
+  it('say an entry is the whole header entry, matched exactly', () => {
+    const message = describeGmailType(GMAIL_MESSAGE_TYPE_ID);
+    for (const id of ['to', 'cc']) {
+      const description = message?.fields.find((f) => f.fieldId === id)?.description ?? '';
+      expect(description).toContain('whole');
+      expect(description).toContain('exactly');
+    }
+  });
+});
