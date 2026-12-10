@@ -115,19 +115,27 @@ fn refused_by_the_check(lines: &str, title: &str, code: &str) {
     }
 }
 
-/// What the run holds for a walk read, written as a field's value: absent
-/// where the walk lands on no record, the one value where it lands on one,
-/// and where it lands on two, both (which a text field is written as, the
-/// two joined by a comma and a space).
+/// A walk read written as a text field's value: a list, so the run's own
+/// check refuses it (MOV_WRITE_FIELD_TYPE), in place, off a name, as a
+/// condition's arm and under a fallback. This file has no way to run a
+/// program unchecked, so the values these forms wrote under 0.16 are kept
+/// here only as words: for no record, one and two, absent, "A" and "A, B"
+/// (two joined by a comma and a space); a fallback over the read was written
+/// where the walk landed on nothing ("unknown", "x"). That the run holds
+/// nothing for the read over no record is still pinned, by a test against
+/// `null` (`a_walk_read_compared_and_given_to_a_text_function`); task E3
+/// makes the read a list there, empty for none.
 #[test]
 fn a_walk_read_is_absent_one_value_or_many() {
-    let both = Ok(Data::text("A, B"));
-    assert_eq!(over("", "monster-[:Lair]->.Title"), [Ok(Data::Null), text("A"), both.clone()]);
-    assert_eq!(over("  lair = monster-[:Lair]->\n", "lair.Title"), [Ok(Data::Null), text("A"), both.clone()]);
-    assert_eq!(over("", "monster.Flag ? monster-[:Lair]->.Title : \"-\""), [Ok(Data::Null), text("A"), both.clone()]);
-    // So a fallback over it is written where the walk lands on nothing.
-    assert_eq!(over("", "coalesce(monster-[:Lair]->.Title, \"unknown\")"), [text("unknown"), text("A"), both.clone()]);
-    assert_eq!(over("", "monster-[:Lair]->.Title ?? \"x\""), [text("x"), text("A"), both]);
+    for (lines, title) in [
+        ("", "monster-[:Lair]->.Title"),
+        ("  lair = monster-[:Lair]->\n", "lair.Title"),
+        ("", "monster.Flag ? monster-[:Lair]->.Title : \"-\""),
+        ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")"),
+        ("", "monster-[:Lair]->.Title ?? \"x\""),
+    ] {
+        refused_by_the_check(lines, title, "MOV_WRITE_FIELD_TYPE");
+    }
 }
 
 /// What each form of a walk read writes as a part of a text, for no record,
@@ -187,13 +195,14 @@ fn the_read_off_one_record_writes_what_the_part_wrote_for_none_and_one() {
 
 /// What a run holds for a walk read in the single value places the other
 /// tests do not cover, for no record, one and two: a comparison, and the
-/// argument of a text function. A comparison gives no empty list for none,
-/// and two compare as one value equal to neither (task E3 makes the read a
-/// list). A text function is refused by the run's check now that the read
-/// is typed as a list; before, it lowered two as the text "a,b".
+/// argument of a text function. A test against `null` gives no empty list
+/// for none (task E3 makes the read a list). A comparison with one value and
+/// a text function are refused by the run's check now that the read is
+/// typed as a list; before, `== "A"` gave no, yes, no (two compared as one
+/// value equal to neither), and a text function lowered two as "a,b".
 #[test]
 fn a_walk_read_compared_and_given_to_a_text_function() {
-    assert_eq!(over("", "monster-[:Lair]->.Title == \"A\" ? \"yes\" : \"no\""), texts(["no", "yes", "no"]));
+    refused_by_the_check("", "monster-[:Lair]->.Title == \"A\" ? \"yes\" : \"no\"", "MOV_COMPARE_TYPE_MISMATCH");
     assert_eq!(over("", "monster-[:Lair]->.Title == null ? \"none\" : \"some\""), texts(["none", "some", "some"]));
     refused_by_the_check("", "Text.lower(monster-[:Lair]->.Title)", "MOV_BUILTIN_ARG_TYPE");
 }
