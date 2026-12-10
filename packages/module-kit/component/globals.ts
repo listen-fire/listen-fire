@@ -9,8 +9,9 @@
 // loads: a component's own file imports `install.ts` first.
 
 // The imports' declarations come along into any program that loads this
-// file, a module's own type check among them.
-/// <reference path="./wasi.d.ts" />
+// file, a module's own type check among them. Without `preserve`, the
+// published declarations would drop the reference.
+/// <reference path="./wasi.ts" preserve="true" />
 
 import 'core-js/web/url';
 import 'core-js/web/url-search-params';

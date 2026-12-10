@@ -5,8 +5,9 @@
 // streaming and no abort signal.
 
 // The imports' declarations come along into any program that loads this
-// file, a module's own type check among them.
-/// <reference path="./wasi.d.ts" />
+// file, a module's own type check among them. Without `preserve`, the
+// published declarations would drop the reference.
+/// <reference path="./wasi.ts" preserve="true" />
 
 import type { ByteStreamReader, ErrorCode, Fields, FutureReader, Method, Outcome, Request, Response, TrailersOutcome } from 'wasi:http/types@0.3.0';
 import { POLICY_REFUSAL_CODE } from '../retry_fetch';

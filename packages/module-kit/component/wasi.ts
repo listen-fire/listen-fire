@@ -4,6 +4,10 @@
 // or throws an error whose `payload` is the error variant, and an async import
 // returns a promise that may carry `cancel()`. Only what `globals.ts` uses is
 // declared; `../wit/deps/` has the whole interfaces.
+//
+// A `.ts` file, not a `.d.ts`, so that the kit's declaration build writes it
+// beside the declarations that reference it: a referenced `.d.ts` keeps its
+// source path, which is outside the published folder.
 
 declare module 'wasi:http/types@0.3.0' {
   /** A component-model `future`'s reading end (componentize-qjs's `wit.Future`). */
