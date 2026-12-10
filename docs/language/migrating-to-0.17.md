@@ -45,7 +45,7 @@ In 0.16 `fire` was a name like any other. In 0.17 it starts a new run (`fire Nam
 
 - A field, a record's key, an edge or a string called `fire` stays as it is.
 - `upgrade` renames nothing. Rename the declaration and every read of it by hand. The refusal holds the pin.
-- The statement itself is new: `fire review(monster)` starts a new run of the top level function `review` on the text the project holds now, and the firing run carries on. Why it exists is in [the CHANGELOG](../../CHANGELOG.md) and the handbook's chapter on handing off to a new run.
+- The statement itself is new: `fire review(monster)` starts a new run of the top level function `review` on the text the project holds now, and the firing run carries on. Why it exists is in the CHANGELOG and the handbook's chapter on handing off to a new run.
 
 ## 3. The standard library's names
 
