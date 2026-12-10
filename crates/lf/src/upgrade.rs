@@ -1049,7 +1049,7 @@ mod tests {
 
     /// A number, a boolean, a list and a value the checker cannot type are
     /// the author's: nothing is rewritten, even with `--all`, and the
-    /// refusal holds the pin; a value the checker cannot type is accepted.
+    /// refusal holds the pin.
     #[test]
     fn a_date_function_given_another_type_is_left_for_the_author() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
@@ -1063,9 +1063,55 @@ mod tests {
             }
         }
         let source = as_text("  w = ai(\"x\")\n  s = [Date.addDays(w, 1), Date.format(w, \"D\"), DateTime.toIso(w)]\n  return s");
-        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
-        assert_eq!(upgraded.source, source);
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        for all in [false, true] {
+            let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            assert_eq!(upgraded.remaining.len(), 3, "all: {all}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 3, .. }));
+        }
+    }
+
+    /// A value the checker cannot type handed to a function this release
+    /// narrowed: the text and the pin are held under `upgrade` and
+    /// `upgrade --all`, and the message says to read it first. That holds
+    /// where an earlier rewrite left the call alone (`Text.concat("Total: ",
+    /// w)`), so no rewrite produces it either.
+    #[test]
+    fn a_value_the_checker_cannot_type_holds_the_pin() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        for (written, message) in [
+            ("Date.addDays(w, 1)", "Date.addDays takes a date, and the checker cannot tell what this is: read it first — `Date.addDays(Date.parse(w), 1)`"),
+            ("Text.concat(\"Total: \", w)", "Text.concat takes text in every argument, and the checker cannot tell what argument 2 is: write it as text first — `Text.concat(\"Total: \", \"${w}\")`, which writes an absent value as empty text"),
+            ("Number.toText(w)", "Number.toText takes a number, and the checker cannot tell what this is: read it first — `Number.toText(Number.parse(w))`"),
+        ] {
+            let source = as_text(&format!("  w = ai(\"x\")\n  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, source, "{written}, all: {all}");
+                assert_eq!(upgraded.remaining.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), [message], "{written}, all: {all}");
+                assert!(upgraded.remaining[0].fix.is_none(), "{written}");
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{written}");
+            }
+        }
+    }
+
+    /// The retired calls of a value the checker cannot type meet the
+    /// refusal correctly: `--all` writes the parse function, which takes
+    /// the value, so the upgraded program checks clean and the pin moves.
+    #[test]
+    fn a_retired_date_call_of_an_untyped_value_upgrades_clean_under_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        for (written, rewritten) in [
+            ("DateTime.from(w)", "DateTime.parse(w)"),
+            ("Date.from(w)", "DateTime.toDate(DateTime.parse(w))"),
+            ("Date.addDays(Date.from(w), 1)", "Date.addDays(DateTime.toDate(DateTime.parse(w)), 1)"),
+        ] {
+            let source = as_text(&format!("  w = ai(\"x\")\n  s = {written}\n  return s"));
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, as_text(&format!("  w = ai(\"x\")\n  s = {rewritten}\n  return s")), "{written}");
+            assert!(upgraded.remaining.is_empty(), "{written}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+        }
     }
 
     /// A conversion the new release reads no value of is the author's: even
