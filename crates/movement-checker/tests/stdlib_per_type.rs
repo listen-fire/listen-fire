@@ -896,7 +896,7 @@ fn date_and_time_extremes_take_members_that_may_be_absent() {
 /// type at all (the checker cannot say what it is), so its members are
 /// unknown rather than JSON, and `Number.parse` takes an untyped member.
 #[test]
-fn json_members_are_given_a_type_rather_than_converted() {
+fn json_members_print_no_conversion() {
     let json = "this list's members are JSON values: each is a structured value and nothing describes its shape, and no function reads inside a JSON value";
     for list in ["jl", "j", "[j]", "[1, j]"] {
         assert_eq!(errors(&format!("  s = Number.sum({list})")), vec![("MOV_BUILTIN_ARG_TYPE", format!("Number.sum takes a list of numbers, and {json}"))], "{list}");
@@ -1854,4 +1854,58 @@ fn to_iso_answers_text() {
     assert_eq!(type_of("  t = DateTime.toIso(stamp)", "t"), "text");
     assert_eq!(errors("  f = File.from(DateTime.toIso(stamp), \"text\")"), vec![]);
     assert_eq!(errors("  if (n > 1) {\n    fail(DateTime.toIso(stamp))\n  }"), vec![]);
+}
+
+/// `go`'s body beside a program function that answers a list of text, so a
+/// call to it is hoisted out of the slot it is written in.
+fn with_parts(body: &str) -> String {
+    format!("{}function parts(t: <text>) {{\n  return Text.split(t, \",\")\n}}\n", source(body))
+}
+
+fn told_with_parts(body: &str) -> Vec<Diagnostic> {
+    let source = with_parts(body);
+    check_source(&source, &CatalogSnapshot::load(CATALOG).unwrap(), options())
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.severity != Some(Severity::Info))
+        .collect()
+}
+
+/// The remedy quotes the argument as written, whether it is a call the
+/// checker hoists, a name with spaces around it, or a name in parentheses;
+/// each printed remedy, put in the program, checks clean. Where the hoisted
+/// call is only part of the argument, no remedy is printed over text that is
+/// not the author's.
+#[test]
+fn a_remedy_quotes_a_hoisted_call_spaces_and_parentheses_as_written() {
+    for (body, remedy) in [
+        ("  s = Number.sum(parts(t))", Some("map(parts(t), (x) => Number.parse(x))")),
+        ("  s = Number.sum( ys )", Some("map(ys, (x) => Number.parse(x))")),
+        ("  s = Number.sum((ys))", Some("map((ys), (x) => Number.parse(x))")),
+        ("  s = List.sum(parts(t))", Some("Number.sum(map(parts(t), (x) => Number.parse(x)))")),
+    ] {
+        let found = told_with_parts(body);
+        assert_eq!(found.len(), 1, "{body}: {found:?}");
+        let printed = remedies_of(&found[0].message);
+        assert_eq!(printed.iter().map(String::as_str).collect::<Vec<_>>(), remedy.into_iter().collect::<Vec<_>>(), "{body}: {}", found[0].message);
+        for remedy in printed {
+            let substituted = if body.contains("List.sum") { format!("  s = {remedy}") } else { format!("  s = Number.sum({remedy})") };
+            assert!(told_with_parts(&substituted).is_empty(), "{substituted}: {:?}", told_with_parts(&substituted));
+        }
+    }
+    // Inside a larger argument: the current fold prints no remedy; the
+    // retired one quotes the author's text, which checks clean.
+    for (body, remedy) in [
+        ("  s = Number.sum(flag ? parts(t) : ys)", None),
+        ("  s = List.sum(flag ? parts(t) : ys)", Some("Number.sum(map(flag ? parts(t) : ys, (x) => Number.parse(x)))")),
+    ] {
+        let found = told_with_parts(body);
+        assert_eq!(found.len(), 1, "{body}: {found:?}");
+        let printed = remedies_of(&found[0].message);
+        assert_eq!(printed.iter().map(String::as_str).collect::<Vec<_>>(), remedy.into_iter().collect::<Vec<_>>(), "{body}: {}", found[0].message);
+        for remedy in printed {
+            let substituted = if body.contains("List.sum") { format!("  s = {remedy}") } else { format!("  s = Number.sum({remedy})") };
+            assert!(told_with_parts(&substituted).is_empty(), "{substituted}: {:?}", told_with_parts(&substituted));
+        }
+    }
 }

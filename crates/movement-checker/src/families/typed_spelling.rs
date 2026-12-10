@@ -156,6 +156,9 @@ pub struct Names<'n> {
     /// The walk a block head is, and which of its hops' WHEREs the host
     /// judges on each arrival; `None` outside a head.
     pub head: Option<(*const MExpr, crate::families::calls::JudgedHops)>,
+    /// The text a call the check moved out of the slot was written as, by
+    /// the name that holds its place.
+    pub hoisted: &'n dyn Fn(&str) -> Option<String>,
 }
 
 fn is_list(kind: Option<ValueKind>) -> bool {
@@ -440,7 +443,11 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
         && let Some((retirement, arg, sort)) = retired_list(&name.text, args, src)
     {
         let written = text(callee.at());
-        let call = Call { src, at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) };
+        let list = match arg {
+            MExpr::Name { name, .. } if crate::families::calls::is_nested_call_name(&name.text) => (names.hoisted)(&name.text),
+            _ => list_as_written(arg, src),
+        };
+        let call = Call { src, at: *at, callee: callee.at(), written: &written, list };
         if let Some(key) = sort.as_ref().and_then(|s| s.key.as_ref()) {
             let answers = kind_of(&each_field(arg, key.field), Reading::KeyOfEach, false);
             return retired_by_field(retirement, answers, &call, sort.as_ref()?);
@@ -1768,7 +1775,8 @@ impl Checker<'_> {
             };
             let builtin = |written: &str| matches!(self.resolve_callee(written, scope), Callee::Builtin { .. });
             let bound = |name: &str| self.binds(scope, name);
-            typed_spellings(tree, raw, &mut kind_of, &Names { builtin: &builtin, bound: &bound, head })
+            let hoisted = |name: &str| self.nested_call_texts.borrow().get(name).cloned();
+            typed_spellings(tree, raw, &mut kind_of, &Names { builtin: &builtin, bound: &bound, head, hoisted: &hoisted })
         };
         for f in found {
             let span = place.extent_of(f.at).unwrap_or_else(|| place.span_of(f.at));
