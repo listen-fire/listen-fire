@@ -49,6 +49,8 @@ enum Cell {
     Missing,
     Null,
     Present,
+    /// `Tags` answered as the empty list, the rest left out.
+    Empty,
 }
 
 const CELLS: [Cell; 3] = [Cell::Missing, Cell::Null, Cell::Present];
@@ -57,6 +59,7 @@ fn book(cell: Cell) -> Data {
     let mut fields = vec![("Title", Data::text("T"))];
     match cell {
         Cell::Missing => {}
+        Cell::Empty => fields.push(("Tags", Data::List(Vec::new()))),
         Cell::Null => fields.extend([("Tags", Data::Null), ("Maybe", Data::Null), ("Blurb", Data::Null)]),
         Cell::Present => fields.extend([("Tags", Data::List(vec![Data::text("x")])), ("Maybe", Data::List(vec![Data::text("m")])), ("Blurb", Data::text("b"))]),
     }
@@ -386,4 +389,27 @@ fn a_list_field_left_out_inside_a_held_record_of_an_arrival_is_the_empty_list() 
     // A held record its module could not read is left as answered, inside too.
     let unread = Arrival::new("shelf", "Book", Landing::new("Book", Data::map([("Title", Data::text("T")), ("Mark", Data::map([("Inner", Data::map(Vec::<(&str, Data)>::new()))]))])).id("b1").unknown(["Mark"]));
     assert_eq!(value("x.Mark?.Items", unread), Ok(Json::Null));
+}
+
+/// What the run's recording holds for `y = x.Tags` and `z = x`, the book
+/// reached by a walk and answered with `cell`.
+fn recorded_reads(cell: Cell) -> Vec<Json> {
+    let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(o: <store-[:Owner]->>) {\n  x = o-[:Pick]->\n  y = x.Tags\n  z = x\n}\nlisten to store-[:Owner]-> fire m\n";
+    let event = Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1");
+    let input = RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
+    let (mut shelf, mut traced) = (Shelf { cell, calls: Vec::new() }, Traced::default());
+    let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    traced.0.into_iter().filter(|e| e["kind"] == "assign" && (e["name"] == "y" || e["name"] == "z")).collect()
+}
+
+/// A recording made where the module left the list out holds the empty
+/// list, as one made where the module answered it empty: the two read back
+/// equal, so a run replayed from either reads the same.
+#[test]
+fn a_recording_of_a_filled_list_equals_one_of_a_list_answered_empty() {
+    let filled = recorded_reads(Cell::Missing);
+    assert_eq!(filled.len(), 2, "{filled:#?}");
+    assert_eq!(filled, recorded_reads(Cell::Empty));
+    assert_eq!(filled[0]["value"]["value"], json!([]), "{filled:#?}");
 }

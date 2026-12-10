@@ -1070,3 +1070,46 @@ fn every_producer_of_a_walked_record_reads_it_as_its_landing_type() {
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
+
+/// `json` with every `declaredType` member a parked source position holds
+/// taken out (the park state's wire form: `["o", [[key, value], …]]`).
+fn without_declared_type(json: &mut Json) {
+    match json {
+        Json::Array(items) => {
+            items.retain(|item| !matches!(item, Json::Array(pair) if pair.len() == 2 && pair[0] == "declaredType"));
+            items.iter_mut().for_each(without_declared_type);
+        }
+        Json::Object(members) => members.values_mut().for_each(without_declared_type),
+        _ => {}
+    }
+}
+
+/// A state parked without `declaredType` (as an engine before it stored
+/// one) resumes, and the record it holds is read by its module's stamp, as
+/// before: a walk off it over an edge its stamp's type does not declare is
+/// read as many. With it, by the landing type: one value.
+#[test]
+fn a_state_parked_without_declared_type_reads_the_record_by_its_stamp() {
+    let lines = "  d = monster-[:Den]->\n  await sleep(1h)\n  v = d-[:Site]->.Title\n";
+    let source = source(lines);
+    let input = input(&source, true);
+    let resumed = |strip: bool| {
+        let mut world = World { answered_as: Some("Monster"), ..World::new(Answers::all(1)) };
+        let mut parks = super::end_to_end::Parks::default();
+        assert!(matches!(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap(), Outcome::Parked(_)));
+        let mut timer = parks.timers.remove(0);
+        assert!(timer.state.0.to_string().contains("declaredType"), "{}", timer.state.0);
+        if strip {
+            without_declared_type(&mut timer.state.0);
+            assert!(!timer.state.0.to_string().contains("declaredType"));
+        }
+        match block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
+            Outcome::Finished(_) => {}
+            other => panic!("not finished: {other:?}"),
+        }
+        let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap();
+        args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json)
+    };
+    assert_eq!(resumed(false), json!("A"));
+    assert_eq!(resumed(true), json!(["A"]));
+}
