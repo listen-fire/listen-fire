@@ -503,9 +503,10 @@ fn a_walk_with_no_root_is_refused_as_that_and_no_absence_is_drawn() {
         assert_eq!(found.first().map(String::as_str), Some("MOV_WALK_ROOTLESS"), "{body}");
         assert!(!found.contains(&"MOV_ABSENT_REQUIRED".to_string()), "{body}: {found:?}");
     }
-    // The walk is read as a list, so a comparison with one value adds a second refusal
-    // (a follow on of the first, and its membership form is rootless too).
-    assert_eq!(codes("  v = only(game-[c:notes WHERE -[:Owner]->.Title == \"a\"]->)"), ["MOV_WALK_ROOTLESS", "MOV_COMPARE_TYPE_MISMATCH"]);
+    // The walk is read as a list, so a comparison with one value would add a second refusal: a
+    // follow on of the first, whose membership form is rootless too. One fault, one diagnostic.
+    assert_eq!(codes("  v = only(game-[c:notes WHERE -[:Owner]->.Title == \"a\"]->)"), ["MOV_WALK_ROOTLESS"]);
+    assert_eq!(codes("  v = only(game-[c:notes WHERE -[:Owner]->.Title != \"a\"]->)"), ["MOV_WALK_ROOTLESS"]);
 }
 
 /// A read off an edge that holds one or none is refused once wherever it

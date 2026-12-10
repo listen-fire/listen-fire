@@ -812,6 +812,7 @@ impl<'c> Checker<'c> {
         let mut diagnostics = diagnostics;
         crate::families::walks::absent_read_fixes(slot, &mut diagnostics);
         crate::families::value_itself::place_fixes(slot, &mut diagnostics);
+        crate::families::list_for_one::drop_rootless_followers(&mut diagnostics);
         crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
         self.push_typed(diagnostics);
         SlotTyped { expr: Some(parsed), ty, may_hold, held }
@@ -995,6 +996,7 @@ impl<'c> Checker<'c> {
                 let mut diagnostics = diagnostics;
                 crate::families::walks::absent_read_fixes(slot, &mut diagnostics);
                 crate::families::value_itself::place_fixes(slot, &mut diagnostics);
+                crate::families::list_for_one::drop_rootless_followers(&mut diagnostics);
                 crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
                 self.push_typed(diagnostics);
                 // Gating on a structured value is always true, never a decision.

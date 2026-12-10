@@ -697,3 +697,16 @@ fn the_membership_fix_is_applied_and_checks_clean_in_each_place() {
     // The ORDER BY key written with `IN` is clean as well.
     assert_eq!(codes("  v = only(game-[c:notes ORDER BY \"a\" IN c.Tags]->)"), Vec::<String>::new());
 }
+
+/// A field that holds a LIST of records takes a list: the rule for a field
+/// that holds one record (a list is not one value) does not match it.
+/// (A list of record handles is refused for being records, as one record
+/// handle is: the write does not say whether it takes ids or fields.)
+#[test]
+fn a_field_that_holds_a_list_of_records_takes_a_list() {
+    for body in ["  write game-[:notes]-> { Title: \"t\", Crew: ys }", "  write game-[:notes]-> { Title: \"t\", Crew: [] }", "  write game-[:notes]-> { Title: \"t\", Crew +: \"a\" }"] {
+        assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    }
+    // The one record field still refuses a list.
+    assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner: ys }"), ["MOV_WRITE_FIELD_TYPE"]);
+}
