@@ -187,9 +187,6 @@ pub enum Keeps {
     /// `Always`, and the message adds one clause (`also`) after the rewrite:
     /// what else reads the same.
     Same { also: &'static str },
-    /// Over a list whose members are never absent. A successor skips an
-    /// absent member, where the old call did what `did` says (one clause).
-    UnlessAbsent { did: &'static str },
     /// Over no list of these members: the old call did what `did` says, so
     /// the rename is made only when asked (`--all`).
     Never { did: &'static str },
@@ -197,12 +194,10 @@ pub enum Keeps {
 
 impl Keeps {
     /// What changes when the rename is made, in one clause, or `None` where
-    /// nothing does (the rename is safe). `written` is the old call's name.
-    pub fn change(self, written: &str, may_be_absent: bool) -> Option<String> {
+    /// nothing does (the rename is safe).
+    pub fn change(self) -> Option<String> {
         match self {
             Keeps::Always | Keeps::Same { .. } => None,
-            Keeps::UnlessAbsent { .. } if !may_be_absent => None,
-            Keeps::UnlessAbsent { did } => Some(format!("a member that is absent is now skipped, where `{written}` {did}")),
             Keeps::Never { did } => Some(format!("the old call {did}, so `listen-fire upgrade --all` applies it")),
         }
     }
@@ -211,7 +206,7 @@ impl Keeps {
     pub fn also(self) -> Option<&'static str> {
         match self {
             Keeps::Same { also } => Some(also),
-            Keeps::Always | Keeps::UnlessAbsent { .. } | Keeps::Never { .. } => None,
+            Keeps::Always | Keeps::Never { .. } => None,
         }
     }
 }
@@ -377,8 +372,10 @@ impl Retirement {
 }
 
 /// `List.avg`, `List.min` and `List.max` read an absent member as 0 (`AVG`
-/// counted it in its divisor too); `List.sum` did, which is what skipping it
-/// adds up to. `List.min` and `List.max` read a date as a number, which no
+/// counted it in its divisor too), and all four read a member that is no
+/// number (arithmetic past the largest number makes one) as 0 or answered a
+/// number that is not one for it, where each successor answers absent.
+/// `List.min` and `List.max` read a date as a number, which no
 /// date reads as, so over dates they never answered a date. `sort` compared
 /// two numbers as numbers and anything else as text: the order of text, but
 /// not of numbers (a number field holding text, an empty text say, was
@@ -393,7 +390,7 @@ pub const RETIREMENTS: &[Retirement] = &[
     Retirement {
         canonical: "SUM",
         reads: Reads::Members,
-        successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.SUM"), keeps: Keeps::Always }],
+        successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.SUM"), keeps: Keeps::Never { did: SUM_DIFFERS } }],
         over_text: OverText::Converted,
         unread: &[],
         untyped: None,
@@ -401,7 +398,7 @@ pub const RETIREMENTS: &[Retirement] = &[
     Retirement {
         canonical: "AVG",
         reads: Reads::Members,
-        successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.AVERAGE"), keeps: Keeps::UnlessAbsent { did: "counted it as 0, and in the divisor" } }],
+        successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.AVERAGE"), keeps: Keeps::Never { did: AVG_DIFFERS } }],
         over_text: OverText::Converted,
         unread: &[],
         untyped: None,
@@ -410,7 +407,7 @@ pub const RETIREMENTS: &[Retirement] = &[
         canonical: "MIN",
         reads: Reads::Members,
         successors: &[
-            Successor { members: MemberType::Number, now: Now::Function("NUMBER.SMALLEST"), keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
+            Successor { members: MemberType::Number, now: Now::Function("NUMBER.SMALLEST"), keeps: Keeps::Never { did: MIN_DIFFERS } },
             Successor { members: MemberType::Date, now: Now::Function("DATE.EARLIEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
             Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.EARLIEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
@@ -422,7 +419,7 @@ pub const RETIREMENTS: &[Retirement] = &[
         canonical: "MAX",
         reads: Reads::Members,
         successors: &[
-            Successor { members: MemberType::Number, now: Now::Function("NUMBER.LARGEST"), keeps: Keeps::UnlessAbsent { did: "read it as 0" } },
+            Successor { members: MemberType::Number, now: Now::Function("NUMBER.LARGEST"), keeps: Keeps::Never { did: MAX_DIFFERS } },
             Successor { members: MemberType::Date, now: Now::Function("DATE.LATEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
             Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.LATEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
@@ -475,6 +472,14 @@ const TEXT_FROM: Retirement = Retirement {
 /// it as no date and answered absent.
 const EMPTY_DATE_HANDED_ON: &str = "answered absent for a date field that holds no readable date (an empty text, say), where the value itself is handed on as it is held";
 const EMPTY_DATE_WRITTEN: &str = "wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it";
+/// What the four folds answer otherwise for a list of numbers: a member
+/// that is no number (arithmetic past the largest number makes one, and a
+/// module may hand back text for a number) and an absent member. Over every
+/// other list they answer alike (`stdlib` `the_number_folds_answer_what_the_old_folds_did_over_numbers`).
+const SUM_DIFFERS: &str = "added a member that is no number as 0 (arithmetic past the largest number makes one), and answered the sum of an infinity and its opposite as a number that is not one, where `Number.sum` answers absent for both";
+const AVG_DIFFERS: &str = "counted an absent member as 0 and in the divisor, and a member that is no number as 0, where `Number.average` skips an absent member and answers absent for a member that is no number";
+const MIN_DIFFERS: &str = "read an absent member as 0, and answered a number that is not one where a member is no number, where `Number.smallest` skips an absent member and answers absent for a member that is no number";
+const MAX_DIFFERS: &str = "read an absent member as 0, and answered a number that is not one where a member is no number, where `Number.largest` skips an absent member and answers absent for a member that is no number";
 const EMPTY_NUMBER_WRITTEN: &str = "wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\"";
 const EMPTY_BOOLEAN_WRITTEN: &str = "wrote a boolean field that holds an empty text as that empty text, where `Boolean.toText` writes \"false\"";
 const EMPTY_DATE_SORTED: &str = "put a date field that holds an empty text first, where `Date.sort` puts it after every date";
@@ -1198,7 +1203,7 @@ mod tests {
     fn each_type_is_written_as_text_one_way() {
         let written: Vec<String> = [MemberType::Text, MemberType::Number, MemberType::Boolean, MemberType::Date, MemberType::Datetime].into_iter().map(|of| as_text(of).now.over("x")).collect();
         assert_eq!(written, ["x", "Number.toText(x)", "Boolean.toText(x)", "Date.format(x, \"YYYY-MM-DD\")", "DateTime.toIso(x)"]);
-        assert_eq!(as_text(MemberType::Datetime).keeps.change("Text.from", false).is_some(), true);
+        assert_eq!(as_text(MemberType::Datetime).keeps.change().is_some(), true);
     }
 
     /// `as_text` answers `Text.from`'s own row, found by its name, for every

@@ -1695,18 +1695,30 @@ mod tests {
         format!("function go(t: <text>, ys: <text[]>) {{\n  xs = [1, 2]\n{body}\n}}\n")
     }
 
-    /// Over numbers the 0.17 names answer what the 0.16 folds did, so the
-    /// upgrade renames them unasked and moves the pin. (`Number.largest` is
-    /// typed absent for an empty list, so one fed to arithmetic would hold
-    /// the pin, as an average does below.)
+    /// Over a list of numbers none of which is absent or no number, the 0.17
+    /// names answer what the 0.16 folds did (the engine's
+    /// `the_number_folds_answer_what_the_old_folds_did_over_numbers`), but a
+    /// checker cannot see that no member is one, so each rename waits for
+    /// `--all`, with the reason said once, and the pin with it.
     #[test]
-    fn the_number_folds_are_renamed_unasked() {
+    fn the_number_folds_wait_for_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  s = List.sum(xs) + count(xs)\n  m = List.max(xs)\n  return [s, m]");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        assert_eq!(upgraded.source, folds("  s = Number.sum(xs) + count(xs)\n  m = Number.largest(xs)\n  return [s, m]"));
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
-        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            left,
+            [
+                "the retired spelling `List.sum` of a list of numbers is written `Number.sum`; the old call added a member that is no number as 0 (arithmetic past the largest number makes one), and answered the sum of an infinity and its opposite as a number that is not one, where `Number.sum` answers absent for both, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `List.max` of a list of numbers is written `Number.largest`; the old call read an absent member as 0, and answered a number that is not one where a member is no number, where `Number.largest` skips an absent member and answers absent for a member that is no number, so `listen-fire upgrade --all` applies it",
+            ]
+        );
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 2, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, folds("  s = Number.sum(xs) + count(xs)\n  m = Number.largest(xs)\n  return [s, m]"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
     /// No function adds up text: the remedy is the author's.
@@ -1727,33 +1739,33 @@ mod tests {
     }
 
     /// Two renames in one expression, and one inside another's closure: all
-    /// made, and the pin moves.
+    /// made with `--all`, and the pin moves.
     #[test]
     fn two_folds_in_one_expression_and_a_nested_one_are_all_renamed() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  s = List.sum(xs) + List.sum([3, 4])
   return s");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, folds("  s = Number.sum(xs) + Number.sum([3, 4])
   return s"));
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         let nested = "function go(rs: <{ ys: number[] }[]>) {\n  s = List.sum(map(rs, (r) => List.max(r.ys)))\n  return s\n}\n";
-        let upgraded = upgrade_source(nested, &catalog, false, "0.16.5");
+        let upgraded = upgrade_source(nested, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, "function go(rs: <{ ys: number[] }[]>) {\n  s = Number.sum(map(rs, (r) => Number.largest(r.ys)))\n  return s\n}\n");
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
     /// An average over a list that may hold an absent member now skips it,
-    /// where `List.avg` counted it: renamed only when asked (`--all`). A sum
-    /// adds it up alike, so is renamed unasked.
+    /// where `List.avg` counted it: renamed only when asked (`--all`), as is
+    /// a sum, which adds an absent member as 0 and skips it alike.
     #[test]
     fn an_average_that_may_skip_an_absent_member_is_renamed_only_when_asked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  n = [1, null]\n  a = List.avg(n)\n  s = List.sum(n)\n  return [a, s]");
         let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
-        assert_eq!(unasked.source, folds("  n = [1, null]\n  a = List.avg(n)\n  s = Number.sum(n)\n  return [a, s]"));
-        assert_eq!(unasked.remaining.len(), 1, "{:?}", unasked.remaining);
+        assert_eq!(unasked.source, source);
+        assert_eq!(unasked.remaining.len(), 2, "{:?}", unasked.remaining);
         let asked = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(asked.source, folds("  n = [1, null]\n  a = Number.average(n)\n  s = Number.sum(n)\n  return [a, s]"));
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
@@ -1982,7 +1994,7 @@ mod tests {
     fn an_average_that_feeds_arithmetic_is_upgraded_and_the_pin_is_held() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = folds("  m = List.avg(xs) + 1\n  return m");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, folds("  m = Number.average(xs) + 1\n  return m"));
         let codes: Vec<&str> = upgraded.remaining.iter().map(|d| d.code.as_str()).collect();
         assert_eq!(codes, ["MOV_ABSENT_REQUIRED"], "{:?}", upgraded.remaining);

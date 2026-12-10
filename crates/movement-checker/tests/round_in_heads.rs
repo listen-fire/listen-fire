@@ -94,8 +94,8 @@ fn a_retired_fold_in_a_head_takes_its_typed_rewrite_once() {
     for (kind, source) in heads("List.sum(o.Scores) > 1") {
         let found: Vec<Diagnostic> = check(&source).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
         assert_eq!(found.len(), 1, "{kind}: {found:#?}");
-        assert_eq!(found[0].message, "the retired spelling `List.sum` of a list of numbers is written `Number.sum`", "{kind}");
-        assert!(found[0].fix.as_ref().is_some_and(|f| f["safe"] == true), "{kind}: {:?}", found[0]);
+        assert!(found[0].message.starts_with("the retired spelling `List.sum` of a list of numbers is written `Number.sum`; the old call added a member that is no number as 0"), "{kind}: {}", found[0].message);
+        assert!(found[0].fix.as_ref().is_some_and(|f| f.get("safe").is_none_or(|s| s == false)), "{kind}: {:?}", found[0]);
         let fixed = applied(&source, &found[0]);
         assert!(fixed.contains("WHERE Number.sum(o.Scores) > 1]->"), "{kind}: {fixed}");
     }
