@@ -1131,10 +1131,10 @@ impl Run<'_> {
                 cursor = Some(next);
                 pages += 1;
             }
-            crate::edge_count::enforce(start, read, step, answered)?;
+            crate::edge_count::enforce(from, step, answered)?;
         } else {
             let related = self.related_items(start, step, read, args).await?;
-            crate::edge_count::enforce(start, read, step, related.len())?;
+            crate::edge_count::enforce(from, step, related.len())?;
             for (position, item) in related {
                 self.keep(&mut kept, (position, landing), &item, step, read, gate.as_ref(), scope, span).await?;
             }
@@ -1197,7 +1197,7 @@ impl Run<'_> {
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let related = self.related_items(start, step, read, args).await?;
-        crate::edge_count::enforce(start, read, step, related.len())?;
+        crate::edge_count::enforce(from, step, related.len())?;
         Ok(related
             .into_iter()
             .map(|(position, item)| {

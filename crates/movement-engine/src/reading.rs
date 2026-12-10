@@ -379,7 +379,7 @@ impl Run<'_> {
         // dropped, and none is read as absent where the type says it is
         // there, whatever type an answered record carries.
         if (holds != WalkHolds::Many && landed.len() > 1) || (holds == WalkHolds::One && landed.is_empty()) {
-            return Err(crate::edge_count::reached(&start.position(), &start.read, steps, landed.len()));
+            return Err(crate::edge_count::reached(&start, steps, landed.len()));
         }
         if let Some((hops, where_)) = exists {
             let found = self.exists(hops, where_, landed.into_iter().map(Binding::Landed).collect(), scope, span).await?;

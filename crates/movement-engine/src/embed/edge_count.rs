@@ -13,7 +13,8 @@ use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 
 /// `Lair` holds many notes, `Home` one or none, `Den` exactly one; a note's
-/// `Team` many, `Spot` one or none and `Site` exactly one. `Data` takes any
+/// `Team` many, `Spot` one or none, `Site` exactly one and its own `Lair`
+/// (named as a monster's) exactly one. `Data` takes any
 /// value, so what a run holds is written as it is.
 fn catalog_json(holds: bool) -> String {
     let counted = |count: &str| if holds { json!({ "target": "Note", "holds": count }) } else { json!({ "target": "Note" }) };
@@ -28,7 +29,7 @@ fn catalog_json(holds: bool) -> String {
                         "Nick": { "kind": "maybeAbsent", "of": "text" },
                         "Spare": { "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "Keeper" } } }
                     },
-                    "edges": { "Team": { "target": "Note" }, "Spot": counted("oneOrZero"), "Site": counted("one"), "Any": { "target": "Note", "polymorphic": true, "holds": "one" } }
+                    "edges": { "Team": { "target": "Note" }, "Spot": counted("oneOrZero"), "Site": counted("one"), "Any": { "target": "Note", "polymorphic": true, "holds": "one" }, "Lair": counted("one") }
                 },
                 "Keeper": { "properties": {
                     "Owner": "text", "Pet": { "kind": "maybeAbsent", "of": "text" }, "Items": { "kind": "list", "of": "text" },
@@ -273,7 +274,7 @@ fn failed_off(from: &str, id: &str, edge: &str, n: usize) -> Result<Json, String
 }
 
 fn count_failure(from: &str, id: &str, edge: &str, n: usize) -> String {
-    let one = edge == "Den" || edge == "Site";
+    let one = edge == "Den" || edge == "Site" || (from, edge) == ("Note", "Lair");
     let held = if one { "exactly one record" } else { "one record or none" };
     match n {
         0 => format!("'{from}-[:{edge}]->' answered no record for the {from} '{id}' in module 'world', and the module declares the edge holds {held}. The module declares the edge is never empty, so its declaration or its data is wrong."),
@@ -917,10 +918,12 @@ fn parked_and_resumed_in(lines: &str, world: World, after: Answers) -> Result<Js
 
 /// A module that answers a record of a type other than its edge's target
 /// (`Den` lands on a `Note`; this world says the note is a `Monster`): the
-/// hop past it is not held to `Site`'s count (a Monster declares no Site),
-/// but the walk is still read as one record, as the checker types it from
-/// the catalog. Two records reached fail the run (none is dropped), and so
-/// does none (it is not read as absent where the type says it is there).
+/// hop past it is held to `Site`'s count off a Note, the type the checker
+/// reads the record as (a Monster declares no Site), and the walk is read as
+/// one record. Two records answered fail the run at that hop (none is
+/// dropped), and so does none (it is not read as absent where the type says
+/// it is there). Before, the hop went uncounted and the walk as a whole
+/// failed (`reached`), naming the stamp.
 #[test]
 fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
     let lines = "  v = monster-[:Den]->-[:Site]->.Title\n";
@@ -929,23 +932,14 @@ fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
         let world = World { answers: Answers::each(&[("Den", 1), ("Site", n)]), answered_as: Some("Monster"), ..World::new(Answers::each(&[("Den", 1), ("Site", n)])) };
         written_by(&source(lines), world, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null))
     };
-    let reached = "'Monster-[:Den]->-[:Site]->' reached 2 records for the Monster 'm1' in module 'world', and the module declares each edge along it holds at most one record. The module's declaration or its data is wrong: a walk read as one record cannot hold many.";
-    let none = "'Monster-[:Den]->-[:Site]->' reached no record for the Monster 'm1' in module 'world', and the module declares each edge along it holds exactly one record. The module declares those edges are never empty, so its declaration or its data is wrong.";
-    assert_eq!([0, 1, 2].map(|n| ran(n, lines)), [Err(none.to_string()), ok(json!("A")), Err(reached.to_string())]);
+    let off = |n: usize| failed_off("Note", "note-A", "Site", n);
+    assert_eq!([0, 1, 2].map(|n| ran(n, lines)), [off(0), ok(json!("A")), off(2)]);
     // The records themselves, read as one record.
     let records = "  s = monster-[:Den]->-[:Site]->\n  v = s.Title\n";
     assert_eq!(typed(records).as_deref(), Some("text"));
-    assert_eq!(ran(2, records), Err(reached.to_string()));
-    // A name bound to the record `Den` reached, walked on: the checker
-    // types the record by its edge's target (a Note), so the walk off it is
-    // counted by a Note's `Site`, one record, whatever the module stamped
-    // the record (before: counted by the stamp, a Monster's, which has no
-    // `Site`, so read as many: a list where the checker typed text).
-    let off = |n: usize| {
-        let reached = "'Monster-[:Site]->' reached {n} records for the Monster 'note-A' in module 'world', and the module declares each edge along it holds at most one record. The module's declaration or its data is wrong: a walk read as one record cannot hold many.";
-        let none = "'Monster-[:Site]->' reached no record for the Monster 'note-A' in module 'world', and the module declares each edge along it holds exactly one record. The module declares those edges are never empty, so its declaration or its data is wrong.";
-        Err(if n == 0 { none.to_string() } else { reached.replace("{n}", &n.to_string()) })
-    };
+    assert_eq!(ran(2, records), off(2));
+    // A name bound to the record `Den` reached, walked on: counted by a
+    // Note's `Site`, one record, whatever the module stamped the record.
     for bound in ["  d = monster-[:Den]->\n  v = d-[:Site]->.Title\n", "  d = monster-[:Den]->\n  await sleep(1h)\n  v = d-[:Site]->.Title\n"] {
         assert_eq!(typed(bound).as_deref(), Some("text"), "{bound}");
     }
@@ -955,6 +949,28 @@ fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
     let waited = "  d = monster-[:Den]->\n  await sleep(1h)\n  v = d-[:Site]->.Title\n";
     let resumed = |n: usize| parked_and_resumed_in(waited, World { answered_as: Some("Monster"), ..World::new(Answers::all(1)) }, Answers::each(&[("Site", n)]));
     assert_eq!([0, 1, 2].map(resumed), [off(0), ok(json!("A")), off(2)]);
+}
+
+/// A hop off a record a walk reached is held to the count of the edge its
+/// LANDING type declares, as the checker types the hop, whatever type the
+/// module stamped the record: a stamp that lacks the edge (a Monster has no
+/// `Site`) no longer leaves the hop uncounted, and a stamp with an edge of
+/// the same name (a Monster's `Lair` holds many, a Note's one) is not the
+/// one consulted. The failure names the landing type.
+#[test]
+fn a_hop_off_a_walked_record_is_counted_by_its_landing_type_not_its_stamp() {
+    let stamped = |edge: &'static str, n: usize| World { answered_as: Some("Monster"), ..World::new(Answers::each(&[("Den", 1), (edge, n)])) };
+    let ran = |lines: &str, world: World| written_by(&source(lines), world, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null));
+    for edge in ["Site", "Lair"] {
+        for lines in [format!("  d = monster-[:Den]->\n  v = d-[:{edge}]->.Title\n"), format!("  v = monster-[:Den]->-[:{edge}]->.Title\n")] {
+            assert_eq!(typed(&lines).as_deref(), Some("text"), "{lines}");
+            assert_eq!([0, 1, 2].map(|n| ran(&lines, stamped(edge, n))), [failed_off("Note", "note-A", edge, 0), ok(json!("A")), failed_off("Note", "note-A", edge, 2)], "{lines}");
+        }
+    }
+    // The records themselves, counted by the same edge.
+    let counted = "  d = monster-[:Den]->\n  v = count(d-[:Lair]->)\n";
+    assert_eq!(typed(counted).as_deref(), Some("number"));
+    assert_eq!(ran(counted, stamped("Lair", 2)), failed_off("Note", "note-A", "Lair", 2));
 }
 
 /// A run parked under a pin of an older compatibility key is refused at the

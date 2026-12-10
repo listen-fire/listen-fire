@@ -12,9 +12,10 @@
 use movement_parser::catalog::types::{EdgeHolds, InstanceSchema};
 use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, TraversalStep};
 
+use crate::bindings::Landed;
 use crate::js::Js;
 use crate::run::Failure;
-use crate::traverse::{Read, record_id, surface_type};
+use crate::traverse::{Read, record_id};
 
 /// How many records a walk holds off the one record it starts at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,13 +73,16 @@ pub(crate) fn landing_of(schema: Option<&InstanceSchema>, from: Option<&str>, st
     Some(edge.target.clone())
 }
 
-/// A hop's fetch off `start` (read through `read`) answered `answered`
-/// records (before the hop's WHERE): more than one on an edge that holds
-/// one, or none on one that holds exactly one and whose hop neither filters
-/// nor limits, fails the run. A pushed LIMIT the module honours may hide a
-/// record past it: the author asked for no more.
-pub(crate) fn enforce(start: &Js, read: &Read, step: &EdgeStep, answered: usize) -> Result<(), Failure> {
-    let from = surface_type(start, read);
+/// A hop's fetch off `start` answered `answered` records (before the hop's
+/// WHERE): more than one on an edge that holds one, or none on one that
+/// holds exactly one and whose hop neither filters nor limits, fails the
+/// run. The edge is the one declared on the type `start` is read as (its
+/// landing type where a walk reached it, as the checker types it; else its
+/// stamp). A pushed LIMIT the module honours may hide a record past it: the
+/// author asked for no more.
+pub(crate) fn enforce(start: &Landed, step: &EdgeStep, answered: usize) -> Result<(), Failure> {
+    let read = &start.read;
+    let from = start.read_as();
     let Some((declared, _)) = declared(read.graph.schema.as_ref(), from.as_deref(), step) else { return Ok(()) };
     let narrowed = step.expression_filter.is_some() || step.cardinality.as_ref().is_some_and(|c| c.limit.is_some());
     let none = answered == 0 && declared == EdgeHolds::One && !narrowed;
@@ -87,7 +91,7 @@ pub(crate) fn enforce(start: &Js, read: &Read, step: &EdgeStep, answered: usize)
     }
     let from = from.unwrap_or_default();
     let walk = format!("'{from}-[:{edge}]->'", edge = step.edge_type_id);
-    let off = off_the_record(&from, start, read);
+    let off = off_the_record(&from, &start.position(), read);
     let message = if none {
         format!("{walk} answered no record {off}, and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong.")
     } else {
@@ -100,13 +104,14 @@ pub(crate) fn enforce(start: &Js, read: &Read, step: &EdgeStep, answered: usize)
     Err(Failure::engine("MOVENG_RUNTIME", message))
 }
 
-/// A walk read as one record (every hop's edge holds one, off the start's
-/// type as the catalog names each landing) reached `reached` records off
-/// `start`: two or more, or none where every edge holds exactly one. A
-/// hop's own check did not see it (an answered record carried a type other
-/// than its edge's target), and the walk cannot be read as its type says.
-pub(crate) fn reached(start: &Js, read: &Read, steps: &[TraversalStep], reached: usize) -> Failure {
-    let from = surface_type(start, read).unwrap_or_default();
+/// A walk read as one record (every hop's edge holds one, off the type
+/// `start` is read as, as the catalog names each landing) reached `reached`
+/// records off `start`: two or more, or none where every edge holds exactly
+/// one. A hop's own check did not see it, and the walk cannot be read as its
+/// type says.
+pub(crate) fn reached(start: &Landed, steps: &[TraversalStep], reached: usize) -> Failure {
+    let read = &start.read;
+    let from = start.read_as().unwrap_or_default();
     let hops: String = steps
         .iter()
         .map(|step| match step {
@@ -114,7 +119,7 @@ pub(crate) fn reached(start: &Js, read: &Read, steps: &[TraversalStep], reached:
             _ => "-[…]->".to_string(),
         })
         .collect();
-    let off = off_the_record(&from, start, read);
+    let off = off_the_record(&from, &start.position(), read);
     let message = if reached == 0 {
         format!("'{from}{hops}' reached no record {off}, and the module declares each edge along it holds exactly one record. The module declares those edges are never empty, so its declaration or its data is wrong.")
     } else {
