@@ -218,28 +218,18 @@ pub fn free_param(written: &str, bound: &dyn Fn(&str) -> bool) -> Option<&'stati
 
 /// What a message says of one value a function named for its type cannot
 /// take (the retired `Text.from` of it): what it is, and for a value the
-/// checker cannot type, the text of each type it may hold
-/// (`table::as_text`), written over `value` as the author wrote it where it
-/// can be quoted.
+/// checker cannot type, its text written by interpolation over `value` as
+/// the author wrote it where it can be quoted. Each function named for a
+/// type refuses such a value (`stdlib::Untyped::Refused`), so none is
+/// printed over it.
 pub fn value_explained(one: &OneValue, value: Option<&str>) -> String {
-    use movement_parser::surface::table::as_text;
     match one {
         OneValue::Json => format!("this is a JSON value: it is {JSON_SHAPELESS}, so it must be given a type before a function can read it"),
         OneValue::Untyped => {
-            let what = "the checker does not know what this value is";
-            let each: Vec<String> = [MemberType::Number, MemberType::Boolean, MemberType::Date, MemberType::Datetime]
-                .into_iter()
-                .map(|of| as_text(of).now)
-                .map(|now| match value {
-                    Some(value) => format!("`{}`", now.over(value)),
-                    None => now.named(),
-                })
-                .collect();
-            let (last, rest) = each.split_last().expect("four types");
-            let named = format!("{} or {last}", rest.join(", "));
-            match value.filter(|v| !v.contains('"')) {
-                Some(value) => format!("{what}: write {named} for what it holds, or `\"${{{value}}}\"`, which writes an absent value as empty text"),
-                None => format!("{what}: write it with {named} for what it holds"),
+            let what = "the checker does not know what this value is: read it into its type first, or write";
+            match value {
+                Some(value) => format!("{what} `\"${{{value}}}\"`, which writes an absent value as empty text"),
+                None => format!("{what} it with interpolation (`\"${{…}}\"`), which writes an absent value as empty text"),
             }
         }
         other => format!("this is {}", other.described()),
@@ -359,7 +349,7 @@ pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, over_
 
 /// The function that reads one value as `takes`, answering absent where it
 /// does not read as one; `None` for text, which every value is written out as.
-fn parse_of(takes: MemberType) -> Option<&'static str> {
+pub fn parse_of(takes: MemberType) -> Option<&'static str> {
     match takes {
         MemberType::Number => Some("Number.parse"),
         MemberType::Date => Some("Date.parse"),

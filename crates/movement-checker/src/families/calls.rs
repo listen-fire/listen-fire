@@ -131,7 +131,8 @@ fn refuse_closure_operands(typing: &mut Typing, builtin: &Builtin, whole: &Expre
 
 /// `checkBuiltinArgs`: each argument a value of the kind its parameter
 /// takes. A record or a json value is the rule every value-reading site
-/// shares; an argument nobody can type stays silent.
+/// shares; an argument nobody can type stays silent here, and the typed
+/// rewrite refuses it where its parameter does (`Param::untyped`).
 fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>], exprs: &[Expression]) {
     for (index, ty) in args.iter().enumerate() {
         let Some(param) = builtin.param_at(index) else { continue };

@@ -1749,15 +1749,17 @@ fn text_from_of_what_has_no_text_of_its_own_is_said_with_no_fix() {
     // A JSON value gets no conversion: the opaque value rule refuses it, as
     // it does for every function, and no retirement is said of it.
     assert_eq!(codes("  s = Text.from(j)"), vec!["MOV_JSON_OPAQUE"]);
-    // `ai`'s answer has no type: the text of each type it may hold.
+    // `ai`'s answer has no type: each function named for a type refuses
+    // it (tests/untyped_refused.rs), so none is printed over it; its text
+    // is written by interpolation, which checks clean.
     let body = "  w = ai(\"a word\")\n  s = Text.from(w)";
     let d = refused(body);
     assert!(d.fix.is_none());
     assert_eq!(
         d.message,
-        format!("{replaced}, and the checker does not know what this value is: write `Number.toText(w)`, `Boolean.toText(w)`, `Date.format(w, \"YYYY-MM-DD\")` or `DateTime.toIso(w)` for what it holds, or `\"${{w}}\"`, which writes an absent value as empty text")
+        format!("{replaced}, and the checker does not know what this value is: read it into its type first, or write `\"${{w}}\"`, which writes an absent value as empty text")
     );
-    assert_eq!(printed_calls_check_clean(&d.message, "  w = ai(\"a word\")\n"), 5);
+    assert_eq!(errors("  w = ai(\"a word\")\n  s = \"${w}\""), vec![]);
 }
 
 #[test]
@@ -1771,10 +1773,15 @@ fn file_from_and_fail_take_text() {
         "  s = Number.smallest(xs) ?? fail(\"${n} none\")",
         "  if (n > 1) {\n    fail(\"no\")\n  }",
         "  if (n > 1) {\n    fail(t)\n  }",
-        "  w = ai(\"a word\")\n  if (n > 1) {\n    fail(w)\n  }",
-        "  w = ai(\"a word\")\n  f = File.from(w, \"text\")",
     ] {
         assert_eq!(errors(body), vec![], "{body}");
+    }
+    // A value the checker cannot type is refused, with no fix
+    // (tests/untyped_refused.rs).
+    for body in ["  w = ai(\"a word\")\n  if (n > 1) {\n    fail(w)\n  }", "  w = ai(\"a word\")\n  f = File.from(w, \"text\")"] {
+        let found = told(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert!(found[0].code == "MOV_BUILTIN_ARG_TYPE" && found[0].fix.is_none() && found[0].message.contains("the checker cannot tell what this is"), "{body}: {}", found[0].message);
     }
     for (before, after, message, safe) in [
         ("  f = File.from(2, \"text\")", "  f = File.from(Number.toText(2), \"text\")", "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(2), \"text\")`", true),

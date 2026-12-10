@@ -606,8 +606,23 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
     // The whole call is printed only where every argument can be quoted.
     let quoted = args.iter().all(|a| quotable(&a.value, src).is_some());
     let mut found = Vec::new();
+    // Each argument the checker cannot type handed to a parameter that
+    // refuses one; a list's members are the join's to judge (`joined_as_text`).
+    let untyped: Vec<usize> = (0..args.len())
+        .filter(|&index| {
+            function.param_at(index).is_some_and(|p| p.untyped == crate::types::stdlib::Untyped::Refused && p.respelled != Respelled::TextMembers)
+                && read(&args[index].value, Reading::One, kind_of) == Some(ValueKind::One(OneValue::Untyped))
+        })
+        .collect();
+    for &index in &untyped {
+        let call = TakesCall { src, at: *at, callee: callee.at(), args, index, quoted, callee_said: &callee_said, where_: None };
+        found.push(untyped_value(function, &call, &untyped));
+    }
     for (index, arg) in args.iter().enumerate() {
         let Some(p) = function.param_at(index) else { continue };
+        if untyped.contains(&index) {
+            continue;
+        }
         let arg = &arg.value;
         let (one, taken) = match p.respelled {
             Respelled::No | Respelled::List | Respelled::Retired => continue,
@@ -634,9 +649,9 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
                 }
                 continue;
             }
-            Respelled::NotText { joined_by } => (one_of(arg, kind_of), Taken { callee: &callee_said, takes: "text", argument: None, joined_by, param, row: None }),
+            Respelled::NotText { joined_by } => (one_of(arg, kind_of), Taken { callee: &callee_said, of: MemberType::Text, argument: None, joined_by, param, row: None, value: None }),
             Respelled::TextPart { joined_by } => match read(arg, Reading::TextPart, kind_of) {
-                Some(ValueKind::One(one)) => (one, Taken { callee: &callee_said, takes: "text", argument: Some(index + 1), joined_by, param, row: None }),
+                Some(ValueKind::One(one)) => (one, Taken { callee: &callee_said, of: MemberType::Text, argument: Some(index + 1), joined_by, param, row: None, value: None }),
                 _ => continue,
             },
         };
@@ -787,6 +802,50 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
     refuse(message, Some(TypedFix { at: At { start, end: start }, text: before, also: vec![movement_parser::surface::Edit { at: At { start: end, end }, text: after }], safe }))
 }
 
+/// A value the checker cannot type handed to a parameter that refuses one
+/// (`Param::untyped`): one diagnostic at the argument, no fix (what it
+/// holds is known only at run time), the message `not_taken`'s. The call it
+/// prints reads every such argument of the call (`untyped`) first, so it
+/// checks clean.
+fn untyped_value(function: &crate::types::stdlib::Builtin, call: &TakesCall<'_>, untyped: &[usize]) -> TypedSpelling {
+    let (src, at) = (call.src, call.at);
+    let of = |index: usize| function.param_at(index).and_then(|p| p.ty.one()).expect("a parameter that refuses an untyped value takes one type");
+    let param = function.param_at(call.index).expect("a parameter that refuses an untyped value");
+    let refusing = function.params.iter().filter(|p| p.untyped == crate::types::stdlib::Untyped::Refused).count();
+    let several = param.arity == crate::types::stdlib::Arity::Rest || refusing > 1;
+    let value = quotable(&call.args[call.index].value, src);
+    let taken = Taken { callee: call.callee_said, of: of(call.index), argument: several.then_some(call.index + 1), joined_by: "", param: None, row: None, value: value.as_deref() };
+    let around = |index: usize, before: &str, after: &str| -> Option<[(At, String); 2]> {
+        let start = argument_start(src, (call.callee, at), call.args, index)?;
+        let end = call.args[index].value.at().end;
+        Some([(At { start, end: start }, before.to_string()), (At { start: end, end }, after.to_string())])
+    };
+    let whole = |before: &str, after: &str| {
+        if !call.quoted {
+            return None;
+        }
+        let mut edits = Vec::new();
+        for &index in untyped {
+            let (before, after) = if index == call.index { (before.to_string(), after.to_string()) } else { untyped_read(of(index))? };
+            edits.extend(around(index, &before, &after)?);
+        }
+        Some(edited(src, at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()))
+    };
+    let (message, _) = not_taken(&taken, &OneValue::Untyped, &whole);
+    TypedSpelling { found: Found::Misuse, at, message, fix: None, replaces_arity_of: None }
+}
+
+/// What reads a value the checker cannot type as `of`, written around it:
+/// its parse function, or for text interpolation, which writes any plain
+/// value. `None` for a boolean, which no function reads a value as.
+fn untyped_read(of: MemberType) -> Option<(String, String)> {
+    match (crate::families::members::parse_of(of), of) {
+        (Some(parse), _) => Some((format!("{parse}("), ")".to_string())),
+        (None, MemberType::Boolean) => None,
+        (None, _) => Some(("\"${".to_string(), "}\"".to_string())),
+    }
+}
+
 /// What a function that reads its one value as one type
 /// (`Builtin::converts_to`) says of a value of another type: its successor
 /// in the row of what it reads (`table::as_type`), or what the call did
@@ -862,11 +921,12 @@ fn taken_value(function: &crate::types::stdlib::Builtin, row: &movement_parser::
     let several = function.params.iter().filter(|p| p.respelled == crate::types::stdlib::Respelled::Takes).count() > 1;
     let taken = Taken {
         callee: call.callee_said,
-        takes: crate::types::stdlib::describe_param_type(param.ty),
+        of: param.ty.one().expect("a parameter that takes one type"),
         argument: several.then_some(call.index + 1),
         joined_by: "",
         param: None,
         row: Some(row),
+        value: None,
     };
     let start = argument_start(src, (call.callee, at), call.args, call.index);
     let rename = row.callee.map(|callee| (call.callee, movement_parser::surface::table::spell(callee)));
@@ -1059,7 +1119,8 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
 /// can be written).
 pub struct Taken<'t> {
     pub callee: &'t str,
-    pub takes: &'t str,
+    /// The one type it takes.
+    pub of: MemberType,
     pub argument: Option<usize>,
     pub joined_by: &'t str,
     pub param: Option<&'static str>,
@@ -1067,6 +1128,9 @@ pub struct Taken<'t> {
     /// row that says what a value of another type is written as. Where it
     /// takes text, none: each type's own text says it (`table::as_text`).
     pub row: Option<&'t movement_parser::surface::table::Takes>,
+    /// The value as written, where it can be quoted: what a remedy written
+    /// in place of the whole call holds (`Boolean.toText`'s).
+    pub value: Option<&'t str>,
 }
 
 /// What a message says of a value handed to a parameter that takes one type,
@@ -1079,10 +1143,12 @@ pub struct Taken<'t> {
 /// joined by `taken.joined_by` (its members written as text first), a record
 /// written out with `Json.stringify`.
 pub fn not_taken(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -> Option<String>) -> (String, Option<(String, String, bool)>) {
-    let (callee, joined_by, takes) = (taken.callee, taken.joined_by, taken.takes);
-    let refused = match taken.argument {
-        None => format!("{callee} takes {takes}, and this is {}", one.described()),
-        Some(n) => format!("{callee} takes {takes} in every argument, and argument {n} is {}", one.described()),
+    let (callee, joined_by, takes) = (taken.callee, taken.joined_by, taken.of.one());
+    let refused = match (taken.argument, one) {
+        (None, OneValue::Untyped) => format!("{callee} takes {takes}, and the checker cannot tell what this is"),
+        (Some(n), OneValue::Untyped) => format!("{callee} takes {takes} in every argument, and the checker cannot tell what argument {n} is"),
+        (None, _) => format!("{callee} takes {takes}, and this is {}", one.described()),
+        (Some(n), _) => format!("{callee} takes {takes} in every argument, and argument {n} is {}", one.described()),
     };
     let remedy = |what: &str, around: Option<(String, String)>| match around.and_then(|(before, after)| whole(&before, &after)) {
         Some(call) => format!("{refused}: {what} — `{call}`"),
@@ -1139,7 +1205,32 @@ pub fn not_taken(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -
             let stringify = movement_parser::surface::table::spell("TEXT.SERIALISE");
             (format!("{refused}: write out the fields it should hold first, with `{stringify}` of a dict of them"), None)
         }
-        OneValue::Other(_) | OneValue::Json | OneValue::Nothing | OneValue::Untyped => (refused, None),
+        // Read into the type first; text is written out by interpolation,
+        // which every plain value is. No function reads a value as a
+        // boolean: its text is written in place of the call. Never a fix:
+        // what the value holds is known only at run time.
+        OneValue::Untyped => {
+            let interpolated = "which writes an absent value as empty text";
+            let said = match (untyped_read(taken.of), crate::families::members::parse_of(taken.of)) {
+                (Some((before, after)), Some(parse)) => match whole(&before, &after) {
+                    Some(call) => format!("{refused}: read it first — `{call}`"),
+                    None => format!("{refused}: read it first, with `{parse}`"),
+                },
+                (Some((before, after)), None) => match whole(&before, &after) {
+                    Some(call) => format!("{refused}: write it as text first — `{call}`, {interpolated}"),
+                    None => format!("{refused}: write it as text first, with interpolation (`\"${{…}}\"`), {interpolated}"),
+                },
+                (None, _) => {
+                    let instead = "no function reads a value as a boolean, so write its text with interpolation in place of the call";
+                    match taken.value {
+                        Some(value) => format!("{refused}: {instead} — `\"${{{value}}}\"`, {interpolated}"),
+                        None => format!("{refused}: {instead} (`\"${{…}}\"`), {interpolated}"),
+                    }
+                }
+            };
+            (said, None)
+        }
+        OneValue::Other(_) | OneValue::Json | OneValue::Nothing => (refused, None),
     }
 }
 

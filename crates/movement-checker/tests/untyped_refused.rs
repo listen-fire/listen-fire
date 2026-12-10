@@ -74,3 +74,209 @@ fn which_values_the_checker_cannot_type() {
     let found = check_source(&source, &CatalogSnapshot::load(&catalog).unwrap(), options()).unwrap();
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_PLUGIN_OUTPUT_UNDECLARED"]);
 }
+
+fn errors(source: &str) -> Vec<Diagnostic> {
+    told(source).into_iter().filter(|d| d.severity.is_none()).collect()
+}
+
+const UNTYPED: &str = "  w = ai(\"x\")\n";
+const ABSENT: &str = "which writes an absent value as empty text";
+
+/// Each function of the scope given a value the checker cannot type: one
+/// diagnostic, the code a wrong typed argument of it draws, its message
+/// exact, no fix, and the call it prints substituted and clean.
+#[test]
+fn each_narrowed_function_refuses_a_value_the_checker_cannot_type() {
+    for (call, message) in [
+        ("Number.toText(w)", "Number.toText takes a number, and the checker cannot tell what this is: read it first — `Number.toText(Number.parse(w))`".to_string()),
+        ("DateTime.toDate(w)", "DateTime.toDate takes a date and time, and the checker cannot tell what this is: read it first — `DateTime.toDate(DateTime.parse(w))`".to_string()),
+        ("DateTime.format(w, \"YYYY\")", "DateTime.format takes a date and time, and the checker cannot tell what this is: read it first — `DateTime.format(DateTime.parse(w), \"YYYY\")`".to_string()),
+        ("Text.concat(\"Total: \", w)", format!("Text.concat takes text in every argument, and the checker cannot tell what argument 2 is: write it as text first — `Text.concat(\"Total: \", \"${{w}}\")`, {ABSENT}")),
+        ("File.from(w, \"text\")", format!("File.from takes text, and the checker cannot tell what this is: write it as text first — `File.from(\"${{w}}\", \"text\")`, {ABSENT}")),
+        ("Number.smallest(xs) ?? fail(w)", format!("fail takes text, and the checker cannot tell what this is: write it as text first — `fail(\"${{w}}\")`, {ABSENT}")),
+        ("Date.addDays(w, 1)", "Date.addDays takes a date, and the checker cannot tell what this is: read it first — `Date.addDays(Date.parse(w), 1)`".to_string()),
+        ("Date.daysBetween(w, @current_date)", "Date.daysBetween takes a date in every argument, and the checker cannot tell what argument 1 is: read it first — `Date.daysBetween(Date.parse(w), @current_date)`".to_string()),
+        ("Date.daysBetween(@current_date, w)", "Date.daysBetween takes a date in every argument, and the checker cannot tell what argument 2 is: read it first — `Date.daysBetween(@current_date, Date.parse(w))`".to_string()),
+        ("Date.format(w, \"D\")", "Date.format takes a date, and the checker cannot tell what this is: read it first — `Date.format(Date.parse(w), \"D\")`".to_string()),
+        ("DateTime.at(w, \"07:00\", \"UTC\")", "DateTime.at takes a date, and the checker cannot tell what this is: read it first — `DateTime.at(Date.parse(w), \"07:00\", \"UTC\")`".to_string()),
+        ("DateTime.toIso(w)", "DateTime.toIso takes a date and time, and the checker cannot tell what this is: read it first — `DateTime.toIso(DateTime.parse(w))`".to_string()),
+    ] {
+        let found = errors(&slot(&format!("{UNTYPED}  s = {call}")));
+        assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_BUILTIN_ARG_TYPE", message.as_str())], "{call}");
+        assert!(found[0].fix.is_none(), "{call}");
+        assert_eq!(printed_calls_check_clean(&message, UNTYPED, "w"), 1, "{call}");
+    }
+    // No function reads a value as a boolean: the text is written in place
+    // of the call, and that text, substituted for the call, checks clean.
+    let found = errors(&slot(&format!("{UNTYPED}  s = Boolean.toText(w)")));
+    let message = format!("Boolean.toText takes a boolean, and the checker cannot tell what this is: no function reads a value as a boolean, so write its text with interpolation in place of the call — `\"${{w}}\"`, {ABSENT}");
+    assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_BUILTIN_ARG_TYPE", message.as_str())]);
+    assert!(found[0].fix.is_none());
+    let printed = message.split('`').nth(1).unwrap();
+    assert_eq!(errors(&slot(&format!("{UNTYPED}  s = {printed}"))), vec![], "{printed}");
+    // The fail statement too.
+    let found = errors(&slot(&format!("{UNTYPED}  if (n > 1) {{\n    fail(w)\n  }}")));
+    assert_eq!(found.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), [format!("fail takes text, and the checker cannot tell what this is: write it as text first — `fail(\"${{w}}\")`, {ABSENT}").as_str()]);
+    assert!(found[0].fix.is_none());
+    assert_eq!(errors(&slot(&format!("{UNTYPED}  if (n > 1) {{\n    fail(\"${{w}}\")\n  }}"))), vec![]);
+    // `Text.join`'s list is the member rule's, as before: refused, once, no fix.
+    let found = errors(&slot(&format!("{UNTYPED}  s = Text.join(w, \", \")")));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, "Text.join takes a list of text, and the checker does not know what this list's members are: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text; it is not for records or lists — `Text.join(map(w, (x) => \"${x}\"), \", \")`");
+    assert!(found[0].fix.is_none());
+    assert_eq!(printed_calls_check_clean(&found[0].message, UNTYPED, "w"), 1);
+}
+
+/// Every untyped shape of the facts above is refused alike; a JSON value
+/// keeps its one diagnostic, the opaque value rule's.
+#[test]
+fn every_untyped_shape_is_refused_and_json_keeps_its_rule() {
+    for body in [
+        "  w = ai(\"x\")",
+        "  w = j.a",
+        "  v = ai(\"x\")\n  w = first(v)",
+        "  v = ai(\"x\")\n  w = v ?? 1",
+        "  v = ai(\"x\")\n  w = n > 1 ? v : t",
+        "  d = { a: ai(\"x\") }\n  w = d.a",
+        "  w = null",
+    ] {
+        let found = errors(&slot(&format!("{body}\n  s = Date.addDays(w, 1)")));
+        assert_eq!(found.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["Date.addDays takes a date, and the checker cannot tell what this is: read it first — `Date.addDays(Date.parse(w), 1)`"], "{body}");
+    }
+    for body in ["  w = j", "  w = j[0]", "  w = first(j)"] {
+        for call in ["Number.toText(w)", "Boolean.toText(w)", "Text.concat(\"a\", w)", "File.from(w, \"text\")", "Date.addDays(w, 1)", "DateTime.toIso(w)"] {
+            assert_eq!(codes(&slot(&format!("{body}\n  s = {call}"))), ["MOV_JSON_OPAQUE"], "{body} {call}");
+        }
+    }
+    // The literal `null` is never present: absent in, absent out, as before.
+    assert_eq!(errors(&slot("  s = Number.toText(null)")), vec![]);
+    assert_eq!(errors(&slot("  s = Text.concat(\"a\", null)")), vec![]);
+}
+
+/// What is not refused: the parse functions, a function outside the scope,
+/// interpolation (Text.concat lowers to its tree, and only the written call
+/// is refused), a value of a known type that may be absent, and a closure's
+/// parameter the checker typed from its list's members.
+#[test]
+fn what_takes_a_value_the_checker_cannot_type() {
+    for call in [
+        "Number.parse(w)",
+        "Date.parse(w)",
+        "DateTime.parse(w)",
+        "Text.lower(w)",
+        "Text.slug(w)",
+        "\"Total: ${w}\"",
+        "\"${w}\"",
+        "Text.concat(\"a\", \"${w}\")",
+        "Number.sum(map(w, (x) => coalesce(Number.parse(x), 0)))",
+        "Text.join(map(w, (x) => \"${x}\"), \", \")",
+        "Date.addDays(Date.parse(w), 1) ?? @current_date",
+        // The argument that is not the narrowed parameter.
+        "Date.addDays(@current_date, w)",
+        "DateTime.format(DateTime.parse(w), \"YYYY\") ?? \"\"",
+        "Date.format(@current_date, \"D\")",
+    ] {
+        assert_eq!(errors(&slot(&format!("{UNTYPED}  s = {call}"))), vec![], "{call}");
+    }
+    for body in [
+        "  s = Number.toText(Number.smallest(xs)) ?? \"\"",
+        "  s = Number.toText(first(xs)) ?? \"\"",
+        "  s = map(xs, (x) => Number.toText(x))",
+        "  s = Text.join(map(xs, (x) => Number.toText(x)), \", \")",
+        "  s = map(ys, (y) => Text.concat(y, \"!\"))",
+        "  s = Date.addDays(Date.parse(t), 1)",
+    ] {
+        assert_eq!(errors(&slot(body)), vec![], "{body}");
+    }
+}
+
+/// One diagnostic an argument, wherever the call is written; each argument
+/// refused on its own, and the call each prints reads every one of them.
+#[test]
+fn one_diagnostic_an_argument_wherever_a_call_is_written() {
+    for body in [
+        "  s = Text.lower(Number.toText(w))",
+        "  s = map(xs, (x) => Number.toText(w))",
+        "  s = n > 1 ? Number.toText(w) : \"\"",
+        "  s = Number.toText(w) ?? \"\"",
+        "  s = [Number.toText(w), \"a\"]",
+        "  s = Number.toText(\n    w\n  )",
+        "  if (Number.toText(w) == \"1\") {\n    x = 1\n  }",
+    ] {
+        let found = errors(&slot(&format!("{UNTYPED}{body}")));
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert!(found[0].message.starts_with("Number.toText takes a number, and the checker cannot tell what this is"), "{body}");
+        assert!(found[0].fix.is_none());
+    }
+    // A closure's parameter over an untyped list is untyped itself.
+    let found = errors(&slot(&format!("{UNTYPED}  s = map(w, (x) => Number.toText(x))")));
+    assert_eq!(found.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["Number.toText takes a number, and the checker cannot tell what this is: read it first — `Number.toText(Number.parse(x))`"]);
+    // Two untyped arguments: two diagnostics, each printing the call with
+    // both read, which checks clean.
+    for (call, read) in [
+        ("Text.concat(w, w)", "`Text.concat(\"${w}\", \"${w}\")`"),
+        ("Date.daysBetween(w, w)", "`Date.daysBetween(Date.parse(w), Date.parse(w))`"),
+    ] {
+        let found = errors(&slot(&format!("{UNTYPED}  s = {call}")));
+        assert_eq!(found.len(), 2, "{call}: {found:#?}");
+        for d in &found {
+            assert!(d.message.contains(read) && d.fix.is_none(), "{call}: {}", d.message);
+            assert_eq!(printed_calls_check_clean(&d.message, UNTYPED, "w"), 1);
+        }
+    }
+    // A call the check hoists out of the slot is printed as no call.
+    let source = format!("{PRELUDE}function h(t: <text>) {{\n  return ai(t)\n}}\nfunction go(t: <text>) {{\n  s = Number.toText(h(t))\n  f = File.from(h(t), \"text\")\n  b = Boolean.toText(h(t))\n  return 1\n}}\n");
+    let found: Vec<String> = errors(&source).into_iter().map(|d| d.message).collect();
+    assert_eq!(
+        found,
+        [
+            "Number.toText takes a number, and the checker cannot tell what this is: read it first, with `Number.parse`".to_string(),
+            format!("File.from takes text, and the checker cannot tell what this is: write it as text first, with interpolation (`\"${{…}}\"`), {ABSENT}"),
+            format!("Boolean.toText takes a boolean, and the checker cannot tell what this is: no function reads a value as a boolean, so write its text with interpolation in place of the call (`\"${{…}}\"`), {ABSENT}"),
+        ]
+    );
+}
+
+/// Inside walk brackets, in every place a walk is written: one diagnostic.
+#[test]
+fn one_diagnostic_inside_walk_brackets_in_every_place() {
+    for walk in [
+        "co-[o:Orders WHERE o.Close == Date.addDays(ai(\"x\"), 1)]->",
+        "co-[o:Orders WHERE o.Note == Text.concat(\"a\", ai(\"x\"))]->",
+        "co-[o:Orders WHERE o.Note == Number.toText(ai(\"x\"))]->",
+    ] {
+        for (place, source) in places(walk) {
+            // A listen's WHERE reads only its hops: `ai` is refused there too.
+            let found: Vec<Diagnostic> = errors(&source).into_iter().filter(|d| d.code != "MOV_LISTEN_IMPURE_WHERE").collect();
+            assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE"], "{place}: {walk}");
+            assert!(found[0].message.contains("the checker cannot tell what") && found[0].fix.is_none(), "{place}: {}", found[0].message);
+        }
+    }
+}
+
+/// The retired calls keep their own rules: `Date.from` and `DateTime.from`
+/// of an untyped value their rewrite under `--all`, which then checks clean
+/// (the parse function takes the value); `Text.from` its message, which
+/// prints no call over the value now that each function named for a type
+/// refuses it.
+#[test]
+fn the_retired_calls_keep_their_rules() {
+    for (call, after) in [("Date.from(w)", "DateTime.toDate(DateTime.parse(w))"), ("DateTime.from(w)", "DateTime.parse(w)")] {
+        let source = slot(&format!("{UNTYPED}  s = {call}"));
+        let found = told(&source);
+        assert_eq!(found.len(), 1, "{call}: {found:#?}");
+        assert_eq!(found[0].code, "MOV_V5_SPELLING");
+        assert!(!is_safe(&found[0]), "{call}");
+        let fixed = applied(&source, &found[0]);
+        assert_eq!(fixed, slot(&format!("{UNTYPED}  s = {after}")));
+        assert_eq!(errors(&fixed), vec![], "{fixed}");
+    }
+    let found = told(&slot(&format!("{UNTYPED}  s = Text.from(w)")));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].message,
+        format!("the retired spelling `Text.from` is replaced by the value itself for text, `Number.toText` for a number, `Boolean.toText` for a boolean, `Date.format(…, \"YYYY-MM-DD\")` for a date or `DateTime.toIso` for a date and time, and the checker does not know what this value is: read it into its type first, or write `\"${{w}}\"`, {ABSENT}")
+    );
+    assert!(found[0].fix.is_none());
+    assert_eq!(errors(&slot(&format!("{UNTYPED}  s = \"${{w}}\""))), vec![]);
+}

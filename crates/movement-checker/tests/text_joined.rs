@@ -130,16 +130,21 @@ fn a_concat_argument_is_written_as_text_by_its_type() {
 }
 
 /// What a concat takes as it is: text, an option, text that may be absent,
-/// a value the checker cannot type (as every function of a scalar takes
-/// one), a call of a conversion.
+/// a call of a conversion. A value the checker cannot type is refused
+/// (tests/untyped_refused.rs); interpolated, it is written as before.
 #[test]
-fn a_concat_of_text_or_an_untyped_value_checks_clean() {
+fn a_concat_of_text_checks_clean_and_an_untyped_value_is_refused() {
+    let found = said("  w = ai(\"a word\")\n  s = Text.concat(\"a\", w)");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, "Text.concat takes text in every argument, and the checker cannot tell what argument 2 is: write it as text first — `Text.concat(\"a\", \"${w}\")`, which writes an absent value as empty text");
+    assert!(found[0].fix.is_none());
     for body in [
         "  s = Text.concat(t, \"a\", t)",
         "  s = Text.concat(\"a\", only(co-[o:Orders]->.Status) ?? \"x\")",
         "  s = Text.concat(\"a\", only(co-[o:Orders]->.Status))",
         "  s = Text.concat(\"a\", Text.regexExtract(t, \"a\"))",
-        "  w = ai(\"a word\")\n  s = Text.concat(\"a\", w)",
+        "  w = ai(\"a word\")\n  s = Text.concat(\"a\", \"${w}\")",
+        "  w = ai(\"a word\")\n  s = \"a${w}\"",
         "  s = Text.concat(\"a\", Number.toText(n), Boolean.toText(flag))",
         "  s = Text.concat(\"a\", \"${n}\")",
     ] {

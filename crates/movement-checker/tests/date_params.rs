@@ -176,8 +176,8 @@ fn a_rewritten_call_goes_on_into_a_fallback_and_into_arithmetic() {
 
 /// Another type is the ordinary refusal of a parameter, with no fix; a JSON
 /// value is the opaque value rule's alone, once; a value the checker cannot
-/// type, and one that may be absent, are taken (a parse function is where
-/// an untyped value is read into a type).
+/// type is refused once an argument, with no fix, and its message reads it
+/// with the parse function first (tests/untyped_refused.rs).
 #[test]
 fn every_type_an_argument_may_be() {
     for (arg, said) in [
@@ -208,14 +208,19 @@ fn every_type_an_argument_may_be() {
         assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_JSON_OPAQUE"], "{call}");
         assert!(found[0].fix.is_none() && !found[0].message.contains(".parse") && !found[0].message.contains("toDate"), "{}", found[0].message);
     }
-    for call in [
-        "Date.addDays(w, 1)",
-        "Date.daysBetween(w, w)",
-        "Date.format(w, \"YYYY\")",
-        "DateTime.at(w, \"07:00\", \"UTC\")",
-        "DateTime.toIso(w)",
+    for (call, refused) in [
+        ("Date.addDays(w, 1)", 1),
+        ("Date.daysBetween(w, w)", 2),
+        ("Date.format(w, \"YYYY\")", 1),
+        ("DateTime.at(w, \"07:00\", \"UTC\")", 1),
+        ("DateTime.toIso(w)", 1),
     ] {
-        assert_eq!(errors(&slot(&format!("  w = ai(\"x\")\n  s = {call}"))), vec![], "{call}");
+        let found = errors(&slot(&format!("  w = ai(\"x\")\n  s = {call}")));
+        assert_eq!(found.len(), refused, "{call}: {found:#?}");
+        for d in &found {
+            assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE", "{call}");
+            assert!(d.message.contains("the checker cannot tell what") && d.fix.is_none(), "{call}: {}", d.message);
+        }
     }
 }
 

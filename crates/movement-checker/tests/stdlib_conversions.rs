@@ -94,15 +94,20 @@ fn a_wrong_type_is_refused_with_the_standard_message() {
 }
 
 /// A JSON value is no plain value, here as everywhere (MOV_JSON_OPAQUE);
-/// a value the checker cannot type at all is accepted.
+/// a field read off one has no type at all, which a parse function takes
+/// and the other four refuse (tests/untyped_refused.rs).
 #[test]
-fn a_json_value_is_opaque_and_an_untyped_one_is_accepted() {
+fn a_json_value_is_opaque_and_an_untyped_one_is_refused_but_parsed() {
     for call in ["Number.toText(j)", "Boolean.toText(j)", "DateTime.parse(j)", "DateTime.toDate(j)", "DateTime.format(j, \"YYYY\")"] {
         assert_eq!(codes(&format!("  v = {call}")), vec!["MOV_JSON_OPAQUE"], "{call}");
     }
-    for call in ["Number.toText(j.n)", "Boolean.toText(j.b)", "DateTime.parse(j.at)", "DateTime.toDate(j.at)", "DateTime.format(j.at, \"YYYY\")"] {
-        assert_eq!(errors(&format!("  v = {call}")), vec![], "{call}");
+    for call in ["Number.toText(j.n)", "Boolean.toText(j.b)", "DateTime.toDate(j.at)", "DateTime.format(j.at, \"YYYY\")"] {
+        let found = errors(&format!("  v = {call}"));
+        assert_eq!(found.len(), 1, "{call}: {found:?}");
+        assert_eq!(found[0].0, "MOV_BUILTIN_ARG_TYPE", "{call}");
+        assert!(found[0].1.contains("and the checker cannot tell what this is"), "{call}: {}", found[0].1);
     }
+    assert_eq!(errors("  v = DateTime.parse(j.at)"), vec![]);
 }
 
 /// Review 4: `Number.toText(lowest) ?? ""` checks clean, as `Text.from(lowest)

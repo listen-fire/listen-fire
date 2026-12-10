@@ -586,7 +586,8 @@ impl<'c> Checker<'c> {
             }
             return;
         }
-        if !crate::families::members::is_written_as_text(&one) {
+        let refused_untyped = one == crate::families::members::OneValue::Untyped && crate::types::stdlib::FAIL.params[0].untyped == crate::types::stdlib::Untyped::Refused;
+        if !refused_untyped && !crate::families::members::is_written_as_text(&one) {
             return;
         }
         let crate::types::stdlib::Respelled::NotText { joined_by } = crate::types::stdlib::FAIL.params[0].respelled else { return };
@@ -597,7 +598,7 @@ impl<'c> Checker<'c> {
         let quoted = movement_parser::expr::parse_expression(raw).is_ok_and(|tree| !crate::families::typed_spelling::calls_retired(&tree));
         let whole = |before: &str, after: &str| quoted.then(|| format!("{callee}({before}{raw}{after})"));
         let param = crate::families::members::free_param(raw, &|name| self.binds(scope, name));
-        let taken = crate::families::typed_spelling::Taken { callee: &callee, takes: "text", argument: None, joined_by, param, row: None };
+        let taken = crate::families::typed_spelling::Taken { callee: &callee, of: movement_parser::surface::table::MemberType::Text, argument: None, joined_by, param, row: None, value: quoted.then_some(raw) };
         let (said, fix) = crate::families::typed_spelling::not_taken(&taken, &one, &whole);
         let at = |loc: movement_parser::ast::Loc| Span { start: loc, end: loc };
         let fix = fix.map(|(before, after, safe)| {

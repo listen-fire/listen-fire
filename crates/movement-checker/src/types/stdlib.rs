@@ -84,6 +84,25 @@ pub struct Param {
     /// that takes it: the argument check says nothing of it, so the call
     /// draws one diagnostic.
     pub respelled: Respelled,
+    /// What it does with a value the checker cannot type.
+    pub untyped: Untyped,
+}
+
+/// What a parameter does with a value the checker cannot type
+/// (`members::OneValue::Untyped`). A function that takes one type refuses
+/// it, with the call that reads it first (`typed_spelling::not_taken`);
+/// a parse function is where such a value is read into a type, so it takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untyped {
+    Taken,
+    Refused,
+}
+
+impl Param {
+    /// The same parameter, refusing a value the checker cannot type.
+    const fn known(self) -> Param {
+        Param { untyped: Untyped::Refused, ..self }
+    }
 }
 
 /// What a parameter leaves to the typed rewrite (families::typed_spelling).
@@ -228,31 +247,32 @@ impl Builtin {
 }
 
 const fn p(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::One, respelled: Respelled::No }
+    Param { name, ty, arity: Arity::One, respelled: Respelled::No, untyped: Untyped::Taken }
 }
 const fn opt(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::Optional, respelled: Respelled::No }
+    Param { name, ty, arity: Arity::Optional, respelled: Respelled::No, untyped: Untyped::Taken }
 }
 const fn rest(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::Rest, respelled: Respelled::No }
+    Param { name, ty, arity: Arity::Rest, respelled: Respelled::No, untyped: Untyped::Taken }
 }
 /// Text whose list is respelled (`Respelled::List`).
 const fn text_not_list(name: &'static str) -> Param {
-    Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::List }
+    Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::List, untyped: Untyped::Taken }
 }
 /// A value read as one type, another type's value respelled
 /// (`Respelled::Converted`).
 const fn converted(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::One, respelled: Respelled::Converted }
+    Param { name, ty, arity: Arity::One, respelled: Respelled::Converted, untyped: Untyped::Taken }
 }
 /// A date or a date and time, any other written as one
-/// (`Respelled::Takes`).
+/// (`Respelled::Takes`), and one the checker cannot type refused.
 const fn taking(name: &'static str, ty: ParamType) -> Param {
-    Param { name, ty, arity: Arity::One, respelled: Respelled::Takes }
+    Param { name, ty, arity: Arity::One, respelled: Respelled::Takes, untyped: Untyped::Refused }
 }
-/// Text, any other value respelled as text (`Respelled::NotText`).
+/// Text, any other value respelled as text (`Respelled::NotText`), and one
+/// the checker cannot type refused.
 const fn text_only(name: &'static str, joined_by: &'static str) -> Param {
-    Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::NotText { joined_by } }
+    Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::NotText { joined_by }, untyped: Untyped::Refused }
 }
 
 use ParamType as T;
@@ -316,7 +336,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("COLLECT", [p("collection", T::Any)], R::Derived, "the members as a list"),
     b!("LLM_AGG", [p("collection", T::Any), opt("instruction", T::Text)], R::Derived, "the members summarised by a model", effects: AI_ROW),
     b!("AI", [p("prompt", T::Text), opt("tier", T::Text)], R::Derived, "a model's answer to a prompt", effects: AI_ROW),
-    b!("CONCAT", [Param { respelled: Respelled::TextPart { joined_by: "\",\"" }, ..rest("parts", T::Text) }], R::Text, "the arguments joined into one text"),
+    b!("CONCAT", [Param { respelled: Respelled::TextPart { joined_by: "\",\"" }, ..rest("parts", T::Text).known() }], R::Text, "the arguments joined into one text"),
     b!("KG_EXISTS", [p("query", T::Text), rest("params", T::Any)], R::Boolean, "RETIRED — whether a knowledge-graph query finds anything", effects: reads(&["the knowledge graph"])),
     b!("KG_VALUE", [p("query", T::Text), rest("params", T::Any)], R::Derived, "RETIRED — a value a knowledge-graph query reads", effects: reads(&["the knowledge graph"])),
     b!("EXTRACT_VALUE", [rest("values", T::Any)], R::Derived, "RETIRED — a scalar extracted by a model", effects: AI_ROW),
@@ -366,11 +386,11 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("NUMBER.LARGEST", [p("list", T::Numbers)], R::MaybeAbsentNumber, "the largest of a list of numbers — NUMBER.LARGEST([3, 1, 2]) is 3; an empty list is absent", family),
     b!("NUMBER.TO_PRECISION", [p("number", T::Number), p("places", T::Number)], R::Number, "a number rounded to a number of decimal places — NUMBER.TO_PRECISION(2.345, 2) is 2.35; a negative number of places rounds to tens, hundreds and so on", family),
     b!("NUMBER.SORT", [p("list", T::Numbers), opt("order", T::Text)], R::Derived, "a list of numbers in order, smallest first, or largest first with { order: \"desc\" }; an absent member goes last. By a function key, the members in the order of the numbers it answers", family),
-    b!("NUMBER.TO_TEXT", [p("number", T::Number)], R::Text, "a number written as text, in its shortest digits — NUMBER.TO_TEXT(1.5) is \"1.5\", NUMBER.TO_TEXT(1e21) is \"1e+21\"; what interpolation writes", family),
-    b!("BOOLEAN.TO_TEXT", [p("boolean", T::Boolean)], R::Text, "a boolean written as text — \"true\" or \"false\"", family),
+    b!("NUMBER.TO_TEXT", [p("number", T::Number).known()], R::Text, "a number written as text, in its shortest digits — NUMBER.TO_TEXT(1.5) is \"1.5\", NUMBER.TO_TEXT(1e21) is \"1e+21\"; what interpolation writes", family),
+    b!("BOOLEAN.TO_TEXT", [p("boolean", T::Boolean).known()], R::Text, "a boolean written as text — \"true\" or \"false\"", family),
     b!("DATETIME.PARSE", [converted("text", T::Text)], R::MaybeAbsentDatetime, "a written date and time read as an instant, in UTC with milliseconds — DATETIME.PARSE(\"2026-03-12T10:00:00+01:00\") is \"2026-03-12T09:00:00.000Z\"; a date alone is midnight UTC, text with no offset is UTC, and unreadable text is absent", family, converts_to: Datetime),
-    b!("DATETIME.TO_DATE", [converted("datetime", T::Datetime)], R::Date, "a date and time's calendar date in UTC — DATETIME.TO_DATE of \"2026-03-12T23:30:00-05:00\" is \"2026-03-13\"", family, converts_to: Date),
-    b!("DATETIME.FORMAT", [p("datetime", T::Datetime), p("pattern", T::Text)], R::Text, "a date and time written out from its UTC fields — the tokens of DATE.FORMAT; anything else is printed as written", family),
+    b!("DATETIME.TO_DATE", [converted("datetime", T::Datetime).known()], R::Date, "a date and time's calendar date in UTC — DATETIME.TO_DATE of \"2026-03-12T23:30:00-05:00\" is \"2026-03-13\"", family, converts_to: Date),
+    b!("DATETIME.FORMAT", [p("datetime", T::Datetime).known(), p("pattern", T::Text)], R::Text, "a date and time written out from its UTC fields — the tokens of DATE.FORMAT; anything else is printed as written", family),
     b!("NUMBER.FORMAT", [p("number", T::Number), p("style", T::Text)], R::MaybeAbsentText, "a number written out — \"compact\" abbreviates with K/M/B/T (NUMBER.FORMAT(1200000, \"compact\") is \"1.2M\"); \"grouped\" adds thousands separators (NUMBER.FORMAT(1200000, \"grouped\") is \"1,200,000\")", family),
 ];
 
