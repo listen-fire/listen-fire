@@ -13,17 +13,22 @@ use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 
 /// `Lair` holds many notes, `Home` one or none, `Den` exactly one; a note's
-/// `Team` many and `Site` exactly one. `Data` takes any value, so what a run
-/// holds is written as it is.
+/// `Team` many, `Spot` one or none and `Site` exactly one. `Data` takes any
+/// value, so what a run holds is written as it is.
 fn catalog_json(holds: bool) -> String {
     let counted = |count: &str| if holds { json!({ "target": "Note", "holds": count }) } else { json!({ "target": "Note" }) };
     json!({
         "adapters": { "world": { "constructionArgs": [], "canFire": true, "schemas": { "": {
             "positions": {
                 "Monster": { "properties": { "Name": "text" }, "edges": { "Lair": { "target": "Note" }, "Home": counted("oneOrZero"), "Den": counted("one") } },
-                "Note": { "properties": { "Title": "text", "Rank": "number", "Counts": { "kind": "list", "of": "number" } }, "edges": { "Team": { "target": "Note" }, "Site": counted("one") } }
+                "Note": {
+                    "properties": { "Title": "text", "Rank": "number", "Counts": { "kind": "list", "of": "number" }, "Extra": { "kind": "record", "position": { "kind": "position", "position": "Keeper" } } },
+                    "edges": { "Team": { "target": "Note" }, "Spot": counted("oneOrZero"), "Site": counted("one"), "Any": { "target": "Note", "polymorphic": true, "holds": "one" } }
+                },
+                "Keeper": { "properties": { "Owner": "text" }, "edges": {} }
             },
             "collections": { "notes": { "target": "Note" }, "Monster": { "target": "Monster", "readable": false, "listenable": true, "delivery": "connection" } },
+            "supportsInPlaceUpdate": true,
             "writableRoots": { "Note": { "fields": { "Data": { "kind": "maybeAbsent", "of": "json" }, "Title": { "kind": "maybeAbsent", "of": "text" }, "Tags": { "kind": "list", "of": "text" }, "Labels": { "kind": "list", "of": "text" } }, "resultShape": { "externalId": "text" } } }
         } } } },
         "credentials": {},
@@ -32,55 +37,132 @@ fn catalog_json(holds: bool) -> String {
     .to_string()
 }
 
+/// The program around `lines`: `prelude` at the top of the file (a function
+/// of its own), `lines` in the listener's body, then a note written with
+/// `Data: v`.
 fn source(lines: &str) -> String {
-    writing(lines, "Data: v")
+    program("", lines, "Data: v")
 }
 
 /// `lines`, then a note written with `fields`.
 fn writing(lines: &str, fields: &str) -> String {
-    format!("import {{ world }} from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>) {{\n{lines}  write game-[:notes]-> {{ {fields} }}\n}}\nlisten to game-[:Monster]-> fire m\n")
+    program("", lines, fields)
 }
 
-/// The type the checker gives `v`, bound in `lines`; `None` where it gives
-/// none. Errors the check draws are `run`'s to report.
-fn typed(lines: &str) -> Option<String> {
-    let source = source(lines);
-    let program = movement_parser::stmt::parse_program(&source, false).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+fn program(prelude: &str, lines: &str, fields: &str) -> String {
+    format!("import {{ world }} from adapters\ngame = connect world\n{prelude}function m(monster: <game-[:Monster]->>) {{\n{lines}  write game-[:notes]-> {{ {fields} }}\n}}\nlisten to game-[:Monster]-> fire m\n")
+}
+
+/// The type the checker gives `v` in `source`, bound before its last write
+/// (on line `at`); `None` where it gives none. Errors the check draws are
+/// `run`'s to report.
+fn typed_at(source: &str, at: usize) -> Option<String> {
+    let program = movement_parser::stmt::parse_program(source, false).unwrap_or_else(|e| panic!("{source}: {e:?}"));
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
     let analysis = movement_checker::query::analyze(&program, &CatalogSnapshot::load(&catalog_json(true)).unwrap(), options);
-    let id = analysis.resolve(Loc { line: lines.lines().count() + 4, col: 3 }, "v")?;
+    let id = analysis.resolve(Loc { line: at, col: 3 }, "v")?;
     analysis.type_text(id)
 }
 
-/// A world whose every edge answers `titles`, a note per title: its `Rank`
-/// its place from one, its `Counts` that place and ten.
+/// The line of a program's last write: where `v` is read.
+fn last_write_line(source: &str) -> usize {
+    source.lines().position(|line| line.starts_with("  write game-[:notes]-> { Data: v }")).expect("the write of v") + 1
+}
+
+fn typed(lines: &str) -> Option<String> {
+    let source = source(lines);
+    typed_at(&source, last_write_line(&source))
+}
+
+/// The notes `n` titles name.
+fn titles(n: usize) -> Vec<&'static str> {
+    ["A", "B", "C"][..n].to_vec()
+}
+
+/// What each edge answers off any record: the notes it holds, by title (a
+/// note's id is its title, so a title answered twice is one note answered
+/// twice); an edge not named answers `rest`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Answers {
+    rest: Vec<&'static str>,
+    edges: Vec<(&'static str, Vec<&'static str>)>,
+}
+
+impl Answers {
+    /// Every edge answers `n` notes.
+    fn all(n: usize) -> Self {
+        Answers { rest: titles(n), edges: Vec::new() }
+    }
+
+    /// Each named edge answers its count; every other edge one note.
+    fn each(counts: &[(&'static str, usize)]) -> Self {
+        Answers { rest: titles(1), edges: counts.iter().map(|(edge, n)| (*edge, titles(*n))).collect() }
+    }
+
+    /// `edge` answers the one note `A` twice; every other edge it once.
+    fn twice(edge: &'static str) -> Self {
+        Answers { rest: titles(1), edges: vec![(edge, vec!["A", "A"])] }
+    }
+
+    fn of(&self, edge: &str) -> &[&'static str] {
+        self.edges.iter().find(|(named, _)| *named == edge).map_or(&self.rest, |(_, titles)| titles)
+    }
+}
+
+/// A world whose every edge answers what `answers` says, a note per title:
+/// its `Rank` its place from one, its `Counts` that place and ten, its
+/// `Extra` a record whose `Owner` is the title lowered. A note's type is
+/// `Note`, or `answered_as` where that is set (a module that answers a type
+/// other than its edge's target). A write whose fields hold `"match-me"`
+/// finds the note `found`.
 pub(super) struct World {
-    pub(super) titles: Vec<&'static str>,
+    pub(super) answers: Answers,
+    pub(super) answered_as: Option<&'static str>,
     pub(super) calls: Vec<(String, Data)>,
+}
+
+impl World {
+    fn new(answers: Answers) -> Self {
+        World { answers, answered_as: None, calls: Vec::new() }
+    }
+}
+
+fn written_record(id: &str, fields: Data) -> Data {
+    Data::map([("adapterType", Data::text("world")), ("externalId", Data::text(id)), ("recordType", Data::text("Note")), ("data", fields)])
 }
 
 impl Adapters for World {
     fn resolve(&mut self, request: AdapterRequest) -> HostFuture<AdapterInstance> {
         assert_eq!(request.adapter_type, "world");
-        ready(Ok(AdapterInstance { id: "w".into(), methods: ["createRecord", "resolveEntity", "getRelated", "getFieldValue", "describe"].map(String::from).to_vec() }))
+        ready(Ok(AdapterInstance { id: "w".into(), methods: ["createRecord", "updateRecord", "resolveEntity", "getRelated", "getFieldValue", "describe"].map(String::from).to_vec() }))
     }
 
     fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
         self.calls.push((call.method.clone(), call.args.clone()));
         ready(Ok(match call.method.as_str() {
-            "getRelated" => AdapterReply::ok(Data::List(
-                self.titles
-                    .iter()
-                    .enumerate()
-                    .map(|(i, title)| {
-                        let data = Data::map([("Title", Data::text(*title)), ("Rank", Data::Number((i + 1) as f64)), ("Counts", Data::List(vec![Data::Number((i + 1) as f64), Data::Number(10.0)]))]);
-                        Data::map([(
-                            "position",
-                            Data::map([("recordType", Data::text("Note")), ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(format!("note-{i}"))), ("data", data)]))]),
-                        )])
-                    })
-                    .collect(),
-            )),
+            "getRelated" => {
+                let edge = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
+                let record_type = self.answered_as.unwrap_or("Note");
+                AdapterReply::ok(Data::List(
+                    self.answers
+                        .of(&edge)
+                        .iter()
+                        .enumerate()
+                        .map(|(i, title)| {
+                            let data = Data::map([
+                                ("Title", Data::text(*title)),
+                                ("Rank", Data::Number((i + 1) as f64)),
+                                ("Counts", Data::List(vec![Data::Number((i + 1) as f64), Data::Number(10.0)])),
+                                ("Extra", Data::map([("Owner", Data::text(title.to_lowercase()))])),
+                            ]);
+                            Data::map([(
+                                "position",
+                                Data::map([("recordType", Data::text(record_type)), ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(format!("note-{title}"))), ("data", data)]))]),
+                            )])
+                        })
+                        .collect(),
+                ))
+            }
             "getFieldValue" => {
                 let field = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
                 let data = call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("data")).cloned();
@@ -97,129 +179,202 @@ impl Adapters for World {
                     Data::map([("displayName", Data::text("Labels")), ("kind", Data::text("text"))]),
                 ]),
             )])),
-            "resolveEntity" => AdapterReply::ok(Data::map([("candidates", Data::List(Vec::new()))])),
-            "createRecord" => {
-                let fields = call.args.get("fields").cloned().unwrap_or(Data::Null);
-                AdapterReply::ok(Data::map([("adapterType", Data::text("world")), ("externalId", Data::text("n1")), ("recordType", Data::text("Note")), ("data", fields)]))
+            "resolveEntity" => {
+                let found = Data::to_json(&call.args).to_string().contains("match-me");
+                let candidates = if found { vec![written_record("found", Data::map([("Title", Data::text("match-me"))]))] } else { Vec::new() };
+                AdapterReply::ok(Data::map([("candidates", Data::List(candidates))]))
+            }
+            "createRecord" => AdapterReply::ok(written_record("n1", call.args.get("fields").cloned().unwrap_or(Data::Null))),
+            "updateRecord" => {
+                let id = call.args.get("externalId").and_then(Data::as_text).unwrap_or_default().to_string();
+                AdapterReply::ok(written_record(&id, call.args.get("fields").cloned().unwrap_or(Data::Null)))
             }
             other => AdapterReply::error("adapter_error", format!("the world does not answer {other}")),
         }))
     }
 }
 
-/// What a run of `lines` writes as `Data` (each `getRelated` answering
-/// `titles`), as JSON, or the run's failure.
-fn ran_with(lines: &str, titles: &[&'static str], holds: bool) -> Result<Json, String> {
-    Ok(written(&source(lines), titles, holds)?.get("Data").cloned().unwrap_or(Json::Null))
+fn input(source: &str, holds: bool) -> RunInput {
+    let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster").about("Monster", "m1");
+    RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(holds)).unwrap())
 }
 
-/// The fields a run of `source` writes, or its failure.
-fn written(source: &str, titles: &[&'static str], holds: bool) -> Result<Json, String> {
-    let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster").about("Monster", "m1");
-    let input = RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(holds)).unwrap());
-    let mut world = World { titles: titles.to_vec(), calls: Vec::new() };
-    match block_on(run(&mut Hosts::new().adapters(&mut world), &input)).unwrap() {
+/// What a run of `lines` writes as `Data`, as JSON, or the run's failure.
+fn ran_with(lines: &str, answers: Answers, holds: bool) -> Result<Json, String> {
+    Ok(written(&source(lines), answers, holds)?.get("Data").cloned().unwrap_or(Json::Null))
+}
+
+/// The fields a run of `source` writes last, or its failure.
+fn written(source: &str, answers: Answers, holds: bool) -> Result<Json, String> {
+    written_by(source, World::new(answers), holds)
+}
+
+fn written_by(source: &str, mut world: World, holds: bool) -> Result<Json, String> {
+    match block_on(run(&mut Hosts::new().adapters(&mut world), &input(source, holds))).unwrap() {
         Outcome::Finished(_) => {}
         Outcome::Failed(failure) => return Err(failure.message),
         other => panic!("not finished: {other:?}\n{source}"),
     }
-    let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
+    let (_, args) = world.calls.iter().rev().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
     Ok(args.get("fields").map_or(Json::Null, Data::to_json))
 }
 
-/// For no record, one and two, under the catalog that carries the counts.
-fn over(lines: &str) -> [Result<Json, String>; 3] {
-    [ran_with(lines, &[], true), ran_with(lines, &["A"], true), ran_with(lines, &["A", "B"], true)]
+/// The run's failure where `from-[:edge]->` answered `n` records off the
+/// record `id`.
+fn failed_off(from: &str, id: &str, edge: &str, n: usize) -> Result<Json, String> {
+    Err(count_failure(from, id, edge, n))
 }
 
-/// The run's failure where an edge that holds one answered `n` records.
+fn count_failure(from: &str, id: &str, edge: &str, n: usize) -> String {
+    let one = edge == "Den" || edge == "Site";
+    let held = if one { "exactly one record" } else { "one record or none" };
+    let _ = id;
+    format!("'{from}-[:{edge}]->' answered {n} records for one {from}, and the module declares the edge holds {held}. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.")
+}
+
+/// Off the event's monster.
 fn failed(edge: &str, n: usize) -> Result<Json, String> {
-    let held = if edge == "Den" || edge == "Site" { "exactly one record" } else { "one record or none" };
-    Err(format!(
-        "'Monster-[:{edge}]->' answered {n} records for one Monster, and the module declares the edge holds {held}. The module's declaration or its data is wrong: a walk over this edge cannot be read as many."
-    ))
+    failed_off("Monster", "m1", edge, n)
 }
 
 fn ok(value: Json) -> Result<Json, String> {
     Ok(value)
 }
 
-/// What a row expects: the type of `v` and the three run values.
-type Row = (&'static str, Option<&'static str>, [Result<Json, String>; 3]);
+/// What a row expects: the type of `v`, and the run's value for each world.
+type Row = (&'static str, Option<&'static str>, Vec<(Answers, Result<Json, String>)>);
+
+/// A row whose every edge answers no record, one and two.
+fn row(lines: &'static str, ty: Option<&'static str>, values: [Result<Json, String>; 3]) -> Row {
+    (lines, ty, values.into_iter().enumerate().map(|(n, value)| (Answers::all(n), value)).collect())
+}
+
+/// A row whose `edges` answer no record, one and two, and every other edge one.
+fn varying(lines: &'static str, ty: Option<&'static str>, edges: &[&'static str], values: [Result<Json, String>; 3]) -> Row {
+    (lines, ty, values.into_iter().enumerate().map(|(n, value)| (Answers::each(&edges.iter().map(|e| (*e, n)).collect::<Vec<_>>()), value)).collect())
+}
+
+fn refused(code: &str) -> [Result<Json, String>; 3] {
+    std::array::from_fn(|_| Err(format!("refused {code}")))
+}
 
 fn rows() -> Vec<Row> {
-    let refused = |code: &str| -> [Result<Json, String>; 3] { std::array::from_fn(|_| Err(format!("refused {code}"))) };
     vec![
         // A walk read in place, over each count.
-        ("  v = monster-[:Lair]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
-        ("  v = monster-[:Home]->?.Title\n", Some("text | null"), [ok(Json::Null), ok(json!("A")), failed("Home", 2)]),
-        ("  v = monster-[:Den]->.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
+        row("  v = monster-[:Lair]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  v = monster-[:Home]->?.Title\n", Some("text | null"), [ok(Json::Null), ok(json!("A")), failed("Home", 2)]),
+        row("  v = monster-[:Den]->.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
         // `?.` over many: the list (it is never absent).
-        ("  v = monster-[:Lair]->?.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  v = monster-[:Lair]->?.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
         // Through a name bound to the walk.
-        ("  s = monster-[:Lair]->\n  v = s.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
-        ("  s = monster-[:Home]->\n  v = s?.Title\n", Some("text | null"), [ok(Json::Null), ok(json!("A")), failed("Home", 2)]),
-        ("  s = monster-[:Den]->\n  v = s.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
+        row("  s = monster-[:Lair]->\n  v = s.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  s = monster-[:Home]->\n  v = s?.Title\n", Some("text | null"), [ok(Json::Null), ok(json!("A")), failed("Home", 2)]),
+        row("  s = monster-[:Den]->\n  v = s.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
         // A name bound to the read, and a second name for it.
-        ("  t = monster-[:Lair]->.Title\n  v = t\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  t = monster-[:Lair]->.Title\n  v = t\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
         // The records themselves, counted.
-        ("  v = count(monster-[:Lair]->)\n", Some("number"), [ok(json!(0.0)), ok(json!(1.0)), ok(json!(2.0))]),
-        ("  v = count(monster-[:Home]->)\n", Some("number"), [ok(json!(0.0)), ok(json!(1.0)), failed("Home", 2)]),
-        ("  v = exists(monster-[:Home]->)\n", Some("boolean"), [ok(json!(false)), ok(json!(true)), failed("Home", 2)]),
+        row("  v = count(monster-[:Lair]->)\n", Some("number"), [ok(json!(0.0)), ok(json!(1.0)), ok(json!(2.0))]),
+        row("  v = count(monster-[:Home]->)\n", Some("number"), [ok(json!(0.0)), ok(json!(1.0)), failed("Home", 2)]),
+        row("  v = exists(monster-[:Home]->)\n", Some("boolean"), [ok(json!(false)), ok(json!(true)), failed("Home", 2)]),
         // A text part, where the check takes it.
-        ("  v = \"${monster-[:Home]->?.Title}\"\n", Some("text"), [ok(json!("")), ok(json!("A")), failed("Home", 2)]),
-        ("  v = \"${monster-[:Den]->.Title}\"\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
-        ("  v = \"${monster-[:Lair]->.Title}\"\n", Some("text"), refused("MOV_TEXT_PART_LIST")),
+        row("  v = \"${monster-[:Home]->?.Title}\"\n", Some("text"), [ok(json!("")), ok(json!("A")), failed("Home", 2)]),
+        row("  v = \"${monster-[:Den]->.Title}\"\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
+        row("  v = \"${monster-[:Lair]->.Title}\"\n", Some("text"), refused("MOV_TEXT_PART_LIST")),
         // An argument.
-        ("  v = count(monster-[:Lair]->.Title)\n", Some("number"), [ok(json!(0.0)), ok(json!(1.0)), ok(json!(2.0))]),
-        ("  v = List.includes(monster-[:Lair]->.Title, \"A\")\n", Some("boolean"), [ok(json!(false)), ok(json!(true)), ok(json!(true))]),
-        ("  v = Text.join(monster-[n:Lair ORDER BY n.Title]->.Title, \",\")\n", Some("text"), [ok(json!("")), ok(json!("A")), ok(json!("A,B"))]),
-        ("  v = map(monster-[n:Lair ORDER BY n.Title]->.Title, (x) => Text.upper(x))\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
-        ("  v = Text.upper(monster-[:Den]->.Title)\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
-        ("  v = Text.upper(monster-[:Lair]->.Title)\n", Some("text"), refused("MOV_BUILTIN_ARG_TYPE")),
+        row("  v = count(monster-[:Lair]->.Title)\n", Some("number"), [ok(json!(0.0)), ok(json!(1.0)), ok(json!(2.0))]),
+        row("  v = List.includes(monster-[:Lair]->.Title, \"A\")\n", Some("boolean"), [ok(json!(false)), ok(json!(true)), ok(json!(true))]),
+        row("  v = Text.join(monster-[n:Lair ORDER BY n.Title]->.Title, \",\")\n", Some("text"), [ok(json!("")), ok(json!("A")), ok(json!("A,B"))]),
+        row("  v = map(monster-[n:Lair ORDER BY n.Title]->.Title, (x) => Text.upper(x))\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  v = Text.upper(monster-[:Den]->.Title)\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
+        row("  v = Text.upper(monster-[:Lair]->.Title)\n", Some("text"), refused("MOV_BUILTIN_ARG_TYPE")),
         // A comparison.
-        ("  v = monster-[:Den]->.Title == \"A\"\n", Some("boolean"), [failed("Den", 0), ok(json!(true)), failed("Den", 2)]),
-        ("  v = monster-[:Home]->?.Title == \"A\"\n", Some("boolean"), [ok(json!(false)), ok(json!(true)), failed("Home", 2)]),
-        ("  v = monster-[:Lair]->.Title == \"A\"\n", Some("boolean"), refused("MOV_COMPARE_TYPE_MISMATCH")),
-        ("  v = monster-[:Lair]->.Title == null\n", Some("boolean"), [ok(json!(false)), ok(json!(false)), ok(json!(false))]),
+        row("  v = monster-[:Den]->.Title == \"A\"\n", Some("boolean"), [failed("Den", 0), ok(json!(true)), failed("Den", 2)]),
+        row("  v = monster-[:Home]->?.Title == \"A\"\n", Some("boolean"), [ok(json!(false)), ok(json!(true)), failed("Home", 2)]),
+        row("  v = monster-[:Lair]->.Title == \"A\"\n", Some("boolean"), refused("MOV_COMPARE_TYPE_MISMATCH")),
+        row("  v = monster-[:Lair]->.Title == null\n", Some("boolean"), [ok(json!(false)), ok(json!(false)), ok(json!(false))]),
         // Two lists are compared member by member.
-        ("  v = monster-[:Lair]->.Title == monster-[:Lair]->.Title\n", Some("boolean"), [ok(json!(true)), ok(json!(true)), ok(json!(true))]),
+        row("  v = monster-[:Lair]->.Title == monster-[:Lair]->.Title\n", Some("boolean"), [ok(json!(true)), ok(json!(true)), ok(json!(true))]),
         // A fallback: a list is never absent, so it is the list.
-        ("  v = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
-        ("  v = monster-[:Lair]->.Title ?? \"x\"\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
-        ("  v = coalesce(monster-[:Home]->?.Title, \"unknown\")\n", Some("text"), [ok(json!("unknown")), ok(json!("A")), failed("Home", 2)]),
-        ("  v = monster-[:Home]->?.Title ?? \"x\"\n", Some("text"), [ok(json!("x")), ok(json!("A")), failed("Home", 2)]),
+        row("  v = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  v = monster-[:Lair]->.Title ?? \"x\"\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  v = coalesce(monster-[:Home]->?.Title, \"unknown\")\n", Some("text"), [ok(json!("unknown")), ok(json!("A")), failed("Home", 2)]),
+        row("  v = monster-[:Home]->?.Title ?? \"x\"\n", Some("text"), [ok(json!("x")), ok(json!("A")), failed("Home", 2)]),
         // A condition's arm.
-        ("  v = monster-[:Den]->.Title == \"A\" ? \"yes\" : \"no\"\n", Some("text"), [failed("Den", 0), ok(json!("yes")), failed("Den", 2)]),
+        row("  v = monster-[:Den]->.Title == \"A\" ? \"yes\" : \"no\"\n", Some("text"), [failed("Den", 0), ok(json!("yes")), failed("Den", 2)]),
         // A block's head, bound: once per record.
-        ("  v = monster-[n:Lair]-> { return n.Title }\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
-        ("  v = monster-[n:Home]-> { return n.Title }\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), failed("Home", 2)]),
-        ("  v = monster-[n:Den]-> { return n.Title }\n", Some("text[]"), [failed("Den", 0), ok(json!(["A"])), failed("Den", 2)]),
+        row("  v = monster-[n:Lair]-> { return n.Title }\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  v = monster-[n:Home]-> { return n.Title }\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), failed("Home", 2)]),
+        row("  v = monster-[n:Den]-> { return n.Title }\n", Some("text[]"), [failed("Den", 0), ok(json!(["A"])), failed("Den", 2)]),
         // Two hops: one then many is many, in the second hop's order; one
         // then one is one.
-        ("  v = monster-[:Den]->-[:Team]->.Title\n", Some("text[]"), [failed("Den", 0), ok(json!(["A"])), failed("Den", 2)]),
-        ("  v = monster-[:Den]->-[:Site]->.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
+        row("  v = monster-[:Den]->-[:Team]->.Title\n", Some("text[]"), [failed("Den", 0), ok(json!(["A"])), failed("Den", 2)]),
+        row("  v = monster-[:Den]->-[:Site]->.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
         // On from an edge that may hold none, in place: many (no home has no
         // team).
-        ("  v = monster-[:Home]->-[:Team]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), failed("Home", 2)]),
-        ("  v = monster-[:Lair]->-[:Site]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), Err(failed_site_off_many())]),
+        row("  v = monster-[:Home]->-[:Team]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), failed("Home", 2)]),
+        // `Site` off each of two lair notes answers two records: the first
+        // start record already fails.
+        row("  v = monster-[:Lair]->-[:Site]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), failed_off("Note", "note-A", "Site", 2)]),
         // The forms the checker's fixes print, unasked: each member written
         // as text over the read off one record, over one that may be absent
         // (an empty list for none), and over the records of many.
-        ("  v = Text.join(map(monster-[h:Den]->.Counts, (x) => Number.toText(x)), \",\")\n", Some("text"), [failed("Den", 0), ok(json!("1,10")), failed("Den", 2)]),
-        ("  v = Text.join(map(monster-[h:Home]->?.Counts ?? [], (x) => Number.toText(x)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1,10")), failed("Home", 2)]),
-        ("  v = Text.join(map(monster-[h:Lair ORDER BY h.Title]->, (h) => Number.toText(h.Rank)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1")), ok(json!("1,2"))]),
-        ("  ranks = monster-[h:Lair ORDER BY h.Title]->.Rank\n  v = Text.join(map(ranks, (x) => Number.toText(x)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1")), ok(json!("1,2"))]),
+        row("  v = Text.join(map(monster-[h:Den]->.Counts, (x) => Number.toText(x)), \",\")\n", Some("text"), [failed("Den", 0), ok(json!("1,10")), failed("Den", 2)]),
+        row("  v = Text.join(map(monster-[h:Home]->?.Counts ?? [], (x) => Number.toText(x)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1,10")), failed("Home", 2)]),
+        row("  v = Text.join(map(monster-[h:Lair ORDER BY h.Title]->, (h) => Number.toText(h.Rank)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1")), ok(json!("1,2"))]),
+        row("  ranks = monster-[h:Lair ORDER BY h.Title]->.Rank\n  v = Text.join(map(ranks, (x) => Number.toText(x)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1")), ok(json!("1,2"))]),
         // A WHERE on an edge that holds exactly one: one or none, and none
         // kept is no failure.
-        ("  v = monster-[n:Den WHERE n.Title == \"B\"]->?.Title\n", Some("text | null"), [ok(Json::Null), ok(Json::Null), failed("Den", 2)]),
+        row("  v = monster-[n:Den WHERE n.Title == \"B\"]->?.Title\n", Some("text | null"), [ok(Json::Null), ok(Json::Null), failed("Den", 2)]),
     ]
 }
 
-/// `Site` off each of two lair notes answers two records: the first start
-/// record already fails.
-fn failed_site_off_many() -> String {
-    "'Note-[:Site]->' answered 2 records for one Note, and the module declares the edge holds exactly one record. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.".to_string()
+/// A walk off each kind of record a name can hold one of, over an edge off
+/// that record that holds exactly one (`Site`), one or none (`Spot`) and
+/// many (`Team`). Only the walked edge's count varies; every other edge
+/// answers one note. A record a walk reached, a pick, a block's variable is
+/// one record to the checker, so the walk is counted by its edges. A
+/// write's handle (a create, a find or create, an update in place) and a
+/// match's are not: the checker types a walk off one as many, and so does
+/// the run; the edge's count is still enforced at the hop.
+fn start_rows() -> Vec<Row> {
+    let handle_site = |lines| varying(lines, Some("text[]"), &["Site"], [failed_off("Note", "n1", "Site", 0), ok(json!(["A"])), failed_off("Note", "n1", "Site", 2)]);
+    let handle_spot = |lines| varying(lines, Some("text[]"), &["Spot"], [ok(json!([])), ok(json!(["A"])), failed_off("Note", "n1", "Spot", 2)]);
+    let team = |lines| varying(lines, Some("text[]"), &["Team"], [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]);
+    let landed = |id: &'static str, lines| varying(lines, Some("text"), &["Site"], [failed_off("Note", id, "Site", 0), ok(json!("A")), failed_off("Note", id, "Site", 2)]);
+    let landed_spot = |id: &'static str, lines| varying(lines, Some("text | null"), &["Spot"], [ok(Json::Null), ok(json!("A")), failed_off("Note", id, "Spot", 2)]);
+    vec![
+        // A write's handle: a create.
+        handle_site("  h = write game-[:notes]-> { Title: \"x\" }\n  v = h-[:Site]->.Title\n"),
+        handle_spot("  h = write game-[:notes]-> { Title: \"x\" }\n  v = h-[:Spot]->?.Title\n"),
+        team("  h = write game-[:notes]-> { Title: \"x\" }\n  v = h-[:Team]->.Title\n"),
+        // A write that finds or creates (`unique by`): it creates here.
+        handle_site("  h = write game-[:notes]-> { unique by (Title)\n Title: \"x\" }\n  v = h-[:Site]->.Title\n"),
+        // An update of a handle in place, and of a record a walk landed on.
+        handle_site("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = u-[:Site]->.Title\n"),
+        varying("  d = monster-[:Den]->\n  u = write d { Title: \"y\" }\n  v = u-[:Site]->.Title\n", Some("text[]"), &["Site"], [failed_off("Note", "note-A", "Site", 0), ok(json!(["A"])), failed_off("Note", "note-A", "Site", 2)]),
+        // A match that found its note, tested first.
+        varying("  f = match game-[:notes]-> { unique by (Title)\n Title: \"match-me\" }\n  if (f == null) { fail(\"no note\") }\n  v = f-[:Site]->.Title\n", Some("text[]"), &["Site"], [failed_off("Note", "found", "Site", 0), ok(json!(["A"])), failed_off("Note", "found", "Site", 2)]),
+        // A name bound to `only(…)` and to `first(…)`, tested first.
+        landed("note-A", "  o = only(monster-[:Lair]->)\n  if (o == null) { fail(\"no lair\") }\n  v = o-[:Site]->.Title\n"),
+        landed_spot("note-A", "  o = only(monster-[:Lair]->)\n  if (o == null) { fail(\"no lair\") }\n  v = o-[:Spot]->?.Title\n"),
+        landed("note-A", "  o = first(monster-[n:Lair ORDER BY n.Title]->)\n  if (o == null) { fail(\"no lair\") }\n  v = o-[:Site]->.Title\n"),
+        // A name bound to a walk that holds exactly one.
+        landed("note-A", "  d = monster-[:Den]->\n  v = d-[:Site]->.Title\n"),
+        team("  d = monster-[:Den]->\n  v = d-[:Team]->.Title\n"),
+        // A block's variable: once per record, so the block's list of each.
+        varying("  v = monster-[n:Den]-> { return n-[:Site]->.Title }\n", Some("text[]"), &["Site"], [failed_off("Note", "note-A", "Site", 0), ok(json!(["A"])), failed_off("Note", "note-A", "Site", 2)]),
+        varying("  v = monster-[n:Lair]-> { return n-[:Spot]->?.Title }\n", Some("(text | null)[]"), &["Spot"], [ok(json!([null])), ok(json!(["A"])), failed_off("Note", "note-A", "Spot", 2)]),
+    ]
+}
+
+/// A walk off a function's parameter typed as one record, and off a record
+/// a function answered.
+fn function_rows() -> Vec<(&'static str, &'static str, Option<&'static str>, [Result<Json, String>; 3])> {
+    let site = [failed_off("Note", "note-A", "Site", 0), ok(json!("A")), failed_off("Note", "note-A", "Site", 2)];
+    vec![
+        ("function site(n: <game-[:notes]->>) {\n  return n-[:Site]->.Title\n}\n", "  v = site(monster-[:Den]->)\n", Some("text"), site.clone()),
+        ("function den(x: <game-[:Monster]->>) {\n  return x-[:Den]->\n}\n", "  r = den(monster)\n  v = r-[:Site]->.Title\n", Some("text"), site),
+    ]
 }
 
 /// A run's failure as the row writes it: the check's refusal by its code.
@@ -230,15 +385,49 @@ fn as_row(ran: Result<Json, String>) -> Result<Json, String> {
     })
 }
 
+/// Each row's type and run values beside what it expects, or nothing where
+/// they agree.
+fn disagreements(rows: Vec<Row>) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (lines, ty, cells) in rows {
+        let found_ty = typed(lines);
+        let found: Vec<Result<Json, String>> = cells.iter().map(|(answers, _)| as_row(ran_with(lines, answers.clone(), true))).collect();
+        let wanted: Vec<Result<Json, String>> = cells.iter().map(|(_, value)| value.clone()).collect();
+        if (found_ty.as_deref(), &found) != (ty, &wanted) {
+            wrong.push(format!("{lines}  typed {found_ty:?} (wanted {ty:?})\n  ran {found:?}\n  wanted {wanted:?}"));
+        }
+    }
+    wrong
+}
+
 /// The type and the run's value, side by side, for each count, record
 /// number and place.
 #[test]
 fn a_walk_runs_as_the_checker_types_it() {
+    let wrong = disagreements(rows());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A walk off any record a name holds one of is counted as the checker
+/// counts it: a write's handle (created, found or created, updated), a
+/// match, a pick, a block's variable.
+#[test]
+fn a_walk_off_one_record_is_counted_whatever_holds_the_record() {
+    let wrong = disagreements(start_rows());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A function's parameter typed as one record, and a record a function
+/// answered, start a counted walk.
+#[test]
+fn a_walk_off_a_functions_record_is_counted() {
     let mut wrong = Vec::new();
-    for (lines, ty, values) in rows() {
-        let found = (typed(lines), over(lines).map(as_row));
-        if (found.0.as_deref(), &found.1) != (ty, &values) {
-            wrong.push(format!("{lines}  typed {:?} (wanted {ty:?})\n  ran {:?}\n  wanted {values:?}", found.0, found.1));
+    for (prelude, lines, ty, values) in function_rows() {
+        let source = program(prelude, lines, "Data: v");
+        let found_ty = typed_at(&source, last_write_line(&source));
+        let found: Vec<_> = (0..3).map(|n| as_row(written(&source, Answers::each(&[("Site", n)]), true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null)))).collect();
+        if (found_ty.as_deref(), &found[..]) != (ty, &values[..]) {
+            wrong.push(format!("{prelude}{lines}  typed {found_ty:?} (wanted {ty:?})\n  ran {found:?}\n  wanted {values:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
@@ -250,7 +439,7 @@ fn a_walk_runs_as_the_checker_types_it() {
 /// is named.
 #[test]
 fn a_catalog_without_counts_runs_every_walk_as_many() {
-    let over_countless = |lines: &str| [ran_with(lines, &[], false), ran_with(lines, &["A"], false), ran_with(lines, &["A", "B"], false)].map(as_row);
+    let over_countless = |lines: &str| [0, 1, 2].map(|n| as_row(ran_with(lines, Answers::all(n), false)));
     let lists = [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))];
     for lines in ["  v = monster-[:Home]->.Title\n", "  v = monster-[n:Den]-> { return n.Title }\n"] {
         assert_eq!(over_countless(lines), lists.clone(), "{lines}");
@@ -269,11 +458,11 @@ fn a_catalog_without_counts_runs_every_walk_as_many() {
 /// a count (the catalog's list type is the checker's alone).
 #[test]
 fn one_value_written_into_a_list_field_is_a_list_of_it() {
-    let tags = |source: &str| written(source, &[], true).map(|fields| fields.get("Tags").cloned());
+    let tags = |source: &str| written(source, Answers::all(0), true).map(|fields| fields.get("Tags").cloned());
     assert_eq!(tags(&writing("", "Tags: \"Customer\"")), Ok(Some(json!(["Customer"]))));
     assert_eq!(tags(&writing("", "Tags: [\"Customer\"]")), Ok(Some(json!(["Customer"]))));
     assert_eq!(tags(&writing("", "Tags: monster-[:Lair]->.Title")), Ok(Some(json!([]))));
-    let labels = written(&writing("", "Labels: \"Customer\""), &[], true).map(|fields| fields.get("Labels").cloned());
+    let labels = written(&writing("", "Labels: \"Customer\""), Answers::all(0), true).map(|fields| fields.get("Labels").cloned());
     assert_eq!(labels, Ok(Some(json!("Customer"))));
 }
 
@@ -284,47 +473,52 @@ fn one_value_written_into_a_list_field_is_a_list_of_it() {
 /// the checker gave it, and the resume's check reads it so.
 #[test]
 fn a_walk_read_bound_before_a_wait_holds_its_type_after_the_resume() {
-    let parked_and_resumed = |lines: &str, titles: &[&'static str]| -> Result<Json, String> {
-        let source = writing(&format!("{lines}  await sleep(1h)\n"), "Data: v");
-        let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster").about("Monster", "m1");
-        let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(true)).unwrap());
-        let (mut world, mut parks) = (World { titles: titles.to_vec(), calls: Vec::new() }, super::end_to_end::Parks::default());
-        match block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap() {
-            Outcome::Parked(_) => {}
-            other => panic!("not parked: {other:?}\n{source}"),
-        }
-        assert!(!world.calls.iter().any(|(method, _)| method == "createRecord"), "written before the wait");
-        let timer = parks.timers.remove(0);
-        // The resumed run reads no edge again: every walk ran before the wait.
-        world.titles = vec!["X", "Y", "Z"];
-        match block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
-            Outcome::Finished(_) => {}
-            Outcome::Failed(failure) => return Err(failure.message),
-            other => panic!("not finished: {other:?}\n{source}"),
-        }
-        let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
-        Ok(args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json))
-    };
+    let titles = |t: &[&'static str]| Answers { rest: t.to_vec(), edges: Vec::new() };
+    // The resumed run reads no edge again: every walk ran before the wait.
+    let resumed = |lines: &str, before: &[&'static str]| parked_and_resumed(&format!("{lines}  await sleep(1h)\n"), titles(before), titles(&["X", "Y", "Z"]));
     let many = "  v = monster-[:Lair]->.Title\n";
-    assert_eq!([&[][..], &["A"], &["A", "B"]].map(|titles| parked_and_resumed(many, titles)), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]);
+    assert_eq!([&[][..], &["A"], &["A", "B"]].map(|before| resumed(many, before)), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]);
     let maybe = "  v = monster-[:Home]->?.Title\n";
-    assert_eq!([&[][..], &["A"]].map(|titles| parked_and_resumed(maybe, titles)), [ok(Json::Null), ok(json!("A"))]);
-    assert_eq!(parked_and_resumed("  v = monster-[:Den]->.Title\n", &["A"]), ok(json!("A")));
+    assert_eq!([&[][..], &["A"]].map(|before| resumed(maybe, before)), [ok(Json::Null), ok(json!("A"))]);
+    assert_eq!(resumed("  v = monster-[:Den]->.Title\n", &["A"]), ok(json!("A")));
     // The walk itself, bound: the record or nothing, read after the resume.
     let record = "  s = monster-[:Home]->\n  await sleep(1h)\n  v = s?.Title\n";
-    let resumed = |titles: &[&'static str]| -> Result<Json, String> {
-        let source = writing(record, "Data: v");
-        let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster").about("Monster", "m1");
-        let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(true)).unwrap());
-        let (mut world, mut parks) = (World { titles: titles.to_vec(), calls: Vec::new() }, super::end_to_end::Parks::default());
-        assert!(matches!(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap(), Outcome::Parked(_)));
-        let timer = parks.timers.remove(0);
-        match block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
-            Outcome::Finished(_) => {}
-            other => panic!("not finished: {other:?}"),
-        }
-        let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap();
-        Ok(args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json))
-    };
-    assert_eq!([resumed(&[]), resumed(&["A"])], [ok(Json::Null), ok(json!("A"))]);
+    assert_eq!([&[][..], &["A"]].map(|before| parked_and_resumed(record, titles(before), titles(before))), [ok(Json::Null), ok(json!("A"))]);
+}
+
+/// A record a name held before a wait, walked after the resume: one record,
+/// so the walk is counted by its edges, as the checker types it.
+#[test]
+fn a_walk_off_a_record_held_across_a_wait_is_counted() {
+    for (lines, ty) in [("  d = monster-[:Den]->\n  await sleep(1h)\n  v = d-[:Site]->.Title\n", "text"), ("  d = only(monster-[:Lair]->)\n  if (d == null) { fail(\"no lair\") }\n  await sleep(1h)\n  v = d-[:Site]->.Title\n", "text")] {
+        assert_eq!(typed(lines).as_deref(), Some(ty), "{lines}");
+        let values = [0, 1, 2].map(|n| parked_and_resumed(lines, Answers::all(1), Answers::each(&[("Site", n)])));
+        assert_eq!(values, [failed_off("Note", "note-A", "Site", 0), ok(json!("A")), failed_off("Note", "note-A", "Site", 2)], "{lines}");
+    }
+    let spot = "  d = monster-[:Den]->\n  await sleep(1h)\n  v = d-[:Spot]->?.Title\n";
+    assert_eq!(typed(spot).as_deref(), Some("text | null"));
+    assert_eq!([0, 1].map(|n| parked_and_resumed(spot, Answers::all(1), Answers::each(&[("Spot", n)]))), [ok(Json::Null), ok(json!("A"))]);
+}
+
+/// A run of `lines` (which wait once) parked with the world answering
+/// `before`, then resumed with it answering `after`: what it writes as
+/// `Data`, or the resumed run's failure.
+fn parked_and_resumed(lines: &str, before: Answers, after: Answers) -> Result<Json, String> {
+    let source = source(lines);
+    let input = input(&source, true);
+    let (mut world, mut parks) = (World::new(before), super::end_to_end::Parks::default());
+    match block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap() {
+        Outcome::Parked(_) => {}
+        other => panic!("not parked: {other:?}\n{source}"),
+    }
+    assert!(!world.calls.iter().any(|(method, _)| method == "createRecord"), "written before the wait");
+    let timer = parks.timers.remove(0);
+    world.answers = after;
+    match block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
+        Outcome::Finished(_) => {}
+        Outcome::Failed(failure) => return Err(failure.message),
+        other => panic!("not finished: {other:?}\n{source}"),
+    }
+    let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
+    Ok(args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json))
 }
