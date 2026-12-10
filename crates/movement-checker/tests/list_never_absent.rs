@@ -349,3 +349,20 @@ fn a_value_that_may_be_absent_or_a_list_keeps_its_null_test_and_fallback() {
     // A union with a JSON arm is not judged: JSON may hold null.
     clean("  v = coalesce(flag ? ys : d.Data, \"y\")");
 }
+
+/// Two faults in one value, two diagnostics: the dead fallback, and the
+/// name it falls back to that nothing binds.
+#[test]
+fn a_dead_fallback_to_an_unknown_name_draws_both() {
+    let mut found = codes("  write game-[:notes]-> { Title: coalesce(ys, undefinedName) }");
+    found.sort();
+    assert_eq!(found, [NEVER, "MOV_NAME_UNRESOLVED"]);
+}
+
+/// A plain name that may be absent or a list keeps its meaning as a
+/// condition: absent is false, any list true.
+#[test]
+fn a_name_that_may_be_absent_or_a_list_as_a_condition_is_unchanged() {
+    clean("  xs = d.MaybeTags\n  if (xs) {\n    v = 1\n  }");
+    clean("  xs = flag ? ys : null\n  if (xs) {\n    v = 1\n  }");
+}
