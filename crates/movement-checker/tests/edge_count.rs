@@ -699,3 +699,16 @@ fn a_walk_s_order_is_kept_by_a_hop_that_lands_on_one_and_lost_after_one_in_no_or
     // The hop named is the one that lost the order.
     assert!(said("  v = first(monster-[:Lair]->-[t:Team ORDER BY t.Title]->.Title)")[0].contains("'Lair' comes back in no particular order"));
 }
+
+/// What follows from a walk with no root is dropped by where that walk is,
+/// not by what else is written near it: a comparison of a rooted list with a
+/// value, on the same line as a rootless walk, is a fault of its own and stays.
+#[test]
+fn a_refused_rootless_walk_drops_only_the_comparison_it_is_part_of() {
+    assert_eq!(codes("  v = -[:Lair]->.Title == \"a\""), ["MOV_WALK_ROOTLESS"]);
+    assert_eq!(codes("  v = (-[:Lair]->.Title == \"a\") && monster-[:Lair]->.Title == \"b\""), ["MOV_WALK_ROOTLESS", "MOV_COMPARE_TYPE_MISMATCH"]);
+    assert_eq!(codes("  v = monster-[:Lair]->.Title == \"b\" && (-[:Lair]->.Title == \"a\")"), ["MOV_WALK_ROOTLESS", "MOV_COMPARE_TYPE_MISMATCH"]);
+    assert_eq!(codes("  v = only(game-[c:notes WHERE -[:Owner]->.Title == \"a\" && c.Counts == 1]->)"), ["MOV_WALK_ROOTLESS", "MOV_COMPARE_TYPE_MISMATCH"]);
+    // The same comparison written twice: each walk is refused, each follow-on dropped.
+    assert_eq!(codes("  v = (-[:Lair]->.Title == \"a\") && (-[:Lair]->.Title == \"a\")"), ["MOV_WALK_ROOTLESS", "MOV_WALK_ROOTLESS"]);
+}

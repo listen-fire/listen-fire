@@ -811,7 +811,7 @@ impl<'c> Checker<'c> {
         let mut diagnostics = diagnostics;
         crate::families::walks::absent_read_fixes(slot, &mut diagnostics);
         crate::families::value_itself::place_fixes(slot, &mut diagnostics);
-        crate::families::list_for_one::drop_rootless_followers(&mut diagnostics, &self.diagnostics);
+        crate::families::list_for_one::drop_rootless_followers(&mut diagnostics, &self.diagnostics, slot);
         crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
         crate::families::values::place_never_absent(slot, &mut diagnostics);
         crate::families::values::place_ai_removed(slot, &mut diagnostics);
@@ -997,7 +997,7 @@ impl<'c> Checker<'c> {
                 let mut diagnostics = diagnostics;
                 crate::families::walks::absent_read_fixes(slot, &mut diagnostics);
                 crate::families::value_itself::place_fixes(slot, &mut diagnostics);
-                crate::families::list_for_one::drop_rootless_followers(&mut diagnostics, &self.diagnostics);
+                crate::families::list_for_one::drop_rootless_followers(&mut diagnostics, &self.diagnostics, slot);
                 crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
                 diagnostics.extend(crate::families::values::list_condition_refusal(expr, ty.as_ref(), slot.span));
                 crate::families::values::place_never_absent(slot, &mut diagnostics);

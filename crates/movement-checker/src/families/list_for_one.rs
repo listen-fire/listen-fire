@@ -123,17 +123,62 @@ pub fn mark(diagnostic: &mut Diagnostic, list: &Expression) {
 /// Drops the comparison refusals that only follow from a walk with no root
 /// (`-[:Owner]->.Title == "a"`) where that walk was refused for it
 /// (MOV_WALK_ROOTLESS, among `reported`): the fault is said once, and the
-/// membership test the comparison would offer is rootless too. Where a walk
-/// with no root was not refused, the comparison's refusal stands.
-pub fn drop_rootless_followers(diagnostics: &mut Vec<Diagnostic>, reported: &[Diagnostic]) {
-    use movement_parser::lowering::expression::Expression;
-    let at = |l: &movement_parser::ast::Loc| (l.line, l.col);
-    let refused: Vec<&movement_parser::ast::Span> = reported.iter().filter(|d| d.code == crate::codes::WALK_ROOTLESS).map(|d| &d.span).collect();
-    let rootless = |e: &Expression| matches!(e, Expression::Traverse { alias_root: None, steps, .. } if !steps.is_empty());
+/// membership test the comparison would offer is rootless too. A comparison
+/// is the one written in `slot` that lowers to the refusal's own, and it
+/// follows only where a refusal starts at the rootless walk it is made of.
+/// Where that walk was not refused, or the comparison is written more than
+/// once and not every one was, the comparison's refusal stands.
+pub fn drop_rootless_followers(diagnostics: &mut Vec<Diagnostic>, reported: &[Diagnostic], slot: &ExprSlot) {
+    use crate::families::calls::{expression_children, span_of_extent};
+    if !diagnostics.iter().any(|d| d.code == crate::codes::COMPARE_TYPE_MISMATCH && d.list_compared.is_some()) {
+        return;
+    }
+    let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
+    let refused: Vec<_> = reported.iter().filter(|d| d.code == crate::codes::WALK_ROOTLESS).map(|d| d.span.start).collect();
+    fn rootless_walk(e: &MExpr) -> Option<movement_parser::tree::At> {
+        match e {
+            MExpr::Path { root: None, hops, at } if !hops.is_empty() => Some(*at),
+            _ => expression_children(e).into_iter().find_map(rootless_walk),
+        }
+    }
+    fn comparisons<'t>(e: &'t MExpr, into: &mut Vec<&'t MExpr>) {
+        if matches!(e, MExpr::Binary { .. }) {
+            into.push(e);
+        }
+        for child in expression_children(e) {
+            comparisons(child, into);
+        }
+    }
+    // A field read inside a hop's WHERE lowers to the edge's own property
+    // where the comparison was typed in context: the same read.
+    fn plain(e: &Expression) -> serde_json::Value {
+        fn read_as_property(v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::Object(map) => {
+                    if map.get("type").is_some_and(|t| t == "edge_property") {
+                        map.insert("type".into(), "property".into());
+                    }
+                    map.values_mut().for_each(read_as_property);
+                }
+                serde_json::Value::Array(items) => items.iter_mut().for_each(read_as_property),
+                _ => {}
+            }
+        }
+        let mut value = crate::families::value_itself::plain(e);
+        read_as_property(&mut value);
+        value
+    }
+    let mut all = Vec::new();
+    comparisons(&tree, &mut all);
     diagnostics.retain(|d| {
-        let follows = d.code == crate::codes::COMPARE_TYPE_MISMATCH
-            && d.list_compared.as_ref().is_some_and(|c| matches!(&c.whole, Expression::Compare { left, right, .. } if rootless(left) || rootless(right)));
-        !(follows && refused.iter().any(|r| at(&r.start) >= at(&d.span.start) && at(&r.end) <= at(&d.span.end)))
+        let Some(compared) = d.list_compared.as_ref().filter(|_| d.code == crate::codes::COMPARE_TYPE_MISMATCH) else { return true };
+        let whole = plain(&compared.whole);
+        let written: Vec<&&MExpr> = all.iter().filter(|e| movement_parser::lowering::lower_expression(e, &slot.raw).is_ok_and(|lowered| plain(&lowered) == whole)).collect();
+        let follows = |e: &MExpr| {
+            let MExpr::Binary { left, right, .. } = e else { return false };
+            [left, right].into_iter().filter_map(|operand| rootless_walk(operand)).any(|walk| refused.contains(&span_of_extent(slot, walk).start))
+        };
+        written.is_empty() || !written.iter().all(|e| follows(e))
     });
 }
 
