@@ -715,6 +715,7 @@ mod tests {
             plan: serde_json::from_str(plan).unwrap(),
             trigger_awaits: Default::default(),
             field_ids: Default::default(),
+            lists: Default::default(),
         };
         assert_eq!(position_of(&listen), "Board");
         assert_eq!(

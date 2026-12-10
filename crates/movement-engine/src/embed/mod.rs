@@ -54,6 +54,8 @@ mod parsed_answers;
 mod date_params;
 #[cfg(test)]
 mod empty_date;
+#[cfg(test)]
+mod missing_list;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;
@@ -255,6 +257,10 @@ pub struct Listen {
     /// Each record type its connection's module keys some fields of by ids
     /// other than their names (the catalog's `fieldIds`).
     field_ids: std::collections::HashMap<String, serde_json::Map<String, Json>>,
+    /// Each record type's fields its catalog declares a list and does not
+    /// mark possibly absent: a record that leaves one out, or carries it
+    /// null, is judged with the empty list, as a run reads it.
+    lists: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Whether an arrival fires a listen ([`Listen::judge`]).
@@ -275,9 +281,13 @@ impl Listen {
     /// arrival under one of them, saying so (`arrival.scoped`). Unscoped,
     /// such an arrival is `Undecided`, never fired under every member.
     pub fn judge(&self, arrival: &PlanArrival, judging: Judging<'_>) -> ListenVerdict {
-        let named = |record: &ArrivedRecord| match record.record_type.as_ref().and_then(|t| self.field_ids.get(t)) {
-            Some(ids) => ArrivedRecord { fields: crate::listen_judge::named_fields(&record.fields, ids), ..record.clone() },
-            None => record.clone(),
+        let named = |record: &ArrivedRecord| {
+            let fields = match record.record_type.as_ref().and_then(|t| self.field_ids.get(t)) {
+                Some(ids) => crate::listen_judge::named_fields(&record.fields, ids),
+                None => record.fields.clone(),
+            };
+            let lists = record.record_type.as_ref().and_then(|t| self.lists.get(t)).map_or(&[][..], Vec::as_slice);
+            ArrivedRecord { fields: crate::listen_judge::with_empty_lists(fields, lists, &record.unknown), ..record.clone() }
         };
         let arrival = PlanArrival { landing: named(&arrival.landing), parents: arrival.parents.iter().map(|p| p.as_ref().map(named)).collect(), ..arrival.clone() };
         crate::listen_judge::judge_arrival(&self.plan, &arrival, judging)
@@ -330,14 +340,16 @@ pub fn listens(source: &str, catalog: &Catalog, language_version: &str) -> Resul
                 let spelled = crate::traverse::spell_path_head(head);
                 let edge = last_edge(&spelled)?;
                 let path = movement_parser::util::form::external_text(&spelled).into_owned();
-                let field_ids = catalog
-                    .snapshot
-                    .instantiate(adapter, args)
+                let schema = catalog.snapshot.instantiate(adapter, args);
+                let field_ids = schema
                     .map(|schema| {
                         schema.positions.iter().filter_map(|(name, position)| Some((name.clone(), position.field_ids.as_ref()?.iter().map(|(field, id)| (field.clone(), Json::String(id.clone()))).collect()))).collect()
                     })
                     .unwrap_or_default();
-                out.push(Listen { adapter: adapter.clone(), function: listen.movement.clone(), path, edge, plan, field_ids });
+                let lists = schema
+                    .map(|schema| schema.positions.iter().map(|(name, position)| (name.clone(), crate::listen_judge::never_absent_lists(position))).collect())
+                    .unwrap_or_default();
+                out.push(Listen { adapter: adapter.clone(), function: listen.movement.clone(), path, edge, plan, field_ids, lists });
             }
             _ => {}
         }

@@ -216,14 +216,35 @@ pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
     }
     let data = position_data(&landed.position());
     let mut fields = js::JsObject::new();
-    for name in declared.properties.keys() {
+    for (name, ty) in declared.properties.iter() {
         let id = declared.field_ids.as_ref().and_then(|ids| ids.get(name)).filter(|id| !matches!(get(&data, id), Js::Undefined));
-        let value = get(&data, id.unwrap_or(name));
+        let value = as_declared(Some(ty), get(&data, id.unwrap_or(name)));
         if !matches!(value, Js::Undefined) {
             fields.set(name.clone(), value);
         }
     }
     Some(Js::object(fields))
+}
+
+/// A field's value as its declared type promises it: a list not marked
+/// possibly absent is never absent to the checker (which refuses a null
+/// test on it), so a cell its module left out or answered null is the empty
+/// list. A module may well leave one out (Airtable leaves out an empty cell,
+/// and fills it from a schema it may hold stale). Every other value is
+/// as answered.
+pub(crate) fn as_declared(declared: Option<&FieldType>, value: Js) -> Js {
+    fn never_absent_list(ty: &FieldType) -> bool {
+        use movement_parser::catalog::types::Composite;
+        match ty {
+            FieldType::Composite(Composite::List { .. }) => true,
+            FieldType::Composite(Composite::Branded { of, .. }) => never_absent_list(of),
+            _ => false,
+        }
+    }
+    match declared {
+        Some(ty) if value.is_nullish() && never_absent_list(ty) => Js::array(Vec::new()),
+        _ => value,
+    }
 }
 
 pub(crate) fn stable_position(adapter_type: Js, record_type: Js, record_id: Js, data: Js) -> Js {
@@ -1411,12 +1432,14 @@ impl Run<'_> {
         let position = &surface;
         // Through the read wrapper, a file is what the catalog declares one
         // (the host makes it); the adapter itself, read raw, answers data.
-        let declared = if read.raw { None } else { crate::file::declared_field_type(read.graph.schema.as_ref(), record_type(position).as_deref(), field) };
+        let typed = crate::file::declared_field_type(read.graph.schema.as_ref(), record_type(position).as_deref(), field);
+        let declared = if read.raw { None } else { typed };
         let value = self.field_value_at(&read.instance, position, field, declared).await?;
         let stable = is_stable(&landed.position());
         if value.is_nullish() && !stable {
             self.trace_miss_in(&read.graph.name, &position_data(&landed.position()), field);
         }
+        let value = as_declared(typed, value);
         let mut entries = vec![
             ("kind", Js::str("source_field")),
             ("instance", Js::str(read.graph.name.clone())),
