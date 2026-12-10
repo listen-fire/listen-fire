@@ -181,3 +181,15 @@ fn the_read_off_one_record_writes_what_the_part_wrote_for_none_and_one() {
         assert_eq!(fixed_two, Err(failed.to_string()), "{new}");
     }
 }
+
+/// What a run holds for a walk read in the single value places the other
+/// tests do not cover, for no record, one and two: a comparison, and the
+/// argument of a text function. Neither gives an empty list for none; two
+/// compare as one value equal to neither, and are lowered as the text
+/// "a,b".
+#[test]
+fn a_walk_read_compared_and_given_to_a_text_function() {
+    assert_eq!(over("", "monster-[:Lair]->.Title == \"A\" ? \"yes\" : \"no\""), texts(["no", "yes", "no"]));
+    assert_eq!(over("", "monster-[:Lair]->.Title == null ? \"none\" : \"some\""), texts(["none", "some", "some"]));
+    assert_eq!(over("", "Text.lower(monster-[:Lair]->.Title)"), [Ok(Data::Null), text("a"), text("a,b")]);
+}
