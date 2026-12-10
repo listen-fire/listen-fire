@@ -584,7 +584,7 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         && let [arg] = args.as_slice()
     {
         let one = one_of(&arg.value, kind_of);
-        return retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some() }).into_iter().collect();
+        return retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some(), where_: walk.and_then(|scope| scope.where_) }).into_iter().collect();
     }
     if movement_parser::surface::table::by_canonical(&name.text).is_some_and(|row| row.retired) || !(names.builtin)(&name.text) {
         return Vec::new();
@@ -601,12 +601,12 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         let Some(p) = function.param_at(index) else { continue };
         let arg = &arg.value;
         let (one, taken) = match p.respelled {
-            Respelled::No | Respelled::List => continue,
+            Respelled::No | Respelled::List | Respelled::Retired => continue,
             Respelled::Converted => {
                 let one = one_of(arg, kind_of);
                 if let Some(conversion) = converted(function, index, &one) {
-                    let call = AsWritten { src, at: *at, callee: callee.at(), arg, in_brackets: walk.is_some() };
-                    found.push(converted_value(function, conversion, &one, &call, walk.and_then(|scope| scope.where_)));
+                    let call = AsWritten { src, at: *at, callee: callee.at(), arg, in_brackets: walk.is_some(), where_: walk.and_then(|scope| scope.where_) };
+                    found.push(converted_value(function, conversion, &one, &call));
                 }
                 continue;
             }
@@ -806,7 +806,7 @@ pub fn converted(function: &crate::types::stdlib::Builtin, index: usize, one: &O
 /// call removed; the call of its type's successor; or what the call did
 /// with it. An older spelling of the function is the parser's finding at
 /// its name, which this says in its place.
-fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (MemberType, Converted), one: &OneValue, call: &AsWritten<'_>, where_: Option<At>) -> TypedSpelling {
+fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (MemberType, Converted), one: &OneValue, call: &AsWritten<'_>) -> TypedSpelling {
     let src = call.src;
     let OneValue::Of { of, may_be_absent, .. } = *one else { unreachable!("converted reads one value of a type") };
     let callee = movement_parser::surface::table::spell(function.name);
@@ -837,7 +837,7 @@ fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (Member
             }
             let fix = unwrapped(src, (call.callee, call.at), call.arg).map(|edits| {
                 let as_edits: Vec<(At, &str)> = edits.iter().map(|(at, text)| (*at, text.as_str())).collect();
-                if safe && changes_pushdown(src, where_, &as_edits) {
+                if safe && changes_pushdown(src, call.where_, &as_edits) {
                     message.push_str(&format!("; inside walk brackets {} alone may be filtered by the module itself, which may compare it otherwise, so `listen-fire upgrade --all` applies it", of.one().replacen("a ", "the ", 1)));
                     safe = false;
                 }
@@ -862,6 +862,8 @@ struct AsWritten<'a> {
     callee: At,
     arg: &'a MExpr,
     in_brackets: bool,
+    /// The WHERE the call is written in, inside walk brackets.
+    where_: Option<At>,
 }
 
 /// The retired `Text.from(x)`, by what `x` is: where its type has a text
@@ -873,19 +875,29 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     let written = src.text(call.callee.start, call.callee.end);
     let quoted = quotable(call.arg, src);
     let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None });
-    let OneValue::Of { of, may_be_absent, kept } = *one else {
-        if *one == OneValue::Nothing {
-            return None;
+    // A value the checker cannot type is given the successor of the type
+    // the row names for it, only when asked.
+    let untyped = retirement.untyped.as_ref().filter(|_| *one == OneValue::Untyped);
+    let (of, may_be_absent, kept) = match (one, untyped) {
+        (OneValue::Of { of, may_be_absent, kept }, _) => (*of, *may_be_absent, *kept),
+        (_, Some(untyped)) => (untyped.as_, false, None),
+        _ => {
+            if *one == OneValue::Nothing {
+                return None;
+            }
+            // A JSON value gets no conversion: the opaque value rule refuses it,
+            // as it does in every function, and says all there is to say.
+            if *one == OneValue::Json {
+                return Some(TypedSpelling { found: Found::Withdrawn, at: call.at, message: String::new(), fix: None, replaces_arity_of: None });
+            }
+            let explained = crate::families::members::value_explained(one, quoted.as_deref());
+            return respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None);
         }
-        // A JSON value gets no conversion: the opaque value rule refuses it,
-        // as it does in every function, and says all there is to say.
-        if *one == OneValue::Json {
-            return Some(TypedSpelling { found: Found::Withdrawn, at: call.at, message: String::new(), fix: None, replaces_arity_of: None });
-        }
-        let explained = crate::families::members::value_explained(one, quoted.as_deref());
-        return respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None);
     };
-    let successor = retirement.successor(of)?;
+    let Some(successor) = retirement.successor(of) else {
+        let did = retirement.unread(of)?;
+        return respell(format!("the retired spelling `{written}` of {} {did}", of.one()), None);
+    };
     parentheses(src, call.callee, call.at)?;
     let edits: Vec<(At, String)> = match successor.now {
         Now::Function(f) => vec![(call.callee, movement_parser::surface::table::spell(f))],
@@ -903,7 +915,13 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     let printed = quoted.as_ref().map(|_| edited(src, call.at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()));
     let kept = kept.filter(|_| successor.now == Now::Itself);
     let of_what = kept.map_or_else(|| of.one(), |kept| kept.one());
-    let (mut message, mut safe) = successor_said(&written, &format!("of {of_what}"), successor, may_be_absent, printed.as_deref());
+    let (mut message, mut safe) = match untyped {
+        Some(untyped) => {
+            let now = printed.as_deref().map_or_else(|| successor.now.named(), |call| format!("`{call}`"));
+            (format!("the retired spelling `{written}` cannot tell what this value is: {now} reads text as before, and may be absent; {}, so `listen-fire upgrade --all` applies it", untyped.did), false)
+        }
+        None => successor_said(&written, &format!("of {of_what}"), successor, may_be_absent, printed.as_deref()),
+    };
     // An option or an owned value read as itself keeps its type, where the
     // old call's text was plain text: asked.
     if let Some(kept) = kept {
@@ -919,9 +937,11 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     }
     // A field read alone inside walk brackets can be handed to the module
     // that lists the records, which may compare it as the run does not; a
-    // call never is (`walks::is_pure_predicate`).
-    if call.in_brackets && successor.now == Now::Itself && safe {
-        message.push_str("; inside walk brackets the field alone may be filtered by the module itself, which can compare text otherwise, so `listen-fire upgrade --all` applies it");
+    // call never is (`walks::is_pure_predicate`): asked where the fix
+    // changes whether the WHERE is handed to it.
+    let as_edits: Vec<(At, &str)> = edits.iter().map(|(at, text)| (*at, text.as_str())).collect();
+    if safe && changes_pushdown(src, call.where_, &as_edits) {
+        message.push_str(&format!("; inside walk brackets the field alone may be filtered by the module itself, which can compare {} otherwise, so `listen-fire upgrade --all` applies it", of.plural()));
         safe = false;
     }
     let mut edits = edits.into_iter();

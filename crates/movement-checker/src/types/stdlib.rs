@@ -113,6 +113,9 @@ pub enum Respelled {
     /// `table::as_type`) says what that value is: the rewrite names it
     /// (`Number.parse(n)` is `n`).
     Converted,
+    /// The one value of a retired call that reads one (`Date.from`): the
+    /// rewrite says what is true of any value it knows the type of.
+    Retired,
 }
 
 /// What a built-in returns: a fixed type, or one derived from its arguments.
@@ -287,8 +290,10 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("TONUMBER", [p("value", T::Scalar)], R::Number, "a value read as a number"),
     b!("MULTI", [rest("values", T::Any)], R::Derived, "the present arguments as one list, lists flattened one level"),
     b!("SPLIT", [p("text", T::Text), opt("separator", T::Text)], R::ListOfText, "text cut into its trimmed, non-empty parts"),
-    b!("DATE", [p("value", T::Scalar)], R::Date, "any readable date or timestamp, as a date"),
-    b!("DATETIME", [p("value", T::Scalar)], R::Datetime, "any readable date or timestamp, as an instant"),
+    // Retired: what a value is as a date, or a date and time, is the typed
+    // rewrite's (`table::as_type`).
+    b!("DATE", [Param { respelled: Respelled::Retired, ..p("value", T::Scalar) }], R::Date, "RETIRED — a value read as a date (a date and time is DATETIME.TO_DATE's, text DATETIME.TO_DATE of DATETIME.PARSE's)"),
+    b!("DATETIME", [Param { respelled: Respelled::Retired, ..p("value", T::Scalar) }], R::Datetime, "RETIRED — a value read as a date and time (text is DATETIME.PARSE's, a date DATETIME.AT's)"),
     b!("NUMBER", [converted("text", T::Text)], R::Number, "the number a text holds — of \" 12 \" it is 12; text that holds no number is absent", converts_to: Number),
     b!("FIRST", [p("collection", T::Any)], R::Derived, "the first member, absent when there is none"),
     b!("LAST", [p("collection", T::Any)], R::Derived, "the last member, absent when there is none"),

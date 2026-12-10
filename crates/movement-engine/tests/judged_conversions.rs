@@ -58,3 +58,50 @@ fn each_conversion_checks_in_a_listen_and_a_wait_head_and_is_judged_in_a_listen(
         assert_eq!(codes, Vec::<String>::new(), "wait `{filter}`");
     }
 }
+
+/// The old call's plan: a listen on `Orders` whose hop's checked part is
+/// `filter`, as the checker plans a filter no module takes (the old call,
+/// which this release refuses, judged as a plan pinned before it was).
+fn plan_checking(filter: &str) -> ListenPlan {
+    let tree = movement_parser::expr::parse_expression(filter).unwrap_or_else(|e| panic!("{filter}: {e:?}"));
+    let lowered = movement_parser::lowering::lower_expression(&tree, filter).unwrap_or_else(|e| panic!("{filter}: {e:?}"));
+    let hop = json!({ "edge": "Orders", "from": "", "to": "Order", "alias": "o", "checked": lowered, "judged": "arrival" });
+    serde_json::from_value(json!({ "movement": "took", "connection": "co", "adapter": "shop", "hops": [hop] })).unwrap()
+}
+
+/// 0.17's rewrites of `Number.parse` and the retired `Date.from` and
+/// `DateTime.from`, in a listen's head: the old call (refused now, judged
+/// as a plan pinned before) and its rewrite (checked clean, in a wait's
+/// head too) give each arrival the same verdict, except where the rewrite
+/// is asked: `DateTime.from` of a date and time compared the instant
+/// written again in UTC, the value itself is compared as it is held, and
+/// `Number.parse` of an infinite number (which no arrival carries) was
+/// absent.
+#[test]
+fn a_rewritten_conversion_in_a_listen_head_is_judged_as_the_old_call() {
+    let arrivals = [
+        MATCHING,
+        FAILING,
+        r#"{"Amount":2,"Done":true,"At":"2026-03-13T04:30:00.000Z","Note":"2026-03-12"}"#,
+        r#"{"Amount":null,"Done":null,"At":null,"Note":null}"#,
+        r#"{"Amount":2,"Done":true,"At":"2026-03-12T23:30:00-05:00","Note":"12 March 2026"}"#,
+    ];
+    for (old, new, same) in [
+        ("(Number.parse(o.Amount) ?? 0) == 2", "(o.Amount ?? 0) == 2", true),
+        ("Date.from(o.At) == Date.parse(\"2026-03-13\")", "DateTime.toDate(o.At) == Date.parse(\"2026-03-13\")", true),
+        ("Date.from(o.Note) == Date.parse(\"2026-03-12\")", "DateTime.toDate(DateTime.parse(o.Note)) == Date.parse(\"2026-03-12\")", true),
+        ("DateTime.from(o.Note) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "DateTime.parse(o.Note) == DateTime.parse(\"2026-03-12T10:00:00Z\")", true),
+        ("DateTime.from(o.At) == DateTime.parse(\"2026-03-13T04:30:00Z\")", "o.At == DateTime.parse(\"2026-03-13T04:30:00Z\")", false),
+    ] {
+        let listen = |filter: &str| checked(&format!("listen to co-[o:Orders WHERE {filter}]-> fire took\n"));
+        let wait = format!("function go(p: <co-[:Order]->>) {{\n  r = await new p-[o:Replies WHERE {new}]->\n  return 1\n}}\nlisten to co-[:Orders]-> fire go\n");
+        assert_ne!(listen(old).0, Vec::<String>::new(), "`{old}` is refused");
+        let (codes, plans) = listen(new);
+        assert_eq!(codes, Vec::<String>::new(), "`{new}`");
+        assert_eq!(checked(&wait).0, Vec::<String>::new(), "wait `{new}`");
+        let now = plans.into_iter().find(|p| p.hops[0].alias.as_deref() == Some("o")).unwrap_or_else(|| panic!("`{new}`: no plan"));
+        let was = plan_checking(old);
+        let verdicts: Vec<(Json, Json)> = arrivals.iter().map(|a| (verdict(&was, a), verdict(&now, a))).collect();
+        assert_eq!(verdicts.iter().all(|(a, b)| a == b), same, "`{old}` against `{new}`: {verdicts:?}");
+    }
+}

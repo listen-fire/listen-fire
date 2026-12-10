@@ -399,6 +399,8 @@ pub const RETIREMENTS: &[Retirement] = &[
         untyped: None,
     },
     TEXT_FROM,
+    DATE_FROM,
+    DATETIME_FROM,
 ];
 
 /// `Text.from`'s row: how one value of each type is written as text, read
@@ -420,6 +422,47 @@ const TEXT_FROM: Retirement = Retirement {
     over_text: OverText::Converted,
     unread: &[],
     untyped: None,
+};
+
+/// `Date.from`'s row: one value of each type as a date. Text is read as a
+/// date and time and its date taken in UTC, as the old call read it (one
+/// evaluation: `datetime.to_date` is the old `date` arm). A number was read
+/// as milliseconds since 1970, which 0.17 reads no number as.
+const DATE_FROM: Retirement = Retirement {
+    canonical: "DATE",
+    reads: Reads::Value,
+    successors: &[
+        Successor { members: MemberType::Date, now: Now::Itself, keeps: Keeps::Always },
+        Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.TO_DATE"), keeps: Keeps::Always },
+        Successor { members: MemberType::Text, now: Now::FunctionOf("DATETIME.TO_DATE", "DATETIME.PARSE"), keeps: Keeps::Always },
+    ],
+    over_text: OverText::Converted,
+    unread: &[
+        Unread { of: MemberType::Number, did: "read it as milliseconds since 1970, and 0.17 reads no number as a date" },
+        Unread { of: MemberType::Boolean, did: "always answered absent" },
+    ],
+    untyped: Some(Untyped { as_: MemberType::Text, did: "a number arriving at run time was read as milliseconds since 1970" }),
+};
+
+/// `DateTime.from`'s row: one value of each type as a date and time. A
+/// date is midnight UTC; text is read as `DateTime.parse` reads it (one
+/// evaluation); a date and time was written again in UTC, where the value
+/// itself is kept as it is held (the instant the same, the text and `==`
+/// not).
+const DATETIME_FROM: Retirement = Retirement {
+    canonical: "DATETIME",
+    reads: Reads::Value,
+    successors: &[
+        Successor { members: MemberType::Date, now: Now::FunctionThen("DATETIME.AT", "\"00:00\", \"UTC\""), keeps: Keeps::Always },
+        Successor { members: MemberType::Datetime, now: Now::Itself, keeps: Keeps::Never { did: "rewrote its text in UTC, where the value itself is kept as it is held" } },
+        Successor { members: MemberType::Text, now: Now::Function("DATETIME.PARSE"), keeps: Keeps::Always },
+    ],
+    over_text: OverText::Converted,
+    unread: &[
+        Unread { of: MemberType::Number, did: "read it as milliseconds since 1970, and 0.17 reads no number as a date and time" },
+        Unread { of: MemberType::Boolean, did: "always answered absent" },
+    ],
+    untyped: Some(Untyped { as_: MemberType::Text, did: "a number arriving at run time was read as milliseconds since 1970" }),
 };
 
 /// `Number.parse` given one value of a type other than text: a number is
@@ -449,7 +492,9 @@ pub fn as_type(of: MemberType) -> Option<&'static Retirement> {
     match of {
         MemberType::Text => Some(&TEXT_FROM),
         MemberType::Number => Some(&NUMBER_PARSE),
-        MemberType::Date | MemberType::Datetime | MemberType::Boolean => None,
+        MemberType::Date => Some(&DATE_FROM),
+        MemberType::Datetime => Some(&DATETIME_FROM),
+        MemberType::Boolean => None,
     }
 }
 
@@ -614,7 +659,7 @@ pub const SPELLINGS: &[Spelling] = &[
     // Boolean
     row("BOOLEAN.TO_TEXT", "Boolean.toText", Same),
     // Date, DateTime
-    row("DATE", "Date.from", Same),
+    retired("DATE", "Date.from", Same),
     row("DATE.PARSE", "Date.parse", Same),
     row("DATE.ADD_DAYS", "Date.addDays", Same),
     row("DATE.DAYS_BETWEEN", "Date.daysBetween", Same),
@@ -623,7 +668,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("DATE.EARLIEST", "Date.earliest", Same),
     row("DATE.LATEST", "Date.latest", Same),
     row("DATE.SORT", "Date.sort", SortKey),
-    row("DATETIME", "DateTime.from", Same),
+    retired("DATETIME", "DateTime.from", Same),
     row("DATETIME.AT", "DateTime.at", Same),
     row("DATETIME.EARLIEST", "DateTime.earliest", Same),
     row("DATETIME.LATEST", "DateTime.latest", Same),
@@ -999,9 +1044,14 @@ mod tests {
             let retirement = retirement(row.canonical).unwrap_or_else(|| panic!("{} has no successors", row.canonical));
             assert!(!retirement.successors.is_empty(), "{}", row.canonical);
             for s in retirement.successors {
-                let Some(function) = s.now.function() else { continue };
-                let now = by_canonical(function).unwrap_or_else(|| panic!("{function} has no row"));
-                assert!(!now.retired && !now.old_only, "{function}");
+                let functions = match s.now {
+                    Now::FunctionOf(outer, inner) => vec![outer, inner],
+                    now => now.function().into_iter().collect(),
+                };
+                for function in functions {
+                    let now = by_canonical(function).unwrap_or_else(|| panic!("{function} has no row"));
+                    assert!(!now.retired && !now.old_only, "{function}");
+                }
             }
         }
         for r in RETIREMENTS {
@@ -1013,6 +1063,14 @@ mod tests {
         assert_eq!(
             retired_message(from, "Text.from"),
             "the retired spelling `Text.from` is replaced by the value itself for text, `Number.toText` for a number, `Boolean.toText` for a boolean, `Date.format(…, \"YYYY-MM-DD\")` for a date or `DateTime.toIso` for a date and time"
+        );
+        assert_eq!(
+            retired_message(by_canonical("DATE").unwrap(), "Date.from"),
+            "the retired spelling `Date.from` is replaced by the value itself for a date, `DateTime.toDate` for a date and time or `DateTime.toDate(DateTime.parse(…))` for text"
+        );
+        assert_eq!(
+            retired_message(by_canonical("DATETIME").unwrap(), "DateTime.from"),
+            "the retired spelling `DateTime.from` is replaced by `DateTime.at(…, \"00:00\", \"UTC\")` for a date, the value itself for a date and time or `DateTime.parse` for text"
         );
     }
 

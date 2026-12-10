@@ -101,3 +101,175 @@ fn the_parse_functions_take_a_value_the_checker_cannot_type() {
         assert_eq!(errors(&slot(body)), vec![], "{body}");
     }
 }
+
+/// Each row of the design's table, one diagnostic, its fix exact and
+/// checked again; the calls it prints checked too.
+fn respelled(rows: &[(&str, &str, Option<bool>, &str)]) {
+    for (before, after, safe, message) in rows {
+        let source = slot(before);
+        let d = once(before, &source);
+        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_V5_SPELLING", *message), "{before}");
+        match safe {
+            Some(safe) => {
+                assert_eq!(is_safe(&d), *safe, "{before}");
+                let fixed = applied(&source, &d);
+                assert_eq!(fixed, slot(after), "{before}");
+                assert_eq!(errors(&fixed), vec![], "{fixed}");
+            }
+            None => assert!(d.fix.is_none(), "{before}"),
+        }
+        let bound = before.rsplit_once('\n').map_or("", |(lines, _)| lines);
+        printed_calls_check_clean(message, &format!("{bound}\n"), "t");
+    }
+}
+
+#[test]
+fn date_from_is_respelled_by_what_it_is_given() {
+    respelled(&[
+        ("  d = Date.from(@current_date)", "  d = @current_date", Some(true), "the retired spelling `Date.from` of a date is written `@current_date`"),
+        ("  d = Date.from(@current_timestamp)", "  d = DateTime.toDate(@current_timestamp)", Some(true), "the retired spelling `Date.from` of a date and time is written `DateTime.toDate(@current_timestamp)`"),
+        ("  d = Date.from(t)", "  d = DateTime.toDate(DateTime.parse(t))", Some(true), "the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(t))`"),
+        // An option is text here: it is read, not kept.
+        ("  o = only(co-[o:Orders]->)\n  d = Date.from(o?.Status)", "  o = only(co-[o:Orders]->)\n  d = DateTime.toDate(DateTime.parse(o?.Status))", Some(true), "the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(o?.Status))`"),
+        ("  d = Date.from(Text.regexExtract(t, \"x\"))", "  d = DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))", Some(true), "the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))`"),
+        (
+            "  w = ai(\"x\")\n  d = Date.from(w)",
+            "  w = ai(\"x\")\n  d = DateTime.toDate(DateTime.parse(w))",
+            Some(false),
+            "the retired spelling `Date.from` cannot tell what this value is: `DateTime.toDate(DateTime.parse(w))` reads text as before, and may be absent; a number arriving at run time was read as milliseconds since 1970, so `listen-fire upgrade --all` applies it",
+        ),
+        ("  d = Date.from(2)", "", None, "the retired spelling `Date.from` of a number read it as milliseconds since 1970, and 0.17 reads no number as a date"),
+        ("  d = Date.from(true)", "", None, "the retired spelling `Date.from` of a boolean always answered absent"),
+        ("  d = Date.from(xs)", "", None, "the retired spelling `Date.from` is replaced by the value itself for a date, `DateTime.toDate` for a date and time or `DateTime.toDate(DateTime.parse(…))` for text, and this is a list"),
+    ]);
+}
+
+#[test]
+fn date_time_from_is_respelled_by_what_it_is_given() {
+    respelled(&[
+        ("  s = DateTime.from(@current_date)", "  s = DateTime.at(@current_date, \"00:00\", \"UTC\")", Some(true), "the retired spelling `DateTime.from` of a date is written `DateTime.at(@current_date, \"00:00\", \"UTC\")`"),
+        (
+            "  s = DateTime.from(@current_timestamp)",
+            "  s = @current_timestamp",
+            Some(false),
+            "the retired spelling `DateTime.from` of a date and time is written `@current_timestamp`; the old call rewrote its text in UTC, where the value itself is kept as it is held, so `listen-fire upgrade --all` applies it",
+        ),
+        ("  s = DateTime.from(t)", "  s = DateTime.parse(t)", Some(true), "the retired spelling `DateTime.from` of text is written `DateTime.parse(t)`"),
+        (
+            "  w = ai(\"x\")\n  s = DateTime.from(w)",
+            "  w = ai(\"x\")\n  s = DateTime.parse(w)",
+            Some(false),
+            "the retired spelling `DateTime.from` cannot tell what this value is: `DateTime.parse(w)` reads text as before, and may be absent; a number arriving at run time was read as milliseconds since 1970, so `listen-fire upgrade --all` applies it",
+        ),
+        ("  s = DateTime.from(2)", "", None, "the retired spelling `DateTime.from` of a number read it as milliseconds since 1970, and 0.17 reads no number as a date and time"),
+        ("  s = DateTime.from(false)", "", None, "the retired spelling `DateTime.from` of a boolean always answered absent"),
+    ]);
+}
+
+/// A value that may be absent keeps its absence: the rewrite passes it on.
+#[test]
+fn a_date_from_of_a_value_that_may_be_absent_is_rewritten_alike() {
+    for (before, after) in [
+        ("  m = Date.parse(t)\n  d = Date.from(m) ?? @current_date", "  m = Date.parse(t)\n  d = m ?? @current_date"),
+        ("  m = Date.parse(t)\n  s = DateTime.from(m) ?? @current_timestamp", "  m = Date.parse(t)\n  s = DateTime.at(m, \"00:00\", \"UTC\") ?? @current_timestamp"),
+        ("  m = DateTime.parse(t)\n  d = Date.from(m) ?? @current_date", "  m = DateTime.parse(t)\n  d = DateTime.toDate(m) ?? @current_date"),
+    ] {
+        let source = slot(before);
+        let d = once(before, &source);
+        assert!(is_safe(&d), "{before}: {}", d.message);
+        assert_eq!(applied(&source, &d), slot(after));
+        assert_eq!(errors(&slot(after)), vec![], "{after}");
+    }
+}
+
+/// The older spellings are the same retirement, said in their own name.
+#[test]
+fn the_older_spellings_of_the_retired_dates_are_respelled_alike() {
+    for (old, new) in [("DATE", "DateTime.toDate(DateTime.parse(t))"), ("date.from", "DateTime.toDate(DateTime.parse(t))"), ("DATETIME", "DateTime.parse(t)"), ("datetime.from", "DateTime.parse(t)")] {
+        let source = slot(&format!("  d = {old}(t)"));
+        let d = once(old, &source);
+        assert_eq!(d.message, format!("the retired spelling `{old}` of text is written `{new}`"));
+        assert!(is_safe(&d));
+        assert_eq!(applied(&source, &d), slot(&format!("  d = {new}")));
+    }
+}
+
+/// Inside a hop's WHERE in every place. A fix is asked where it changes
+/// whether the WHERE is handed to the module (`DateTime.from(o.At)` is the
+/// value itself, asked anyway); here the other side is a call, so nothing
+/// is handed to it either way.
+#[test]
+fn the_retired_dates_inside_walk_brackets_are_respelled_in_every_place() {
+    for (call, rewrite, safe) in [
+        ("Date.from(o.At) == Date.parse(\"2026-03-12\")", "DateTime.toDate(o.At) == Date.parse(\"2026-03-12\")", true),
+        ("DATE(o.At) == Date.parse(\"2026-03-12\")", "DateTime.toDate(o.At) == Date.parse(\"2026-03-12\")", true),
+        ("Date.from(o.Note) == Date.parse(\"2026-03-12\")", "DateTime.toDate(DateTime.parse(o.Note)) == Date.parse(\"2026-03-12\")", true),
+        ("Date.from(o.Close) == Date.parse(\"2026-03-12\")", "o.Close == Date.parse(\"2026-03-12\")", true),
+        ("DateTime.from(o.Note) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "DateTime.parse(o.Note) == DateTime.parse(\"2026-03-12T10:00:00Z\")", true),
+        ("DateTime.from(o.At) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "o.At == DateTime.parse(\"2026-03-12T10:00:00Z\")", false),
+        ("DateTime.from(o.Close) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "DateTime.at(o.Close, \"00:00\", \"UTC\") == DateTime.parse(\"2026-03-12T10:00:00Z\")", true),
+    ] {
+        for (place, source) in places(&format!("co-[o:Orders WHERE {call}]->")) {
+            let d = once(&format!("{call} in a {place}"), &source);
+            assert_eq!(d.code, "MOV_V5_SPELLING", "{place}");
+            assert_eq!(is_safe(&d), safe, "{call} in a {place}: {}", d.message);
+            let fixed = applied(&source, &d);
+            assert_eq!(fixed, source.replacen(call, rewrite, 1), "{place}");
+            assert_eq!(told(&fixed), vec![], "{place}:\n{fixed}");
+        }
+    }
+    // Where the fix starts the WHERE being handed to the module, asked.
+    let source = slot("  a = co-[o:Orders WHERE Date.from(o.Close) == @current_date]->");
+    let d = once("slot", &source);
+    assert!(!is_safe(&d));
+    assert_eq!(applied(&source, &d), slot("  a = co-[o:Orders WHERE o.Close == @current_date]->"));
+    assert_eq!(
+        d.message,
+        "the retired spelling `Date.from` of a date is written `o.Close`; inside walk brackets the field alone may be filtered by the module itself, which can compare dates otherwise, so `listen-fire upgrade --all` applies it"
+    );
+    // The plan's own walk: a value from outside the walk, a date and time.
+    let source = slot("  m = @current_timestamp\n  a = co-[o:Orders WHERE o.Close <= Date.from(m)]->");
+    let d = once("outer", &source);
+    assert!(is_safe(&d), "{}", d.message);
+    assert_eq!(applied(&source, &d), slot("  m = @current_timestamp\n  a = co-[o:Orders WHERE o.Close <= DateTime.toDate(m)]->"));
+}
+
+/// An argument of another call, inside `map`, a ternary and a `??` chain.
+#[test]
+fn the_retired_dates_are_respelled_wherever_a_value_is_written() {
+    for (before, after) in [
+        ("  s = Date.format(Date.from(t) ?? @current_date, \"YYYY\")", "  s = Date.format(DateTime.toDate(DateTime.parse(t)) ?? @current_date, \"YYYY\")"),
+        ("  s = map(ys, (y) => Date.from(y))", "  s = map(ys, (y) => DateTime.toDate(DateTime.parse(y)))"),
+        ("  s = n > 1 ? DateTime.from(t) : null", "  s = n > 1 ? DateTime.parse(t) : null"),
+        ("  s = DateTime.from(t) ?? DateTime.from(@current_date)", "  s = DateTime.parse(t) ?? DateTime.from(@current_date)"),
+    ] {
+        let source = slot(before);
+        let found = told(&source);
+        let d = found.first().unwrap_or_else(|| panic!("{before}"));
+        assert!(is_safe(d), "{before}");
+        assert_eq!(applied(&source, d), slot(after), "{before}");
+    }
+    // Two in one `??` chain: one diagnostic each.
+    assert_eq!(told(&slot("  s = DateTime.from(t) ?? DateTime.from(@current_date)")).len(), 2);
+}
+
+/// A JSON value is the opaque value rule's alone, in every place.
+#[test]
+fn a_retired_date_of_json_is_the_opaque_value_rule_s_alone() {
+    for call in ["Date.from(j)", "DateTime.from(j)"] {
+        assert_eq!(told(&slot(&format!("  s = {call}"))).into_iter().map(|d| d.code).collect::<Vec<_>>(), ["MOV_JSON_OPAQUE"], "{call}");
+    }
+    for (place, source) in places("co-[o:Orders WHERE Date.from(o.Data) == Date.parse(\"2026-03-12\")]->") {
+        let codes: Vec<String> = told(&source).into_iter().map(|d| d.code).collect();
+        assert!(codes == ["MOV_JSON_OPAQUE"] || codes == ["MOV_V5_SPELLING"], "{place}: {codes:?}");
+    }
+}
+
+/// A type address has no value to type: the retired name's own refusal.
+#[test]
+fn a_retired_date_in_a_type_address_is_refused_by_name() {
+    let source = format!("{PRELUDE}function go(o: <shop-[o:Orders WHERE Date.from(o.At) == Date.today(\"UTC\")]->>) {{\n  return 1\n}}\n");
+    let found: Vec<Diagnostic> = told(&source).into_iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].message.starts_with("the retired spelling `Date.from` is replaced by the value itself for a date"), "{}", found[0].message);
+}

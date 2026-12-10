@@ -227,8 +227,8 @@ fn a_listen_where_reads_only_its_hops_and_literals() {
     // is a run's to call.
     assert_eq!(check("listen to chat-[:Channels]->-[m:Messages WHERE Text.lower(m.Topic) == \"lunch-poll\"]->-[:Interactions]-> fire f\n"), Vec::<String>::new());
     assert_eq!(
-        check("listen to chat-[:Channels]->-[m:Messages WHERE Date.from(m.`Posted At`) == Date.today(\"UTC\")]->-[:Interactions]-> fire f\n"),
-        ["MOV_LISTEN_IMPURE_WHERE 6:11-6:114 a listen's WHERE is judged on each arrival, so it calls only pure functions — 'Date.today' reads the clock. Call a built-in that reads no clock, model or source, or a plugin that declares itself pure"]
+        check("listen to chat-[:Channels]->-[m:Messages WHERE DateTime.toDate(m.`Posted At`) == Date.today(\"UTC\")]->-[:Interactions]-> fire f\n"),
+        ["MOV_LISTEN_IMPURE_WHERE 6:11-6:120 a listen's WHERE is judged on each arrival, so it calls only pure functions — 'Date.today' reads the clock. Call a built-in that reads no clock, model or source, or a plugin that declares itself pure"]
     );
     // A walk is only a run's to take, whatever it starts from: off a hop's
     // alias, or inside EXISTS. It is refused once, as the listen's.

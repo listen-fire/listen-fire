@@ -824,6 +824,86 @@ mod tests {
         }
     }
 
+    /// The retired `Date.from` and `DateTime.from`, and `Number.parse`, of a
+    /// value the rewrite reads as before, are rewritten unasked in every
+    /// spelling of the old name, in as many rounds as the spelling needs;
+    /// the pin moves.
+    #[test]
+    fn a_date_from_of_text_is_rewritten_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let cases: [(&str, &str, usize); 12] = [
+            ("Date.from(t)", "DateTime.toDate(DateTime.parse(t))", 1),
+            ("DATE(t)", "DateTime.toDate(DateTime.parse(t))", 1),
+            ("date.from(t)", "DateTime.toDate(DateTime.parse(t))", 1),
+            ("Date.from(dt)", "DateTime.toDate(dt)", 1),
+            ("Date.from(d)", "d", 1),
+            ("DateTime.from(t)", "DateTime.parse(t)", 1),
+            ("DATETIME(t)", "DateTime.parse(t)", 1),
+            ("datetime.from(t)", "DateTime.parse(t)", 1),
+            ("DateTime.from(d)", "DateTime.at(d, \"00:00\", \"UTC\")", 1),
+            ("Number.parse(t)", "Number.parse(t)", 0),
+            ("NUMBER(t)", "Number.parse(t)", 1),
+            ("TONUMBER(t)", "Number.parse(t)", 1),
+        ];
+        for (written, rewritten, passes) in cases {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}, all: {all}");
+                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+                assert_eq!(rounds(&source, &catalog, all), passes, "{written}");
+            }
+        }
+    }
+
+    /// A rewrite that answers otherwise for some value its type allows waits
+    /// for `--all`: unasked, the source and the pin are held; `--all`
+    /// rewrites, and the pin moves. `DateTime.from` of a date and time wrote
+    /// it again in UTC; `Number.parse` of a number answered absent for an
+    /// infinite one; a value the checker cannot type may be a number, read
+    /// as milliseconds before.
+    #[test]
+    fn a_date_time_from_of_a_date_and_time_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let cases: [(&str, &str, usize); 7] = [
+            ("DateTime.from(dt)", "dt", 1),
+            ("DATETIME(dt)", "dt", 1),
+            ("Number.parse(n)", "n", 1),
+            ("NUMBER(n)", "n", 1),
+            ("number(n)", "n", 1),
+            ("Date.from(ai(\"x\"))", "DateTime.toDate(DateTime.parse(ai(\"x\")))", 1),
+            ("DateTime.from(ai(\"x\"))", "DateTime.parse(ai(\"x\"))", 1),
+        ];
+        for (written, rewritten, passes) in cases {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, source, "{written}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}");
+            assert!(upgraded.remaining.is_empty(), "{written}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+            assert_eq!(rounds(&source, &catalog, true), passes, "{written}");
+        }
+    }
+
+    /// A conversion the new release reads no value of is the author's: even
+    /// `--all` rewrites nothing, and the refusal holds the pin.
+    #[test]
+    fn a_number_parse_of_a_boolean_is_left_for_the_author() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        for written in ["Number.parse(b)", "NUMBER(b)", "Date.from(n)", "Date.from(b)", "DateTime.from(n)", "Date.from(ys)"] {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, source, "{written}, all: {all}");
+                assert!(!upgraded.remaining.is_empty(), "{written}, all: {all}");
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
+            }
+        }
+    }
+
     /// Across CRLF line endings, characters of two UTF-16 units before the
     /// call, two on one line, one inside another and a call over lines.
     #[test]

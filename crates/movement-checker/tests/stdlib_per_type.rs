@@ -334,6 +334,9 @@ fn no_message_offers_a_retired_name() {
     literals(&root.join("../movement-parser/src/surface"), &mut found);
     assert!(found.len() > 1000, "{} literals", found.len());
     let retired: Vec<_> = SPELLINGS.iter().filter(|s| s.retired).collect();
+    for name in ["Text.from", "Date.from", "DateTime.from"] {
+        assert!(retired.iter().any(|row| row.current == name), "{name} is held to this test as retired");
+    }
     // A retired core word (`sort`) is an English word too: it is named where
     // it is written as code, in quotes or called.
     let names_code = |message: &str, word: &str| {

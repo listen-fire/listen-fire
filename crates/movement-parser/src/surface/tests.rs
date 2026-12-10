@@ -268,13 +268,11 @@ fn namespaces() {
         ("Number.largest(xs)", "NUMBER.LARGEST(xs)"),
         ("Number.toText(n)", "NUMBER.TO_TEXT(n)"),
         ("Boolean.toText(b)", "BOOLEAN.TO_TEXT(b)"),
-        ("Date.from(v)", "DATE(v)"),
         ("Date.parse(t)", "DATE.PARSE(t)"),
         ("Date.addDays(d, 3)", "DATE.ADD_DAYS(d, 3)"),
         ("Date.daysBetween(a, b)", "DATE.DAYS_BETWEEN(a, b)"),
         ("Date.format(v, \"yyyy\")", "DATE.FORMAT(v, \"yyyy\")"),
         ("Date.today(zone)", "DATE.TODAY(zone)"),
-        ("DateTime.from(v)", "DATETIME(v)"),
         ("DateTime.at(d, \"09:00\", zone)", "DATETIME.AT(d, \"09:00\", zone)"),
         ("DateTime.toIso(v)", "DATE.FORMAT_ISO(v)"),
         ("DateTime.parse(t)", "DATETIME.PARSE(t)"),
@@ -304,7 +302,7 @@ fn namespaces() {
     // A retired spelling still reads into the tree it named, so the checker
     // can type its argument; refused, with no rewrite the parser can know
     // (the checker writes the one its argument's type allows).
-    for (retired, canonical) in [("List.sum(xs)", "SUM(xs)"), ("List.avg(xs)", "AVG(xs)"), ("List.min(xs)", "MIN(xs)"), ("List.max(xs)", "MAX(xs)"), ("Text.from(v)", "TOSTRING(v)")] {
+    for (retired, canonical) in [("List.sum(xs)", "SUM(xs)"), ("List.avg(xs)", "AVG(xs)"), ("List.min(xs)", "MIN(xs)"), ("List.max(xs)", "MAX(xs)"), ("Text.from(v)", "TOSTRING(v)"), ("Date.from(v)", "DATE(v)"), ("DateTime.from(v)", "DATETIME(v)")] {
         assert_eq!(lowered(retired), lowered(canonical), "{retired} vs {canonical}");
         for written in [retired, canonical] {
             let found = findings(written);
@@ -418,6 +416,18 @@ fn presence_and_walks() {
         assert_eq!(found[0].message, format!("inside walk brackets `{written}` is written `{everyday}`, as it is outside them"));
         assert_eq!(found[0].edits.as_ref().unwrap()[0].text, everyday);
         assert_eq!(lowered(&walk), lowered(&format!("ch-[m:Messages WHERE {everyday}(m.Text) CONTAINS \"urgent\"]->")), "{written}");
+    }
+    // A walk word whose everyday name is retired (`DATE` is `Date.from`) is
+    // refused as that retired call is, never offered its name; the retired
+    // call is refused inside the brackets too. Both read into the tree.
+    for (written, retired) in [("DATE", "Date.from"), ("date", "Date.from"), ("DATETIME", "DateTime.from")] {
+        for call in [written, retired] {
+            let walk = format!("ch-[m:Messages WHERE {call}(m.At) == x]->");
+            let found = findings(&walk);
+            assert_eq!(found.len(), 1, "{call}: {found:?}");
+            assert!(found[0].edits.is_none() && found[0].message.starts_with(&format!("the retired spelling `{call}` is replaced by")), "{call}: {found:?}");
+            assert_eq!(lowered(&walk), lowered(&format!("ch-[m:Messages WHERE {}(m.At) == x]->", written.to_ascii_uppercase())), "{call}");
+        }
     }
 }
 

@@ -296,6 +296,7 @@ impl<'s> Canon<'s> {
     // ── Inside walk brackets: the everyday spelling, as outside; a CAPS walk word is retired ──
 
     fn inside_walk(&mut self, e: &mut MExpr) {
+        let call_at = e.at();
         let MExpr::Call { callee, .. } = e else { return };
         // `LOWER(x)` (any letter case), the walk word 0.14 read here, is
         // written as outside the brackets (0.15). It reads into the tree it
@@ -303,6 +304,9 @@ impl<'s> Canon<'s> {
         if let MExpr::Name { name, at, .. } = callee.as_ref()
             && !name.quoted
             && let Some((_, everyday)) = table::WALK_CAPS.iter().find(|(caps, everyday)| caps.eq_ignore_ascii_case(&name.text) && name.text != *everyday)
+            // A retired everyday name is never offered: the walk word is
+            // refused as that retired call is, below.
+            && !table::by_current(everyday).is_some_and(|row| row.retired)
         {
             let (at, written) = (*at, name.text.clone());
             let message = format!("inside walk brackets `{written}` is written `{everyday}`, as it is outside them");
@@ -336,6 +340,9 @@ impl<'s> Canon<'s> {
         // `Text.lower(x)` reads into the walk word's tree, as the lowering
         // and every adapter that pushes a predicate down have always read it.
         if let Some((caps, _)) = table::WALK_CAPS.iter().find(|(_, everyday)| *everyday == written) {
+            if let Some(row) = table::by_current(&written).filter(|row| row.retired) {
+                self.retired(row, &written, call_at);
+            }
             **callee = canonical_callee(caps, *at);
             return;
         }

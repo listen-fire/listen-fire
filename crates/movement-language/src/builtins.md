@@ -374,22 +374,20 @@ top_amount = first(Number.sort(co-[o:Orders]->.Amount, { order: "desc" })) ?? 0
 
 ## Date
 
-### Date.from
-
-`Date.from(value)` → `date` when `value` is a date or datetime that is there, and `date | absent` when it may be absent or is anything else (text may read as no date) — coerces any readable date or timestamp to a calendar day (midnight UTC). Reach for it when a comparison spans two kinds of value.
-
-```
-due = Date.from(m.Body)
-if (due == null) { fail("no date in the body") }
-crm-[s:Tasks WHERE s.`Snoozed Until` <= due]->
-```
-
 ### Date.parse
 
 `Date.parse(text)` → `date | absent` — a written date read as an ISO date; unreadable text (including an ambiguous numeric form like `"12/03/2026"`) is absent rather than a guess.
 
 ```
 d = Date.parse("12 March 2026")   # "2026-03-12"
+```
+
+A text that holds a time of day as well is read with `DateTime.parse`, and its calendar date in UTC is `DateTime.toDate` of that:
+
+```
+due = DateTime.toDate(DateTime.parse(m.Body))
+if (due == null) { fail("no date in the body") }
+crm-[s:Tasks WHERE s.`Snoozed Until` <= due]->
 ```
 
 ### Date.addDays
@@ -451,14 +449,6 @@ by_close = Date.sort(deals, (d) => d.CloseDate)
 
 ## DateTime
 
-### DateTime.from
-
-`DateTime.from(value)` → `datetime` when `value` is a date or datetime that is there, and `datetime | absent` when it may be absent or is anything else — coerces to a full UTC instant.
-
-```
-sent = DateTime.from(m.Date)
-```
-
 ### DateTime.at
 
 `DateTime.at(date, time, zone)` → `datetime`, and `datetime | absent` when `date` may be absent (text that reads as no date fails the run) — the instant a wall-clock time on a date names in a place. `time` and `zone` are literals, checked when you save. Move days with `Date.addDays` and anchor each end of a window separately — a daylight-saving change then takes care of itself.
@@ -481,6 +471,12 @@ iso = DateTime.toIso("2026-03-05 10:00:30+01:00")   # "2026-03-05T09:00:30.000Z"
 
 ```
 sent = DateTime.parse("2026-03-12T10:00:00+01:00")   # "2026-03-12T09:00:00.000Z"
+```
+
+A module's text field is read the same way; a date is midnight UTC with `DateTime.at(d, "00:00", "UTC")`:
+
+```
+sent = DateTime.parse(m.Date)
 ```
 
 ### DateTime.toDate

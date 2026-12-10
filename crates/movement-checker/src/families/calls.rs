@@ -192,6 +192,10 @@ fn left_to_the_rewrite(typing: &Typing, (builtin, index): (&Builtin, usize), arg
     let Some(param) = builtin.param_at(index) else { return false };
     match param.respelled {
         Respelled::Converted => crate::families::typed_spelling::converted(builtin, index, &crate::families::members::one_value(typing.env, arg, ty)).is_some(),
+        Respelled::Retired => !matches!(
+            crate::families::members::one_value(typing.env, arg, ty),
+            crate::families::members::OneValue::Json | crate::families::members::OneValue::Nothing | crate::families::members::OneValue::Untyped
+        ),
         Respelled::No => false,
         Respelled::List => crate::families::members::is_list_value(arg, ty),
         Respelled::NotText { .. } | Respelled::TextPart { .. } => crate::families::members::is_written_as_text(&crate::families::members::one_value(typing.env, arg, ty)),

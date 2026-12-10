@@ -80,7 +80,7 @@ fn keyed_sorts_nest() {
 #[test]
 fn an_empty_or_one_member_list_sorts_to_itself() {
     let joined = |sorted: &str| format!("Text.join(map({sorted}, (x) => \"${{x}}\"), \",\")");
-    for (sort, one, written) in [("Number.sort", "[5]", "5"), ("Text.sort", "[\"a\"]", "a"), ("Date.sort", "[Date.parse(\"2026-01-02\")]", "2026-01-02"), ("DateTime.sort", "[DateTime.from(\"2026-01-02T03:04:05.000Z\")]", "2026-01-02T03:04:05.000Z")] {
+    for (sort, one, written) in [("Number.sort", "[5]", "5"), ("Text.sort", "[\"a\"]", "a"), ("Date.sort", "[Date.parse(\"2026-01-02\")]", "2026-01-02"), ("DateTime.sort", "[DateTime.parse(\"2026-01-02T03:04:05.000Z\")]", "2026-01-02T03:04:05.000Z")] {
         assert_eq!(noted("", &joined(&format!("{sort}([])"))), Data::text(""), "{sort}");
         assert_eq!(noted("", &joined(&format!("{sort}({one})"))), Data::text(written), "{sort}");
         assert_eq!(noted("", &joined(&format!("{sort}({one}, {{ order: \"desc\" }})"))), Data::text(written), "{sort}");

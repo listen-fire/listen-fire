@@ -113,6 +113,11 @@ pub(super) fn evaluated(text: &str, bindings: Json) -> Json {
 
 /// What `text` answers over `bindings`: the value the run holds.
 pub(super) fn held_answer(text: &str, bindings: Json) -> crate::js::Js {
+    tried_answer(text, bindings).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+/// `held_answer`, or the run's failure as it reads.
+pub(super) fn tried_answer(text: &str, bindings: Json) -> Result<crate::js::Js, String> {
     use movement_parser::lowering::{Mode, lower_json_bytes};
     let tree = movement_parser::parse_expression(text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
     let lowered = lower_json_bytes(&tree.to_string(), text, Mode::Expression).unwrap_or_else(|e| panic!("{}", String::from_utf8_lossy(&e)));
@@ -128,7 +133,7 @@ pub(super) fn held_answer(text: &str, bindings: Json) -> crate::js::Js {
     let envelope = crate::env::read_envelope(&json!({ "bindings": bindings }).to_string()).unwrap();
     let around = crate::stdlib::Surroundings { services: crate::env_services::current(), now: envelope.now };
     let evaluator = crate::eval::Evaluator::new(&envelope.env, around, envelope.origins);
-    evaluator.eval_pure(&expr).unwrap_or_else(|e| panic!("{text}: {e:?}")).value
+    evaluator.eval_pure(&expr).map(|answer| answer.value).map_err(|e| format!("{e:?}"))
 }
 
 const WALK: &str = "c-[o:Orders ORDER BY o.Amount]->";

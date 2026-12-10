@@ -5,7 +5,7 @@
 //! is held here to its rewrite over the values its type allows, and over
 //! the values a module may hand back that its declared type does not allow,
 //! where the answers differ and the rewrite goes by the declared type.
-use super::text_joined::held_answer;
+use super::text_joined::{held_answer, tried_answer};
 use crate::js::Js;
 use serde_json::{Value as Json, json};
 
@@ -56,4 +56,69 @@ fn number_parse_of_a_number_held_as_text_read_it_where_the_value_itself_is_the_t
         }
         assert!(same(&answer("x", &x), &Js::str(held)), "{held:?}");
     }
+}
+
+/// Texts a date or a date and time arrives as, and ones that read as none.
+const TEXTS: [&str; 10] = ["2026-03-12", "12 March 2026", "2026-03-12T23:30:00-05:00", "2026-03-12 10:00:30+01:00", "2026-03-12T10:00", " 2026-03-12T10:00:00Z ", "2026-02-30T09:30", "12/03/2026", "soon", ""];
+
+/// `Date.from` of text is `DateTime.toDate(DateTime.parse(x))`, of a date
+/// and time `DateTime.toDate(x)`, of a date the value itself: the same
+/// answer for every value of each type (a written date, absent included).
+#[test]
+fn date_from_is_its_rewrite_for_every_value_of_each_type() {
+    for text in TEXTS.into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("Date.from(x)", &text), &answer("DateTime.toDate(DateTime.parse(x))", &text)), "{text}");
+    }
+    for at in ["2026-03-12T23:30:00-05:00", "2026-03-12T10:00:00.000Z"].into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("Date.from(DateTime.parse(x))", &at), &answer("DateTime.toDate(DateTime.parse(x))", &at)), "{at}");
+    }
+    for day in ["2026-03-12", "2026-12-31"].into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("Date.from(Date.parse(x))", &day), &answer("Date.parse(x)", &day)), "{day}");
+    }
+}
+
+/// `DateTime.from` of text is `DateTime.parse(x)`; of a date
+/// `DateTime.at(x, "00:00", "UTC")`. Of a date and time it wrote the
+/// instant again in UTC with milliseconds, where the value itself is kept as
+/// it is held: the same instant, other text (so `--all`).
+#[test]
+fn date_time_from_is_its_rewrite_but_of_a_date_and_time_held_with_an_offset() {
+    for text in TEXTS.into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("DateTime.from(x)", &text), &answer("DateTime.parse(x)", &text)), "{text}");
+    }
+    for day in ["2026-03-12", "2026-12-31"].into_iter().map(Json::from).chain([Json::Null]) {
+        assert!(same(&answer("DateTime.from(Date.parse(x))", &day), &answer("DateTime.at(Date.parse(x), \"00:00\", \"UTC\")", &day)), "{day}");
+    }
+    let held = json!("2026-03-12T23:30:00-05:00");
+    assert!(same(&answer("DateTime.from(x)", &held), &Js::str("2026-03-13T04:30:00.000Z")));
+    assert!(same(&answer("x", &held), &Js::str("2026-03-12T23:30:00-05:00")));
+}
+
+/// A module that declared a date or a date and time and hands back
+/// something else: the rewrite goes by the declared type, and answers
+/// otherwise. Pinned for the migration guide.
+#[test]
+fn a_retired_date_of_a_value_a_module_should_not_hand_back_answers_otherwise() {
+    // A date field holding a date and time: the old call took the UTC day,
+    // the value itself is the text; `DateTime.at` reads the written date.
+    let x = json!("2026-03-12T23:30:00-05:00");
+    assert!(same(&answer("Date.from(x)", &x), &Js::str("2026-03-13")));
+    assert!(same(&answer("x", &x), &Js::str("2026-03-12T23:30:00-05:00")));
+    assert!(same(&answer("DateTime.from(x)", &x), &Js::str("2026-03-13T04:30:00.000Z")));
+    assert!(same(&answer("DateTime.at(x, \"00:00\", \"UTC\")", &x), &Js::str("2026-03-12T00:00:00.000Z")));
+    // A date field holding text that reads as no date, or a boolean: the
+    // old call answered absent; `DateTime.at` fails the run. Holding a
+    // number, the old call read it as milliseconds since 1970.
+    for x in [json!("soon"), json!(""), json!(true)] {
+        assert!(matches!(answer("DateTime.from(x)", &x), Js::Null), "{x}");
+        assert!(tried_answer("DateTime.at(x, \"00:00\", \"UTC\")", json!({ "x": x })).is_err(), "{x}");
+    }
+    let x = json!(1.7e12);
+    assert!(same(&answer("DateTime.from(x)", &x), &Js::str("2023-11-14T22:13:20.000Z")));
+    assert!(tried_answer("DateTime.at(x, \"00:00\", \"UTC\")", json!({ "x": x })).is_err());
+    // A date and time field holding a number: `DateTime.toDate` reads it as
+    // the old call did; the value itself in place of `DateTime.from` is the
+    // number (that row is `--all` already).
+    assert!(same(&answer("Date.from(x)", &x), &answer("DateTime.toDate(x)", &x)));
+    assert!(same(&answer("x", &x), &Js::Number(1.7e12)));
 }
