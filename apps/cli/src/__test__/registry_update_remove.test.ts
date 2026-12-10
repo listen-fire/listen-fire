@@ -7,15 +7,17 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
 import { lf as lfNow } from './example';
+import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
 const REPOSITORY = 'listen-fire/modules/airtable';
 const OTHER_REPOSITORY = 'listen-fire/modules/other';
+const CRM_REPOSITORY = 'acme/crm';
 
 const sha = (bytes: Buffer): string => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 const wasmOf = (version: string): Buffer => Buffer.from(`\0asm airtable component bytes ${version}`);
@@ -25,8 +27,13 @@ function component(version: string, fields: Record<string, unknown> = {}, name =
 }
 
 const opened: FakeRegistry[] = [];
+// One list for the file: each project points its entries at that test's registry, and the tests run one at a time.
+let list: FakeModulesList;
+before(async () => {
+  list = await startFakeModulesList();
+});
 after(async () => {
-  await Promise.all(opened.map((r) => r.close()));
+  await Promise.all([...opened.map((r) => r.close()), list.close()]);
 });
 
 async function registry(): Promise<FakeRegistry> {
@@ -44,7 +51,8 @@ interface Project {
 function project(fake: FakeRegistry): Project {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-update-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
-  return { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') } };
+  for (const name of ['@lf/airtable', '@lf/other', '@lf/nonesuch']) list.follow(name, fake, ['api.airtable.com']);
+  return { dir: join(parent, 'proj'), fake, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
 }
 
 async function add(at: Project, asked: string): Promise<void> {
@@ -66,6 +74,15 @@ async function update(at: Project, ...args: string[]): Promise<{ code: number; o
 
 async function remove(at: Project, ...args: string[]): Promise<{ code: number; out: string }> {
   return lf(at.dir, ['remove', ...args], { env: at.env }).done;
+}
+
+/** Runs the command UPDATE_NEW_HOSTS advises, as a person would type it, and expects it to add the version. */
+async function runAdvice(at: Project, out: string): Promise<{ code: number; out: string }> {
+  const advised = /To take it, run listen-fire (add \S+), which shows what it may reach and asks\./.exec(out)?.[1];
+  assert.ok(advised !== undefined, out);
+  const taken = await lf(at.dir, advised.split(' '), { env: at.env }).done;
+  assert.equal(taken.code, 0, taken.out);
+  return taken;
 }
 
 function fileRequests(fake: FakeRegistry): string[] {
@@ -127,7 +144,7 @@ test('update with nothing newer says so', async () => {
   assert.equal(lockText(at.dir), before);
 });
 
-test('update of a version the registry no longer lists says what it holds and leaves the module', async () => {
+test('update of a version the modules list no longer holds says what it holds and leaves the module', async () => {
   const fake = await registry();
   const at = await added(fake, '0.14.3');
   const lock = lockOf(at.dir);
@@ -140,7 +157,7 @@ test('update of a version the registry no longer lists says what it holds and le
   const files = fileRequests(fake).length;
   const run = await update(at);
   assert.equal(run.code, 0, run.out);
-  assert.match(run.out, /^@lf\/airtable: 0\.14\.5, and the registry's newest in 0\.14 is 0\.14\.3\. Left as it is\.$/m);
+  assert.match(run.out, /^@lf\/airtable: 0\.14\.5, and the modules list's newest in 0\.14 is 0\.14\.3\. Left as it is\.$/m);
   assert.doesNotMatch(run.out, /the newest in 0\.14$/m);
   assert.equal(lockText(at.dir), before);
   assert.equal(fileRequests(fake).length, files);
@@ -163,6 +180,8 @@ test('update --dry-run changes nothing', async () => {
 test('update stops at a version that reaches a new host', async () => {
   const fake = await registry();
   const at = await added(fake, '0.14.3');
+  // The list allows the new host, so what stops the update is that the version held could not reach it.
+  list.follow('@lf/airtable', fake, ['api.airtable.com', 'api2.airtable.com']);
   fake.push(REPOSITORY, '0.14.4', component('0.14.4', { reaches: ['api.airtable.com', 'api2.airtable.com'] }));
   const before = lockText(at.dir);
   const run = await update(at);
@@ -175,6 +194,32 @@ test('update stops at a version that reaches a new host', async () => {
   );
   assert.equal(lockText(at.dir), before);
   assert.equal(lockedVersion(at.dir), '0.14.3');
+  const taken = await runAdvice(at, run.out);
+  assert.ok(taken.out.includes('It may send requests to: api.airtable.com, api2.airtable.com'), taken.out);
+  assert.equal(lockedVersion(at.dir), '0.14.4');
+});
+
+test('update of a module added by its address advises adding that address at the new version', async () => {
+  const fake = await registry();
+  // A name the list does not hold, so only its address can add it.
+  fake.push(CRM_REPOSITORY, '1.0.0', component('1.0.0', {}, '@acme/crm'));
+  const at = project(fake);
+  const address = `${fake.address}/${CRM_REPOSITORY}`;
+  await add(at, address);
+  fake.push(CRM_REPOSITORY, '1.1.0', component('1.1.0', { reaches: ['api.airtable.com', 'api2.airtable.com'] }, '@acme/crm'));
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      `@acme/crm 1.1.0 may send requests to hosts 1.0.0 could not: api2.airtable.com. It was not updated. To take it, run listen-fire add ${address}@1.1.0, which shows what it may reach and asks. (UPDATE_NEW_HOSTS)`,
+    ),
+    run.out,
+  );
+  assert.equal(lockText(at.dir), before);
+  const taken = await runAdvice(at, run.out);
+  assert.ok(taken.out.includes('It may send requests to: api.airtable.com, api2.airtable.com'), taken.out);
+  assert.equal(lockedVersion(at.dir, '@acme/crm'), '1.1.0');
 });
 
 test('update stops at a version whose protocol this listen-fire does not speak', async () => {
@@ -213,26 +258,6 @@ test('update of a module not in lf.lock is refused', async () => {
   assert.equal(lockText(at.dir), before);
 });
 
-test('update of a lock whose @lf/ entry names another source is refused before any request', async () => {
-  const fake = await registry();
-  const at = await added(fake);
-  const lock = lockOf(at.dir);
-  const entry = lock.modules['@lf/airtable'];
-  assert.ok(entry !== undefined);
-  entry.source = `${fake.address}/acme/airtable`;
-  writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify(lock, null, 2)}\n`);
-  const requests = fake.requests.length;
-  const run = await update(at);
-  assert.equal(run.code, 1, run.out);
-  assert.ok(
-    run.out.includes(
-      `lf.lock names ${fake.address}/acme/airtable for @lf/airtable, but names under @lf/ come only from ${fake.address}/${REPOSITORY}. If ${fake.address}/acme/airtable is your mirror, set LF_REGISTRY_BASE to the mirror's address. (MODULE_NAME_RESERVED)`,
-    ),
-    run.out,
-  );
-  assert.equal(fake.requests.length, requests);
-});
-
 test('update of two modules where one stops moves the other and exits 1', async () => {
   const fake = await registry();
   fake.push(REPOSITORY, '0.14.0', component('0.14.0'));
@@ -242,6 +267,7 @@ test('update of two modules where one stops moves the other and exits 1', async 
   await add(at, '@lf/other');
   fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
   fake.push(OTHER_REPOSITORY, '0.3.1', component('0.3.1', { reaches: ['api.airtable.com', 'elsewhere.example.com'] }, '@lf/other'));
+  list.follow('@lf/other', fake, ['api.airtable.com', 'elsewhere.example.com']);
   const run = await update(at);
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /^@lf\/airtable: 0\.14\.0 to 0\.14\.1$/m);

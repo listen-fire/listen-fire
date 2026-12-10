@@ -182,11 +182,12 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 
 ```json
 { "module": "@lf/airtable", "version": "0.14.0", "address": "ghcr.io/listen-fire/modules/airtable",
-  "checksum": "sha256:…", "size": 1830512, "reaches": ["api.airtable.com"],
+  "checksum": "sha256:…", "digest": "sha256:…", "size": 1830512, "reaches": ["api.airtable.com"],
   "protocol": 2, "protocolMinor": 6, "published": true }
 ```
 
 - `address` is where the module goes. `checksum` is the sha256 of the module file, and `size` is its length in bytes.
+- `digest` is the checksum of the release: the sha256 of the registry entry, which covers the module file and its manifest. It is the value the modules list records for this version.
 - `reaches` lists the hosts the module may send requests to.
 - `protocol` and `protocolMinor` are the adapter protocol the module states when it starts.
 - `published` is `false` with `--dry-run`, which sends nothing.

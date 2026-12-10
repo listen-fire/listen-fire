@@ -208,6 +208,8 @@ pub struct Locked {
     pub source: Address,
     pub digest: String,
     pub checksum: Option<String>,
+    /// Added by name through the modules list, so `update` reads the list for it. Written only when true.
+    pub listed: bool,
     /// Kept as the registry held it, so a field a later release adds survives a rewrite.
     pub manifest: Value,
 }
@@ -231,9 +233,9 @@ pub fn unreadable(what: impl fmt::Display) -> Refusal {
 }
 
 /// A field this release does not know is refused rather than ignored: the next write would drop it.
-/// So a new field ships with a new `lockVersion`. Fields inside `manifest` are kept whole instead.
+/// When a new field needs a new `lockVersion`: docs/contracts/module-lock.md. Fields inside `manifest` are kept whole instead.
 const LOCK_FIELDS: &[&str] = &["lockVersion", "modules"];
-const ENTRY_FIELDS: &[&str] = &["checksum", "digest", "manifest", "range", "source", "version"];
+const ENTRY_FIELDS: &[&str] = &["checksum", "digest", "listed", "manifest", "range", "source", "version"];
 
 fn unknown_field(field: &str) -> Refusal {
     Refusal {
@@ -287,6 +289,11 @@ impl Locked {
             Some(Value::String(s)) => return Err(unreadable(format!("{name} has a \"checksum\" that is not a sha256 digest ({})", shown(s)))),
             Some(_) => return Err(unreadable(format!("{name} has a \"checksum\" that is not text"))),
         };
+        let listed = match entry.get("listed") {
+            None => false,
+            Some(Value::Bool(listed)) => *listed,
+            Some(_) => return Err(unreadable(format!("{name} has a \"listed\" that is not true or false"))),
+        };
         let range = fields.text("range")?;
         let range = Range::parse(&range).map_err(|_| unreadable(format!("{name} has a \"range\" that is not a version range ({})", shown(&range))))?;
         if !range.holds(&held) {
@@ -311,7 +318,7 @@ impl Locked {
         if has_file && checksum.is_none() {
             return Err(no_checksum(name));
         }
-        Ok(Locked { version, range, source, digest, checksum, manifest })
+        Ok(Locked { version, range, source, digest, checksum, listed, manifest })
     }
 
     fn to_value(&self) -> Value {
@@ -320,6 +327,9 @@ impl Locked {
             entry.insert("checksum".into(), Value::String(checksum.clone()));
         }
         entry.insert("digest".into(), Value::String(self.digest.clone()));
+        if self.listed {
+            entry.insert("listed".into(), Value::Bool(true));
+        }
         entry.insert("manifest".into(), self.manifest.clone());
         entry.insert("range".into(), Value::String(self.range.text().to_string()));
         entry.insert("source".into(), Value::String(self.source.to_string()));
@@ -1046,6 +1056,7 @@ mod tests {
             source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
             digest: digest_of('a'),
             checksum: Some(digest_of('b')),
+            listed: false,
             manifest: json!({
                 "name": "@lf/airtable", "version": "0.14.0", "protocol": 2,
                 "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]
@@ -1060,6 +1071,7 @@ mod tests {
             source: Address::parse("ghcr.io/listen-fire/modules/slack").unwrap(),
             digest: digest_of('c'),
             checksum: None,
+            listed: false,
             manifest: json!({"name": "@lf/slack", "version": "1.0.0", "runs": "mcp", "url": "https://x.example/mcp"}),
         }
     }
@@ -1116,6 +1128,24 @@ mod tests {
 }
 "#;
         assert_eq!(two_modules().to_text(), expected);
+    }
+
+    #[test]
+    fn a_lock_entry_says_whether_its_module_came_from_the_modules_list() {
+        let root = temp_project();
+        let mut lock = two_modules();
+        lock.modules.insert("@lf/airtable".into(), Locked { listed: true, ..airtable() });
+        lock.write(&root).unwrap();
+        let text = std::fs::read_to_string(root.join(LOCK_FILE)).unwrap();
+        assert!(text.contains("      \"listed\": true,\n      \"manifest\": {"), "{text}");
+        assert_eq!(text.matches("\"listed\"").count(), 1, "false is not written: {text}");
+        let read = Lock::read(&root).unwrap().unwrap();
+        assert!(read.modules["@lf/airtable"].listed);
+        assert!(!read.modules["@lf/slack"].listed);
+        let mut value: Value = serde_json::from_str(&text).unwrap();
+        value["modules"]["@lf/slack"]["listed"] = json!(false);
+        std::fs::write(root.join(LOCK_FILE), value.to_string()).unwrap();
+        assert!(!Lock::read(&root).unwrap().unwrap().modules["@lf/slack"].listed);
     }
 
     #[test]
@@ -1202,6 +1232,8 @@ mod tests {
         assert_eq!(unreadable_because(field("digest", json!(format!("sha256:{}", "A".repeat(64))))), format!("@lf/airtable has a \"digest\" that is not a sha256 digest (sha256:{})", "A".repeat(64)));
         assert_eq!(unreadable_because(field("checksum", json!(HOSTILE))), "@lf/airtable has a \"checksum\" that is not a sha256 digest (x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K)");
         assert_eq!(unreadable_because(field("checksum", json!(1))), "@lf/airtable has a \"checksum\" that is not text");
+        assert_eq!(unreadable_because(field("listed", json!("true"))), "@lf/airtable has a \"listed\" that is not true or false");
+        assert_eq!(unreadable_because(field("listed", json!(1))), "@lf/airtable has a \"listed\" that is not true or false");
         assert_eq!(unreadable_because(field("source", json!("127.0.0.1:1@evil.example/x"))), "@lf/airtable has a \"source\" that is not a registry address (127.0.0.1:1@evil.example/x)");
         assert_eq!(unreadable_because(field("source", json!(HOSTILE))), "@lf/airtable has a \"source\" that is not a registry address (x\\u{a}added @lf/airtable 9.9.9\\u{1b}[2K)");
         assert_eq!(unreadable_because(field("range", json!(""))), "@lf/airtable has a \"range\" that is not a version range ()");

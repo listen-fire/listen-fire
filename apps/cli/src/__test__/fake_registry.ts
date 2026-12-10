@@ -52,6 +52,8 @@ export interface FakeRegistry {
   push(repository: string, tag: string, entry: PushedEntry): string;
   /** Answers a request for the entry `digest` names with another entry's bytes, as a registry that lost its integrity would. */
   serveInstead(digest: string, entry: PushedEntry): void;
+  /** Each tag of `repository` and the digest of the entry it points at now, however it was pushed. */
+  tagged(repository: string): ReadonlyMap<string, string>;
   requests: FakeRequest[];
   /** Every list of tags names this as its next page (an absolute address, or a path on the registry). */
   nextPage: string | undefined;
@@ -209,6 +211,7 @@ export async function startFakeRegistry(
       substitutes.set(digest, { bytes: imageManifest(entry), mediaType: entry.mediaType ?? IMAGE_MANIFEST });
       if (entry.wasm !== undefined) files.set(sha(entry.wasm), entry.served ?? entry.wasm);
     },
+    tagged: (repository) => new Map(tags.get(repository)),
     requests,
     nextPage: undefined,
     fileRedirects: 1,

@@ -36,12 +36,31 @@ mod request {
         send(Outgoing { method: "POST", url, headers, body: body.into_bytes(), most_answer_bytes: MOST_TOKEN_ANSWER_BYTES }).await
     }
 
+    /// Why a request got no answer to hand back.
+    pub enum Failure {
+        /// The answer's body was longer than `most_answer_bytes`; `status` is what the answer said.
+        TooLong { status: u16 },
+        /// No answer: the address, the connection, TLS or HTTP failed.
+        Failed(String),
+    }
+
     /// One request out; the answer whatever its status. No redirect is followed.
     pub async fn send(outgoing: Outgoing<'_>) -> Result<Answer, String> {
+        let url = outgoing.url;
+        let most = outgoing.most_answer_bytes;
+        sent(outgoing).await.map_err(|failure| match failure {
+            Failure::TooLong { .. } => format!("{url}: the answer was longer than {} MiB", most >> 20),
+            Failure::Failed(why) => format!("{url}: {why}"),
+        })
+    }
+
+    /// `send`, telling an answer that was too long apart from no answer at all.
+    pub async fn sent(outgoing: Outgoing<'_>) -> Result<Answer, Failure> {
         let Outgoing { method, url, headers, body, most_answer_bytes } = outgoing;
-        let target = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
-        let host = target.host_str().ok_or_else(|| format!("{url}: no host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
-        let port = target.port_or_known_default().ok_or_else(|| format!("{url}: no port"))?;
+        let failed = |why: String| Failure::Failed(why);
+        let target = url::Url::parse(url).map_err(|e| failed(e.to_string()))?;
+        let host = target.host_str().ok_or_else(|| failed("no host".to_string()))?.trim_start_matches('[').trim_end_matches(']').to_string();
+        let port = target.port_or_known_default().ok_or_else(|| failed("no port".to_string()))?;
         let path = match target.query() {
             Some(query) => format!("{}?{query}", target.path()),
             None => target.path().to_string(),
@@ -54,35 +73,35 @@ mod request {
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
-        let request = request.body(Full::new(Bytes::from(body))).map_err(|e| e.to_string())?;
-        let stream = TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("{url}: {e}"))?;
+        let request = request.body(Full::new(Bytes::from(body))).map_err(|e| failed(e.to_string()))?;
+        let stream = TcpStream::connect((host.as_str(), port)).await.map_err(|e| failed(e.to_string()))?;
         match target.scheme() {
             "http" => exchange(stream, request, most_answer_bytes).await,
             "https" => {
-                let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| format!("{url}: {e}"))?;
-                let tls = tls_connector().connect(name, stream).await.map_err(|e| format!("{url}: {e}"))?;
+                let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| failed(e.to_string()))?;
+                let tls = tls_connector().connect(name, stream).await.map_err(|e| failed(e.to_string()))?;
                 exchange(tls, request, most_answer_bytes).await
             }
-            other => Err(format!("{url}: {other} is not http(s)")),
+            other => Err(failed(format!("{other} is not http(s)"))),
         }
-        .map_err(|e| format!("{url}: {e}"))
     }
 
-    async fn exchange<S>(stream: S, request: Request<Full<Bytes>>, most_answer_bytes: usize) -> Result<Answer, String>
+    async fn exchange<S>(stream: S, request: Request<Full<Bytes>>, most_answer_bytes: usize) -> Result<Answer, Failure>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
+        let failed = |why: String| Failure::Failed(why);
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|e| failed(e.to_string()))?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
+        let response = sender.send_request(request).await.map_err(|e| failed(e.to_string()))?;
         let status = response.status().as_u16();
         let headers = response.headers().iter().map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
         let body = http_body_util::Limited::new(response.into_body(), most_answer_bytes)
             .collect()
             .await
-            .map_err(|e| if e.is::<http_body_util::LengthLimitError>() { format!("the answer was longer than {} MiB", most_answer_bytes >> 20) } else { e.to_string() })?
+            .map_err(|e| if e.is::<http_body_util::LengthLimitError>() { Failure::TooLong { status } } else { failed(e.to_string()) })?
             .to_bytes()
             .to_vec();
         Ok(Answer { status, headers, body })
@@ -93,6 +112,8 @@ mod request {
 pub use request::post;
 #[cfg(any(feature = "kit", feature = "registry"))]
 pub use request::{send, Answer, Outgoing};
+#[cfg(feature = "registry")]
+pub use request::{sent, Failure};
 
 /// The TLS client every HTTPS call out uses (a token endpoint, a remote module).
 #[cfg(feature = "tls")]

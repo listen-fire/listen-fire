@@ -1818,6 +1818,7 @@ mod tests {
                 source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
                 digest: format!("sha256:{}", "a".repeat(64)),
                 checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(pinned)))),
+                listed: false,
                 manifest: serde_json::json!({
                     "name": AIRTABLE, "version": "0.14.0", "protocol": 2,
                     "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]

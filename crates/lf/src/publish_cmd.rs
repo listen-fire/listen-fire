@@ -13,7 +13,7 @@ use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
 use crate::installed::{escaped, is_module_name, short, shown, ModuleManifest, Refusal};
 use crate::json::Js;
-use crate::module_source::{lf_address, registry_base, Address};
+use crate::module_source::Address;
 use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, RpcError, Speaker};
 use crate::registry::{is_tag, sha256_of, token_variable, Blob, Client, ManifestPut, Reference, Tagged, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
 
@@ -488,40 +488,24 @@ pub fn build_entry(parts: EntryParts<'_>) -> BuiltEntry {
     BuiltEntry { config, config_digest, image_manifest, digest, checksum }
 }
 
-/// What decides where a module goes: its name, the `--to` given, and `LF_REGISTRY_BASE`.
+/// What decides where a module goes: its name and the `--to` given.
 struct Destination<'a> {
     name: &'a str,
     /// Only to name in the advice of a refusal.
     folder: &'a Path,
     to: Option<&'a str>,
-    base: Option<&'a str>,
 }
 
-/// An `@lf/` name goes where `add` looks for it and nowhere else, or a settings file naming
-/// `@lf/<name>` could be served a stranger's module; any other name goes where `--to` says.
+/// Every module goes where `--to` says: no name is mapped to an address.
 fn destination(of: Destination<'_>) -> Result<Address, Refusal> {
-    let Destination { name, folder, to, base } = of;
-    let to = to.map(|to| Address::parse(to).map_err(|message| refusal("REGISTRY_ADDRESS_INVALID", message))).transpose()?;
-    if !name.starts_with("@lf/") {
-        return to.ok_or_else(|| {
-            refusal(
-                "PUBLISH_ADDRESS_NEEDED",
-                format!(
-                    "{} is not under @lf/, so listen-fire cannot tell where it goes. Give its registry address: listen-fire modules publish {} --to <registry>/<path>",
-                    shown(name),
-                    in_folder(folder)
-                ),
-            )
-        });
-    }
-    let mapped = lf_address(name, base)?;
-    match to {
-        Some(to) if to != mapped => Err(refusal(
-            "MODULE_NAME_RESERVED",
-            format!("names under @lf/ go only to {mapped}, so {} was not published to {to}. To publish to a mirror, set LF_REGISTRY_BASE to the mirror's address.", shown(name)),
-        )),
-        Some(_) | None => Ok(mapped),
-    }
+    let Destination { name, folder, to } = of;
+    let to = to.ok_or_else(|| {
+        refusal(
+            "PUBLISH_ADDRESS_NEEDED",
+            format!("{} needs an address to be published to. Say where: listen-fire modules publish {} --to <registry>/<path>", shown(name), in_folder(folder)),
+        )
+    })?;
+    Address::parse(to).map_err(|message| refusal("REGISTRY_ADDRESS_INVALID", message))
 }
 
 /// `listen-fire modules publish`, as the command line asked for it.
@@ -549,8 +533,7 @@ struct Ready {
 
 async fn ready(folder: &Path, to: Option<&str>) -> Result<Ready, Refusal> {
     let module = read_module_folder(folder)?;
-    let base = registry_base();
-    let at = destination(Destination { name: &module.name, folder, to, base: base.as_deref() })?;
+    let at = destination(Destination { name: &module.name, folder, to })?;
     let wasm = read_module_file(&module)?;
     let file = file_shown(&module);
     let not_started = |why: &str| refusal("PUBLISH_COMPONENT_REFUSED", format!("{file} did not start, so it was not published: {}.", why.strip_suffix('.').unwrap_or(why)));
@@ -613,8 +596,9 @@ impl Ready {
         let (name, version, at) = (&self.module.name, &self.module.version, &self.at);
         line(out, &format!("published {name} {version} to {at}"))?;
         line(out, &format!("checksum {}", self.built.checksum))?;
-        let next = if name.starts_with("@lf/") { name.clone() } else { at.to_string() };
-        line(out, &format!("next: listen-fire add {next}@{version}"))
+        line(out, "To list this release, add the next line to \"versions\" in the module's entry in the modules list. It is the checksum of the release, which covers the module's file and its manifest.")?;
+        line(out, &format!("\"{version}\": \"{}\"", self.built.digest))?;
+        line(out, &format!("next: listen-fire add {at}@{version}"))
     }
 
     fn to_json(&self, published: bool) -> Js {
@@ -623,6 +607,7 @@ impl Ready {
             "version" => Js::str(self.module.version.to_string()),
             "address" => Js::str(self.at.to_string()),
             "checksum" => Js::str(&self.built.checksum),
+            "digest" => Js::str(&self.built.digest),
             "size" => Js::Num(self.size().into()),
             "reaches" => Js::strings(&self.module.reaches),
             "protocol" => Js::Num(self.stated.protocol.into()),
@@ -1074,31 +1059,16 @@ mod tests {
     }
 
     #[test]
-    fn an_lf_module_goes_only_where_lf_maps() {
-        let at = |to: Option<&str>, base: Option<&str>| address_of(Destination { name: "@lf/airtable", folder: Path::new("m"), to, base });
-        assert_eq!(at(None, None).unwrap(), "ghcr.io/listen-fire/modules/airtable");
-        assert_eq!(at(None, Some("127.0.0.1:5000/mirror")).unwrap(), "127.0.0.1:5000/mirror/airtable");
-        assert_eq!(at(Some("ghcr.io/listen-fire/modules/airtable"), None).unwrap(), "ghcr.io/listen-fire/modules/airtable");
-        let elsewhere = at(Some("ghcr.io/acme/airtable"), None).unwrap_err();
-        assert_eq!(elsewhere.code, "MODULE_NAME_RESERVED");
-        assert_eq!(
-            elsewhere.message,
-            "names under @lf/ go only to ghcr.io/listen-fire/modules/airtable, so @lf/airtable was not published to ghcr.io/acme/airtable. To publish to a mirror, set LF_REGISTRY_BASE to the mirror's address."
-        );
-        assert_eq!(at(Some("not an address"), None).unwrap_err().code, "REGISTRY_ADDRESS_INVALID");
-        assert_eq!(at(None, Some("nonsense")).unwrap_err().code, "REGISTRY_ADDRESS_INVALID");
-    }
-
-    #[test]
-    fn a_module_outside_lf_goes_where_to_says() {
-        let at = |to: Option<&str>| address_of(Destination { name: "@acme/crm", folder: Path::new("m"), to, base: Some("127.0.0.1:5000/mirror") });
-        assert_eq!(at(Some("ghcr.io/acme/crm")).unwrap(), "ghcr.io/acme/crm");
-        let needed = at(None).unwrap_err();
-        assert_eq!(needed.code, "PUBLISH_ADDRESS_NEEDED");
-        assert_eq!(
-            needed.message,
-            "@acme/crm is not under @lf/, so listen-fire cannot tell where it goes. Give its registry address: listen-fire modules publish m --to <registry>/<path>"
-        );
+    fn every_module_needs_to() {
+        let at = |name: &str, to: Option<&str>| address_of(Destination { name, folder: Path::new("m"), to });
+        for name in ["@lf/airtable", "@acme/crm"] {
+            let needed = at(name, None).unwrap_err();
+            assert_eq!(needed.code, "PUBLISH_ADDRESS_NEEDED");
+            assert_eq!(needed.message, format!("{name} needs an address to be published to. Say where: listen-fire modules publish m --to <registry>/<path>"));
+        }
+        assert_eq!(at("@lf/airtable", Some("ghcr.io/acme/airtable")).unwrap(), "ghcr.io/acme/airtable");
+        assert_eq!(at("@acme/crm", Some("ghcr.io/acme/crm")).unwrap(), "ghcr.io/acme/crm");
+        assert_eq!(at("@lf/airtable", Some("not an address")).unwrap_err().code, "REGISTRY_ADDRESS_INVALID");
     }
 
     fn in_made(dir: &Folder) -> ModuleFolder {
@@ -1145,6 +1115,8 @@ mod tests {
         assert_eq!(megabytes(u64::MAX), "18446744073709.6");
     }
 
+    const AT_PIPEDRIVE: &str = "ghcr.io/acme/pipedrive";
+
     /// `modules publish <folder> --json`, its exit code and the one document it printed.
     fn published_json(folder: &Path, to: Option<&str>, dry_run: bool) -> (i32, Js) {
         let mut out = Vec::new();
@@ -1157,15 +1129,19 @@ mod tests {
     #[test]
     fn a_dry_run_with_json_is_one_object_that_says_nothing_was_published() {
         let (module, bytes) = pipedrive();
-        let (code, doc) = published_json(&module.folder, None, true);
+        let (code, doc) = published_json(&module.folder, Some(AT_PIPEDRIVE), true);
         assert_eq!(code, 0);
-        let at = lf_address("@lf/pipedrive", registry_base().as_deref()).unwrap().to_string();
         let minor = doc.get("protocolMinor").and_then(|m| match m { Js::Num(n) => n.as_u64(), _ => None }).expect("a protocolMinor");
+        // The entry's digest covers the manifest, which holds the stated minor, so it is read back here;
+        // registry_publish.test.ts proves it is the digest the registry holds and the one `add` by name accepts.
+        let digest = doc.get("digest").and_then(Js::as_str).expect("a digest").to_string();
+        assert!(crate::module_source::is_digest(&digest) && digest != sha256_of(&bytes), "{digest}");
         let expected = Js::Obj(crate::obj! {
             "module" => Js::str("@lf/pipedrive"),
             "version" => Js::str(module.version.to_string()),
-            "address" => Js::str(at),
+            "address" => Js::str(AT_PIPEDRIVE),
             "checksum" => Js::str(sha256_of(&bytes)),
+            "digest" => Js::str(digest),
             "size" => Js::Num(bytes.len().into()),
             "reaches" => Js::strings(["api.pipedrive.com"]),
             "protocol" => Js::Num(2.into()),
@@ -1197,7 +1173,7 @@ mod tests {
             (made(Made { package: Some(&package("0.14.0", full)), file: Some(too_large) }), None, true, "PUBLISH_TOO_LARGE"),
             (made(Made { package: Some(&package("0.14.0", &format!(r#"{full},"reaches":"api.airtable.com""#))), file: Some(8) }), None, true, "PUBLISH_MANIFEST_INVALID"),
             (made(Made { package: Some(r#"{"version":"0.14.0","repository":"https://me:secret@github.com/x","lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#), file: Some(8) }), None, true, "PUBLISH_REPOSITORY_INVALID"),
-            (made(Made { package: Some(&package("0.14.0", full)), file: Some(8) }), Some("ghcr.io/acme/airtable"), true, "MODULE_NAME_RESERVED"),
+            (made(Made { package: Some(&package("0.14.0", full)), file: Some(8) }), None, true, "PUBLISH_ADDRESS_NEEDED"),
             (made(Made { package: Some(&package("0.14.0", full)), file: Some(8) }), Some("not an address"), true, "REGISTRY_ADDRESS_INVALID"),
             (made(Made { package: Some(&package("0.14.0", r#""name":"@acme/crm","component":"dist/m.wasm""#)), file: Some(8) }), None, true, "PUBLISH_ADDRESS_NEEDED"),
             (made(Made { package: Some(&package("0.14.0", r#""name":"@acme/crm","component":"dist/m.wasm""#)), file: Some(8) }), Some("127.0.0.1:9/acme/crm"), true, "PUBLISH_COMPONENT_REFUSED"),
