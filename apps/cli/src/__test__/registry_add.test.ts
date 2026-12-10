@@ -8,10 +8,11 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
 import { lf as lfNow } from './example';
+import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 import { lfBinary } from './lf_bin';
@@ -30,8 +31,13 @@ function component(version: string, fields: Record<string, unknown> = {}): Pushe
 }
 
 const opened: FakeRegistry[] = [];
+// One list for the file: each setup points its entries at that test's registry, and the tests run one at a time.
+let list: FakeModulesList;
+before(async () => {
+  list = await startFakeModulesList();
+});
 after(async () => {
-  await Promise.all(opened.map((r) => r.close()));
+  await Promise.all([...opened.map((r) => r.close()), list.close()]);
 });
 
 async function registry(options?: Parameters<typeof startFakeRegistry>[0]): Promise<FakeRegistry> {
@@ -50,7 +56,8 @@ function setup(fake: FakeRegistry, env: Record<string, string> = {}): Setup {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-add-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
   const cache = join(parent, 'cache');
-  return { dir: join(parent, 'proj'), cache, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: cache, ...env } };
+  for (const name of ['@lf/airtable', '@lf/affinity', '@lf/nothing']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
+  return { dir: join(parent, 'proj'), cache, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: cache, ...env } };
 }
 
 /** Far longer than any add here takes, so an add that waits forever on another command fails its test instead of hanging it. */
@@ -107,6 +114,7 @@ test('add fetches the newest version and pins it', async () => {
   assert.equal(pinned.checksum, sha(WASM));
   const lines = [
     `@lf/airtable 0.14.1, from ${fake.address}/listen-fire/modules/airtable`,
+    `@lf/airtable is in the modules list, published at ${fake.address}/listen-fire/modules/airtable.`,
     'It runs inside listen-fire as a WebAssembly module.',
     'It may send requests to: api.airtable.com',
     'It may also send requests to any address you give it when you connect it.',
@@ -598,10 +606,6 @@ test('add takes a full registry address for a module outside @lf', async () => {
   const pinned = lockOf(at.dir).modules['@acme/crm'];
   assert.equal(pinned?.range, '1');
   assert.equal(pinned?.source, `${fake.address}/acme/crm`);
-
-  const byName = await add(at, '@acme/crm');
-  assert.equal(byName.code, 1, byName.out);
-  assert.match(byName.out, /\(MODULE_NAME_UNRESOLVED\)/);
 });
 
 test('add refuses a module whose connect name is taken', async () => {
@@ -702,21 +706,6 @@ test('add refuses a reaches item that could forge a line, and prints and fetches
     assert.deepEqual(fileRequests(fake), []);
     nothingAdded(at.dir);
   }
-});
-
-test('add refuses a name under @lf/ held by an address that is not where @lf/ names come from', async () => {
-  const fake = await registry();
-  fake.push('acme/x', '1.0.0', component('1.0.0', { name: '@lf/airtable' }));
-  const at = setup(fake);
-  const source = `${fake.address}/acme/x`;
-  const run = await add(at, source);
-  assert.equal(run.code, 1, run.out);
-  assert.ok(
-    run.out.includes(`${source} holds a module that calls itself @lf/airtable. Names under @lf/ come only from ${fake.address}/listen-fire/modules/airtable, so it was not added. (MODULE_NAME_RESERVED)`),
-    run.out,
-  );
-  assert.deepEqual(fileRequests(fake), []);
-  nothingAdded(at.dir);
 });
 
 test('add takes an @lf/ name from the address @lf/ names map to, when that address is given in full', async () => {

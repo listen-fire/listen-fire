@@ -21,7 +21,8 @@ use crate::module_source::{lf_address, pick, range_of};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Wanted {
-    Lf { name: String },
+    /// A module name, looked up in the modules list.
+    Named { name: String },
     At { address: Address },
 }
 
@@ -50,13 +51,7 @@ impl Asked {
             if !is_module_name(subject) {
                 return Err(invalid());
             }
-            if !subject.starts_with("@lf/") {
-                return Err(Refusal {
-                    code: "MODULE_NAME_UNRESOLVED",
-                    message: format!("{subject} cannot be found by name yet: only @lf/ modules can, until the module index exists. Give its registry address instead: listen-fire add <registry>/<path>[@<version>]"),
-                });
-            }
-            Wanted::Lf { name: subject.to_string() }
+            Wanted::Named { name: subject.to_string() }
         } else if is_name_part(subject) {
             // `add airtable`: most likely `@lf/airtable` was meant.
             return Err(Refusal {
@@ -974,19 +969,16 @@ mod tests {
         assert_eq!(asked.wanted, Wanted::At { address: Address { registry: "127.0.0.1:5000".into(), repository: "acme/crm".into() } });
         assert!(asked.range.is_none());
         let asked = Asked::parse("@lf/airtable@0.14").unwrap();
-        assert_eq!(asked.wanted, Wanted::Lf { name: "@lf/airtable".into() });
+        assert_eq!(asked.wanted, Wanted::Named { name: "@lf/airtable".into() });
         assert_eq!(asked.range.as_ref().map(Range::text), Some("0.14"));
         assert_eq!(Asked::parse("@lf/airtable").unwrap().range, None);
     }
 
     #[test]
-    fn a_name_outside_lf_needs_an_address() {
-        let err = Asked::parse("@acme/crm@1").unwrap_err();
-        assert_eq!(err.code, "MODULE_NAME_UNRESOLVED");
-        assert_eq!(
-            err.message,
-            "@acme/crm cannot be found by name yet: only @lf/ modules can, until the module index exists. Give its registry address instead: listen-fire add <registry>/<path>[@<version>]"
-        );
+    fn a_name_of_any_scope_is_looked_up() {
+        for (text, name) in [("@acme/crm@1", "@acme/crm"), ("@lf/airtable", "@lf/airtable"), ("@a.b/c_d-e", "@a.b/c_d-e")] {
+            assert_eq!(Asked::parse(text).unwrap().wanted, Wanted::Named { name: name.into() }, "{text}");
+        }
     }
 
     #[test]

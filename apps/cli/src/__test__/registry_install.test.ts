@@ -9,11 +9,12 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
 import { lf as lfNow, lfCommand } from './example';
+import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -28,8 +29,13 @@ function component(wasm: Buffer = WASM, name = '@lf/airtable'): PushedEntry {
 }
 
 const opened: FakeRegistry[] = [];
+// One list for the file: each project points its entries at that test's registry, and the tests run one at a time.
+let list: FakeModulesList;
+before(async () => {
+  list = await startFakeModulesList();
+});
 after(async () => {
-  await Promise.all(opened.map((r) => r.close()));
+  await Promise.all([...opened.map((r) => r.close()), list.close()]);
 });
 
 async function registry(): Promise<FakeRegistry> {
@@ -44,11 +50,12 @@ interface Project {
   fake: FakeRegistry;
 }
 
-/** A project that has run `add @lf/airtable` against the fake. */
+/** A project that has run `add @lf/airtable` against the fake, whose list also holds the other names these tests add. */
 async function added(fake: FakeRegistry): Promise<Project> {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-install-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
-  const project = { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') } };
+  for (const name of ['@lf/airtable', '@lf/bravo', '@lf/charlie']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
+  const project = { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
   const run = await lf(project.dir, ['add', '@lf/airtable', '--yes'], { env: project.env }).done;
   assert.equal(run.code, 0, run.out);
   return project;

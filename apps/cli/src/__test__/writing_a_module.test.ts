@@ -181,6 +181,7 @@ test('publish, then add it to a project, connect it to its fake, and run a progr
     added,
     [
       `@acme/weather 0.1.0, from ${address}`,
+      'You gave its address, so it is not from the modules list.',
       'It runs inside listen-fire as a WebAssembly module.',
       'It may send requests to: api.weather.example',
       'It may also send requests to any address you give it when you connect it.',

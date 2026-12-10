@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, within } from './fake_airtable';
+import { airtableListed, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, within } from './fake_airtable';
 import { startFakeRegistry } from './fake_registry';
 import { freePort, lf, type Running } from './interactive';
 
@@ -78,18 +78,21 @@ test('airtable from the registry: publish, add, install --frozen in a clean copy
   assert.ok(existsSync(WASM_PATH), `${WASM_PATH} is not built: build it: corepack pnpm --filter @listen-fire/airtable build:component`);
   const registry = await startFakeRegistry({ pushPassword: PUBLISH_TOKEN });
   const fake = await fakeChannels();
+  const list = await airtableListed(registry);
   let registryOpen = true;
   const made: string[] = [];
   try {
     const parent = mkdtempSync(join(tmpdir(), 'lf-airtable-registry-'));
     const noBundled = mkdtempSync(join(tmpdir(), 'lf-no-bundled-modules-'));
     made.push(parent, noBundled);
-    const env = { LF_MODULES_DIR: noBundled, LF_REGISTRY_BASE: `${registry.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') };
+    const env = { LF_MODULES_DIR: noBundled, LF_REGISTRY_BASE: `${registry.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') };
     await ok('init', lf(parent, ['init', 'proj'], { env }));
     const dir = join(parent, 'proj');
 
     const published = await publishAirtable(registry, { workDir: dir, env });
     await ok('add', lf(dir, ['add', '@lf/airtable@0.14', '--yes'], { env }));
+    // Only add reads the list: install, check and run below go on with it closed.
+    await list.close();
     const locked = lockedAirtable(dir);
     assert.equal(locked.protocolMinor, published.stated);
     assert.ok(published.out.includes(`checksum ${locked.checksum}\n`), published.out);
@@ -163,6 +166,7 @@ test('airtable from the registry: publish, add, install --frozen in a clean copy
     assert.equal(stored.filter((r) => /Globex/.test(r)).length, 1);
   } finally {
     if (registryOpen) await registry.close();
+    await list.close();
     await fake.stop();
     for (const folder of made) rmSync(folder, { recursive: true, force: true });
   }

@@ -3,11 +3,12 @@
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import type { FakeRegistry } from './fake_registry';
 import { lf, ok as okUntimed, type Running } from './interactive';
 
@@ -15,6 +16,16 @@ import { lf, ok as okUntimed, type Running } from './interactive';
 const SERVE_MODULE = resolve(__dirname, '../../../../packages/module-kit/bin/serve-module.cjs');
 const AIRTABLE_FOLDER = resolve(__dirname, '../../../../modules/airtable');
 export const WASM_PATH = join(AIRTABLE_FOLDER, 'dist/airtable.wasm');
+
+/** A modules list whose entry for @lf/airtable names the fake registry and the hosts Airtable's package.json lists. */
+export async function airtableListed(registry: FakeRegistry): Promise<FakeModulesList> {
+  const pkg: unknown = JSON.parse(readFileSync(join(AIRTABLE_FOLDER, 'package.json'), 'utf8'));
+  const reaches = typeof pkg === 'object' && pkg !== null && 'lf' in pkg && typeof pkg.lf === 'object' && pkg.lf !== null && 'reaches' in pkg.lf ? pkg.lf.reaches : undefined;
+  if (!Array.isArray(reaches) || !reaches.every((host) => typeof host === 'string')) throw new Error("Airtable's package.json lists no lf.reaches");
+  const list = await startFakeModulesList();
+  list.put('@lf/airtable', entryFor(registry, '@lf/airtable', reaches));
+  return list;
+}
 
 /** Long and unlike anything else printed, so finding it in the output can only be a leak. */
 export const PUBLISH_TOKEN = 'airtable-publish-token-3b8e1f6d40';

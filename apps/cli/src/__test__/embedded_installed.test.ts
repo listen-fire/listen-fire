@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import { createEmbeddedHost, loadInstalledModules, type PackagedModule } from 'embed';
 import type { ModuleLog } from 'module-kit';
 
-import { companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, type Fake } from './fake_airtable';
+import { airtableListed, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, type Fake } from './fake_airtable';
 import { startFakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -52,6 +52,7 @@ async function tag(fake: Fake, modules: PackagedModule[], text: string): Promise
 test('installed by listen-fire, loaded by the embedded host', async () => {
   assert.ok(existsSync(WASM_PATH), `${WASM_PATH} is not built: build it: corepack pnpm --filter @listen-fire/airtable build:component`);
   const registry = await startFakeRegistry({ pushPassword: PUBLISH_TOKEN });
+  const list = await airtableListed(registry);
   let fake: Fake | undefined;
   const made: string[] = [];
   try {
@@ -60,7 +61,7 @@ test('installed by listen-fire, loaded by the embedded host', async () => {
     const parent = mkdtempSync(join(tmpdir(), 'lf-embedded-'));
     const noBundled = mkdtempSync(join(tmpdir(), 'lf-no-bundled-modules-'));
     made.push(parent, noBundled);
-    const env = { LF_MODULES_DIR: noBundled, LF_REGISTRY_BASE: `${registry.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') };
+    const env = { LF_MODULES_DIR: noBundled, LF_REGISTRY_BASE: `${registry.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') };
     await ok('init', lf(parent, ['init', 'proj'], { env }));
     const source = join(parent, 'proj');
     await publishAirtable(registry, { workDir: source, env });
@@ -98,6 +99,7 @@ test('installed by listen-fire, loaded by the embedded host', async () => {
     assert.equal((await companies(fake)).length, 1, 'nothing more was written');
   } finally {
     await registry.close();
+    await list.close();
     await fake?.stop();
     for (const folder of made) rmSync(folder, { recursive: true, force: true });
   }

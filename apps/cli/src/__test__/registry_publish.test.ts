@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 
 import { lf as lfNow } from './example';
+import { entryFor, startFakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -62,10 +63,14 @@ interface Fresh {
 async function fresh(options: Parameters<typeof startFakeRegistry>[0] = {}): Promise<Fresh> {
   const fake = await startFakeRegistry({ pushPassword: TOKEN, ...options });
   opened.push(fake);
+  const list = await startFakeModulesList();
+  opened.push(list);
+  list.put('@lf/pipedrive', entryFor(fake, '@lf/pipedrive', ['api.pipedrive.com']));
   const port = fake.address.split(':')[1] ?? '';
   const variable = `LF_REGISTRY_TOKEN_127_0_0_1___${port}`;
   const env = {
     LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`,
+    LF_MODULES_LIST: list.base,
     [variable]: TOKEN,
     LF_MODULES_DIR: mkdtempSync(join(tmpdir(), 'lf-publish-modules-')),
     LF_CACHE_DIR: CACHE,

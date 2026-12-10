@@ -13,6 +13,7 @@ use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::module_source::{lf_address, pick, range_of, registry_base, Address, Range};
+use crate::modules_list::{list_base, listing, unlisted, Listing};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
@@ -34,14 +35,59 @@ fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
     writeln!(out, "{text}").map_err(|e| e.to_string())
 }
 
+/// Where `add` found the module: through the modules list, or at the address the person gave.
+enum Found {
+    Listed(Listing),
+    Given(Address),
+}
+
+impl Found {
+    fn address(&self) -> &Address {
+        match self {
+            Found::Listed(listing) => &listing.address,
+            Found::Given(address) => address,
+        }
+    }
+
+    fn listed(&self) -> Option<&Listing> {
+        match self {
+            Found::Listed(listing) => Some(listing),
+            Found::Given(_) => None,
+        }
+    }
+}
+
+/// A listed module may reach only the hosts its entry allows, with or without `--yes`: the review stands behind those.
+fn host_check(manifest: &ModuleManifest, listing: &Listing) -> Result<(), Refusal> {
+    let outside = unlisted(reaches_of(&manifest.runs), listing);
+    if outside.is_empty() {
+        return Ok(());
+    }
+    let hosts = |hosts: Vec<&str>| hosts.into_iter().map(shown).collect::<Vec<_>>().join(", ");
+    let allowed = match listing.hosts.is_empty() {
+        true => "The entry allows no host.".to_string(),
+        false => format!("The entry allows: {}.", hosts(listing.hosts.iter().map(String::as_str).collect())),
+    };
+    Err(Refusal {
+        code: "MODULE_HOST_NOT_LISTED",
+        message: format!(
+            "{} {} may send requests to hosts its entry in the modules list does not allow: {}. {allowed} Nothing was added. Add a version that fits, or ask the module's author to get the entry changed.",
+            manifest.name,
+            manifest.version,
+            hosts(outside)
+        ),
+    })
+}
+
 pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let Adding { asked, yes, prompter, out } = adding;
     let asked = Asked::parse(asked)?;
-    let base = registry_base();
-    let (at, asked_name) = match asked.wanted {
-        Wanted::Lf { name } => (lf_address(&name, base.as_deref())?, Some(name)),
-        Wanted::At { address } => (address, None),
+    let found = match asked.wanted {
+        Wanted::Named { name } => Found::Listed(listing(&name, &list_base()?).await?),
+        Wanted::At { address } => Found::Given(address),
     };
+    let at = found.address().clone();
+    let asked_name = found.listed().map(|listing| listing.name.clone());
     let mut client = Client::new();
     let tags = client.tags(&at).await?;
     let Some(picked) = pick(&tags, asked.range.as_ref()) else {
@@ -53,14 +99,8 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name: asked_name.as_deref().unwrap_or(&at.repository), version: &version, named_by: NamedBy::RegistryEntry }),
     })?;
     check_entry(&entry, EntryCheck { at: &at, name: asked_name.as_deref(), version: &version })?;
-    if asked_name.is_none() {
-        if let Some(mapped) = mapped_elsewhere(NamedFrom { name: &entry.manifest.name, at: &at, base: base.as_deref() })? {
-            return Err(Refusal {
-                code: "MODULE_NAME_RESERVED",
-                message: format!("{at} holds a module that calls itself {}. Names under @lf/ come only from {mapped}, so it was not added.", entry.manifest.name),
-            }
-            .into());
-        }
+    if let Some(listing) = found.listed() {
+        host_check(&entry.manifest, listing)?;
     }
     let name = entry.manifest.name.clone();
     let external_name = external_name_of(&name);
@@ -90,7 +130,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
                 return Ok(0);
             }
             (Decision::Add { .. }, None) => {
-                for text in reach_lines(&entry, &at) {
+                for text in reach_lines(&entry, &found) {
                     line(out, &text)?;
                 }
                 out.flush().map_err(|e| e.to_string())?;
@@ -441,13 +481,19 @@ fn reaches_of(runs: &Runs) -> &[String] {
     }
 }
 
-/// What a person reads before anything is fetched: the module, where from, and every host it may reach.
-fn reach_lines(entry: &Entry, at: &Address) -> Vec<String> {
+/// What a person reads before anything is fetched: the module, where from, how it was found, and every host it may reach.
+fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
     let manifest = &entry.manifest;
     let reaches = reaches_of(&manifest.runs);
     let hosts = if reaches.is_empty() { "It may send requests to no host of its own.".to_string() } else { format!("It may send requests to: {}", reaches.join(", ")) };
+    let at = found.address();
+    let how = match found {
+        Found::Listed(listing) => format!("{} is in the modules list, published at {at}.", listing.name),
+        Found::Given(_) => "You gave its address, so it is not from the modules list.".to_string(),
+    };
     vec![
         format!("{} {}, from {at}", manifest.name, manifest.version),
+        how,
         "It runs inside listen-fire as a WebAssembly module.".to_string(),
         hosts,
         "It may also send requests to any address you give it when you connect it.".to_string(),

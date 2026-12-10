@@ -7,10 +7,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
 import { lf as lfNow } from './example';
+import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -25,8 +26,13 @@ function component(version: string, fields: Record<string, unknown> = {}, name =
 }
 
 const opened: FakeRegistry[] = [];
+// One list for the file: each project points its entries at that test's registry, and the tests run one at a time.
+let list: FakeModulesList;
+before(async () => {
+  list = await startFakeModulesList();
+});
 after(async () => {
-  await Promise.all(opened.map((r) => r.close()));
+  await Promise.all([...opened.map((r) => r.close()), list.close()]);
 });
 
 async function registry(): Promise<FakeRegistry> {
@@ -44,7 +50,8 @@ interface Project {
 function project(fake: FakeRegistry): Project {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-update-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
-  return { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_CACHE_DIR: join(parent, 'cache') } };
+  for (const name of ['@lf/airtable', '@lf/other', '@lf/nonesuch']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
+  return { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
 }
 
 async function add(at: Project, asked: string): Promise<void> {
