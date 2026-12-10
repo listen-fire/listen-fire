@@ -25,7 +25,7 @@ msg-[a:Attachments]-> {
 - Pick one member of an edge that holds several kinds by testing its label in the \`WHERE\`: \`o-[le:\`List Entries\` WHERE le.listName == "Deal Pipeline" AND le.\`Deal Created\` >= cutoff]-> { … }\`. The whole \`WHERE\` narrows the hop to that list, whatever order its tests are in, so the list's own fields read in the \`WHERE\` and off \`le\`. Without that test the hop carries only what every list shares, and reading one list's field is refused, naming the test to add.
 - Blocks nest: a block over companies can contain a block over each company's rounds. With nesting, write the inner record as a **linked write** from the enclosing handle so the structure lands connected (see the writes chapter).
 
-A handle is already a position — "continue from the company I just wrote" needs no construct: expressions rooted at the handle read its own fields directly, and traversing further *edges* onward from it walks just like any other position (\`co-[n:Notes]-> { … }\`, \`"\${co-[:Notes]->.Content}"\`).
+A handle is already a position — "continue from the company I just wrote" needs no construct: expressions rooted at the handle read its own fields directly, and traversing further *edges* onward from it walks just like any other position (\`co-[n:Notes]-> { … }\`, \`"\${Text.join(co-[n:Notes ORDER BY n.\`Created At\`]->.Content, ", ")}"\`).
 
 ### query-a-graph
 
@@ -38,7 +38,7 @@ crm-[c:Companies WHERE c.Categories == "Customer" ORDER BY c.\`Created At\` DESC
 }
 
 # The same surface works in expressions and conditions:
-Message: "Top company: \${crm-[c:Companies ORDER BY c.\`Team Size\` DESC LIMIT 1]->.Name}"
+Message: "Top company: \${first(crm-[c:Companies ORDER BY c.\`Team Size\` DESC LIMIT 1]->.Name)}"
 if (exists(crm-[c:Companies WHERE c.Domains CONTAINS m.sender_domain]->)) { … }
 
 # Sort by something one hop along — the bracket's alias names the record being ranked:

@@ -452,7 +452,7 @@ function m(go: <manual-[:Invocation]->>) {
   co-[p:Team]-> {
     write co-[:Notes]-> { Title: "Team member", Content: p.Name }
   }
-  write co-[:Notes]-> { Title: "Team", Content: "\${co-[:Team]->.Name}" }
+  write co-[:Notes]-> { Title: "Team", Content: Text.join(co-[p:Team ORDER BY p.Name]->.Name, ", ") }
 }
 listen to manual-[:Invocations]-> fire m
 `,

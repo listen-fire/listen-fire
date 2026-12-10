@@ -70,7 +70,7 @@ Entries come back oldest first, so \`first\`, \`List.last\` and a bare \`LIMIT\`
 
 \`\`\`
 oldest = first(list-[e:Entries]->)
-Message: "Longest on the list: \${oldest-[s:Signal]->.Name}"
+Message: "Longest on the list: \${only(oldest-[s:Signal]->)?.Name}"
 \`\`\`
 
 A saved search's \`Signals\` takes the same bracket, and its own filters are what bound it — there is no order to lean on, so an \`ORDER BY\` says which one you mean.

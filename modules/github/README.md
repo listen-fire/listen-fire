@@ -30,7 +30,7 @@ function triage(n: <gh-[:Notifications]->>) {
     write general-[:Messages]-> { Message: "Review requested by ${pr.Author}: ${pr.Title} ${pr.`HTML URL`}" }
     write pr-[:Labels]-> { Name: "triaged" }
   } else {
-    write general-[:Messages]-> { Message: "${n.Reason} in ${n-[:Repository]->.`Full Name`}: ${n.Title}" }
+    write general-[:Messages]-> { Message: "${n.Reason} in ${only(n-[:Repository]->)?.`Full Name`}: ${n.Title}" }
   }
 }
 

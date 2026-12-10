@@ -237,7 +237,7 @@ function ask_lunch(msg: <team-[:Message]->>) {
 function count_vote(press: <team-[:Interaction]->>) {
   poll = only(press-[:Message]->)
   if (poll == null) { fail("a press with no message") }
-  return "\${press-[:By]->.Name} said \${only(press-[:Actions]->)?.Value} to \${poll.Id}"
+  return "\${only(press-[:By]->)?.Name} said \${only(press-[:Actions]->)?.Value} to \${poll.Id}"
 }
 
 listen to team-[:Channels]->-[m:Messages WHERE m.\`Mentions App\` == true]-> fire ask_lunch

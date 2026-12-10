@@ -10,7 +10,7 @@ Everywhere an automation needs a value — a write field, an \`if\` condition, a
 ### interpolation
 
 \`\`\`
-Message: "New enquiry from \${msg-[:Sender]->.Name}:
+Message: "New enquiry from \${only(msg-[:Sender]->)?.Name}:
   \${company.url}"
 \`\`\`
 
