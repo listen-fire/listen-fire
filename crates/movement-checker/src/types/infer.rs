@@ -874,6 +874,7 @@ impl<'a> Typing<'a> {
         let mut current = start;
         let mut ordering = CollectionOrder::Unknown;
         let mut ordering_edge = None;
+        let mut sequence: Option<(CollectionOrder, String)> = None;
         let mut holds = WalkHolds::One;
         // What this walk's last hop was: a walk a hop's WHERE reads (`r.Body
         // == founder-[:Company]->.Name`, a field of a record the run holds)
@@ -909,10 +910,26 @@ impl<'a> Typing<'a> {
                     };
                     self.step_root = None;
                     last_edge_schema = schema.clone();
-                    ordering =
+                    let hop_order =
                         self.hop_ordering(from.as_ref(), edge.cardinality.as_ref().is_some_and(|c| c.order_by.is_some()), &edge.edge_type_id, schema.as_ref());
-                    ordering_edge = Some(edge.edge_type_id.clone());
-                    crate::families::walks::observe_hop_order(self, edge, ordering);
+                    // The walk's order: a hop that lands on at most one record
+                    // off each keeps the order the hops before it gave; a hop
+                    // that holds many after hops in no order leaves it in no
+                    // order, whatever its own; otherwise it is the hop's own.
+                    // Until a hop holds many the walk is no sequence yet, and
+                    // a walk of such hops alone is ordered as its last hop.
+                    let many = hop_holds(from.as_ref(), edge, schema.as_ref(), next.as_ref()) == WalkHolds::Many;
+                    match sequence {
+                        Some((CollectionOrder::Unordered, _)) if many => {}
+                        Some(_) if !many => {}
+                        _ if many => sequence = Some((hop_order, edge.edge_type_id.clone())),
+                        _ => {}
+                    }
+                    (ordering, ordering_edge) = match &sequence {
+                        Some((order, edge)) => (*order, Some(edge.clone())),
+                        None => (hop_order, Some(edge.edge_type_id.clone())),
+                    };
+                    crate::families::walks::observe_hop_order(self, edge, hop_order);
                     if let Some(alias) = &edge.alias {
                         self.locals.insert(alias.clone(), next.clone());
                     }

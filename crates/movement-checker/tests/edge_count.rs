@@ -674,3 +674,28 @@ fn an_update_refuses_null_in_a_required_field_as_a_create_does() {
     }
 }
 
+
+/// A walk's order across its hops: a hop that lands on at most one record
+/// off each keeps the order the hops before it gave; a hop that holds many
+/// after hops in no order leaves the walk in no order, ordered itself or
+/// not; otherwise the walk has the hop's own order.
+#[test]
+fn a_walk_s_order_is_kept_by_a_hop_that_lands_on_one_and_lost_after_one_in_no_order() {
+    for (walk, clean) in [
+        ("monster-[n:Lair ORDER BY n.Title]->-[:Site]->.Title", true),
+        ("monster-[n:Lair ORDER BY n.Title]->-[:Owner]->?.Title", true),
+        ("monster-[n:Lair ORDER BY n.Title]->-[t:Team ORDER BY t.Title]->.Title", true),
+        ("monster-[:Den]->-[t:Team ORDER BY t.Title]->.Title", true),
+        ("monster-[n:Lair ORDER BY n.Title]->-[:Team]->.Title", false),
+        ("monster-[:Lair]->-[t:Team ORDER BY t.Title]->.Title", false),
+        ("monster-[:Den]->-[:Team]->.Title", false),
+    ] {
+        let found = codes(&format!("  v = first({walk})"));
+        assert_eq!(found.is_empty(), clean, "{walk}: {found:?}");
+        if !clean {
+            assert_eq!(found, ["MOV_FOLD_NEEDS_ORDER"], "{walk}");
+        }
+    }
+    // The hop named is the one that lost the order.
+    assert!(said("  v = first(monster-[:Lair]->-[t:Team ORDER BY t.Title]->.Title)")[0].contains("'Lair' comes back in no particular order"));
+}
