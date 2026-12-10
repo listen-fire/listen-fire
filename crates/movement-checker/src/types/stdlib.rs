@@ -321,7 +321,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     // Retired: every value the checker knows is the typed rewrite's, which
     // writes it as its type's own text (`table::as_text`).
     b!("TOSTRING", [Param { respelled: Respelled::NotText { joined_by: ", " }, ..p("value", T::Scalar) }], R::Text, "RETIRED — a value written as text (a number is NUMBER.TO_TEXT's, a boolean BOOLEAN.TO_TEXT's)"),
-    b!("TONUMBER", [converted("value", T::Text)], R::Number, "a value read as a number", converts_to: Number),
+    b!("TONUMBER", [converted("value", T::Text)], R::Number, "RETIRED — text read as a number (Number.parse)", converts_to: Number),
     b!("MULTI", [rest("values", T::Any)], R::Derived, "the present arguments as one list, lists flattened one level"),
     b!("SPLIT", [p("text", T::Text), opt("separator", T::Text)], R::ListOfText, "text cut into its trimmed, non-empty parts"),
     // Retired: what a value is as a date, or a date and time, is the typed
