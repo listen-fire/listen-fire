@@ -186,7 +186,7 @@ tags = Text.split(msg.Subject, ";")
 
 ### Text.concat
 
-`Text.concat(a, b, …)` → `text`, always present — joins its arguments, each of them text. An argument that may be absent is accepted and adds nothing. Any other value is written as text first, by its own type's function: `Text.concat("Total: ", Number.toText(n))`; a list is joined first (`Text.join`). A value the checker cannot type (a model's answer) is refused: write it with interpolation, `Text.concat("Total: ", "${x}")`.
+`Text.concat(a, b, …)` → `text`, always present — joins its arguments, each of them text. An argument that may be absent is accepted and adds nothing. Any other value is written as text first, by its own type's function: `Text.concat("Total: ", Number.toText(n))`. A list is refused, as it is in an interpolated text: join it first, `Text.concat("Tags: ", Text.join(tags, ", "))`. A value the checker cannot type (a model's answer) is refused: write it with interpolation, `Text.concat("Total: ", "${x}")`.
 
 ```
 line = Text.concat(msg.From, " — ", msg.Subject)
@@ -194,7 +194,7 @@ line = Text.concat(msg.From, " — ", msg.Subject)
 
 ### Text.join
 
-`Text.join(list, separator)` → `text`, always present — joins a list of text, an absent member skipped. A list of other values is written as text first: `Text.join(map(xs, (x) => Number.toText(x)), ", ")`. The separator is text written in place (`", "`), never a name or a template. Needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or sort it (`Text.sort`; a relationship the source keeps in order needs neither); refused otherwise naming the fix. Over a bound block it joins what the iterations returned.
+`Text.join(list, separator)` → `text`, always present — joins a list of text, an absent member skipped. A list of other values is written as text first: `Text.join(map(xs, (x) => Number.toText(x)), ", ")`. The separator is text written in place (`", "`), never a name or a template. Needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or sort it (`Text.sort`; a relationship the source keeps in order needs neither); refused otherwise naming the fix. Over a bound block it joins what the iterations returned. It is how a list is written into text: interpolation refuses a list (`"Tags: ${tags}"`), and takes its join, `"Tags: ${Text.join(tags, ", ")}"`.
 
 ```
 roster = Text.join(Text.sort(co-[t:Team]->.Name), ", ")
