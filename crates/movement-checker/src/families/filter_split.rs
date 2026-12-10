@@ -484,7 +484,9 @@ pub fn spell_on(expr: &Expression, alias: Option<&str>, landing: Option<&Positio
             let word = match op {
                 FilterOperator::Eq => "==",
                 FilterOperator::Neq => "!=",
-                FilterOperator::Contains => "CONTAINS",
+                // Spelled as its call, by the arm above, which takes every
+                // `contains`.
+                FilterOperator::Contains => unreachable!("a membership test is spelled as its call"),
                 FilterOperator::Gt => ">",
                 FilterOperator::Gte => ">=",
                 FilterOperator::Lt => "<",

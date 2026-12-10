@@ -470,3 +470,18 @@ fn a_membership_the_source_cannot_filter_names_its_two_remedies() {
     assert!(message.contains(kept));
     assert_eq!(check(&format!("  xs = filter(gmail-[m:Messages]->, {kept})\n  return count(xs)\n")), Vec::<String>::new());
 }
+
+/// A value read off the record held by its list field: `IN` and its call
+/// lower to one tree (`in`, the value on the left), so the gate registers
+/// the same test for each, against the value's field.
+#[test]
+fn a_record_s_field_in_its_own_list_field_is_one_test_to_the_gate() {
+    let gated = |where_: &str| -> Vec<String> {
+        check(&format!("  xs = gmail-[m:Messages WHERE {where_}]->\n")).into_iter().filter(|d| !d.starts_with("MOV_V5_SPELLING")).map(|d| d.split_once(' ').unwrap().1.split_once(' ').unwrap().1.to_string()).collect()
+    };
+    let old = gated("m.Subject IN m.Tags");
+    assert_eq!(old, ["This source can't filter 'Messages' by `Subject` (in) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first."]);
+    assert_eq!(gated("List.includes(m.Tags, m.Subject)"), old);
+    let retired: Vec<String> = check("  xs = gmail-[m:Messages WHERE m.Subject IN m.Tags]->\n").into_iter().filter(|d| d.starts_with("MOV_V5_SPELLING")).collect();
+    assert_eq!(retired, ["MOV_V5_SPELLING 2:32-2:51 the retired spelling `IN` is written `List.includes(xs, v)` for a list"]);
+}
