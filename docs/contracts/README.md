@@ -8,7 +8,7 @@ The movement core speaks nine contracts. Eight are written down here with an int
 | park-state | [park-state.md](park-state.md) | 4 | 1, 3, 4 | none | `version` on the state |
 | host-families | [host-families.md](host-families.md) | 3 | 3 | none | `hostFamiliesVersion` on `segment.open` |
 | adapter-protocol | [adapter-protocol.md](adapter-protocol.md) | 2 | 2 (minors 0–11) | none | `protocolVersion` on every request and the manifest |
-| language-versions | [language-versions.md](language-versions.md) | the release | the release's compatibility key (0.16) | none | `languageVersion` beside every program |
+| language-versions | [language-versions.md](language-versions.md) | the release | the release's compatibility key (0.17) | none | `languageVersion` beside every program |
 | system-caller | [system-caller.md](system-caller.md) | 1 | 1 | none | none: an in-process interface |
 | story-analysis | [story-analysis.md](story-analysis.md) | 2 | 1, 2 | 1 | `storyAnalysisVersion` on the analysis |
 | run-trace | [run-trace.md](run-trace.md) | 2 | 2 | none | `traceVersion` on a recorded segment's `recording` entry |
