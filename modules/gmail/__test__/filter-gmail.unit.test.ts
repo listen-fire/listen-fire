@@ -5,6 +5,8 @@
 import type { Expression } from 'engine-contracts/expression/expression';
 
 import { gmailQueryFromWhere } from '../filter';
+import { describeGmailType } from '../schema';
+import { GMAIL_MESSAGE_TYPE_ID } from '../types';
 
 const field = (name: string): Expression => ({ type: 'edge_property', propertyTypeId: name });
 const text = (value: string): Expression => ({ type: 'static', value });
@@ -21,4 +23,36 @@ describe('gmailQueryFromWhere over a list field', () => {
     const list: Expression = { type: 'list', elements: [text('INBOX'), text('IMPORTANT')] };
     expect(gmailQueryFromWhere(compare('in', field('Labels'), list))).toBe('{label:INBOX label:IMPORTANT}');
   });
+});
+
+// Gmail's `to:` and `cc:` find a message by one of its recipients: the
+// meaning of membership (`List.includes(m.To, "rita@acme.com")`, which an
+// older core sends value on the left). Any other op on the list is the
+// engine's alone, and so is a recipient Gmail's term cannot spell.
+describe('gmailQueryFromWhere over To and Cc', () => {
+  for (const [name, operator] of [['To', 'to'], ['Cc', 'cc']] as const) {
+    it(`pushes membership of an address in ${name}, in either form, as ${operator}:`, () => {
+      expect(gmailQueryFromWhere(compare('contains', field(name), text('rita@acme.com')))).toBe(`${operator}:rita@acme.com`);
+      expect(gmailQueryFromWhere(compare('in', text('rita@acme.com'), field(name)))).toBe(`${operator}:rita@acme.com`);
+    });
+
+    it(`pushes a recipient written with its name in ${name} by its address`, () => {
+      expect(gmailQueryFromWhere(compare('contains', field(name), text('"Rita Okoye" <rita@acme.com>')))).toBe(`${operator}:rita@acme.com`);
+    });
+
+    it(`leaves == and a field IN a list on ${name} to the engine`, () => {
+      expect(gmailQueryFromWhere(compare('eq', field(name), text('rita@acme.com')))).toBeUndefined();
+      const list: Expression = { type: 'list', elements: [text('rita@acme.com'), text('anil@acme.com')] };
+      expect(gmailQueryFromWhere(compare('in', field(name), list))).toBeUndefined();
+    });
+
+    it(`leaves a ${name} value Gmail's term cannot spell to the engine`, () => {
+      expect(gmailQueryFromWhere(compare('contains', field(name), text('Rita Okoye')))).toBeUndefined();
+    });
+
+    it(`declares only contains on ${name}`, () => {
+      const message = describeGmailType(GMAIL_MESSAGE_TYPE_ID);
+      expect(message?.fields.find((f) => f.displayName === name)?.capability?.filterOperators).toEqual(['contains']);
+    });
+  }
 });
