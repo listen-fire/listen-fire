@@ -177,7 +177,7 @@ impl Checker<'_> {
         if let Some(((root, steps), picked)) = picked
             && let Some(start) = root.and_then(|r| env.resolve_root(r))
         {
-            let one_record = root.is_some_and(|r| env.plural_order_of(r).is_none());
+            let one_record = typing.starts_at_one_record(root);
             if let Some(landed) = typing.walk_steps(Some(start), steps, false) {
                 let pos = match (one_record.then_some(typing.last_holds), picked) {
                     (Some(crate::types::field::WalkHolds::One), _) => Some(landed),
@@ -192,7 +192,8 @@ impl Checker<'_> {
         if let Some(name) = crate::types::narrowing::bare_name(&expr)
             && let Some(pos) = env.resolve_root(name)
         {
-            return Some(SymbolTypes { pos: Some(pos), ..SymbolTypes::default() });
+            // A second name for what a name holds: all of it, the plural too.
+            return Some(SymbolTypes { pos: Some(pos), plural: env.plural_order_of(name), ..SymbolTypes::default() });
         }
         // A second name for a value already refused (or for a name nothing
         // binds) is refused with it, so the one fault is said once where it

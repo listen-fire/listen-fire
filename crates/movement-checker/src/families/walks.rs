@@ -433,13 +433,28 @@ pub fn report_walk_read_absent(typing: &mut Typing, walk: Option<&str>, field: &
             "'{walk}' may hold no record, and '{walk}.{quoted}' reads through it. Read it with `{walk}?.{quoted}` (absent when it holds none), or name the record and test the name first: `x = {walk}`, then `exists(x)`."
         ),
         None => format!(
-            "this walk may hold no record, and '.{quoted}' reads through it. Read it with `?.{quoted}` (absent when it holds none), or name the record and test the name first: `x = …`, then `exists(x)`."
+            "this walk may hold no record, and '.{quoted}' reads through it. Write `?.` for the `.` (the read is absent when it holds none), or name the record and test the name first, then read '{quoted}' off the name. (The walk has a WHERE, a LIMIT or a backwards hop, so it cannot be spelled back here.)"
         ),
     };
     typing.report(codes::ABSENT_REQUIRED, message);
     if let (Some(walk), Some(diagnostic)) = (walk, typing.diagnostics.last_mut()) {
         diagnostic.read_through = Some((walk.to_string(), field.to_string()));
     }
+}
+
+/// `MOV_ABSENT_REQUIRED` for a read on past a field of the record a walk
+/// that may hold none lands on (`m-[:E]->.Held.Field`). `?.` reads one field
+/// deep, so the only remedy is to name the record and test the name.
+pub fn report_walk_deep_read_absent(typing: &mut Typing, walk: Option<&str>, read: &str) {
+    let message = match walk {
+        Some(walk) => format!(
+            "'{walk}' may hold no record, and '{walk}.{read}' reads through it. Name the record and test the name first: `x = {walk}`, then `exists(x)`, and read `x.{read}` where it holds one."
+        ),
+        None => format!(
+            "this walk may hold no record, and '.{read}' reads through it. Name the record and test the name first, then read `.{read}` off the name where it holds one."
+        ),
+    };
+    typing.report(codes::ABSENT_REQUIRED, message);
 }
 
 /// The name a read as written starts at: `c` in `c.Previous`, `my inv` in

@@ -20,7 +20,8 @@ const WORLD: &str = r#"{"adapters":{"world":{"canFire":true,"constructionArgs":[
   "Monster":{"properties":{"Name":"text","Flag":"boolean"},"edges":{
     "Lair":{"target":"Note"},"Home":{"target":"Note","holds":"oneOrZero"},"Den":{"target":"Note","holds":"one"},
     "Kin":{"target":"Kind","polymorphic":true,"holds":"one"}}},
-  "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"}},"edges":{
+  "Info":{"properties":{"Owner":"text"},"edges":{}},
+  "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Extra":{"kind":"record","position":{"kind":"position","position":"Info"}},"Scores":{"kind":"list","of":"text"}},"edges":{
     "Team":{"target":"Note"},"Owner":{"target":"Note","holds":"oneOrZero"},"Site":{"target":"Note","holds":"one"},
     "Keeper":{"target":"Monster","holds":"one"}}}},
   "unions":{"Kind":["Note","Monster"]},
@@ -234,4 +235,89 @@ fn the_absent_read_off_a_walk_is_fixed_unasked_with_a_question_mark() {
         assert_eq!(after, src(fixed), "{body}");
         assert_eq!(said(fixed), Vec::<String>::new(), "{fixed}");
     }
+}
+
+/// A walk's count applies to a read of any depth, past a record the landing
+/// holds in a field (`Extra`): over many a list, over one or none the field
+/// that may be absent, over exactly one the field. Before, such a read drew
+/// MOV_NAME_UNRESOLVED ('Extra' read as a name), and once that was cleared
+/// it was typed as one text over every count. `?.` reads one field deep, so
+/// over an edge that may be empty the remedy is a name tested first.
+#[test]
+fn a_read_past_a_held_record_carries_the_walk_s_count() {
+    let rows = [
+        ("  v = monster-[:@E]->.Extra.Owner", ("text[]", vec![]), ("text | null", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
+        ("  s = monster-[:@E]->\n  v = s.Extra.Owner", ("text[]", vec![]), ("text", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
+        ("  v = monster-[:@E]->-[:Site]->.Extra.Owner", ("text[]", vec![]), ("text | null", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
+    ];
+    for (form, many, maybe, one) in rows {
+        for (edge, (ty, drawn)) in [("Lair", many), ("Home", maybe), ("Den", one)] {
+            let body = form.replace("@E", edge);
+            assert_eq!(typed(&body), (Some(ty.to_string()), drawn.iter().map(|c| c.to_string()).collect()), "{body}");
+        }
+    }
+    // Into a required field: a list is refused as any list is; one that may
+    // be absent, as an absent value is.
+    assert_eq!(codes("  write game-[:notes]-> { Title: monster-[:Lair]->.Extra.Owner }"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("  write game-[:notes]-> { Title: monster-[:Den]->.Extra.Owner }"), Vec::<String>::new());
+    // Over an edge that may be empty: refused with the remedy in words and
+    // the one form that works (no `?.`, which reads one field deep); the
+    // form it prints checks clean.
+    let drawn = said("  v = monster-[:Home]->.Extra.Owner");
+    assert_eq!(
+        drawn,
+        ["MOV_ABSENT_REQUIRED 'monster-[:Home]->' may hold no record, and 'monster-[:Home]->.Extra.Owner' reads through it. Name the record and test the name first: `x = monster-[:Home]->`, then `exists(x)`, and read `x.Extra.Owner` where it holds one. (see handbook: front#maybe-absent)"]
+    );
+    assert_eq!(said("  x = monster-[:Home]->\n  if (exists(x)) {\n    write game-[:notes]-> { Title: x.Extra.Owner }\n  }"), Vec::<String>::new());
+    // `?.` after the first field of a walk is read one field deep: not a way round.
+    assert_eq!(codes("  v = monster-[:Home]->?.Extra.Owner"), ["MOV_EXPR_PARSE"]);
+}
+
+/// A name holds what it was bound to, and where "starts at one record"
+/// cannot be shown the walk holds many. A second name for a block's records
+/// (`ys = xs`) is as plural as the first (before, it was typed as one record
+/// and `ys-[:Site]->.Title` as one text); so is a name bound to a walk held
+/// in a name, a function's answer, a branch's pick and a field read off a
+/// block's records.
+#[test]
+fn a_second_name_for_many_records_holds_many() {
+    let blk = "  xs = monster-[n:Lair]-> {\n    return n\n  }\n";
+    for (body, ty) in [
+        (format!("{blk}  v = xs-[:Site]->.Title"), "text[]"),
+        (format!("{blk}  ys = xs\n  v = ys-[:Site]->.Title"), "text[]"),
+        (format!("{blk}  ys = xs\n  zs = ys\n  v = zs-[:Site]->.Title"), "text[]"),
+        (format!("{blk}  ys = xs\n  v = ys-[:Site]->"), "Note[]"),
+        (format!("{blk}  v = xs.Title"), "text[]"),
+        (format!("{blk}  ys = xs\n  v = ys.Title"), "text[]"),
+        (format!("{blk}  ys = flag ? xs : xs\n  v = ys-[:Site]->.Title"), "text[]"),
+        ("  a = monster-[:Lair]->\n  b = a\n  v = b.Title".into(), "text[]"),
+        ("  a = monster-[:Lair]->\n  b = a\n  v = b-[:Site]->.Title".into(), "text[]"),
+        ("  a = monster-[:Lair]->\n  v = a-[:Site]->.Title".into(), "text[]"),
+        ("  a = monster-[:Home]->\n  b = a\n  v = b?.Title".into(), "text | null"),
+        // One record, perhaps none: `only` and `first` of the records.
+        (format!("{blk}  v = only(xs)"), "Note | null"),
+        (format!("{blk}  v = only(xs)?.Title"), "text | null"),
+        (format!("{blk}  v = first(xs)"), "Note | null"),
+    ] {
+        assert_eq!(type_of(&body, "v").as_deref(), Some(ty), "{body}");
+    }
+    // The same through a block of its own and a branch: a list into one value.
+    for body in [
+        format!("{blk}  ys = xs\n  write game-[:notes]-> {{ Title: ys-[:Site]->.Title }}"),
+        format!("{blk}  if (flag) {{\n    ys = xs\n    write game-[:notes]-> {{ Title: ys-[:Site]->.Title }}\n  }}"),
+        "  monster-[n:Lair]-> {\n    ys = monster-[:Lair]->\n    write game-[:notes]-> { Title: ys-[:Site]->.Title }\n  }".to_string(),
+    ] {
+        assert_eq!(codes(&body), ["MOV_WRITE_FIELD_TYPE"], "{body}");
+    }
+    // And one record is one: a block's variable, a parameter, a name bound
+    // to a walk that holds one.
+    for (body, ty) in [
+        ("  a = monster-[:Den]->\n  b = a\n  v = b-[:Site]->.Title", "text"),
+        ("  a = monster-[:Den]->\n  b = a\n  v = b.Title", "text"),
+        ("  v = monster-[:Den]->-[:Site]->.Title", "text"),
+    ] {
+        assert_eq!(type_of(body, "v").as_deref(), Some(ty), "{body}");
+    }
+    assert_eq!(codes("  monster-[n:Lair]-> {\n    write game-[:notes]-> { Title: n-[:Site]->.Title }\n  }"), Vec::<String>::new());
+    assert_eq!(codes("  monster-[n:Home]-> {\n    write game-[:notes]-> { Title: n-[:Site]->.Title }\n  }"), Vec::<String>::new());
 }

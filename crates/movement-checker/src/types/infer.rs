@@ -957,12 +957,24 @@ impl<'a> Typing<'a> {
     /// holds a list of records, a walk with no name to start at (one written
     /// relative to where it is read) and a name the checker cannot type
     /// start at many, as every walk did.
-    fn starts_at_one_record(&self, root: Option<&str>) -> bool {
+    pub(crate) fn starts_at_one_record(&self, root: Option<&str>) -> bool {
         let Some(root) = root else { return false };
         if let Some(scalar) = self.scalar_type(root) {
             return matches!(strip_absent(&scalar), Ty::Record(Some(_)));
         }
         matches!(self.root_type(root), Some(Position::Position(_) | Position::MaybeEmpty(_))) && self.env.plural_order_of(root).is_none()
+    }
+
+    /// The order of the records a name holds many of (a block's records, a
+    /// list of records a name is bound to), `None` for a name that holds one
+    /// record or none.
+    fn records_held_by(&self, root: &str) -> Option<CollectionOrder> {
+        if let Some(order) = self.env.plural_order_of(root) {
+            return Some(order);
+        }
+        let held = self.scalar_type(root).filter(|held| matches!(strip_absent(held), Ty::List { .. } | Ty::Tuple { .. }))?;
+        collection_element_of(&held).filter(|member| matches!(strip_absent(member), Ty::Record(_) | Ty::HeldRecord(_)))?;
+        Some(collection_order_of(Some(&held)))
     }
 
     /// `readProperty`, the typing half: a dot read off `position`. The walks
@@ -1334,13 +1346,23 @@ impl<'a> Typing<'a> {
                 if let Some(destination) = &destination {
                     self.walk_destinations.insert(key(expr), destination.clone());
                 }
+                let holds = if self.starts_at_one_record(alias_root.as_deref()) { self.last_holds } else { WalkHolds::Many };
+                let order = self.last_ordering;
                 if let (Some(root), Some(record)) = (alias_root.as_deref(), destination.as_ref())
                     && let Some(read) = self.read_off_record(steps.is_empty().then_some(root), record, expression, None)
                 {
-                    return (read, Vec::new());
+                    if steps.is_empty() {
+                        // …off a name that holds records, of each.
+                        let order = alias_root.as_deref().and_then(|root| self.records_held_by(root));
+                        return (read.map(|ty| order.map_or(ty.clone(), |order| list_of(ty, order))), Vec::new());
+                    }
+                    // A read past a record the landing holds is the walk's
+                    // too: a list of it, or it where the walk may hold none.
+                    if read.is_some() && holds == WalkHolds::OneOrZero && !optional {
+                        crate::families::walks::report_walk_deep_read_absent(self, walk_spelling(alias_root.as_deref(), steps).as_deref(), &dot_chain(expression).unwrap_or_default().join("."));
+                    }
+                    return (read.map(|ty| holds.of(ty, order)), Vec::new());
                 }
-                let holds = if self.starts_at_one_record(alias_root.as_deref()) { self.last_holds } else { WalkHolds::Many };
-                let order = self.last_ordering;
                 if !steps.is_empty() {
                     self.walk_holds.insert(key(expr), holds);
                 }
@@ -1366,11 +1388,8 @@ impl<'a> Typing<'a> {
                 }
                 // A field read off a name that holds records (`lair.Title`,
                 // `lair` a walk's records) is the field of each, in their order.
-                if let (Some(root), Some(_)) = (alias_root.as_deref(), walked_field(expression))
-                    && let Some(held) = self.scalar_type(root).filter(|held| matches!(strip_absent(held), Ty::List { .. } | Ty::Tuple { .. }))
-                    && collection_element_of(&held).is_some_and(|member| matches!(strip_absent(&member), Ty::Record(_) | Ty::HeldRecord(_)))
-                {
-                    return (typed.map(|t| list_of(t, collection_order_of(Some(&held)))), Vec::new());
+                if let (Some(order), Some(_)) = (alias_root.as_deref().and_then(|root| self.records_held_by(root)), walked_field(expression)) {
+                    return (typed.map(|t| list_of(t, order)), Vec::new());
                 }
                 (typed, Vec::new())
             }

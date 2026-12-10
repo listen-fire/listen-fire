@@ -157,7 +157,9 @@ fn collect(expr: &Expression, out: &mut CollectedNames, position: Position) {
                 out.rooted.push((root.clone(), member_names(steps, expression)));
             }
             collect_from_steps(steps, out);
-            collect(expression, out, if steps.is_empty() { Position::Member } else { Position::Field });
+            // What follows a walk or a name is a chain of fields of the record
+            // it lands on: its first name is a field, never a name to resolve.
+            collect(expression, out, Position::Member);
         }
         Expression::Exists { steps, where_ } => {
             collect_from_steps(steps, out);
