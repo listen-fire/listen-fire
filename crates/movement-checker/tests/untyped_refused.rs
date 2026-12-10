@@ -350,3 +350,107 @@ fn a_value_with_no_type_for_another_reason_is_refused_once() {
     let found = check_source(&source, &CatalogSnapshot::load(&catalog).unwrap(), options()).unwrap();
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_PLUGIN_OUTPUT_UNDECLARED", "MOV_BUILTIN_ARG_TYPE"]);
 }
+
+/// The text remedy writes `"${…}"` around a name or a field read, and prints
+/// the call so: the call, substituted, checks clean. Where the argument is a
+/// call, an index or lies over lines, a text literal would sit inside the
+/// part of another: the message names the form and prints no call.
+#[test]
+fn the_text_remedy_never_nests_a_text_literal() {
+    type Written = Box<dyn Fn(&str) -> String>;
+    type Said = Box<dyn Fn(Option<&str>) -> String>;
+    let functions: [(&str, Written, Said); 4] = [
+        (
+            "Text.concat",
+            Box::new(|x| format!("  s = Text.concat(\"a\", {x})")),
+            Box::new(|x| match x {
+                Some(x) => format!("Text.concat takes text in every argument, and the checker cannot tell what argument 2 is: write it as text first — `Text.concat(\"a\", \"${{{x}}}\")`, {ABSENT}"),
+                None => format!("Text.concat takes text in every argument, and the checker cannot tell what argument 2 is: write it as text first, with interpolation (`\"${{…}}\"`), {ABSENT}"),
+            }),
+        ),
+        (
+            "File.from",
+            Box::new(|x| format!("  s = File.from({x}, \"text\")")),
+            Box::new(|x| match x {
+                Some(x) => format!("File.from takes text, and the checker cannot tell what this is: write it as text first — `File.from(\"${{{x}}}\", \"text\")`, {ABSENT}"),
+                None => format!("File.from takes text, and the checker cannot tell what this is: write it as text first, with interpolation (`\"${{…}}\"`), {ABSENT}"),
+            }),
+        ),
+        (
+            "fail",
+            Box::new(|x| format!("  if (n > 1) {{\n    fail({x})\n  }}")),
+            Box::new(|x| match x {
+                Some(x) => format!("fail takes text, and the checker cannot tell what this is: write it as text first — `fail(\"${{{x}}}\")`, {ABSENT}"),
+                None => format!("fail takes text, and the checker cannot tell what this is: write it as text first, with interpolation (`\"${{…}}\"`), {ABSENT}"),
+            }),
+        ),
+        (
+            "Boolean.toText",
+            Box::new(|x| format!("  s = Boolean.toText({x})")),
+            Box::new(|x| match x {
+                Some(x) => format!("Boolean.toText takes a boolean, and the checker cannot tell what this is: no function reads a value as a boolean, so write its text with interpolation in place of the call — `\"${{{x}}}\"`, {ABSENT}"),
+                None => format!("Boolean.toText takes a boolean, and the checker cannot tell what this is: no function reads a value as a boolean, so write its text with interpolation in place of the call (`\"${{…}}\"`), {ABSENT}"),
+            }),
+        ),
+    ];
+    // (the argument as written, whether a call can be printed over it)
+    let arguments = [("w", true), ("j.a", true), ("ai(\"x\")", false), ("j.a[\"k\"]", false), ("ai(\n      \"x\"\n    )", false), ("j\n      .a", false)];
+    for (name, written, said) in &functions {
+        for (argument, plain) in &arguments {
+            let found = errors(&slot(&format!("{UNTYPED}{}", written(argument))));
+            let message = said(plain.then_some(*argument));
+            assert_eq!(found.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), [message.as_str()], "{name} of {argument}");
+            assert!(found[0].fix.is_none(), "{name} of {argument}");
+            let printed = message.split('`').skip(1).step_by(2).filter(|c| c.contains('(') && !c.contains('…')).count();
+            // The printed text, with the argument's own text where `…` stood, written in place of the call.
+            if *plain && *name == "Boolean.toText" {
+                let text = format!("\"${{{argument}}}\"");
+                assert_eq!(errors(&slot(&format!("{UNTYPED}  s = {text}"))), vec![], "{text}");
+            } else if *plain {
+                assert_eq!(printed_calls_check_clean(&message, UNTYPED, "w"), 1, "{name} of {argument}");
+            } else {
+                assert_eq!(printed, 0, "{message}");
+            }
+        }
+    }
+}
+
+/// A call with more than one wrong argument prints no whole call unless
+/// every one of them is a value the checker cannot type (each such message
+/// reads all of them): a call printed with one remedy would still be refused
+/// for another. Each message names its own conversion, and its fix, where it
+/// has one, stays its argument's alone.
+#[test]
+fn a_call_with_two_wrong_arguments_prints_a_call_only_where_it_reads_both() {
+    const TEXT: &str = "write it as text first, with `Number.toText`";
+    const READ: &str = "read it first, with `Date.parse`";
+    let untyped_text = |n: usize| format!("Text.concat takes text in every argument, and the checker cannot tell what argument {n} is: write it as text first, with interpolation (`\"${{…}}\"`), {ABSENT}");
+    let number = |n: usize| format!("Text.concat takes text in every argument, and argument {n} is a number: {TEXT}");
+    let untyped_date = |n: usize| format!("Date.daysBetween takes a date in every argument, and the checker cannot tell what argument {n} is: {READ}");
+    let text = |n: usize| format!("Date.daysBetween takes a date in every argument, and argument {n} is text: {READ}");
+    // (the call, each message in order, and whether each has a fix)
+    for (call, messages) in [
+        ("Text.concat(n, n)", vec![(number(1), true), (number(2), true)]),
+        ("Date.daysBetween(t, t)", vec![(text(1), true), (text(2), true)]),
+        ("Text.concat(w, n)", vec![(untyped_text(1), false), (number(2), true)]),
+        ("Text.concat(n, w)", vec![(untyped_text(2), false), (number(1), true)]),
+        ("Date.daysBetween(w, t)", vec![(untyped_date(1), false), (text(2), true)]),
+        ("Date.daysBetween(t, w)", vec![(untyped_date(2), false), (text(1), true)]),
+    ] {
+        let found = errors(&slot(&format!("{UNTYPED}  s = {call}")));
+        assert_eq!(found.iter().map(|d| (d.message.clone(), d.fix.is_some())).collect::<Vec<_>>(), messages, "{call}");
+    }
+    // Every argument the checker cannot type: each message reads them all,
+    // so the call it prints checks clean.
+    for (call, read, each) in [
+        ("Text.concat(w, w)", "`Text.concat(\"${w}\", \"${w}\")`", [1, 2]),
+        ("Date.daysBetween(w, w)", "`Date.daysBetween(Date.parse(w), Date.parse(w))`", [1, 2]),
+    ] {
+        let found = errors(&slot(&format!("{UNTYPED}  s = {call}")));
+        assert_eq!(found.len(), each.len(), "{call}");
+        for d in &found {
+            assert!(d.message.contains(read) && d.fix.is_none(), "{call}: {}", d.message);
+            assert_eq!(printed_calls_check_clean(&d.message, UNTYPED, "w"), 1, "{call}");
+        }
+    }
+}

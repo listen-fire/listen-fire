@@ -556,6 +556,27 @@ fn quotable(arg: &MExpr, src: &Utf16) -> Option<String> {
     list_as_written(arg, src).filter(|_| !calls_retired(arg))
 }
 
+/// A name or a field read: what `"${…}"` can be written around in a remedy
+/// that prints the call. Never a call or an index (a text literal in the
+/// part), whose remedy names the form and leaves the call out.
+fn is_plain(e: &MExpr) -> bool {
+    match e {
+        MExpr::Name { .. } => true,
+        MExpr::Member { object, .. } => is_plain(object),
+        _ => false,
+    }
+}
+
+/// `is_plain` of an expression as written, on one line.
+pub fn is_plain_read(raw: &str) -> bool {
+    !raw.contains(['\n', '"']) && movement_parser::expr::parse_expression(raw).is_ok_and(|tree| is_plain(&tree))
+}
+
+/// The argument as written where `"${…}"` can be written around it.
+fn interpolable(arg: &MExpr, src: &Utf16) -> Option<String> {
+    quotable(arg, src).filter(|text| is_plain(arg) && !text.contains(['\n', '"']))
+}
+
 /// Whether `e` calls a retired spelling anywhere in it.
 pub fn calls_retired(e: &MExpr) -> bool {
     let retired = matches!(e, MExpr::Call { callee, .. } if matches!(callee.as_ref(), MExpr::Name { name, .. } if movement_parser::surface::table::by_canonical(&name.text).is_some_and(|row| row.retired)));
@@ -588,18 +609,35 @@ fn is_primary(e: &MExpr) -> bool {
 /// takes text (`Param::respelled`) given another value: each judged by
 /// what the value is, one diagnostic per argument. `walk` is the scope
 /// inside walk brackets.
-fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Vec<TypedSpelling> {
+fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut KindOf<'_>) -> Vec<TypedSpelling> {
+    let (found, untyped) = as_text_calls_printing(e, walk, read, kind_of, true);
+    // A call printed whole carries the remedy of its own argument only, so
+    // it would still be refused for another that is wrong in another way: a
+    // call with more wrong arguments than it has of the untyped kind (whose
+    // message reads every one of them) prints none.
+    let wrong = found.iter().filter(|f| matches!(f.found, Found::Misuse | Found::ListPart)).count();
+    if wrong > 1 && wrong > untyped {
+        return as_text_calls_printing(e, walk, read, kind_of, false).0;
+    }
+    found
+}
+
+/// `as_text_calls`, printing the whole call in a message where `print_call`
+/// and every argument can be quoted; and how many of the diagnostics are for
+/// an argument the checker cannot type.
+fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>, print_call: bool) -> (Vec<TypedSpelling>, usize) {
     use crate::types::stdlib::Respelled;
-    let MExpr::Call { callee, args, at } = e else { return Vec::new() };
+    let none = || (Vec::new(), 0);
+    let MExpr::Call { callee, args, at } = e else { return none() };
     // A namespace's function is a member of it (`DATETIME.TO_DATE`), a
     // built-in where nothing binds the namespace's name.
     let (name, builtin) = match callee.as_ref() {
         MExpr::Name { name, .. } => (name.text.clone(), (names.builtin)(&name.text)),
         MExpr::Member { object, property, .. } => match object.as_ref() {
             MExpr::Name { name: namespace, .. } => (format!("{}.{}", namespace.text, property.text), !(names.bound)(&namespace.text)),
-            _ => return Vec::new(),
+            _ => return none(),
         },
-        _ => return Vec::new(),
+        _ => return none(),
     };
     let read = |arg: &MExpr, reading: Reading, kind_of: &mut KindOf<'_>| {
         let typed = walk.and_then(|scope| read_off_hop(arg, scope));
@@ -613,18 +651,18 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         && let [arg] = args.as_slice()
     {
         let one = one_of(&arg.value, kind_of);
-        return retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some(), where_: walk.and_then(|scope| scope.where_) }).into_iter().collect();
+        return (retired_value(retirement, &one, &AsWritten { src, at: *at, callee: callee.at(), arg: &arg.value, in_brackets: walk.is_some(), where_: walk.and_then(|scope| scope.where_) }).into_iter().collect(), 0);
     }
     if movement_parser::surface::table::by_canonical(&name).is_some_and(|row| row.retired) || !builtin {
-        return Vec::new();
+        return none();
     }
-    let Some(function) = crate::types::stdlib::builtin_under(&name.to_ascii_uppercase()).or_else(|| crate::types::stdlib::builtin_under(&name)) else { return Vec::new() };
+    let Some(function) = crate::types::stdlib::builtin_under(&name.to_ascii_uppercase()).or_else(|| crate::types::stdlib::builtin_under(&name)) else { return none() };
     let callee_said = movement_parser::surface::table::spell(function.name);
     // A remedy's closure takes a name nothing around it holds; inside walk
     // brackets no closure can be written.
     let param = walk.is_none().then(|| crate::families::members::free_param(&src.text(0, src.len()), names.bound)).flatten();
     // The whole call is printed only where every argument can be quoted.
-    let quoted = args.iter().all(|a| quotable(&a.value, src).is_some());
+    let quoted = print_call && args.iter().all(|a| quotable(&a.value, src).is_some());
     let mut found = Vec::new();
     // Each argument the checker cannot type handed to a parameter that
     // refuses one; a list's members are the join's to judge (`joined_as_text`).
@@ -708,7 +746,7 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         });
         found.push(TypedSpelling { found: Found::Misuse, at: *at, message, fix, replaces_arity_of: None });
     }
-    found
+    (found, untyped.len())
 }
 
 /// Where the argument at `index` of a call (its callee and the whole call)
@@ -994,15 +1032,19 @@ fn untyped_value(function: &crate::types::stdlib::Builtin, call: &TakesCall<'_>,
     let param = function.param_at(call.index).expect("a parameter that refuses an untyped value");
     let refusing = function.params.iter().filter(|p| p.untyped == crate::types::stdlib::Untyped::Refused).count();
     let several = param.arity == crate::types::stdlib::Arity::Rest || refusing > 1;
-    let value = quotable(&call.args[call.index].value, src);
+    let value = interpolable(&call.args[call.index].value, src);
     let taken = Taken { callee: call.callee_said, of: of(call.index), argument: several.then_some(call.index + 1), joined_by: "", param: None, row: None, value: value.as_deref() };
     let around = |index: usize, before: &str, after: &str| -> Option<[(At, String); 2]> {
         let start = argument_start(src, (call.callee, at), call.args, index)?;
         let end = call.args[index].value.at().end;
         Some([(At { start, end: start }, before.to_string()), (At { start: end, end }, after.to_string())])
     };
+    // A text literal is never written inside the part of another: where an
+    // argument that is written as text is not a name or a field read, the
+    // call is left out.
+    let nested_text = |index: usize| crate::families::members::parse_of(of(index)).is_none() && interpolable(&call.args[index].value, src).is_none();
     let whole = |before: &str, after: &str| {
-        if !call.quoted {
+        if !call.quoted || untyped.iter().any(|&index| nested_text(index)) {
             return None;
         }
         let mut edits = Vec::new();
@@ -1232,7 +1274,7 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
             if *one == OneValue::Json {
                 return Some(TypedSpelling { found: Found::Withdrawn, at: call.at, message: String::new(), fix: None, replaces_arity_of: None });
             }
-            let explained = crate::families::members::value_explained(one, quoted.as_deref());
+            let explained = crate::families::members::value_explained(one, interpolable(call.arg, src).as_deref());
             return respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None);
         }
     };

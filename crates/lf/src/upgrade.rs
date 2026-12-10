@@ -1097,6 +1097,39 @@ mod tests {
         }
     }
 
+    /// A call with two wrong arguments: each argument's own fix is applied
+    /// in one pass, and what is left is the argument the checker cannot
+    /// type, whose message then prints the call that reads it (no other
+    /// argument is wrong any more). Where both are typed, nothing is left.
+    #[test]
+    fn a_call_with_two_wrong_arguments_is_fixed_argument_by_argument() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        for (written, fixed, left) in [
+            ("Date.daysBetween(t, t)", "Date.daysBetween(Date.parse(t), Date.parse(t))", None),
+            ("Text.concat(n, n)", "Text.concat(Number.toText(n), Number.toText(n))", None),
+            (
+                "Date.daysBetween(w, t)",
+                "Date.daysBetween(w, Date.parse(t))",
+                Some("Date.daysBetween takes a date in every argument, and the checker cannot tell what argument 1 is: read it first — `Date.daysBetween(Date.parse(w), Date.parse(t))`"),
+            ),
+            (
+                "Date.daysBetween(t, w)",
+                "Date.daysBetween(Date.parse(t), w)",
+                Some("Date.daysBetween takes a date in every argument, and the checker cannot tell what argument 2 is: read it first — `Date.daysBetween(Date.parse(t), Date.parse(w))`"),
+            ),
+            (
+                "Text.concat(w, n)",
+                "Text.concat(w, Number.toText(n))",
+                Some("Text.concat takes text in every argument, and the checker cannot tell what argument 1 is: write it as text first — `Text.concat(\"${w}\", Number.toText(n))`, which writes an absent value as empty text"),
+            ),
+        ] {
+            let source = as_text(&format!("  w = ai(\"x\")\n  s = {written}\n  return s"));
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, as_text(&format!("  w = ai(\"x\")\n  s = {fixed}\n  return s")), "{written}");
+            assert_eq!(upgraded.remaining.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), left.into_iter().collect::<Vec<_>>(), "{written}");
+        }
+    }
+
     /// The retired calls of a value the checker cannot type meet the
     /// refusal correctly: `--all` writes the parse function, which takes
     /// the value, so the upgraded program checks clean and the pin moves.

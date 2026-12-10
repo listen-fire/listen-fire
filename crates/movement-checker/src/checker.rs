@@ -602,9 +602,12 @@ impl<'c> Checker<'c> {
         // The slot is the message as written; a retired call in it is never
         // printed (it has its own refusal).
         let quoted = movement_parser::expr::parse_expression(raw).is_ok_and(|tree| !crate::families::typed_spelling::calls_retired(&tree));
-        let whole = |before: &str, after: &str| quoted.then(|| format!("{callee}({before}{raw}{after})"));
+        // A text literal is never written inside an interpolated part: an
+        // untyped message that is not a name or a field read has no call.
+        let nested = one == crate::families::members::OneValue::Untyped && !crate::families::typed_spelling::is_plain_read(raw);
+        let whole = |before: &str, after: &str| (quoted && !nested).then(|| format!("{callee}({before}{raw}{after})"));
         let param = crate::families::members::free_param(raw, &|name| self.binds(scope, name));
-        let taken = crate::families::typed_spelling::Taken { callee: &callee, of: movement_parser::surface::table::MemberType::Text, argument: None, joined_by, param, row: None, value: quoted.then_some(raw) };
+        let taken = crate::families::typed_spelling::Taken { callee: &callee, of: movement_parser::surface::table::MemberType::Text, argument: None, joined_by, param, row: None, value: (quoted && !nested).then_some(raw) };
         let (said, fix) = crate::families::typed_spelling::not_taken(&taken, &one, &whole);
         let at = |loc: movement_parser::ast::Loc| Span { start: loc, end: loc };
         let fix = fix.map(|(before, after, safe)| {
