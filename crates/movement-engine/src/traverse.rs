@@ -1031,7 +1031,7 @@ impl Run<'_> {
             _ => false,
         };
         if pushdown.where_.is_some_and(|w| !order_limit::membership_on_fields(w, &field)) {
-            pushdown.where_ = None;
+            pushdown.withhold_where();
         }
         let substitutions = self.closed_over(&pushdown, step, read, scope, span).await?;
         Ok(pushdown.members(&substitutions))

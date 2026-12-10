@@ -54,7 +54,12 @@ fn direction_text(direction: Option<OrderDirection>) -> &'static str {
 
 /// `hopPushdown`: the WHERE when it is pure, the ORDER BY when its key is a
 /// bare property, and the LIMIT when the sort it came with is pushed too (a
-/// truncated fetch the engine then sorts would answer the wrong records).
+/// truncated fetch the engine then sorts would answer the wrong records)
+/// and the WHERE is absent or sent whole (a module's first N records, the
+/// engine's WHERE then applied to those N alone, would miss every match
+/// past them). Order loses no record, so it goes either way. The engine
+/// sorts and limits what it kept after its own WHERE whatever was sent
+/// (`apply_hop_order_limit`).
 pub struct Pushdown<'s> {
     pub where_: Option<&'s Expression>,
     pub order_by: Option<(&'s str, &'static str)>,
@@ -71,11 +76,15 @@ pub fn hop_pushdown(step: &EdgeStep) -> Pushdown<'_> {
     let key = cardinality.and_then(|c| c.order_by.as_deref());
     let property = order_key_property(key);
     let pushes_order = key.is_none() || property.is_some();
-    Pushdown {
+    let mut pushdown = Pushdown {
         where_,
         order_by: property.map(|p| (p, direction_text(cardinality.and_then(|c| c.order_direction)))),
         limit: cardinality.and_then(|c| c.limit).filter(|_| pushes_order).map(|n| n.0),
+    };
+    if step.expression_filter.is_some() && where_.is_none() {
+        pushdown.withhold_where();
     }
+    pushdown
 }
 
 /// Whether a module can read every list membership in `where_`: each
@@ -111,6 +120,12 @@ pub struct Substitution<'e> {
 }
 
 impl Pushdown<'_> {
+    /// The WHERE kept by the engine, and the LIMIT with it.
+    pub fn withhold_where(&mut self) {
+        self.where_ = None;
+        self.limit = None;
+    }
+
     /// The pushdown's members as the getRelated input spreads them, in
     /// `hopPushdown`'s key order: `where`, `orderBy`, `limit`.
     pub fn members(&self, substitutions: &[Substitution<'_>]) -> Vec<(String, Js)> {

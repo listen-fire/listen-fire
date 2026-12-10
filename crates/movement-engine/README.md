@@ -586,7 +586,9 @@ through the graph it was landed in):
    event or of a record read now, before the fetch; never the hop's own
    alias, a bare name on an edge that carries inline properties, an
    ambient, or a read that fails); its ORDER BY when the key is a bare
-   field; its LIMIT when the sort is pushed with it. `getRelated`'s argument
+   field; its LIMIT when the sort is pushed with it and the WHERE is
+   absent or sent whole (never with a WHERE the engine keeps: a module's
+   first N would miss the matches past them). `getRelated`'s argument
    object is `{position, fieldId, direction, where?, orderBy?, limit?}`, key
    for key the TypeScript's;
 3. `getRelated` through the read wrapper (kg.ts `surfaceReadAdapter`): off
