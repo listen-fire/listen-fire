@@ -346,6 +346,123 @@ fn deep_rows() -> Vec<Row> {
     ]
 }
 
+/// Walks whose edges answer different counts: each cell names what each
+/// edge answers (an edge not named answers one note).
+fn mixed_rows() -> Vec<Row> {
+    let each = |counts: &[(&'static str, usize)]| Answers::each(counts);
+    vec![
+        // One or none, then exactly one: one or none.
+        (
+            "  v = monster-[:Home]->-[:Site]->?.Title\n",
+            Some("text | null"),
+            vec![
+                (each(&[("Home", 0), ("Site", 2)]), ok(Json::Null)),
+                (each(&[("Home", 1), ("Site", 0)]), failed_off("Note", "note-A", "Site", 0)),
+                (each(&[("Home", 1), ("Site", 1)]), ok(json!("A"))),
+                (each(&[("Home", 1), ("Site", 2)]), failed_off("Note", "note-A", "Site", 2)),
+                (each(&[("Home", 2), ("Site", 1)]), failed("Home", 2)),
+            ],
+        ),
+        // Exactly one, then many: many, in the second hop's order.
+        (
+            "  v = monster-[:Den]->-[:Team]->.Title\n",
+            Some("text[]"),
+            vec![(each(&[("Den", 1), ("Team", 0)]), ok(json!([]))), (each(&[("Den", 1), ("Team", 2)]), ok(json!(["A", "B"]))), (each(&[("Den", 0), ("Team", 2)]), failed("Den", 0))],
+        ),
+        // Many, then exactly one: many start records, each held to the
+        // count; the walk is still many.
+        (
+            "  v = monster-[:Lair]->-[:Site]->.Title\n",
+            Some("text[]"),
+            vec![
+                (each(&[("Lair", 0), ("Site", 2)]), ok(json!([]))),
+                (each(&[("Lair", 2), ("Site", 1)]), ok(json!(["A", "A"]))),
+                (each(&[("Lair", 2), ("Site", 0)]), failed_off("Note", "note-A", "Site", 0)),
+                (each(&[("Lair", 2), ("Site", 2)]), failed_off("Note", "note-A", "Site", 2)),
+            ],
+        ),
+        // Many, then one or none: none off each is no failure.
+        (
+            "  v = monster-[:Lair]->-[:Spot]->.Title\n",
+            Some("text[]"),
+            vec![(each(&[("Lair", 2), ("Spot", 0)]), ok(json!([]))), (each(&[("Lair", 2), ("Spot", 1)]), ok(json!(["A", "A"]))), (each(&[("Lair", 2), ("Spot", 2)]), failed_off("Note", "note-A", "Spot", 2))],
+        ),
+        // On in place from an edge that may hold none: no home is an empty
+        // list, not absent.
+        (
+            "  v = monster-[:Home]->-[:Team]->.Title\n",
+            Some("text[]"),
+            vec![(each(&[("Home", 0), ("Team", 2)]), ok(json!([]))), (each(&[("Home", 1), ("Team", 2)]), ok(json!(["A", "B"])))],
+        ),
+        // A LIMIT in the brackets of an edge that holds exactly one (it
+        // takes an ORDER BY): one or none, and none answered is no failure;
+        // two answered still fail (this module does not honour the pushed
+        // limit, so it answers both).
+        (
+            "  v = monster-[n:Den ORDER BY n.Title LIMIT 1]->?.Title\n",
+            Some("text | null"),
+            vec![(each(&[("Den", 0)]), ok(Json::Null)), (each(&[("Den", 1)]), ok(json!("A"))), (each(&[("Den", 2)]), failed("Den", 2))],
+        ),
+        // A WHERE there: the same.
+        (
+            "  v = monster-[n:Den WHERE n.Title == \"A\"]->?.Title\n",
+            Some("text | null"),
+            vec![(each(&[("Den", 0)]), ok(Json::Null)), (each(&[("Den", 1)]), ok(json!("A"))), (each(&[("Den", 2)]), failed("Den", 2))],
+        ),
+        // A polymorphic edge declares no count the checker reads: many, and
+        // two answered are no failure.
+        (
+            "  d = monster-[:Den]->\n  v = d-[:Any]->.Title\n",
+            Some("text[]"),
+            vec![(each(&[("Any", 0)]), ok(json!([]))), (each(&[("Any", 1)]), ok(json!(["A"]))), (each(&[("Any", 2)]), ok(json!(["A", "B"])))],
+        ),
+        // A walk in a closure's body, off each record the closure is handed.
+        (
+            "  v = map(monster-[n:Lair ORDER BY n.Title]->, (x) => x-[:Site]->.Title)\n",
+            Some("text[]"),
+            vec![(each(&[("Lair", 2), ("Site", 1)]), ok(json!(["A", "A"]))), (each(&[("Lair", 2), ("Site", 0)]), failed_off("Note", "note-A", "Site", 0)), (each(&[("Lair", 2), ("Site", 2)]), failed_off("Note", "note-A", "Site", 2))],
+        ),
+        (
+            "  xs = monster-[n:Lair ORDER BY n.Title]->\n  v = map(xs, (x) => x-[:Spot]->?.Title)\n",
+            Some("(text | null)[]"),
+            vec![(each(&[("Lair", 2), ("Spot", 0)]), ok(json!([null, null]))), (each(&[("Lair", 2), ("Spot", 1)]), ok(json!(["A", "A"]))), (each(&[("Lair", 1), ("Spot", 2)]), failed_off("Note", "note-A", "Spot", 2))],
+        ),
+        // A walk off a hop's alias, read in the hop's brackets.
+        (
+            "  v = monster-[n:Lair WHERE n-[:Site]->.Title == \"A\"]->.Title\n",
+            Some("text[]"),
+            vec![(each(&[("Lair", 2), ("Site", 1)]), ok(json!(["A", "B"]))), (each(&[("Lair", 2), ("Site", 0)]), failed_off("Note", "note-A", "Site", 0)), (each(&[("Lair", 2), ("Site", 2)]), failed_off("Note", "note-A", "Site", 2))],
+        ),
+        // One note answered twice on an edge that holds one counts as two.
+        ("  v = monster-[:Den]->.Title\n", Some("text"), vec![(Answers::twice("Den"), failed("Den", 2))]),
+        ("  v = monster-[:Home]->?.Title\n", Some("text | null"), vec![(Answers::twice("Home"), failed("Home", 2))]),
+    ]
+}
+
+/// Mixed counts, cell by cell.
+#[test]
+fn a_walk_over_edges_that_answer_different_counts() {
+    let wrong = disagreements(mixed_rows());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A backwards hop holds many, whatever the edge declares: the checker
+/// types it a list, and the engine neither counts nor holds the hop to the
+/// count (this host's modules cannot walk an edge backwards, so the run
+/// stops before the hop: the count is pinned on the engine's own reading).
+#[test]
+fn a_backwards_hop_over_a_counted_edge_is_many_and_not_held_to_the_count() {
+    assert_eq!(typed("  v = monster<-[:Den]-.Title\n").as_deref(), Some("text[]"));
+    let schema = movement_parser::catalog::types::InstanceSchema::clone(
+        &CatalogSnapshot::load(&catalog_json(true)).unwrap().adapters.get("world").unwrap().schemas.get("").unwrap().clone(),
+    );
+    let crate::traverse::Probe::Walk(steps) = crate::traverse::head_probe("m", "<-[:Den]-", &[]).unwrap() else { panic!("a walk") };
+    let movement_parser::lowering::expression::TraversalStep::Edge(step) = &steps[0] else { panic!("an edge") };
+    assert_eq!(crate::edge_count::walk_holds(Some(&schema), Some("Monster"), &steps), crate::edge_count::WalkHolds::Many);
+    assert!(crate::edge_count::enforce(Some(&schema), Some("Monster"), step, 2).is_ok());
+    assert!(crate::edge_count::enforce(Some(&schema), Some("Monster"), step, 0).is_ok());
+}
+
 /// A field of a record held in a field, read off a walk over each count.
 #[test]
 fn a_deep_read_off_a_walk_is_what_the_walk_is_of_the_inner_field() {
