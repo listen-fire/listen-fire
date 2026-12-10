@@ -4,7 +4,7 @@ You write programs with listen-fire, and a system you use has no module yet: say
 
 ## The files
 
-You write three files in a folder named `weather`: the module's `package.json`, the module itself, and a fake weather service to test it against. [`test-modules/weather`](../test-modules/weather) has them.
+You write three files in a folder named `weather`: `package.json`, `component.ts` (the module's code) and `fake.mjs` (a fake weather service to test it against). [`test-modules/weather`](../test-modules/weather) has them.
 
 `package.json` names the module and says how to test it:
 
@@ -24,7 +24,7 @@ You write three files in a folder named `weather`: the module's `package.json`, 
 }
 ```
 
-- `lf.name` is the name a program connects the module by. Name it under your own scope: names under `@lf/` are kept for the modules listen-fire publishes.
+- `lf.name` is the name a program connects the module by. Name it under your own scope: `@lf/` is for the modules listen-fire publishes.
 - `lf.component` is the file you build.
 - `lf.reaches` lists the hosts the module may send requests to. listen-fire refuses any other.
 - `lf.kit` says how to start the fake weather service when you test the module, and the token to use with it.
@@ -101,22 +101,48 @@ const weather = defineModule({
 export const adapter = componentAdapter(weather, { log, baseUrlOverride });
 ```
 
-A program starts reading at the module's top record, `META_RECORD_TYPE` in the code: `weather-[:Cities]->` goes from there to the cities. The module sends each record back as its type, its id and its data, which `makeStablePosition` puts together. [The adapter protocol](contracts/adapter-protocol.md#methods) says what each method takes and returns.
+A program that connects this module as `weather` reads its cities with `weather-[:Cities]->`. That read starts at the module's top record, `META_RECORD_TYPE` in the code, and follows `Cities` from there. The module sends each city back as its type, its id and its data: that is the call to `makeStablePosition`. [The adapter protocol](contracts/adapter-protocol.md#methods) says what each method takes and returns.
 
 - `listEntryPoints` lists the collections a program can start from: here, `Cities`.
 - `describe` gives each kind of record its fields and links: the top record links to the cities, and a city has a name and a temperature.
-- `getRelated` fetches the cities, every page of them, with the token the person added.
+- `getRelated` fetches the cities, every page of them, with the token from the credential the program connects with.
 - `retryingFetch` sends a request again when the service asks the module to slow down or fails for a moment.
 - `CredentialRefusedError` tells listen-fire the service refused the token.
 - `baseUrlOverride` is the address given with `--base-url`, in place of the service's own. When you test the module, it is the fake's address.
 - `adapterType` must match the module's name. Use the last part of the name: `@acme/weather` is `weather`.
-- `credentials` lists what a person types when they add a credential for the module.
+- `credentials` lists what `listen-fire credential add` asks for: here, a token.
 
-[`fake.mjs`](../test-modules/weather/fake.mjs) is the fake weather service: a small server on your machine. It holds three cities and answers two a page, so the module has to read a second page. When it is ready, it prints `listening` and its address.
+`fake.mjs` is the fake weather service: a small server on your machine that answers as the weather service does. It holds three cities and answers two a page, so the module has to read a second page. When it is ready, it prints `listening` and its address, which is how `listen-fire modules test` finds it.
+
+```js
+import { createServer } from 'node:http';
+
+const cities = [
+  { name: 'Lisbon', temperature: 19 },
+  { name: 'Oslo', temperature: 4 },
+  { name: 'Lagos', temperature: 31 },
+];
+
+const server = createServer((request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  response.setHeader('Content-Type', 'application/json');
+  if (request.headers.authorization !== 'Bearer test-token') {
+    response.writeHead(401).end('{}');
+  } else if (url.pathname === '/v1/cities') {
+    const start = Number(url.searchParams.get('page') || 0);
+    const next = start + 2 < cities.length ? String(start + 2) : '';
+    response.end(JSON.stringify({ cities: cities.slice(start, start + 2), next }));
+  } else {
+    response.writeHead(404).end('{}');
+  }
+});
+
+server.listen(0, '127.0.0.1', () => console.log(`listening http://127.0.0.1:${server.address().port}/v1`));
+```
 
 ## Build it
 
-In the `weather` folder, install the two packages the code imports. The module kit needs Node 24.20 or a later Node 24. Then build with `lf-build-component`, which comes with the module kit. The first build says which two build tools to add:
+In the `weather` folder, install the two packages the code imports: the module kit and the engine contracts. The module kit brings the build command, `lf-build-component`, and needs Node 24.20 or a later Node 24. The first build says which two build tools to add:
 
 ```
 $ npm install @listen-fire/module-kit @listen-fire/engine-contracts
@@ -125,7 +151,7 @@ $ npx lf-build-component
 lf-build-component needs esbuild and componentize-qjs, which this package does not have. The module kit uses them only to build a module. Add them to the module's development dependencies: "esbuild@^0.27.4" and "componentize-qjs@^0.6.1". With npm: npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"
 ```
 
-Add them with the command it printed, and build again. The build turns `component.ts` into `dist/weather.wasm`, the file you test and publish:
+Run the command in that message, then build again. The build turns `component.ts` into `dist/weather.wasm`, the file you test and publish:
 
 ```
 $ npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"

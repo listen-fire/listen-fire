@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -63,6 +63,18 @@ test('the page shows the files it builds, and the versions the module kit asks f
   assert.equal(manifests.length, 1);
   assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   assert.deepEqual(blocks(page, 'ts'), [readFileSync(join(WEATHER, 'component.ts'), 'utf8')]);
+  assert.deepEqual(blocks(page, 'js'), [readFileSync(join(WEATHER, 'fake.mjs'), 'utf8')]);
+
+  // The builder does not export its message, so a copy of it runs beside the kit's manifest where neither tool resolves, and prints it.
+  const bare = join(work, 'bare-kit');
+  mkdirSync(join(bare, 'component'), { recursive: true });
+  copyFileSync(join(WT, 'packages/module-kit/component/build.mjs'), join(bare, 'component/build.mjs'));
+  writeFileSync(join(bare, 'package.json'), JSON.stringify({ name: 'kit', peerDependencies: kit.peerDependencies }));
+  const bareBuild = spawnSync(process.execPath, [join(bare, 'component/build.mjs'), bare], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+  assert.notEqual(bareBuild.status, 0);
+  const shownMessages = page.split('\n').filter((line) => line.startsWith('lf-build-component needs'));
+  assert.equal(shownMessages.length, 1, 'the page shows the missing tools message once');
+  assert.equal(`${shownMessages[0]}\n`, bareBuild.stderr, 'the missing tools message on the page is not the one the builder prints');
 
   // The page shows the build tools with the ranges the builder prints, which are the kit's peers.
   const tools = [...page.matchAll(/"(esbuild|componentize-qjs)@([^"]+)"/g)];
