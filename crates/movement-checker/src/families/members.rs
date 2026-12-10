@@ -207,7 +207,8 @@ pub fn one_value(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>) -> OneVal
 /// something of.
 /// - A name bound to the `null` literal is the literal's value, never present.
 /// - A value with no type because its own source is already refused (a name
-///   nothing binds, or `refused`: the check of the value reported an error)
+///   nothing binds or one bound to a refused value, or `refused`: the check
+///   of the value reported an error)
 ///   has no reading, so that fault is said once, where it is.
 pub fn one_value_handed_on(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>, refused: bool) -> Option<OneValue> {
     if crate::types::narrowing::bare_name(arg).is_some_and(|name| env.is_null_literal(name)) {
@@ -219,9 +220,11 @@ pub fn one_value_handed_on(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>,
     Some(one_value(env, arg, ty))
 }
 
+/// Whether `arg` reads a name nothing binds, or one bound to a value whose
+/// own typing was refused (`SymbolTypes::refused`).
 fn reads_an_unbound_name(arg: &Expression, env: &dyn TypeEnv) -> bool {
     let names = crate::slots::collect_expression_names(arg);
-    names.distinct_refs().into_iter().any(|name| !names.aliases.contains(name) && !env.name_in_scope(name))
+    names.distinct_refs().into_iter().any(|name| !names.aliases.contains(name) && (!env.name_in_scope(name) || env.is_refused_name(name)))
 }
 
 /// Whether a parameter that takes text (`File.from`'s content, `fail`'s

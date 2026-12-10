@@ -40,6 +40,10 @@ pub struct SymbolTypes {
     /// said of it, so a presence test is not called constant), yet the value
     /// is known to be never present.
     pub null_literal: bool,
+    /// A name bound to a value with no type because its own typing reported
+    /// an error (the removed `ai(…)`, a key a dict lacks): that fault is
+    /// said where the value is written, never again where the name is read.
+    pub refused: bool,
 }
 
 pub struct ScopeEnv<'s> {
@@ -140,6 +144,10 @@ impl TypeEnv for ScopeEnv<'_> {
 
     fn is_null_literal(&self, name: &str) -> bool {
         self.types(name).is_some_and(|t| t.null_literal)
+    }
+
+    fn is_refused_name(&self, name: &str) -> bool {
+        self.types(name).is_some_and(|t| t.refused)
     }
 
     fn value_names_in_scope(&self) -> Vec<String> {

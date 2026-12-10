@@ -1104,33 +1104,23 @@ mod tests {
         "writableRoots":{"Company":{"fields":{"Name":"text","Stage":{"kind":"enum","options":["Lead","Won"]},"Size":"number"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}
     },"credentials":{},"plugins":{}}"#;
 
-    /// 0.17 types `ai()` as free text: a 0.16 file that writes one into an
-    /// option or a number field keeps its text and its pin under `upgrade`
-    /// and `--all` (the author declares the shape), and is told to use
-    /// `extractOne`.
+    /// 0.17 removes `ai(…)`: a 0.16 file that calls it, wherever, keeps its
+    /// text and its pin under `upgrade` and `--all` (the author writes the
+    /// extraction or the text), and is told why, once per call.
     #[test]
-    fn a_model_s_answer_written_where_a_shape_is_wanted_holds_the_pin() {
+    fn a_removed_ai_call_holds_the_pin() {
         let catalog = CatalogSnapshot::load(STAGES).unwrap();
-        let shaped = "ai() answers free text: for a value with a shape, declare the shape and read it with `extractOne` (`extract` for a list).";
-        for (field, ty) in [("Stage", "\"Lead\" | \"Won\""), ("Size", "number")] {
-            let source = format!("import {{ crm }} from adapters\nc = connect crm\nfunction go(t: <text>) {{\n  write c-[:Companies]-> {{ Name: \"a\", {field}: ai(\"which one: ${{t}}\") }}\n  return 1\n}}\n");
+        let removed = movement_checker::families::values::AI_REMOVED;
+        for field in ["Name: ai(\"which one\")", "Name: \"a\", Stage: ai(\"which one: ${t}\")", "Name: \"a\", Size: ai(\"how many\", { tier: \"careful\" })"] {
+            let source = format!("import {{ crm }} from adapters\nc = connect crm\nfunction go(t: <text>) {{\n  write c-[:Companies]-> {{ {field} }}\n  return 1\n}}\n");
             for all in [false, true] {
                 let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
                 assert_eq!(upgraded.source, source, "{field}, all: {all}");
-                let message = format!("'{field}' on Company is {ty}, and this is text | null. {shaped}");
-                assert_eq!(upgraded.remaining.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_WRITE_FIELD_TYPE", message.as_str())], "{field}, all: {all}");
+                assert_eq!(upgraded.remaining.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_V5_SPELLING", removed)], "{field}, all: {all}");
                 assert!(upgraded.remaining[0].fix.is_none(), "{field}");
                 assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{field}");
             }
         }
-        // Into a text field the absence rule decides: its fallback is asked
-        // (applied only under `--all`), as for any text that may be absent.
-        let source = "import { crm } from adapters\nc = connect crm\nfunction go(t: <text>) {\n  write c-[:Companies]-> { Name: ai(\"which one\") }\n  return 1\n}\n";
-        let upgraded = upgrade_source(source, &catalog, false, "0.16.5");
-        assert_eq!((upgraded.source.as_str(), upgraded.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>()), (source, vec!["MOV_ABSENT_REQUIRED"]));
-        let upgraded = upgrade_source(source, &catalog, true, "0.16.5");
-        assert_eq!(upgraded.source, source.replace("Name: ai(\"which one\")", "Name: ai(\"which one\") ?? \"unknown\""));
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
     /// A call with two wrong arguments: each argument's own fix is applied

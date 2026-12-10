@@ -63,11 +63,10 @@ fn errors(found: &[Diagnostic]) -> Vec<String> {
 
 /// Every form that introduces a name, with `@` where the name goes. Each
 /// checks clean when the name is `fired`.
-const FORMS: [(&str, &str); 23] = [
+const FORMS: [(&str, &str); 22] = [
     ("a binding", "function go(t: <text>) {\n  @ = t\n  return @\n}"),
     ("a backticked binding", "function go(t: <text>) {\n  `@` = t\n  return `@`\n}"),
     ("an extraction's binding", "node Summary {\n  summary: <text> \"what it says\"\n}\nfunction go(t: <text>) {\n  @ = extractOne([t], Summary)\n  return @\n}"),
-    ("an ai binding", "function go(t: <text>) {\n  @ = ai(\"Is it urgent? ${t}\")\n  return @\n}"),
     ("a closure bound to the name", "function go(t: <text>) {\n  @ = (x: <text>) => x\n  return @(t)\n}"),
     ("a function", "function @(t: <text>) {\n  return 1\n}"),
     ("a function's parameter", "function go(@: <text>) {\n  return @\n}"),

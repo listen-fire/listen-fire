@@ -239,7 +239,7 @@ fn report_await_impure_where(typing: &mut Typing, edge: &str) {
     typing.report(
         codes::AWAIT_IMPURE_WHERE,
         format!(
-            "The WHERE on '-[:{edge}]->' has to run in the app (it uses AI() or EXISTS), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields."
+            "The WHERE on '-[:{edge}]->' has to run in the app (it uses EXISTS or a call), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields."
         ),
     );
 }
@@ -1131,7 +1131,7 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, e
         Some(PushMode::Native) if !is_pure_predicate(filter) => typing.report(
             codes::HOP_FILTER_UNSUPPORTED,
             format!(
-                "This filter has to run in the app (it uses AI() or EXISTS), which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
+                "This filter has to run in the app (it uses EXISTS or a call), which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
             ),
         ),
         Some(PushMode::Native) => {
@@ -1351,6 +1351,9 @@ fn predicate_of(expr: &Expression, call: &dyn Fn(&Expression) -> bool) -> bool {
         // A field of a call's answer is judged as the call is.
         Expression::Field { expression, .. } => each(expression),
         Expression::Function { .. } | Expression::Aggregate { .. } => call(expr),
+        // The removed `ai(…)` is refused by its own rule
+        // (`values::AI_REMOVED`), once: only what its prompt reads is judged.
+        Expression::Llm { prompt_expression, .. } => prompt_expression.as_deref().is_none_or(each),
         _ => false,
     }
 }

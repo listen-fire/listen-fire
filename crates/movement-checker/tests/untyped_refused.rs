@@ -48,8 +48,9 @@ fn which_values_the_checker_cannot_type() {
     ] {
         assert_eq!(type_of(body, "w"), None, "{what}: {body}");
     }
-    // A model's answer with no shape is text, or absent (tests/ai_answers_text.rs).
-    assert_eq!(type_of("  w = ai(\"x\")", "w").as_deref(), Some("text | null"));
+    // The removed `ai(…)` has no type: it is refused by its own rule
+    // (tests/ai_removed.rs).
+    assert_eq!(type_of("  w = ai(\"x\")", "w"), None);
     for (what, body) in [
         ("a JSON parameter", "  w = j"),
         ("a member of a JSON value", "  w = j[0]"),

@@ -286,7 +286,7 @@ fn reads_on_bounded_edges_keep_todays_filter_messages() {
     );
     assert_eq!(
         check("  xs = gmail-[m:Messages WHERE exists(crm-[:Orgs]->)]->\n"),
-        ["MOV_HOP_FILTER_UNSUPPORTED 2:8-2:56 This filter has to run in the app (it uses ai() or exists), which isn't possible over 'Messages' — an unbounded source. Narrow to a bounded relationship first, then filter."]
+        ["MOV_HOP_FILTER_UNSUPPORTED 2:8-2:56 This filter has to run in the app (it uses exists or a call), which isn't possible over 'Messages' — an unbounded source. Narrow to a bounded relationship first, then filter."]
     );
     assert_eq!(
         check("  xs = crm-[p:People WHERE p.Name == \"Ada\"]->\n"),

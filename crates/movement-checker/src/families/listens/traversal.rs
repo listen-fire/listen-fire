@@ -559,7 +559,8 @@ impl Checker<'_> {
             Expression::Traverse { alias_root: Some(root), .. } if is_alias(root) => None,
             Expression::Traverse { alias_root: Some(root), .. } => read(root.clone()),
             Expression::Meta { key } => read(format!("@{key}")),
-            Expression::Llm { .. } => read("AI".to_string()),
+            // Refused by its own rule (`values::AI_REMOVED`), once.
+            Expression::Llm { prompt_expression, .. } => prompt_expression.as_deref().and_then(|p| self.foreign_read(p, aliases, scope)),
             Expression::Exists { .. } => read("EXISTS".to_string()),
             Expression::Function { fn_, args } => {
                 let purity = |name: &str| self.plugin_purity(name, scope);

@@ -29,7 +29,7 @@ use super::unions::{join_field_types, join_positions, joined_under, one_record_o
 use super::pinned_member::pinned_member;
 use super::union_walk::{MemberOnly, Subject, member_only};
 use super::position::{EdgeLanding, Position, describe_position, edge_landing, edge_landing_describing, position_ref_in, refine_selected, unselected_members, instance_of_ref, lookup_property_type, narrow_present, narrow_present_node, narrow_present_path};
-use super::stdlib::{answer_may_be_absent, bare_coercer_returns, lookup_builtin, movement_meta_key_type, stdlib_function_by_id};
+use super::stdlib::{answer_may_be_absent, bare_coercer_returns, movement_meta_key_type, stdlib_function_by_id};
 
 /// What the typing asks of the scope it types in (the TypeScript's
 /// `ExpressionTyping` options).
@@ -52,6 +52,11 @@ pub trait TypeEnv {
     }
     /// A name bound to the bare `null` literal, which binds no type.
     fn is_null_literal(&self, _name: &str) -> bool {
+        false
+    }
+    /// A name bound to a value whose own typing reported an error, so it
+    /// has no type (`SymbolTypes::refused`).
+    fn is_refused_name(&self, _name: &str) -> bool {
         false
     }
     /// The plugin a call names here (`team.isMember`, as the program
@@ -1176,7 +1181,6 @@ impl<'a> Typing<'a> {
         // value keeps one.
         let operands: Vec<Option<Ty>> = operands.iter().map(|operand| operand.as_ref().map(unbranded)).collect();
         crate::families::values::observe(self, expr, position, &operands, ty.as_ref());
-        crate::families::calls::observe(self, expr, position, &operands, ty.as_ref());
         ty
     }
 
@@ -1400,7 +1404,7 @@ impl<'a> Typing<'a> {
             Expression::Llm { prompt_expression, .. } => {
                 self.observe_builtin("AI");
                 let prompt = prompt_expression.as_ref().map(|p| self.infer_at(p, position));
-                (lookup_builtin("AI").and_then(|ai| ai.returns.ty()), prompt.into_iter().collect())
+                (None, prompt.into_iter().collect())
             }
             Expression::Function { fn_, args } => {
                 if let Some(spec) = self.env.plugin(fn_) {

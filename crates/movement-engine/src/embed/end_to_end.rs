@@ -550,56 +550,27 @@ fn titles(world: &World) -> Vec<&str> {
     world.notes.iter().map(|(_, title)| title.as_str()).collect()
 }
 
+/// A shape whose one described text field drafts a line from the data
+/// handed in: what an author writes where 0.16 wrote `ai("…")`.
+const REPLY: &str = "node Reply: \"a reply to this monster's slayer\" {\n  Line: <text> \"one line that thanks the slayer by name\"\n}\n";
+
+/// A line of prose drafted by extraction: the node's and the field's words
+/// reach the model's request beside the content, and the field's value is
+/// what the run writes.
 #[test]
-fn an_ai_call_runs_the_same_through_the_typed_and_the_json_route() {
-    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line ?? \"\" }\n");
+fn a_line_drafted_through_a_described_field_reaches_the_model_and_is_written() {
+    let source = movement(REPLY, "  line = extractOne([monster.Name, monster.Slayer], Reply)?.Line\n  write game-[:notes]-> { Title ?: line }\n");
     assert_eq!(errors(&source), vec![]);
-    let reply = Data::map([("value", Data::text("A fine line.")), ("has_value", Data::Bool(true))]);
-    let (mut world, mut model) = (World::default(), Model { reply, calls: Vec::new() });
-    let typed = block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model), &input(&source))).unwrap();
-    assert_eq!(titles(&world), vec!["A fine line."]);
+    let reply = json!({ "record": { "Line": { "value": "Thank you, Ada.", "evidence": { "item": 1, "quote": "Ada" } } } });
+    let (mut world, mut model) = (World::default(), Model { reply: Data::from(reply), calls: Vec::new() });
+    finished(block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model), &input(&source))));
+    assert_eq!(titles(&world), vec!["Thank you, Ada."]);
     assert_eq!(model.calls.len(), 1);
-    assert_eq!((model.calls[0].label.as_str(), model.calls[0].prompt.clone()), ("movement-ai-expression", Prompt::Message("Describe Dragon".into())));
-    let ran = finished(Ok(typed.clone()));
-    assert_eq!(ran.cost, vec![Cost { source: "model:test".into(), microdollars: 7.0 }]);
-
-    let mut wire = Wire::new(WireWorld::default(), |label, _| {
-        (label == "llm.client.call").then(|| o(vec![("parsedJson", o(vec![("value", json!("A fine line.")), ("has_value", json!(true))])), ("cost", wire_cost("model:test", 7.0))]))
-    });
-    let (mut served, mut model) = (World::default(), Model { reply: Data::Null, calls: Vec::new() });
-    let json = wire.drive(&input(&source), Entry::Run, &mut Hosts::new().adapters(&mut served).models(&mut model));
-    assert_eq!(typed, json);
-}
-
-/// What a run holds for an `ai()` call, by the reply the model gives: text,
-/// or nothing (the field is then left unset). The checker types the call as
-/// text that may be absent on this fact.
-#[test]
-fn an_ai_answer_is_text_or_absent_whatever_the_model_replies() {
-    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title ?: line }\n");
-    let value = |v: Json| json!({ "value": v, "has_value": true });
-    let replies = [
-        ("text", value(json!("A fine line.")), Data::text("A fine line.")),
-        ("a number", value(json!(42)), Data::text("42")),
-        ("a boolean", value(json!(true)), Data::text("true")),
-        ("a structure", value(json!({ "Rank": "master", "Score": 3 })), Data::text(r#"{"Rank":"master","Score":3}"#)),
-        ("a list", value(json!(["a", 1])), Data::text(r#"["a",1]"#)),
-        ("blank", value(json!("   ")), Data::Null),
-        ("no value", json!({ "value": "ignored", "has_value": false }), Data::Null),
-        ("a null value", value(Json::Null), Data::Null),
-        ("an answer key", json!({ "answer": 7 }), Data::text("7")),
-        ("a bare number", json!(7), Data::text("7")),
-    ];
-    for (reply, parsed, held) in replies {
-        let (mut world, mut model) = (World::default(), Model { reply: Data::from(parsed), calls: Vec::new() });
-        finished(block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model), &input(&source))));
-        let written: Vec<Data> = world
-            .calls
-            .iter()
-            .filter(|(method, _)| method == "createRecord")
-            .map(|(_, args)| args.get("fields").and_then(|f| f.get("Title")).cloned().unwrap_or(Data::Null))
-            .collect();
-        assert_eq!(written, vec![held], "the reply {reply}");
+    assert_eq!(model.calls[0].label, "movement_extract_call");
+    let Prompt::Blocks(blocks) = &model.calls[0].prompt else { panic!("{:?}", model.calls[0].prompt) };
+    let asked = serde_json::to_string(blocks).unwrap();
+    for words in ["Dragon", "Ada", "a reply to this monster's slayer", "one line that thanks the slayer by name"] {
+        assert!(asked.contains(words), "{words} in {asked}");
     }
 }
 
@@ -689,10 +660,6 @@ fn a_model_call_s_trace_entry_names_its_tier_model_and_effort() {
         let text = |e: &Data, key: &str| e.get(key).and_then(Data::as_text).map(str::to_string);
         entries.iter().filter(|e| e.get("kind").and_then(Data::as_text) == Some(kind)).map(|e| (text(e, "tier"), text(e, "model"), text(e, "effort"))).collect()
     };
-
-    let ai = movement("", "  line = ai(\"Describe ${monster.Name}\", { tier: \"careful\" })\n  plain = ai(\"Name ${monster.Name}\")\n  write game-[:notes]-> { Title: \"${line} ${plain}\" }\n");
-    let traced = traced_by(&ai, json!({ "value": "x", "has_value": true }));
-    assert_eq!(of_kind(&traced, "ai"), vec![(Some("careful".into()), Some("sonnet".into()), None), (None, Some("haiku".into()), Some("low".into()))]);
 
     let shape = "node Person: \"each person named\" { name: <text> \"their name\" }";
     let reply = json!({ "records": [{ "name": { "value": "Ada", "evidence": { "item": 0, "quote": "Ada" } } }] });
@@ -916,12 +883,13 @@ impl Models for Broke {
 
 #[test]
 fn a_model_that_refuses_on_budget_fails_the_run_as_the_json_route_does() {
-    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line ?? \"\" }\n");
+    let source = movement(REPLY, "  line = extractOne([monster.Slayer], Reply)?.Line\n  write game-[:notes]-> { Title ?: line }\n");
+    assert_eq!(errors(&source), vec![]);
     let (mut world, mut broke) = (World::default(), Broke);
     let typed = block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut broke), &input(&source))).unwrap();
     assert!(world.notes.is_empty());
     let mut json = Wire::new(WireWorld::default(), |label, _| {
-        (label == "llm.client.call").then(|| o(vec![("error", o(vec![("kind", json!("budget")), ("message", json!("no budget left for this call"))]))]))
+        (label == "llm.extractCall.call").then(|| o(vec![("error", o(vec![("kind", json!("budget")), ("message", json!("no budget left for this call"))]))]))
     });
     let (mut served, mut unused) = (World::default(), Broke);
     let through_json = json.drive(&input(&source), Entry::Run, &mut Hosts::new().adapters(&mut served).models(&mut unused));
@@ -1794,11 +1762,15 @@ struct Slow {
 impl Models for Slow {
     fn call(&mut self, call: ModelCall) -> HostFuture<ModelReply> {
         self.started_at.push(self.time.now_ms());
-        let Prompt::Message(prompt) = call.prompt else { return ready(Err("a message, not blocks".into())) };
+        let Prompt::Blocks(blocks) = call.prompt else { return ready(Err("blocks, not a message".into())) };
+        // The one content item each arm hands in, answered as the line.
+        let asked = serde_json::to_string(&blocks).unwrap_or_default();
+        let line = ["alpha", "beta"].into_iter().find(|word| asked.contains(word)).unwrap_or("none");
         let landed = self.time.sleep(self.ms);
         Box::pin(async move {
             landed.await;
-            Ok(ModelReply { parsed_json: Data::map([("value", Data::text(prompt)), ("has_value", Data::Bool(true))]), raw_text: None, cost: Vec::new() })
+            let reply = json!({ "record": { "Line": { "value": line, "evidence": { "item": 0, "quote": line } } } });
+            Ok(ModelReply { parsed_json: Data::from(reply), raw_text: None, cost: Vec::new() })
         })
     }
 }
@@ -1807,13 +1779,13 @@ impl Models for Slow {
 /// not 200: the second is started before the first has answered.
 #[test]
 fn the_arms_of_an_all_are_served_at_once() {
-    let source = movement("", "  r = all(\n    () => { return ai(\"one\") },\n    () => { return ai(\"two\") },\n  )\n  write game-[:notes]-> { Title: \"${r[0]}+${r[1]}\" }\n");
+    let source = movement(REPLY, "  r = all(\n    () => { return extractOne([\"alpha\"], Reply)?.Line },\n    () => { return extractOne([\"beta\"], Reply)?.Line },\n  )\n  write game-[:notes]-> { Title: \"${r[0] ?? \"\"}+${r[1] ?? \"\"}\" }\n");
     assert_eq!(errors(&source), vec![]);
     let time = Time::default();
     let (mut world, mut model) = (World::default(), Slow { time: time.clone(), ms: 100, started_at: Vec::new() });
     let outcome = time.block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model), &input(&source)));
     finished(outcome);
-    assert_eq!(titles(&world), vec!["one+two"]);
+    assert_eq!(titles(&world), vec!["alpha+beta"]);
     assert_eq!(model.started_at, vec![0, 0], "both calls started before either answered");
     assert_eq!(time.now_ms(), 100);
 }
@@ -1902,10 +1874,10 @@ fn a_recorded_run_places_each_entry_at_its_file_line_and_address() {
     assert_eq!(statements, vec![("s0".into(), 4), ("s0.b0.s0".into(), 5)]);
 }
 
-const DESCRIBED: &str = "  line = ai(\"Describe ${monster.Name}\")\n";
+const DESCRIBED: &str = "  line = extractOne([monster.Name], Reply)?.Line\n";
 
 fn described() -> Json {
-    json!({ "value": "x", "has_value": true })
+    json!({ "record": { "Line": { "value": "x", "evidence": { "item": 0, "quote": "x" } } } })
 }
 
 #[test]
@@ -1913,22 +1885,26 @@ fn an_absent_option_is_todays_trace_and_its_requests() {
     let (json, appends) = traced_with(&movement("", SLAIN), None);
     assert_eq!(json, vec![json!({"kind": "gate", "outcome": true})]);
     assert_eq!(appends, 1);
-    let json = traced_asking(&movement("", DESCRIBED), None, described());
-    assert_eq!(json, vec![json!({"kind": "ai", "prompt": "Describe Dragon", "hasValue": true, "tier": null, "model": "haiku", "effort": "low"})]);
+    let json = traced_asking(&movement(REPLY, DESCRIBED), None, described());
+    assert_eq!(json, vec![json!({"kind": "extraction", "form": "call", "node": "Reply", "tier": null, "model": "sonnet", "effort": "low", "durationMs": 0, "inputChars": 31, "inputs": [{"chars": 31, "classification": "item 0 (text)"}], "cache": {"breakpoints": [0], "sharedItems": 0}, "emissions": {"Reply": 1}, "entities": {"Reply": [{"fields": {"Line": "x"}}]}})]);
 }
 
 #[test]
 fn level_none_keeps_todays_kinds_without_their_data() {
-    let source = movement("", DESCRIBED);
+    let source = movement(REPLY, DESCRIBED);
     let json = traced_asking(&source, Recording::none(), described());
-    assert_eq!(json, vec![json!({"kind": "ai", "hasValue": true, "tier": null, "model": "haiku", "effort": "low"})]);
+    let without_data = json!({"kind": "extraction", "form": "call", "node": "Reply", "tier": null, "model": "sonnet", "effort": "low", "durationMs": 0, "inputChars": 31, "inputs": [{"chars": 31, "classification": "item 0 (text)"}], "cache": {"breakpoints": [0], "sharedItems": 0}, "emissions": {"Reply": 1}});
+    assert_eq!(json, vec![without_data.clone()]);
     let (json, appends) = traced_with(&movement("", SLAIN), Recording::none());
     assert_eq!(json, vec![json!({"kind": "gate", "outcome": true})]);
     assert_eq!(appends, 1);
     let json = traced_asking(&source, Recording::places(), described());
-    let ai: Vec<&Json> = json.iter().filter(|e| e["kind"] == "ai").collect();
+    let extraction: Vec<Json> = json.into_iter().filter(|e| e["kind"] == "extraction").collect();
     let file = crate::recording::file_hash(&source);
-    assert_eq!(ai, vec![&json!({"kind": "ai", "hasValue": true, "tier": null, "model": "haiku", "effort": "low", "address": "s0", "place": {"file": file, "line": 4, "col": 3}})]);
+    let mut placed = without_data;
+    placed["address"] = json!("s0");
+    placed["place"] = json!({"file": file, "line": 7, "col": 3});
+    assert_eq!(extraction, vec![placed]);
 }
 
 #[test]
@@ -2203,7 +2179,6 @@ fn below_the_values_level_no_event_or_record_data_reaches_the_trace() {
             Json::Null,
             vec!["Dragon", "Cave"],
         ),
-        ("  line = ai(\"Describe ${monster.Name}\")\n".to_string(), json!({ "value": "x", "has_value": true }), vec!["Dragon"]),
         (
             format!("  people = extract([monster.Name, monster.Slayer], {shape})\n  map(people, (p) => {{ write game-[:notes]-> {{ Title: p.name }} }})\n"),
             json!({ "records": [{ "name": field("Dragon") }, { "name": field("Ada") }] }),

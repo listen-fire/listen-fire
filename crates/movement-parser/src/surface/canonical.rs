@@ -568,7 +568,9 @@ impl<'s> Canon<'s> {
     /// function it is now depends on its argument's type, which the checker
     /// knows and rewrites this finding with (`retired_message`).
     fn retired(&mut self, row: &Spelling, written: &str, at: At) {
-        self.old_kept(at, table::retired_message(row, written), None, false);
+        if !row.removed {
+            self.old_kept(at, table::retired_message(row, written), None, false);
+        }
     }
 
     /// A retired call that is no current spelling as written: refused by
@@ -635,11 +637,9 @@ impl<'s> Canon<'s> {
             // The retired `sort` alone has this shape: refused by name
             // (`retired`), its arguments rewritten by `sort_arguments`.
             Shape::SortKey => (table::retired_message(row, written), None),
-            Shape::AiTier if args.len() == 2 => (
-                format!("`{written}` is written `{}`, its tier a setting", row.current),
-                Some(Edit { at, text: format!("{}({}, {{ tier: {} }})", row.current, a(0), a(1)) }),
-            ),
-            Shape::AiTier => (format!("`{written}` is written `{}`", row.current), Some(rename)),
+            // `ai` alone has this shape, and it is removed
+            // (`Spelling::removed`): never renamed to.
+            Shape::AiTier => (table::retired_message(row, written), None),
             Shape::CallbackClosure => (
                 "the retired spelling `callback(f(x))` is written `callback(() => f(x))`".into(),
                 Some(Edit { at, text: format!("callback(() => {})", a(0)) }),
@@ -738,12 +738,11 @@ impl<'s> Canon<'s> {
                     },
                     _ => None,
                 };
+                // `ai` is removed, and the checker refuses the call: its
+                // settings need no rule of their own.
                 match tier {
                     Some(tier) => args[1].value = tier,
-                    None => {
-                        self.not_yet(at, "for now `ai`'s settings hold only `tier`".into());
-                        return;
-                    }
+                    None => args.truncate(1),
                 }
             }
             Shape::CallbackClosure => {

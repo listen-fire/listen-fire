@@ -90,7 +90,10 @@ fn core_words() {
     same("only(co-[t:Team]->)", "ONLY(co-[t:Team]->)");
     same("coalesce(a, b, \"unknown\")", "COALESCE(a, b, \"unknown\")");
     same("members(<Thesis>)", "MEMBERS(<Thesis>)");
-    same("ai(prompt, { tier: \"careful\" })", "AI(prompt, \"careful\")");
+    // `ai` is removed: read into the tree its old spelling names, and
+    // nothing said here, in either spelling (the checker refuses the tree).
+    assert!(findings("ai(prompt, { tier: \"careful\" })").is_empty() && findings("AI(prompt, \"careful\")").is_empty());
+    assert_eq!(lowered("ai(prompt, { tier: \"careful\" })"), lowered("AI(prompt, \"careful\")"));
     same("callback(() => `Chase`(company))", "callback(`Chase`(company))");
     // Inside an expression `fail` is the call `ERROR(…)`, a value that never
     // arrives (the checkers type it).

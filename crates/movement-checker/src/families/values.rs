@@ -150,14 +150,11 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
                 _ => {}
             }
         }
-        Expression::Llm { tier, .. } => {
-            for (code, message, severity) in ai_tier_diagnostics(tier.as_deref()) {
-                match severity {
-                    Some(severity) => typing.report_with(code, message, severity),
-                    None => typing.report(code, message),
-                }
-            }
-        }
+        // Removed in 0.17, with no successor: refused here, once, by its
+        // kind in the tree. It has no type, and this refusal is its own
+        // typing's, so nothing it is handed to refuses it again
+        // (`members::one_value_handed_on`); its settings need no rule.
+        Expression::Llm { .. } => typing.report(codes::V5_SPELLING, AI_REMOVED),
         _ => {}
     }
 }
@@ -312,15 +309,14 @@ fn arith_symbol(op: ArithmeticOp) -> &'static str {
 
 /// `checkArithmeticOperands`.
 fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expression, l: Option<&Ty>, r: Option<&Ty>) -> Option<String> {
-    let sides = [("left", l, left), ("right", r, right)];
-    if sides.iter().any(|(_, t, _)| t.is_some_and(|t| base_kinds(t).contains(&BaseKind::Json))) {
+    let sides = [("left", l), ("right", r)];
+    if sides.iter().any(|(_, t)| t.is_some_and(|t| base_kinds(t).contains(&BaseKind::Json))) {
         return None;
     }
-    let refused: Vec<(&str, &Ty, &Expression)> = sides
+    let offenders: Vec<(&str, &Ty)> = sides
         .iter()
-        .filter_map(|(label, t, e)| t.filter(|t| base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t, *e)))
+        .filter_map(|(label, t)| t.filter(|t| base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t)))
         .collect();
-    let offenders: Vec<(&str, &Ty)> = refused.iter().map(|(label, t, _)| (*label, *t)).collect();
     if offenders.is_empty() {
         return None;
     }
@@ -338,11 +334,7 @@ fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expr
     // A list is not written into text (MOV_TEXT_PART_LIST): no
     // interpolation of one is offered.
     let a_list = offenders.iter().any(|(_, t)| may_be_list(t));
-    let message = format!("An arithmetic operation requires numeric operands — {subject}.{}", arithmetic_hint(op, &whole, &kinds, a_list));
-    Some(match refused.iter().find(|(_, _, e)| crate::families::model_answer::is_model_answer(e)) {
-        Some((_, _, answer)) => crate::families::model_answer::said_of(message, answer),
-        None => message,
-    })
+    Some(format!("An arithmetic operation requires numeric operands — {subject}.{}", arithmetic_hint(op, &whole, &kinds, a_list)))
 }
 
 fn arithmetic_hint(op: ArithmeticOp, whole: &Expression, offending: &[BaseKind], a_list: bool) -> String {
@@ -673,12 +665,7 @@ fn report_compare_mismatch(typing: &mut Typing, left: &Ty, right: &Ty, compared:
             return;
         }
     }
-    let message = format!("{said}{}", read_as_the_other(left, right, compared.ordered));
-    let message = match [compared.left, compared.right].into_iter().find(|e| crate::families::model_answer::is_model_answer(e)) {
-        Some(answer) => crate::families::model_answer::said_of(message, answer),
-        None => message,
-    };
-    typing.report(codes::COMPARE_TYPE_MISMATCH, message);
+    typing.report(codes::COMPARE_TYPE_MISMATCH, format!("{said}{}", read_as_the_other(left, right, compared.ordered)));
 }
 
 /// Text compared with a number, a date or a date and time: read as one
@@ -999,6 +986,10 @@ pub fn address_pin_diagnostics(schema: &movement_parser::catalog::types::Instanc
     found
 }
 
+/// What the removed `ai(…)` call is refused with: why, and what is written
+/// in its place.
+pub const AI_REMOVED: &str = "`ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself.";
+
 const AI_TIERS: [&str; 3] = ["quick", "careful", "thorough"];
 
 /// `aiTierDiagnostics`: a written tier, judged.
@@ -1225,7 +1216,7 @@ pub fn ordering_key(typing: &mut Typing, key: &Expression, key_ty: Option<&Ty>, 
 /// `impureKeyCall`: the call inside a key that is no function of the element.
 fn impure_key_call(expr: &Expression) -> Option<&'static str> {
     match expr {
-        Expression::Llm { .. } => Some("AI(…)"),
+        // The removed `ai(…)` is refused by its own rule, once.
         Expression::ExtractValue { .. } => Some("EXTRACT_VALUE(…)"),
         Expression::KgExists { .. } => Some("KG_EXISTS(…)"),
         Expression::KgValue { .. } => Some("KG_VALUE(…)"),

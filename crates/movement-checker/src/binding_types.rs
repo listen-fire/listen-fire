@@ -195,7 +195,8 @@ impl Checker<'_> {
         } else {
             crate::types::narrowing::bare_name(&expr).and_then(|n| env.many_valued_order(n))
         };
-        Some(SymbolTypes { field: ty, may_hold, many_valued, ..SymbolTypes::default() })
+        let refused = ty.is_none() && typing.diagnostics.iter().any(|d| d.severity.is_none());
+        Some(SymbolTypes { field: ty, may_hold, many_valued, refused, ..SymbolTypes::default() })
     }
 
     /// `withinTypeLimit`: a value type over the size limit is reported, at

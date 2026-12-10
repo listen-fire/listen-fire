@@ -105,8 +105,6 @@ pub struct TypedSpelling {
     /// The call whose ordinary arity diagnostic this refusal says more
     /// precisely, and so replaces.
     pub replaces_arity_of: Option<At>,
-    /// The argument refused, where the refusal is of one argument.
-    pub argument: Option<At>,
 }
 
 /// How an operand is read: as the one value it is (a length, a membership),
@@ -364,16 +362,14 @@ fn list_length(length: &Length<'_>, place: Place) -> TypedSpelling {
             },
             fix,
             replaces_arity_of: None,
-            argument: None,
         },
-        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}"), fix, replaces_arity_of: None, argument: None },
+        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}"), fix, replaces_arity_of: None },
         (false, Place::InBrackets) => TypedSpelling {
             found: Found::Respell,
             at: callee,
             message: format!("inside walk brackets `{written}` of a list {written_as}, as it is outside them"),
             fix,
             replaces_arity_of: None,
-            argument: None,
         },
     }
 }
@@ -408,7 +404,7 @@ fn round_with_places((found, at): (Found, At), (call, callee): (At, At), (number
         ),
         _ => (format!("{refused}: Number.toPrecision keeps decimal places, and takes the number of places as a number that is never absent"), None),
     };
-    TypedSpelling { found, at, message, fix, replaces_arity_of: Some(call), argument: None }
+    TypedSpelling { found, at, message, fix, replaces_arity_of: Some(call) }
 }
 
 /// A retired built-in that takes one list (`List.sum(xs)`, `sort(xs)`), as
@@ -487,21 +483,21 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
                         },
                     ),
                 };
-                return Some(TypedSpelling { found: Found::Respell, at: *at, message, fix: Some(fix), replaces_arity_of: None, argument: None });
+                return Some(TypedSpelling { found: Found::Respell, at: *at, message, fix: Some(fix), replaces_arity_of: None });
             }
             None
         }
         MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value)) => {
             let fix = Some(TypedFix { at: *at, text: format!("List.includes({}, {})", text(left.at()), text(right.at())), also: Vec::new(), safe: false });
             Some(if text(*at).starts_with("Text.includes") {
-                TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix, replaces_arity_of: None, argument: None }
+                TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
             } else {
-                TypedSpelling { found: Found::Respell, at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), fix, replaces_arity_of: None, argument: None }
+                TypedSpelling { found: Found::Respell, at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
             })
         }
         MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right, Reading::Value) == Some(ValueKind::Text) => {
             let fix = Some(TypedFix { at: *at, text: format!("Text.includes({}, {})", text(right.at()), text(left.at())), also: Vec::new(), safe: false });
-            Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix, replaces_arity_of: None, argument: None })
+            Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix, replaces_arity_of: None })
         }
         _ => None,
     }
@@ -692,7 +688,7 @@ fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Rea
                 let one = one_of(arg, kind_of);
                 if let Some(row) = takes_rewrite(function, index, &one) {
                     let call = TakesCall { src, at: *at, callee: callee.at(), args, index, quoted, callee_said: &callee_said, where_: walk.and_then(|scope| scope.where_) };
-                    found.push(TypedSpelling { argument: Some(arg.at()), ..taken_value(function, row, &one, &call) });
+                    found.push(taken_value(function, row, &one, &call));
                 }
                 continue;
             }
@@ -700,7 +696,7 @@ fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Rea
                 let one = one_of(arg, kind_of);
                 if let Some(conversion) = converted(function, index, &one) {
                     let call = AsWritten { src, at: *at, callee: callee.at(), arg, in_brackets: walk.is_some(), where_: walk.and_then(|scope| scope.where_) };
-                    found.push(TypedSpelling { argument: Some(arg.at()), ..converted_value(function, conversion, &one, &call) });
+                    found.push(converted_value(function, conversion, &one, &call));
                 }
                 continue;
             }
@@ -748,7 +744,7 @@ fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Rea
             }
             Some(TypedFix { at: b.0, text: b.1, also: vec![movement_parser::surface::Edit { at: a.0, text: a.1 }], safe })
         });
-        found.push(TypedSpelling { found: Found::Misuse, at: *at, message, fix, replaces_arity_of: None, argument: Some(arg.at()) });
+        found.push(TypedSpelling { found: Found::Misuse, at: *at, message, fix, replaces_arity_of: None });
     }
     (found, untyped.len())
 }
@@ -804,7 +800,7 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
     }
     let src = call.src;
     let lead = format!("{callee} takes a list of text, and");
-    let refuse = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Misuse, at: call.at, message, fix, replaces_arity_of: None, argument: None });
+    let refuse = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Misuse, at: call.at, message, fix, replaces_arity_of: None });
     let MemberKind::Of(of) = members.kind else {
         let xs = call.param.and_then(|_| quotable(call.list, src)).filter(|_| call.quoted);
         let separator = parentheses(src, call.callee, call.at).map(|(_, close)| src.text(call.list.at().end, close)).and_then(|rest| rest.trim_start().strip_prefix(',').map(|s| s.trim().to_string()));
@@ -935,7 +931,7 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
     let src = part.src;
     let separator = crate::types::stdlib::LIST_IN_TEXT_JOINED_BY;
     let join = movement_parser::surface::table::spell("JOIN");
-    let refuse = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::ListPart, at: part.at, message, fix, replaces_arity_of: None, argument: None });
+    let refuse = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::ListPart, at: part.at, message, fix, replaces_arity_of: None });
     let (members, may_be_absent) = match kind {
         ValueKind::MayBeList(spelled) => return refuse(format!("{}: write each kind of value it may be as text first, a list with `{join}`", part.written.lead(&format!("{spelled}, which may be a list"))), None),
         ValueKind::Joined { in_no_order: true, members, .. } => {
@@ -1075,7 +1071,7 @@ fn untyped_value(function: &crate::types::stdlib::Builtin, call: &TakesCall<'_>,
         Some(edited(src, at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()))
     };
     let (message, _) = not_taken(&taken, &OneValue::Untyped, &whole);
-    TypedSpelling { found: Found::Misuse, at, message, fix: None, replaces_arity_of: None, argument: None }
+    TypedSpelling { found: Found::Misuse, at, message, fix: None, replaces_arity_of: None }
 }
 
 /// What reads a value the checker cannot type as `of`, written around it:
@@ -1202,7 +1198,7 @@ fn taken_value(function: &crate::types::stdlib::Builtin, row: &movement_parser::
         let (at, text) = edits.next()?;
         Some(TypedFix { at, text, also: edits.map(|(at, text)| movement_parser::surface::Edit { at, text }).collect(), safe })
     });
-    TypedSpelling { found: Found::Misuse, at, message, fix, replaces_arity_of: None, argument: None }
+    TypedSpelling { found: Found::Misuse, at, message, fix, replaces_arity_of: None }
 }
 
 /// What a function that reads a value as `to` says of one of another type
@@ -1256,7 +1252,7 @@ fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (Member
             (format!("{lead}, and this is {}: {write}", of.one()), None)
         }
     };
-    TypedSpelling { found, at, message, fix, replaces_arity_of: None, argument: None }
+    TypedSpelling { found, at, message, fix, replaces_arity_of: None }
 }
 
 /// A call as written, and its one argument.
@@ -1278,7 +1274,7 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     let src = call.src;
     let written = src.text(call.callee.start, call.callee.end);
     let quoted = quotable(call.arg, src);
-    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None, argument: None });
+    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None });
     // A value the checker cannot type is given the successor of the type
     // the row names for it, only when asked.
     let untyped = retirement.untyped.as_ref().filter(|_| *one == OneValue::Untyped);
@@ -1292,7 +1288,7 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
             // A JSON value gets no conversion: the opaque value rule refuses it,
             // as it does in every function, and says all there is to say.
             if *one == OneValue::Json {
-                return Some(TypedSpelling { found: Found::Withdrawn, at: call.at, message: String::new(), fix: None, replaces_arity_of: None, argument: None });
+                return Some(TypedSpelling { found: Found::Withdrawn, at: call.at, message: String::new(), fix: None, replaces_arity_of: None });
             }
             let explained = crate::families::members::value_explained(one, interpolable(call.arg, src).as_deref());
             return respell(format!("the retired spelling `{written}` is {}, and {explained}", retirement.replaced_by()), None);
@@ -1546,7 +1542,7 @@ impl Call<'_> {
 /// sort's arguments, which its fix writes as the typed sorts take them
 /// (`SORT(xs, DESC)` is `Number.sort(xs, { order: "desc" })`).
 fn retired_fold(retirement: &Retirement, members: &Members, call: &Call<'_>, sort: Option<&SortArguments<'_>>) -> Option<TypedSpelling> {
-    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None, argument: None });
+    let respell = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None });
     let successor = match members.kind {
         // An empty list is every successor's empty answer.
         MemberKind::Nothing => retirement.successors.first(),
@@ -1580,7 +1576,7 @@ fn retired_by_field(retirement: &Retirement, answers: Option<ValueKind>, call: &
         whole.map_or(Rewrite::Unwritten, Rewrite::Whole)
     }, written_sort.as_ref());
     let fix = fix.zip(renamed).map(|(keyed, fix)| TypedFix { safe: keyed.safe, ..fix });
-    Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None, argument: None })
+    Some(TypedSpelling { found: Found::Respell, at: call.at, message, fix, replaces_arity_of: None })
 }
 
 /// How a retired call is written as its successor (`now`).
@@ -1677,9 +1673,6 @@ impl Checker<'_> {
         if self.type_only > 0 {
             return;
         }
-        // Where each argument written as an `ai()` call is: a refusal of one
-        // says where a shaped value comes from (families::model_answer).
-        let mut answers: Vec<(At, movement_parser::lowering::expression::Expression)> = Vec::new();
         let found = {
             let env = self.typing_env(scope);
             let mut kind_of = |e: &MExpr, reading: Reading| -> Option<ValueKind> {
@@ -1704,9 +1697,6 @@ impl Checker<'_> {
                     return answers.map(|t| ValueKind::List(crate::families::members::member_of(&t)));
                 }
                 let lowered = movement_parser::lowering::lower_expression(e, parsed).ok()?;
-                if crate::families::model_answer::is_model_answer(&lowered) {
-                    answers.push((e.at(), lowered.clone()));
-                }
                 let mut typing = Typing::new(&env, place.span_of(tree.at()));
                 let ty = typing.infer(&lowered).map(|ty| crate::types::field::unbranded(&ty));
                 let members = |walk_values| crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values).map(ValueKind::List);
@@ -1778,13 +1768,7 @@ impl Checker<'_> {
                 Found::Withdrawn => {
                     self.respelled.insert(span_key(&span), Respelled::Withdrawn { tree: place.tree_span() });
                 }
-                Found::Misuse => {
-                    let message = match answers.iter().find(|(at, _)| Some(*at) == f.argument) {
-                        Some((_, answer)) => crate::families::model_answer::said_of(f.message, answer),
-                        None => f.message,
-                    };
-                    self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, message, span) });
-                }
+                Found::Misuse => self.push(Diagnostic { fix, ..Diagnostic::error(codes::BUILTIN_ARG_TYPE, f.message, span) }),
                 Found::OldShape => self.push(Diagnostic { fix, ..Diagnostic::error(codes::V5_SPELLING, f.message, span) }),
                 Found::ListPart => self.push(Diagnostic { fix, ..Diagnostic::error(codes::TEXT_PART_LIST, f.message, span) }),
             }

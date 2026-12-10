@@ -66,28 +66,37 @@ pub struct Spelling {
     /// choose its rewrite (`retired_message` is what it says where it
     /// cannot), but no longer one a program is taught or offered.
     pub retired: bool,
+    /// Retired with no successor, and refused by the checker by the kind of
+    /// tree it reads into (`ai`, removed in 0.17), which is where the
+    /// refusal is said once: the parser reads it and says nothing.
+    pub removed: bool,
 }
 
 const fn row(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: false }
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: false, removed: false }
 }
 
 const fn old(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: false }
+    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: false, removed: false }
 }
 
 const fn new(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: true, retired: false }
+    Spelling { canonical, current, shape, old_only: false, new_only: true, retired: false, removed: false }
 }
 
 const fn retired(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true }
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true, removed: false }
 }
 
 /// A second tree name of a retired spelling (`SORTBY`, `sort` by a
 /// function key): refused as the spelling it names is.
 const fn old_retired(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: true }
+    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: true, removed: false }
+}
+
+/// A built-in removed with no successor (`Spelling::removed`).
+const fn removed(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true, removed: true }
 }
 
 /// What a retired spelling's refusal says where the checker cannot say more
@@ -699,7 +708,7 @@ pub const SPELLINGS: &[Spelling] = &[
     old("SORTBY_DATE", "Date.sort", SettingsLast),
     old("SORTBY_DATETIME", "DateTime.sort", SettingsLast),
     row("MEMBERS", "members", Same),
-    row("AI", "ai", AiTier),
+    removed("AI", "ai", AiTier),
     row("ERROR", "fail", Same),
     row("callback", "callback", CallbackClosure),
     // Text
@@ -1118,7 +1127,11 @@ mod tests {
 
     #[test]
     fn every_retired_row_has_its_successors_and_they_are_current() {
-        for row in SPELLINGS.iter().filter(|s| s.retired) {
+        // A removed row has none: the checker refuses its tree by kind.
+        for row in SPELLINGS.iter().filter(|s| s.removed) {
+            assert!(row.retired && retirement(row.canonical).is_none(), "{}", row.canonical);
+        }
+        for row in SPELLINGS.iter().filter(|s| s.retired && !s.removed) {
             let retirement = retirement(row.canonical).unwrap_or_else(|| panic!("{} has no successors", row.canonical));
             assert!(!retirement.successors.is_empty(), "{}", row.canonical);
             for s in retirement.successors {

@@ -41,7 +41,7 @@ use crate::codes;
 use crate::scope::{Resolution, ScopeId, Symbol, SymbolId, SymbolKind};
 use crate::slots::SlotError;
 use crate::types::field::{spell_type, strip_absent};
-use crate::types::stdlib::{Builtin, ParamType, STANDARD_LIBRARY, describe_param_type, lookup_builtin, param_accepts, reads_as_value, stdlib_function_by_id};
+use crate::types::stdlib::{Builtin, ParamType, STANDARD_LIBRARY, describe_param_type, param_accepts, reads_as_value, stdlib_function_by_id};
 
 /// `describeBuiltin`: the built-in's signature as the author reads it.
 pub fn describe_builtin(builtin: &Builtin) -> String {
@@ -105,17 +105,6 @@ pub fn check_stdlib_args(typing: &mut Typing, function: &str, args: &[Expression
     }
 }
 
-/// Called by the type core after the values family's `observe`, for every
-/// node: `AI`'s prompt against its signature. A function call's rules run
-/// while it is typed (`check_call_operands`, `check_stdlib_args`).
-pub fn observe(typing: &mut Typing, expr: &Expression, _position: Option<&Position>, operands: &[Option<Ty>], _ty: Option<&Ty>) {
-    if let Expression::Llm { prompt_expression, .. } = expr
-        && let Some(ai) = lookup_builtin("AI")
-    {
-        check_builtin_args(typing, ai, operands, prompt_expression.as_deref().map_or(&[], std::slice::from_ref));
-    }
-}
-
 /// `refuseClosureOperands` for a built-in's arguments:
 /// a closure handed where a value is read. A `function` parameter takes one.
 fn refuse_closure_operands(typing: &mut Typing, builtin: &Builtin, whole: &Expression, args: &[Expression], operands: &[Option<Ty>]) -> bool {
@@ -172,19 +161,17 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
             }
             continue;
         }
-        let message = format!(
-            "{}'s '{}' takes {}, and this is {} — {}",
-            builtin.name,
-            param.name,
-            describe_param_type(param.ty),
-            spell_type(strip_absent(ty)),
-            builtin.describe()
+        typing.report(
+            codes::BUILTIN_ARG_TYPE,
+            format!(
+                "{}'s '{}' takes {}, and this is {} — {}",
+                builtin.name,
+                param.name,
+                describe_param_type(param.ty),
+                spell_type(strip_absent(ty)),
+                builtin.describe()
+            ),
         );
-        let message = match exprs.get(index) {
-            Some(expr) => crate::families::model_answer::said_of(message, expr),
-            None => message,
-        };
-        typing.report(codes::BUILTIN_ARG_TYPE, message);
     }
 }
 
@@ -1341,7 +1328,7 @@ fn keyed_sort_nested_message(sort: &str) -> String {
 /// `builtinNotRun`.
 fn builtin_not_run(builtin: &Builtin) -> Option<&'static str> {
     (builtin.name == "LLM_AGG").then_some(
-        "is not run by the movement engine — the run would fail where it is reached, and its instruction never reaches a model. Join the members and ask the model directly: `notes = JOIN(xs, \"\\n\")`, then `AI(\"Summarise these: ${notes}\")`",
+        "is not run by the movement engine — the run would fail where it is reached, and its instruction never reaches a model. Hand the members to extraction: `extractOne(xs, Summary)?.Text`, where `Summary` is a node whose described text field `Text` says what to write",
     )
 }
 

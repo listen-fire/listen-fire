@@ -339,11 +339,7 @@ impl Checker<'_> {
             // (a maybe-empty parent): the TypeScript holds every field to it.
             // Not against a node this run built that the walk could not
             // type: it may declare the field maybe-absent itself.
-            // A model's answer where a shape is wanted is refused for its
-            // type alone: a fallback would not give it the shape.
-            let shape_wanted = expression_of_slot(&field.value).is_ok_and(|e| crate::families::model_answer::refused_into(&e, target_type.as_ref()));
             if (root.is_some() || (matches!(write.target, WriteTarget::Linked { .. }) && !local))
-                && !shape_wanted
                 && is_maybe_absent(value_type.as_ref())
                 && field.semantics != Some(FieldWriteMode::Fill)
                 && !is_maybe_absent(target_type.as_ref())
@@ -1293,13 +1289,6 @@ impl Checker<'_> {
             return;
         }
         let Some(target) = target else { return };
-        if let Ok(expr) = expression_of_slot(written.0)
-            && crate::families::model_answer::refused_into(&expr, Some(target))
-        {
-            let said = format!("'{field_name}' on {subject} is {}, and this is {}", spell_type(target), value.map_or_else(|| "text".to_string(), spell_type));
-            self.report(codes::WRITE_FIELD_TYPE, crate::families::model_answer::said_of(said, &expr), span);
-            return;
-        }
         if let Some(held) = fit.held
             && !fit.relationship
             && let Some(message) = handle_in_field_message(field_name, subject, target, value, held)

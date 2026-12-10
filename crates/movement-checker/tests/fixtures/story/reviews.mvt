@@ -5,9 +5,9 @@ inbox = connect email
 team  = connect slack using team_workspace
 crm   = connect attio using acme_main
 asks  = connect ask
-
+node Company: "the company this message is about" { Name: <text> "its name" }
 function `Triage Inbound`(msg: <inbox-[:Emails]->>) {
-  `Company Name` = ai("the company this message is about")
+  `Company Name` = extractOne([msg.Subject, msg.Body], Company)?.Name
 
   q = write asks-[:Check]-> {
     Prompt: "Pursue ${`Company Name`}?"

@@ -334,15 +334,17 @@ fn no_message_offers_a_retired_name() {
     literals(&root.join("../movement-parser/src/surface"), &mut found);
     assert!(found.len() > 1000, "{} literals", found.len());
     let retired: Vec<_> = SPELLINGS.iter().filter(|s| s.retired).collect();
-    for name in ["Text.from", "Date.from", "DateTime.from"] {
+    for name in ["Text.from", "Date.from", "DateTime.from", "ai"] {
         assert!(retired.iter().any(|row| row.current == name), "{name} is held to this test as retired");
     }
+    // `ai` is removed: only its own refusal names it.
+    let removed = movement_checker::families::values::AI_REMOVED;
     // A retired core word (`sort`) is an English word too: it is named where
     // it is written as code, in quotes or called.
     let names_code = |message: &str, word: &str| {
         message.contains(&format!("`{word}`")) || message.contains(&format!("'{word}'")) || message.match_indices(&format!("{word}(")).any(|(at, _)| !message[..at].chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'))
     };
-    for (file, literal) in found.iter().filter(|(_, l)| l.contains(' ')) {
+    for (file, literal) in found.iter().filter(|(_, l)| l.contains(' ') && l.as_str() != removed) {
         let spelled = spell_message(literal);
         for row in &retired {
             let names_current = if row.current.contains('.') { spelled.contains(row.current) } else { names_code(&spelled, row.current) };

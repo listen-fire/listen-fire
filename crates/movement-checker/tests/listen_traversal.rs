@@ -218,11 +218,10 @@ fn a_listen_where_reads_only_its_hops_and_literals() {
         check("base = \"Finance\"\nlisten to at-[b:Bases WHERE b.Name == base]->-[:Tables]->-[:Changes]-> fire c\n"),
         ["MOV_LISTEN_IMPURE_WHERE 7:11-7:71 a listen's WHERE reads only its hops and literals — 'base' is neither"]
     );
-    // What only a run can evaluate is refused the same way, and only once.
-    assert_eq!(
-        check("listen to chat-[:Channels]->-[:Messages]->-[i:Interactions WHERE AI(\"is it a yes\")]-> fire f\n"),
-        ["MOV_LISTEN_IMPURE_WHERE 6:11-6:86 a listen's WHERE reads only its hops and literals — 'ai' is neither"]
-    );
+    // The removed `ai(…)` is refused by its own rule alone, once.
+    let found = check("listen to chat-[:Channels]->-[:Messages]->-[i:Interactions WHERE ai(\"is it a yes\")]-> fire f\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("MOV_V5_SPELLING ") && found[0].ends_with(movement_checker::families::values::AI_REMOVED), "{found:?}");
     // A pure built-in is judged with the filter; one that reads the clock
     // is a run's to call.
     assert_eq!(check("listen to chat-[:Channels]->-[m:Messages WHERE Text.lower(m.Topic) == \"lunch-poll\"]->-[:Interactions]-> fire f\n"), Vec::<String>::new());

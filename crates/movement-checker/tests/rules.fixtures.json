@@ -1387,7 +1387,7 @@
   {
    "name": "a credential is never a value",
    "snapshot": "cred",
-   "source": "import { attio } from adapters\nimport { acme } from credentials\nimport { summarise } from plugins\ncrm = connect attio using acme\nfunction echo(v: <text>) {\n  return v\n}\nfunction m() {\n  x1 = acme\n  x2 = acme.token\n  x3 = \"${acme}\"\n  x4 = acme == \"acme\"\n  if (acme == null) { fail(\"none\") }\n  x5 = acme != null\n  x6 = [acme]\n  x7 = { a: acme }\n  fail(\"${acme}\")\n  x8 = ai(\"say ${acme}\")\n  x9 = Text.pairs(acme)\n  x10 = acme.token\n  x11 = echo(acme)\n  x12 = summarise(acme)\n  write crm-[:companies]-> { name: acme }\n  return acme\n}\nfunction n(c: <acme-[:company]->>) {\n  y = 1\n}\n",
+   "source": "import { attio } from adapters\nimport { acme } from credentials\nimport { summarise } from plugins\ncrm = connect attio using acme\nfunction echo(v: <text>) {\n  return v\n}\nfunction m() {\n  x1 = acme\n  x2 = acme.token\n  x3 = \"${acme}\"\n  x4 = acme == \"acme\"\n  if (acme == null) { fail(\"none\") }\n  x5 = acme != null\n  x6 = [acme]\n  x7 = { a: acme }\n  fail(\"${acme}\")\n  x8 = Text.trim(\"say ${acme}\")\n  x9 = Text.pairs(acme)\n  x10 = acme.token\n  x11 = echo(acme)\n  x12 = summarise(acme)\n  write crm-[:companies]-> { name: acme }\n  return acme\n}\nfunction n(c: <acme-[:company]->>) {\n  y = 1\n}\n",
    "expected": [
     "MOV_CREDENTIAL_NOT_A_VALUE 9:8-9:12 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
     "MOV_CREDENTIAL_NOT_A_VALUE 10:8-10:18 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
@@ -1398,7 +1398,7 @@
     "MOV_CREDENTIAL_NOT_A_VALUE 15:8-15:14 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
     "MOV_CREDENTIAL_NOT_A_VALUE 16:8-16:19 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
     "MOV_CREDENTIAL_NOT_A_VALUE 17:8-17:17 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
-    "MOV_CREDENTIAL_NOT_A_VALUE 18:8-18:25 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
+    "MOV_CREDENTIAL_NOT_A_VALUE 18:8-18:32 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
     "MOV_CREDENTIAL_NOT_A_VALUE 19:8-19:24 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
     "MOV_CREDENTIAL_NOT_A_VALUE 20:9-20:19 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
     "MOV_CREDENTIAL_NOT_A_VALUE 21:14-21:18 'acme' is a credential, which is never a value in a program — it is only named after 'using' where an adapter is connected ('connect … using acme'), and the host resolves it there",
@@ -1801,16 +1801,16 @@
    "snapshot": "polls",
    "source": "import { polls } from adapters\nimport { probe } from credentials\n\np = connect polls using probe\n\nfunction m() {\n  a = write p-[:Poll]-> { Question: \"Round?\", Choices: [\"Seed\"] }\n  r = await a-[:Result WHERE exists(a-[:Result]->)]->\n}\n",
    "expected": [
-    "MOV_AWAIT_IMPURE_WHERE 8:13-8:54 The WHERE on '-[:Result]->' has to run in the app (it uses ai() or exists), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields.",
+    "MOV_AWAIT_IMPURE_WHERE 8:13-8:54 The WHERE on '-[:Result]->' has to run in the app (it uses exists or a call), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields.",
     "MOV_AWAIT_REQUIRED 8:13-8:54 '-[:Result]->' on a Poll write handle can't be listed — its module only announces what arrives on it. Wait for one: `await a-[:Result]->`"
    ]
   },
   {
-   "name": "checked against TS: AWAIT_IMPURE_WHERE an awaited WHERE using AI",
+   "name": "0.17: an awaited WHERE using the removed ai(…) draws its refusal alone",
    "snapshot": "polls",
    "source": "import { polls } from adapters\nimport { probe } from credentials\n\np = connect polls using probe\n\nfunction m() {\n  a = write p-[:Poll]-> { Question: \"Round?\", Choices: [\"Seed\"] }\n  r = await a-[:Result WHERE AI(\"is it good?\")]->\n}\n",
    "expected": [
-    "MOV_AWAIT_IMPURE_WHERE 8:13-8:50 The WHERE on '-[:Result]->' has to run in the app (it uses ai() or exists), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields."
+    "MOV_V5_SPELLING 8:13-8:50 `ai(…)` is removed: its model saw only the prompt's text. Where data is fed in, declare a node whose described field is what is wanted and read it with `extractOne([…], Node)?.Field`; where none is, write the text itself."
    ]
   },
   {
