@@ -630,10 +630,13 @@ fn a_write_to_the_event_parameter_updates_the_record_the_event_fired_on() {
 }
 
 /// A walk bound to a name is a second name for the walk: a field read off the
-/// name reads each landing's field, as the walk read in place does.
+/// name reads each landing's field, as the walk read in place does. The
+/// walk read in place is a list, which 0.17 refuses in a text
+/// (MOV_TEXT_PART_LIST), so it is joined; the checker types the read off
+/// the name as one value, and lets it be written as it is.
 #[test]
 fn a_field_of_a_walk_bound_to_a_name_reads_as_the_walk_does() {
-    let source = movement("", "  lair = monster-[:Lair]->\n  write game-[:notes]-> { Title: \"bound ${lair.Title} / walked ${monster-[:Lair]->.Title}\" }\n");
+    let source = movement("", "  lair = monster-[:Lair]->\n  write game-[:notes]-> { Title: \"bound ${lair.Title} / walked ${Text.join(Text.sort(monster-[:Lair]->.Title), \",\")}\" }\n");
     assert_eq!(errors(&source), vec![]);
     let mut world = World::default();
     finished(block_on(run(&mut Hosts::new().adapters(&mut world), &input(&source))));
