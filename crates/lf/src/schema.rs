@@ -708,7 +708,7 @@ fn undescribed() -> Js {
 /// How many records a reference's edge holds, in the catalog's words: a
 /// module's `cardinality: 'one'` is one or none, and only `neverEmpty` beside
 /// it makes it exactly one. `many`, or nothing said, projects nothing.
-fn lands_of(reference: &Js) -> Option<&'static str> {
+fn holds_of(reference: &Js) -> Option<&'static str> {
     match (reference.get("cardinality").and_then(Js::as_str), Js::is_true(reference.get("neverEmpty"))) {
         (Some("one"), true) => Some("one"),
         (Some("one"), false) => Some("oneOrZero"),
@@ -729,8 +729,8 @@ fn edge_schema(reference: &Js, target: Option<&str>, polymorphic: bool, field_id
     };
     flag("polymorphic", polymorphic, Js::Bool(true));
     flag("required", Js::is_true(reference.get("required")), Js::Bool(true));
-    if let Some(lands) = lands_of(reference) {
-        flag("lands", true, Js::str(lands));
+    if let Some(holds) = holds_of(reference) {
+        flag("holds", true, Js::str(holds));
     }
     for passed in ["capability", "sequenced"] {
         if let Some(value) = reference.get(passed) {
@@ -1464,12 +1464,12 @@ mod tests {
 
     #[test]
     fn a_reference_projects_how_many_records_its_edge_holds() {
-        let lands = |reference: &str| Js::from(edge_schema(&js(reference), Some("Row"), false, "owner")).to_json();
-        assert_eq!(lands(r#"{"name":"Owner","cardinality":"many"}"#), r#"{"target":"Row"}"#);
-        assert_eq!(lands(r#"{"name":"Owner","cardinality":"one"}"#), r#"{"target":"Row","lands":"oneOrZero"}"#);
-        assert_eq!(lands(r#"{"name":"Owner","cardinality":"one","neverEmpty":true}"#), r#"{"target":"Row","lands":"one"}"#);
-        assert_eq!(lands(r#"{"name":"Owner","cardinality":"one","neverEmpty":false}"#), r#"{"target":"Row","lands":"oneOrZero"}"#);
-        assert_eq!(lands(r#"{"name":"Owner"}"#), r#"{"target":"Row"}"#);
+        let holds = |reference: &str| Js::from(edge_schema(&js(reference), Some("Row"), false, "owner")).to_json();
+        assert_eq!(holds(r#"{"name":"Owner","cardinality":"many"}"#), r#"{"target":"Row"}"#);
+        assert_eq!(holds(r#"{"name":"Owner","cardinality":"one"}"#), r#"{"target":"Row","holds":"oneOrZero"}"#);
+        assert_eq!(holds(r#"{"name":"Owner","cardinality":"one","neverEmpty":true}"#), r#"{"target":"Row","holds":"one"}"#);
+        assert_eq!(holds(r#"{"name":"Owner","cardinality":"one","neverEmpty":false}"#), r#"{"target":"Row","holds":"oneOrZero"}"#);
+        assert_eq!(holds(r#"{"name":"Owner"}"#), r#"{"target":"Row"}"#);
     }
 
     #[test]

@@ -30,7 +30,7 @@ import { isArtificialEdge, unionDisplay, unionKey, unionVariants } from 'movemen
 import type {
   CollectionSchema,
   DiscriminatedWriteShape,
-  EdgeLands,
+  EdgeHolds,
   EdgeListening,
   EdgeSchema,
   SchemaFieldType,
@@ -226,9 +226,9 @@ export function importIdentifier(raw: string): string {
  * `cardinality: 'one'` is one or none, and only `neverEmpty` beside it makes
  * it exactly one. `'many'` projects nothing: absent means many.
  */
-function landsOf(declared: Pick<SchemaReferenceDescriptor, 'cardinality' | 'neverEmpty'>): { lands?: EdgeLands } {
+function holdsOf(declared: Pick<SchemaReferenceDescriptor, 'cardinality' | 'neverEmpty'>): { holds?: EdgeHolds } {
   if (declared.cardinality !== 'one') return {};
-  return { lands: declared.neverEmpty === true ? 'one' : 'oneOrZero' };
+  return { holds: declared.neverEmpty === true ? 'one' : 'oneOrZero' };
 }
 
 /**
@@ -751,7 +751,7 @@ export function instanceSchemaFromDescriptors(input: {
           // narrow with `IS`; a linked write must name the member it creates.
           ...(polymorphic ? { polymorphic: true } : {}),
           ...(ref.required === true ? { required: true } : {}),
-          ...landsOf(ref),
+          ...holdsOf(ref),
           // Whether/how filter/order/limit push across this edge (chunk 4/5).
           ...(ref.capability !== undefined ? { capability: ref.capability } : {}),
           // What the edge's members are inherently ordered BY — a different

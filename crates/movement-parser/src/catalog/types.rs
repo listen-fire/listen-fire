@@ -341,7 +341,7 @@ pub enum EdgeSequencing {
 /// many; the two values are the only ones a host can say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum EdgeLands {
+pub enum EdgeHolds {
     /// Exactly one.
     One,
     /// One, or none.
@@ -386,7 +386,7 @@ pub struct EdgeSchema {
     pub required: Option<bool>,
     /// How many records the edge holds off one record; absent means many.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lands: Option<EdgeLands>,
+    pub holds: Option<EdgeHolds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<EdgeCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -629,8 +629,8 @@ fn an_edge_says_how_many_records_it_holds_in_words_beside_its_target() {
         "positions": {
             "Page": { "properties": {}, "edges": {
                 "Notes": { "target": "Note" },
-                "Owner": { "target": "Note", "lands": "oneOrZero" },
-                "Site": { "target": "Note", "lands": "one", "writable": true }
+                "Owner": { "target": "Note", "holds": "oneOrZero" },
+                "Site": { "target": "Note", "holds": "one", "writable": true }
             } },
             "Note": { "properties": {}, "edges": {} }
         },

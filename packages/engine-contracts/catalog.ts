@@ -1087,7 +1087,7 @@ const referenceDescriptorFieldsSchema = z.object({
    * Beside `cardinality: 'one'`: the edge holds exactly one record, never none.
    * Without it, `'one'` holds one or none, which is what modules mean by it
    * today. Refused beside `'many'`. Absent says nothing; the checker is told
-   * the count as `lands` (docs/contracts/catalog-snapshot.md).
+   * the count as `holds` (docs/contracts/catalog-snapshot.md).
    */
   neverEmpty: z.boolean().optional(),
   /**

@@ -197,8 +197,8 @@ fn edge_json(edge: &DescribedEdge, levels: Levels, deep: bool) -> Value {
         "update": edge.can.update,
         "fires": edge.can.fires,
     });
-    if edge.lands.is_some() {
-        value["lands"] = json!(edge.lands);
+    if edge.holds.is_some() {
+        value["holds"] = json!(edge.holds);
     }
     if let Some(description) = &edge.description {
         value["description"] = json!(description);
@@ -260,6 +260,22 @@ mod tests {
         assert_eq!(people["hop"], "-[:People]-> Person [r w]");
         assert_eq!(people["writes"]["shown"][0]["markedName"], "Email!");
         assert_eq!(people["lands"]["fields"]["shown"][0]["written"], "Email! text");
+    }
+
+    #[test]
+    fn a_counted_edge_carries_its_count_beside_where_it_lands_deep_and_shallow() {
+        let counted = CATALOG
+            .replace(r#""edges":{"People":{"target":"Person","writable":true}}"#, r#""edges":{"People":{"target":"Person","holds":"oneOrZero","writable":true}}"#)
+            .replace(r#""Person":{"properties":{"Email":"text"},"edges":{}}"#, r#""Person":{"properties":{"Email":"text"},"edges":{"Manager":{"target":"Person","holds":"one"}}}"#);
+        let answer = describe_query_json(&counted, &json!({ "address": "#crm:workspace-[:Company]->" }).to_string(), &NativeZones);
+        assert_eq!(answer["diagnostics"], json!([]));
+        let deep = &answer["place"]["edges"][0];
+        assert_eq!((deep["name"].as_str(), deep["holds"].as_str()), (Some("People"), Some("oneOrZero")));
+        assert_eq!(deep["lands"]["name"], "Person", "the place it lands on is not overwritten by the count");
+        let shallow = &deep["lands"]["edges"][0];
+        assert_eq!((shallow["name"].as_str(), shallow["holds"].as_str()), (Some("Manager"), Some("one")));
+        assert!(shallow.get("lands").is_none(), "one level deep, and no count under the place's key: {shallow}");
+        assert_eq!(shallow["target"], "Person");
     }
 
     #[test]

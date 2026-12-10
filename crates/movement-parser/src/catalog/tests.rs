@@ -9,7 +9,7 @@ use super::helpers::*;
 use super::written_type::spell_field_type;
 use super::query::query_json;
 use super::snapshot::{Args, instance_schema_key};
-use super::types::{CatalogSnapshot, EdgeLands, FieldType, InstanceSchema, PluginSpec, read_catalog};
+use super::types::{CatalogSnapshot, EdgeHolds, FieldType, InstanceSchema, PluginSpec, read_catalog};
 
 fn ty(v: Value) -> FieldType {
     serde_json::from_value(v).unwrap()
@@ -213,22 +213,22 @@ fn catalog_with_edge(edge: Value) -> Result<CatalogSnapshot, String> {
     sheets_result(json!({ "": schema }))
 }
 
-fn owner_lands(catalog: &CatalogSnapshot) -> Option<EdgeLands> {
-    catalog.adapters["a"].schemas[""].positions["Row"].edges["Owner"].lands
+fn owner_holds(catalog: &CatalogSnapshot) -> Option<EdgeHolds> {
+    catalog.adapters["a"].schemas[""].positions["Row"].edges["Owner"].holds
 }
 
 #[test]
 fn an_edge_says_how_many_records_it_holds_and_saying_nothing_means_many() {
-    let read = |edge: Value| owner_lands(&catalog_with_edge(edge).unwrap());
-    assert_eq!(read(json!({ "target": "Row", "lands": "one" })), Some(EdgeLands::One));
-    assert_eq!(read(json!({ "target": "Row", "lands": "oneOrZero" })), Some(EdgeLands::OneOrZero));
+    let read = |edge: Value| owner_holds(&catalog_with_edge(edge).unwrap());
+    assert_eq!(read(json!({ "target": "Row", "holds": "one" })), Some(EdgeHolds::One));
+    assert_eq!(read(json!({ "target": "Row", "holds": "oneOrZero" })), Some(EdgeHolds::OneOrZero));
     assert_eq!(read(json!({ "target": "Row" })), None);
 }
 
 #[test]
 fn an_edge_count_that_is_neither_one_nor_one_or_zero_is_refused() {
-    let refused = catalog_with_edge(json!({ "target": "Row", "lands": "many" })).unwrap_err();
-    assert!(refused.contains("lands") || refused.contains("many"), "{refused}");
+    let refused = catalog_with_edge(json!({ "target": "Row", "holds": "many" })).unwrap_err();
+    assert!(refused.contains("unknown variant `many`, expected `one` or `oneOrZero`"), "refused as a value the count does not take: {refused}");
 }
 
 #[test]
