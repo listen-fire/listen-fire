@@ -10,7 +10,8 @@ use movement_checker::{CheckOptions, Diagnostic, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{"mail":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
-  "Message":{"properties":{"Subject":"text","Labels":{"kind":"list","of":"text"},"Data":"json"},"edges":{}}},
+  "Message":{"properties":{"Subject":"text","Labels":{"kind":"list","of":"text"},"Data":"json"},"edges":{"Team":{"target":"Member"}}},
+  "Member":{"properties":{"Tags":{"kind":"list","of":"text"}},"edges":{}}},
   "collections":{"Messages":{"target":"Message"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
 
 fn source(where_: &str) -> String {
@@ -241,4 +242,19 @@ fn a_field_written_bare_in_a_membership_draws_only_the_walk_field_finding() {
     }
     // A name the scope binds is a variable: the retirement stands.
     assert_eq!(errors(&unaliased("s IN [\"Won\", \"Lost\"]")).iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["the retired spelling `IN` is written `List.includes(xs, v)` for a list"]);
+}
+
+/// A walk nested in the WHERE is read by its own hops: a value `IN` its
+/// hop's list field takes `List.includes`, safe, the same tree, the fix
+/// clean in place.
+#[test]
+fn a_walk_nested_in_the_where_gets_the_call_by_its_own_hops() {
+    let old = "exists(m-[t:Team WHERE \"u\" IN t.Tags]->)";
+    let (message, fix, safe) = retired(old);
+    assert_eq!(message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list");
+    assert_eq!(fix.as_deref(), Some("List.includes(t.Tags, \"u\")"));
+    assert!(safe);
+    let new = "exists(m-[t:Team WHERE List.includes(t.Tags, \"u\")]->)";
+    assert_eq!(lowered(new), lowered(old));
+    assert_eq!(diagnostics(new), vec![]);
 }
