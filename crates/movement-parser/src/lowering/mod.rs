@@ -1048,18 +1048,10 @@ impl Lowering {
             });
         }
         match upper {
+            // Removed in 0.17: the checker refuses the call by its kind,
+            // once, so whatever follows the prompt is read and not judged.
             "AI" => {
-                if args.len() > 2 {
-                    return refuse(format!("AI takes at most 2 arguments (prompt, tier), got {}", args.len()));
-                }
-                let mut tier = None;
-                if args.len() == 2 {
-                    let Some(t) = args[1].as_static_text() else {
-                        let tiers = vocabulary::quoted_list(vocabulary().ai_tiers, "\"", ", ");
-                        return refuse(format!("AI's second argument is the tier — {tiers} — written down in place"));
-                    };
-                    tier = Some(t.to_string());
-                }
+                let tier = args.get(1).and_then(Expression::as_static_text).map(str::to_string);
                 let prompt = args.into_iter().next();
                 Ok(match prompt {
                     Some(Expression::Static { value: StaticValue::String(prompt) }) => {

@@ -367,8 +367,10 @@ fn ai_is_an_llm_node() {
     assert_eq!(exact("AI(\"p\", \"quick\")"), r#"{"type":"llm","prompt":"p","tier":"quick"}"#);
     assert_eq!(exact("AI(p)"), r#"{"type":"llm","prompt":"","promptExpression":{"type":"property","propertyTypeId":"p"}}"#);
     assert_eq!(exact("AI()"), r#"{"type":"llm","prompt":""}"#);
-    assert_eq!(refused("AI(a, b, c)"), "AI takes at most 2 arguments (prompt, tier), got 3");
-    assert_eq!(refused("AI(\"p\", x)"), "AI's second argument is the tier — \"quick\", \"careful\", \"thorough\" — written down in place");
+    // Removed in 0.17 and refused by the checker by its kind: what follows
+    // the prompt is read, never refused here.
+    assert_eq!(exact("AI(\"p\", x)"), r#"{"type":"llm","prompt":"p"}"#);
+    assert_eq!(exact("AI(\"p\", \"quick\", c)"), r#"{"type":"llm","prompt":"p","tier":"quick"}"#);
 }
 
 #[test]

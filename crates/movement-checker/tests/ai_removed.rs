@@ -59,6 +59,8 @@ fn a_call_is_refused_once_wherever_it_is_written() {
         "  s = ai(\"x\", { tier: \"careful\" })",
         "  s = ai(\"x\", { tier: \"nope\" })",
         "  s = ai(\"x\", { model: \"m\" })",
+        "  s = ai(\"x\", { tier: t })",
+        "  s = ai(\"x\", \"quick\", \"more\")",
         "  s = ai(n)",
         // A name bound to the call, used later.
         "  k = ai(\"x\")\n  write c-[:Companies]-> { Name: k, Size: k, Stage: k }",
