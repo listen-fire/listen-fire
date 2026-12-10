@@ -872,6 +872,34 @@ mod tests {
         }
     }
 
+    /// A date handed to `fail` or `File.from`, and written by the old
+    /// `TOSTRING`, is written as text only with `--all`, for the reason
+    /// `Text.from` of a date is: plain `upgrade` leaves the call and holds the
+    /// pin; `--all` applies it and the result checks clean.
+    #[test]
+    fn fail_file_from_and_tostring_of_a_date_wait_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let reason = "the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it";
+        let cases: [(&str, &str, &str); 3] = [
+            ("  if (n > 1) {\n    fail(d)\n  }\n  return 1", "  if (n > 1) {\n    fail(Date.format(d, \"YYYY-MM-DD\"))\n  }\n  return 1", "fail takes text, and this is a date: write it as text first — `fail(Date.format(d, \"YYYY-MM-DD\"))`"),
+            ("  f = File.from(d, \"text\")\n  return f", "  f = File.from(Date.format(d, \"YYYY-MM-DD\"), \"text\")\n  return f", "File.from takes text, and this is a date: write it as text first — `File.from(Date.format(d, \"YYYY-MM-DD\"), \"text\")`"),
+            ("  s = TOSTRING(d)\n  return s", "  s = Date.format(d, \"YYYY-MM-DD\")\n  return s", "the retired spelling `TOSTRING` of a date is written `Date.format(d, \"YYYY-MM-DD\")`"),
+        ];
+        for (body, rewritten, message) in cases {
+            let source = as_text(body);
+            let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(unasked.source, source, "{body}");
+            let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(left, [format!("{message}; {reason}")], "{body}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{body}");
+            let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(asked.source, as_text(rewritten), "{body}");
+            assert!(asked.remaining.is_empty(), "{body}: {:?}", asked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)), "{body}");
+            assert!(check_text(&asked.source, &catalog, Some("0.16.5")).is_empty(), "{body}: {:?}", check_text(&asked.source, &catalog, Some("0.16.5")));
+        }
+    }
+
     /// The retired `Text.from` of a date is rewritten only with `--all`: a date
     /// field a module hands back as empty text was written as that text, and
     /// `Date.format` answers absent for it.
