@@ -134,10 +134,13 @@ fn a_walk_read_written_into_a_text_field_is_refused_as_a_list() {
         ("", "monster-[:Lair]->.Title"),
         ("  lair = monster-[:Lair]->\n", "lair.Title"),
         ("", "monster.Flag ? monster-[:Lair]->.Title : \"-\""),
-        ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")"),
-        ("", "monster-[:Lair]->.Title ?? \"x\""),
     ] {
         refused_by_the_check(lines, title, "MOV_WRITE_FIELD_TYPE");
+    }
+    // A fallback after the read is never taken (a list is never absent): that
+    // is the fault the check says, once, not the field it is written into.
+    for title in ["coalesce(monster-[:Lair]->.Title, \"unknown\")", "monster-[:Lair]->.Title ?? \"x\""] {
+        refused_by_the_check("", title, "MOV_LIST_NEVER_ABSENT");
     }
 }
 
@@ -155,12 +158,18 @@ fn a_walk_read_written_into_text_in_each_form() {
         ("", "monster.Flag ? monster-[:Lair]->.Title : \"-\""),
         ("  lair = monster-[:Lair]->\n", "lair.Title"),
         ("  lair = monster-[:Lair]->\n", "monster.Flag ? lair.Title : \"-\""),
+    ] {
+        refused_by_the_check(lines, &format!("\"${{{part}}}\""), "MOV_TEXT_PART_LIST");
+    }
+    // Under a fallback the check says the fallback is never taken, not that
+    // the part is a list.
+    for (lines, part) in [
         ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")"),
         ("", "monster-[:Lair]->.Title ?? \"x\""),
         ("  c = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", "c"),
         ("  c = monster-[:Lair]->.Title ?? \"x\"\n", "c"),
     ] {
-        refused_by_the_check(lines, &format!("\"${{{part}}}\""), "MOV_TEXT_PART_LIST");
+        refused_by_the_check(lines, &format!("\"${{{part}}}\""), "MOV_LIST_NEVER_ABSENT");
     }
     // One record read off the walk: the run fails where there are two.
     let [none, one, two] = over("", "\"${only(monster-[:Lair]->)?.Title}\"");
@@ -207,7 +216,11 @@ fn the_read_off_one_record_writes_what_the_part_wrote_for_none_and_one() {
 #[test]
 fn a_walk_read_compared_and_given_to_a_text_function() {
     refused_by_the_check("", "monster-[:Lair]->.Title == \"A\" ? \"yes\" : \"no\"", "MOV_COMPARE_TYPE_MISMATCH");
-    assert_eq!(over("", "monster-[:Lair]->.Title == null ? \"none\" : \"some\""), texts(["some", "some", "some"]));
+    // The test against `null` is refused now (a list is never absent); the
+    // count says what it said, that the run holds an empty list for none.
+    // (Before: `== null ? "none" : "some"` gave some, some, some.)
+    refused_by_the_check("", "monster-[:Lair]->.Title == null ? \"none\" : \"some\"", "MOV_LIST_NEVER_ABSENT");
+    assert_eq!(over("", "count(monster-[:Lair]->.Title) == 0 ? \"none\" : \"some\""), texts(["none", "some", "some"]));
     refused_by_the_check("", "Text.lower(monster-[:Lair]->.Title)", "MOV_BUILTIN_ARG_TYPE");
 }
 

@@ -293,12 +293,15 @@ fn rows() -> Vec<Row> {
         row("  v = monster-[:Den]->.Title == \"A\"\n", Some("boolean"), [failed("Den", 0), ok(json!(true)), failed("Den", 2)]),
         row("  v = monster-[:Home]->?.Title == \"A\"\n", Some("boolean"), [ok(json!(false)), ok(json!(true)), failed("Home", 2)]),
         row("  v = monster-[:Lair]->.Title == \"A\"\n", Some("boolean"), refused("MOV_COMPARE_TYPE_MISMATCH")),
-        row("  v = monster-[:Lair]->.Title == null\n", Some("boolean"), [ok(json!(false)), ok(json!(false)), ok(json!(false))]),
+        // Refused: a list is never absent. (Before: false, false, false.)
+        row("  v = monster-[:Lair]->.Title == null\n", Some("boolean"), refused("MOV_LIST_NEVER_ABSENT")),
+        row("  v = count(monster-[:Lair]->.Title) == 0\n", Some("boolean"), [ok(json!(true)), ok(json!(false)), ok(json!(false))]),
         // Two lists are compared member by member.
         row("  v = monster-[:Lair]->.Title == monster-[:Lair]->.Title\n", Some("boolean"), [ok(json!(true)), ok(json!(true)), ok(json!(true))]),
-        // A fallback: a list is never absent, so it is the list.
-        row("  v = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
-        row("  v = monster-[:Lair]->.Title ?? \"x\"\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        // A fallback after a list is never taken (a list is never absent): refused.
+        // (Before: the list, [], ["A"], ["A", "B"].)
+        row("  v = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", None, refused("MOV_LIST_NEVER_ABSENT")),
+        row("  v = monster-[:Lair]->.Title ?? \"x\"\n", None, refused("MOV_LIST_NEVER_ABSENT")),
         row("  v = coalesce(monster-[:Home]->?.Title, \"unknown\")\n", Some("text"), [ok(json!("unknown")), ok(json!("A")), failed("Home", 2)]),
         row("  v = monster-[:Home]->?.Title ?? \"x\"\n", Some("text"), [ok(json!("x")), ok(json!("A")), failed("Home", 2)]),
         // A condition's arm.
