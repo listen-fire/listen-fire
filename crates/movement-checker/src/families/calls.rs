@@ -115,7 +115,7 @@ fn refuse_closure_operands(typing: &mut Typing, builtin: &Builtin, whole: &Expre
         .filter(|(index, _)| builtin.param_at(*index).is_none_or(|param| param.ty != ParamType::Function))
         .map(|(_, (arg, ty))| (arg, ty.as_ref()))
         .collect();
-    typing.refuse_closure_operands(&read, whole, &format!("handed to {}", builtin.name))
+    typing.refuse_closure_operands(&read, whole, &format!("handed to {}", movement_parser::surface::table::written(builtin.name)))
 }
 
 /// `checkBuiltinArgs`: each argument a value of the kind its parameter
@@ -142,7 +142,7 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
         {
             continue;
         }
-        if read_whole && ty.as_ref().is_some_and(|ty| crate::families::values::require_transparent(typing, Some(ty), &format!("handed to {}", builtin.name))) {
+        if read_whole && ty.as_ref().is_some_and(|ty| crate::families::values::require_transparent(typing, Some(ty), &format!("handed to {}", movement_parser::surface::table::written(builtin.name)))) {
             continue;
         }
         if let Some(expr) = exprs.get(index)

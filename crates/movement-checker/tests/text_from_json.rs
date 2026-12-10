@@ -54,3 +54,14 @@ fn text_from_of_a_member_read_off_json_is_the_retirement_alone() {
     assert_eq!(codes(&source), ["MOV_V5_SPELLING"]);
     offered_no_fix(&source);
 }
+
+/// The opaque value message names the call as written, never a retired id.
+#[test]
+fn the_opaque_message_names_the_call_as_written() {
+    for (body, named) in [("  s = Text.from(j)", "Text.from"), ("  s = Number.toText(j)", "Number.toText"), ("  s = Text.upper(j)", "Text.upper")] {
+        let found = told(&slot(body));
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert!(found[0].message.contains(&format!("can't be handed to {named} — ")), "{body}: {}", found[0].message);
+        assert!(!found[0].message.contains("TOSTRING"), "{body}");
+    }
+}

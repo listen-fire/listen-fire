@@ -925,6 +925,13 @@ pub fn spell(canonical: &str) -> String {
     canonical.to_string()
 }
 
+/// The name a program writes for the built-in the tree calls `canonical`,
+/// retired or not (`Text.from` for `TOSTRING`): what a message about a call
+/// as written names it.
+pub fn written(canonical: &str) -> String {
+    by_canonical(canonical).map_or_else(|| canonical.to_string(), |s| s.current.to_string())
+}
+
 /// What a message calls a declaration, in the canonical wording and where it
 /// is declared `function`: the wording a sentence needs first, then the
 /// plain noun.
