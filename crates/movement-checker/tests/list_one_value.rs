@@ -651,3 +651,46 @@ fn a_field_that_holds_one_record_takes_no_list() {
     // An append to a field that holds one record stays refused as it was.
     assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner +: ys }"), ["MOV_WRITE_APPEND_NOT_MULTI"]);
 }
+
+/// What an empty list's members are: `first(e)` and `only(e)` are the absent
+/// value (typed `null`), and arithmetic on `[]` is refused.
+///
+/// KNOWN GAP, not fixed here: the absent value written into a field that
+/// needs one is accepted without a word, as `Title: null` is (a literal `null`
+/// into a required text field draws nothing either). It is older than the
+/// empty list's typing; flip these rows when a required field refuses `null`.
+#[test]
+fn an_empty_list_s_first_and_only_are_absent_and_arithmetic_on_it_is_refused() {
+    assert_eq!(type_of("  e = []\n  v = first(e)").as_deref(), Some("null"));
+    assert_eq!(type_of("  e = []\n  v = only(e)").as_deref(), Some("null"));
+    for body in ["  e = []\n  x = first(e)\n  write game-[:notes]-> { Title: x }", "  e = []\n  x = only(e)\n  write game-[:notes]-> { Title: x }", "  write game-[:notes]-> { Title: first([]) }", "  write game-[:notes]-> { Title: null }"] {
+        assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    }
+    assert_eq!(codes("  e = []\n  x = only(e) ?? \"d\"\n  write game-[:notes]-> { Title: x }"), Vec::<String>::new());
+    assert_eq!(codes("  v = [] + 1"), ["MOV_ARITH_NON_NUMERIC"]);
+    assert_eq!(codes("  v = 1 + []"), ["MOV_ARITH_NON_NUMERIC"]);
+}
+
+/// The membership fix applied in the other places a comparison stands:
+/// a condition's test, an `&&`, an AND inside brackets, and an ORDER BY key.
+/// An ORDER BY key is outside the WHERE's own spelling, so it is given the
+/// call form, which an ORDER BY takes (`IN` is clean there too).
+#[test]
+fn the_membership_fix_is_applied_and_checks_clean_in_each_place() {
+    for (body, form, fixed) in [
+        ("  v = ys == \"a\" ? 1 : 2", "List.includes(ys, \"a\")", "  v = List.includes(ys, \"a\") ? 1 : 2"),
+        ("  v = flag && ys == \"a\"", "List.includes(ys, \"a\")", "  v = flag && List.includes(ys, \"a\")"),
+        ("  v = only(game-[c:notes WHERE flag AND c.Tags == \"a\"]->)", "\"a\" IN c.Tags", "  v = only(game-[c:notes WHERE flag AND \"a\" IN c.Tags]->)"),
+        ("  v = only(game-[c:notes WHERE c.Tags == \"a\" AND c.Size > 1]->)", "\"a\" IN c.Tags", "  v = only(game-[c:notes WHERE \"a\" IN c.Tags AND c.Size > 1]->)"),
+        ("  v = only(game-[c:notes WHERE c.Size > 1 ORDER BY c.Tags == \"a\" LIMIT 1]->)", "List.includes(c.Tags, \"a\")", "  v = only(game-[c:notes WHERE c.Size > 1 ORDER BY List.includes(c.Tags, \"a\") LIMIT 1]->)"),
+    ] {
+        let found = errors(body);
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"], "{body}");
+        assert!(found[0].message.contains(&format!("ask whether it holds the value with `{form}`")), "{body}: {}", found[0].message);
+        let after = applied(&src(body), &found[0]);
+        assert_eq!(after, src(fixed), "{body}");
+        assert!(told_of(&after).into_iter().all(|d| d.severity.is_some()), "{after}");
+    }
+    // The ORDER BY key written with `IN` is clean as well.
+    assert_eq!(codes("  v = only(game-[c:notes ORDER BY \"a\" IN c.Tags]->)"), Vec::<String>::new());
+}

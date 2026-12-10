@@ -458,3 +458,109 @@ fn where_a_walk_starts_decides_its_count() {
     assert_eq!(with("  a = monster-[:Den]->\n  b = a\n  v = b-[:Site]->.Title"), (Some("text".into()), vec![]));
     assert_eq!(with("  a = monster-[:Home]->\n  b = a\n  v = b.Title"), (Some("text".into()), vec!["MOV_ABSENT_REQUIRED".into()]));
 }
+
+/// A name that may be absent and is walked or read, and a field missing two
+/// deep: each fault is drawn once, whatever the edge holds. A missing field
+/// is the unknown property alone, over any count (the absence of the walk
+/// is not drawn on top of it).
+#[test]
+fn a_missing_field_two_deep_is_the_unknown_property_alone() {
+    for edge in ["Home", "Lair", "Den"] {
+        for (read, said_of) in [("typo.Owner", "Note has no field 'typo'"), ("Extra.typo", "Info has no field 'typo'")] {
+            let found = said(&format!("  v = monster-[:{edge}]->.{read}"));
+            assert_eq!(found.len(), 1, "{edge} {read}: {found:#?}");
+            assert!(found[0].starts_with(&format!("MOV_UNKNOWN_PROPERTY {said_of}")), "{edge} {read}: {found:#?}");
+        }
+    }
+}
+
+/// A deep read past a walk that may hold none, in a hop's WHERE as in a
+/// block: the message says the whole read (it printed `'c-[:Owner]->.'`
+/// for the WHERE: the chain's last name is lowered there as the edge's own
+/// property).
+#[test]
+fn a_deep_read_off_a_walk_that_may_hold_none_names_its_read_in_a_where_too() {
+    let in_where = said("  v = only(game-[c:notes WHERE c-[:Owner]->.Extra.Owner == \"a\"]->)");
+    let in_block = said("  game-[c:notes]-> {\n    v = c-[:Owner]->.Extra.Owner\n  }");
+    for found in [in_where, in_block] {
+        assert_eq!(found, ["MOV_ABSENT_REQUIRED 'c-[:Owner]->' may hold no record, and 'c-[:Owner]->.Extra.Owner' reads through it. Name the record and test the name first: `x = c-[:Owner]->`, then `exists(x)`, and read `x.Extra.Owner` where it holds one. (see handbook: front#maybe-absent)"]);
+    }
+}
+
+/// A walk with no name before it is refused for that (MOV_WALK_ROOTLESS)
+/// before anything is read off it, so the absence message, which says a
+/// walk "cannot be spelled back" for a WHERE, a LIMIT or a backwards hop,
+/// is never drawn for one.
+#[test]
+fn a_walk_with_no_root_is_refused_as_that_and_no_absence_is_drawn() {
+    for body in [
+        "  v = only(game-[c:notes WHERE -[:Owner]->.Extra.Owner == \"a\"]->)",
+        "  v = only(game-[c:notes WHERE -[:Owner]->.Title == \"a\"]->)",
+        "  v = only(game-[c:notes WHERE -[:Owner]->?.Title == \"a\"]->)",
+        "  monster-[:Home]-> {\n    v = -[:Owner]->.Title\n  }",
+    ] {
+        let found = codes(body);
+        assert_eq!(found.first().map(String::as_str), Some("MOV_WALK_ROOTLESS"), "{body}");
+        assert!(!found.contains(&"MOV_ABSENT_REQUIRED".to_string()), "{body}: {found:?}");
+    }
+    // The walk is read as a list, so a comparison with one value adds a second refusal
+    // (a follow on of the first, and its membership form is rootless too).
+    assert_eq!(codes("  v = only(game-[c:notes WHERE -[:Owner]->.Title == \"a\"]->)"), ["MOV_WALK_ROOTLESS", "MOV_COMPARE_TYPE_MISMATCH"]);
+}
+
+/// A read off an edge that holds one or none is refused once wherever it
+/// stands: an argument, a comparison, an `if` condition, a condition's arm.
+#[test]
+fn a_read_off_an_edge_that_may_hold_none_is_refused_once_wherever_it_stands() {
+    for body in [
+        "  v = Text.lower(monster-[:Home]->.Title)",
+        "  v = monster-[:Home]->.Title == \"a\"",
+        "  v = monster-[:Home]->.Title == \"a\" ? 1 : 2",
+        "  v = Text.lower(monster-[:Home]->.Title) == \"a\"",
+        "  v = flag ? monster-[:Home]->.Title : \"x\"",
+        "  if (monster-[:Home]->.Title == \"a\") {\n    v = 1\n  }",
+        "  if (monster-[:Home]->.Rank > 1) {\n    v = 1\n  }",
+    ] {
+        assert_eq!(codes(body), ["MOV_ABSENT_REQUIRED"], "{body}");
+    }
+}
+
+/// A walk off a name that holds one record that may be absent
+/// (`only(xs)`, `first(xs)`), off a closure's parameter, and off a name
+/// bound in one branch only.
+#[test]
+fn a_walk_off_a_name_bound_to_one_record_that_may_be_absent() {
+    let guard = "'x' may be absent, and a walk inside an expression off a record that is not there fails the run. Guard the walk: 'if (x != null) { … }'. (see handbook: front#maybe-absent)";
+    for pick in ["only(monster-[:Lair]->)", "only(monster-[:Home]->)"] {
+        assert_eq!(said(&format!("  x = {pick}\n  v = x-[:Site]->.Title")), [format!("MOV_ABSENT_REQUIRED {guard}")], "{pick}");
+        // Walked off the name once it is tested, the walk is the edge's: one.
+        assert_eq!(said(&format!("  x = {pick}\n  if (x != null) {{\n    v = x-[:Site]->.Title\n    write game-[:notes]-> {{ Title: v }}\n  }}")), Vec::<String>::new(), "{pick}");
+    }
+    // `first` of records in no order is refused for that, and the walk off it for its absence.
+    assert_eq!(codes("  x = first(monster-[:Lair]->)\n  v = x-[:Site]->.Title"), ["MOV_FOLD_NEEDS_ORDER", "MOV_ABSENT_REQUIRED"]);
+    // A second name for the same record may be absent as the first is.
+    assert_eq!(codes("  x = only(monster-[:Lair]->)\n  y = x\n  v = y-[:Site]->.Title"), ["MOV_ABSENT_REQUIRED"]);
+    // A closure's parameter is one record: its edge's count decides.
+    assert_eq!(codes("  v = map(monster-[:Lair]->, (x) => x-[:Site]->.Title)"), Vec::<String>::new());
+    assert_eq!(type_of("  v = map(monster-[:Lair]->, (x) => x-[:Site]->.Title)", "v").as_deref(), Some("text[]"));
+    assert_eq!(codes("  v = map(monster-[:Lair]->, (x) => x-[:Owner]->.Title)"), ["MOV_ABSENT_REQUIRED"]);
+    // A name bound inside one branch is no name outside it.
+    assert_eq!(codes("  if (flag) {\n    x = monster-[:Den]->\n  }\n  v = x-[:Site]->.Title"), ["MOV_NAME_UNRESOLVED"]);
+    assert_eq!(codes("  if (flag) {\n    x = monster-[:Den]->\n  }\n  v = x.Title"), ["MOV_NAME_UNRESOLVED"]);
+}
+
+/// KNOWN HOLE, not fixed here: a name bound through a condition
+/// (`flag ? only(walk) : null`) is typed `Note | null`, yet a field read or a
+/// walk off it draws nothing, where the same name bound straight to
+/// `only(walk)` draws MOV_ABSENT_REQUIRED. The absence rule reads the name's
+/// record mark (set by `only(…)`), not its type. Flip these rows when it is
+/// made to read the type.
+#[test]
+fn known_hole_a_name_that_may_be_absent_through_a_condition_is_read_without_a_word() {
+    let bound = "  x = flag ? only(monster-[:Lair]->) : null\n";
+    assert_eq!(type_of(&format!("{bound}  v = x"), "v").as_deref(), Some("Note | null"));
+    assert_eq!(codes(&format!("{bound}  v = x.Title")), Vec::<String>::new());
+    assert_eq!(codes(&format!("{bound}  v = x-[:Site]->.Title")), Vec::<String>::new());
+    assert_eq!(codes(&format!("{bound}  v = x?.Title")), Vec::<String>::new());
+    assert_eq!(codes("  x = only(monster-[:Lair]->)\n  v = x.Title"), ["MOV_ABSENT_REQUIRED"]);
+}
