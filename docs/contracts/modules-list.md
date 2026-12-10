@@ -98,7 +98,11 @@ For each such module, in this order:
 - **`install`, `check` and `run` never read the list.** They work from `lf.lock` and `lf-modules/`, and refuse a file that does not match the lock. So a list that is down, a copy that moved, or an entry that was removed changes nothing for a project that has the module.
 - **Only `add` of a name and `update` of a listed module need the list.** When it cannot be read, each stops and says why. `add` of an address still works.
 - **Removing or changing an entry changes no project.** A lock file pins the module's address, version and file. A later `update` of a listed module is the first thing that notices.
-- **Deleting `listed` from `lf.lock` by hand takes that module out of the list's checks.** `update` then reads the registry's tags, and takes a version the list does not hold. A change to `lf.lock` in a pull request deserves a look for that reason.
+- **Editing a listed module's entry in `lf.lock` by hand takes it out of the list's checks.**
+  - `install` never reads the list. It fetches the registry entry the lock's `digest` names, from the lock's `source`, and installs it when that entry hashes to the digest and holds the lock's `manifest` and `checksum`. So an entry whose `version`, `digest`, `checksum` and `manifest` were changed together installs a release the list does not hold. A changed `source` fetches from that address.
+  - `update` checks the module again only when it moves it to a newer listed version, which writes the whole entry anew. An entry whose `version` is the newest the list holds in its `range`, or higher, is left as it is. A changed `source` makes `update` refuse the module (`MODULE_SOURCE_DIFFERS`).
+  - Deleting `listed` takes the module out for good: `update` then reads the registry's tags, and takes a version the list does not hold.
+  - A change to `lf.lock` in a pull request deserves a look for that reason.
 
 ## What the program checks
 

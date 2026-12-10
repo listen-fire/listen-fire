@@ -533,7 +533,10 @@ fn entry_matches_lock(module: &Installed, entry: &Entry) -> Result<(), Refusal> 
         return Err(no_checksum(name));
     };
     let Some(received) = entry.component.as_deref() else {
-        return Err(holds_no_file(at, &locked.version));
+        return Err(Refusal {
+            code: "MODULE_ENTRY_UNREADABLE",
+            message: format!("{at} {} is not a listen-fire module: its module manifest says runs: component, but it holds no WebAssembly file.", locked.version),
+        });
     };
     if pinned != received {
         return Err(checksum_refusal(
@@ -542,13 +545,6 @@ fn entry_matches_lock(module: &Installed, entry: &Entry) -> Result<(), Refusal> 
         ));
     }
     Ok(())
-}
-
-fn holds_no_file(at: &Address, version: &str) -> Refusal {
-    Refusal {
-        code: "MODULE_ENTRY_UNREADABLE",
-        message: format!("{at} {version} is not a listen-fire module: its module manifest says runs: component, but it holds no WebAssembly file."),
-    }
 }
 
 fn reaches_of(runs: &Runs) -> &[String] {

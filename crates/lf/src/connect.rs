@@ -727,8 +727,9 @@ async fn install_external(project: &Project, reference: &str, interview: &mut In
         (true, _) => None,
         (false, Some(url)) => Some(url.to_string()),
         (false, None) => {
-            let address = if reference.starts_with("@lf/") { reference } else { "<its registry address>" };
-            interview.prompter.print(&format!("{reference} is not installed here and is not one of this release's modules. To fetch it from a registry: listen-fire add {address}"));
+            // `add` finds any `@scope/name` through the modules list; anything else is fetched by its address.
+            let asked = if crate::installed::is_module_name(reference) { reference } else { "<its registry address>" };
+            interview.prompter.print(&format!("{reference} is not installed here and is not one of this release's modules. To fetch it: listen-fire add {asked}"));
             let question = Question {
                 text: format!("\"{reference}\" is not installed or a package here; the server URL of the separately-run module"),
                 flag: "--url <server url>".into(),
