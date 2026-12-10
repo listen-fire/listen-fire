@@ -254,6 +254,14 @@ interface SnapshotPage {
 
 /** Where the next snapshot page starts, given this page's offset and size —
  *  absent once a short page says the collection is exhausted. */
+/** A value holds while its `active_until` is unset or still to come; one
+ *  that cannot be read as a time is taken as ended. */
+function activeNow(activeUntil: unknown): boolean {
+  if (activeUntil === null || activeUntil === undefined) return true;
+  const until = typeof activeUntil === 'string' ? Date.parse(activeUntil) : Number.NaN;
+  return Number.isFinite(until) && until > Date.now();
+}
+
 function nextSnapshotOffset(offset: number, pageLength: number): { nextOffset?: number } {
   return pageLength < SNAPSHOT_PAGE_SIZE ? {} : { nextOffset: offset + pageLength };
 }
@@ -1902,11 +1910,12 @@ export class AttioAdapter extends BaseAdapter {
     for (const entry of valueEntries) {
       if (entry === null || typeof entry !== 'object') continue;
       const ref = entry as Record<string, unknown>;
-      // Attio stamps a value that no longer holds with `active_until`; the
+      // Attio stamps a value that no longer holds with `active_until`, and
+      // lets a value be scheduled to end: it holds until that time. The
       // records endpoints answer only active values, so this guards a value
       // read some other way. Every active entry is answered, never "the first":
       // two on a single valued attribute must fail the run, not be hidden.
-      if (ref.active_until !== null && ref.active_until !== undefined) continue;
+      if (!activeNow(ref.active_until)) continue;
       const targetRecordId = ref.target_record_id;
       const targetObjectKey = ref.target_object;
       if (typeof targetRecordId !== 'string' || targetRecordId.length === 0) continue;
