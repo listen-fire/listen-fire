@@ -17,13 +17,17 @@ const SERVE_MODULE = resolve(__dirname, '../../../../packages/module-kit/bin/ser
 const AIRTABLE_FOLDER = resolve(__dirname, '../../../../modules/airtable');
 export const WASM_PATH = join(AIRTABLE_FOLDER, 'dist/airtable.wasm');
 
-/** A modules list whose entry for @lf/airtable names the fake registry and the hosts Airtable's package.json lists. */
+/** A modules list whose entry for @lf/airtable names the fake registry and the hosts Airtable's package.json lists,
+ *  and lists its version with the checksum of the built component, the file `publishAirtable` publishes. */
 export async function airtableListed(registry: FakeRegistry): Promise<FakeModulesList> {
   const pkg: unknown = JSON.parse(readFileSync(join(AIRTABLE_FOLDER, 'package.json'), 'utf8'));
   const reaches = typeof pkg === 'object' && pkg !== null && 'lf' in pkg && typeof pkg.lf === 'object' && pkg.lf !== null && 'reaches' in pkg.lf ? pkg.lf.reaches : undefined;
   if (!Array.isArray(reaches) || !reaches.every((host) => typeof host === 'string')) throw new Error("Airtable's package.json lists no lf.reaches");
+  const version = typeof pkg === 'object' && pkg !== null && 'version' in pkg ? pkg.version : undefined;
+  if (typeof version !== 'string') throw new Error("Airtable's package.json has no version");
   const list = await startFakeModulesList();
   list.put('@lf/airtable', entryFor(registry, '@lf/airtable', reaches));
+  list.listVersion('@lf/airtable', version, readFileSync(WASM_PATH));
   return list;
 }
 

@@ -56,7 +56,7 @@ function setup(fake: FakeRegistry, env: Record<string, string> = {}): Setup {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-add-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
   const cache = join(parent, 'cache');
-  for (const name of ['@lf/airtable', '@lf/affinity', '@lf/nothing']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
+  for (const name of ['@lf/airtable', '@lf/affinity', '@lf/nothing']) list.follow(name, fake, ['api.airtable.com']);
   return { dir: join(parent, 'proj'), cache, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: cache, ...env } };
 }
 
@@ -388,13 +388,14 @@ test('a private registry without a token is refused naming the variable', async 
   nothingAdded(at.dir);
 });
 
+// Only an add by address asks the registry which versions exist: a name takes them from the modules list.
 test('tags across pages are all seen', async () => {
   const fake = await registry({ pageSize: 1 });
   fake.push(REPOSITORY, '0.12.0', component('0.12.0'));
   fake.push(REPOSITORY, '0.13.0', component('0.13.0'));
   fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
   const at = setup(fake);
-  const run = await add(at, '@lf/airtable');
+  const run = await add(at, `${fake.address}/${REPOSITORY}`);
   assert.equal(run.code, 0, run.out);
   assert.equal(lockOf(at.dir).modules['@lf/airtable']?.version, '0.14.1');
   assert.equal(fake.requests.filter((r) => r.path.includes('/tags/list') && r.authorization !== 'none').length, 3);
@@ -406,7 +407,7 @@ test('a list of tags whose next page is on another host is refused, and that hos
   fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
   fake.nextPage = `http://${other.address}/v2/${REPOSITORY}/tags/list?last=0.14.1`;
   const at = setup(fake);
-  const run = await add(at, '@lf/airtable');
+  const run = await add(at, `${fake.address}/${REPOSITORY}`);
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /\(REGISTRY_UNREACHABLE\)/);
   assert.deepEqual(other.requests, [], 'neither the other host nor its token address is asked anything');
@@ -418,7 +419,7 @@ test('a list of tags whose next page is itself is refused, not followed for ever
   fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
   fake.nextPage = `/v2/${REPOSITORY}/tags/list`;
   const at = setup(fake);
-  const run = await add(at, '@lf/airtable');
+  const run = await add(at, `${fake.address}/${REPOSITORY}`);
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /leads back to a page it already gave.*\(REGISTRY_UNREACHABLE\)/);
   nothingAdded(at.dir);
@@ -455,9 +456,11 @@ test('more than five redirects for a file are refused', async () => {
 test('a module the registry does not hold is refused as not found', async () => {
   const fake = await registry();
   const at = setup(fake);
+  list.put('@lf/nothing', entryFor(fake, '@lf/nothing', ['api.airtable.com']));
+  list.listVersion('@lf/nothing', '1.0.0', WASM);
   const run = await add(at, '@lf/nothing');
   assert.equal(run.code, 1, run.out);
-  assert.ok(run.out.includes(`the registry at ${fake.address} has no listen-fire/modules/nothing. Check the module's name and version. (REGISTRY_NOT_FOUND)`), run.out);
+  assert.ok(run.out.includes(`the registry at ${fake.address} has no listen-fire/modules/nothing at 1.0.0. Check the module's name and version. (REGISTRY_NOT_FOUND)`), run.out);
 });
 
 test('an entry over the size limit is refused', async () => {
@@ -578,7 +581,7 @@ test('add refuses a version that does not exist', async () => {
   fake.push(REPOSITORY, '0.13.0', component('0.13.0'));
   fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
   const at = setup(fake);
-  const run = await add(at, '@lf/airtable@0.20');
+  const run = await add(at, `${fake.address}/${REPOSITORY}@0.20`);
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /\(MODULE_NO_SUCH_VERSION\)/);
   assert.ok(run.out.includes('its newest is 0.14.1'), run.out);
@@ -726,7 +729,7 @@ test('add with no range names what the registry holds when nothing in it is a re
     const fake = await registry();
     for (const tag of tags) fake.push(REPOSITORY, tag, component(tag));
     const at = setup(fake);
-    const run = await add(at, '@lf/airtable');
+    const run = await add(at, `${fake.address}/${REPOSITORY}`);
     assert.equal(run.code, 1, run.out);
     assert.ok(run.out.includes(`${fake.address}/${REPOSITORY} ${says}`), run.out);
     assert.doesNotMatch(run.out, /any release/);

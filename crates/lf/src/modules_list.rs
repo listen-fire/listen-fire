@@ -1,14 +1,16 @@
 //! The modules list: one small JSON file per module name, saying where the module is
-//! published and which hosts it may send requests to. Only `add` reads it, and only for a
-//! name; an address needs no list, and `install`, `update`, `check` and `run` never read it.
+//! published, which hosts it may send requests to, and every released version with the
+//! checksum of its file. `add` reads it for a name, and `update` for a module added by name;
+//! an address needs no list, and `install`, `check` and `run` never read it.
 
 use std::time::Duration;
 
+use semver::Version;
 use serde_json::Value;
 
 use crate::http_out::{sent, Failure, Outgoing};
 use crate::installed::{shown, Refusal};
-use crate::module_source::{is_this_machine, Address};
+use crate::module_source::{fits, is_digest, is_this_machine, Address, Range};
 
 /// Where the list is read unless `LF_MODULES_LIST` says otherwise.
 pub const MODULES_LIST_DEFAULT: &str = "https://raw.githubusercontent.com/listen-fire/modules/main/list";
@@ -16,7 +18,7 @@ pub const MODULES_LIST_DEFAULT: &str = "https://raw.githubusercontent.com/listen
 /// Where a person learns how to get a module listed.
 const HOW_TO_GET_LISTED: &str = "https://github.com/listen-fire/modules";
 
-/// An entry is three short fields; anything longer is not one.
+/// An entry is a few short fields and a line per version; anything longer is not one.
 const MOST_ENTRY_BYTES: usize = 64 * 1024;
 
 const WITHIN: Duration = Duration::from_secs(30);
@@ -65,12 +67,47 @@ pub struct Listing {
     pub name: String,
     pub address: Address,
     pub hosts: Vec<String>,
+    /// Oldest first.
+    pub versions: Vec<ListedVersion>,
+}
+
+/// A released version and the checksum of its file, as its review saw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedVersion {
+    pub version: Version,
+    pub checksum: String,
+}
+
+/// Why the list is read, so that each refusal says what did not happen.
+#[derive(Debug, Clone, Copy)]
+pub enum Purpose<'a> {
+    Adding,
+    /// `held` is the version the project keeps running.
+    Updating { held: &'a str },
+}
+
+impl Purpose<'_> {
+    /// What did not happen, and for an update what the project keeps.
+    pub fn outcome(&self, name: &str) -> String {
+        match self {
+            Purpose::Adding => "Nothing was added.".to_string(),
+            Purpose::Updating { held } => format!("{name} was not updated. The project keeps running {held}."),
+        }
+    }
+}
+
+/// Where an entry was read, and why.
+struct EntryAt<'a> {
+    name: &'a str,
+    url: &'a str,
+    purpose: Purpose<'a>,
 }
 
 impl Listing {
-    /// The entry the list answered for `asked`; `url` is where it was read, for the message.
-    pub fn parse(asked: &str, url: &str, body: &[u8]) -> Result<Listing, Refusal> {
-        let invalid = |why: String| entry_invalid(EntryAt { name: asked, url }, why);
+    /// The entry the list answered for `at.name`.
+    fn parse(at: EntryAt<'_>, body: &[u8]) -> Result<Listing, Refusal> {
+        let asked = at.name;
+        let invalid = |why: String| entry_invalid(&at, why);
         let value: Value = serde_json::from_slice(body).map_err(|_| invalid("it is not JSON".to_string()))?;
         let Value::Object(fields) = value else {
             return Err(invalid("it is not a JSON object".to_string()));
@@ -92,77 +129,159 @@ impl Listing {
             Some(_) => None,
         }
         .ok_or_else(|| invalid("its \"hosts\" is not a list of text".to_string()))?;
-        Ok(Listing { name, address, hosts })
+        let listed = match fields.get("versions") {
+            None => return Err(invalid("it has no \"versions\"".to_string())),
+            Some(Value::Object(listed)) => listed,
+            Some(_) => return Err(invalid("its \"versions\" is not an object".to_string())),
+        };
+        let mut versions = listed
+            .iter()
+            .map(|(key, checksum)| {
+                let version = Version::parse(key).map_err(|_| invalid(format!("its \"versions\" names \"{}\", which is not a version", shown(key))))?;
+                match checksum {
+                    Value::String(checksum) if is_digest(checksum) => Ok(ListedVersion { version, checksum: checksum.clone() }),
+                    Value::String(checksum) => Err(invalid(format!("its checksum for {key} is \"{}\", which is not sha256: and 64 lower case hex digits", shown(checksum)))),
+                    _ => Err(invalid(format!("its checksum for {key} is not text"))),
+                }
+            })
+            .collect::<Result<Vec<ListedVersion>, Refusal>>()?;
+        versions.sort_by(|a, b| a.version.cmp(&b.version));
+        Ok(Listing { name, address, hosts, versions })
+    }
+
+    /// The newest listed version `range` holds, as `pick` chooses among a registry's tags.
+    pub fn newest(&self, range: Option<&Range>) -> Option<&ListedVersion> {
+        self.versions.iter().filter(|listed| fits(&listed.version, range)).max_by(|a, b| a.version.cmp(&b.version))
+    }
+
+    /// No listed version fits what was asked: `range`, or the newest release when `None`.
+    pub fn no_version_fits(&self, range: Option<&Range>, purpose: Purpose<'_>) -> Refusal {
+        let name = &self.name;
+        let asked = match range {
+            Some(range) => format!("{name} has no version matching {} in the modules list.", range.text()),
+            None => format!("{name} has no released version in the modules list."),
+        };
+        let holds = match self.versions.as_slice() {
+            [] => "The list holds no version of it yet.".to_string(),
+            [only] => format!("The list holds {}.", only.version),
+            [earlier @ .., last] => format!("The list holds {} and {}.", earlier.iter().map(|listed| listed.version.to_string()).collect::<Vec<_>>().join(", "), last.version),
+        };
+        let prerelease = match (range, self.versions.is_empty()) {
+            (None, false) => " Name a version to add a prerelease.",
+            _ => "",
+        };
+        Refusal {
+            code: "MODULE_VERSION_NOT_LISTED",
+            message: format!(
+                "{asked} {holds}{prerelease} A version is listed once its author's pull request to the list is merged. {}",
+                purpose.outcome(name)
+            ),
+        }
     }
 }
 
-struct EntryAt<'a> {
-    name: &'a str,
-    url: &'a str,
+/// The file `add` or `update` is about to place, and what the list records for its version.
+pub struct FileCheck<'a> {
+    pub listed: &'a ListedVersion,
+    /// The checksum that would be written to `lf.lock`.
+    pub found: &'a str,
+    pub purpose: Purpose<'a>,
 }
 
-fn entry_invalid(at: EntryAt<'_>, why: String) -> Refusal {
+/// The registry's file must be the one the list records, so the file a review saw is the file a project gets.
+/// Compared as text: both are `sha256:` and 64 lower case hex digits.
+pub fn file_is_listed(name: &str, check: FileCheck<'_>) -> Result<(), Refusal> {
+    let FileCheck { listed, found, purpose } = check;
+    if found == listed.checksum {
+        return Ok(());
+    }
+    let outcome = match purpose {
+        Purpose::Adding => "nothing was added".to_string(),
+        Purpose::Updating { .. } => format!("{name} was not updated"),
+    };
+    Err(Refusal {
+        code: "MODULE_CHECKSUM_NOT_LISTED",
+        message: format!(
+            "The registry's file for {name} {} has the checksum {}, but the modules list records {} for that version. The file was changed after it was listed, so {outcome}.",
+            listed.version,
+            shown(found),
+            listed.checksum
+        ),
+    })
+}
+
+fn entry_invalid(at: &EntryAt<'_>, why: String) -> Refusal {
     Refusal {
         code: "MODULES_LIST_ENTRY_INVALID",
-        message: format!("The modules list's entry for {} at {} cannot be used: {why}. Nothing was added.", at.name, shown(at.url)),
+        message: format!("The modules list's entry for {} at {} cannot be used: {why}. {}", at.name, shown(at.url), at.purpose.outcome(at.name)),
     }
 }
 
-fn unreachable(url: &str, why: String) -> Refusal {
-    Refusal {
-        code: "MODULES_LIST_UNREACHABLE",
-        message: format!(
-            "The modules list could not be read at {}: {why}. Nothing was added. To add a module without the list, give its address: listen-fire add <registry>/<path>.",
-            shown(url)
-        ),
-    }
+fn unreachable(at: &EntryAt<'_>, why: String) -> Refusal {
+    let after = match at.purpose {
+        Purpose::Adding => "Nothing was added. To add a module without the list, give its address: listen-fire add <registry>/<path>.".to_string(),
+        purpose @ Purpose::Updating { .. } => purpose.outcome(at.name),
+    };
+    Refusal { code: "MODULES_LIST_UNREACHABLE", message: format!("The modules list could not be read at {}: {why}. {after}", shown(at.url)) }
 }
 
-/// The entry for `name` (a module name, already checked) from the list at `base`: one GET, no
-/// redirect followed and no token sent, so the list never leads the program to another host.
-pub async fn listing(name: &str, base: &str) -> Result<Listing, Refusal> {
+/// What to read from the list, and why.
+pub struct Reading<'a> {
+    /// A module name, already checked.
+    pub name: &'a str,
+    pub base: &'a str,
+    pub purpose: Purpose<'a>,
+}
+
+/// The entry for a module from the list: one GET, no redirect followed and no token sent, so the
+/// list never leads the program to another host.
+pub async fn listing(reading: Reading<'_>) -> Result<Listing, Refusal> {
+    let Reading { name, base, purpose } = reading;
     let url = format!("{base}/{name}.json");
+    let at = EntryAt { name, url: &url, purpose };
     let asking = sent(Outgoing { method: "GET", url: &url, headers: &[], body: Vec::new(), most_answer_bytes: MOST_ENTRY_BYTES });
     let answer = match tokio::time::timeout(WITHIN, asking).await {
-        Err(_) => return Err(unreachable(&url, format!("it did not answer within {} s", WITHIN.as_secs()))),
-        Ok(Err(Failure::Failed(why))) => return Err(unreachable(&url, shown(&why))),
-        Ok(Err(Failure::TooLong { status: 200 })) => return Err(entry_invalid(EntryAt { name, url: &url }, format!("it is longer than {} KiB", MOST_ENTRY_BYTES >> 10))),
-        Ok(Err(Failure::TooLong { status })) => return Err(answered(Answered { name, url: &url, status, location: None })),
+        Err(_) => return Err(unreachable(&at, format!("it did not answer within {} s", WITHIN.as_secs()))),
+        Ok(Err(Failure::Failed(why))) => return Err(unreachable(&at, shown(&why))),
+        Ok(Err(Failure::TooLong { status: 200 })) => return Err(entry_invalid(&at, format!("it is longer than {} KiB", MOST_ENTRY_BYTES >> 10))),
+        Ok(Err(Failure::TooLong { status })) => return Err(answered(&at, Answered { status, location: None })),
         Ok(Ok(answer)) => answer,
     };
     if answer.status == 200 {
-        return Listing::parse(name, &url, &answer.body);
+        return Listing::parse(at, &answer.body);
     }
     let location = answer.headers.iter().find(|(header, _)| header.eq_ignore_ascii_case("location")).map(|(_, value)| value.as_str());
-    Err(answered(Answered { name, url: &url, status: answer.status, location }))
+    Err(answered(&at, Answered { status: answer.status, location }))
 }
 
 /// An answer that is not the entry.
 struct Answered<'a> {
-    name: &'a str,
-    url: &'a str,
     status: u16,
     location: Option<&'a str>,
 }
 
-fn answered(answer: Answered<'_>) -> Refusal {
-    let Answered { name, url, status, location } = answer;
+fn answered(at: &EntryAt<'_>, answer: Answered<'_>) -> Refusal {
+    let Answered { status, location } = answer;
+    let EntryAt { name, url, purpose } = at;
     match status {
         404 => Refusal {
             code: "MODULE_NOT_LISTED",
-            message: format!(
-                "{name} is not in the modules list ({}). If you know where it is published, add it by its address: listen-fire add <registry>/<path>. To get a module listed, see {HOW_TO_GET_LISTED}.",
-                shown(url)
-            ),
+            message: match purpose {
+                Purpose::Adding => format!(
+                    "{name} is not in the modules list ({}). If you know where it is published, add it by its address: listen-fire add <registry>/<path>. To get a module listed, see {HOW_TO_GET_LISTED}.",
+                    shown(url)
+                ),
+                Purpose::Updating { held } => format!("{name} is no longer in the modules list ({}). It was not updated. The project keeps running {held}.", shown(url)),
+            },
         },
         300..=399 => unreachable(
-            url,
+            at,
             match location {
                 Some(to) => format!("it sent the request elsewhere ({}), and listen-fire does not follow that", shown(to)),
                 None => "it sent the request elsewhere, and listen-fire does not follow that".to_string(),
             },
         ),
-        _ => unreachable(url, format!("it answered HTTP {status}")),
+        _ => unreachable(at, format!("it answered HTTP {status}")),
     }
 }
 
@@ -179,7 +298,11 @@ mod tests {
     const URL: &str = "https://x.example/list/@acme/weather.json";
 
     fn parsed(body: &str) -> Result<Listing, Refusal> {
-        Listing::parse("@acme/weather", URL, body.as_bytes())
+        Listing::parse(EntryAt { name: "@acme/weather", url: URL, purpose: Purpose::Adding }, body.as_bytes())
+    }
+
+    fn digest(hex: char) -> String {
+        format!("sha256:{}", hex.to_string().repeat(64))
     }
 
     #[test]
@@ -217,24 +340,119 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_reads_its_three_fields_and_ignores_the_rest() {
-        let listing = parsed(
-            r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": ["api.weather.example"], "source": "https://github.com/acme/weather", "reviewed": {"version": "1.0.0", "checksum": "sha256:9f"}, "later": [1, 2]}"#,
-        )
-        .unwrap();
+    fn an_entry_reads_its_four_fields_and_ignores_the_rest() {
+        let body = format!(
+            r#"{{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": ["api.weather.example"], "versions": {{"1.10.0": "{}", "1.2.0": "{}"}}, "source": "https://github.com/acme/weather", "later": [1, 2]}}"#,
+            digest('b'),
+            digest('a')
+        );
         assert_eq!(
-            listing,
+            parsed(&body).unwrap(),
             Listing {
                 name: "@acme/weather".into(),
                 address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
                 hosts: vec!["api.weather.example".into()],
+                versions: vec![
+                    ListedVersion { version: Version::new(1, 2, 0), checksum: digest('a') },
+                    ListedVersion { version: Version::new(1, 10, 0), checksum: digest('b') },
+                ],
             }
+        );
+        let none = parsed(r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": [], "versions": {}}"#).unwrap();
+        assert_eq!(none.versions, vec![]);
+        assert_eq!(none.newest(None), None);
+    }
+
+    #[test]
+    fn versions_are_refused_when() {
+        let entry = |versions: &str| format!(r#"{{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": [], {versions}}}"#);
+        let hex = "a".repeat(64);
+        let cases: Vec<(String, String)> = vec![
+            (entry(r#""other": 1"#), "it has no \"versions\"".into()),
+            (entry(&format!(r#""versions": ["1.0.0", "sha256:{hex}"]"#)), "its \"versions\" is not an object".into()),
+            (entry(r#""versions": "1.0.0""#), "its \"versions\" is not an object".into()),
+            (entry(&format!(r#""versions": {{"1.0": "sha256:{hex}"}}"#)), "its \"versions\" names \"1.0\", which is not a version".into()),
+            (entry(&format!(r#""versions": {{"1.0.0\u001b[2K": "sha256:{hex}"}}"#)), "its \"versions\" names \"1.0.0\\u{1b}[2K\", which is not a version".into()),
+            (entry(&format!(r#""versions": {{"1.0.0": "{hex}"}}"#)), format!("its checksum for 1.0.0 is \"{hex}\", which is not sha256: and 64 lower case hex digits")),
+            (entry(&format!(r#""versions": {{"1.0.0": "sha256:{}"}}"#, "A".repeat(64))), format!("its checksum for 1.0.0 is \"sha256:{}\", which is not sha256: and 64 lower case hex digits", "A".repeat(64))),
+            (entry(&format!(r#""versions": {{"1.0.0": "sha256:{}"}}"#, "a".repeat(63))), format!("its checksum for 1.0.0 is \"sha256:{}\", which is not sha256: and 64 lower case hex digits", "a".repeat(63))),
+            (entry(r#""versions": {"1.0.0": 7}"#), "its checksum for 1.0.0 is not text".into()),
+        ];
+        for (body, why) in cases {
+            let refused = parsed(&body).unwrap_err();
+            assert_eq!(refused.code, "MODULES_LIST_ENTRY_INVALID", "{body}");
+            assert_eq!(refused.message, format!("The modules list's entry for @acme/weather at {URL} cannot be used: {why}. Nothing was added."), "{body}");
+        }
+    }
+
+    fn weather(versions: &[&str]) -> Listing {
+        Listing {
+            name: "@acme/weather".into(),
+            address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
+            hosts: vec![],
+            versions: versions.iter().map(|v| ListedVersion { version: Version::parse(v).unwrap(), checksum: digest('a') }).collect(),
+        }
+    }
+
+    #[test]
+    fn the_newest_listed_version_in_a_range_is_taken() {
+        let listing = weather(&["1.0.0", "1.1.0", "2.0.0-rc.1"]);
+        let newest = |range: Option<&str>| listing.newest(range.map(|r| Range::parse(r).unwrap()).as_ref()).map(|listed| listed.version.to_string());
+        assert_eq!(newest(None).as_deref(), Some("1.1.0"));
+        assert_eq!(newest(Some("1.0")).as_deref(), Some("1.0.0"));
+        assert_eq!(newest(Some("2.0.0-rc.1")).as_deref(), Some("2.0.0-rc.1"));
+        assert_eq!(newest(Some("2")), None);
+    }
+
+    #[test]
+    fn no_listed_version_says_what_the_list_holds() {
+        let said = |versions: &[&str], range: Option<&str>, purpose| weather(versions).no_version_fits(range.map(|r| Range::parse(r).unwrap()).as_ref(), purpose).message;
+        let pr = "A version is listed once its author's pull request to the list is merged.";
+        assert_eq!(said(&["1.0.0"], Some("2"), Purpose::Adding), format!("@acme/weather has no version matching 2 in the modules list. The list holds 1.0.0. {pr} Nothing was added."));
+        assert_eq!(
+            said(&["1.0.0", "1.1.0", "1.2.0"], Some("2"), Purpose::Updating { held: "1.0.0" }),
+            format!("@acme/weather has no version matching 2 in the modules list. The list holds 1.0.0, 1.1.0 and 1.2.0. {pr} @acme/weather was not updated. The project keeps running 1.0.0.")
+        );
+        assert_eq!(said(&[], None, Purpose::Adding), format!("@acme/weather has no released version in the modules list. The list holds no version of it yet. {pr} Nothing was added."));
+        assert_eq!(
+            said(&["2.0.0-rc.1"], None, Purpose::Adding),
+            format!("@acme/weather has no released version in the modules list. The list holds 2.0.0-rc.1. Name a version to add a prerelease. {pr} Nothing was added.")
+        );
+    }
+
+    #[test]
+    fn a_file_is_compared_with_its_listed_checksum_as_text() {
+        let listed = ListedVersion { version: Version::new(1, 0, 0), checksum: digest('a') };
+        assert!(file_is_listed("@acme/weather", FileCheck { listed: &listed, found: &digest('a'), purpose: Purpose::Adding }).is_ok());
+        let refused = file_is_listed("@acme/weather", FileCheck { listed: &listed, found: &digest('b'), purpose: Purpose::Adding }).unwrap_err();
+        assert_eq!(refused.code, "MODULE_CHECKSUM_NOT_LISTED");
+        assert_eq!(
+            refused.message,
+            format!("The registry's file for @acme/weather 1.0.0 has the checksum {}, but the modules list records {} for that version. The file was changed after it was listed, so nothing was added.", digest('b'), digest('a'))
+        );
+        let updating = file_is_listed("@acme/weather", FileCheck { listed: &listed, found: &digest('b'), purpose: Purpose::Updating { held: "0.9.0" } }).unwrap_err();
+        assert!(updating.message.ends_with("so @acme/weather was not updated."), "{}", updating.message);
+    }
+
+    #[test]
+    fn an_entry_read_for_an_update_says_the_module_was_not_updated() {
+        let at = EntryAt { name: "@acme/weather", url: URL, purpose: Purpose::Updating { held: "1.0.0" } };
+        let refused = Listing::parse(at, b"[]").unwrap_err();
+        assert_eq!(refused.message, format!("The modules list's entry for @acme/weather at {URL} cannot be used: it is not a JSON object. @acme/weather was not updated. The project keeps running 1.0.0."));
+        let at = EntryAt { name: "@acme/weather", url: URL, purpose: Purpose::Updating { held: "1.0.0" } };
+        assert_eq!(
+            answered(&at, Answered { status: 404, location: None }).message,
+            format!("@acme/weather is no longer in the modules list ({URL}). It was not updated. The project keeps running 1.0.0.")
+        );
+        assert_eq!(
+            answered(&at, Answered { status: 500, location: None }).message,
+            format!("The modules list could not be read at {URL}: it answered HTTP 500. @acme/weather was not updated. The project keeps running 1.0.0.")
         );
     }
 
     #[test]
     fn an_entry_is_refused_when() {
-        let entry = |fields: &str| format!(r#"{{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": [], {fields}}}"#);
+        let entry = |fields: &str| format!(r#"{{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": [], "versions": {{}}, {fields}}}"#);
         let cases: Vec<(String, &str)> = vec![
             ("not json".into(), "it is not JSON"),
             ("[]".into(), "it is not a JSON object"),
@@ -266,6 +484,7 @@ mod tests {
             name: "@acme/weather".into(),
             address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
             hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            versions: vec![],
         };
         let reaches = |hosts: &[&str]| hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>();
         assert_eq!(unlisted(&reaches(&["api.x.example"]), &listing(&["API.x.example"])), vec!["api.x.example"]);

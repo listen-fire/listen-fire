@@ -14,7 +14,7 @@ import { after, before, test } from 'node:test';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
 import { lf as lfNow, lfCommand } from './example';
-import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
+import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -54,7 +54,7 @@ interface Project {
 async function added(fake: FakeRegistry): Promise<Project> {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-install-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
-  for (const name of ['@lf/airtable', '@lf/bravo', '@lf/charlie']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
+  for (const name of ['@lf/airtable', '@lf/bravo', '@lf/charlie']) list.follow(name, fake, ['api.airtable.com']);
   const project = { dir: join(parent, 'proj'), fake, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
   const run = await lf(project.dir, ['add', '@lf/airtable', '--yes'], { env: project.env }).done;
   assert.equal(run.code, 0, run.out);

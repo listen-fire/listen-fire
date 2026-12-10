@@ -66,6 +66,7 @@ async function fresh(options: Parameters<typeof startFakeRegistry>[0] = {}): Pro
   const list = await startFakeModulesList();
   opened.push(list);
   list.put('@lf/pipedrive', entryFor(fake, '@lf/pipedrive', ['api.pipedrive.com']));
+  list.listVersion('@lf/pipedrive', '0.14.0', readFileSync(WASM));
   const port = fake.address.split(':')[1] ?? '';
   const variable = `LF_REGISTRY_TOKEN_127_0_0_1___${port}`;
   const env = {

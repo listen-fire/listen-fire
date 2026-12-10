@@ -4,7 +4,7 @@
 // fresh project, list, registry and download cache. Nothing reaches the network.
 
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import { lf as lfNow } from './example';
-import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
+import { checksumOf, entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -20,6 +20,9 @@ const NAME = '@acme/weather';
 const REPOSITORY = 'listen-fire/modules/weather';
 const HOST = 'api.weather.example';
 const WASM = Buffer.from('\0asm weather component bytes');
+const REPLACED = Buffer.from('\0asm weather component bytes, replaced after review');
+const OTHER = '@acme/other';
+const OTHER_REPOSITORY = 'acme/other';
 
 function weather(version: string, fields: Record<string, unknown> = {}): PushedEntry {
   return { manifest: { name: NAME, version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [HOST], ...fields }, wasm: WASM };
@@ -47,12 +50,31 @@ async function world(): Promise<World> {
   return { dir: join(parent, 'proj'), env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') }, list, registry };
 }
 
+/** Pushes weather `version` to the registry and lists it with its file's checksum. */
+function release(at: World, version: string, fields: Record<string, unknown> = {}): void {
+  const entry = weather(version, fields);
+  at.registry.push(REPOSITORY, version, entry);
+  at.list.listVersion(NAME, version, entry.wasm ?? Buffer.alloc(0));
+}
+
 /** `world()`, with weather 1.0.0 in the registry and listed with the one host it reaches. */
 async function listed(): Promise<World> {
   const at = await world();
-  at.registry.push(REPOSITORY, '1.0.0', weather('1.0.0'));
   at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  release(at, '1.0.0');
   return at;
+}
+
+/** @acme/other `version` in the registry, which is in no list: it is added by its address. */
+function pushOther(at: World, version: string): void {
+  at.registry.push(OTHER_REPOSITORY, version, { manifest: { name: OTHER, version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [HOST] }, wasm: WASM });
+}
+
+/** Every file under `lf-modules/` with its bytes, and `lf.lock`'s text: what a refused command must leave as it was. */
+function projectFiles(dir: string): Record<string, string> {
+  const modules = join(dir, 'lf-modules');
+  const files = readdirSync(modules, { recursive: true, encoding: 'utf8' }).filter((path) => statSync(join(modules, path)).isFile());
+  return Object.fromEntries([['lf.lock', readFileSync(join(dir, 'lf.lock'), 'utf8')], ...files.map((path) => [path, readFileSync(join(modules, path)).toString('base64')])]);
 }
 
 async function run(at: { dir: string; env: Record<string, string> }, ...args: string[]): Promise<{ code: number; out: string }> {
@@ -97,8 +119,8 @@ test('a name that is not listed says both ways on', async () => {
 
 test('a version that reaches an unlisted host is refused, with and without --yes', async () => {
   const at = await world();
-  at.registry.push(REPOSITORY, '1.0.0', weather('1.0.0', { reaches: [HOST, 'stats.acme.example'] }));
   at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  release(at, '1.0.0', { reaches: [HOST, 'stats.acme.example'] });
   const message = `${NAME} 1.0.0 may send requests to hosts its entry in the modules list does not allow: stats.acme.example. The entry allows: ${HOST}. Nothing was added. Add a version that fits, or ask the module's author to get the entry changed. (MODULE_HOST_NOT_LISTED)`;
   for (const args of [['add', NAME, '--yes'], ['add', NAME]]) {
     const refused = await run(at, ...args);
@@ -112,8 +134,8 @@ test('a version that reaches an unlisted host is refused, with and without --yes
 
 test('a host listed in another case is not that host', async () => {
   const at = await world();
-  at.registry.push(REPOSITORY, '1.0.0', weather('1.0.0'));
   at.list.put(NAME, entryFor(at.registry, NAME, ['API.weather.example']));
+  release(at, '1.0.0');
   const refused = await run(at, 'add', NAME, '--yes');
   assert.equal(refused.code, 1, refused.out);
   assert.ok(refused.out.includes(`does not allow: ${HOST}. The entry allows: API.weather.example.`), refused.out);
@@ -123,7 +145,7 @@ test('a host listed in another case is not that host', async () => {
 
 test('an older version that fits can still be added by its number', async () => {
   const at = await listed();
-  at.registry.push(REPOSITORY, '2.0.0', weather('2.0.0', { reaches: [HOST, 'stats.acme.example'] }));
+  release(at, '2.0.0', { reaches: [HOST, 'stats.acme.example'] });
   const newest = await run(at, 'add', NAME, '--yes');
   assert.equal(newest.code, 1, newest.out);
   assert.ok(newest.out.includes(`${NAME} 2.0.0 may send requests to hosts its entry in the modules list does not allow: stats.acme.example.`), newest.out);
@@ -232,12 +254,12 @@ test('a module that calls itself @lf/ can be added by its address', async () => 
 });
 
 // `run` is not part of this proof: the module here is a few bytes, not a component that can start.
-// registry_airtable.test.ts runs a real one with its modules list closed.
-test('install, update, check and run work with the list down', async () => {
+// registry_airtable.test.ts runs a real one with its modules list closed. `update` of a module added
+// by name reads the list, so it has its own test below.
+test('install and check work with the list down', async () => {
   const at = await listed();
   const added = await run(at, 'add', NAME, '--yes');
   assert.equal(added.code, 0, added.out);
-  at.registry.push(REPOSITORY, '1.0.1', weather('1.0.1'));
   await at.list.close();
   const asked = at.list.requests.length;
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-modules-list-checkout-')), 'proj');
@@ -247,10 +269,144 @@ test('install, update, check and run work with the list down', async () => {
   const installed = await run(clean, 'install', '--frozen');
   assert.equal(installed.code, 0, installed.out);
   assert.deepEqual(readFileSync(join(dir, 'lf-modules', NAME, 'module.wasm')), WASM);
-  const updated = await run(clean, 'update');
-  assert.equal(updated.code, 0, updated.out);
-  assert.match(updated.out, /^@acme\/weather: 1\.0\.0 to 1\.0\.1$/m);
   const checked = await run(clean, 'check');
   assert.equal(checked.code, 0, checked.out);
   assert.equal(at.list.requests.length, asked, 'the list was asked nothing more');
+});
+
+test('add offers only listed versions', async () => {
+  const at = await world();
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  release(at, '1.0.0');
+  release(at, '1.1.0');
+  at.registry.push(REPOSITORY, '1.2.0', weather('1.2.0'));
+  const added = await run(at, 'add', NAME, '--yes');
+  assert.equal(added.code, 0, added.out);
+  assert.equal(lockOf(at.dir).modules[NAME]?.version, '1.1.0');
+  assert.ok(!at.registry.requests.some((r) => r.path.includes('/tags/list')), 'the registry was not asked for its versions');
+});
+
+test('a version the list does not hold cannot be added by its number', async () => {
+  const at = await world();
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  release(at, '1.0.0');
+  release(at, '1.1.0');
+  at.registry.push(REPOSITORY, '1.2.0', weather('1.2.0'));
+  for (const asked of ['1.2.0', '1.2', '2']) {
+    const refused = await run(at, 'add', `${NAME}@${asked}`, '--yes');
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(
+      refused.out.includes(
+        `${NAME} has no version matching ${asked} in the modules list. The list holds 1.0.0 and 1.1.0. A version is listed once its author's pull request to the list is merged. Nothing was added. (MODULE_VERSION_NOT_LISTED)`,
+      ),
+      refused.out,
+    );
+    nothingAdded(at.dir);
+  }
+  assert.deepEqual(at.registry.requests, [], 'the registry was asked nothing');
+});
+
+test('a file replaced after it was listed is refused', async () => {
+  const at = await listed();
+  pushOther(at, '1.0.0');
+  assert.equal((await run(at, 'add', `${at.registry.address}/${OTHER_REPOSITORY}`, '--yes')).code, 0);
+  const before = projectFiles(at.dir);
+  at.registry.push(REPOSITORY, '1.0.0', { ...weather('1.0.0'), wasm: REPLACED });
+  const message = `The registry's file for ${NAME} 1.0.0 has the checksum ${checksumOf(REPLACED)}, but the modules list records ${checksumOf(WASM)} for that version. The file was changed after it was listed, so nothing was added. (MODULE_CHECKSUM_NOT_LISTED)`;
+  for (const args of [['add', NAME, '--yes'], ['add', NAME]]) {
+    const refused = await run(at, ...args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(refused.out.includes(message), refused.out);
+    assert.ok(!refused.out.includes('It runs inside listen-fire'), 'nothing is shown for a yes');
+    assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
+  }
+  assert.ok(!at.registry.requests.some((r) => r.path.includes(checksumOf(REPLACED))), 'the replaced file was not fetched');
+});
+
+test('update takes the newest listed version and refuses a replaced file', async () => {
+  const at = await listed();
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  release(at, '1.1.0');
+  at.registry.push(REPOSITORY, '1.2.0', weather('1.2.0'));
+  const updated = await run(at, 'update');
+  assert.equal(updated.code, 0, updated.out);
+  assert.match(updated.out, /^@acme\/weather: 1\.0\.0 to 1\.1\.0$/m);
+  assert.equal(lockOf(at.dir).modules[NAME]?.listed, true);
+  assert.ok(!at.registry.requests.some((r) => r.path.includes('/tags/list')), 'the registry was not asked for its versions');
+  release(at, '1.3.0');
+  at.registry.push(REPOSITORY, '1.3.0', { ...weather('1.3.0'), wasm: REPLACED });
+  const before = projectFiles(at.dir);
+  const refused = await run(at, 'update');
+  assert.equal(refused.code, 1, refused.out);
+  assert.ok(
+    refused.out.includes(
+      `The registry's file for ${NAME} 1.3.0 has the checksum ${checksumOf(REPLACED)}, but the modules list records ${checksumOf(WASM)} for that version. The file was changed after it was listed, so ${NAME} was not updated. (MODULE_CHECKSUM_NOT_LISTED)`,
+    ),
+    refused.out,
+  );
+  assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
+});
+
+test('update of a listed module with the list down changes nothing and says why', async () => {
+  const at = await listed();
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  pushOther(at, '1.0.0');
+  assert.equal((await run(at, 'add', `${at.registry.address}/${OTHER_REPOSITORY}`, '--yes')).code, 0);
+  release(at, '1.0.1');
+  pushOther(at, '1.0.1');
+  await at.list.close();
+  const updated = await run(at, 'update');
+  assert.equal(updated.code, 1, updated.out);
+  assert.ok(
+    updated.out.includes(`The modules list could not be read at ${at.list.base}/${NAME}.json: `) &&
+      updated.out.includes(`. ${NAME} was not updated. The project keeps running 1.0.0. (MODULES_LIST_UNREACHABLE)`),
+    updated.out,
+  );
+  assert.match(updated.out, /^@acme\/other: 1\.0\.0 to 1\.0\.1$/m);
+  assert.equal(lockOf(at.dir).modules[NAME]?.version, '1.0.0');
+  assert.equal(lockOf(at.dir).modules[OTHER]?.version, '1.0.1');
+});
+
+test('update of a module whose entry is gone, or names another address, is refused, and check still passes', async () => {
+  const at = await listed();
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  release(at, '1.0.1');
+  const before = projectFiles(at.dir);
+  at.list.remove(NAME);
+  const gone = await run(at, 'update');
+  assert.equal(gone.code, 1, gone.out);
+  assert.ok(gone.out.includes(`${NAME} is no longer in the modules list (${at.list.base}/${NAME}.json). It was not updated. The project keeps running 1.0.0. (MODULE_NOT_LISTED)`), gone.out);
+  assert.deepEqual(projectFiles(at.dir), before);
+  assert.equal((await run(at, 'check')).code, 0);
+  const moved = `${at.registry.address}/acme/weather`;
+  at.list.put(NAME, { ...entryFor(at.registry, NAME, [HOST]), address: moved });
+  at.list.listVersion(NAME, '1.0.1', WASM);
+  const elsewhere = await run(at, 'update', NAME);
+  assert.equal(elsewhere.code, 1, elsewhere.out);
+  assert.ok(
+    elsewhere.out.includes(
+      `The modules list now names ${moved} for ${NAME}, but lf.lock pins it from ${at.registry.address}/${REPOSITORY}. It was not updated. To move to the new address, run listen-fire remove ${NAME}, then listen-fire add ${NAME}. (MODULE_SOURCE_DIFFERS)`,
+    ),
+    elsewhere.out,
+  );
+  assert.deepEqual(projectFiles(at.dir), before);
+  const checked = await run(at, 'check');
+  assert.equal(checked.code, 0, checked.out);
+});
+
+test('a lock file says which modules came from the list', async () => {
+  const at = await listed();
+  pushOther(at, '1.0.0');
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  assert.equal((await run(at, 'add', `${at.registry.address}/${OTHER_REPOSITORY}`, '--yes')).code, 0);
+  const lock = lockOf(at.dir);
+  assert.equal(lock.modules[NAME]?.listed, true);
+  assert.ok(lock.modules[OTHER] !== undefined && !('listed' in lock.modules[OTHER]), JSON.stringify(lock.modules[OTHER]));
+  await at.list.close();
+  const dir = join(mkdtempSync(join(tmpdir(), 'lf-modules-list-checkout-')), 'proj');
+  mkdirSync(dir, { recursive: true });
+  for (const name of ['lf.yaml', 'lf.lock', 'movements']) cpSync(join(at.dir, name), join(dir, name), { recursive: true });
+  const installed = await run({ dir, env: at.env }, 'install', '--frozen');
+  assert.equal(installed.code, 0, installed.out);
+  for (const name of [NAME, OTHER]) assert.deepEqual(readFileSync(join(dir, 'lf-modules', name, 'module.wasm')), WASM);
 });

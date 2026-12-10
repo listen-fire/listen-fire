@@ -152,13 +152,15 @@ impl Range {
 /// The newest tag, among those that are versions, that the range holds. With no range, the newest release:
 /// a prerelease is taken only when a range names it exactly.
 pub fn pick(tags: &[String], range: Option<&Range>) -> Option<Version> {
-    tags.iter()
-        .filter_map(|tag| Version::parse(tag).ok())
-        .filter(|version| match range {
-            Some(range) => range.holds(version),
-            None => version.pre.is_empty(),
-        })
-        .max()
+    tags.iter().filter_map(|tag| Version::parse(tag).ok()).filter(|version| fits(version, range)).max()
+}
+
+/// Whether `pick` may take `version` for `range`.
+pub fn fits(version: &Version, range: Option<&Range>) -> bool {
+    match range {
+        Some(range) => range.holds(version),
+        None => version.pre.is_empty(),
+    }
 }
 
 /// The range recorded when none was given: the version's compatibility key,

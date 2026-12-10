@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
 import { lf as lfNow } from './example';
-import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
+import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -50,7 +50,7 @@ interface Project {
 function project(fake: FakeRegistry): Project {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-update-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
-  for (const name of ['@lf/airtable', '@lf/other', '@lf/nonesuch']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
+  for (const name of ['@lf/airtable', '@lf/other', '@lf/nonesuch']) list.follow(name, fake, ['api.airtable.com']);
   return { dir: join(parent, 'proj'), fake, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
 }
 
@@ -134,7 +134,7 @@ test('update with nothing newer says so', async () => {
   assert.equal(lockText(at.dir), before);
 });
 
-test('update of a version the registry no longer lists says what it holds and leaves the module', async () => {
+test('update of a version the modules list no longer holds says what it holds and leaves the module', async () => {
   const fake = await registry();
   const at = await added(fake, '0.14.3');
   const lock = lockOf(at.dir);
@@ -147,7 +147,7 @@ test('update of a version the registry no longer lists says what it holds and le
   const files = fileRequests(fake).length;
   const run = await update(at);
   assert.equal(run.code, 0, run.out);
-  assert.match(run.out, /^@lf\/airtable: 0\.14\.5, and the registry's newest in 0\.14 is 0\.14\.3\. Left as it is\.$/m);
+  assert.match(run.out, /^@lf\/airtable: 0\.14\.5, and the modules list's newest in 0\.14 is 0\.14\.3\. Left as it is\.$/m);
   assert.doesNotMatch(run.out, /the newest in 0\.14$/m);
   assert.equal(lockText(at.dir), before);
   assert.equal(fileRequests(fake).length, files);
@@ -170,6 +170,8 @@ test('update --dry-run changes nothing', async () => {
 test('update stops at a version that reaches a new host', async () => {
   const fake = await registry();
   const at = await added(fake, '0.14.3');
+  // The list allows the new host, so what stops the update is that the version held could not reach it.
+  list.follow('@lf/airtable', fake, ['api.airtable.com', 'api2.airtable.com']);
   fake.push(REPOSITORY, '0.14.4', component('0.14.4', { reaches: ['api.airtable.com', 'api2.airtable.com'] }));
   const before = lockText(at.dir);
   const run = await update(at);
@@ -229,6 +231,7 @@ test('update of two modules where one stops moves the other and exits 1', async 
   await add(at, '@lf/other');
   fake.push(REPOSITORY, '0.14.1', component('0.14.1'));
   fake.push(OTHER_REPOSITORY, '0.3.1', component('0.3.1', { reaches: ['api.airtable.com', 'elsewhere.example.com'] }, '@lf/other'));
+  list.follow('@lf/other', fake, ['api.airtable.com', 'elsewhere.example.com']);
   const run = await update(at);
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /^@lf\/airtable: 0\.14\.0 to 0\.14\.1$/m);
