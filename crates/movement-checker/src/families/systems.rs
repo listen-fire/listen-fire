@@ -167,7 +167,11 @@ impl Checker<'_> {
             return None;
         }
         let Some(symbol) = found else {
-            if construct.connect && matches!(resolution, Resolution::Unknown) {
+            // `s = ai()` reads as a construction of a name nothing binds; the
+            // removed word is refused as it is everywhere else.
+            if !construct.connect && matches!(resolution, Resolution::Unknown) && crate::types::stdlib::builtin_under(&construct.callee).is_some_and(|b| b.name == "AI") {
+                self.report(codes::V5_SPELLING, crate::families::values::AI_REMOVED, construct.span);
+            } else if construct.connect && matches!(resolution, Resolution::Unknown) {
                 self.report_unknown_adapter(construct);
             } else {
                 self.report_resolution_failure(&construct.callee, construct.span, resolution);

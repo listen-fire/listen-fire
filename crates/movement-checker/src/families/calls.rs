@@ -727,6 +727,7 @@ impl Checker<'_> {
             }
             let head = String::from_utf16_lossy(&units[..at.end]);
             let mut bound = crate::checker::Bound::default();
+            let reported_before = self.diagnostics.len();
             let parsed = movement_parser::stmt::Parser::new(&head, slot.span.start, true).parse_nested_call_value(at.start);
             match &parsed {
                 Ok(value) => {
@@ -756,10 +757,16 @@ impl Checker<'_> {
             self.scopes.declare(scope, symbol);
             // The name holds what the call hands back, as a binding of it
             // would (`boundCallShape`), typed in the order a binding is.
+            // A call whose own check reported an error and left it no type is
+            // refused where it is: what it is handed to says nothing more.
+            let refused_here = self.diagnostics[reported_before..].iter().any(|d| d.severity.is_none());
             if let Ok(value) = &parsed
-                && let Some(types) = self.bound_types(Some(&name), value, &bound, at_call)
+                && let Some(mut types) = self.bound_types(Some(&name), value, &bound, at_call)
             {
+                types.refused |= refused_here && types.field.is_none() && types.pos.is_none();
                 self.set_types(scope, &name, types);
+            } else if refused_here {
+                self.set_types(scope, &name, crate::types::scope_env::SymbolTypes { refused: true, ..Default::default() });
             }
             let written = String::from_utf16_lossy(&units[at.start..at.end]);
             let entry = crate::slots::expression_of_slot(&ExprSlot::plain(written.clone(), span)).ok().and_then(|read| {

@@ -153,15 +153,14 @@ fn an_untyped_value_with_no_error_is_still_refused() {
     }
 }
 
-/// A call with no parentheses content bound to a name is read as a call of
-/// a movement function named `ai`, which nothing binds: one diagnostic, the
-/// unknown name's (a call written whole as its slot is read that way; inside
-/// an expression, or as a statement, it is the removed call).
+/// A call with nothing between its parentheses, bound to a name, reads as a
+/// construction of a name nothing binds, and says the removal all the same:
+/// one diagnostic, bound or not, with or without a space or a line break.
 #[test]
-fn a_call_with_no_argument_draws_one_diagnostic() {
-    let found = crm("", "  s = ai()");
-    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"], "{found:#?}");
-    removed_once(&crm("", "  s = ai() + 1"), "inside an expression");
+fn a_call_with_no_argument_draws_the_removal_once() {
+    for body in ["  s = ai()", "  s = AI()", "  s = ai(\n  )", "  s = ai() + 1", "  s = [ai()]", "  s = Text.length(ai())"] {
+        removed_once(&crm("", body), body);
+    }
 }
 
 /// `LLM_AGG`'s message prints a form: a node whose described text field is
@@ -196,4 +195,19 @@ fn a_statement_call_says_the_removal_and_the_removal_stands_at_the_call() {
         let span = found[0].span;
         assert_eq!(((span.start.line, span.start.col), (span.end.line, span.end.col)), (start, end), "{body}");
     }
+}
+
+/// A call hoisted out of an expression (`map(…)` inside a fold) whose own
+/// check refused it is refused where it is: the fold it is handed to says
+/// nothing more.
+#[test]
+fn a_hoisted_call_that_was_refused_is_not_refused_again_by_what_takes_it() {
+    for body in ["  s = Number.sum(map([t], (x) => ai(\"x\")))"] {
+        removed_once(&crm("", body), body);
+    }
+    let found = crm("", "  s = Number.sum(map(nope, (x) => x))");
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"], "{found:#?}");
+    // Two different faults are two diagnostics.
+    let found = crm("", "  s = Number.sum(map(nope, (x) => ai(\"x\")))");
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED", "MOV_V5_SPELLING"], "{found:#?}");
 }
