@@ -64,24 +64,45 @@ const refuseNode = {
   },
 };
 
-/** Bundles `entry` and writes its component to `out`; the bytes' size. */
-export async function buildComponent({ entry, out }) {
-  const { esbuild, componentize } = loadTools();
+const HOST_INTERFACE = /^(wasi|lf):/;
+
+// The component's host provides these, so they stay imports of the bundle.
+// esbuild cannot turn a `require` of an outside name into an import (the
+// published kit is CommonJS, and requires them), so a require gets a module
+// of its own inside the bundle that imports the name.
+const hostInterfaces = {
+  name: 'host-interfaces',
+  setup(build) {
+    build.onResolve({ filter: HOST_INTERFACE }, (args) =>
+      args.kind === 'require-call' ? { path: args.path, namespace: 'host-interface' } : { path: args.path, external: true },
+    );
+    build.onLoad({ filter: /.*/, namespace: 'host-interface' }, (args) => ({ contents: `export * from ${JSON.stringify(args.path)};`, loader: 'js' }));
+  },
+};
+
+/** `entry` and everything it imports, as one ES module's text. */
+export async function bundleComponent({ entry }) {
+  const { esbuild } = loadTools();
   const bundle = await esbuild.build({
     entryPoints: [entry],
     bundle: true,
     format: 'esm',
     platform: 'neutral',
     target: 'es2022',
-    external: ['wasi:*', 'lf:*'],
-    plugins: [refuseNode],
+    plugins: [hostInterfaces, refuseNode],
     write: false,
     logLevel: 'silent',
   });
+  return bundle.outputFiles[0].text;
+}
+
+/** Bundles `entry` and writes its component to `out`; the bytes' size. */
+export async function buildComponent({ entry, out }) {
+  const { componentize } = loadTools();
   const { component } = await componentize({
     witPath: path.join(kit, 'wit'),
     world: 'adapter-component',
-    jsSource: bundle.outputFiles[0].text,
+    jsSource: await bundleComponent({ entry }),
   });
   await mkdir(path.dirname(out), { recursive: true });
   // Written aside and renamed, so a host reading it never sees half a file.
