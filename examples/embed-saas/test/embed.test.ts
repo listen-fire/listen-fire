@@ -16,8 +16,12 @@ const PRELUDE = `app = connect #crm using workspace
 `;
 
 const WELCOME = `${PRELUDE}
+node Welcome: "a welcome for a new company" {
+  Line: <text> "one welcome line for the company, by name"
+}
+
 function welcome(company: <app-[:Company]->>) {
-  write app-[:Company]-> { Name: "Welcome \${company.Name}", Note: ai("One welcome line for \${company.Name}") }
+  write app-[:Company]-> { Name: "Welcome \${company.Name}", Note ?: extractOne([company.Name], Welcome)?.Line }
 }
 
 listen to app-[:Company]-> fire welcome
@@ -57,7 +61,7 @@ test('a saved movement runs when its event happens, for its own customer only', 
   assert.deepEqual(created.body.runs, [{ movement: 'welcome', outcome: { ok: true, writes: 1, spentMicrodollars: FAKE_CALL_MICRODOLLARS } }]);
   const acme = (await call('GET', '/customers/acme/companies')).body;
   assert.deepEqual(acme.map((c: { Name: string }) => c.Name), ['Vireo', 'Welcome Vireo']);
-  assert.match(acme[1].Note, /One welcome line for Vireo/);
+  assert.match(acme[1].Note, /^\(fake model\) /);
 
   // Globex saved nothing: its company fires nothing, and acme's records are not its.
   const other = await call('POST', '/customers/globex/companies', { Name: 'Initech' });
@@ -84,9 +88,17 @@ test('a run past its step limit is stopped', async () => {
 
 test("a run past its cost cap makes no further model call, and waits where it stopped", async () => {
   const spend = `${PRELUDE}
+node First: "a first line" {
+  Line: <text> "one line for the company, by name"
+}
+
+node Second: "a second line" {
+  Line: <text> "another line for the company, by name"
+}
+
 function twice(company: <app-[:Company]->>) {
-  one = ai("One line for \${company.Name}")
-  two = ai("Another line for \${company.Name}")
+  one = extractOne([company.Name], First)?.Line ?? ""
+  two = extractOne([company.Name], Second)?.Line ?? ""
   write app-[:Company]-> { Name: "\${one} \${two}" }
 }
 
