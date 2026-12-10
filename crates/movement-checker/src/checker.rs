@@ -571,7 +571,7 @@ impl<'c> Checker<'c> {
     /// The statement `fail(message)`: its message is held to text as the
     /// expression `fail`'s is (`stdlib::FAIL`'s parameter): a value of
     /// another type is refused once, with the call that writes it as text
-    /// (`typed_spelling::not_text`), and a JSON value by the opaque value
+    /// (`typed_spelling::not_taken`), and a JSON value by the opaque value
     /// rule. The statement's slot is the message alone, so the fix's edits
     /// go either side of it.
     fn check_fail_statement(&mut self, statement: &movement_parser::ast::ErrorStatement, scope: ScopeId) {
@@ -597,8 +597,8 @@ impl<'c> Checker<'c> {
         let quoted = movement_parser::expr::parse_expression(raw).is_ok_and(|tree| !crate::families::typed_spelling::calls_retired(&tree));
         let whole = |before: &str, after: &str| quoted.then(|| format!("{callee}({before}{raw}{after})"));
         let param = crate::families::members::free_param(raw, &|name| self.binds(scope, name));
-        let taken = crate::families::typed_spelling::Taken { callee: &callee, argument: None, joined_by, param };
-        let (said, fix) = crate::families::typed_spelling::not_text(&taken, &one, &whole);
+        let taken = crate::families::typed_spelling::Taken { callee: &callee, takes: "text", argument: None, joined_by, param, row: None };
+        let (said, fix) = crate::families::typed_spelling::not_taken(&taken, &one, &whole);
         let at = |loc: movement_parser::ast::Loc| Span { start: loc, end: loc };
         let fix = fix.map(|(before, after, safe)| {
             let edits = serde_json::json!([{ "span": at(message.span.start), "text": before }, { "span": at(message.span.end), "text": after }]);

@@ -611,6 +611,14 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         let arg = &arg.value;
         let (one, taken) = match p.respelled {
             Respelled::No | Respelled::List | Respelled::Retired => continue,
+            Respelled::Takes => {
+                let one = one_of(arg, kind_of);
+                if let Some(row) = takes_rewrite(function, index, &one) {
+                    let call = TakesCall { src, at: *at, callee: callee.at(), args, index, quoted, callee_said: &callee_said, where_: walk.and_then(|scope| scope.where_) };
+                    found.push(taken_value(function, row, &one, &call));
+                }
+                continue;
+            }
             Respelled::Converted => {
                 let one = one_of(arg, kind_of);
                 if let Some(conversion) = converted(function, index, &one) {
@@ -626,9 +634,9 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
                 }
                 continue;
             }
-            Respelled::NotText { joined_by } => (one_of(arg, kind_of), Taken { callee: &callee_said, argument: None, joined_by, param }),
+            Respelled::NotText { joined_by } => (one_of(arg, kind_of), Taken { callee: &callee_said, takes: "text", argument: None, joined_by, param, row: None }),
             Respelled::TextPart { joined_by } => match read(arg, Reading::TextPart, kind_of) {
-                Some(ValueKind::One(one)) => (one, Taken { callee: &callee_said, argument: Some(index + 1), joined_by, param }),
+                Some(ValueKind::One(one)) => (one, Taken { callee: &callee_said, takes: "text", argument: Some(index + 1), joined_by, param, row: None }),
                 _ => continue,
             },
         };
@@ -645,7 +653,7 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
             let (b, a) = wrap(before, after)?;
             quoted.then(|| edited(src, *at, &[(b.0, &b.1), (a.0, &a.1)]))
         };
-        let (mut message, fix) = not_text(&taken, &one, &whole);
+        let (mut message, fix) = not_taken(&taken, &one, &whole);
         let fix = fix.and_then(|(before, after, mut safe)| {
             let (b, a) = wrap(&before, &after)?;
             // A part of a text is the one argument a module can be handed
@@ -810,6 +818,90 @@ pub fn converted(function: &crate::types::stdlib::Builtin, index: usize, one: &O
     Some((to, said))
 }
 
+/// `one` handed to a parameter that takes one date or one date and time
+/// (`Respelled::Takes`): the function's row of what it writes for a value
+/// of that type, the one test the argument check and the typed rewrite
+/// read, so the call draws one diagnostic. `None` where it takes the value,
+/// or nothing more is said than the ordinary mismatch (a number, a list).
+pub fn takes_rewrite(function: &crate::types::stdlib::Builtin, index: usize, one: &OneValue) -> Option<&'static movement_parser::surface::table::Takes> {
+    let param = function.param_at(index)?;
+    let OneValue::Of { of, .. } = *one else { return None };
+    if param.ty.one() == Some(of) {
+        return None;
+    }
+    movement_parser::surface::table::takes_row(function.name, of)
+}
+
+/// A call whose argument at `index` is handed to a parameter that takes a
+/// date or a date and time, as written.
+struct TakesCall<'c> {
+    src: &'c Utf16,
+    at: At,
+    callee: At,
+    args: &'c [movement_parser::tree::CallArg],
+    index: usize,
+    /// Every argument can be quoted: the call is printed whole.
+    quoted: bool,
+    callee_said: &'c str,
+    /// The WHERE the call is written in, inside walk brackets.
+    where_: Option<At>,
+}
+
+/// The refusal of a value handed to a parameter that takes a date, or a date
+/// and time, and its fix: the edits around the argument (never of its text)
+/// and the callee renamed where another function answers what the old call
+/// did (`Date.format` of a date and time is `DateTime.format`). Asked where
+/// the old call answered otherwise for a value the type allows
+/// (`Keeps::Never`), and where the fix changes whether a WHERE is handed to
+/// the module (`changes_pushdown`). The message is `not_taken`'s.
+fn taken_value(function: &crate::types::stdlib::Builtin, row: &movement_parser::surface::table::Takes, one: &OneValue, call: &TakesCall<'_>) -> TypedSpelling {
+    let (src, at) = (call.src, call.at);
+    let arg = &call.args[call.index].value;
+    let param = function.param_at(call.index).expect("a parameter that takes");
+    // `Date.daysBetween` takes a date in each of its arguments, so which one is said.
+    let several = function.params.iter().filter(|p| p.respelled == crate::types::stdlib::Respelled::Takes).count() > 1;
+    let taken = Taken {
+        callee: call.callee_said,
+        takes: crate::types::stdlib::describe_param_type(param.ty),
+        argument: several.then_some(call.index + 1),
+        joined_by: "",
+        param: None,
+        row: Some(row),
+    };
+    let start = argument_start(src, (call.callee, at), call.args, call.index);
+    let rename = row.callee.map(|callee| (call.callee, movement_parser::surface::table::spell(callee)));
+    let wrap = |before: &str, after: &str| {
+        let start = start?;
+        let end = arg.at().end;
+        Some(((At { start, end: start }, before.to_string()), (At { start: end, end }, after.to_string())))
+    };
+    let edits = |before: &str, after: &str| -> Option<Vec<(At, String)>> {
+        let mut edits: Vec<(At, String)> = rename.iter().cloned().collect();
+        if !(before.is_empty() && after.is_empty()) {
+            let (b, a) = wrap(before, after)?;
+            edits.extend([b, a]);
+        }
+        Some(edits)
+    };
+    let whole = |before: &str, after: &str| {
+        let edits = edits(before, after)?;
+        call.quoted.then(|| edited(src, at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()))
+    };
+    let (mut message, fix) = not_taken(&taken, one, &whole);
+    let fix = fix.and_then(|(before, after, mut safe)| {
+        let edits = edits(&before, &after)?;
+        let as_edits: Vec<(At, &str)> = edits.iter().map(|(at, text)| (*at, text.as_str())).collect();
+        if safe && changes_pushdown(src, call.where_, &as_edits) {
+            message.push_str("; inside walk brackets the old call could be run by the module itself, which may read it otherwise, so `listen-fire upgrade --all` applies it");
+            safe = false;
+        }
+        let mut edits = edits.into_iter();
+        let (at, text) = edits.next()?;
+        Some(TypedFix { at, text, also: edits.map(|(at, text)| movement_parser::surface::Edit { at, text }).collect(), safe })
+    });
+    TypedSpelling { found: Found::Misuse, at, message, fix, replaces_arity_of: None }
+}
+
 /// What a function that reads a value as `to` says of one of another type
 /// (`converted`): the value itself where it is already `to`, its fix the
 /// call removed; the call of its type's successor; or what the call did
@@ -959,30 +1051,38 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
     respell(message, Some(TypedFix { at, text, also, safe }))
 }
 
-/// A parameter that takes text, for what a message says of a value handed
-/// to it: the callee as the table spells it, the argument's position where
-/// it takes text in every argument (`Text.concat`), what a list is joined
-/// by, and the closure parameter a remedy that maps a list may take (`None`
-/// where none can be written).
+/// A parameter that takes one type, for what a message says of a value
+/// handed to it: the callee as the table spells it, what it takes ("text",
+/// "a date"), the argument's position where it takes that in every argument
+/// (`Text.concat`, `Date.daysBetween`), what a list is joined by, and the
+/// closure parameter a remedy that maps a list may take (`None` where none
+/// can be written).
 pub struct Taken<'t> {
     pub callee: &'t str,
+    pub takes: &'t str,
     pub argument: Option<usize>,
     pub joined_by: &'t str,
     pub param: Option<&'static str>,
+    /// Where it takes a date or a date and time (`Respelled::Takes`): the
+    /// row that says what a value of another type is written as. Where it
+    /// takes text, none: each type's own text says it (`table::as_text`).
+    pub row: Option<&'t movement_parser::surface::table::Takes>,
 }
 
-/// What a message says of a value handed to a parameter that takes text,
-/// and the fix where its type has a text (what goes before and after the
-/// value, and whether unasked): the same text the retired `Text.from` of it
-/// is now (`table::as_text`). `whole` writes the call with the value between
-/// two texts, `None` where it cannot be quoted. A list is joined by
-/// `taken.joined_by` (its members written as text first), a record written
-/// out with `Json.stringify`.
-pub fn not_text(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -> Option<String>) -> (String, Option<(String, String, bool)>) {
-    let (callee, joined_by) = (taken.callee, taken.joined_by);
+/// What a message says of a value handed to a parameter that takes one type,
+/// and the fix where its type has a rewrite (what goes before and after the
+/// value, and whether unasked): the text of a type for a parameter that
+/// takes text, the same text the retired `Text.from` of it is now
+/// (`table::as_text`); the function's own row for a parameter that takes a
+/// date or a date and time (`taken.row`). `whole` writes the call with the
+/// value between two texts, `None` where it cannot be quoted. A list is
+/// joined by `taken.joined_by` (its members written as text first), a record
+/// written out with `Json.stringify`.
+pub fn not_taken(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -> Option<String>) -> (String, Option<(String, String, bool)>) {
+    let (callee, joined_by, takes) = (taken.callee, taken.joined_by, taken.takes);
     let refused = match taken.argument {
-        None => format!("{callee} takes text, and this is {}", one.described()),
-        Some(n) => format!("{callee} takes text in every argument, and argument {n} is {}", one.described()),
+        None => format!("{callee} takes {takes}, and this is {}", one.described()),
+        Some(n) => format!("{callee} takes {takes} in every argument, and argument {n} is {}", one.described()),
     };
     let remedy = |what: &str, around: Option<(String, String)>| match around.and_then(|(before, after)| whole(&before, &after)) {
         Some(call) => format!("{refused}: {what} — `{call}`"),
@@ -990,12 +1090,25 @@ pub fn not_text(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) ->
     };
     match one {
         OneValue::Of { of, .. } => {
-            let successor = movement_parser::surface::table::as_text(*of);
+            let successor = taken.row.map_or_else(|| movement_parser::surface::table::as_text(*of), |row| &row.successor);
             let (before, after) = successor.now.around();
             let change = successor.keeps.change(callee, false);
-            let message = match whole(&before, &after) {
-                Some(call) => format!("{refused}: write it as text first — `{call}`"),
-                None => format!("{refused}: write it as text first, with {}", successor.now.named()),
+            // The call itself is the remedy where only its callee changes.
+            let renamed = taken.row.and_then(|row| row.callee).filter(|_| successor.now == Now::Itself);
+            let first = match taken.row {
+                None => "write it as text first".to_string(),
+                Some(_) if *of == MemberType::Text => "read it first".to_string(),
+                Some(_) => format!("write it as {takes} first"),
+            };
+            let message = match (whole(&before, &after), renamed) {
+                (Some(call), Some(_)) => format!("{refused}: write `{call}`"),
+                (None, Some(callee)) => format!("{refused}: write it with `{}`", movement_parser::surface::table::spell(callee)),
+                (Some(call), None) => format!("{refused}: {first} — `{call}`"),
+                (None, None) => {
+                    // Where the call is renamed too, the rename is said too.
+                    let and_call = taken.row.and_then(|row| row.callee).map(|callee| format!(", and call `{}`", movement_parser::surface::table::spell(callee))).unwrap_or_default();
+                    format!("{refused}: {first}, with {}{and_call}", successor.now.named())
+                }
             };
             match change {
                 Some(change) => (format!("{message}; {change}"), Some((before, after, false))),

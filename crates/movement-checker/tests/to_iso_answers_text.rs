@@ -79,18 +79,27 @@ fn a_to_iso_answer_written_to_a_date_and_time_field() {
 /// intended use, the call checks clean.
 #[test]
 fn a_to_iso_of_text_has_no_fix_and_the_intended_uses_are_clean() {
+    // `DateTime.toIso(s)` of text is refused for its argument too (`DateTime.parse(s)` is
+    // what it takes); the comparison is the other refusal.
     let found = told(&program("  if (DateTime.toIso(s) == stamp) {\n    return 2\n  }"));
-    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE", "MOV_COMPARE_TYPE_MISMATCH"], "{found:#?}");
+    let found: Vec<_> = found.into_iter().filter(|d| d.code == "MOV_COMPARE_TYPE_MISMATCH").collect();
     assert_eq!(found[0].message, "Can't compare a text to a datetime — read the text as a datetime first: `DateTime.parse(…)`");
     assert!(found[0].fix.is_none());
     for clean in [
         "  q = \"at ${DateTime.toIso(a)}\"",
         "  q = Text.concat(\"at \", DateTime.toIso(a))",
-        "  q = Date.daysBetween(DateTime.toIso(a), stamp)",
+        "  q = Date.daysBetween(Date.parse(DateTime.toIso(a)), day)",
         "  if (DateTime.toIso(a) == \"2026-03-13T04:30:00.000Z\") {\n    return 2\n  }",
     ] {
         assert_eq!(told(&program(clean)), vec![], "{clean}");
     }
+    // The text is read first, as any text handed where a date is wanted is.
+    let source = program("  q = Date.daysBetween(DateTime.toIso(a), day)");
+    let found = told(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, "Date.daysBetween takes a date in every argument, and argument 1 is text: read it first — `Date.daysBetween(Date.parse(DateTime.toIso(a)), day)`");
+    assert_eq!(applied(&source, &found[0]), program("  q = Date.daysBetween(Date.parse(DateTime.toIso(a)), day)"));
     // A plugin's argument is a warning (a tightened rule waits for its own
     // release), with no fix.
     let found = told(&program("  r = remind(DateTime.toIso(a))"));

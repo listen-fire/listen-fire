@@ -20,7 +20,6 @@ pub enum ParamType {
     Date,
     /// One date and time (`DateTime.toDate`).
     Datetime,
-    Temporal,
     File,
     List,
     /// A list whose members are numbers (`Number.sum`).
@@ -51,7 +50,6 @@ impl ParamType {
             ParamType::Boolean => "boolean",
             ParamType::Date => "date",
             ParamType::Datetime => "datetime",
-            ParamType::Temporal => "temporal",
             ParamType::File => "file",
             ParamType::List => "list",
             ParamType::Numbers => "numberList",
@@ -116,6 +114,12 @@ pub enum Respelled {
     /// The one value of a retired call that reads one (`Date.from`): the
     /// rewrite says what is true of any value it knows the type of.
     Retired,
+    /// One date, or one date and time (the parameter's type), given text or
+    /// the other of the two: the function's row of what it writes for a value
+    /// of that type (`table::takes_row`) names the rewrite, which wraps the
+    /// argument (`Date.addDays(Date.parse(t), 7)`) or renames the callee
+    /// (`DateTime.format(t, p)`).
+    Takes,
 }
 
 /// What a built-in returns: a fixed type, or one derived from its arguments.
@@ -241,6 +245,11 @@ const fn text_not_list(name: &'static str) -> Param {
 const fn converted(name: &'static str, ty: ParamType) -> Param {
     Param { name, ty, arity: Arity::One, respelled: Respelled::Converted }
 }
+/// A date or a date and time, any other written as one
+/// (`Respelled::Takes`).
+const fn taking(name: &'static str, ty: ParamType) -> Param {
+    Param { name, ty, arity: Arity::One, respelled: Respelled::Takes }
+}
 /// Text, any other value respelled as text (`Respelled::NotText`).
 const fn text_only(name: &'static str, joined_by: &'static str) -> Param {
     Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::NotText { joined_by } }
@@ -329,14 +338,14 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("CURRENCY.GET_CODE_FROM_FIGURE", [p("figure", T::Text)], R::MaybeAbsentText, "the ISO currency code in a money figure — CURRENCY.GET_CODE_FROM_FIGURE(\"£1.2m\") is \"GBP\"; text naming no currency is absent", family),
     b!("CURRENCY.FORMAT_FIGURE", [p("number", T::Number), p("code", T::Text)], R::MaybeAbsentText, "a number as a money figure — the inverse of GET_NUMBER_FROM_FIGURE — CURRENCY.FORMAT_FIGURE(1200000, \"EUR\") is \"€1.2M\"; a code with no symbol prints after the amount (\"1.2M CHF\"); an empty or unknown code prints the bare number", family),
     b!("DATE.PARSE", [converted("text", T::Text)], R::MaybeAbsentDate, "a written date as an ISO date — DATE.PARSE(\"12 March 2026\") is \"2026-03-12\"; unreadable text is absent", family, converts_to: Date),
-    b!("DATE.ADD_DAYS", [p("date", T::Temporal), p("days", T::Number)], R::Date, "a date shifted by whole days — DATE.ADD_DAYS(\"2026-03-12\", 7) is \"2026-03-19\"", family),
-    b!("DATE.DAYS_BETWEEN", [p("from", T::Temporal), p("to", T::Temporal)], R::Number, "the whole calendar days from one date to another — DATE.DAYS_BETWEEN(\"2026-03-12\", \"2026-03-26\") is 14, and negative when `to` is the earlier; each counts as the calendar date written at its start, any time of day and offset dropped, as DATE.ADD_DAYS reads it; absent when either is absent or is text that reads as no date", family),
-    b!("DATE.FORMAT", [p("value", T::Temporal), p("pattern", T::Text)], R::Text, "a date written out — DATE.FORMAT(\"2026-08-31\", \"MMMM D, YYYY\") is \"August 31, 2026\". Tokens: YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s; anything else is printed as written", family),
-    b!("DATE.FORMAT_ISO", [p("value", T::Temporal)], R::Text, "any readable date or timestamp normalised to a full ISO 8601 UTC timestamp", family, text_of: 0),
+    b!("DATE.ADD_DAYS", [taking("date", T::Date), p("days", T::Number)], R::Date, "a date shifted by whole days — DATE.ADD_DAYS(DATE.PARSE(\"2026-03-12\"), 7) is \"2026-03-19\"", family),
+    b!("DATE.DAYS_BETWEEN", [taking("from", T::Date), taking("to", T::Date)], R::Number, "the whole calendar days from one date to another — DATE.DAYS_BETWEEN(DATE.PARSE(\"2026-03-12\"), DATE.PARSE(\"2026-03-26\")) is 14, and negative when `to` is the earlier; absent when either is absent", family),
+    b!("DATE.FORMAT", [taking("value", T::Date), p("pattern", T::Text)], R::Text, "a date written out — DATE.FORMAT(DATE.PARSE(\"2026-08-31\"), \"MMMM D, YYYY\") is \"August 31, 2026\". Tokens: YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s; anything else is printed as written", family),
+    b!("DATE.FORMAT_ISO", [taking("value", T::Datetime)], R::Text, "a date and time written as a full ISO 8601 UTC timestamp", family, text_of: 0),
     b!("DATE.TODAY", [p("zone", T::Text)], R::Date, "the calendar date it is right now in a place — DATE.TODAY(\"Europe/Berlin\") is \"2026-03-12\" from 00:00 to 23:59 there. The zone is written down (an IANA name like \"Europe/Berlin\", \"America/New_York\", \"UTC\")", family, effects: CLOCK),
     b!("DATE.EARLIEST", [p("list", T::Dates)], R::MaybeAbsentDate, "the earliest of a list of dates, as it was held; an absent member is skipped, and an empty list is absent", family),
     b!("DATE.LATEST", [p("list", T::Dates)], R::MaybeAbsentDate, "the latest of a list of dates, as it was held; an absent member is skipped, and an empty list is absent", family),
-    b!("DATETIME.AT", [p("date", T::Temporal), p("time", T::Text), p("zone", T::Text)], R::Datetime, "the instant a wall-clock time on a date names in a place — DATETIME.AT(\"2026-06-15\", \"07:00\", \"Europe/Berlin\") is 05:00 UTC. Move days with DATE.ADD_DAYS on the date and anchor each end separately, and a daylight-saving change takes care of itself", family),
+    b!("DATETIME.AT", [taking("date", T::Date), p("time", T::Text), p("zone", T::Text)], R::Datetime, "the instant a wall-clock time on a date names in a place — DATETIME.AT(DATE.PARSE(\"2026-06-15\"), \"07:00\", \"Europe/Berlin\") is 05:00 UTC. Move days with DATE.ADD_DAYS on the date and anchor each end separately, and a daylight-saving change takes care of itself", family),
     b!("DATETIME.EARLIEST", [p("list", T::Datetimes)], R::MaybeAbsentDatetime, "the earliest of a list of date and times, as it was held; an absent member is skipped, and an empty list is absent", family),
     b!("DATETIME.LATEST", [p("list", T::Datetimes)], R::MaybeAbsentDatetime, "the latest of a list of date and times, as it was held; an absent member is skipped, and an empty list is absent", family),
     b!("DATE.SORT", [p("list", T::Dates), opt("order", T::Text)], R::Derived, "a list of dates in order, earliest first, or latest first with { order: \"desc\" }; an absent member, or one that reads as no date, goes last. By a function key, the members in the order of the dates it answers", family),
@@ -465,13 +474,13 @@ impl ParamType {
             T::Dates => Some(movement_parser::surface::table::MemberType::Date),
             T::Datetimes => Some(movement_parser::surface::table::MemberType::Datetime),
             T::Texts => Some(movement_parser::surface::table::MemberType::Text),
-            T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::Temporal | T::File | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
+            T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::File | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
         }
     }
 }
 
 pub fn reads_as_value(param: ParamType) -> bool {
-    matches!(param, T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::Temporal | T::File | T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts)
+    matches!(param, T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::File | T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts)
 }
 
 /// `paramAccepts`: whether a value of `ty` is one `param` takes.
@@ -481,11 +490,11 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::Absent | Ty::Never => true,
         Ty::Union(members) => members.iter().all(|m| param_accepts(param, m)),
         Ty::Branded { of, .. } => param_accepts(param, of),
-        Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => matches!(param, T::Scalar | T::Text | T::Temporal),
+        Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => matches!(param, T::Scalar | T::Text),
         Ty::Number => matches!(param, T::Scalar | T::Number),
         Ty::Boolean => matches!(param, T::Scalar | T::Boolean),
-        Ty::Date => matches!(param, T::Scalar | T::Temporal | T::Date),
-        Ty::Datetime => matches!(param, T::Scalar | T::Temporal | T::Datetime),
+        Ty::Date => matches!(param, T::Scalar | T::Date),
+        Ty::Datetime => matches!(param, T::Scalar | T::Datetime),
         Ty::File => param == T::File,
         // A list of numbers is a list here: its members are the member rule's
         // (families::calls `check_member_type`).
@@ -504,7 +513,6 @@ pub fn describe_param_type(param: ParamType) -> &'static str {
         T::Boolean => "a boolean",
         T::Date => "a date",
         T::Datetime => "a date and time",
-        T::Temporal => "a date, a datetime, or text that reads as one",
         T::File => "a file",
         T::List => "a list",
         T::Numbers => "a list of numbers",
@@ -533,9 +541,11 @@ fn absence_of(name: &str) -> Option<Absence> {
     let (absent_in, read_as_day): (&'static [usize], &'static [usize]) = match name {
         "TRIM" | "LOWER" | "UPPER" | "TOSTRING" | "TEXT.SLUG" | "TEXT.PAIRS" => (&[0], &[]),
         "NUMBER.TO_TEXT" | "BOOLEAN.TO_TEXT" | "DATETIME.TO_DATE" | "DATETIME.FORMAT" => (&[0], &[]),
-        "DATE" | "DATETIME" | "DATE.FORMAT_ISO" | "DATE.ADD_DAYS" | "DATE.FORMAT" => (&[0], &[0]),
-        "DATE.DAYS_BETWEEN" => (&[0, 1], &[0, 1]),
-        // An unreadable day fails the run here rather than answering nothing.
+        // The retired readers of any plain value: text that reads as no date answers nothing.
+        "DATE" | "DATETIME" => (&[0], &[0]),
+        // A date or a date and time is always a day; text is read by `Date.parse` or `DateTime.parse` first.
+        "DATE.FORMAT_ISO" | "DATE.ADD_DAYS" | "DATE.FORMAT" => (&[0], &[]),
+        "DATE.DAYS_BETWEEN" => (&[0, 1], &[]),
         "DATETIME.AT" => (&[0, 1, 2], &[]),
         _ => return None,
     };

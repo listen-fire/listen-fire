@@ -508,6 +508,50 @@ pub fn as_text(of: MemberType) -> &'static Successor {
     TEXT_FROM.successor(of).expect("a text for one value of each type")
 }
 
+/// What a function that takes one date, or one date and time, writes for a
+/// value of another type: the argument wrapped in the function that reads
+/// it as the type taken (`now`), and the call renamed where another
+/// function answers what the old call did with it (`Date.format` of a date
+/// and time is `DateTime.format`). One row per function and type given: the
+/// old call answered each alike for text that is a date written at its
+/// start, unlike a date and time (the UTC day is not the written day).
+#[derive(Debug)]
+pub struct Takes {
+    /// The function's canonical name (`DATE.ADD_DAYS`).
+    pub function: &'static str,
+    /// The callee written in place of the function's own.
+    pub callee: Option<&'static str>,
+    /// How the argument is written (`now`) and whether the old call
+    /// answered alike (`keeps`) for a value of the type `members`.
+    pub successor: Successor,
+}
+
+const DAY_WRITTEN: &str = "read the date written at its start, where `DateTime.toDate` takes the date in UTC";
+const DAY_UNREAD: &str = "failed the run for text that reads as no date, where `Date.parse` makes the answer absent";
+
+const fn takes(function: &'static str, members: MemberType, callee: Option<&'static str>, now: Now, keeps: Keeps) -> Takes {
+    Takes { function, callee, successor: Successor { members, now, keeps } }
+}
+
+const TAKES: &[Takes] = &[
+    takes("DATE.ADD_DAYS", MemberType::Text, None, Now::Function("DATE.PARSE"), Keeps::Always),
+    takes("DATE.ADD_DAYS", MemberType::Datetime, None, Now::Function("DATETIME.TO_DATE"), Keeps::Never { did: DAY_WRITTEN }),
+    takes("DATE.DAYS_BETWEEN", MemberType::Text, None, Now::Function("DATE.PARSE"), Keeps::Always),
+    takes("DATE.DAYS_BETWEEN", MemberType::Datetime, None, Now::Function("DATETIME.TO_DATE"), Keeps::Never { did: DAY_WRITTEN }),
+    takes("DATETIME.AT", MemberType::Text, None, Now::Function("DATE.PARSE"), Keeps::Never { did: DAY_UNREAD }),
+    takes("DATETIME.AT", MemberType::Datetime, None, Now::Function("DATETIME.TO_DATE"), Keeps::Never { did: DAY_WRITTEN }),
+    takes("DATE.FORMAT", MemberType::Text, Some("DATETIME.FORMAT"), Now::Function("DATETIME.PARSE"), Keeps::Always),
+    takes("DATE.FORMAT", MemberType::Datetime, Some("DATETIME.FORMAT"), Now::Itself, Keeps::Always),
+    takes("DATE.FORMAT_ISO", MemberType::Text, None, Now::Function("DATETIME.PARSE"), Keeps::Always),
+    takes("DATE.FORMAT_ISO", MemberType::Date, None, Now::FunctionThen("DATETIME.AT", "\"00:00\", \"UTC\""), Keeps::Always),
+];
+
+/// The row of `function` (a canonical name, in any letter case) for a value
+/// of the type `given`.
+pub fn takes_row(function: &str, given: MemberType) -> Option<&'static Takes> {
+    TAKES.iter().find(|row| row.function.eq_ignore_ascii_case(function) && row.successor.members == given)
+}
+
 const NEVER_A_DATE: &str = "never answered a date";
 
 /// The function of the same family as `function` (a successor in

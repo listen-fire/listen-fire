@@ -392,7 +392,7 @@ crm-[s:Tasks WHERE s.`Snoozed Until` <= due]->
 
 ### Date.addDays
 
-`Date.addDays(date, days)` → `date` when `date` is a date or datetime that is there, and `date | absent` when it may be absent or is text (text that reads as no date answers absent) — a date shifted by whole days. It reads the calendar date written at the start of its argument, any time of day and offset dropped (`"2026-03-12T00:30+01:00"` is the 12th), exactly as `Date.daysBetween` does.
+`Date.addDays(date, days)` → `date`, and `date | absent` when `date` may be absent — a date shifted by whole days. It takes a date: text is read with `Date.parse` first, and a date and time is `DateTime.toDate` of it.
 
 ```
 deadline = Date.addDays(@current_date, 14)
@@ -400,7 +400,7 @@ deadline = Date.addDays(@current_date, 14)
 
 ### Date.daysBetween
 
-`Date.daysBetween(from, to)` → `number` when both arguments are dates or datetimes that are there, `number | absent` when either may be absent or is text (text that reads as no date answers absent: `Date.parse` it first and test it) — the whole calendar days from `from` to `to`, negative when `to` is the earlier. Each argument counts as the calendar date written at its start, any time of day and offset dropped (`"2026-03-12T00:30+01:00"` is the 12th), exactly as `Date.addDays` reads its date, so `Date.daysBetween(d, Date.addDays(d, n))` is `n`. Dates can't be subtracted with `-`; this is the difference.
+`Date.daysBetween(from, to)` → `number`, and `number | absent` when either may be absent — the whole calendar days from `from` to `to`, negative when `to` is the earlier, so `Date.daysBetween(d, Date.addDays(d, n))` is `n`. It takes two dates: text is read with `Date.parse` first (text that reads as no date is absent: test it), and a date and time is `DateTime.toDate` of it. Dates can't be subtracted with `-`; this is the difference.
 
 ```
 days   = Date.daysBetween(Date.today("Europe/London"), event)   # 14 when event is two weeks away
@@ -409,7 +409,7 @@ urgent = days < 14
 
 ### Date.format
 
-`Date.format(value, pattern)` → `text` when `value` is a date or datetime that is there, and `text | absent` when it may be absent or is text — a date written out for a person to read, from the tokens `YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s`; anything that is not a letter prints as written. The pattern is a literal, checked when you save.
+`Date.format(value, pattern)` → `text`, and `text | absent` when `value` may be absent — a date written out for a person to read, from the tokens `YYYY YY MMMM MMM MM M DD D dddd ddd HH H mm m ss s`; anything that is not a letter prints as written, and a time token prints midnight. It takes a date: a date and time is written with `DateTime.format`. The pattern is a literal, checked when you save.
 
 ```
 line = Date.format(@current_date, "MMMM D, YYYY")   # "August 31, 2026"
@@ -451,7 +451,7 @@ by_close = Date.sort(deals, (d) => d.CloseDate)
 
 ### DateTime.at
 
-`DateTime.at(date, time, zone)` → `datetime`, and `datetime | absent` when `date` may be absent (text that reads as no date fails the run) — the instant a wall-clock time on a date names in a place. `time` and `zone` are literals, checked when you save. Move days with `Date.addDays` and anchor each end of a window separately — a daylight-saving change then takes care of itself.
+`DateTime.at(date, time, zone)` → `datetime`, and `datetime | absent` when `date` may be absent — the instant a wall-clock time on a date names in a place. It takes a date: text is read with `Date.parse` first, and a date and time is `DateTime.toDate` of it. `time` and `zone` are literals, checked when you save. Move days with `Date.addDays` and anchor each end of a window separately — a daylight-saving change then takes care of itself.
 
 ```
 win_end = DateTime.at(today, "07:00", "Europe/Berlin")
@@ -459,10 +459,10 @@ win_end = DateTime.at(today, "07:00", "Europe/Berlin")
 
 ### DateTime.toIso
 
-`DateTime.toIso(value)` → `text`, and `text | absent` when `value` may be absent or is text that reads as no date — any readable date or timestamp written as a full ISO 8601 UTC timestamp. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`2026-03-05T10:00`, `2026-03-05 10:00:30+01:00`); with no offset it is UTC.
+`DateTime.toIso(value)` → `text`, and `text | absent` when `value` may be absent — a date and time written as a full ISO 8601 UTC timestamp, with milliseconds. It takes a date and time: text is read with `DateTime.parse` first, and a date is midnight UTC with `DateTime.at(d, "00:00", "UTC")`.
 
 ```
-iso = DateTime.toIso("2026-03-05 10:00:30+01:00")   # "2026-03-05T09:00:30.000Z"
+iso = DateTime.toIso(DateTime.parse("2026-03-05 10:00:30+01:00"))   # "2026-03-05T09:00:30.000Z"
 ```
 
 ### DateTime.parse

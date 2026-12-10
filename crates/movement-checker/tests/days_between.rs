@@ -22,7 +22,7 @@ fn codes(found: &[Diagnostic]) -> Vec<&str> {
 fn a_day_count_between_dates_and_datetimes_is_a_number() {
     for (from, to) in [
         ("Date.today(\"Europe/London\")", "Date.addDays(Date.today(\"Europe/London\"), 30)"),
-        ("Date.today(\"UTC\")", "i.At"),
+        ("Date.today(\"UTC\")", "DateTime.toDate(i.At)"),
     ] {
         let found = check(&format!("  days = Date.daysBetween({from}, {to})\n  return days < 14 ? \"Urgent\" : \"Normal\""));
         assert_eq!(codes(&found), Vec::<&str>::new(), "{from}, {to}: {found:?}");
@@ -30,11 +30,11 @@ fn a_day_count_between_dates_and_datetimes_is_a_number() {
 }
 
 #[test]
-fn only_a_date_a_datetime_or_text_is_a_day() {
+fn only_a_date_is_a_day() {
     for arg in ["14", "true", "[\"2026-03-12\"]"] {
         let found = check(&format!("  return Date.daysBetween({arg}, Date.today(\"UTC\")) + 1"));
         assert_eq!(codes(&found), ["MOV_BUILTIN_ARG_TYPE"], "{arg}: {found:?}");
-        assert!(found[0].message.contains("a date, a datetime, or text that reads as one"), "{}", found[0].message);
+        assert!(found[0].message.contains("takes a date, and this is"), "{}", found[0].message);
     }
 }
 
@@ -43,8 +43,8 @@ fn a_day_count_from_a_missing_date_or_from_text_may_be_missing() {
     let found = check("  event = Date.parse(i.Text)\n  days = Date.daysBetween(Date.today(\"UTC\"), event)\n  return days < 14");
     assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"], "{found:?}");
     assert!(found[0].message.contains("number | null"), "{}", found[0].message);
-    for arg in ["null", "i.Text", "\"2026-03-12\""] {
-        let found = check(&format!("  return Date.daysBetween({arg}, i.At) + 1"));
+    for arg in ["null", "Date.parse(i.Text)", "Date.parse(\"2026-03-12\")"] {
+        let found = check(&format!("  return Date.daysBetween({arg}, DateTime.toDate(i.At)) + 1"));
         assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"], "{arg}: {found:?}");
     }
 }

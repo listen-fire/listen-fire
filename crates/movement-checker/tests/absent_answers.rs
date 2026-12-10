@@ -36,12 +36,12 @@ const MAY_BE_ABSENT: &[(&str, &str)] = &[
     ("DateTime.toDate(DateTime.parse(i.Text))", "Date.today(\"UTC\")"),
     ("DateTime.parse(i.Text)", "i.At"),
     ("DateTime.at(i.Day, \"00:00\", \"UTC\")", "i.At"),
-    ("DateTime.toIso(i.Text)", "\"m\""),
+    ("DateTime.toIso(DateTime.parse(i.Text))", "\"m\""),
     ("Date.addDays(i.Day, 1)", "Date.today(\"UTC\")"),
-    ("Date.addDays(i.Text, 1)", "Date.today(\"UTC\")"),
+    ("Date.addDays(Date.parse(i.Text), 1)", "Date.today(\"UTC\")"),
     ("Date.format(i.Day, \"YYYY\")", "\"m\""),
-    ("Date.format(i.Text, \"YYYY\")", "\"m\""),
-    ("Date.daysBetween(i.Day, i.At)", "14"),
+    ("DateTime.format(DateTime.parse(i.Text), \"YYYY\")", "\"m\""),
+    ("Date.daysBetween(i.Day, DateTime.toDate(i.At))", "14"),
     ("DateTime.at(i.Day, \"07:00\", \"UTC\")", "i.At"),
 ];
 
@@ -53,8 +53,8 @@ const ALWAYS_THERE: &[(&str, &str)] = &[
     ("DateTime.toDate(i.At)", "Date.today(\"UTC\")"),
     ("DateTime.at(Date.today(\"UTC\"), \"00:00\", \"UTC\")", "i.At"),
     ("Date.addDays(Date.today(\"UTC\"), 1)", "Date.today(\"UTC\")"),
-    ("Date.format(i.At, \"YYYY\")", "\"m\""),
-    ("Date.daysBetween(Date.today(\"UTC\"), i.At)", "14"),
+    ("DateTime.format(i.At, \"YYYY\")", "\"m\""),
+    ("Date.daysBetween(Date.today(\"UTC\"), DateTime.toDate(i.At))", "14"),
     ("DateTime.at(Date.today(\"UTC\"), \"07:00\", \"UTC\")", "i.At"),
     ("Date.today(\"UTC\")", "i.At"),
 ];
