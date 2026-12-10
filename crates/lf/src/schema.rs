@@ -437,21 +437,28 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 continue;
             };
             let field_name = key(field.get("displayName"));
-            if properties.contains_key(&field_name) || write_only_properties.contains(&field_name) {
+            let description = described(field);
+            // A later field of a name already read: reads resolve to the
+            // first, and a write to the last, as the engine finds the field
+            // it writes (the last of a display name wins).
+            let repeated = properties.contains_key(&field_name) || write_only_properties.contains(&field_name);
+            if repeated {
                 if !ambiguous_properties.contains(&field_name) {
                     ambiguous_properties.push(field_name.clone());
                 }
-                notes.push(format!("{adapter_type}: '{name}' has more than one field named '{field_name}' — reads resolve to the first"));
-                continue;
-            }
-            let description = described(field);
-            if let Some(description) = &description {
+                notes.push(format!("{adapter_type}: '{name}' has more than one field named '{field_name}' — reads resolve to the first, writes to the last"));
+                writable_fields.shift_remove(&field_name);
+                required_fields.retain(|f| *f != field_name);
+                field_docs.shift_remove(&field_name);
+                field_functions.shift_remove(&field_name);
+            } else if let Some(description) = &description {
                 position_field_docs.insert(field_name.clone(), Js::str(description));
             }
-            if Js::is_true(field.get("pinned")) {
+            if Js::is_true(field.get("pinned")) && !repeated {
                 pinned_properties.push(field_name.clone());
             }
-            if Js::is_false(field.get("readable")) {
+            if repeated {
+            } else if Js::is_false(field.get("readable")) {
                 write_only_properties.push(field_name.clone());
             } else {
                 properties.insert(field_name.clone(), type_.clone());
@@ -1729,6 +1736,28 @@ mod tests {
         let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&plain))].into_iter().collect();
         let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
         assert!(schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap().get("fieldFunctions").is_none());
+    }
+
+    /// Two fields of one display name: a write is held to the last, as the
+    /// engine writes the last of a name (its type, whether required, its
+    /// functions); a read stays the first.
+    #[test]
+    fn a_write_to_a_name_two_fields_share_is_held_to_the_last() {
+        let entries = [js(r#"{"typeId":"Msg","displayName":"Message","writable":true,"readable":true}"#)];
+        let function = |name: &str| format!(r#"{{"name":"{name}","displayName":"Compose","summary":"s","params":[]}}"#);
+        let descriptor = format!(
+            r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"a","displayName":"Body","kind":"string","writable":true,"required":true,"functions":[{}]}},{{"fieldId":"b","displayName":"Body","kind":"number","writable":true,"functions":[{}]}}],"references":[]}}"#,
+            function("FIRST_ONE"),
+            function("LAST_ONE")
+        );
+        let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&descriptor))].into_iter().collect();
+        let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        let shape = schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap();
+        assert_eq!(shape.get("fieldFunctions").unwrap().to_json(), r#"{"Body":["LAST_ONE"]}"#);
+        assert_eq!(shape.get("fields").and_then(|f| f.get("Body")).unwrap().to_json(), r#""number""#);
+        assert!(shape.get("requiredFields").is_none_or(|r| !r.to_json().contains("Body")), "{}", shape.to_json());
+        let read = schema.get("positions").and_then(|p| p.get("Message")).and_then(|p| p.get("properties")).and_then(|p| p.get("Body")).unwrap();
+        assert_eq!(read.to_json(), r#""text""#);
     }
 
     #[test]
