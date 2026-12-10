@@ -1516,15 +1516,18 @@ impl Checker<'_> {
                     Some(member) => self.check_call_in_expression(expr, &member, args, at_, scope, write_field),
                     None => {
                         match object.as_ref() {
-                            MExpr::Name { name, .. } => self.check_dotted_call(&name.text, &property.text, at_.span_of(*at), scope, write_field),
+                            MExpr::Name { name, .. } => self.check_dotted_call(&name.text, (&property.text, object, args), at_, scope, at_.span_of(*at)),
                             // A call after a read (`n.Title.lower(…)`, `walk.Title.lower(…)`): the lowering takes
                             // it for a function inside the read's chain, so nothing else would refuse it.
-                            _ if !write_field => self.report(
-                                codes::FUNCTION_UNKNOWN,
-                                format!("'….{key}(…)' calls '{key}' on what a read gives, and there are no methods: a dot on a record or a walk reads a field. A function is called by its name, with the value as an argument", key = property.text),
-                                at_.span_of(*at),
-                            ),
-                            _ => {}
+                            _ => {
+                                let key = &property.text;
+                                let form = self.method_as_function(object, (key, args), at_, scope).map(|form| format!(", here `{form}`")).unwrap_or_default();
+                                self.report(
+                                    codes::FUNCTION_UNKNOWN,
+                                    format!("'….{key}(…)' calls '{key}' on what a read gives, and there are no methods: a dot on a record or a walk reads a field. A function is called by its name, with the value as an argument{form}"),
+                                    at_.span_of(*at),
+                                );
+                            }
                         }
                     }
                 },
@@ -1586,13 +1589,11 @@ impl Checker<'_> {
         matches!(self.resolve_callee(written, scope), Callee::Builtin { builtin: b } if builtin_form(b) == BuiltinForm::Extract)
     }
 
-    /// `checkDottedCall`: `o.f(…)` where `o` is a name in scope, outside a write
-    /// field. A name in scope is no package and no standard namespace, so the
-    /// call names nothing to run.
-    fn check_dotted_call(&mut self, object: &str, key: &str, span: Span, scope: ScopeId, write_field: bool) {
-        if write_field {
-            return;
-        }
+    /// `checkDottedCall`: `o.f(…)` where `o` is a name in scope. A name in
+    /// scope is no package and no standard namespace, so the call names
+    /// nothing to run.
+    fn check_dotted_call(&mut self, object: &str, call: (&str, &MExpr, &[movement_parser::tree::CallArg]), at_: TreeAt, scope: ScopeId, span: Span) {
+        let (key, object_tree, args) = call;
         // `pdf.render(t)` with no import of `@lf/pdf`: the name says which
         // import is missing.
         if matches!(self.scopes.resolve(scope, object), Resolution::Unknown) && movement_parser::catalog::packages::package_called(&self.catalog.plugins, object).is_some() {
@@ -1602,11 +1603,65 @@ impl Checker<'_> {
         if !matches!(self.scopes.resolve(scope, object), Resolution::Found(_)) {
             return;
         }
+        let function = match self.method_as_function(object_tree, (key, args), at_, scope) {
+            Some(form) => format!("Call a function by name ('{form}')"),
+            None => "Call a function by name".to_string(),
+        };
         self.report(
             codes::FUNCTION_UNKNOWN,
-            format!("'{object}.{key}(…)' runs '{key}' in '{object}', and '{key}' is no built-in — there is nothing to run there. There are no methods: a dot on a record or map reads a field, and a closure is never held under a key. Call a function by name ('{key}({object})'), or a closure kept in a variable ('g = …', then 'g()')"),
+            format!("'{object}.{key}(…)' runs '{key}' in '{object}', and '{key}' is no built-in — there is nothing to run there. There are no methods: a dot on a record or map reads a field, and a closure is never held under a key. {function}, or a closure kept in a variable ('g = …', then 'g()')"),
             span,
         );
+    }
+
+    /// A method shaped call (`n.Title.lower("a")`) written as the function
+    /// call it was meant as (`Text.lower(n.Title)`), from the program's own
+    /// text: only where the vocabulary table holds exactly one function of
+    /// that name, the call gives it no more arguments than it takes after the
+    /// value, and the value's type is one its first parameter takes and is never absent. Where
+    /// the form could not check clean there is none to offer.
+    fn method_as_function(&self, object: &MExpr, call: (&str, &[movement_parser::tree::CallArg]), at_: TreeAt, scope: ScopeId) -> Option<String> {
+        let (key, args) = call;
+        let TreeAt::Slot(slot) = at_ else { return None };
+        if args.iter().any(|a| a.name.is_some()) {
+            return None;
+        }
+        let mut forms: Vec<(&'static str, &'static str)> = movement_parser::surface::table::SPELLINGS
+            .iter()
+            .filter(|s| !s.old_only && !s.retired && s.current.rsplit('.').next() == Some(key) && s.current.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'))
+            .map(|s| (s.current, s.canonical))
+            .collect();
+        forms.sort_unstable();
+        forms.dedup();
+        let [(form, canonical)] = forms[..] else { return None };
+        let builtin = crate::types::stdlib::builtin_under(canonical)?;
+        let first = builtin.params.first()?;
+        let given = args.len() + 1;
+        let (min, max) = builtin_arity(builtin);
+        if given < min || max.is_some_and(|max| given > max) {
+            return None;
+        }
+        let lowered = movement_parser::lowering::lower_expression(object, &slot.raw).ok()?;
+        let ty = {
+            let env = self.typing_env(scope);
+            let mut typing = Typing::new(&env, slot.span);
+            let ty = typing.infer(&lowered)?;
+            // A read the value itself draws a refusal for (a walk off a record that may be absent) is no value to hand over yet.
+            if !typing.diagnostics.is_empty() {
+                return None;
+            }
+            ty
+        };
+        if !param_accepts(first.ty, &ty) || crate::types::field::is_maybe_absent(Some(&ty)) {
+            return None;
+        }
+        let units: Vec<u16> = self.written_text(slot).encode_utf16().collect();
+        let text = |at: At| units.get(at.start..at.end).map(String::from_utf16_lossy);
+        let mut given = vec![text(object.at())?];
+        for arg in args {
+            given.push(text(arg.value.at())?);
+        }
+        Some(format!("{form}({})", given.join(", ")))
     }
 
     /// `checkCallInExpression`.
