@@ -53,7 +53,8 @@ interface ListEntry {
   - Status 200: the body is the entry.
   - Status 404: the module is not in the list (`MODULE_NOT_LISTED`).
   - A redirect, any other status, no answer, or no answer in 30 seconds: the list cannot be read (`MODULES_LIST_UNREACHABLE`).
-  - A body of more than 64 KiB, a body that is not JSON, one that is not an object, a field that is missing or of the wrong kind, a `name` that is not the name asked for, an `address` that is not a registry address, or a `versions` that is not as above: the entry cannot be used (`MODULES_LIST_ENTRY_INVALID`).
+  - Status 200 with a body of more than 64 KiB, a body that is not JSON, one that is not an object, a field that is missing or of the wrong kind, a `name` that is not the name asked for, an `address` that is not a registry address, or a `versions` that is not as above: the entry cannot be used (`MODULES_LIST_ENTRY_INVALID`).
+  - An answer with any other status is read by its status, whatever the length of its body.
 - **Text from the list is escaped before a person sees it,** by the rule in [module-lock.md](module-lock.md#the-lock-file), and so is the value of the setting.
 
 ## What `add` does with an entry
@@ -64,15 +65,16 @@ For `listen-fire add @scope/name[@range]`, in this order:
 
 1. It reads the entry. Each refusal above stops `add` before any request to a registry.
 2. It picks the newest version the entry lists that the range holds. With no range, a prerelease is never picked. A prerelease is picked only when named exactly. The registry is never asked which versions exist. None fits: `MODULE_VERSION_NOT_LISTED`, which names what was asked and what the list holds.
-3. It reads the registry's entry for that version at the entry's `address`. The module's manifest must give the module the name that was asked for.
+3. It reads the registry's entry for that version at the entry's `address`. The module's manifest must give the module the name that was asked for (`MODULE_NAME_MISMATCH`). It also refuses, before any file is fetched, an entry that is unreadable, a module of a kind this release does not install, and a protocol this release does not speak. Those refusals belong to [module-lock.md](module-lock.md#how-a-host-verifies-with-no-network) and are the same for a module added by address.
 4. It compares the manifest's `reaches` with the entry's `hosts`, each item as text, byte for byte. Nothing is lowered, trimmed or expanded, so a pattern such as `*.example.com` is allowed only by the same pattern. A host the entry does not list: `MODULE_HOST_NOT_LISTED`, with or without `--yes`.
 5. It compares the registry entry's digest with the checksum the list records for that version, as text. A difference is `MODULE_CHECKSUM_NOT_LISTED`.
-6. It prints what the module may reach and asks, as `add` does for any module. Nothing is fetched until then.
-7. It writes the module and `lf.lock`, and the lock entry carries `listed: true`.
+6. It reads `lf.lock`. A module of that name already pinned from another address is `MODULE_SOURCE_DIFFERS`, and a name that would be connected as another module's is `MODULE_NAME_TAKEN` (see [Names](module-lock.md#names) and [How a host verifies](module-lock.md#how-a-host-verifies-with-no-network)). Run `remove` first for either.
+7. It prints what the module may reach and asks, as `add` does for any module. Nothing is fetched until then.
+8. It writes the module and `lf.lock`, and the lock entry carries `listed: true`.
 
 A refusal at any step places nothing and changes neither `lf.lock` nor `lf-modules/`.
 
-- **A module added by name is not replaced by adding its address.** `add <address>` refuses a module whose lock entry has `listed: true` and the same source (`MODULE_ADDED_BY_NAME`). It is removed first. Otherwise a person could take a version the list does not hold, without a word.
+- **A module added by name is not replaced by adding its address.** `add <address>` refuses a module whose lock entry has `listed: true` and the same source (`MODULE_ADDED_BY_NAME`). Run `listen-fire remove <name>` first. Otherwise a person could take a version the list does not hold, without a word.
 - **A module added by address and then by name** becomes listed, and the list's checks apply to it from then on.
 - **The output says how the module was found:** `<name> is in the modules list, published at <address>.` for a name, and `You gave its address, so it is not from the modules list.` for an address.
 
@@ -85,7 +87,7 @@ For each such module, in this order:
 1. It reads the entry for the module's name, as `add` does. A refusal stops that module, and the others go on.
 2. The entry's `address` must be the lock's `source`. If not, `MODULE_SOURCE_DIFFERS`: the list now names another address. To move to it, `remove` the module and `add` it again.
 3. It picks the newest listed version the lock's `range` holds. None: `MODULE_VERSION_NOT_LISTED`. A pick that is not newer than the pinned version leaves the module as it is.
-4. It reads the registry's entry for the pick, and then applies the entry's `hosts` (`MODULE_HOST_NOT_LISTED`), the rule that a version may not reach a host the pinned version did not (`UPDATE_NEW_HOSTS`), and the checksum (`MODULE_CHECKSUM_NOT_LISTED`), in that order.
+4. It reads the registry's entry for the pick, and makes the checks of `add` step 3 on it (`MODULE_NAME_MISMATCH`, and the refusals that module-lock.md owns). Then it applies the entry's `hosts` (`MODULE_HOST_NOT_LISTED`), the rule that a version may not reach a host the pinned version did not (`UPDATE_NEW_HOSTS`), and the checksum (`MODULE_CHECKSUM_NOT_LISTED`), in that order.
 
 - **An entry that is gone** (404) is `MODULE_NOT_LISTED`. The message says the module is no longer in the list, that it was not updated, and that the project keeps running the version it has.
 - **A list that cannot be read** is `MODULES_LIST_UNREACHABLE`, with the same words about what was not updated.
@@ -106,7 +108,7 @@ Three checks of a registry's answer hold for every module, listed or not, and ar
 
 ## Refusals
 
-Each code is stable. The text is the program's own.
+Each code is stable. The text is the program's own. The codes below are every one that `add` of a name, `add` of the address of a listed module, or `update` of a listed module raises because of the list or an entry.
 
 | code | when |
 |---|---|
@@ -115,10 +117,14 @@ Each code is stable. The text is the program's own.
 | `MODULE_NOT_LISTED` | The list has no entry for the name (`add`), or has dropped it (`update`). |
 | `MODULES_LIST_ENTRY_INVALID` | The answer is not an entry for the name asked. |
 | `MODULE_VERSION_NOT_LISTED` | The entry lists no version the range holds. |
-| `MODULE_HOST_NOT_LISTED` | The version reaches a host the entry does not list. |
-| `MODULE_CHECKSUM_NOT_LISTED` | The registry's entry for the version is not the one the list recorded. |
+| `MODULE_NAME_MISMATCH` | The registry's entry for the version holds a module with another name than the one asked for (`add` and `update`). |
+| `MODULE_HOST_NOT_LISTED` | The version reaches a host the entry does not list (`add` and `update`). |
+| `UPDATE_NEW_HOSTS` | `update` picks a version that reaches a host the pinned version did not. The person runs `add <name>@<version>`, which shows the host and asks. |
+| `MODULE_CHECKSUM_NOT_LISTED` | The registry's entry for the version is not the one the list recorded (`add` and `update`). |
 | `MODULE_ADDED_BY_NAME` | `add <address>` of a module whose lock entry has `listed: true` from that address. |
-| `MODULE_SOURCE_DIFFERS` | `update` finds the list names another address than the lock's source. |
+| `MODULE_SOURCE_DIFFERS` | `add <name>` when the project already holds that name from another address, and `update` when the entry names another address than the lock's source. |
+
+Other codes can stop the same commands, and the list does not own them. The module's own entry and file, its kind and its protocol are in [module-lock.md](module-lock.md#how-a-host-verifies-with-no-network) (`MODULE_ENTRY_UNREADABLE`, `MODULE_KIND_NOT_INSTALLABLE`, `MODULE_PROTOCOL_UNSPOKEN`), and a name another module has is there too (`MODULE_NAME_TAKEN`). Reaching a registry raises the `REGISTRY_` codes, such as `REGISTRY_NOT_FOUND` and `REGISTRY_CHECKSUM_MISMATCH`. All of these are the same for a module added by address.
 
 ## Changes
 

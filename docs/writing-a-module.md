@@ -260,7 +260,7 @@ run <id> forecast:forecast completed — 0 write(s), 0 trace entries
 
 Anyone can add your module by its address, as you just did. Few people know an address. To let them type `listen-fire add @acme/weather`, you get the module into the modules list.
 
-The list is a repository, [`listen-fire/modules`](https://github.com/listen-fire/modules). It holds no module. It holds one small file for each: where the module is published, the hosts it may send requests to, and every version you released with its checksum. `add` reads the file for the name you type, fetches the module from the address in it, and takes only a version the file lists.
+The list is a repository, [`listen-fire/modules`](https://github.com/listen-fire/modules). It holds no module. It holds one small file for each: where the module is published, the hosts it may send requests to, and every version you released with its checksum. `add` reads the file for the name you type, fetches the module from the address in it, and takes only a version the file lists, with the checksum the file records. Adding by name means typing `listen-fire add @acme/weather` rather than an address.
 
 You list the module with a pull request that adds one file, `list/@acme/weather.json`:
 
@@ -268,9 +268,13 @@ You list the module with a pull request that adds one file, `list/@acme/weather.
 {
   "name": "@acme/weather",
   "address": "ghcr.io/acme/weather",
-  "hosts": ["api.weather.example"],
+  "hosts": [
+    "api.weather.example"
+  ],
   "source": "https://github.com/acme/weather",
-  "versions": { "0.1.0": "sha256:<checksum of the release>" }
+  "versions": {
+    "0.1.0": "sha256:<checksum of the release>"
+  }
 }
 ```
 
@@ -278,9 +282,17 @@ You list the module with a pull request that adds one file, `list/@acme/weather.
 - `address` is where you published it.
 - `hosts` is the same list as `lf.reaches` in your `package.json`, spelled the same way. `add` compares them letter for letter, so `API.weather.example` does not match `api.weather.example`.
 - `source` is a link to your code, for the people who review it.
-- `versions` holds the line that `modules publish` printed.
+- `versions` holds the line that `modules publish` printed, one version on each line, the newest first.
 
-A check runs on the pull request. For each version you add, it runs `listen-fire add` against the registry, so the same refusals a person would see are the ones that fail it: the module reaches a host the file does not list, or the registry's checksum is not the one you wrote. It also fails a pull request that changes a checksum already listed, or removes a version.
+Write the file exactly as above: two spaces of indent, and the fields in this order. If a file is laid out differently, the check prints the text it expected.
+
+A check runs on the pull request, on the list's own machine. For each file the pull request touches, it:
+
+- reads the file on its own: its path, its fields, and how it is written;
+- compares it with the file before the pull request, and refuses a pull request that removes a version, changes a checksum already listed, or changes the name;
+- serves the pull request's list, and for each version you add, runs `listen-fire add @acme/weather@<version> --yes` in a new project. So the refusals a person would see are the ones that fail it: the module reaches a host the file does not list, or the registry's checksum is not the one you wrote.
+
+The check does not fail a changed address, hosts or `source`. It prints each for a reviewer to read, and adds every listed version again from the new address or against the new hosts. Its last line is `== only new versions; the program accepted each one` when the pull request only adds versions, and nothing else changed.
 
 Then reviewers read your source and the file. They look at four things:
 
@@ -305,7 +317,7 @@ next: listen-fire connect @acme/weather
 
 ### Releasing a new version
 
-Publish the new version, then open a pull request that adds one line to `versions`: `"0.1.1": "sha256:…"`. Once it is merged, `listen-fire update` takes it in every project that added the module by name. Until then those projects do not see it.
+Publish the new version, then open a pull request that adds one line at the top of `versions`, above the version before it: `"0.1.1": "sha256:…"`. Once it is merged, `listen-fire update` takes it in each project that added the module by name and whose version range admits it. Until then those projects do not see it.
 
 If the new version sends requests to a host the file does not list, the pull request must add the host too. Reviewers read that change. Even then `update` refuses the version, as it does for any module, and says to run `listen-fire add @acme/weather@<version>`, which shows the new host and asks.
 

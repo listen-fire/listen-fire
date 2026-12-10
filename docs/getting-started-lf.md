@@ -141,7 +141,7 @@ added @lf/airtable 0.14.3 in lf-modules/@lf/airtable (lf.lock pins it)
 next: listen-fire connect @lf/airtable
 ```
 
-- The modules list is a repository of one small file for each module. Its file says where the module is published, which hosts it may send requests to, and each released version with the checksum of that release. `add` of a name takes only a listed version, and refuses a module that reaches a host the file does not list. `add` of an address reads no list, and says so.
+- The modules list is a repository of one small file for each module. Its file says where the module is published, which hosts it may send requests to, and each released version with the checksum of that release. Adding a module by name means typing `listen-fire add @scope/name`. `add` then takes only a version the file lists, installs it only when its checksum is the one the file records, and refuses a module that reaches a host the file does not list. `add` of an address reads no list, and says so.
 - `add` shows what the module may reach before it fetches the file. On a terminal it asks first; `--yes` skips the question.
 - Commit `lf.lock`. It records each module's version and checksum.
 - Do not commit `lf-modules/`. It holds the files, and listen-fire lists it in `.gitignore` when it first writes a module there. If `.gitignore` is a link or cannot be read, listen-fire leaves it as it is and says so.
@@ -150,7 +150,7 @@ next: listen-fire connect @lf/airtable
 - `listen-fire check` verifies `lf-modules/` against `lf.lock` without the network.
 - `listen-fire update` moves each module to the newest version in its range. For a module added by name, that is the newest version the list holds. It does not take a version that may reach a new host: it names the version and exits 1, and `listen-fire add <module>@<version>` accepts it. `update --dry-run` shows what would change.
 - `install`, `check` and `run` never read the list. If the list cannot be reached, or a module's file is removed from it, the project keeps running what `lf.lock` pins. Only `add` of that name and `update` of that module stop, and they say why.
-- `lf.lock` marks a module added by name with `listed: true`. To take such a module from its address instead, run `listen-fire remove` on it first. Deleting that field by hand takes the module out of the list's checks, so a change to `lf.lock` in a pull request deserves a look.
+- `lf.lock` marks a module added by name with `listed: true`. To take such a module from its address instead, run `listen-fire remove` on it first.
 - `listen-fire remove <module>` takes a module out of `lf-modules/` and `lf.lock`.
 - A bundled module needs no `add`. Adding one pins that version in place of the bundled copy.
 - A module can need a newer listen-fire than yours. `add` refuses it before fetching the file, and says to upgrade listen-fire or add an earlier version.
