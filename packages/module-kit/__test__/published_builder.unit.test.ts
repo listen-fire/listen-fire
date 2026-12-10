@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
@@ -106,5 +106,35 @@ test('a module whose CommonJS file requires a host interface builds, and the int
     expect(bundled.stdout).toMatch(/^import \* as \w+ from "wasi:clocks\/monotonic-clock@0\.3\.0";$/m);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// esbuild writes a comment with each file's path, relative to its working
+// directory; that text goes into the component an author publishes.
+test("a module's bundle is the same text wherever the build was started, and names no folder of this machine", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lf-bundle-paths-'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'lf-bundle-start-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'bundle-paths', lf: { component: 'dist/bundle-paths.wasm' } }));
+    writeFileSync(join(dir, 'helper.ts'), "export const greeting = 'hello';\n");
+    writeFileSync(
+      join(dir, 'component.ts'),
+      ["import { greeting } from './helper';", 'export const adapter = { async handle(_tenant: string, envelope: string): Promise<string> { return greeting + envelope; } };', ''].join('\n'),
+    );
+    const builder = join(__dirname, '../component/build.mjs');
+    const script = `import { bundleComponent } from ${JSON.stringify(builder)}; process.stdout.write(await bundleComponent({ entry: ${JSON.stringify(join(dir, 'component.ts'))} }));`;
+    const bundleFrom = (cwd: string): string => {
+      const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd, encoding: 'utf8' });
+      expect(run.stderr).toBe('');
+      return run.stdout;
+    };
+    const fromHome = bundleFrom(homedir());
+    const fromElsewhere = bundleFrom(elsewhere);
+    expect(fromHome).toBe(fromElsewhere);
+    for (const folder of [dir, realpathSync(dir), elsewhere, homedir()]) expect(fromHome).not.toContain(folder);
+    expect(fromHome).toContain('// component.ts');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
   }
 });

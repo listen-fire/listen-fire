@@ -90,6 +90,9 @@ export async function bundleComponent({ entry }) {
     platform: 'neutral',
     target: 'es2022',
     plugins: [hostInterfaces, refuseNode],
+    // esbuild writes each file's path, relative to its working directory, into the
+    // bundle, and the bundle ends up in the component an author publishes.
+    absWorkingDir: path.dirname(path.resolve(entry)),
     write: false,
     logLevel: 'silent',
   });
