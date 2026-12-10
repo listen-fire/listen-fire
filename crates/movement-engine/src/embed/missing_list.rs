@@ -19,7 +19,7 @@ fn catalog() -> Catalog {
                 "Book": { "properties": {
                     "Title": "text", "Tags": tags, "Maybe": { "kind": "maybeAbsent", "of": tags }, "Blurb": "text",
                     "Mark": { "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "Mark" } } }
-                }, "edges": {} },
+                }, "edges": { "Again": { "target": "Book", "holds": "one" } } },
                 "Mark": { "properties": { "Items": tags, "Inner": { "kind": "record", "position": { "kind": "position", "position": "Depth" } } }, "edges": {} },
                 "Depth": { "properties": { "Marks": tags }, "edges": {} },
                 "Owner": { "properties": { "Name": "text" }, "edges": { "Pick": { "target": "Book", "holds": "one" } } },
@@ -69,13 +69,17 @@ fn book(cell: Cell) -> Data {
 struct Shelf {
     /// The type a walked book is stamped with (`Book` where None).
     stamp: Option<&'static str>,
+    /// What `readRecord` answers, where the shelf lists it.
+    read_record: Option<Data>,
     cell: Cell,
     calls: Vec<(String, Data)>,
 }
 
 impl Adapters for Shelf {
     fn resolve(&mut self, _request: AdapterRequest) -> HostFuture<AdapterInstance> {
-        ready(Ok(AdapterInstance { id: "shelf".into(), methods: ["createRecord", "resolveEntity", "getRelated", "getFieldValue", "describe"].map(String::from).to_vec() }))
+        let mut methods = ["createRecord", "resolveEntity", "getRelated", "getFieldValue", "describe"].map(String::from).to_vec();
+        methods.extend(self.read_record.as_ref().map(|_| "readRecord".to_string()));
+        ready(Ok(AdapterInstance { id: "shelf".into(), methods }))
     }
 
     fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
@@ -93,6 +97,7 @@ impl Adapters for Shelf {
             // `Data` takes any value as it is.
             "describe" => AdapterReply::ok(Data::map([("fields", Data::List(vec![Data::map([("displayName", Data::text("Data")), ("kind", Data::text("json"))])]))])),
             "resolveEntity" => AdapterReply::ok(Data::map([("candidates", Data::List(Vec::new()))])),
+            "readRecord" => AdapterReply::ok(self.read_record.clone().unwrap_or(Data::Null)),
             "createRecord" => {
                 let record_type = call.args.get("recordType").and_then(Data::as_text).unwrap_or("Note").to_string();
                 let data = if record_type == "Book" { book(self.cell) } else { call.args.get("fields").cloned().unwrap_or(Data::Null) };
@@ -142,7 +147,7 @@ fn noted(path: Path, expr: &str, cell: Cell) -> Result<Json, String> {
         _ => Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1"),
     };
     let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog);
-    let mut shelf = Shelf { stamp: None, cell, calls: Vec::new() };
+    let mut shelf = Shelf { stamp: None, read_record: None, cell, calls: Vec::new() };
     match block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap() {
         Outcome::Finished(_) => {}
         Outcome::Failed(failure) => return Err(failure.message),
@@ -242,7 +247,7 @@ fn recorded(cell: Cell) -> Json {
     let source = source(Path::Walk, "1");
     let event = Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1");
     let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
-    let (mut shelf, mut traced) = (Shelf { stamp: None, cell, calls: Vec::new() }, Traced::default());
+    let (mut shelf, mut traced) = (Shelf { stamp: None, read_record: None, cell, calls: Vec::new() }, Traced::default());
     let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     let assigned = traced.0.iter().find(|e| e["kind"] == "assign" && e["name"] == "x").unwrap_or_else(|| panic!("{:#?}", traced.0));
@@ -270,13 +275,17 @@ fn book_arrival(cell: Cell, named: bool, unknown: &[&str]) -> Arrival {
 /// What `body` (the arrival bound as `x`) writes to the shelf: each
 /// `createRecord`'s record type and fields; or the run's failure.
 fn arrived(body: &str, arrival: Arrival) -> Result<Vec<(String, Json)>, String> {
+    arrived_at(body, arrival, Shelf { stamp: None, read_record: None, cell: Cell::Missing, calls: Vec::new() })
+}
+
+/// `arrived`, the shelf `shelf`.
+fn arrived_at(body: &str, arrival: Arrival, mut shelf: Shelf) -> Result<Vec<(String, Json)>, String> {
     let source = format!("import {{ shelf }} from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {{\n{body}}}\nlisten to store-[:Book]-> fire m\n");
     let catalog = catalog();
     if let Some(problem) = check(&source, &catalog, LANGUAGE_VERSION).into_iter().find(|p| p.severity == Severity::Error) {
         return Err(format!("refused {}", problem.code));
     }
     let input = RunInput::new(&source, arrival, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog);
-    let mut shelf = Shelf { stamp: None, cell: Cell::Missing, calls: Vec::new() };
     let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap();
     let written = shelf.calls.iter().filter(|(method, _)| method == "createRecord").map(|(_, args)| (args.get("recordType").and_then(Data::as_text).unwrap_or_default().to_string(), args.get("fields").map_or(Json::Null, Data::to_json))).collect();
     match outcome {
@@ -320,7 +329,7 @@ fn a_whole_record_written_out_leaves_a_field_the_module_could_not_read_as_answer
     let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  y = x\n}\nlisten to store-[:Book]-> fire m\n";
     let whole = |unknown: &[&str]| {
         let input = RunInput::new(source, book_arrival(Cell::Missing, true, unknown), "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
-        let (mut shelf, mut traced) = (Shelf { stamp: None, cell: Cell::Missing, calls: Vec::new() }, Traced::default());
+        let (mut shelf, mut traced) = (Shelf { stamp: None, read_record: None, cell: Cell::Missing, calls: Vec::new() }, Traced::default());
         let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
         assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
         let assigned = traced.0.iter().find(|e| e["kind"] == "assign" && e["name"] == "y").unwrap_or_else(|| panic!("{:#?}", traced.0));
@@ -337,7 +346,7 @@ fn a_field_the_module_could_not_read_stays_unfilled_across_a_park() {
     let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  await sleep(1h)\n  write store-[:Books]-> { Title: \"T\", Tags: [...x.Tags, \"n\"] }\n}\nlisten to store-[:Book]-> fire m\n";
     let resumed = |unknown: &[&str]| {
         let input = RunInput::new(source, book_arrival(Cell::Missing, true, unknown), "2026-12-10T12:00:00.000Z").function("m").catalog(catalog());
-        let (mut shelf, mut parks) = (Shelf { stamp: None, cell: Cell::Missing, calls: Vec::new() }, super::end_to_end::Parks::default());
+        let (mut shelf, mut parks) = (Shelf { stamp: None, read_record: None, cell: Cell::Missing, calls: Vec::new() }, super::end_to_end::Parks::default());
         let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).store(&mut parks), &input)).unwrap();
         assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
         let timer = parks.timers.remove(0);
@@ -399,7 +408,7 @@ fn recorded_reads(cell: Cell) -> Vec<Json> {
     let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(o: <store-[:Owner]->>) {\n  x = o-[:Pick]->\n  y = x.Tags\n  z = x\n}\nlisten to store-[:Owner]-> fire m\n";
     let event = Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1");
     let input = RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
-    let (mut shelf, mut traced) = (Shelf { stamp: None, cell, calls: Vec::new() }, Traced::default());
+    let (mut shelf, mut traced) = (Shelf { stamp: None, read_record: None, cell, calls: Vec::new() }, Traced::default());
     let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     traced.0.into_iter().filter(|e| e["kind"] == "assign" && (e["name"] == "y" || e["name"] == "z")).collect()
@@ -427,7 +436,7 @@ fn a_list_left_out_on_a_record_walked_off_the_connection_is_the_empty_list() {
     let noted = |stamp: Option<&'static str>, cell: Cell| {
         let event = Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1");
         let input = RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog());
-        let mut shelf = Shelf { stamp, cell, calls: Vec::new() };
+        let mut shelf = Shelf { stamp, read_record: None, cell, calls: Vec::new() };
         let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap();
         assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
         let (_, args) = shelf.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("{:?}", shelf.calls));
@@ -469,4 +478,40 @@ fn a_listen_judges_a_list_left_out_inside_a_held_record_as_the_empty_list() {
     // The held record left out: its own absence.
     assert_eq!(judge("x.Mark == null", Data::map([("Title", Data::text("T"))]), Vec::new()), ListenVerdict::Fires);
     assert!(matches!(judge("count(x.Mark?.Items) == 0", held, vec!["Mark".into()]), ListenVerdict::Undecided { .. }), "a held record it could not read is undecided");
+}
+
+/// A refresh keeps what its module could not read: a field the arrival
+/// listed in `unknown` stays read as answered (never filled to the empty
+/// list) after a refresh, unless the refreshed answer carries a value for
+/// it (the module's `readRecord` answered it). Without `readRecord`, a
+/// refresh reads the snapshot's fields again through the module, the
+/// unread one as answered.
+#[test]
+fn a_refreshed_record_keeps_a_field_its_module_could_not_read_unless_the_refresh_answers_it() {
+    // The event's record itself has no refresh: a name bound to it has.
+    let body = "  y = x\n  refresh y\n  write store-[:Books]-> { Title: \"T\", Tags: [...y.Tags, \"n\"] }\n";
+    let tags = |written: Vec<(String, Json)>| written.into_iter().map(|(_, fields)| fields["Tags"].clone()).collect::<Vec<_>>();
+    let shelf = |read_record: Option<Data>| Shelf { stamp: None, read_record, cell: Cell::Missing, calls: Vec::new() };
+    for cell in [Cell::Missing, Cell::Null] {
+        let unread = || book_arrival(cell, true, &["Tags"]);
+        // Read through `getFieldValue`: still unread.
+        assert_eq!(arrived_at(body, unread(), shelf(None)).map(tags), Err(SPLICED_NULL.to_string()), "{cell:?}");
+        // `readRecord` answers without it: still unread.
+        assert_eq!(arrived_at(body, unread(), shelf(Some(Data::map([("Title", Data::text("T"))])))).map(tags), Err(SPLICED_NULL.to_string()), "{cell:?}");
+        // `readRecord` answers it: read.
+        assert_eq!(arrived_at(body, unread(), shelf(Some(Data::map([("Tags", Data::List(vec![Data::text("r")]))])))).map(tags), Ok(vec![json!(["r", "n"])]), "{cell:?}");
+        // Read, and left out: the empty list, before a refresh and after.
+        assert_eq!(arrived_at(body, book_arrival(cell, true, &[]), shelf(None)).map(tags), Ok(vec![json!(["n"])]), "{cell:?}");
+    }
+}
+
+/// A walk back to the record an arrival carried (`x-[:Again]->`, here the
+/// same book) is a read by the module: its `getRelated` answers the record
+/// whole, so a list left out there is the module's own answer of it, and is
+/// filled, whatever the arrival could not read.
+#[test]
+fn a_walk_back_to_a_record_whose_arrival_could_not_read_a_field_reads_it_afresh() {
+    let body = "  y = x-[:Again]->\n  write store-[:Books]-> { Title: \"T\", Tags: [...y.Tags, \"n\"] }\n";
+    let tags = |written: Vec<(String, Json)>| written.into_iter().map(|(_, fields)| fields["Tags"].clone()).collect::<Vec<_>>();
+    assert_eq!(arrived(body, book_arrival(Cell::Missing, true, &["Tags"])).map(tags), Ok(vec![json!(["n"])]));
 }

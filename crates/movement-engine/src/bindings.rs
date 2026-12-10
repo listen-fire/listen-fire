@@ -255,35 +255,42 @@ pub struct Landed {
     /// The fields its module said it could not read (an arrival's
     /// `unknown`): a read of one is never filled to what its type promises
     /// (crate::traverse `as_declared`), so a program cannot write a guess
-    /// back over the real value.
-    unread: Vec<String>,
+    /// back over the real value. A refresh whose answer carries one takes it
+    /// off ([`Landed::read_again`]).
+    unread: RefCell<Vec<String>>,
 }
 
 impl Landed {
     pub fn new(position: Js, edge_properties: Option<Js>, read: Rc<crate::traverse::Read>) -> Landed {
-        Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default(), declared: RefCell::default(), unread: Vec::new() }
+        Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default(), declared: RefCell::default(), unread: RefCell::default() }
     }
 
     /// The same record in the same graph, read as this one is (its type and
     /// what its module could not read), without the walked edge's
     /// properties or its waits: what a selection or a scoped read binds.
     pub(crate) fn same_record(&self) -> Landed {
-        let landed = Landed::new(self.position(), None, self.read.clone()).unread(self.unread.clone());
+        let landed = Landed::new(self.position(), None, self.read.clone()).unread(self.unread_fields());
         landed.declare(self.declared());
         landed
     }
 
     /// The record with the fields its module said it could not read.
     pub(crate) fn unread(self, unread: Vec<String>) -> Landed {
-        Landed { unread, ..self }
+        Landed { unread: RefCell::new(unread), ..self }
     }
 
-    pub(crate) fn unread_fields(&self) -> &[String] {
-        &self.unread
+    pub(crate) fn unread_fields(&self) -> Vec<String> {
+        self.unread.borrow().clone()
     }
 
     pub(crate) fn could_not_read(&self, field: &str) -> bool {
-        self.unread.iter().any(|name| name == field)
+        self.unread.borrow().iter().any(|name| name == field)
+    }
+
+    /// A refresh read the record again: a field it could not read stays
+    /// so unless the refreshed answer `carried` a value for it.
+    pub(crate) fn read_again(&self, carried: impl Fn(&str) -> bool) {
+        self.unread.borrow_mut().retain(|name| !carried(name));
     }
 
     /// The type the program reads the record as: the one a walk declared

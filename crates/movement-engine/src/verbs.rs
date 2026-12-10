@@ -273,7 +273,7 @@ impl Run<'_> {
                     data @ Js::Object(_) => data,
                     _ => Js::object(JsObject::new()),
                 };
-                let fresh = self.refetch(&landed.read.instance, &landed.read.adapter_type, Some(&landed.read), &Js::str(record_type), &external_id, &snapshot, &at).await?;
+                let fresh = self.refetch(&landed.read.instance, &landed.read.adapter_type, Some(landed.as_ref()), &Js::str(record_type), &external_id, &snapshot, &at).await?;
                 // `applyRefreshToPosition`: the inline data moves on.
                 let Js::Object(object) = &position else { unreachable!("a stable position is an object") };
                 let mut moved = JsObject::clone_of(object);
@@ -283,6 +283,14 @@ impl Run<'_> {
                 identity.set("data".into(), Js::object(spread_over(&crate::traverse::position_data(&position), &fresh)));
                 moved.set("identity".into(), Js::object(identity));
                 landed.set_position(Js::object(moved));
+                // A field the module could not read stays so, its value as
+                // answered, unless the refreshed answer carries a value for it
+                // (by its name, or the id its module keys it by).
+                let declared = landed.read.graph.schema.as_ref().zip(landed.read_as()).and_then(|(schema, read_as)| schema.positions.get(&read_as)?.field_ids.clone());
+                landed.read_again(|name| {
+                    let id = declared.as_ref().and_then(|ids| ids.get(name)).map(String::as_str);
+                    [Some(name), id].into_iter().flatten().any(|key| !unique::get(&fresh, key).is_nullish())
+                });
                 Ok(())
             }
             other => Err(thrown(Failure::engine("MOVENG_RUNTIME", format!("{at}: '{name}' is {}, not a re-fetchable record", describe_binding(&other))))),
@@ -292,9 +300,11 @@ impl Run<'_> {
     /// `refetchForRefresh`: `readRecord` where the adapter has it (null is a
     /// deleted record, which fails the run), else each snapshot field read
     /// through `getFieldValue` at a probe position carrying the snapshot as
-    /// its data — through the graph's read wrapper for a traversed record.
+    /// its data — through the graph's read wrapper for a traversed record,
+    /// read as `landed` is (its type, and the fields its module could not
+    /// read, which are read as answered and never filled).
     #[allow(clippy::too_many_arguments)]
-    async fn refetch(&self, instance: &crate::host::Instance, adapter_type: &str, read: Option<&Rc<crate::traverse::Read>>, record_type: &Js, external_id: &Js, snapshot: &Js, at: &str) -> Result<Js, Stop> {
+    async fn refetch(&self, instance: &crate::host::Instance, adapter_type: &str, landed: Option<&crate::bindings::Landed>, record_type: &Js, external_id: &Js, snapshot: &Js, at: &str) -> Result<Js, Stop> {
         if instance.has("readRecord") {
             let args = env::object_of(vec![("recordType", record_type.clone()), ("externalId", external_id.clone())]);
             let fresh = self.call_adapter(instance, "readRecord", args).await.map_err(thrown)?;
@@ -317,8 +327,12 @@ impl Run<'_> {
         ]);
         let mut fresh = JsObject::new();
         for field in fresh_keys(snapshot).map_err(thrown)? {
-            let value = match read {
-                Some(read) => self.landed_field(&crate::bindings::Landed::new(probe.clone(), None, read.clone()), &field).await.map_err(thrown)?.value,
+            let value = match landed {
+                Some(landed) => {
+                    let probe = crate::bindings::Landed::new(probe.clone(), None, landed.read.clone()).unread(landed.unread_fields());
+                    probe.declare(landed.declared());
+                    self.landed_field(&probe, &field).await.map_err(thrown)?.value
+                }
                 None => self.call_adapter_at(instance, "getFieldValue", &probe, vec![("fieldId", Js::str(field.clone()))]).await.map_err(thrown)?,
             };
             fresh.set(field, value);
