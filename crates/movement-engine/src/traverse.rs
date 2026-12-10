@@ -1034,6 +1034,10 @@ impl Run<'_> {
             pushdown.withhold_where();
         }
         let substitutions = self.closed_over(&pushdown, step, read, scope, span).await?;
+        let substitutions = substitutions.unwrap_or_else(|| {
+            pushdown.withhold_where();
+            Vec::new()
+        });
         Ok(pushdown.members(&substitutions))
     }
 
@@ -1214,12 +1218,15 @@ impl Run<'_> {
     }
 
     /// `closedHopPushdown`: each leaf of the pushed WHERE that names a
-    /// scalar the hop's scope already holds, with that scalar. What reads
-    /// the hop's own record stays a reference — its alias, a bare field, a
-    /// bare name on an edge that can carry inline properties — as does
-    /// anything not bound to a scalar, an ambient, and a read that fails
-    /// here (the engine reads it again per record and reports it there) —
-    /// except a limit met, which ends the segment here.
+    /// scalar, or a list of scalars, the hop's scope already holds, with
+    /// that value. What reads the hop's own record stays a reference — its
+    /// alias, a bare field, a bare name on an edge that can carry inline
+    /// properties — as does an ambient. A name the scope binds to anything
+    /// else (a record, a list holding an absent member or a record), or a
+    /// read that fails here (the engine reads it again per record and
+    /// reports it there), would reach the module as a name it reads as a
+    /// field: `None`, the WHERE is the engine's — except a limit met, which
+    /// ends the segment here.
     async fn closed_over<'s>(
         &self,
         pushdown: &order_limit::Pushdown<'s>,
@@ -1227,43 +1234,48 @@ impl Run<'_> {
         read: &Read,
         scope: &Rc<Scope>,
         span: &Js,
-    ) -> Result<Vec<Substitution<'s>>, Failure> {
-        let Some(where_) = pushdown.where_ else { return Ok(Vec::new()) };
-        let bound = |name: &str| -> Option<Js> {
+    ) -> Result<Option<Vec<Substitution<'s>>>, Failure> {
+        let Some(where_) = pushdown.where_ else { return Ok(Some(Vec::new())) };
+        // `Ok(None)`: the record's own read, left as it is; `Err(())`: a
+        // name the scope holds that no module can be sent.
+        let bound = |name: &str| -> Result<Option<Js>, ()> {
             if step.alias.as_deref() == Some(name) {
-                return None;
+                return Ok(None);
             }
             match scope.resolve(name) {
-                Some(Binding::Value(value)) => order_limit::pushable_scalar(&value.value),
-                _ => None,
+                None => Ok(None),
+                Some(Binding::Value(value)) => order_limit::pushable_value(&value.value).map(Some).ok_or(()),
+                Some(_) => Err(()),
             }
         };
         let mut substitutions = Vec::new();
         for leaf in crate::filter::pure_leaf_reads(where_).expect("a pushed WHERE is pure") {
             let value = match leaf {
-                Expression::Meta { .. } => None,
+                Expression::Meta { .. } => Ok(None),
                 // A hop's alias read is the field the source tests.
-                Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => None,
-                Expression::EdgeProperty { property_type_id, .. } => if read.edge_properties { None } else { bound(property_type_id) },
+                Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => Ok(None),
+                Expression::EdgeProperty { property_type_id, .. } => if read.edge_properties { Ok(None) } else { bound(property_type_id) },
                 Expression::Property { property_type_id, .. } => bound(property_type_id),
                 Expression::AliasRef { name } => bound(name),
                 Expression::Traverse { alias_root, .. } => match alias_root {
                     Some(root) if step.alias.as_deref() != Some(root.as_str()) => {
                         match self.evaluate_in(leaf, scope, Some(span.clone()), None).await {
-                            Ok(evaluated) => order_limit::pushable_scalar(&evaluated.value),
+                            Ok(evaluated) => order_limit::pushable_value(&evaluated.value).map(Some).ok_or(()),
                             Err(Stop::Thrown(Failure::Limit(limit))) => return Err(Failure::Limit(limit)),
-                            Err(_) => None,
+                            Err(_) => Err(()),
                         }
                     }
-                    _ => None,
+                    _ => Ok(None),
                 },
-                _ => None,
+                _ => Ok(None),
             };
-            if let Some(value) = value {
-                substitutions.push(Substitution { leaf, value });
+            match value {
+                Ok(Some(value)) => substitutions.push(Substitution { leaf, value }),
+                Ok(None) => {}
+                Err(()) => return Ok(None),
             }
         }
-        Ok(substitutions)
+        Ok(Some(substitutions))
     }
 
     /// `hopFilterKeeps`: the WHERE over one landed record, the hop's alias

@@ -16,7 +16,7 @@ const CATALOG: &str = r#"{
   "adapters": { "mail": { "constructionArgs": [], "canFire": true, "schemas": { "": {
     "positions": {
       "Ping": { "properties": { "Name": "text" }, "edges": {} },
-      "Message": { "properties": { "Id": "text", "Labels": { "kind": "list", "of": "text" } }, "edges": {} },
+      "Message": { "properties": { "Id": "text", "Labels": { "kind": "list", "of": "text" }, "Data": "json" }, "edges": {} },
       "Log": { "properties": { "Text": "text" }, "edges": {} }
     },
     "collections": {
@@ -151,4 +151,28 @@ fn a_list_that_is_no_field_of_the_record_keeps_the_where_from_the_module() {
     }
     // The field on the left is sent as before.
     assert_ne!(ran("List.includes(x.Labels, \"u\")").wheres, vec![Json::Null]);
+}
+
+/// A field of the record tested against a list the movement holds (the
+/// shape `IN` keeps): the list is sent as the values it holds, a written
+/// list, never as its name (which a module reads as a field). A list
+/// holding an absent member, or a binding that is no scalar and no list of
+/// scalars, leaves a name no module can read: the WHERE is the engine's.
+#[test]
+fn a_list_the_movement_holds_is_sent_as_its_values() {
+    let static_ = |v: &str| json!({ "type": "static", "value": v });
+    let sent = |lists: &str, test: &str| ran_source(movement(test).replace("{\n  s-[x:", &format!("{{\n  {lists}\n  s-[x:")));
+    let texts = sent("ids = [\"holds\", \"others\"]", "x.Id IN ids");
+    assert_eq!(texts.wheres.len(), 1);
+    assert_eq!((&texts.wheres[0]["op"], &texts.wheres[0]["left"]["propertyTypeId"]), (&json!("in"), &json!("Id")), "{}", texts.wheres[0]);
+    assert_eq!(texts.wheres[0]["right"], json!({ "type": "list", "elements": [static_("holds"), static_("others")] }), "{}", texts.wheres[0]);
+    assert_eq!(texts.logs, vec!["holds", "others"]);
+    let empty = sent("ids = filter([\"a\"], (v) => v == \"z\")", "x.Id IN ids");
+    assert_eq!(empty.wheres[0]["right"], json!({ "type": "list", "elements": [] }), "{}", empty.wheres[0]);
+    assert_eq!(empty.logs, Vec::<String>::new());
+    let absent = sent("ids = [\"holds\", null]", "x.Id IN ids");
+    assert_eq!(absent.wheres, vec![Json::Null]);
+    assert_eq!(absent.logs, vec!["holds"]);
+    // A record, or a list holding one, is held back the same way
+    // (order_limit.rs `pushable_value`).
 }

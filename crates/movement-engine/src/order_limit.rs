@@ -111,9 +111,9 @@ pub fn membership_on_fields(where_: &Expression, field: &dyn Fn(&Expression) -> 
     }
 }
 
-/// A leaf of the pushed WHERE swapped for the scalar the hop's scope
-/// already holds (`closedHopPushdown`): by node, as `replacePureLeaves`
-/// keys by identity.
+/// A leaf of the pushed WHERE swapped for the scalar, or list of scalars,
+/// the hop's scope already holds (`closedHopPushdown`): by node, as
+/// `replacePureLeaves` keys by identity.
 pub struct Substitution<'e> {
     pub leaf: &'e Expression,
     pub value: Js,
@@ -148,8 +148,13 @@ impl Pushdown<'_> {
 /// value}`. A node it descends is copied as `{...expr, child: …}` copies it,
 /// every key in its place; any other is written as it is.
 pub fn replace_pure_leaves(expr: &Expression, substitutions: &[Substitution<'_>]) -> Js {
+    let static_ = |value: Js| env::object_of(vec![("type", Js::str("static")), ("value", value)]);
     if let Some(found) = substitutions.iter().find(|s| std::ptr::eq(s.leaf, expr)) {
-        return env::object_of(vec![("type", Js::str("static")), ("value", found.value.clone())]);
+        return match &found.value {
+            // A list is written out, each member its own `static`.
+            Js::Array(members) => env::object_of(vec![("type", Js::str("list")), ("elements", Js::array(members.items().iter().cloned().map(static_).collect()))]),
+            value => static_(value.clone()),
+        };
     }
     let whole = || env::js_of_serialized(expr);
     let rebuilt = |children: Vec<(&str, Js)>| {
@@ -204,6 +209,16 @@ pub fn replace_pure_leaves(expr: &Expression, substitutions: &[Substitution<'_>]
 /// and absent are not: `x == NULL` is a presence question the engine answers.
 pub fn pushable_scalar(value: &Js) -> Option<Js> {
     matches!(value, Js::String(_) | Js::Number(_) | Js::Bool(_)).then(|| value.clone())
+}
+
+/// What a value the hop's scope holds can be sent as: a scalar
+/// (`pushable_scalar`), or a list every member of which is one, written out
+/// as a list. A list holding an absent member or a record is not.
+pub fn pushable_value(value: &Js) -> Option<Js> {
+    match value {
+        Js::Array(members) => members.items().iter().all(|member| pushable_scalar(member).is_some()).then(|| value.clone()),
+        value => pushable_scalar(value),
+    }
 }
 
 /// `applyHopOrderLimit` over `count` items whose ORDER BY keys `keys` holds
@@ -866,5 +881,19 @@ mod tests {
         assert_eq!(slice_end(-1.0, 5), 4);
         assert_eq!(slice_end(-9.0, 5), 0);
         assert_eq!(slice_end(f64::NAN, 5), 0);
+    }
+
+    /// A scope value is sent as a scalar or a list of scalars; a record, a
+    /// list holding one, or a list holding an absent member is not.
+    #[test]
+    fn a_scope_value_is_sent_as_a_scalar_or_a_list_of_scalars() {
+        let texts = Js::array(vec![Js::str("a"), Js::str("b")]);
+        assert!(pushable_value(&texts).is_some());
+        assert!(pushable_value(&Js::array(Vec::new())).is_some());
+        assert_eq!(pushable_value(&Js::Number(1.0)).map(|v| v.to_number()), Some(1.0));
+        let record = env::object_of(vec![("Id", Js::str("a"))]);
+        for held in [record.clone(), Js::array(vec![record]), Js::array(vec![Js::str("a"), Js::Null]), Js::Null, Js::Undefined] {
+            assert!(pushable_value(&held).is_none(), "{held:?}");
+        }
     }
 }
