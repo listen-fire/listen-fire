@@ -28,6 +28,7 @@ Each event arrives on the \`Changes\` of the object it is about: an invoice's ar
 
 \`\`\`
 c = only(pay-[x:Customers WHERE x.Email == "ada@example.com"]->)
+if (c == null) { fail("no such customer") }
 unpaid = c-[i:Invoices WHERE i.Status == "open"]->
 week = pay-[ch:Charges WHERE ch.Created WITHIN 7d AND ch.Status == "succeeded"]->
 \`\`\`
@@ -38,6 +39,7 @@ A \`Charge\` is one attempt to take a payment, failed ones included (\`Status\` 
 
 \`\`\`
 last = only(inv-[ch:Charges WHERE ch.Status == "failed" ORDER BY ch.Created DESC LIMIT 1]->)
+if (last == null) { fail("no failed charge") }
 reason = coalesce(last.\`Failure Message\`, last.\`Outcome Seller Message\`)
 \`\`\`
 

@@ -777,10 +777,10 @@ search: mcp tool call server answer result read lookup find customer by email cr
 crm = connect `@lf/mcp` using crm
 
 function `Plan Of`(i: <manual-[:Invocations]->>) {
-  found = crm-[r:find_customer_by_email WHERE r.email == i.Text]->
-  if (found.found != true) { fail("no customer for ${i.Text}") }
+  found = only(crm-[r:find_customer_by_email WHERE r.email == i.Text]->)
+  if (found == null || found.found != true) { fail("no customer for ${i.Text}") }
   return found.plan
 }
 ```
 
-A tool that only reads is an edge off the connection, its arguments the `WHERE` equalities and its answer the record the walk lands on; a tool that changes something is written to.
+A tool that only reads is an edge off the connection, its arguments the `WHERE` equalities and its answer the one record `only(…)` takes from the walk (test it before reading it); a tool that changes something is written to.

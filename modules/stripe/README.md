@@ -71,6 +71,7 @@ The event types:
 
 ```
 last = only(inv-[c:Charges WHERE c.Status == "failed" ORDER BY c.Created DESC LIMIT 1]->)
+if (last == null) { fail("no failed charge") }
 reason = coalesce(last.`Failure Message`, last.`Outcome Seller Message`)
 ```
 
