@@ -370,9 +370,11 @@ impl Retirement {
 /// adds up to. `List.min` and `List.max` read a date as a number, which no
 /// date reads as, so over dates they never answered a date. `sort` compared
 /// two numbers as numbers and anything else as text: the order of text, but
-/// not of numbers (a number that is not one, `0 / 0`, sat among the others
-/// and now goes last), not of dates (a date field holding the empty text
-/// sat first and now goes after every date), and not of date and times,
+/// not of numbers (a number field holding text, an empty text say, was
+/// compared as text, and a number that is not one, which arithmetic past the
+/// largest number makes, sat among the others and now goes last), not of
+/// dates (a date field holding the empty text sat first and now goes after
+/// every date), and not of date and times,
 /// whose text differs in precision and offset (`…T10:00:00.5Z` is before
 /// `…T10:00:00Z` as text). Its successor is the sort of the members' type,
 /// or of what its function answers.
@@ -463,7 +465,7 @@ const TEXT_FROM: Retirement = Retirement {
 const EMPTY_DATE_HANDED_ON: &str = "answered absent for a date field that holds no readable date (an empty text, say), where the value itself is handed on as it is held";
 const EMPTY_DATE_WRITTEN: &str = "wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it";
 const EMPTY_DATE_SORTED: &str = "put a date field that holds an empty text first, where `Date.sort` puts it after every date";
-const NOT_A_NUMBER_SORTED: &str = "left a number that is not one (`0 / 0`) among the others, where `Number.sort` puts it last";
+const NOT_A_NUMBER_SORTED: &str = "compared a number field that holds text (an empty text, say) as text, and left a number that is not one (arithmetic past the largest number makes one) among the others, where `Number.sort` reads the text as a number and puts a number that is not one last";
 const EMPTY_DATE_FAILS: &str = "answered absent for a date field that holds no readable date (an empty text, say), where `DateTime.at` fails the run";
 
 /// `Date.from`'s row: one value of each type as a date. Text is read as a

@@ -21,7 +21,7 @@ const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction g
 
 /// What the message adds where the old call answered otherwise for a value
 /// the type allows: the sort of numbers, of dates, and a date written as text.
-const NAN_SORTED: &str = "; the old call left a number that is not one (`0 / 0`) among the others, where `Number.sort` puts it last, so `listen-fire upgrade --all` applies it";
+const NAN_SORTED: &str = "; the old call compared a number field that holds text (an empty text, say) as text, and left a number that is not one (arithmetic past the largest number makes one) among the others, where `Number.sort` reads the text as a number and puts a number that is not one last, so `listen-fire upgrade --all` applies it";
 const EMPTY_DATE_SORTED: &str = "; the old call put a date field that holds an empty text first, where `Date.sort` puts it after every date, so `listen-fire upgrade --all` applies it";
 const EMPTY_DATE_WRITTEN: &str = "; the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it";
 

@@ -150,8 +150,8 @@ fn fix_safe(source: &str) -> bool {
 /// The old field key (``SORT(rows, `name`, DESC)``) upgrades, as in 0.16, to
 /// a function reading the field, now by the typed sort of what the field
 /// holds, in one fix; unasked only where no variable hides the field, and
-/// only for text (a sort of numbers is asked for: a number that is not one
-/// sat among the others, where it now goes last).
+/// only for text (a sort of numbers is asked for: a number field holding text
+/// was compared as text, and a number that is not one sat among the others).
 #[test]
 fn the_old_field_key_upgrades_to_a_function_safe_only_where_no_variable_hides_the_field() {
     let old = old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `name`, DESC)");

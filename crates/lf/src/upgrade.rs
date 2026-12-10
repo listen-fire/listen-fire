@@ -1706,9 +1706,9 @@ mod tests {
         assert_eq!(
             left,
             [
-                "the retired spelling `sort` of a list of numbers is written `Number.sort`; the old call left a number that is not one (`0 / 0`) among the others, where `Number.sort` puts it last, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `sort` of a list of numbers is written `Number.sort`; the old call compared a number field that holds text (an empty text, say) as text, and left a number that is not one (arithmetic past the largest number makes one) among the others, where `Number.sort` reads the text as a number and puts a number that is not one last, so `listen-fire upgrade --all` applies it",
                 "the retired spelling `sort` of a list of dates is written `Date.sort`; the old call put a date field that holds an empty text first, where `Date.sort` puts it after every date, so `listen-fire upgrade --all` applies it",
-                "the retired spelling `sort` by a function that answers numbers is written `Number.sort`; the old call left a number that is not one (`0 / 0`) among the others, where `Number.sort` puts it last, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `sort` by a function that answers numbers is written `Number.sort`; the old call compared a number field that holds text (an empty text, say) as text, and left a number that is not one (arithmetic past the largest number makes one) among the others, where `Number.sort` reads the text as a number and puts a number that is not one last, so `listen-fire upgrade --all` applies it",
             ]
         );
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 3, .. }));

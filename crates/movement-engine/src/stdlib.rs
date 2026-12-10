@@ -1480,6 +1480,10 @@ mod tests {
         // A NaN member: the old comparison answered NaN, which a sort reads
         // as equal, so it sat among the numbers; it now goes last.
         pinned(SortCompare::Number, vec![n(3.0), n(f64::NAN), n(1.0), n(2.0)], [&["3", "NaN", "1", "2"], &["1", "2", "3", "NaN"]], [&["3", "NaN", "2", "1"], &["3", "2", "1", "NaN"]]);
+        // A number field a module hands back as the empty text (as a sheet
+        // does for an empty cell) was compared as text, so it sat first; it
+        // is read as the number it reads as, 0.
+        pinned(SortCompare::Number, vec![n(3.0), s(""), n(-2.0), Js::Null, n(10.0)], [&["", "-2", "3", "10", "null"], &["-2", "", "3", "10", "null"]], [&["10", "3", "-2", "", "null"], &["10", "3", "", "-2", "null"]]);
         // A text member of a list of numbers was compared as text.
         pinned(SortCompare::Number, vec![n(10.0), s("9"), n(2.0)], [&["2", "10", "9"], &["2", "9", "10"]], [&["9", "10", "2"], &["10", "9", "2"]]);
         // Number members of a list of text were compared as numbers.

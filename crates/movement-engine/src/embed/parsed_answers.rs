@@ -173,3 +173,14 @@ fn an_empty_date_field_answers_absent_from_the_old_call_and_otherwise_from_its_r
     // answer of `DateTime.toDate`, which answers absent as the old call did.
     assert!(same(&answer("Date.from(x)", &x), &answer("DateTime.toDate(x)", &x)));
 }
+
+/// A number that is not one is reachable: arithmetic past the largest number
+/// gives an infinity, and an infinity minus itself, times 0, or modulo
+/// anything is `NaN` (only division and modulo by 0 are answered absent). A
+/// module's JSON cannot carry one, but a program can make one and sort it.
+#[test]
+fn arithmetic_past_the_largest_number_can_make_a_number_that_is_not_one() {
+    for made in ["big * 10 - big * 10", "big * 10 * 0", "big * 10 % 2", "-big * 10 + big * 10"] {
+        assert!(matches!(answer(made, &Json::Null), Js::Number(n) if n.is_nan()), "{made}");
+    }
+}
