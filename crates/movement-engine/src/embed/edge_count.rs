@@ -328,6 +328,31 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// A field of a record held in a field (`Extra.Owner`), read off a walk:
+/// what the walk is, of the inner field.
+fn deep_rows() -> Vec<Row> {
+    vec![
+        row("  v = monster-[:Lair]->.Extra.Owner\n", Some("text[]"), [ok(json!([])), ok(json!(["a"])), ok(json!(["a", "b"]))]),
+        row("  v = monster-[:Den]->.Extra.Owner\n", Some("text"), [failed("Den", 0), ok(json!("a")), failed("Den", 2)]),
+        row("  v = monster-[:Home]->.Extra.Owner\n", Some("text"), refused("MOV_ABSENT_REQUIRED")),
+        // `?.` before a deep read does not parse; the name tested first is
+        // the form the checker takes.
+        row("  v = monster-[:Home]->?.Extra.Owner\n", None, refused("MOV_EXPR_PARSE")),
+        row("  s = monster-[:Home]->\n  if (s == null) { fail(\"no home\") }\n  v = s.Extra.Owner\n", Some("text"), [Err("no home".into()), ok(json!("a")), failed("Home", 2)]),
+        row("  v = monster-[:Den]->-[:Site]->.Extra.Owner\n", Some("text"), [failed("Den", 0), ok(json!("a")), failed("Den", 2)]),
+        row("  s = monster-[:Lair]->\n  v = s.Extra.Owner\n", Some("text[]"), [ok(json!([])), ok(json!(["a"])), ok(json!(["a", "b"]))]),
+        row("  v = monster-[n:Lair]-> { return n.Extra.Owner }\n", Some("text[]"), [ok(json!([])), ok(json!(["a"])), ok(json!(["a", "b"]))]),
+        row("  v = monster-[:Lair]->-[:Team]->.Extra.Owner\n", Some("text[]"), [ok(json!([])), ok(json!(["a"])), ok(json!(["a", "b", "a", "b"]))]),
+    ]
+}
+
+/// A field of a record held in a field, read off a walk over each count.
+#[test]
+fn a_deep_read_off_a_walk_is_what_the_walk_is_of_the_inner_field() {
+    let wrong = disagreements(deep_rows());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// A walk off each kind of record a name can hold one of, over an edge off
 /// that record that holds exactly one (`Site`), one or none (`Spot`) and
 /// many (`Team`). Only the walked edge's count varies; every other edge

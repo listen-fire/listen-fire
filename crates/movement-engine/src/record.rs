@@ -156,7 +156,10 @@ pub fn held_records(value: &Js, expr: &Expression) -> Option<Binding> {
         return Some(if starts.len() == 1 && !matches!(value, Js::Array(_)) { starts.remove(0) } else { Binding::Positions(starts) });
     }
     match value {
-        Js::Array(list) if crate::eval::field_terminal(expression).is_some() && list.items().iter().all(|item| binding_of(item).is_some()) => {
+        Js::Array(list)
+            if (crate::eval::field_terminal(expression).is_some() || crate::filter::held_members(expression).is_some())
+                && list.items().iter().all(|item| binding_of(item).is_some()) =>
+        {
             Some(Binding::Positions(walk_starts(value)))
         }
         Js::Array(_) => None,

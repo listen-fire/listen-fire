@@ -399,8 +399,19 @@ fn leaf_reads<'e>(expr: &'e Expression, into: &mut Vec<&'e Expression>, calls: b
 /// the field holds, in order. `None` for any other read.
 pub fn held_read(expr: &Expression) -> Option<(Option<&str>, &str, Vec<&str>)> {
     let Expression::Traverse { alias_root, steps, expression, .. } = expr else { return None };
-    let Expression::Traverse { alias_root: Some(field), steps: inner, expression: rest, .. } = expression.as_ref() else { return None };
-    if !steps.is_empty() || !inner.is_empty() {
+    if !steps.is_empty() {
+        return None;
+    }
+    let (field, members) = held_members(expression)?;
+    Some((alias_root.as_deref(), field, members))
+}
+
+/// A read through a field into the record it holds (`Extra.Owner`, the
+/// terminal of `c.Extra.Owner` or of a walk's `-[:E]->.Extra.Owner`): the
+/// field, and the members read on through what it holds, in order.
+pub fn held_members(read: &Expression) -> Option<(&str, Vec<&str>)> {
+    let Expression::Traverse { alias_root: Some(field), steps: inner, expression: rest, .. } = read else { return None };
+    if !inner.is_empty() {
         return None;
     }
     let mut members = Vec::new();
@@ -409,7 +420,7 @@ pub fn held_read(expr: &Expression) -> Option<(Option<&str>, &str, Vec<&str>)> {
         match at {
             Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => {
                 members.push(property_type_id.as_str());
-                return Some((alias_root.as_deref(), field.as_str(), members));
+                return Some((field.as_str(), members));
             }
             Expression::Traverse { alias_root: Some(member), steps, expression, .. } if steps.is_empty() => {
                 members.push(member.as_str());

@@ -95,6 +95,22 @@ enum Start {
     Many(Rc<Landed>),
 }
 
+/// What a walk reads off each record it reached: a field, or a field and
+/// the members read on through the record it holds (`-[:E]->.Extra.Owner`).
+fn read_terminal(terminal: &Expression) -> Option<(&str, Vec<&str>)> {
+    field_terminal(terminal).map(|field| (field, Vec::new())).or_else(|| crate::filter::held_members(terminal))
+}
+
+/// `read` with `members` read on through what it holds; absent past
+/// anything that is not a map.
+fn read_on(mut read: Evaluated, members: &[&str]) -> Evaluated {
+    if !members.is_empty() {
+        let value = crate::filter::read_on(read.value, members);
+        read.value = if value.is_nullish() { Js::Null } else { value };
+    }
+    read
+}
+
 fn none() -> Prov {
     Prov::Built(Trail::default())
 }
@@ -371,10 +387,10 @@ impl Run<'_> {
             let found = self.exists(hops, where_, landed.into_iter().map(Binding::Landed).collect(), scope, span).await?;
             return Ok(Evaluated { value: Js::Bool(found), prov: none() });
         }
-        let Some(field) = field_terminal(terminal) else {
+        let Some((field, members)) = read_terminal(terminal) else {
             return Err(unsupported(&format!("this read shape on {what} ('{name}')")));
         };
-        if field == POSITION_SENTINEL {
+        if field == POSITION_SENTINEL && members.is_empty() {
             let mut records = landed.into_iter().map(|l| record::held(Binding::Landed(l)));
             let value = match holds {
                 WalkHolds::Many => Js::array(records.collect()),
@@ -385,7 +401,7 @@ impl Run<'_> {
         }
         let mut results = Vec::with_capacity(landed.len());
         for record in &landed {
-            results.push(self.landed_field(record, field).await?);
+            results.push(read_on(self.landed_field(record, field).await?, &members));
         }
         Ok(match holds {
             WalkHolds::Many => self.listed(results),
@@ -544,15 +560,15 @@ impl Run<'_> {
     /// value), or each one's field, as a list.
     async fn read_landings(&self, expr: &Expression, landed: Vec<Binding>, name: &str, what: &str) -> Result<Evaluated, Failure> {
         let (_, terminal) = parts(expr);
-        let Some(field) = field_terminal(terminal) else {
+        let Some((field, members)) = read_terminal(terminal) else {
             return Err(unsupported(&format!("this read shape on {what} ('{name}')")));
         };
-        if field == POSITION_SENTINEL {
+        if field == POSITION_SENTINEL && members.is_empty() {
             return self.records_held(landed);
         }
         let mut results = Vec::with_capacity(landed.len());
         for binding in &landed {
-            results.push(self.landing_field(binding, field, name).await?);
+            results.push(read_on(self.landing_field(binding, field, name).await?, &members));
         }
         Ok(self.listed(results))
     }
