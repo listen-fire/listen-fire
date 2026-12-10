@@ -438,3 +438,35 @@ fn a_list_left_out_on_a_record_walked_off_the_connection_is_the_empty_list() {
         assert_eq!(noted(stamp, Cell::Present), json!([["x"]]), "{stamp:?}");
     }
 }
+
+/// The judge of a listen's filter fills a list left out at every depth, as a
+/// run does: inside a held record (`x.Mark?.Items`) and a level deeper
+/// (`x.Mark?.Inner.Marks`). A held record left out is its own absence, and a
+/// held record the module could not read is left for the judge to call
+/// undecided.
+#[test]
+fn a_listen_judges_a_list_left_out_inside_a_held_record_as_the_empty_list() {
+    let judge = |filter: &str, fields: Data, unknown: Vec<String>| {
+        let source = format!("import {{ shelf }} from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {{\n  return 1\n}}\nlisten to store-[x:Book WHERE {filter}]-> fire m\n");
+        let found = listens(&source, &catalog(), LANGUAGE_VERSION).unwrap();
+        assert_eq!(found.len(), 1, "{source}\n{:?}", check(&source, &catalog(), LANGUAGE_VERSION));
+        let arrival = PlanArrival {
+            edge: "Book".into(),
+            key: None,
+            landing: ArrivedRecord { record_type: Some("Book".into()), fields: Data::to_json(&fields), unknown },
+            parents: Vec::new(),
+            taken_applied: false,
+            scoped: false,
+        };
+        found[0].judge(&arrival, Judging { now_ms: 0.0, answers: &PluginAnswers::default() })
+    };
+    let held = Data::map([("Title", Data::text("T")), ("Mark", Data::map([("Inner", Data::map(Vec::<(&str, Data)>::new()))]))]);
+    let skips = ListenVerdict::Skips { hop: 0, reason: None };
+    assert_eq!(judge("count(x.Mark?.Items) == 0", held.clone(), Vec::new()), ListenVerdict::Fires);
+    assert_eq!(judge("count(x.Mark?.Inner.Marks) == 0", held.clone(), Vec::new()), ListenVerdict::Fires);
+    assert_eq!(judge("x.Mark?.Inner.Marks == []", held.clone(), Vec::new()), ListenVerdict::Fires);
+    assert_eq!(judge("List.includes(x.Mark?.Items, \"x\")", held.clone(), Vec::new()), skips);
+    // The held record left out: its own absence.
+    assert_eq!(judge("x.Mark == null", Data::map([("Title", Data::text("T"))]), Vec::new()), ListenVerdict::Fires);
+    assert!(matches!(judge("count(x.Mark?.Items) == 0", held, vec!["Mark".into()]), ListenVerdict::Undecided { .. }), "a held record it could not read is undecided");
+}

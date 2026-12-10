@@ -273,21 +273,23 @@ pub fn named_fields(fields: &Json, field_ids: &serde_json::Map<String, Json>) ->
     Json::Object(named)
 }
 
-/// The fields `position` declares a list and does not mark possibly absent:
-/// the checker types each never absent, so a run reads one its module left
-/// out as the empty list (crate::traverse::as_declared), and a judge must too.
-pub fn never_absent_lists(position: &movement_parser::catalog::types::PositionSchema) -> Vec<String> {
-    position.properties.iter().filter(|(_, ty)| crate::traverse::never_absent_list(ty)).map(|(field, _)| field.clone()).collect()
-}
-
-/// A named record's `fields` (`named_fields`) with each of `lists` it leaves
-/// out or carries null read as the empty list, as a run reads it; a field its
-/// module could not read (`unknown`) is left for the judge to call undecided.
-pub fn with_empty_lists(fields: Json, lists: &[String], unknown: &[String]) -> Json {
+/// A named record's `fields` (`named_fields`) as a run reads them: each
+/// field the catalog declares on `record_type` filled as its type promises,
+/// at every depth, by the function a run fills by (crate::traverse
+/// `filled`): a list never absent that the module left out or carried null
+/// is the empty list, in a held record and in a list's members too. A field
+/// its module could not read (`unknown`) is left as it came, for the judge
+/// to call undecided.
+pub fn as_declared_fields(fields: Json, schema: Option<&movement_parser::catalog::types::InstanceSchema>, record_type: Option<&str>, unknown: &[String]) -> Json {
     let Json::Object(mut fields) = fields else { return fields };
-    for list in lists.iter().filter(|list| !unknown.contains(list)) {
-        if fields.get(list).is_none_or(Json::is_null) {
-            fields.insert(list.clone(), Json::Array(Vec::new()));
+    let Some(position) = schema.zip(record_type).and_then(|(schema, record_type)| schema.positions.get(record_type)) else { return Json::Object(fields) };
+    if position.undescribed == Some(true) || position.pending == Some(true) {
+        return Json::Object(fields);
+    }
+    for (name, ty) in position.properties.iter().filter(|(name, _)| !unknown.contains(name)) {
+        let value = fields.get(name).map_or(Js::Undefined, js_of_json);
+        if let Some(filled) = crate::traverse::filled(schema, ty, &value) {
+            fields.insert(name.clone(), json_of_js(&filled));
         }
     }
     Json::Object(fields)

@@ -242,18 +242,10 @@ pub(crate) fn as_declared(schema: Option<&InstanceSchema>, declared: Option<&Fie
     }
 }
 
-/// Whether `ty` is a list a value of which is never absent (through a brand).
-pub(crate) fn never_absent_list(ty: &FieldType) -> bool {
-    use movement_parser::catalog::types::Composite;
-    match ty {
-        FieldType::Composite(Composite::List { .. }) => true,
-        FieldType::Composite(Composite::Branded { of, .. }) => never_absent_list(of),
-        _ => false,
-    }
-}
-
-/// `value` with what `ty` promises filled in; None where nothing is.
-fn filled(schema: Option<&InstanceSchema>, ty: &FieldType, value: &Js) -> Option<Js> {
+/// `value` with what `ty` promises filled in; None where nothing is. A
+/// listen's judge fills an arrival's records by it too
+/// (crate::listen_judge `as_declared_fields`).
+pub(crate) fn filled(schema: Option<&InstanceSchema>, ty: &FieldType, value: &Js) -> Option<Js> {
     use movement_parser::catalog::types::{Composite, PositionRef};
     let FieldType::Composite(composite) = ty else { return None };
     match composite {

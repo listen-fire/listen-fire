@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use std::rc::Rc;
 
-use movement_engine::listen_judge::{ArrivedRecord, Judging, PlanArrival, PluginAnswers, UndecidedReason, Verdict, host_calls, judge_arrival, named_fields, never_absent_lists, with_empty_lists};
+use movement_engine::listen_judge::{ArrivedRecord, Judging, PlanArrival, PluginAnswers, UndecidedReason, Verdict, as_declared_fields, host_calls, judge_arrival, named_fields};
 use movement_engine::listen_landing::{DeclaredPayload, FileScope};
 use movement_parser::ast::{RValue, Statement};
-use movement_parser::catalog::types::CatalogSnapshot;
+use movement_parser::catalog::types::{CatalogSnapshot, InstanceSchema};
 use movement_parser::listen_plan::{HopJudged, ListenPlan};
 use serde_json::Value as Json;
 
@@ -65,19 +65,16 @@ pub struct Listen {
     /// other than their names, as the catalog says (`fieldIds`): an
     /// arrival's records are read by name before they are judged.
     pub field_ids: FieldIds,
-    /// Each record type's fields its catalog declares a list and does not
-    /// mark possibly absent: one an arrival's record leaves out, or carries
-    /// null, is judged as the empty list, as a run reads it.
-    pub lists: FieldLists,
+    /// Its connection's schema, as the checker instantiates it: an arrival's
+    /// records are judged with each field filled as its declared type
+    /// promises, as a run reads it (a list left out, at any depth, the empty
+    /// list).
+    pub schema: Option<InstanceSchema>,
 }
 
 /// Each record type's `fieldIds` in a connection's schema (name → id), by
 /// the record type's name; only types that have any.
 pub type FieldIds = HashMap<String, serde_json::Map<String, Json>>;
-
-/// Each record type's never absent list fields (`never_absent_lists`), by
-/// the record type's name; only types that have any.
-pub type FieldLists = HashMap<String, Vec<String>>;
 
 /// The edges a fired function waits on off the records its run is handed at
 /// delivery, as the checker stamps them on its parameter.
@@ -199,8 +196,7 @@ impl Listen {
         let arrived = |record: &Js| {
             let unknown: Vec<String> = record.get("unknown").and_then(Js::as_array).map(|names| names.iter().filter_map(Js::as_str).map(str::to_string).collect()).unwrap_or_default();
             let record_type = record.get("recordType").and_then(Js::as_str).map(str::to_string);
-            let lists = record_type.as_ref().and_then(|t| self.lists.get(t)).map_or(&[][..], Vec::as_slice);
-            let fields = with_empty_lists(self.named(record)?, lists, &unknown);
+            let fields = as_declared_fields(self.named(record)?, self.schema.as_ref(), record_type.as_deref(), &unknown);
             Some(ArrivedRecord { record_type, fields, unknown })
         };
         let Some(landing) = arrival.landing.as_ref().and_then(arrived) else {
@@ -287,7 +283,7 @@ pub fn listens_across(parsed: &[Rc<crate::sources::Parsed>], catalog: &Js) -> Li
         for listen in &mut read.listens {
             let schema = schema_of(catalog, listen);
             listen.field_ids = schema.map(field_ids_of).unwrap_or_default();
-            listen.lists = schema.map(lists_of).unwrap_or_default();
+            listen.schema = schema.cloned();
         }
     }
     read
@@ -300,11 +296,6 @@ fn schema_of<'c>(catalog: &'c CatalogSnapshot, listen: &Listen) -> Option<&'c mo
     let credential = listen.credential.clone().map(|credential| (credential_arg, credential));
     let args: movement_parser::catalog::snapshot::Args = listen.args.iter().cloned().chain(credential).collect();
     catalog.instantiate(&listen.adapter, &args)
-}
-
-/// The never absent list fields of each record type in `schema`.
-fn lists_of(schema: &movement_parser::catalog::types::InstanceSchema) -> FieldLists {
-    schema.positions.iter().map(|(name, position)| (name.clone(), never_absent_lists(position))).filter(|(_, lists)| !lists.is_empty()).collect()
 }
 
 /// The `fieldIds` of each record type in `schema`.
@@ -482,7 +473,7 @@ fn listens_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Pro
             plan,
             trigger_awaits,
             field_ids: FieldIds::default(),
-            lists: FieldLists::default(),
+            schema: None,
         });
     }
 }
@@ -713,6 +704,29 @@ pub(crate) mod tests {
         assert_eq!(welcome.verdict(&company(r#"{"id":"company-1","Name":"Acme","Tags":["vip"]}"#), Some("acme"), 0.0), Some(Verdict::Skips { hop: 0, reason: None }));
     }
 
+    /// A list never absent inside a held record (`c.Mark?.Items`) and a
+    /// level deeper (`c.Mark?.Inner.Marks`), left out by the arrival: judged
+    /// as the empty list at each depth, as the run it fires reads it.
+    #[test]
+    fn an_arrival_that_leaves_out_a_declared_list_inside_a_held_record_is_judged_with_the_empty_list() {
+        let held = |position: &str| format!(r#"{{"kind":"maybeAbsent","of":{{"kind":"record","position":{{"kind":"position","position":"{position}"}}}}}}"#);
+        let catalog = CRM_CATALOG.replace(r#""properties":{"id":"text","Name":"text"},"#, &format!(r#""properties":{{"id":"text","Name":"text","Mark":{}}},"#, held("Mark")));
+        let catalog = catalog.replacen(r#""positions":{"#, &format!(r#""positions":{{"Mark":{{"properties":{{"Items":{{"kind":"list","of":"text"}},"Inner":{}}},"edges":{{}}}},"Depth":{{"properties":{{"Marks":{{"kind":"list","of":"text"}}}},"edges":{{}}}},"#, held("Depth")), 1);
+        assert_ne!(catalog, CRM_CATALOG);
+        let listen = |filter: &str| {
+            let source = format!("import {{ acme_crm as crm_kind }} from adapters\nimport {{ acme }} from credentials\n\ncrm = connect crm_kind using acme\n\nfunction welcome(c: <crm-[:Company]->>) {{\n  return c.Name\n}}\n\nlisten to crm-[c:Company WHERE {filter}]-> fire welcome\n");
+            let files = vec![MovementFile { name: "crm".into(), path: PathBuf::from("crm.mvt"), source, version: None }];
+            let read = listens_across(&Parsed::each(&files, &[]), &js(&catalog));
+            assert_eq!(read.unwatched, Vec::<String>::new(), "{filter}");
+            read.listens.into_iter().next().unwrap()
+        };
+        let held = r#"{"id":"company-1","Name":"Acme","Mark":{"Inner":{}}}"#;
+        for filter in ["count(c.Mark?.Items) == 0", "count(c.Mark?.Inner?.Marks) == 0"] {
+            assert_eq!(listen(filter).verdict(&company(held), Some("acme"), 0.0), Some(Verdict::Fires), "{filter}");
+            assert_eq!(listen(filter).verdict(&company(r#"{"id":"company-1","Name":"Acme","Mark":{"Items":["x"],"Inner":{"Marks":["y"]}}}"#), Some("acme"), 0.0), Some(Verdict::Skips { hop: 0, reason: None }), "{filter}");
+        }
+    }
+
     #[test]
     fn a_field_its_module_could_not_read_leaves_a_listen_reading_it_undecided_and_the_rest_judged() {
         let listens = crm_listens();
@@ -774,7 +788,7 @@ pub(crate) mod tests {
                 plan,
                 trigger_awaits: TriggerAwaits::default(),
                 field_ids: FieldIds::default(),
-                lists: FieldLists::default(),
+                schema: None,
             };
             assert_eq!(listen.pipeline(), case["pipeline"].as_str().unwrap(), "{}", case["case"]);
         }
@@ -798,7 +812,7 @@ pub(crate) mod tests {
                 plan: serde_json::from_str(r#"{"movement":"m","connection":"n","adapter":"notes","hops":[]}"#).unwrap(),
                 trigger_awaits: TriggerAwaits::default(),
                 field_ids: FieldIds::default(),
-                lists: FieldLists::default(),
+                schema: None,
             };
             assert_eq!(listen.hears(case["delivery"].as_str()), case["hears"].as_bool().unwrap(), "{}", case["case"]);
         }

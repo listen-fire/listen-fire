@@ -263,10 +263,10 @@ pub struct Listen {
     /// Each record type its connection's module keys some fields of by ids
     /// other than their names (the catalog's `fieldIds`).
     field_ids: std::collections::HashMap<String, serde_json::Map<String, Json>>,
-    /// Each record type's fields its catalog declares a list and does not
-    /// mark possibly absent: a record that leaves one out, or carries it
-    /// null, is judged with the empty list, as a run reads it.
-    lists: std::collections::HashMap<String, Vec<String>>,
+    /// Its connection's schema, as the checker instantiates it: a record is
+    /// judged with each field filled as its declared type promises, as a run
+    /// reads it (a list left out, at any depth, the empty list).
+    schema: Option<movement_parser::catalog::types::InstanceSchema>,
 }
 
 /// Whether an arrival fires a listen ([`Listen::judge`]).
@@ -292,8 +292,7 @@ impl Listen {
                 Some(ids) => crate::listen_judge::named_fields(&record.fields, ids),
                 None => record.fields.clone(),
             };
-            let lists = record.record_type.as_ref().and_then(|t| self.lists.get(t)).map_or(&[][..], Vec::as_slice);
-            ArrivedRecord { fields: crate::listen_judge::with_empty_lists(fields, lists, &record.unknown), ..record.clone() }
+            ArrivedRecord { fields: crate::listen_judge::as_declared_fields(fields, self.schema.as_ref(), record.record_type.as_deref(), &record.unknown), ..record.clone() }
         };
         let arrival = PlanArrival { landing: named(&arrival.landing), parents: arrival.parents.iter().map(|p| p.as_ref().map(named)).collect(), ..arrival.clone() };
         crate::listen_judge::judge_arrival(&self.plan, &arrival, judging)
@@ -352,10 +351,7 @@ pub fn listens(source: &str, catalog: &Catalog, language_version: &str) -> Resul
                         schema.positions.iter().filter_map(|(name, position)| Some((name.clone(), position.field_ids.as_ref()?.iter().map(|(field, id)| (field.clone(), Json::String(id.clone()))).collect()))).collect()
                     })
                     .unwrap_or_default();
-                let lists = schema
-                    .map(|schema| schema.positions.iter().map(|(name, position)| (name.clone(), crate::listen_judge::never_absent_lists(position))).collect())
-                    .unwrap_or_default();
-                out.push(Listen { adapter: adapter.clone(), function: listen.movement.clone(), path, edge, plan, field_ids, lists });
+                out.push(Listen { adapter: adapter.clone(), function: listen.movement.clone(), path, edge, plan, field_ids, schema: schema.cloned() });
             }
             _ => {}
         }
