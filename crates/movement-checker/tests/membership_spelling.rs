@@ -14,7 +14,7 @@ const CATALOG: &str = r#"{"adapters":{"mail":{"canFire":false,"constructionArgs"
   "collections":{"Messages":{"target":"Message"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
 
 fn source(where_: &str) -> String {
-    format!("import {{ mail as mail_module }} from adapters\nmail = connect mail_module\nfunction go(s: <text>) {{\n  xs = mail-[m:Messages WHERE {where_}]->\n  return count(xs)\n}}\n")
+    format!("import {{ mail as mail_module }} from adapters\nmail = connect mail_module\nfunction go(s: <text>, ls: <text[]>) {{\n  xs = mail-[m:Messages WHERE {where_}]->\n  return count(xs)\n}}\n")
 }
 
 fn diagnostics(where_: &str) -> Vec<Diagnostic> {
@@ -63,34 +63,62 @@ fn contains_on_a_text_field_is_text_includes_and_lowers_to_the_same_tree() {
     assert_eq!(diagnostics("Text.includes(m.Subject, \"s\")"), vec![]);
 }
 
+/// Every `IN` inside brackets but a field of the record against a list is
+/// retired. Typed a list, its call is `List.includes(xs, v)`: one node with
+/// the old spelling, so the fix is safe.
 #[test]
-fn a_value_in_a_list_field_is_list_includes_and_lowers_to_the_same_tree() {
+fn a_value_in_a_list_is_list_includes_and_lowers_to_the_same_tree() {
     for (old, new) in [
         ("\"u\" IN m.Labels", "List.includes(m.Labels, \"u\")"),
         ("s IN m.Labels", "List.includes(m.Labels, s)"),
-        ("NOT (\"u\" IN m.Labels) AND m.Subject == \"x\"", "NOT (List.includes(m.Labels, \"u\")) AND m.Subject == \"x\""),
+        ("Text.lower(s) IN m.Labels", "List.includes(m.Labels, Text.lower(s))"),
+        ("\"u\" IN ls", "List.includes(ls, \"u\")"),
+        ("Text.lower(s) IN [\"a\", \"b\"]", "List.includes([\"a\", \"b\"], Text.lower(s))"),
+        ("m.Subject IN m.Labels", "List.includes(m.Labels, m.Subject)"),
     ] {
         let found = diagnostics(old);
         assert_eq!(found.len(), 1, "{old}: {found:#?}");
-        assert_eq!(found[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list field");
+        assert_eq!(found[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list");
         let fix = found[0].fix.as_ref().unwrap();
+        assert_eq!(fix["edits"][0]["text"], new, "{old}");
         assert_eq!(fix["safe"], serde_json::json!(true), "{old}");
         assert_eq!(lowered(new), lowered(old), "{old}");
         assert_eq!(diagnostics(new), vec![], "{new}");
     }
-    // A field against written values keeps `IN`.
+    // The fix is the test's own text, wherever it stands.
+    let found = diagnostics("NOT (\"u\" IN m.Labels) AND m.Subject == \"x\"");
+    assert_eq!(found[0].fix.as_ref().unwrap()["edits"][0]["text"], "List.includes(m.Labels, \"u\")");
+    let (old, new) = ("NOT (\"u\" IN m.Labels) AND m.Subject == \"x\"", "NOT (List.includes(m.Labels, \"u\")) AND m.Subject == \"x\"");
+    assert_eq!(lowered(new), lowered(old));
+    assert_eq!(diagnostics(new), vec![]);
+    // A field against written values, or a list from scope, keeps `IN`.
     assert_eq!(diagnostics("m.Subject IN [\"a\", \"b\"]"), vec![]);
+    assert_eq!(diagnostics("m.Subject IN ls"), vec![]);
 }
 
+/// `IN` over text never matched (the engine's `in` is false unless its
+/// right side is a list), where `Text.includes` tests for a part of the
+/// text: the fix changes what the test answers, so it waits for `--all`.
 #[test]
-fn a_value_in_a_text_field_is_text_includes() {
-    let old = "\"u\" IN m.Subject";
-    let (message, fix, safe) = retired(old);
-    assert_eq!(message, "the retired spelling `IN` is written `Text.includes(t, v)` for a text field");
-    assert_eq!(fix.as_deref(), Some("Text.includes(m.Subject, \"u\")"));
-    assert!(safe);
-    assert_eq!(lowered("Text.includes(m.Subject, \"u\")"), lowered(old));
-    assert_eq!(diagnostics("Text.includes(m.Subject, \"u\")"), vec![]);
+fn a_value_in_text_is_text_includes_and_waits_for_all() {
+    for (old, new) in [("\"u\" IN m.Subject", "Text.includes(m.Subject, \"u\")"), ("\"u\" IN s", "Text.includes(s, \"u\")")] {
+        let (message, fix, safe) = retired(old);
+        assert_eq!(message, "the retired spelling `IN` is written `Text.includes(t, v)` for text; the old test never matched text, where `Text.includes` tests for a part of it, so `listen-fire upgrade --all` applies it");
+        assert_eq!(fix.as_deref(), Some(new));
+        assert!(!safe, "{old}");
+        assert_eq!(diagnostics(new), vec![], "{new}");
+    }
+}
+
+/// A right side of no known kind (a JSON value) gets no call chosen for
+/// it: one diagnostic, naming both, with no fix.
+#[test]
+fn in_over_a_value_of_no_known_kind_names_both_calls() {
+    let found = diagnostics("\"u\" IN m.Data");
+    let retired: Vec<_> = found.iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+    assert_eq!(retired.len(), 1, "{found:#?}");
+    assert_eq!(retired[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list and `Text.includes(t, v)` for text");
+    assert!(retired[0].fix.is_none());
 }
 
 /// The operands are copied as written: their spaces, their parentheses, a

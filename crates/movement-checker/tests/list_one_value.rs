@@ -302,7 +302,7 @@ fn the_spellings_of_membership_that_check_clean() {
         "  v = only(game-[n:notes WHERE !List.includes(n.Tags, \"a\")]->)",
         "  v = only(game-[n:notes WHERE List.includes(n.Cats, \"Lead\")]->)",
         "  v = only(game-[n:notes WHERE NOT List.includes(n.Cats, \"Lead\")]->)",
-        "  v = only(game-[n:notes WHERE \"a\" IN ys]->)",
+        "  v = only(game-[n:notes WHERE List.includes(ys, \"a\")]->)",
     ] {
         assert_eq!(codes(body), Vec::<String>::new(), "{body}");
     }
@@ -310,6 +310,7 @@ fn the_spellings_of_membership_that_check_clean() {
     for body in [
         "  v = only(game-[n:notes WHERE \"a\" IN n.Tags]->)",
         "  v = only(game-[n:notes WHERE NOT (\"Lead\" IN n.Cats)]->)",
+        "  v = only(game-[n:notes WHERE \"a\" IN ys]->)",
         "  v = only(game-[n:notes WHERE n.Tags CONTAINS \"a\"]->)",
         "  v = only(game-[n:notes WHERE n.Cats CONTAINS \"Lead\"]->)",
     ] {

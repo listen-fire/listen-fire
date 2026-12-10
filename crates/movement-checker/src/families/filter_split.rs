@@ -402,6 +402,18 @@ fn filter_operator_name(op: FilterOperator) -> &'static str {
     }
 }
 
+/// A field of the record a WHERE filters: read through its alias, bare or
+/// on through a field (`x.Meta.Stage`), or a bare name the landing declares.
+fn is_record_field(expr: &Expression, alias: Option<&str>, landing: Option<&PositionSchema>) -> bool {
+    match expr {
+        Expression::Property { property_type_id, field_only } | Expression::EdgeProperty { property_type_id, field_only } => {
+            *field_only || landing.is_some_and(|landing| landing.properties.contains_key(property_type_id))
+        }
+        Expression::Traverse { alias_root: Some(root), steps, .. } => steps.is_empty() && alias == Some(root.as_str()),
+        _ => false,
+    }
+}
+
 /// `expr` as a WHERE writes it, a landing's field read off `alias`.
 pub fn spell(expr: &Expression, alias: Option<&str>) -> String {
     spell_on(expr, alias, None)
@@ -454,14 +466,18 @@ pub fn spell_on(expr: &Expression, alias: Option<&str>, landing: Option<&Positio
                 Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => {
                     landing.and_then(|landing| landing.properties.get(property_type_id)).is_none_or(holds_a_list)
                 }
-                _ => false,
+                // Only text, written, holds text; any other list side (one
+                // written, one read off another record) is taken to be a list.
+                Expression::Static { .. } | Expression::Concat { .. } => false,
+                _ => true,
             };
             let callee = if holds_list { "List.includes" } else { "Text.includes" };
             format!("{callee}({}, {})", spell(left, alias), spell(right, alias))
         }
-        // A value against a field (`List.includes(x.Tags, x.Name)`, which the
-        // lowering leaves `in` when the value reads the record too).
-        Expression::Compare { op: FilterOperator::In, left, right } if matches!(&**right, Expression::Property { .. } | Expression::EdgeProperty { .. }) => {
+        // `IN` keeps one shape, a field of the record against a list; any
+        // other is written as the call (`List.includes(x.Tags, x.Name)`, which
+        // the lowering leaves `in` when the value reads the record too).
+        Expression::Compare { op: FilterOperator::In, left, right } if !is_record_field(left, alias, landing) => {
             format!("List.includes({}, {})", spell(right, alias), spell(left, alias))
         }
         Expression::Compare { op, left, right } => {
