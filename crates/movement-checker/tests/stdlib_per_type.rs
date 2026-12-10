@@ -1909,8 +1909,8 @@ fn told_with_parts(body: &str) -> Vec<Diagnostic> {
 /// The remedy quotes the argument as written, whether it is a call the
 /// checker hoists, a name with spaces around it, or a name in parentheses;
 /// each printed remedy, put in the program, checks clean. Where the hoisted
-/// call is only part of the argument, no remedy is printed over text that is
-/// not the author's.
+/// call is only part of the argument, the remedy is printed over the
+/// author's text, the call as written.
 #[test]
 fn a_remedy_quotes_a_hoisted_call_spaces_and_parentheses_as_written() {
     for (body, remedy) in [
@@ -1928,10 +1928,10 @@ fn a_remedy_quotes_a_hoisted_call_spaces_and_parentheses_as_written() {
             assert!(told_with_parts(&substituted).is_empty(), "{substituted}: {:?}", told_with_parts(&substituted));
         }
     }
-    // Inside a larger argument: the current fold prints no remedy; the
-    // retired one quotes the author's text, which checks clean.
+    // Inside a larger argument both quote the author's text, which checks
+    // clean (`fold_over_conditional.rs` holds every fold and conditional).
     for (body, remedy) in [
-        ("  s = Number.sum(flag ? parts(t) : ys)", None),
+        ("  s = Number.sum(flag ? parts(t) : ys)", Some("map(flag ? parts(t) : ys, (x) => Number.parse(x))")),
         ("  s = List.sum(flag ? parts(t) : ys)", Some("Number.sum(map(flag ? parts(t) : ys, (x) => Number.parse(x)))")),
     ] {
         let found = told_with_parts(body);

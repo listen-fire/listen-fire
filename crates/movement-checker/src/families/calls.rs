@@ -240,7 +240,7 @@ fn written_argument(typing: &Typing, arg: &Expression) -> Option<String> {
     while let Some(node) = visit.pop() {
         if let MExpr::Call { args, .. } = node {
             for a in args {
-                if found.is_none() && movement_parser::lowering::lower_expression(&a.value, written).is_ok_and(|lowered| &lowered == arg) {
+                if found.is_none() && movement_parser::lowering::lower_expression(&a.value, written).is_ok_and(|lowered| is_the_written(arg, &lowered, &typing.hoisted)) {
                     let at = a.value.at();
                     found = Some(src.text(at.start, at.end));
                 }
@@ -249,6 +249,34 @@ fn written_argument(typing: &Typing, arg: &Expression) -> Option<String> {
         visit.extend(value_children(node));
     }
     found
+}
+
+/// Whether `lowered`, an argument as the author wrote it, is `arg`, which was
+/// lowered from the slot with its nested calls hoisted to names: a hoisted
+/// name in `arg` is the call it stands for, as written.
+fn is_the_written(arg: &Expression, lowered: &Expression, hoisted: &HashMap<String, String>) -> bool {
+    use serde_json::Value;
+    fn same(arg: &Value, written: &Value, hoisted: &HashMap<String, String>) -> bool {
+        let named = match arg.get("type").and_then(Value::as_str) {
+            Some("property") => arg.get("propertyTypeId"),
+            Some("alias_ref") => arg.get("name"),
+            _ => None,
+        };
+        if let Some(call) = named.and_then(Value::as_str).and_then(|name| hoisted.get(name)) {
+            let Ok(tree) = movement_parser::expr::parse_expression(call) else { return false };
+            return movement_parser::lowering::lower_expression(&tree, call).ok().and_then(|e| serde_json::to_value(e).ok()).is_some_and(|call| &call == written);
+        }
+        match (arg, written) {
+            (Value::Object(a), Value::Object(w)) => a.len() == w.len() && a.iter().all(|(key, value)| w.get(key).is_some_and(|other| same(value, other, hoisted))),
+            (Value::Array(a), Value::Array(w)) => a.len() == w.len() && a.iter().zip(w).all(|(value, other)| same(value, other, hoisted)),
+            (a, w) => a == w,
+        }
+    }
+    if hoisted.is_empty() {
+        return arg == lowered;
+    }
+    let (Ok(arg), Ok(written)) = (serde_json::to_value(arg), serde_json::to_value(lowered)) else { return false };
+    same(&arg, &written, hoisted)
 }
 
 /// `refuseMaybeRecordForBuiltin`: a value that MAY be a record (or a file)
