@@ -439,6 +439,29 @@ fn mixed_rows() -> Vec<Row> {
     ]
 }
 
+/// The record before a write (`-[:@old]->`): none after a create, the
+/// record as it stood after an update. No edge's count bears on it.
+fn old_rows() -> Vec<Row> {
+    let one = |lines: &'static str, ty: Option<&'static str>, value: Result<Json, String>| (lines, ty, vec![(Answers::all(1), value)]);
+    vec![
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = h-[:@old]->.Title\n", Some("text[]"), ok(json!([]))),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = u-[:@old]->.Title\n", Some("text[]"), ok(json!(["x"]))),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = only(u-[:@old]->)?.Title\n", Some("text | null"), ok(json!("x"))),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = only(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null)),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = count(u-[:@old]->)\n", Some("number"), ok(json!(1.0))),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = exists(h-[:@old]->)\n", Some("boolean"), ok(json!(false))),
+        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = \"${u-[:@old]->.Title}\"\n", Some("text"), Err("refused MOV_TEXT_PART_LIST".into())),
+    ]
+}
+
+/// `-[:@old]->` read for a field: the checker types it a list, and the run
+/// gives one.
+#[test]
+fn the_record_before_a_write_is_read_as_the_checker_types_it() {
+    let wrong = disagreements(old_rows());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// Mixed counts, cell by cell.
 #[test]
 fn a_walk_over_edges_that_answer_different_counts() {
