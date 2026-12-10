@@ -17,7 +17,7 @@ use crate::http_out::{base64, hex, random_bytes, send, Answer, Outgoing};
 use crate::installed::{is_module_name, is_name_part, short, ModuleManifest, Refusal, Runs, shown};
 use crate::module_source::{digest_hex, is_this_machine, Address, Range};
 #[cfg(test)]
-use crate::module_source::{lf_address, pick, range_of};
+use crate::module_source::{pick, range_of};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Wanted {
@@ -953,14 +953,6 @@ mod tests {
     }
 
     #[test]
-    fn an_lf_name_maps_to_the_projects_registry() {
-        assert_eq!(lf_address("@lf/airtable", None).unwrap().to_string(), "ghcr.io/listen-fire/modules/airtable");
-        let at = lf_address("@lf/airtable", Some("127.0.0.1:5000/x")).unwrap();
-        assert_eq!(at.to_string(), "127.0.0.1:5000/x/airtable");
-        assert_eq!((at.registry.as_str(), at.repository.as_str()), ("127.0.0.1:5000", "x/airtable"));
-    }
-
-    #[test]
     fn a_registry_address_parses_with_or_without_a_version() {
         let asked = Asked::parse("ghcr.io/acme/crm@1.2").unwrap();
         assert_eq!(asked.wanted, Wanted::At { address: Address { registry: "ghcr.io".into(), repository: "acme/crm".into() } });
@@ -1035,13 +1027,6 @@ mod tests {
         for text in ["localhost:5000/x", "127.0.0.1:5000/x", "[::1]:5000/x"] {
             assert!(Address::parse(text).unwrap().base_url().starts_with("http://"), "{text}");
         }
-        let hostile = lf_address("@lf/a", Some("127.0.0.1:80@evil.com/x")).unwrap_err();
-        assert_eq!(hostile.code, "REGISTRY_ADDRESS_INVALID");
-        assert_eq!(
-            hostile.message,
-            "LF_REGISTRY_BASE is \"127.0.0.1:80@evil.com/x\", which is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm."
-        );
-        assert!(lf_address("@lf/a", Some("nonsense")).is_err());
     }
 
     #[test]

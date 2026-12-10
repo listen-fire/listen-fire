@@ -49,7 +49,7 @@ export async function publishAirtable(registry: FakeRegistry, options: { workDir
     cpSync(WASM_PATH, join(folder, 'dist/airtable.wasm'));
     const port = registry.address.split(':')[1] ?? '';
     const env = { ...options.env, [`LF_REGISTRY_TOKEN_127_0_0_1___${port}`]: PUBLISH_TOKEN };
-    const running = lf(options.workDir, ['modules', 'publish', folder], { env });
+    const running = lf(options.workDir, ['modules', 'publish', folder, '--to', `${registry.address}/listen-fire/modules/airtable`], { env });
     const { code, out: published } = await within('modules publish', running.done).catch((e: unknown) => {
       running.stop();
       throw e;

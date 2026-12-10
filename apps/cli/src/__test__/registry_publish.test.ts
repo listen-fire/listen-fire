@@ -58,6 +58,8 @@ interface Fresh {
   port: string;
   variable: string;
   env: Record<string, string>;
+  /** The `--to` that sends Pipedrive where the fake registry keeps it. */
+  to: string[];
 }
 
 async function fresh(options: Parameters<typeof startFakeRegistry>[0] = {}): Promise<Fresh> {
@@ -70,13 +72,12 @@ async function fresh(options: Parameters<typeof startFakeRegistry>[0] = {}): Pro
   const port = fake.address.split(':')[1] ?? '';
   const variable = `LF_REGISTRY_TOKEN_127_0_0_1___${port}`;
   const env = {
-    LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`,
     LF_MODULES_LIST: list.base,
     [variable]: TOKEN,
     LF_MODULES_DIR: mkdtempSync(join(tmpdir(), 'lf-publish-modules-')),
     LF_CACHE_DIR: CACHE,
   };
-  return { fake, address: fake.address, port, variable, env };
+  return { fake, address: fake.address, port, variable, env, to: ['--to', `${fake.address}/listen-fire/modules/pipedrive`] };
 }
 
 type Edit = { version?: string; lf?: Record<string, unknown> };
@@ -156,9 +157,9 @@ function sentNothingWrong(fake: FakeRegistry, from = 0): void {
 }
 
 test('publish sends the module and add reads it back', async () => {
-  const { fake, address, env } = await fresh();
+  const { fake, address, env, to } = await fresh();
   const folder = pipedrive();
-  const done = await publish([folder], env);
+  const done = await publish([folder, ...to], env);
   assert.equal(done.code, 0, done.out);
   assert.equal(
     done.out,
@@ -169,7 +170,7 @@ test('publish sends the module and add reads it back', async () => {
       `Its file is ${(size / 1_000_000).toFixed(1)} MB, checksum ${checksum.slice(0, 'sha256:'.length + 12)}.`,
       `published @lf/pipedrive 0.14.0 to ${address}/listen-fire/modules/pipedrive`,
       `checksum ${checksum}`,
-      'next: listen-fire add @lf/pipedrive@0.14.0',
+      `next: listen-fire add ${address}/listen-fire/modules/pipedrive@0.14.0`,
       '',
     ].join('\n'),
   );
@@ -185,18 +186,18 @@ test('publish sends the module and add reads it back', async () => {
 });
 
 test('publish --json answers in one object: a dry run, a publish, and the same version again', async () => {
-  const { fake, address, env } = await fresh();
+  const { fake, address, env, to } = await fresh();
   const folder = pipedrive();
   const entry = { module: '@lf/pipedrive', version: '0.14.0', address: `${address}/listen-fire/modules/pipedrive`, checksum, size, reaches: ['api.pipedrive.com'], protocol: 2, protocolMinor: STATED };
-  const dry = await publish([folder, '--dry-run', '--json'], env);
+  const dry = await publish([folder, '--dry-run', '--json', ...to], env);
   assert.equal(dry.code, 0, dry.out);
   assert.deepEqual(JSON.parse(dry.out), { ...entry, published: false });
   assert.deepEqual(kinds(fake, 0), []);
-  const done = await publish([folder, '--json'], env);
+  const done = await publish([folder, '--json', ...to], env);
   assert.equal(done.code, 0, done.out);
   assert.deepEqual(JSON.parse(done.out), { ...entry, published: true });
   assert.deepEqual(await tags(fake), ['0.14.0']);
-  const again = await publish([folder, '--json'], env);
+  const again = await publish([folder, '--json', ...to], env);
   assert.equal(again.code, 1, again.out);
   assert.deepEqual(JSON.parse(again.out), {
     error: `${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again.`,
@@ -205,11 +206,11 @@ test('publish --json answers in one object: a dry run, a publish, and the same v
 });
 
 test('publish refuses a version the registry already has, and sends nothing', async () => {
-  const { fake, address, env } = await fresh();
+  const { fake, address, env, to } = await fresh();
   const folder = pipedrive();
-  assert.equal((await publish([folder], env)).code, 0);
+  assert.equal((await publish([folder, ...to], env)).code, 0);
   const after = fake.requests.length;
-  const again = await publish([folder], env);
+  const again = await publish([folder, ...to], env);
   assert.equal(again.code, 1);
   assert.ok(
     again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
@@ -219,10 +220,10 @@ test('publish refuses a version the registry already has, and sends nothing', as
 });
 
 test('a version hidden from a request with no token is still found, and nothing is sent', async () => {
-  const { fake, address, env } = await fresh({ hidesFromAnonymous: true });
+  const { fake, address, env, to } = await fresh({ hidesFromAnonymous: true });
   const folder = pipedrive();
   fake.push(REPOSITORY, '0.14.0', { manifest: { name: '@lf/pipedrive', version: '0.14.0' }, wasm: readFileSync(WASM) });
-  const again = await publish([folder], env);
+  const again = await publish([folder, ...to], env);
   assert.equal(again.code, 1, again.out);
   assert.ok(
     again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
@@ -236,10 +237,10 @@ test('a version hidden from a request with no token is still found, and nothing 
 });
 
 test('a version hidden from a request with no token, where only a write is challenged, is not replaced', async () => {
-  const { fake, address, env } = await fresh({ hidesFromAnonymous: true, opensBaseToAnonymous: true });
+  const { fake, address, env, to } = await fresh({ hidesFromAnonymous: true, opensBaseToAnonymous: true });
   const folder = pipedrive();
   const digest = fake.push(REPOSITORY, '0.14.0', { manifest: { name: '@lf/pipedrive', version: '0.14.0' }, wasm: readFileSync(WASM) });
-  const again = await publish([folder], env);
+  const again = await publish([folder, ...to], env);
   assert.equal(again.code, 1, again.out);
   assert.ok(
     again.out.includes(`${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again. (PUBLISH_VERSION_EXISTS)`),
@@ -251,9 +252,9 @@ test('a version hidden from a request with no token, where only a write is chall
 });
 
 test('a tag that holds an image index is a version the registry already has', async () => {
-  const { fake, env } = await fresh();
+  const { fake, env, to } = await fresh();
   fake.push(REPOSITORY, '0.14.0', { manifest: { name: '@lf/pipedrive', version: '0.14.0' }, mediaType: 'application/vnd.oci.image.index.v1+json' });
-  const again = await publish([pipedrive()], env);
+  const again = await publish([pipedrive(), ...to], env);
   assert.equal(again.code, 1, again.out);
   assert.ok(again.out.includes('(PUBLISH_VERSION_EXISTS)'), again.out);
   sentNothingWrong(fake);
@@ -261,15 +262,15 @@ test('a tag that holds an image index is a version the registry already has', as
 });
 
 test('publish without a token is refused before any request', async () => {
-  const { fake, port, variable, env } = await fresh();
-  const { out } = await publish([pipedrive()], { ...env, [variable]: '' });
+  const { fake, port, variable, env, to } = await fresh();
+  const { out } = await publish([pipedrive(), ...to], { ...env, [variable]: '' });
   assert.ok(out.includes(`LF_REGISTRY_TOKEN_127_0_0_1___${port} is not set.`) && out.includes('(PUBLISH_NO_TOKEN)'), out);
   assert.deepEqual(fake.requests, []);
 });
 
 test('a token that cannot write is refused naming the variable', async () => {
-  const { fake, port, variable, env } = await fresh();
-  const { code, out } = await publish([pipedrive()], { ...env, [variable]: WRONG_TOKEN });
+  const { fake, port, variable, env, to } = await fresh();
+  const { code, out } = await publish([pipedrive(), ...to], { ...env, [variable]: WRONG_TOKEN });
   assert.equal(code, 1, out);
   assert.ok(
     out.includes(`refused to let listen-fire publish to listen-fire/modules/pipedrive (HTTP 401). Set LF_REGISTRY_TOKEN_127_0_0_1___${port} to a token that can write there. (REGISTRY_PUSH_REFUSED)`),
@@ -291,8 +292,8 @@ test('an upload address on another host is refused, and nothing is sent there', 
   opened.push({ close: () => new Promise<void>((done) => server.close(() => done())) });
   const info: AddressInfo | string | null = server.address();
   if (info === null || typeof info === 'string') throw new Error('no port');
-  const { fake, env } = await fresh({ uploadLocation: () => `http://127.0.0.1:${info.port}/upload` });
-  const { code, out } = await publish([pipedrive()], env);
+  const { fake, env, to } = await fresh({ uploadLocation: () => `http://127.0.0.1:${info.port}/upload` });
+  const { code, out } = await publish([pipedrive(), ...to], env);
   assert.equal(code, 1, out);
   assert.ok(out.includes('its upload address is on another host') && out.includes('(REGISTRY_UNREACHABLE)'), out);
   assert.deepEqual(elsewhere.requests, []);
@@ -301,7 +302,7 @@ test('an upload address on another host is refused, and nothing is sent there', 
 
 test('--dry-run prints the entry and sends nothing', async () => {
   const { fake, variable, env } = await fresh();
-  const dry = await publish([pipedrive(), '--dry-run'], { ...env, LF_REGISTRY_BASE: '', [variable]: '', LF_REGISTRY_TOKEN_GHCR_IO: '' });
+  const dry = await publish([pipedrive(), '--dry-run', '--to', 'ghcr.io/listen-fire/modules/pipedrive'], { ...env, [variable]: '', LF_REGISTRY_TOKEN_GHCR_IO: '' });
   assert.equal(dry.code, 0, dry.out);
   assert.ok(dry.out.startsWith('@lf/pipedrive 0.14.0, to ghcr.io/listen-fire/modules/pipedrive\n'), dry.out);
   assert.ok(dry.out.endsWith('Nothing was published (--dry-run).\n'), dry.out);
@@ -309,18 +310,18 @@ test('--dry-run prints the entry and sends nothing', async () => {
 });
 
 test('--dry-run needs no token, and with one sends nothing to the registry', async () => {
-  const { fake, address, variable, env } = await fresh();
-  const without = await publish([pipedrive(), '--dry-run'], { ...env, [variable]: '' });
+  const { fake, address, variable, env, to } = await fresh();
+  const without = await publish([pipedrive(), '--dry-run', ...to], { ...env, [variable]: '' });
   assert.equal(without.code, 0, without.out);
   assert.ok(without.out.startsWith(`@lf/pipedrive 0.14.0, to ${address}/listen-fire/modules/pipedrive\n`), without.out);
-  const withToken = await publish([pipedrive(), '--dry-run'], env);
+  const withToken = await publish([pipedrive(), '--dry-run', ...to], env);
   assert.equal(withToken.code, 0, withToken.out);
   assert.ok(withToken.out.endsWith('Nothing was published (--dry-run).\n'), withToken.out);
   assert.deepEqual(fake.requests, []);
 });
 
 test('publish refuses a folder add could not install, each by name', async () => {
-  const { fake, env } = await fresh();
+  const { fake, env, to } = await fresh();
   const cases: [Edit, string][] = [
     [{ lf: { reaches: ['API.pipedrive.com'] } }, 'PUBLISH_MANIFEST_INVALID'],
     [{ version: '0.14.0+abc' }, 'PUBLISH_VERSION_INVALID'],
@@ -331,7 +332,7 @@ test('publish refuses a folder add could not install, each by name', async () =>
     [{ lf: { component: 'dist/few.wasm' } }, 'PUBLISH_COMPONENT_REFUSED'],
   ];
   for (const [edit, code] of cases) {
-    const refused = await publish([pipedrive(edit)], env);
+    const refused = await publish([pipedrive(edit), ...to], env);
     assert.equal(refused.code, 1, refused.out);
     assert.ok(refused.out.includes(`(${code})`), refused.out);
   }
@@ -339,17 +340,26 @@ test('publish refuses a folder add could not install, each by name', async () =>
 });
 
 test("the name in package.json must agree with the module's own", async () => {
-  const { fake, env } = await fresh();
-  const { code, out } = await publish([pipedrive({ lf: { name: '@lf/pipedrive2' } })], env);
+  const { fake, env, to } = await fresh();
+  const { code, out } = await publish([pipedrive({ lf: { name: '@lf/pipedrive2' } }), ...to], env);
   assert.equal(code, 1, out);
   assert.ok(out.includes('so programs connect it as "pipedrive2", but the module calls itself "pipedrive". Make the two agree. (PUBLISH_NAME_DISAGREES)'), out);
   assert.deepEqual(fake.requests, []);
 });
 
-test('a module outside @lf needs --to, and an @lf module goes only where @lf maps', async () => {
-  const { fake, address, env } = await fresh();
+test('every module needs --to', async () => {
+  const { fake, address, env, to } = await fresh();
   const acme = pipedrive({ lf: { name: '@acme/pipedrive' } });
-  assert.ok((await publish([acme], env)).out.includes('(PUBLISH_ADDRESS_NEEDED)'));
+  for (const folder of [acme, pipedrive()]) {
+    const refused = await publish([folder], env);
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(refused.out.includes('needs an address to be published to. Say where: listen-fire modules publish'), refused.out);
+    assert.ok(refused.out.includes('(PUBLISH_ADDRESS_NEEDED)'), refused.out);
+  }
+  assert.equal(fake.requests.length, 0);
+  const lf = await publish([pipedrive(), ...to], env);
+  assert.equal(lf.code, 0, lf.out);
+  assert.ok(lf.out.includes(`next: listen-fire add ${address}/listen-fire/modules/pipedrive@0.14.0\n`), lf.out);
   const published = await publish([acme, '--to', `${address}/acme/pipedrive`], env);
   assert.equal(published.code, 0, published.out);
   assert.ok(published.out.includes(`next: listen-fire add ${address}/acme/pipedrive@0.14.0\n`), published.out);
@@ -357,9 +367,6 @@ test('a module outside @lf needs --to, and an @lf module goes only where @lf map
   const added = await add(dir, `${address}/acme/pipedrive@0.14`, env);
   assert.equal(added.code, 0, added.out);
   assert.ok(existsSync(join(dir, 'lf-modules/@acme/pipedrive/module.wasm')));
-  const before = fake.requests.length;
-  assert.ok((await publish([pipedrive(), '--to', `${address}/acme/other`], env)).out.includes('(MODULE_NAME_RESERVED)'));
-  assert.equal(fake.requests.length, before);
 });
 
 test("the token is asked for the destination's repository, and written only there", async () => {
@@ -373,24 +380,24 @@ test("the token is asked for the destination's repository, and written only ther
 });
 
 test('an interrupted publish finishes on the next try', async () => {
-  const { fake, env } = await fresh({ failManifestPuts: 1 });
+  const { fake, env, to } = await fresh({ failManifestPuts: 1 });
   const folder = pipedrive();
-  const first = await publish([folder], env);
+  const first = await publish([folder, ...to], env);
   assert.equal(first.code, 1);
   assert.ok(first.out.includes('answered HTTP 500 to the manifest for 0.14.0') && first.out.includes('(REGISTRY_PUSH_FAILED)'), first.out);
   assert.deepEqual(await tags(fake), []);
   const between = fake.requests.length;
-  const second = await publish([folder], env);
+  const second = await publish([folder, ...to], env);
   assert.equal(second.code, 0, second.out);
   assert.deepEqual(kinds(fake, between), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'HEAD blob', 'HEAD manifest', 'PUT manifest']);
 });
 
 test('a blob check answered with a redirect is uploaded, the redirect is not followed, and add installs the module', async () => {
-  const { fake, env } = await fresh({ redirectBlobChecks: true });
+  const { fake, env, to } = await fresh({ redirectBlobChecks: true });
   // The registry holds the file already (under an older version), so its check is answered with a redirect.
   fake.push(REPOSITORY, '0.13.0', { manifest: { name: '@lf/pipedrive', version: '0.13.0', protocol: 2, runs: 'component', reaches: [] }, wasm: readFileSync(WASM) });
   const registryPort = Number(fake.address.split(':')[1]);
-  const published = await publish([pipedrive()], env);
+  const published = await publish([pipedrive(), ...to], env);
   assert.equal(published.code, 0, published.out);
   assert.deepEqual(
     fake.requests.filter((request) => request.port !== registryPort),
@@ -410,6 +417,6 @@ test('wrong arguments print the usage', async () => {
   for (const args of [[], [folder, folder]]) {
     const usage = await publish(args, env);
     assert.equal(usage.code, 2);
-    assert.ok(usage.out.includes('usage: listen-fire modules publish <module folder> [--to <registry address>] [--dry-run] [--json]'), usage.out);
+    assert.ok(usage.out.includes('usage: listen-fire modules publish <module folder> --to <registry address> [--dry-run] [--json]'), usage.out);
   }
 });

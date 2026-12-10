@@ -353,7 +353,7 @@ pub const COMMANDS: &[&str] = &["connect", "credential", "completion", "modules"
 pub const USAGE: &str = "  listen-fire modules [--json]                  the modules this listen-fire can install (the bundled @lf/* ones, each with a line on what it is) and the ones this project has
   listen-fire modules show <module or module folder> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so); give a path to a folder (./weather) to read a module you are writing, with no project; showing a module that runs from its source starts that module with Node on this machine, as modules test does
   listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
-  listen-fire modules publish <module folder> [--to <registry address>] [--dry-run] [--json]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
+  listen-fire modules publish <module folder> --to <registry address> [--dry-run] [--json]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
     --yes asks nothing: each answer comes from a flag or its default, else the command names the flag it needs and writes nothing
     the answers as flags: --setting <name>=<value> (repeat)  --server-secret <secret>  --webhook-secret <secret>  --client-id <id>  --client-secret <secret>  --redirect-port <port>  (a secret on a command line shows in the process list)
@@ -521,7 +521,7 @@ async fn run(argv: &[String]) -> Result<i32, String> {
             crate::kit::command(module, &options).await
         }
         "modules" if publishing => {
-            const USAGE: &str = "usage: listen-fire modules publish <module folder> [--to <registry address>] [--dry-run] [--json]";
+            const USAGE: &str = "usage: listen-fire modules publish <module folder> --to <registry address> [--dry-run] [--json]";
             let [_, folder] = rest else {
                 eprintln!("{USAGE}");
                 return Ok(2);

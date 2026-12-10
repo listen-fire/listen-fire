@@ -7,10 +7,7 @@ use std::fmt;
 
 use semver::Version;
 
-use crate::installed::{shown, Refusal};
-
-/// Where `@lf/<name>` modules live unless `LF_REGISTRY_BASE` says otherwise.
-pub const LF_REGISTRY_BASE_DEFAULT: &str = "ghcr.io/listen-fire/modules";
+use crate::installed::shown;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Address {
@@ -86,23 +83,6 @@ impl Address {
         let local = split_registry(&self.registry).is_some_and(|(host, _)| is_this_machine(host));
         format!("{}://{}", if local { "http" } else { "https" }, self.registry)
     }
-}
-
-/// `LF_REGISTRY_BASE`, where `@lf/` names map; empty is unset.
-pub fn registry_base() -> Option<String> {
-    std::env::var("LF_REGISTRY_BASE").ok().filter(|base| !base.is_empty())
-}
-
-/// `@lf/<name>` maps to `<base>/<name>` by rule: no list of modules is held anywhere.
-/// `base` is `LF_REGISTRY_BASE`, and is checked as any address is.
-pub fn lf_address(name: &str, base: Option<&str>) -> Result<Address, Refusal> {
-    let short = name.strip_prefix("@lf/").unwrap_or(name);
-    let base = base.unwrap_or(LF_REGISTRY_BASE_DEFAULT);
-    let at = Address::parse(base.trim_end_matches('/')).map_err(|_| Refusal {
-        code: "REGISTRY_ADDRESS_INVALID",
-        message: format!("LF_REGISTRY_BASE is \"{}\", which is not a registry address. An address is <registry>/<path>, such as ghcr.io/acme/crm.", crate::installed::shown(base)),
-    })?;
-    Ok(Address { registry: at.registry, repository: format!("{}/{short}", at.repository) })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,11 +178,5 @@ mod tests {
     fn a_version_that_is_not_one_is_quoted_escaped() {
         let err = Range::parse("0.14\u{7}").unwrap_err();
         assert!(err.starts_with("\"0.14\\u{7}\" is not a version this command reads."), "{err}");
-    }
-
-    #[test]
-    fn a_registry_base_that_is_not_an_address_is_quoted_escaped() {
-        let err = lf_address("@lf/a", Some("ghcr.io/acme\n[2K")).unwrap_err();
-        assert!(err.message.starts_with("LF_REGISTRY_BASE is \"ghcr.io/acme\\u{a}[2K\", which is not a registry address."), "{}", err.message);
     }
 }

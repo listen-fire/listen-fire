@@ -85,7 +85,7 @@ test('airtable from the registry: publish, add, install --frozen in a clean copy
     const parent = mkdtempSync(join(tmpdir(), 'lf-airtable-registry-'));
     const noBundled = mkdtempSync(join(tmpdir(), 'lf-no-bundled-modules-'));
     made.push(parent, noBundled);
-    const env = { LF_MODULES_DIR: noBundled, LF_REGISTRY_BASE: `${registry.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') };
+    const env = { LF_MODULES_DIR: noBundled, LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') };
     await ok('init', lf(parent, ['init', 'proj'], { env }));
     const dir = join(parent, 'proj');
 
