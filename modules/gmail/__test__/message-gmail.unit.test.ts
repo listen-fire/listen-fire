@@ -179,3 +179,44 @@ describe('splitAddressHeader', () => {
     expect(splitAddressHeader('a@x.com ,  b@x.com')).toEqual(['a@x.com', 'b@x.com']);
   });
 });
+
+describe('the address fields', () => {
+  const decoded = decodeGmailMessage(
+    message({
+      mimeType: 'text/plain',
+      filename: '',
+      headers: [
+        { name: 'From', value: '"Rita Okoye" <Rita@Acme.com>' },
+        { name: 'To', value: 'bob@x.com, "Al" <AL@y.com>' },
+      ],
+      body: { size: 2, data: b64('hi') },
+    }),
+  );
+
+  it('holds each address alone, in lower case, and a list is never absent', () => {
+    expect(decoded.fromAddress).toBe('rita@acme.com');
+    expect(decoded.toAddresses).toEqual(['bob@x.com', 'al@y.com']);
+    expect(decoded.ccAddresses).toEqual([]);
+  });
+
+  it('leaves From and To as the header wrote them', () => {
+    expect(decoded.from).toBe('"Rita Okoye" <Rita@Acme.com>');
+    expect(decoded.to).toEqual(['bob@x.com', '"Al" <AL@y.com>']);
+  });
+
+  it('drops an entry with no address, and has no sender address for a sender with none', () => {
+    const odd = decodeGmailMessage(
+      message({
+        mimeType: 'text/plain',
+        filename: '',
+        headers: [
+          { name: 'From', value: 'undisclosed' },
+          { name: 'To', value: 'Team: a@x.com, b@x.com;, , "Z, Q" <z@x.com> (note)' },
+        ],
+        body: { size: 2, data: b64('hi') },
+      }),
+    );
+    expect(odd.fromAddress).toBeNull();
+    expect(odd.toAddresses).toEqual(['z@x.com']);
+  });
+});

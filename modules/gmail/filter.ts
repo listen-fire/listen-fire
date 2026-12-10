@@ -130,6 +130,34 @@ function recipientTerm(operator: 'to' | 'cc', conjunct: Conjunct): string | unde
   return /^[^\s"'()<>{}]+$/.test(address) ? term(operator, address) : undefined;
 }
 
+/**
+ * The address fields hold bare lower case addresses, so the literal is
+ * lower cased for the search (Gmail's own matching ignores case; the engine's
+ * re-check over the held address is exact). A value that is not one bare
+ * address is left to the engine.
+ */
+function addressTerm(operator: 'from' | 'to' | 'cc', value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const address = value.trim().toLowerCase();
+  return /^[^\s"'()<>{}]+$/.test(address) ? term(operator, address) : undefined;
+}
+
+/** The address field a test is on, and the one op it declares. */
+function addressFieldOf(field: string): { operator: 'from' | 'to' | 'cc'; op: 'eq' | 'contains' } | undefined {
+  if (field === 'fromAddress' || field === 'From Address') return { operator: 'from', op: 'eq' };
+  if (field === 'toAddresses' || field === 'To Addresses') return { operator: 'to', op: 'contains' };
+  if (field === 'ccAddresses' || field === 'Cc Addresses') return { operator: 'cc', op: 'contains' };
+  return undefined;
+}
+
+/** The search an address field's test reaches Gmail as, for a listen's taken
+ *  comparison (a field by display name, a literal): the same term a walk
+ *  sends. Undefined for any other field or op. */
+export function gmailAddressTerm(comparison: { field: string; op: string; value: unknown }): string | undefined {
+  const address = addressFieldOf(comparison.field);
+  return address !== undefined && comparison.op === address.op ? addressTerm(address.operator, comparison.value) : undefined;
+}
+
 /** Gmail's `after:` / `before:` take whole epoch SECONDS. Both are inclusive
  *  over there and the engine narrows a strict bound over what comes back. */
 function epochSeconds(value: string | number | boolean | null | undefined): string | undefined {
@@ -161,6 +189,12 @@ export function gmailQueryFromWhere(where: Expression | undefined): string | und
     }
     if (has(conjunct, 'subject', 'Subject')) {
       const pushed = anyOf('subject', stringsOf(conjunct.value) ?? []);
+      if (pushed) terms.push(pushed);
+      continue;
+    }
+    const address = addressFieldOf(conjunct.field);
+    if (address !== undefined) {
+      const pushed = conjunct.op === address.op ? addressTerm(address.operator, scalarOf(conjunct.value)) : undefined;
       if (pushed) terms.push(pushed);
       continue;
     }

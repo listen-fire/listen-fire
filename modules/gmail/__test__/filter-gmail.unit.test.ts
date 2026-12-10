@@ -68,3 +68,34 @@ describe('the To and Cc descriptions', () => {
     }
   });
 });
+
+// The address fields hold the bare lower case address, so the search is by it.
+describe('gmailQueryFromWhere over the address fields', () => {
+  it('pushes From Address == as from:, lower cased', () => {
+    expect(gmailQueryFromWhere(compare('eq', field('From Address'), text('Rita@Acme.com')))).toBe('from:rita@acme.com');
+  });
+
+  for (const [name, operator] of [['To Addresses', 'to'], ['Cc Addresses', 'cc']] as const) {
+    it(`pushes membership in ${name} as ${operator}:, lower cased, in either form`, () => {
+      expect(gmailQueryFromWhere(compare('contains', field(name), text('AL@y.com')))).toBe(`${operator}:al@y.com`);
+      expect(gmailQueryFromWhere(compare('in', text('AL@y.com'), field(name)))).toBe(`${operator}:al@y.com`);
+    });
+  }
+
+  it('leaves another op, or a value that is not one bare address, to the engine', () => {
+    expect(gmailQueryFromWhere(compare('contains', field('From Address'), text('acme.com')))).toBeUndefined();
+    expect(gmailQueryFromWhere(compare('eq', field('To Addresses'), text('a@x.com')))).toBeUndefined();
+    expect(gmailQueryFromWhere(compare('contains', field('To Addresses'), text('Rita Okoye')))).toBeUndefined();
+  });
+
+  it('declares eq on From Address and contains on the two lists, all read only, and says lower case', () => {
+    const message = describeGmailType(GMAIL_MESSAGE_TYPE_ID);
+    const by = (name: string) => message?.fields.find((f) => f.displayName === name);
+    expect(by('From Address')).toMatchObject({ writable: false, kind: 'string', capability: { filterOperators: ['eq'] } });
+    for (const name of ['To Addresses', 'Cc Addresses']) {
+      expect(by(name)).toMatchObject({ writable: false, kind: 'string', cardinality: 'many', capability: { filterOperators: ['contains'] } });
+    }
+    for (const name of ['From Address', 'To Addresses', 'Cc Addresses']) expect(by(name)?.description).toContain('lower case');
+    for (const name of ['From', 'To', 'Cc']) expect(by(name)?.description).toContain(`${name} Address`);
+  });
+});

@@ -44,6 +44,11 @@ export interface GmailMessageRecord {
   from: string | null;
   to: string[];
   cc: string[];
+  /** The sender's bare address in lower case; null when the header holds none. */
+  fromAddress: string | null;
+  /** One bare lower case address per parsable entry of `To` / `Cc`. */
+  toAddresses: string[];
+  ccAddresses: string[];
   /** The message's own timestamp as an ISO instant. */
   date: string | null;
   snippet: string | null;
@@ -102,6 +107,24 @@ export function splitAddressHeader(raw: string | null): string[] {
   }
   if (current.trim() !== '') addresses.push(current.trim());
   return addresses;
+}
+
+/**
+ * The address an address header entry routes on: no display name, no angle
+ * brackets, no comment, no surrounding space, lower case. Null for an entry
+ * with no parsable address (an empty entry, a group's name or its trailing
+ * `;`), which then contributes nothing.
+ */
+export function addressOfEntry(entry: string): string | null {
+  const withoutComments = entry.replace(/\([^)]*\)/g, ' ');
+  const bracketed = /<([^<>]*)>\s*$/.exec(withoutComments)?.[1];
+  const candidate = (bracketed ?? withoutComments).trim().toLowerCase();
+  return /^[^\s<>",:;()]+@[^\s<>",:;()@]+$/.test(candidate) ? candidate : null;
+}
+
+/** The addresses of an address header, one per entry that has one. */
+function addressesOf(raw: string | null): string[] {
+  return splitAddressHeader(raw).flatMap((entry) => addressOfEntry(entry) ?? []);
 }
 
 /** Whether a part IS a file rather than a rendering of the message. A part with
@@ -194,6 +217,9 @@ export function decodeGmailMessage(message: GmailMessage): GmailMessageRecord {
     from: header(message.payload, 'From'),
     to: splitAddressHeader(header(message.payload, 'To')),
     cc: splitAddressHeader(header(message.payload, 'Cc')),
+    fromAddress: addressesOf(header(message.payload, 'From'))[0] ?? null,
+    toAddresses: addressesOf(header(message.payload, 'To')),
+    ccAddresses: addressesOf(header(message.payload, 'Cc')),
     date: messageDate(message),
     snippet: message.snippet ?? null,
     bodyText: bodyText === '' ? null : bodyText,

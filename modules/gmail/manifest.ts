@@ -45,15 +45,19 @@ function triage(msg: <gmail-[:Message]->>) {
 }
 \`\`\`
 
-\`Body\` is the one to reach for: it is the plain text, derived from the HTML when the message carried only HTML. \`Plain Body\` and \`HTML Body\` are there when you need the alternative that actually arrived. \`From\` is the whole header, display name included; \`To\` and \`Cc\` are lists of addresses. \`Labels\` are label names, in a walk and in a listen alike: a user label as the mailbox calls it (\`Deals\`), Gmail's own in capitals (\`INBOX\`, \`UNREAD\`), so \`List.includes(m.Labels, "Deals")\` means the same wherever it is written.
+\`Body\` is the one to reach for: it is the plain text, derived from the HTML when the message carried only HTML. \`Plain Body\` and \`HTML Body\` are there when you need the alternative that actually arrived. \`From\` is the whole header, display name included; \`To\` and \`Cc\` are lists of the header's entries as written. To test by address, use \`From Address\`, \`To Addresses\` and \`Cc Addresses\`: the address alone, in lower case (examples under searching the mailbox). \`Labels\` are label names, in a walk and in a listen alike: a user label as the mailbox calls it (\`Deals\`), Gmail's own in capitals (\`INBOX\`, \`UNREAD\`), so \`List.includes(m.Labels, "Deals")\` means the same wherever it is written.
 
 ### searching the mailbox
 
 \`\`\`
 recent = gmail-[m:Messages WHERE Text.includes(m.From, "acme.com") AND m.Date WITHIN 7d]->
+fromRita = gmail-[m:Messages WHERE m.\`From Address\` == "rita@acme.com"]->
+toRita = gmail-[m:Messages WHERE List.includes(m.\`To Addresses\`, "rita@acme.com")]->
 \`\`\`
 
-\`Subject\`, \`From\`, \`To\`, \`Cc\`, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search; everything else is applied after the fetch, so the result is the same either way and only the amount fetched changes. A walk stops at ${GMAIL_SEARCH_CEILING} messages, because every message costs its own request — narrow it or give it a \`LIMIT\` rather than expecting the whole mailbox. Gmail answers newest first, so \`ORDER BY Date DESC LIMIT n\` costs n requests; any other \`ORDER BY\` fetches up to ${GMAIL_SEARCH_CEILING} and sorts them here.
+\`From Address\`, \`To Addresses\` and \`Cc Addresses\` hold the address alone, in lower case, so write the address in lower case.
+
+\`Subject\`, \`From\`, \`To\`, \`Cc\`, \`From Address\`, \`To Addresses\`, \`Cc Addresses\`, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search; everything else is applied after the fetch, so the result is the same either way and only the amount fetched changes. A walk stops at ${GMAIL_SEARCH_CEILING} messages, because every message costs its own request — narrow it or give it a \`LIMIT\` rather than expecting the whole mailbox. Gmail answers newest first, so \`ORDER BY Date DESC LIMIT n\` costs n requests; any other \`ORDER BY\` fetches up to ${GMAIL_SEARCH_CEILING} and sorts them here.
 
 ### attachments
 
@@ -135,7 +139,7 @@ export const GMAIL_MANIFEST: AdapterManifest = {
     'Read `Body` ' +
     'for what a message says; `Plain Body` and `HTML Body` are the alternatives ' +
     `as they arrived. ${GMAIL_WRITE_RULE} A send sets \`To\`, \`Subject\` and ` +
-    '`Body`; a reply needs only a body. Subject, From, To, Cc, Labels, Date and ' +
+    '`Body`; a reply needs only a body. Subject, From, To, Cc, From Address, To Addresses, Cc Addresses, Labels, Date and ' +
     'Body reach Gmail’s own search; a walk with no WHERE stops at ' +
     `${GMAIL_SEARCH_CEILING} messages, since each one costs a request. Listen ` +
     'on `Messages` for mail added to the mailbox, narrowed by ' +

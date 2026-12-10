@@ -80,3 +80,62 @@ describe('a walk of Messages names labels the way its search and the program do'
     expect(record?.['labels']).toEqual(['INBOX', 'Deals']);
   });
 });
+
+// A walk filtered by address: the search Gmail receives carries the lower case
+// address, and the records that come back hold the bare address of a recipient
+// written with a name.
+describe('a walk of Messages by address', () => {
+  const withHeaders = (id: string, headers: { name: string; value: string }[]): GmailMessage => {
+    const base = wire(id, ['INBOX']);
+    return { ...base, payload: { ...base.payload!, headers: [{ name: 'Subject', value: `About ${id}` }, ...headers] } };
+  };
+  const messages = [
+    withHeaders('rita', [{ name: 'From', value: '"Rita Okoye" <Rita@Acme.com>' }, { name: 'To', value: 'bob@x.com, "Al" <AL@y.com>' }]),
+    withHeaders('other', [{ name: 'From', value: 'sam@z.com' }, { name: 'To', value: 'bob@x.com' }]),
+  ];
+  const cmp = (op: 'eq' | 'contains', name: string, value: string): Expression =>
+    ({ type: 'compare', op, left: { type: 'edge_property', propertyTypeId: name }, right: { type: 'static', value } }) as Expression;
+
+  /** A mailbox whose search answers `from:` / `to:` by the bare address, as Gmail does. */
+  function addressed() {
+    const searched: (string | undefined)[] = [];
+    const client = {
+      credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
+      async listLabels() {
+        return LABELS;
+      },
+      async listMessages(input: { query?: string }) {
+        searched.push(input.query);
+        const [, operator, address] = /^(from|to):(\S+)$/.exec(input.query ?? '') ?? [];
+        const hit = (m: GmailMessage) => (m.payload?.headers ?? []).some((h) => (h.name ?? '').toLowerCase() === operator && (h.value ?? '').toLowerCase().includes(address ?? ''));
+        return { messages: messages.filter((m) => operator === undefined || hit(m)).map((m) => ({ id: m.id })) };
+      },
+      async getMessage(id: string) {
+        return messages.find((m) => m.id === id)!;
+      },
+    } as unknown as GmailApiClient;
+    return { client, searched };
+  }
+
+  it('sends to:<address> for List.includes(m.`To Addresses`, ...) and answers the recipient written with a name', async () => {
+    const { client, searched } = addressed();
+    const adapter = adapterOver(client);
+    const found = await adapter.getRelated({ position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing', where: cmp('contains', 'To Addresses', 'AL@y.com') });
+
+    expect(searched).toEqual(['to:al@y.com']);
+    expect(found).toHaveLength(1);
+    expect(await adapter.getFieldValue({ position: found[0]!.position, fieldId: 'To Addresses' })).toEqual(['bob@x.com', 'al@y.com']);
+    expect(await adapter.getFieldValue({ position: found[0]!.position, fieldId: 'Cc Addresses' })).toEqual([]);
+  });
+
+  it('sends from:<address> for m.`From Address` == ... and reads the sender back bare', async () => {
+    const { client, searched } = addressed();
+    const adapter = adapterOver(client);
+    const found = await adapter.getRelated({ position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing', where: cmp('eq', 'From Address', 'rita@acme.com') });
+
+    expect(searched).toEqual(['from:rita@acme.com']);
+    expect(found).toHaveLength(1);
+    expect(await adapter.getFieldValue({ position: found[0]!.position, fieldId: 'From Address' })).toBe('rita@acme.com');
+    expect(await adapter.getFieldValue({ position: found[0]!.position, fieldId: 'From' })).toBe('"Rita Okoye" <Rita@Acme.com>');
+  });
+});

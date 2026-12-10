@@ -114,3 +114,27 @@ listen to mail-[m:Messages WHERE List.includes(m.Labels, "INBOX")]-> fire main
     expect(errors(source)).toEqual([]);
   });
 });
+
+describe('the address fields through the checked catalog', () => {
+  it('reads To Addresses, From Address and Cc Addresses in a walk and a listen clean', () => {
+    const source = `${PRELUDE}
+function main(m: <mail-[:Messages]->>) {
+  who = m.\`From Address\`
+  also = m.\`Cc Addresses\`
+}
+found = mail-[m:Messages WHERE List.includes(m.\`To Addresses\`, "rita@acme.com")]->
+listen to mail-[m:Messages WHERE m.\`From Address\` == "rita@acme.com"]-> fire main
+`;
+    expect(errors(source)).toEqual([]);
+  });
+
+  it('refuses a write to a read only address field, naming the fields that can be written', () => {
+    const source = `${PRELUDE}
+function reply(m: <mail-[:Messages]->>) {
+  sent = write m-[:Replies]-> { \`To Addresses\`: ["rita@acme.com"], Body: "y" }
+}
+`;
+    const refusal = errors(source).find((d) => d.code === 'MOV_WRITE_UNKNOWN_FIELD')?.message;
+    expect(refusal).toContain("no field 'To Addresses'");
+  });
+});

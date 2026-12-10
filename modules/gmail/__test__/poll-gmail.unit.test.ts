@@ -223,6 +223,33 @@ describe('a listen on Messages', () => {
     expect(calls.labels).toBe(1);
   });
 
+  it('a listen on a From Address or To Addresses narrows the poll by that search, and judges the address itself', async () => {
+    const withTo = (id: string, to: string) => {
+      const base = wireMessage(id);
+      return { ...base, payload: { ...base.payload!, headers: [...base.payload!.headers!, { name: 'To', value: to }] } };
+    };
+    const { source, calls } = pollWith({
+      messages: [withTo('hers', 'bob@x.com, "Rita" <Rita@acme.com>'), withTo('his', 'bob@x.com')],
+      history: { INBOX: [{ added: [added('hers', '4001'), added('his', '4002')], historyId: '5000' }] },
+      search: [{ id: 'hers' }],
+    });
+    const answer = await source.poll({ edge: 'Messages', filter: and(INBOX, cmp('To Addresses', 'contains', 'rita@acme.com')), cursor: MARK });
+
+    expect(calls.list[0]?.query).toBe('label:INBOX to:rita@acme.com');
+    expect(ids(answer)).toEqual(['hers']);
+    expect(landed(answer)[0]?.landing.fields).not.toHaveProperty('Query');
+
+    const fromRita = pollWith({
+      messages: [wireMessage('m1')],
+      history: { INBOX: [{ added: [added('m1', '4001')], historyId: '5000' }] },
+      search: [{ id: 'm1' }],
+    });
+    const heard = await fromRita.source.poll({ edge: 'Messages', filter: and(INBOX, cmp('From Address', 'eq', 'founder@startup.example')), cursor: MARK });
+    expect(fromRita.calls.list[0]?.query).toBe('label:INBOX from:founder@startup.example');
+    expect(ids(heard)).toEqual(['m1']);
+    expect(fromRita.calls.get).toEqual(['m1']);
+  });
+
   it('applies the rest of the filter over the message it fetched', async () => {
     const { source } = pollWith({
       messages: [wireMessage('invoice'), wireMessage('hello')],
