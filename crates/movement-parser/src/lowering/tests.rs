@@ -83,7 +83,10 @@ fn optional_chaining_reads_through_a_root_and_says_so_on_the_wire() {
 
 #[test]
 fn optional_chaining_reads_a_field_and_nothing_else() {
-    assert_eq!(refused("a-[:E]->?.Name"), crate::expr::OPTIONAL_READS_A_FIELD);
+    // A walk that may hold no record is read one field deep with `?.`.
+    let walk = value("a-[:E]->?.Name");
+    assert_eq!((&walk["steps"][0]["edgeTypeId"], &walk["expression"], &walk["optional"]), (&json!("E"), &prop("Name"), &json!(true)));
+    assert_eq!(refused("a-[:E]->?.Name.First"), crate::expr::OPTIONAL_READS_A_FIELD);
 }
 
 #[test]

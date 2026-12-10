@@ -756,6 +756,11 @@ impl Lowering {
                 }
                 self.leaf(&Name { text: POSITION_SENTINEL.into(), quoted: true, at: last.at }, Leaf { ctx, field_only: false })?
             }
+            // `?.` reads the field of a walk that may hold no record, one field deep.
+            Some((Segment::Member(terminal, true), [])) => {
+                let expression = self.lower_name(terminal, &[], ctx, false)?;
+                return Ok(Expression::Traverse { alias_root: alias_root.map(String::from), steps, expression: Box::new(expression), optional: true });
+            }
             Some((Segment::Member(_, true), _)) => return refuse(OPTIONAL_READS_A_FIELD),
             Some((Segment::Member(terminal, false), after)) => self.lower_name(terminal, after, ctx, false)?,
             Some(_) => return refuse("Expected '.' after the walk"),
