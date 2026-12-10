@@ -11,7 +11,7 @@ use movement_parser::surface::table::{MemberType, OverText};
 use crate::families::values::JSON_SHAPELESS;
 use crate::types::field::{Ty, collection_element_of, holds_one_value, spell_type, strip_absent, unbranded};
 use crate::types::infer::TypeEnv;
-use crate::types::narrowing::{bare_name, is_walk_projection};
+use crate::types::narrowing::{bare_name, direct_field_read, is_walk_projection};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberKind {
@@ -46,7 +46,7 @@ pub struct Members {
 /// as a fold's argument reads it outside walk brackets; inside them a field
 /// is one record's.
 pub fn members_of(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>, walk_values: bool) -> Option<Members> {
-    let many_valued = walk_values && (is_walk_projection(arg) || bare_name(arg).is_some_and(|n| env.is_many_valued_name(n)));
+    let many_valued = walk_values && (is_walk_projection(arg) || bare_name(arg).is_some_and(|n| env.is_many_valued_name(n)) || records_read_through_name(env, arg).is_some());
     let of = |kind| Members { kind, may_be_absent: false, walk_read: false };
     let Some(ty) = ty else {
         // `[]` widens to nothing: no member says what its list holds.
@@ -63,6 +63,17 @@ pub fn members_of(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>, walk_val
         Ty::Json => Some(of(MemberKind::Unknown)),
         _ => None,
     }
+}
+
+/// A field read off a name that holds a list of records (`lair.Title`, where
+/// `lair = monster-[:Lair]->`): the field of each record the list holds, as
+/// the walk read in place is, though it is typed as one of them. The list
+/// the field is read off, where it is one.
+pub fn records_read_through_name(env: &dyn TypeEnv, arg: &Expression) -> Option<Ty> {
+    let (root, _) = direct_field_read(arg)?;
+    let held = env.resolve_scalar(&root)?;
+    let element = collection_element_of(&held)?;
+    matches!(strip_absent(&element), Ty::Record(_) | Ty::HeldRecord(_)).then_some(held)
 }
 
 /// Whether `arg` is a list as a length reads one (`count(xs)`), `ty` its

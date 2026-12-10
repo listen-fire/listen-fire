@@ -74,3 +74,62 @@ fn what_the_checker_types_each_form_of_a_walk_read_as() {
     }
 }
 
+
+const LEAD: &str = "A list is not written into text, and this part is a list";
+
+/// The message a walk read in no particular order draws, `one` the read off
+/// one record it names.
+fn in_no_order(one: &str) -> String {
+    format!("{LEAD}: it comes back in no particular order: where it holds one record, read the field off that one — `{one}`, which fails the run where there are more; otherwise order it first (`ORDER BY` on the hop it is read from), then join it with `Text.join`")
+}
+
+/// The one diagnostic `body` draws.
+fn refused(body: &str) -> Diagnostic {
+    let found = said(body);
+    assert_eq!(found.len(), 1, "{body}: {found:#?}");
+    found.into_iter().next().unwrap()
+}
+
+/// A field read off a name bound to a walk is the walk read: one value for
+/// each record the walk lands on (movement-engine embed::walk_parts). Written
+/// as a part, it is refused as the read in place is, with the same message.
+/// Where the walk is ordered, it is joined, as in place.
+#[test]
+fn a_field_read_off_a_name_bound_to_a_walk_is_refused_as_the_walk_read_is() {
+    let d = refused("  lair = monster-[:Lair]->\n  s = \"${lair.Title}\"");
+    assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_TEXT_PART_LIST", in_no_order("only(lair)?.Title").as_str()));
+    let walked = refused("  s = \"${monster-[:Lair]->.Title}\"");
+    assert_eq!(walked.message, in_no_order("only(monster-[:Lair]->)?.Title"));
+    // Text.concat given it: the same refusal.
+    let d = refused("  lair = monster-[:Lair]->\n  s = Text.concat(\"a\", lair.Title)");
+    assert_eq!(d.message, in_no_order("only(lair)?.Title").replace(LEAD, "Text.concat takes text in every argument, and argument 2 is a list"));
+    // Ordered: the join, unasked, as in place.
+    let d = refused("  lair = monster-[n:Lair ORDER BY n.Title]->\n  s = \"${lair.Title}\"");
+    assert_eq!(d.message, format!("{LEAD}: join it first — `Text.join(lair.Title, \",\")`"));
+    assert!(is_safe(&d));
+    let after = applied(&src("  lair = monster-[n:Lair ORDER BY n.Title]->\n  s = \"${lair.Title}\""), &d);
+    assert!(after.contains("  s = \"${Text.join(lair.Title, \",\")}\""), "{after}");
+    assert_eq!(told_of(&after), vec![]);
+    // A list of records written down is read the same way.
+    let d = refused("  ns = [monster]\n  s = \"${ns.Name}\"");
+    assert_eq!(d.message, format!("{LEAD}: join it first — `Text.join(ns.Name, \",\")`"));
+}
+
+/// Outside a text part the read off the name is typed as it was: one value
+/// (`what_the_checker_types_each_form_of_a_walk_read_as`). A comparison, a
+/// field written and a text function given it check clean, as before.
+#[test]
+fn outside_a_text_part_the_read_off_the_name_is_as_it_was() {
+    for body in [
+        "  lair = monster-[:Lair]->\n  v = lair.Title == \"x\"",
+        "  lair = monster-[:Lair]->\n  v = write game-[:notes]-> { Title: lair.Title }",
+        "  lair = monster-[:Lair]->\n  v = Text.lower(lair.Title)",
+        "  lair = monster-[:Lair]->\n  v = \"${only(lair)?.Title}\"",
+        "  lair = monster-[:Lair]->\n  v = \"${coalesce(lair.Title, \"unknown\")}\"",
+    ] {
+        assert_eq!(said(body), vec![], "{body}");
+    }
+    // A function of a list reads it as the list it is, as it reads the walk
+    // read in place: `Text.sort` of it was refused ("this is text").
+    assert_eq!(said("  lair = monster-[:Lair]->\n  v = Text.sort(lair.Title)"), vec![]);
+}

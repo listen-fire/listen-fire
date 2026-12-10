@@ -940,9 +940,10 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
         ValueKind::MayBeList(spelled) => return refuse(format!("{}: write each kind of value it may be as text first, a list with `{join}`", part.written.lead(&format!("{spelled}, which may be a list"))), None),
         ValueKind::Joined { in_no_order: true, .. } => {
             // A walk read for a field that holds one record (an edge to one
-            // sender) is read off that record.
+            // sender) is read off that record; so is the field read off a
+            // name bound to the walk.
             let one = match part.list {
-                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. }) => quotable(object, src).map(|walk| format!("only({walk})?{}", src.text(object.at().end, part.list.at().end))),
+                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => quotable(object, src).map(|walk| format!("only({walk})?{}", src.text(object.at().end, part.list.at().end))),
                 _ => None,
             };
             let one = one.map(|read| format!("where it holds one record, read the field off that one — `{read}`, which fails the run where there are more; otherwise ")).unwrap_or_default();
@@ -1700,7 +1701,12 @@ impl Checker<'_> {
                     let member = if members.walk_read { ty.clone() } else { ty.as_ref().and_then(crate::types::field::collection_element_of) };
                     let each_interpolated = member.as_ref().is_none_or(|m| !crate::families::values::refused_in_text(Some(m)) && !crate::families::values::may_be_list(m));
                     let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref()) && !members.walk_read;
-                    let in_no_order = walk_values && crate::families::values::collection_ordering(&typing, &lowered, None).0 == crate::types::field::CollectionOrder::Unordered;
+                    // Read off a name that holds records: in the order the list holds them.
+                    let order = match crate::families::members::records_read_through_name(&env, &lowered) {
+                        Some(list) => crate::types::field::collection_order_of(Some(&list)),
+                        None => crate::families::values::collection_ordering(&typing, &lowered, None).0,
+                    };
+                    let in_no_order = walk_values && order == crate::types::field::CollectionOrder::Unordered;
                     ValueKind::Joined { members, may_be_absent, in_no_order, each_interpolated }
                 };
                 let members_of = |walk_values| crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values);

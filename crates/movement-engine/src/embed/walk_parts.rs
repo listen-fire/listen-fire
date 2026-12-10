@@ -132,14 +132,17 @@ fn a_walk_read_is_absent_one_value_or_many() {
 
 /// What each form of a walk read writes as a part of a text, for no record,
 /// one and two. The read written in place is refused by the run's own
-/// check (MOV_TEXT_PART_LIST); the same read as the arm of a condition, and
-/// off a name bound to the walk, writes what it wrote: nothing, the one
-/// value, both joined by a comma.
+/// check (MOV_TEXT_PART_LIST), as is the field read off a name bound to the
+/// walk; the same reads as the arm of a condition write what the part
+/// wrote: nothing, the one value, both joined by a comma.
 #[test]
 fn a_walk_read_written_into_text_in_each_form() {
     refused_by_the_check("", "\"${monster-[:Lair]->.Title}\"", "MOV_TEXT_PART_LIST");
     assert_eq!(over("", "\"${monster.Flag ? monster-[:Lair]->.Title : \"-\"}\""), texts(["", "A", "A,B"]));
-    assert_eq!(over("  lair = monster-[:Lair]->\n", "\"${lair.Title}\""), texts(["", "A", "A,B"]));
+    // Off a name bound to the walk: refused as in place, and as an arm of a
+    // condition written as it wrote.
+    refused_by_the_check("  lair = monster-[:Lair]->\n", "\"${lair.Title}\"", "MOV_TEXT_PART_LIST");
+    assert_eq!(over("  lair = monster-[:Lair]->\n", "\"${monster.Flag ? lair.Title : \"-\"}\""), texts(["", "A", "A,B"]));
     // A fallback: written where the walk lands on nothing, as a part and
     // through a name.
     assert_eq!(over("", "\"${coalesce(monster-[:Lair]->.Title, \"unknown\")}\""), texts(["unknown", "A", "A,B"]));
