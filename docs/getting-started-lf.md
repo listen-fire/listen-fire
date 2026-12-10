@@ -155,7 +155,7 @@ next: listen-fire connect @lf/airtable
 
 #### Publishing a module
 
-You can write a module for a system listen-fire has no module for, and publish it for `add` to fetch. [Writing a module](writing-a-module.md) shows how, from the first file to `listen-fire add`.
+If a system you use has no module yet, you can write one and publish it, so that others can `add` it. [Writing a module](writing-a-module.md) shows how.
 
 The file formats are in [the contract](contracts/module-lock.md). To load the installed modules in your own Node program, see [the embedding guide](embedding.md#modules-from-a-registry).
 

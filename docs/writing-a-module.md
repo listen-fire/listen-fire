@@ -1,10 +1,10 @@
 # Writing a module
 
-You write programs with listen-fire, and a system you use has no module yet: say, the weather service your team checks each morning. You can write the module yourself, in TypeScript. This page writes one for a made up weather service. You build it, test it, publish it, and then run a program that reads through it.
+You write programs with listen-fire, and a system you use has no module yet: say, the weather service your team checks each morning. You can write the module yourself, in TypeScript. Here you write one for a made up weather service, then build it, test it, publish it, and run a program that reads through it.
 
 ## The files
 
-This module is a folder with three files, [`test-modules/weather`](../test-modules/weather).
+You write three files in a folder named `weather`: the module's `package.json`, the module itself, and a fake weather service to test it against. [`test-modules/weather`](../test-modules/weather) has them.
 
 `package.json` names the module and says how to test it:
 
@@ -20,14 +20,6 @@ This module is a folder with three files, [`test-modules/weather`](../test-modul
       "fake": ["node", "fake.mjs"],
       "credential": { "answers": ["test-token"] }
     }
-  },
-  "dependencies": {
-    "@listen-fire/engine-contracts": "^0.16.5",
-    "@listen-fire/module-kit": "^0.15.0"
-  },
-  "devDependencies": {
-    "componentize-qjs": "^0.6.1",
-    "esbuild": "^0.27.4"
   }
 }
 ```
@@ -35,7 +27,7 @@ This module is a folder with three files, [`test-modules/weather`](../test-modul
 - `lf.name` is the name a program connects the module by. Name it under your own scope: names under `@lf/` are kept for the modules listen-fire publishes.
 - `lf.component` is the file you build.
 - `lf.reaches` lists the hosts the module may send requests to. listen-fire refuses any other.
-- `lf.kit` tells the test how to start your fake, and what to type when it asks for the token.
+- `lf.kit` says how to start the fake weather service when you test the module, and the token to use with it.
 
 `component.ts` is the module:
 
@@ -109,35 +101,42 @@ const weather = defineModule({
 export const adapter = componentAdapter(weather, { log, baseUrlOverride });
 ```
 
-- `listEntryPoints` says where a program can start reading: `weather-[:Cities]->`.
-- `describe` gives each kind of record its fields. A city has a name and a temperature.
+A program starts reading at the module's top record, `META_RECORD_TYPE` in the code: `weather-[:Cities]->` goes from there to the cities. The module sends each record back as its type, its id and its data, which `makeStablePosition` puts together. [The adapter protocol](contracts/adapter-protocol.md#methods) says what each method takes and returns.
+
+- `listEntryPoints` lists the collections a program can start from: here, `Cities`.
+- `describe` gives each kind of record its fields and links: the top record links to the cities, and a city has a name and a temperature.
 - `getRelated` fetches the cities, every page of them, with the token the person added.
 - `retryingFetch` sends a request again when the service asks the module to slow down or fails for a moment.
 - `CredentialRefusedError` tells listen-fire the service refused the token.
-- `baseUrlOverride` is the address someone gave with `--base-url`. The test uses it to send the module to your fake.
+- `baseUrlOverride` is the address given with `--base-url`, in place of the service's own. When you test the module, it is the fake's address.
 - `adapterType` must match the module's name. Use the last part of the name: `@acme/weather` is `weather`.
 - `credentials` lists what a person types when they add a credential for the module.
 
-`fake.mjs` is the fake: a small server on your machine that answers as the weather service does. It holds three cities and answers two a page, so the test sees the module read a second page. When it is ready, it prints its address:
-
-```js
-server.listen(0, '127.0.0.1', () => console.log(`listening http://127.0.0.1:${server.address().port}/v1`));
-```
-
-[`fake.mjs`](../test-modules/weather/fake.mjs) has the rest.
+[`fake.mjs`](../test-modules/weather/fake.mjs) is the fake weather service: a small server on your machine. It holds three cities and answers two a page, so the module has to read a second page. When it is ready, it prints `listening` and its address.
 
 ## Build it
 
-Install the dependencies, then build the module in its folder:
+In the `weather` folder, install the two packages the code imports. The module kit needs Node 24.20 or a later Node 24. Then build with `lf-build-component`, which comes with the module kit. The first build says which two build tools to add:
 
 ```
+$ npm install @listen-fire/module-kit @listen-fire/engine-contracts
+…
+$ npx lf-build-component
+lf-build-component needs esbuild and componentize-qjs, which this package does not have. The module kit uses them only to build a module. Add them to the module's development dependencies: "esbuild@^0.27.4" and "componentize-qjs@^0.6.1". With npm: npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"
+```
+
+Add them with the command it printed, and build again. The build turns `component.ts` into `dist/weather.wasm`, the file you test and publish:
+
+```
+$ npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"
+…
 $ npx lf-build-component
 dist/weather.wasm: <size> bytes
 ```
 
-`lf-build-component` comes with the module kit. It makes the WebAssembly file that listen-fire runs inside itself.
-
 ## Test it
+
+From the folder above `weather`:
 
 ```
 $ listen-fire modules test ./weather
@@ -159,9 +158,9 @@ not signed in               pass (1 try, error names the connection kit_test)
 no failures. Report written to /home/you/weather/kit-report.json
 ```
 
-The test starts your fake and runs the built file against it. Then it breaks the fake's answers one way at a time: it slows them, fails them, loses them, and refuses the token. Your module passes when it waits when asked to, tries again after a failure, and gives up with an error when it must. When something fails, the report says what.
+`modules test` starts the fake weather service and runs the built file against it. Then it breaks the fake's answers one way at a time: it slows them, fails them, loses them, and refuses the token. Your module passes when it waits when asked to, tries again after a failure, and gives up with an error when it must. When something fails, the report says what.
 
-A module that writes records also gives the test a short program for each kind of record it makes. [The adapter protocol](contracts/adapter-protocol.md#testing-a-module-listen-fire-modules-test) says how, and what else you can declare in `lf.kit`.
+[The adapter protocol](contracts/adapter-protocol.md#testing-a-module-listen-fire-modules-test) has what else you can put in `lf.kit`, such as programs to test a module that writes records.
 
 ## Publish it
 
@@ -190,7 +189,7 @@ To publish a change, raise `version` in `package.json` first.
 
 ## Use it
 
-In a project, add the module:
+Go to one of your projects, or make one with `listen-fire init trip` and go into `trip`. Add the module:
 
 ```
 $ listen-fire add ghcr.io/acme/weather@0.1
@@ -203,7 +202,7 @@ added @acme/weather 0.1.0 in lf-modules/@acme/weather (lf.lock pins it)
 next: listen-fire connect @acme/weather
 ```
 
-Connect it and add a credential. Here `--base-url` points the module at your fake, started with `node fake.mjs`. `credential add` asks for the token: give the fake's, `test-token`.
+Connect the module and add a credential. The weather service is made up, so the fake plays it here. Start the fake in a second terminal: `node fake.mjs` in the `weather` folder. Give the address it prints to `--base-url`. A module for a real service needs no `--base-url`. When `credential add` asks for the token, type `test-token`, the one the fake accepts.
 
 ```
 listen-fire connect @acme/weather --yes --base-url http://127.0.0.1:<port>/v1
