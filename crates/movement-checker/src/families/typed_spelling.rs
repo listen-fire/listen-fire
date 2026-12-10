@@ -668,7 +668,7 @@ fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Rea
     // refuses one; a list's members are the join's to judge (`joined_as_text`).
     let untyped: Vec<usize> = (0..args.len())
         .filter(|&index| {
-            function.param_at(index).is_some_and(|p| p.untyped == crate::types::stdlib::Untyped::Refused && p.respelled != Respelled::TextMembers)
+            function.param_at(index).is_some_and(|p| p.untyped == crate::types::stdlib::Untyped::Refused)
                 && read(&args[index].value, Reading::One, kind_of) == Some(ValueKind::One(OneValue::Untyped))
         })
         .collect();

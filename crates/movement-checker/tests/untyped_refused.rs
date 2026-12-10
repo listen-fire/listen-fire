@@ -204,8 +204,9 @@ fn one_diagnostic_an_argument_wherever_a_call_is_written() {
         "  if (Number.toText(w) == \"1\") {\n    x = 1\n  }",
     ] {
         let found = errors(&slot(&format!("{UNTYPED}{body}")));
-        assert_eq!(found.len(), 1, "{body}: {found:#?}");
-        assert!(found[0].message.starts_with("Number.toText takes a number, and the checker cannot tell what this is"), "{body}");
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE"], "{body}");
+        let call = if body.contains("\n    w\n") { "Number.toText(\n    Number.parse(w)\n  )" } else { "Number.toText(Number.parse(w))" };
+        assert_eq!(found[0].message, format!("Number.toText takes a number, and the checker cannot tell what this is: read it first — `{call}`"), "{body}");
         assert!(found[0].fix.is_none());
     }
     // A closure's parameter over an untyped list is untyped itself.
@@ -452,5 +453,59 @@ fn a_call_with_two_wrong_arguments_prints_a_call_only_where_it_reads_both() {
             assert!(d.message.contains(read) && d.fix.is_none(), "{call}: {}", d.message);
             assert_eq!(printed_calls_check_clean(&d.message, UNTYPED, "w"), 1, "{call}");
         }
+    }
+}
+
+/// Which parameters of the library refuse a value the checker cannot type:
+/// these thirteen, each taking one type, and no other. A row added without
+/// its refusal tested here fails this table.
+#[test]
+fn the_parameters_that_refuse_a_value_the_checker_cannot_type() {
+    use movement_checker::types::stdlib::{FAIL, STANDARD_LIBRARY, Untyped};
+    use movement_parser::surface::table::{MemberType, spell};
+    let mut refusing = Vec::new();
+    for function in STANDARD_LIBRARY.iter().chain([&FAIL]) {
+        for (index, param) in function.params.iter().enumerate() {
+            if param.untyped == Untyped::Refused {
+                refusing.push((spell(function.name), index, param.name, param.ty.one()));
+            }
+        }
+    }
+    assert_eq!(
+        refusing,
+        [
+            ("Text.concat".to_string(), 0, "parts", Some(MemberType::Text)),
+            ("File.from".to_string(), 0, "content", Some(MemberType::Text)),
+            ("Date.addDays".to_string(), 0, "date", Some(MemberType::Date)),
+            ("Date.daysBetween".to_string(), 0, "from", Some(MemberType::Date)),
+            ("Date.daysBetween".to_string(), 1, "to", Some(MemberType::Date)),
+            ("Date.format".to_string(), 0, "value", Some(MemberType::Date)),
+            ("DateTime.toIso".to_string(), 0, "value", Some(MemberType::Datetime)),
+            ("DateTime.at".to_string(), 0, "date", Some(MemberType::Date)),
+            ("Number.toText".to_string(), 0, "number", Some(MemberType::Number)),
+            ("Boolean.toText".to_string(), 0, "boolean", Some(MemberType::Boolean)),
+            ("DateTime.toDate".to_string(), 0, "datetime", Some(MemberType::Datetime)),
+            ("DateTime.format".to_string(), 0, "datetime", Some(MemberType::Datetime)),
+            ("fail".to_string(), 0, "message", Some(MemberType::Text)),
+        ]
+    );
+}
+
+/// The pattern, zone, count and separator arguments of the scoped functions
+/// are not what they refuse. A count takes a value the checker cannot type;
+/// a pattern, a time, a zone and a separator must be written in place, which
+/// is their own rule's one diagnostic, never this one.
+#[test]
+fn the_other_arguments_of_the_scoped_functions_are_not_refused_as_untyped() {
+    for (call, expected) in [
+        ("Date.addDays(@current_date, w)", vec![]),
+        ("Date.format(@current_date, w)", vec!["MOV_STDLIB_ARG_NOT_LITERAL"]),
+        ("DateTime.format(DateTime.parse(t), w)", vec!["MOV_STDLIB_ARG_NOT_LITERAL"]),
+        ("DateTime.at(@current_date, w, \"UTC\")", vec!["MOV_STDLIB_ARG_NOT_LITERAL"]),
+        ("DateTime.at(@current_date, \"07:00\", w)", vec!["MOV_STDLIB_ARG_NOT_LITERAL"]),
+        ("DateTime.at(@current_date, w, w)", vec!["MOV_STDLIB_ARG_NOT_LITERAL", "MOV_STDLIB_ARG_NOT_LITERAL"]),
+        ("Text.join(ys, w)", vec!["MOV_BUILTIN_ARGS"]),
+    ] {
+        assert_eq!(error_codes(&slot(&format!("{UNTYPED}  s = {call}"))), expected, "{call}");
     }
 }
