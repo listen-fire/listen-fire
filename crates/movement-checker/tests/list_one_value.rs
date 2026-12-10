@@ -205,7 +205,7 @@ fn a_list_compared_with_one_value_is_refused() {
     }
     // A field that holds a list, compared with one value in a WHERE.
     assert_eq!(codes("  v = only(game-[n:notes WHERE n.Tags == \"a\"]->)"), ["MOV_COMPARE_TYPE_MISMATCH"]);
-    assert_eq!(codes("  v = only(game-[n:notes WHERE \"a\" IN n.Tags]->)"), Vec::<String>::new());
+    assert_eq!(codes("  v = only(game-[n:notes WHERE List.includes(n.Tags, \"a\")]->)"), Vec::<String>::new());
 }
 
 /// One fault, one diagnostic in each place it is taken as one value, as a
@@ -287,9 +287,9 @@ fn membership_remedy(form: &str, unordered: bool) -> String {
 
 /// Which spellings of "this list holds this value" check clean today, in a
 /// statement and inside a walk's brackets, and the negated form of each.
-/// (Facts, pinned. `CONTAINS` on a list field is membership: the engine
-/// answers a list `CONTAINS` v as "some member equals v", and text
-/// `CONTAINS` as a substring.)
+/// (Facts, pinned. The retired `CONTAINS` on a list field is membership: the
+/// engine answers a list's `contains` v as "some member equals v", and
+/// text's as a substring.)
 #[test]
 fn the_spellings_of_membership_that_check_clean() {
     for body in [
@@ -297,16 +297,23 @@ fn the_spellings_of_membership_that_check_clean() {
         "  v = !List.includes(ys, \"a\")",
         "  v = List.includes(monster-[:Lair]->.Title, \"a\")",
         "  v = [\"a\", \"b\"]\n  w = List.includes(v, \"a\")",
-        "  v = only(game-[n:notes WHERE \"a\" IN n.Tags]->)",
-        "  v = only(game-[n:notes WHERE NOT (\"a\" IN n.Tags)]->)",
-        "  v = only(game-[n:notes WHERE !(\"a\" IN n.Tags)]->)",
-        "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats]->)",
-        "  v = only(game-[n:notes WHERE NOT (\"Lead\" IN n.Cats)]->)",
-        "  v = only(game-[n:notes WHERE n.Tags CONTAINS \"a\"]->)",
-        "  v = only(game-[n:notes WHERE n.Cats CONTAINS \"Lead\"]->)",
+        "  v = only(game-[n:notes WHERE List.includes(n.Tags, \"a\")]->)",
+        "  v = only(game-[n:notes WHERE NOT List.includes(n.Tags, \"a\")]->)",
+        "  v = only(game-[n:notes WHERE !List.includes(n.Tags, \"a\")]->)",
+        "  v = only(game-[n:notes WHERE List.includes(n.Cats, \"Lead\")]->)",
+        "  v = only(game-[n:notes WHERE NOT List.includes(n.Cats, \"Lead\")]->)",
         "  v = only(game-[n:notes WHERE \"a\" IN ys]->)",
     ] {
         assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    }
+    // The retired spellings inside brackets (0.17), each fixed to the call.
+    for body in [
+        "  v = only(game-[n:notes WHERE \"a\" IN n.Tags]->)",
+        "  v = only(game-[n:notes WHERE NOT (\"Lead\" IN n.Cats)]->)",
+        "  v = only(game-[n:notes WHERE n.Tags CONTAINS \"a\"]->)",
+        "  v = only(game-[n:notes WHERE n.Cats CONTAINS \"Lead\"]->)",
+    ] {
+        assert_eq!(codes(body), ["MOV_V5_SPELLING"], "{body}");
     }
     // The retired spellings outside brackets.
     assert_eq!(codes("  v = \"a\" IN ys"), ["MOV_V5_SPELLING"]);
@@ -315,7 +322,7 @@ fn the_spellings_of_membership_that_check_clean() {
 
 /// A list compared by `==` or `!=` with a value of its member type: the
 /// message names membership first, printed over the program's own operands
-/// (a call outside walk brackets, `IN` inside them), and every form it
+/// (the call, inside walk brackets and outside them), and every form it
 /// prints checks clean in place of the comparison.
 #[test]
 fn a_list_compared_with_one_of_its_members_is_told_to_ask_whether_it_holds_it() {
@@ -327,11 +334,11 @@ fn a_list_compared_with_one_of_its_members_is_told_to_ask_whether_it_holds_it() 
         ("  v = monster-[:Lair]->.Title == \"x\"", "monster-[:Lair]->.Title == \"x\"", "List.includes(monster-[:Lair]->.Title, \"x\")", "Can't compare a text[] to a text"),
         ("  v = [\"a\", \"b\"] == \"a\"", "[\"a\", \"b\"] == \"a\"", "List.includes([\"a\", \"b\"], \"a\")", "Can't compare a text[] to a text"),
         ("  v = ys == monster-[:Home]->?.Title", "ys == monster-[:Home]->?.Title", "List.includes(ys, monster-[:Home]->?.Title)", "Can't compare a text[] to a text | null"),
-        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\"]->)", "n.Cats == \"Lead\"", "\"Lead\" IN n.Cats", "Can't compare a (\"Lead\" | \"Cold\")[] to a text"),
-        ("  v = only(game-[n:notes WHERE n.Cats != \"Lead\"]->)", "n.Cats != \"Lead\"", "NOT (\"Lead\" IN n.Cats)", "Can't compare a (\"Lead\" | \"Cold\")[] to a text"),
-        ("  v = only(game-[n:notes WHERE \"Lead\" == n.Cats]->)", "\"Lead\" == n.Cats", "\"Lead\" IN n.Cats", "Can't compare a text to a (\"Lead\" | \"Cold\")[]"),
-        ("  v = only(game-[n:notes WHERE n.Title == ys]->)", "n.Title == ys", "n.Title IN ys", "Can't compare a text to a text[]"),
-        ("  v = only(game-[n:notes WHERE n.`Lead Tags` == \"x\"]->)", "n.`Lead Tags` == \"x\"", "\"x\" IN n.`Lead Tags`", "Can't compare a text[] to a text"),
+        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\"]->)", "n.Cats == \"Lead\"", "List.includes(n.Cats, \"Lead\")", "Can't compare a (\"Lead\" | \"Cold\")[] to a text"),
+        ("  v = only(game-[n:notes WHERE n.Cats != \"Lead\"]->)", "n.Cats != \"Lead\"", "NOT List.includes(n.Cats, \"Lead\")", "Can't compare a (\"Lead\" | \"Cold\")[] to a text"),
+        ("  v = only(game-[n:notes WHERE \"Lead\" == n.Cats]->)", "\"Lead\" == n.Cats", "List.includes(n.Cats, \"Lead\")", "Can't compare a text to a (\"Lead\" | \"Cold\")[]"),
+        ("  v = only(game-[n:notes WHERE n.Title == ys]->)", "n.Title == ys", "List.includes(ys, n.Title)", "Can't compare a text to a text[]"),
+        ("  v = only(game-[n:notes WHERE n.`Lead Tags` == \"x\"]->)", "n.`Lead Tags` == \"x\"", "List.includes(n.`Lead Tags`, \"x\")", "Can't compare a text[] to a text"),
     ] {
         let found = errors(body);
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
@@ -375,12 +382,12 @@ fn a_list_compared_with_one_of_its_members_is_asked_whether_it_holds_it_under_al
         ("  v = flag && ys != \"x\"", "  v = flag && !List.includes(ys, \"x\")"),
         ("  v = !(ys == \"x\")", "  v = !(List.includes(ys, \"x\"))"),
         ("  v = flag ? [\"é→\"] == \"é\" : false", "  v = flag ? List.includes([\"é→\"], \"é\") : false"),
-        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\"]->)", "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats]->)"),
-        ("  v = only(game-[n:notes WHERE n.Cats != \"Lead\"]->)", "  v = only(game-[n:notes WHERE NOT (\"Lead\" IN n.Cats)]->)"),
-        ("  v = only(game-[n:notes WHERE \"Lead\" == n.Cats]->)", "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats]->)"),
-        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\" AND n.Size == 1]->)", "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats AND n.Size == 1]->)"),
-        ("  v = only(game-[n:notes WHERE n.Size == 1 OR n.Cats != \"Lead\"]->)", "  v = only(game-[n:notes WHERE n.Size == 1 OR NOT (\"Lead\" IN n.Cats)]->)"),
-        ("  v = only(game-[n:notes WHERE n.`Lead Tags` == \"é\"]->)", "  v = only(game-[n:notes WHERE \"é\" IN n.`Lead Tags`]->)"),
+        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\"]->)", "  v = only(game-[n:notes WHERE List.includes(n.Cats, \"Lead\")]->)"),
+        ("  v = only(game-[n:notes WHERE n.Cats != \"Lead\"]->)", "  v = only(game-[n:notes WHERE NOT List.includes(n.Cats, \"Lead\")]->)"),
+        ("  v = only(game-[n:notes WHERE \"Lead\" == n.Cats]->)", "  v = only(game-[n:notes WHERE List.includes(n.Cats, \"Lead\")]->)"),
+        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\" AND n.Size == 1]->)", "  v = only(game-[n:notes WHERE List.includes(n.Cats, \"Lead\") AND n.Size == 1]->)"),
+        ("  v = only(game-[n:notes WHERE n.Size == 1 OR n.Cats != \"Lead\"]->)", "  v = only(game-[n:notes WHERE n.Size == 1 OR NOT List.includes(n.Cats, \"Lead\")]->)"),
+        ("  v = only(game-[n:notes WHERE n.`Lead Tags` == \"é\"]->)", "  v = only(game-[n:notes WHERE List.includes(n.`Lead Tags`, \"é\")]->)"),
     ] {
         let source = src(body);
         let found = errors(body);
@@ -514,7 +521,7 @@ fn a_walk_read_inside_walk_brackets_is_read_off_its_one_record_under_all() {
     assert!(told_of(&after).into_iter().all(|d| d.severity.is_some()), "{after}");
     let found = errors("  v = only(game-[n:notes WHERE n.Title == monster-[:Lair]->.Title]->)");
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(applied(&src("  v = only(game-[n:notes WHERE n.Title == monster-[:Lair]->.Title]->)"), &found[0]), src("  v = only(game-[n:notes WHERE n.Title IN monster-[:Lair]->.Title]->)"));
+    assert_eq!(applied(&src("  v = only(game-[n:notes WHERE n.Title == monster-[:Lair]->.Title]->)"), &found[0]), src("  v = only(game-[n:notes WHERE List.includes(monster-[:Lair]->.Title, n.Title)]->)"));
 }
 
 /// What each other place a list can be written into draws: an option field,
@@ -596,8 +603,8 @@ fn a_comparison_with_a_number_names_no_join() {
 
 /// A list of options compared with a text that is none of the options: the
 /// unknown option is the one fault (MOV_ENUM_UNKNOWN_VALUE), as it is for
-/// `"Nope" IN n.Cats`; the membership test the list refusal would print
-/// (`"Nope" IN c.Cats`) is one the option check refuses, so it is not
+/// `List.includes(n.Cats, "Nope")`; the membership test the list refusal
+/// would print (`List.includes(c.Cats, "Nope")`) is one the option check refuses, so it is not
 /// printed. Before, `==` drew the list refusal alone, carrying that form and
 /// its `--all` fix. An option, in either place, keeps the membership test.
 #[test]
@@ -607,7 +614,7 @@ fn a_list_of_options_compared_with_a_text_that_is_no_option_draws_the_unknown_op
         "  v = only(game-[c:notes WHERE c.Cats != \"Nope\"]->)",
         "  v = only(game-[c:notes WHERE \"Nope\" == c.Cats]->)",
         "  v = only(game-[c:notes WHERE c.Cats == \"Nope\" AND c.Size > 1]->)",
-        "  v = only(game-[c:notes WHERE \"Nope\" IN c.Cats]->)",
+        "  v = only(game-[c:notes WHERE List.includes(c.Cats, \"Nope\")]->)",
         "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = n.Cats == \"Nope\"",
         "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = n.Cats != \"Nope\"",
         "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = \"Nope\" == n.Cats\n",
@@ -677,15 +684,14 @@ fn an_empty_list_s_first_and_only_are_absent_and_arithmetic_on_it_is_refused() {
 
 /// The membership fix applied in the other places a comparison stands:
 /// a condition's test, an `&&`, an AND inside brackets, and an ORDER BY key.
-/// An ORDER BY key is outside the WHERE's own spelling, so it is given the
-/// call form, which an ORDER BY takes (`IN` is clean there too).
+/// Inside the brackets and out, the fix is the call.
 #[test]
 fn the_membership_fix_is_applied_and_checks_clean_in_each_place() {
     for (body, form, fixed) in [
         ("  v = ys == \"a\" ? 1 : 2", "List.includes(ys, \"a\")", "  v = List.includes(ys, \"a\") ? 1 : 2"),
         ("  v = flag && ys == \"a\"", "List.includes(ys, \"a\")", "  v = flag && List.includes(ys, \"a\")"),
-        ("  v = only(game-[c:notes WHERE flag AND c.Tags == \"a\"]->)", "\"a\" IN c.Tags", "  v = only(game-[c:notes WHERE flag AND \"a\" IN c.Tags]->)"),
-        ("  v = only(game-[c:notes WHERE c.Tags == \"a\" AND c.Size > 1]->)", "\"a\" IN c.Tags", "  v = only(game-[c:notes WHERE \"a\" IN c.Tags AND c.Size > 1]->)"),
+        ("  v = only(game-[c:notes WHERE flag AND c.Tags == \"a\"]->)", "List.includes(c.Tags, \"a\")", "  v = only(game-[c:notes WHERE flag AND List.includes(c.Tags, \"a\")]->)"),
+        ("  v = only(game-[c:notes WHERE c.Tags == \"a\" AND c.Size > 1]->)", "List.includes(c.Tags, \"a\")", "  v = only(game-[c:notes WHERE List.includes(c.Tags, \"a\") AND c.Size > 1]->)"),
         ("  v = only(game-[c:notes WHERE c.Size > 1 ORDER BY c.Tags == \"a\" LIMIT 1]->)", "List.includes(c.Tags, \"a\")", "  v = only(game-[c:notes WHERE c.Size > 1 ORDER BY List.includes(c.Tags, \"a\") LIMIT 1]->)"),
     ] {
         let found = errors(body);
@@ -695,8 +701,8 @@ fn the_membership_fix_is_applied_and_checks_clean_in_each_place() {
         assert_eq!(after, src(fixed), "{body}");
         assert!(told_of(&after).into_iter().all(|d| d.severity.is_some()), "{after}");
     }
-    // The ORDER BY key written with `IN` is clean as well.
-    assert_eq!(codes("  v = only(game-[c:notes ORDER BY \"a\" IN c.Tags]->)"), Vec::<String>::new());
+    // An ORDER BY key written with `IN` is the retired spelling, as in the WHERE.
+    assert_eq!(codes("  v = only(game-[c:notes ORDER BY \"a\" IN c.Tags]->)"), ["MOV_V5_SPELLING"]);
 }
 
 /// A field that holds a LIST of records takes a list: the rule for a field

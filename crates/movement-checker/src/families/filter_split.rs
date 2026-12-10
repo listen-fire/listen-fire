@@ -11,7 +11,7 @@
 //! - MOV_UNBOUNDED_EDGE
 //! - MOV_FILTER_NOT_TAKEN
 
-use movement_parser::catalog::types::{CollectionSchema, EdgeCapability, EdgeSchema, FieldType, PositionSchema, PushMode};
+use movement_parser::catalog::types::{CollectionSchema, Composite, EdgeCapability, EdgeSchema, FieldType, PositionSchema, PushMode};
 use movement_parser::lowering::expression::{Expression, FilterOperator, ListElement, LogicalOp, StaticValue};
 
 use crate::codes;
@@ -158,6 +158,15 @@ fn suggested_alias(edge: &str) -> String {
     edge.chars().next().filter(char::is_ascii_alphabetic).map_or_else(|| "x".to_string(), |c| c.to_ascii_lowercase().to_string())
 }
 
+/// Whether a field's declared type holds a list, through absence and brands.
+fn holds_a_list(field: &FieldType) -> bool {
+    match field {
+        FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => holds_a_list(of),
+        FieldType::Composite(Composite::List { .. }) => true,
+        _ => false,
+    }
+}
+
 /// `filter`, the WHERE on a hop over `edge` landing on `target`, split.
 ///
 /// - A conjunct is taken when it is pure and compares one field of the
@@ -180,7 +189,7 @@ pub fn split_where(filter: &Expression, alias: Option<&str>, edge: &EdgeView, ta
         let unbounding = conjuncts.iter().zip(&filtered).find_map(|(c, f)| reads_fields(c, target).into_iter().find(|r| bounding(r)).map(|r| (*c, f, r)));
         return Err(match unbounding {
             Some((conjunct, f, field)) => {
-                let conjunct = spell(conjunct, alias);
+                let conjunct = spell_on(conjunct, alias, Some(target));
                 let why = if f.as_ref().is_some_and(|f| f.narrows && f.field == field) { Unbounding::NotLiteral(conjunct) } else { Unbounding::Neither(conjunct) };
                 Untaken::Unbounded { field, why }
             }
@@ -193,7 +202,7 @@ pub fn split_where(filter: &Expression, alias: Option<&str>, edge: &EdgeView, ta
         }
         if let Some((field, ty)) = reads_fields(conjunct, target).into_iter().find_map(|f| owned_name(target, &f).map(|ty| (f, ty))) {
             let why = if f.is_some() { OwnedUntaken::NotLiteral } else { OwnedUntaken::Operator };
-            return Err(Untaken::OwnedField { conjunct: spell(conjunct, alias), field, ty, why });
+            return Err(Untaken::OwnedField { conjunct: spell_on(conjunct, alias, Some(target)), field, ty, why });
         }
     }
     let equalities: Vec<(&Expression, &Filtered)> =
@@ -202,7 +211,7 @@ pub fn split_where(filter: &Expression, alias: Option<&str>, edge: &EdgeView, ta
         let Some(ty) = owned_name(target, &first.field) else { continue };
         let other = equalities[i + 1..].iter().find(|(_, second)| second.field == first.field && second.equality != first.equality);
         if let Some((b, _)) = other {
-            return Err(Untaken::Contradiction { a: spell(a, alias), b: spell(b, alias), field: first.field.clone(), ty });
+            return Err(Untaken::Contradiction { a: spell_on(a, alias, Some(target)), b: spell_on(b, alias, Some(target)), field: first.field.clone(), ty });
         }
     }
     let mut split = Split::default();
@@ -395,6 +404,15 @@ fn filter_operator_name(op: FilterOperator) -> &'static str {
 
 /// `expr` as a WHERE writes it, a landing's field read off `alias`.
 pub fn spell(expr: &Expression, alias: Option<&str>) -> String {
+    spell_on(expr, alias, None)
+}
+
+/// `spell`, a field's membership test written by what the field holds in
+/// `landing`: `List.includes(xs, v)` for a list, `Text.includes(t, v)`
+/// otherwise. With no landing to read, a field is taken to hold a list,
+/// as list membership is what reaches a module as `contains` most.
+pub fn spell_on(expr: &Expression, alias: Option<&str>, landing: Option<&PositionSchema>) -> String {
+    let spell = |e: &Expression, alias: Option<&str>| spell_on(e, alias, landing);
     let operand = |e: &Expression| match e {
         Expression::Logical { .. } => format!("({})", spell(e, alias)),
         _ => spell(e, alias),
@@ -430,6 +448,21 @@ pub fn spell(expr: &Expression, alias: Option<&str>) -> String {
         Expression::Compare { op: FilterOperator::Within, left, right } if matches!(&**right, Expression::Static { value: StaticValue::String(_) }) => {
             let Expression::Static { value: StaticValue::String(duration) } = &**right else { unreachable!("matched above") };
             format!("{} WITHIN {duration}", operand(left))
+        }
+        Expression::Compare { op: FilterOperator::Contains, left, right } => {
+            let holds_list = match &**left {
+                Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => {
+                    landing.and_then(|landing| landing.properties.get(property_type_id)).is_none_or(holds_a_list)
+                }
+                _ => false,
+            };
+            let callee = if holds_list { "List.includes" } else { "Text.includes" };
+            format!("{callee}({}, {})", spell(left, alias), spell(right, alias))
+        }
+        // A value against a field (`List.includes(x.Tags, x.Name)`, which the
+        // lowering leaves `in` when the value reads the record too).
+        Expression::Compare { op: FilterOperator::In, left, right } if matches!(&**right, Expression::Property { .. } | Expression::EdgeProperty { .. }) => {
+            format!("List.includes({}, {})", spell(right, alias), spell(left, alias))
         }
         Expression::Compare { op, left, right } => {
             let word = match op {

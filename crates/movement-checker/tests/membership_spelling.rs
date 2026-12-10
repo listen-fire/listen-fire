@@ -1,0 +1,149 @@
+//! List membership and text containment are the calls inside a walk's
+//! brackets as outside them (0.17): `List.includes(xs, v)`,
+//! `Text.includes(t, v)`. The retired `CONTAINS` takes the call its left
+//! side's type decides; a value `IN` a field of the hop's record takes
+//! `List.includes`. A fix is safe only where the rewritten walk lowers to
+//! the tree the old one did, which each test compares; every printed fix
+//! checks clean in place of what it replaces.
+
+use movement_checker::{CheckOptions, Diagnostic, check_source};
+use movement_parser::catalog::types::CatalogSnapshot;
+
+const CATALOG: &str = r#"{"adapters":{"mail":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+  "Message":{"properties":{"Subject":"text","Labels":{"kind":"list","of":"text"},"Data":"json"},"edges":{}}},
+  "collections":{"Messages":{"target":"Message"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
+
+fn source(where_: &str) -> String {
+    format!("import {{ mail as mail_module }} from adapters\nmail = connect mail_module\nfunction go(s: <text>) {{\n  xs = mail-[m:Messages WHERE {where_}]->\n  return count(xs)\n}}\n")
+}
+
+fn diagnostics(where_: &str) -> Vec<Diagnostic> {
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source(where_), &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).collect()
+}
+
+/// The walk's lowered tree, as every reader of a WHERE sees it.
+fn lowered(where_: &str) -> serde_json::Value {
+    let walk = format!("mail-[m:Messages WHERE {where_}]->");
+    let tree = movement_parser::expr::parse_expression(&walk).unwrap();
+    serde_json::to_value(movement_parser::lowering::lower_expression(&tree, &walk).unwrap()).unwrap()
+}
+
+/// The one retirement `where_` draws: its message, its fix's text, and
+/// whether `upgrade` applies it unasked.
+fn retired(where_: &str) -> (String, Option<String>, bool) {
+    let found = diagnostics(where_);
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_SPELLING"], "{where_}: {found:#?}");
+    let fix = found[0].fix.as_ref();
+    let text = fix.map(|f| f["edits"][0]["text"].as_str().unwrap().to_string());
+    let safe = fix.is_some_and(|f| f.get("safe") == Some(&serde_json::json!(true)));
+    (found[0].message.clone(), text, safe)
+}
+
+#[test]
+fn contains_on_a_list_field_is_list_includes_and_lowers_to_the_same_tree() {
+    let old = "m.Labels CONTAINS \"u\"";
+    let (message, fix, safe) = retired(old);
+    assert_eq!(message, "the retired spelling `CONTAINS` is written `List.includes(xs, v)` for a list");
+    assert_eq!(fix.as_deref(), Some("List.includes(m.Labels, \"u\")"));
+    assert!(safe);
+    assert_eq!(lowered("List.includes(m.Labels, \"u\")"), lowered(old));
+    assert_eq!(diagnostics("List.includes(m.Labels, \"u\")"), vec![]);
+}
+
+#[test]
+fn contains_on_a_text_field_is_text_includes_and_lowers_to_the_same_tree() {
+    let old = "m.Subject CONTAINS \"s\"";
+    let (message, fix, safe) = retired(old);
+    assert_eq!(message, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text");
+    assert_eq!(fix.as_deref(), Some("Text.includes(m.Subject, \"s\")"));
+    assert!(safe);
+    assert_eq!(lowered("Text.includes(m.Subject, \"s\")"), lowered(old));
+    assert_eq!(diagnostics("Text.includes(m.Subject, \"s\")"), vec![]);
+}
+
+#[test]
+fn a_value_in_a_list_field_is_list_includes_and_lowers_to_the_same_tree() {
+    for (old, new) in [
+        ("\"u\" IN m.Labels", "List.includes(m.Labels, \"u\")"),
+        ("s IN m.Labels", "List.includes(m.Labels, s)"),
+        ("NOT (\"u\" IN m.Labels) AND m.Subject == \"x\"", "NOT (List.includes(m.Labels, \"u\")) AND m.Subject == \"x\""),
+    ] {
+        let found = diagnostics(old);
+        assert_eq!(found.len(), 1, "{old}: {found:#?}");
+        assert_eq!(found[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list field");
+        let fix = found[0].fix.as_ref().unwrap();
+        assert_eq!(fix["safe"], serde_json::json!(true), "{old}");
+        assert_eq!(lowered(new), lowered(old), "{old}");
+        assert_eq!(diagnostics(new), vec![], "{new}");
+    }
+    // A field against written values keeps `IN`.
+    assert_eq!(diagnostics("m.Subject IN [\"a\", \"b\"]"), vec![]);
+}
+
+#[test]
+fn a_value_in_a_text_field_is_text_includes() {
+    let old = "\"u\" IN m.Subject";
+    let (message, fix, safe) = retired(old);
+    assert_eq!(message, "the retired spelling `IN` is written `Text.includes(t, v)` for a text field");
+    assert_eq!(fix.as_deref(), Some("Text.includes(m.Subject, \"u\")"));
+    assert!(safe);
+    assert_eq!(lowered("Text.includes(m.Subject, \"u\")"), lowered(old));
+    assert_eq!(diagnostics("Text.includes(m.Subject, \"u\")"), vec![]);
+}
+
+/// The operands are copied as written: their spaces, their parentheses, a
+/// nested call.
+#[test]
+fn a_fix_copies_its_operands_verbatim() {
+    let old = "( m.Labels ) CONTAINS Text.lower( s )";
+    let (_, fix, safe) = retired(old);
+    let new = "List.includes(( m.Labels ), Text.lower( s ))";
+    assert_eq!(fix.as_deref(), Some(new));
+    assert!(safe);
+    assert_eq!(lowered(new), lowered(old));
+    assert_eq!(diagnostics(new), vec![]);
+    let old = "Text.lower( s )  IN  m.Labels";
+    let found = diagnostics(old);
+    assert_eq!(found[0].fix.as_ref().unwrap()["edits"][0]["text"], "List.includes(m.Labels, Text.lower( s ))");
+}
+
+/// A value that reads the hop's record too is left `in` by the lowering, so
+/// `List.includes` there is not the tree `CONTAINS` built: the fix waits
+/// for `--all`.
+#[test]
+fn a_value_read_off_the_record_waits_for_all() {
+    let old = "m.Labels CONTAINS m.Subject";
+    let (_, fix, safe) = retired(old);
+    let new = "List.includes(m.Labels, m.Subject)";
+    assert_eq!(fix.as_deref(), Some(new));
+    assert!(!safe);
+    assert_ne!(lowered(new), lowered(old));
+    assert_eq!(diagnostics(new), vec![]);
+    // `IN` with such a value reads into the same node as its call: safe.
+    let found = diagnostics("m.Subject IN m.Labels");
+    assert_eq!(found[0].fix.as_ref().unwrap()["safe"], serde_json::json!(true));
+    assert_eq!(lowered(new), lowered("m.Subject IN m.Labels"));
+}
+
+/// Where the left side's type is not known to be text or a list (a JSON
+/// value), no call is chosen for the author: the message names both.
+#[test]
+fn contains_on_a_value_of_no_known_kind_names_both_calls() {
+    let found = diagnostics("m.Data CONTAINS \"u\"");
+    let retired: Vec<_> = found.iter().filter(|d| d.code == "MOV_V5_SPELLING").collect();
+    assert_eq!(retired.len(), 1, "{found:#?}");
+    assert_eq!(retired[0].message, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list");
+    assert!(retired[0].fix.is_none());
+}
+
+/// Either call given the other kind is a misuse, inside the brackets as
+/// outside them.
+#[test]
+fn either_call_on_the_other_kind_is_a_misuse_inside_the_brackets() {
+    let found = diagnostics("Text.includes(m.Labels, \"u\")");
+    assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_BUILTIN_ARG_TYPE", "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`")]);
+    let found = diagnostics("List.includes(m.Subject, \"u\")");
+    assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_BUILTIN_ARG_TYPE", "`List.includes` takes a list; text holds text by `Text.includes(t, v)`")]);
+}

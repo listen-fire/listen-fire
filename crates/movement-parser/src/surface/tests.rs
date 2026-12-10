@@ -393,12 +393,12 @@ fn presence_and_walks() {
     assert_eq!(upgraded("exists(l[i])"), "l[i] != null");
     // Inside walk brackets a built-in is spelled as outside them; the logic
     // words keep their CAPS (AND, any case).
-    let walk = "crm-[c:Companies WHERE c.Categories == \"Customer\" AND Text.lower(c.Name) CONTAINS \"x\" ORDER BY c.`Created At` DESC LIMIT 10]->";
+    let walk = "crm-[c:Companies WHERE c.Categories == \"Customer\" AND Text.includes(Text.lower(c.Name), \"x\") ORDER BY c.`Created At` DESC LIMIT 10]->";
     assert!(findings(walk).is_empty(), "{:?}", findings(walk));
     // A field read through the hop's alias is the bare field (the gates and
     // the pushdown see the field they always saw), marked as only ever the
     // field: never a variable of the same name.
-    let bare = "crm-[c:Companies WHERE Categories == \"Customer\" AND Text.lower(Name) CONTAINS \"x\" ORDER BY `Created At` DESC LIMIT 10]->";
+    let bare = "crm-[c:Companies WHERE Categories == \"Customer\" AND Text.includes(Text.lower(Name), \"x\") ORDER BY `Created At` DESC LIMIT 10]->";
     let read = lowered(walk);
     assert_eq!(read.to_string().matches(r#""fieldOnly":true"#).count(), 3, "{read}");
     assert_eq!(without_field_only(read), lowered(bare));
@@ -408,17 +408,17 @@ fn presence_and_walks() {
     let read = lowered(nested);
     assert_eq!(read.to_string().matches(r#""fieldOnly":true"#).count(), 1, "{read}");
     assert_eq!(without_field_only(read), lowered(nested_bare));
-    assert!(findings("ch-[m:Messages WHERE Text.lower(m.Text) CONTAINS \"urgent\"]->").is_empty());
+    assert!(findings("ch-[m:Messages WHERE Text.includes(Text.lower(m.Text), \"urgent\")]->").is_empty());
     // A CAPS walk word, in any letter case, is retired (0.15): refused with
     // the everyday spelling, and read into the tree it always was, so an
     // adapter that pushes the predicate down sees the same one.
     for (written, everyday) in [("LOWER", "Text.lower"), ("lower", "Text.lower"), ("TRIM", "Text.trim"), ("COALESCE", "coalesce"), ("EXISTS", "exists"), ("ROUND", "Number.round")] {
-        let walk = format!("ch-[m:Messages WHERE {written}(m.Text) CONTAINS \"urgent\"]->");
+        let walk = format!("ch-[m:Messages WHERE Text.includes({written}(m.Text), \"urgent\")]->");
         let found = findings(&walk);
         assert_eq!(found.len(), 1, "{written}: {found:?}");
         assert_eq!(found[0].message, format!("inside walk brackets `{written}` is written `{everyday}`, as it is outside them"));
         assert_eq!(found[0].edits.as_ref().unwrap()[0].text, everyday);
-        assert_eq!(lowered(&walk), lowered(&format!("ch-[m:Messages WHERE {everyday}(m.Text) CONTAINS \"urgent\"]->")), "{written}");
+        assert_eq!(lowered(&walk), lowered(&format!("ch-[m:Messages WHERE Text.includes({everyday}(m.Text), \"urgent\")]->")), "{written}");
     }
     // A walk word whose everyday name is retired (`DATE` is `Date.from`) is
     // refused as that retired call is, never offered its name; the retired
@@ -585,4 +585,43 @@ fn a_block_head_is_read_for_old_spellings_as_a_walk_in_a_slot() {
     let head = json.pointer("/0/body/0/block/head").unwrap_or_else(|| panic!("{json}"));
     assert_eq!(head.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["hopsRaw", "root", "span"], "{head}");
     assert_eq!(lowered("co-[o:Orders WHERE LOWER(o.Note) == \"a\"]->.`p`"), lowered("co-[o:Orders WHERE Text.lower(o.Note) == \"a\"]->.`p`"));
+}
+
+/// Inside walk brackets list membership is the call, as outside them:
+/// `CONTAINS` is retired (the checker picks the call by the operand's type),
+/// and so is a value `IN` a field of the hop's record, whose fix reads into
+/// the same tree.
+#[test]
+fn membership_inside_walk_brackets_is_the_call() {
+    for current in [
+        "crm-[x:Companies WHERE List.includes(x.Labels, \"u\")]->",
+        "crm-[x:Companies WHERE Text.includes(x.Subject, \"s\")]->",
+        "crm-[x:Companies WHERE x.Stage IN [\"a\", \"b\"]]->",
+        "crm-[x:Companies WHERE NOT List.includes(x.Labels, \"u\")]->",
+    ] {
+        assert!(findings(current).is_empty(), "{current}: {:?}", findings(current));
+    }
+    let contains = findings("crm-[x:Companies WHERE x.Labels CONTAINS \"u\"]->");
+    assert_eq!(contains.len(), 1, "{contains:?}");
+    assert_eq!(contains[0].message, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list");
+    assert!(contains[0].edits.is_none() && !contains[0].safe);
+    for (old, new) in [
+        ("crm-[x:Companies WHERE \"u\" IN x.Labels]->", "crm-[x:Companies WHERE List.includes(x.Labels, \"u\")]->"),
+        ("crm-[x:Companies WHERE NOT (\"u\" IN x.Labels) AND x.Stage == \"Won\"]->", "crm-[x:Companies WHERE NOT (List.includes(x.Labels, \"u\")) AND x.Stage == \"Won\"]->"),
+        // The value is copied as written: its spaces, its parentheses, a call.
+        ("crm-[x:Companies WHERE ( Text.lower( m.From ) ) IN x.`Sender Domains`]->", "crm-[x:Companies WHERE List.includes(x.`Sender Domains`, ( Text.lower( m.From ) ))]->"),
+        // A walk nested in the WHERE is read by its own hops, once.
+        ("crm-[x:Companies WHERE exists(x-[t:Team WHERE \"u\" IN t.Tags]->)]->", "crm-[x:Companies WHERE exists(x-[t:Team WHERE List.includes(t.Tags, \"u\")]->)]->"),
+    ] {
+        let found = findings(old);
+        assert_eq!(found.len(), 1, "{old}: {found:?}");
+        assert_eq!(found[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list field");
+        assert!(found[0].safe, "{old}");
+        assert_eq!(upgraded(old), new);
+        assert!(findings(new).is_empty(), "{new}: {:?}", findings(new));
+        assert_eq!(lowered(new), lowered(old), "{old}");
+    }
+    // Outside walk brackets the two retirements read as one family.
+    assert_eq!(findings("x CONTAINS \"pdf\"")[0].message, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list");
+    assert_eq!(findings("v IN xs")[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` outside walk brackets");
 }

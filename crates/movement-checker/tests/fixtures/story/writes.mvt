@@ -25,7 +25,7 @@ function `Rewire`(m: <inbox-[:Emails]->>) {
 }
 
 function `Reactivate`(go: <runs-[:Invocations]->>) {
-  crm-[record:Companies WHERE "Lead" IN record.Categories]-> {
+  crm-[record:Companies WHERE List.includes(record.Categories, "Lead")]-> {
     write record { Categories: "Customer" }
   }
 }

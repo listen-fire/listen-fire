@@ -664,7 +664,7 @@ fn a_settings_value_missing_from_an_eq_keys_values_map_has_no_rewrite() {
 fn a_list_key_mapped_by_contains_is_one_contains_or_an_or_of_them_and_leaving_it_out_is_what_it_meant() {
     let one = format!("{MAIL}function f(m: <mail-[:Message]->>) {{ return 1 }}\nlisten to mail {{ query: \"from:acme\", labels: [\"Deals\"] }} fire f\n");
     let text = fixed(&one, &diagnostics(&one));
-    assert!(text.contains("listen to mail-[m:Messages WHERE m.Query == \"from:acme\" AND m.Labels CONTAINS \"Deals\"]-> fire f"), "{text}");
+    assert!(text.contains("listen to mail-[m:Messages WHERE m.Query == \"from:acme\" AND List.includes(m.Labels, \"Deals\")]-> fire f"), "{text}");
     assert_rechecks_clean(&text);
 
     // Labels takes several values together (`containsAny`): the OR is the
@@ -673,7 +673,7 @@ fn a_list_key_mapped_by_contains_is_one_contains_or_an_or_of_them_and_leaving_it
     let d = diagnostics(&two);
     assert_eq!(retired(&d).fix.as_ref().unwrap().get("safe"), Some(&Value::Bool(true)), "{:?}", retired(&d));
     let text = fixed(&two, &d);
-    assert!(text.contains("listen to mail-[m:Messages WHERE m.Labels CONTAINS \"INBOX\" OR m.Labels CONTAINS \"SPAM\"]-> fire f"), "{text}");
+    assert!(text.contains("listen to mail-[m:Messages WHERE List.includes(m.Labels, \"INBOX\") OR List.includes(m.Labels, \"SPAM\")]-> fire f"), "{text}");
     assert_rechecks_clean(&text);
 
     // Subject takes one value at a time: the host would compare each, so the
@@ -691,7 +691,7 @@ fn a_list_key_mapped_by_contains_is_one_contains_or_an_or_of_them_and_leaving_it
     assert!(retired(&d).message.ends_with("(`every` is gone: the module sets the interval; set `pollEvery` for this connection in lf.yaml)"), "{}", retired(&d).message);
     assert_eq!(retired(&d).fix.as_ref().unwrap().get("safe"), None, "an unsafe fix");
     let text = fixed(&left_out, &d);
-    assert!(text.contains("listen to mail-[m:Messages WHERE m.Query == \"from:acme\" AND m.Labels CONTAINS \"INBOX\"]-> fire f"), "{text}");
+    assert!(text.contains("listen to mail-[m:Messages WHERE m.Query == \"from:acme\" AND List.includes(m.Labels, \"INBOX\")]-> fire f"), "{text}");
     assert_rechecks_clean(&text);
 }
 
@@ -711,7 +711,7 @@ fn a_listen_naming_an_event_that_arrives_on_another_edge_is_rewritten_onto_that_
 
     let received = format!("{MAIL}function f(m: <mail-[:Message]->>) {{ return 1 }}\nlisten to mail {{ events: [\"message_received\"] }} fire f\n");
     let text = fixed(&received, &diagnostics(&received));
-    assert!(text.contains("listen to mail-[m:Messages WHERE m.Labels CONTAINS \"INBOX\"]-> fire f"), "{text}");
+    assert!(text.contains("listen to mail-[m:Messages WHERE List.includes(m.Labels, \"INBOX\")]-> fire f"), "{text}");
     assert_rechecks_clean(&text);
 }
 

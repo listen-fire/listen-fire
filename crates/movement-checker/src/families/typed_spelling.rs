@@ -10,7 +10,7 @@
 //! The TypeScript twin is lf-platform's packages/legacy-lang/checker/typed_spelling.ts.
 
 use movement_parser::ast::Span;
-use movement_parser::tree::{At, BinaryOp, MExpr};
+use movement_parser::tree::{At, BinaryOp, MExpr, Spelled};
 use movement_parser::util::utf16::Utf16;
 
 use indexmap::IndexMap;
@@ -289,6 +289,16 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
 /// A retired fold is judged as it is outside them, the field read off the
 /// hop's record typed as that record's own (`List.sum(o.Scores)`).
 fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
+    if let MExpr::Binary { .. } = e {
+        let mut kind_of_operand = |mut operand: &MExpr| {
+            while let MExpr::Paren { expr, .. } = operand {
+                operand = expr;
+            }
+            let typed = read_off_hop(operand, scope);
+            kind_of(typed.as_ref().unwrap_or(operand), Reading::Value, typed.is_some())
+        };
+        return membership(e, Place::InBrackets, (src, names), &mut kind_of_operand);
+    }
     let builtin = names.builtin;
     let MExpr::Call { callee, args, at } = e else { return None };
     let MExpr::Name { name, .. } = callee.as_ref() else { return None };
@@ -337,6 +347,7 @@ struct Length<'l> {
     list: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Outside,
     InBrackets,
@@ -497,19 +508,55 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
             }
             None
         }
-        MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value, false)) => {
-            let fix = Some(TypedFix { at: *at, text: format!("List.includes({}, {})", text(left.at()), text(right.at())), also: Vec::new(), safe: false });
-            Some(if text(*at).starts_with("Text.includes") {
-                TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
-            } else {
-                TypedSpelling { found: Found::Respell, at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
-            })
-        }
-        MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right, Reading::Value, false) == Some(ValueKind::Text) => {
-            let fix = Some(TypedFix { at: *at, text: format!("Text.includes({}, {})", text(right.at()), text(left.at())), also: Vec::new(), safe: false });
-            Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix, replaces_arity_of: None })
-        }
+        MExpr::Binary { .. } => membership(e, Place::Outside, (src, names), &mut |operand| kind_of(operand, Reading::Value, false)),
         _ => None,
+    }
+}
+
+/// A list holding a value, or text holding text, by what the operand IS:
+/// `List.includes(xs, v)`, `Text.includes(t, v)`. Either call on the other
+/// kind is a misuse. The retired operators (`t CONTAINS v`, and `v IN xs`
+/// where the parser retires it) take the call their operand's kind decides;
+/// where the checker cannot tell, the parser's finding names both, with no
+/// fix. A fix copies the operands as written. Outside walk brackets a list's
+/// `CONTAINS` and its call lower to different trees (`contains`, `in`), so
+/// that fix waits for `--all`; inside them a value that reads no field of
+/// the hop's record lowers to the same tree either way
+/// (movement_parser::lowering, `membership`), and so does `Text.includes`.
+fn membership(e: &MExpr, place: Place, (src, names): Reader<'_>, kind_of: &mut dyn FnMut(&MExpr) -> Option<ValueKind>) -> Option<TypedSpelling> {
+    let MExpr::Binary { op, left, right, at, spelled } = e else { return None };
+    let (held_by, value) = match op {
+        BinaryOp::Contains => (left, right),
+        BinaryOp::In => (right, left),
+        _ => return None,
+    };
+    let operand = |e: &MExpr| match e {
+        MExpr::Name { name, .. } if crate::families::calls::is_nested_call_name(&name.text) => (names.hoisted)(&name.text),
+        _ => Some(src.text(e.at().start, e.at().end)),
+    };
+    let call = |callee: &str, safe: bool| Some(TypedFix { at: *at, text: format!("{callee}({}, {})", operand(held_by)?, operand(value)?), also: Vec::new(), safe });
+    let kind = kind_of(held_by);
+    let (is_list, is_text) = (is_list(kind.clone()), kind == Some(ValueKind::Text));
+    let own_field = {
+        let mut held = held_by.as_ref();
+        while let MExpr::Paren { expr, .. } = held {
+            held = expr;
+        }
+        matches!(held, MExpr::Name { field: true, .. })
+    };
+    let same_tree = place == Place::InBrackets && own_field && !movement_parser::lowering::reads_own_record(value);
+    let said = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: *at, message: message.into(), fix, replaces_arity_of: None });
+    let misuse = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Misuse, at: *at, message: message.into(), fix, replaces_arity_of: None });
+    match (spelled, op) {
+        (Spelled::Call, BinaryOp::Contains) if is_list => misuse("`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`", call("List.includes", false)),
+        (Spelled::Call, BinaryOp::In) if is_text => misuse("`List.includes` takes a list; text holds text by `Text.includes(t, v)`", call("Text.includes", false)),
+        (Spelled::Call, _) => None,
+        (Spelled::Operator, BinaryOp::Contains) if is_list => said("the retired spelling `CONTAINS` is written `List.includes(xs, v)` for a list", call("List.includes", same_tree)),
+        (Spelled::Operator, BinaryOp::Contains) if is_text => said("the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text", call("Text.includes", true)),
+        (Spelled::Operator, BinaryOp::In) if is_text && place == Place::InBrackets => {
+            said("the retired spelling `IN` is written `Text.includes(t, v)` for a text field", call("Text.includes", same_tree))
+        }
+        (Spelled::Operator, _) => None,
     }
 }
 

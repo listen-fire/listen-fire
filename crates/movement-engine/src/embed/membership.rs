@@ -4,7 +4,10 @@
 //! message of each kind: its list holds the value, holds others, is empty,
 //! is absent, holds an absent member.
 
+use movement_parser::lowering::expression::FilterOperator;
 use serde_json::json;
+
+use crate::js::Js;
 
 use super::test_time::block_on;
 use super::*;
@@ -90,15 +93,12 @@ impl Adapters for Mail {
     }
 }
 
-/// The run of the walk filtered by `where_`; `clean` says whether the check
-/// must find no error (a retired spelling still runs as it reads).
-fn ran(where_: &str, clean: bool) -> Mail {
+/// The run of the walk filtered by `where_`, checked clean first.
+fn ran(where_: &str) -> Mail {
     let source = movement(where_);
     let catalog = Catalog::from_json(CATALOG).unwrap();
     let problems: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
-    if clean {
-        assert_eq!(problems, vec![], "{source}");
-    }
+    assert_eq!(problems, vec![], "{source}");
     let event = Event::new("mail", Data::map([("Name", Data::text("ping"))])).of_type("ping").about("Ping", "p1");
     let input = RunInput::new(source.clone(), event, "2026-11-02T12:00:00.000Z").function("m").catalog(catalog);
     let mut mail = Mail::default();
@@ -112,19 +112,24 @@ fn ran(where_: &str, clean: bool) -> Mail {
 #[test]
 fn list_includes_in_a_walk_asks_contains_and_keeps_what_the_operator_kept() {
     let asked = json!({ "type": "compare", "op": "contains", "left": { "type": "property", "propertyTypeId": "Labels", "fieldOnly": true }, "right": { "type": "static", "value": "u" } });
-    let call = ran("List.includes(x.Labels, \"u\")", true);
+    let call = ran("List.includes(x.Labels, \"u\")");
     assert_eq!(call.logs, vec!["holds"]);
     assert_eq!(call.wheres.len(), 1, "{:?}", call.wheres);
     assert_eq!(call.wheres[0]["op"], asked["op"], "{}", call.wheres[0]);
     assert_eq!(call.wheres[0]["left"]["propertyTypeId"], asked["left"]["propertyTypeId"], "{}", call.wheres[0]);
     assert_eq!(call.wheres[0]["right"], asked["right"], "{}", call.wheres[0]);
-    // The retired operators run as they read: the same request, the same records.
-    for retired in ["x.Labels CONTAINS \"u\"", "\"u\" IN x.Labels"] {
-        let operator = ran(retired, false);
-        assert_eq!(operator.logs, call.logs, "{retired}");
-        assert_eq!(operator.wheres, call.wheres, "{retired}");
+    // The retired `"u" IN x.Labels` answered by `in`, the value on the
+    // left; the one form answers alike for every message here. (The retired
+    // `x.Labels CONTAINS "u"` was this form already; neither runs under
+    // this release, which refuses them at the check.)
+    let texts = |xs: &[Option<&str>]| Js::array(xs.iter().map(|x| x.map_or(Js::Null, |x| Js::String(x.into()))).collect());
+    let u = Js::String("u".into());
+    for labels in [texts(&[Some("a"), Some("u")]), texts(&[Some("a"), Some("b")]), texts(&[]), Js::Null, Js::Undefined, texts(&[None, Some("a")])] {
+        let contains = crate::filter::compare_values(&labels, FilterOperator::Contains, &u).unwrap();
+        let held = crate::filter::compare_values(&u, FilterOperator::In, &labels).unwrap();
+        assert_eq!(contains, held, "{labels:?}");
     }
     // Negated: every message but the one that holds it.
-    let negated = ran("NOT List.includes(x.Labels, \"u\")", true);
+    let negated = ran("NOT List.includes(x.Labels, \"u\")");
     assert_eq!(negated.logs, vec!["others", "empty", "absent", "absent-member"]);
 }

@@ -5,13 +5,13 @@ runs = connect manual
 crm  = connect attio using acme
 
 function `Top Ten`(go: <runs-[:Invocations]->>) {
-  crm-[c:Companies WHERE "Customer" IN c.Categories ORDER BY c.`Created At` DESC LIMIT 10]-> {
+  crm-[c:Companies WHERE List.includes(c.Categories, "Customer") ORDER BY c.`Created At` DESC LIMIT 10]-> {
     write crm-[:Companies]-> {
       unique by (`Name`)
       Name: c.Name
     }
   }
-  if (exists(crm-[k:Companies WHERE "Customer" IN k.Categories ORDER BY k.Name LIMIT 1]->)) {
+  if (exists(crm-[k:Companies WHERE List.includes(k.Categories, "Customer") ORDER BY k.Name LIMIT 1]->)) {
     crm-[top:Companies ORDER BY top.Name DESC LIMIT 1]-> {
       write top-[:Notes]-> { Title: "Last by name", Content: top.Name }
     }

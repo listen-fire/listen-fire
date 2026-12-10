@@ -418,7 +418,7 @@ fn is_own_field(e: &Expression) -> bool {
 
 /// Whether `e` reads a field of the record whose brackets it is in. A walk
 /// nested in it reads its own records past its root.
-fn reads_own_record(e: &MExpr) -> bool {
+pub fn reads_own_record(e: &MExpr) -> bool {
     match e {
         MExpr::Name { field, .. } => *field,
         MExpr::Path { root, .. } => root.as_deref().is_some_and(reads_own_record),

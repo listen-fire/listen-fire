@@ -12,7 +12,7 @@
 //! supported rather than guessing.
 
 use crate::tree::{
-    self, At, BinaryOp, CallArg, ClosureBody, LiteralValue, MExpr, MapKey, MapMember, Name, Quote, StringPart, UnaryOp,
+    self, At, BinaryOp, Spelled, CallArg, ClosureBody, LiteralValue, MExpr, MapKey, MapMember, Name, Quote, StringPart, UnaryOp,
 };
 use crate::util::utf16::Utf16;
 
@@ -239,6 +239,7 @@ impl<'s> Canon<'s> {
                         self.visit(w, true);
                         if let Some(alias) = &hop.alias {
                             through_alias(w, &alias.text);
+                            self.value_in_field(w);
                         }
                     }
                     if let Some(config) = &mut hop.config {
@@ -253,6 +254,7 @@ impl<'s> Canon<'s> {
                         self.visit(&mut order.key, true);
                         if let Some(alias) = &hop.alias {
                             through_alias(&mut order.key, &alias.text);
+                            self.value_in_field(&order.key);
                         }
                     }
                 }
@@ -295,7 +297,42 @@ impl<'s> Canon<'s> {
 
     // ── Inside walk brackets: the everyday spelling, as outside; a CAPS walk word is retired ──
 
+    /// `CONTAINS` is retired inside walk brackets as outside them. Whether
+    /// the left side is text or a list decides the call, and only the
+    /// checker can tell (checker typed_spelling `membership`), so this
+    /// finding names both and fixes nothing.
+    fn retired_contains(&mut self, at: At) {
+        self.old_kept(at, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list".into(), None, false);
+    }
+
+    /// `v IN x.Labels`, a value against a field of the hop's own record, is
+    /// retired inside walk brackets: `List.includes(x.Labels, v)`. It reads
+    /// into the same node, so the fix is safe. `x.Stage IN ["a", "b"]`, a
+    /// field against written values, stays. Read once the alias reads are
+    /// the bare field (`through_alias`); a walk nested here is read by its
+    /// own hops.
+    fn value_in_field(&mut self, e: &MExpr) {
+        match e {
+            MExpr::Binary { op: BinaryOp::In, left, right, at, spelled: Spelled::Operator } if matches!(right.as_ref(), MExpr::Name { field: true, .. }) => {
+                let text = format!("List.includes({}, {})", self.text(right.at()), self.text(left.at()));
+                self.old(*at, "the retired spelling `IN` is written `List.includes(xs, v)` for a list field".into(), Some(Edit { at: *at, text }));
+                self.value_in_field(left);
+            }
+            MExpr::Path { root, .. } => {
+                if let Some(root) = root {
+                    self.value_in_field(root);
+                }
+            }
+            MExpr::Where { source, .. } => self.value_in_field(source),
+            _ => tree::shared::expr(e, &mut |child| self.value_in_field(child)),
+        }
+    }
+
     fn inside_walk(&mut self, e: &mut MExpr) {
+        if let MExpr::Binary { op: BinaryOp::Contains, at, spelled: Spelled::Operator, .. } = e {
+            self.retired_contains(*at);
+            return;
+        }
         let call_at = e.at();
         let MExpr::Call { callee, .. } = e else { return };
         // `LOWER(x)` (any letter case), the walk word 0.14 read here, is
@@ -378,7 +415,7 @@ impl<'s> Canon<'s> {
                     self.old(*at, format!("`{written}` is written `{lower}`"), Some(Edit { at: *at, text: lower }));
                 }
             }
-            MExpr::Binary { op, left, right, at } => {
+            MExpr::Binary { op, left, right, at, .. } => {
                 let (left_at, right_at, whole) = (left.at(), right.at(), *at);
                 self.binary(*op, left_at, right_at, whole);
             }
@@ -455,11 +492,11 @@ impl<'s> Canon<'s> {
             // writes `List.includes` there (checker typed_spelling).
             BinaryOp::Contains if word.eq_ignore_ascii_case("CONTAINS") => {
                 let text = format!("Text.includes({}, {})", self.text(left), self.text(right));
-                self.old(whole, "`CONTAINS` outside walk brackets is written `Text.includes(t, v)` (a list's is `List.includes(xs, v)`)".into(), Some(Edit { at: whole, text }));
+                self.old(whole, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list".into(), Some(Edit { at: whole, text }));
             }
             BinaryOp::In if word.eq_ignore_ascii_case("IN") => {
                 let text = format!("List.includes({}, {})", self.text(right), self.text(left));
-                self.old(whole, "`IN` outside walk brackets is written `List.includes(xs, v)`".into(), Some(Edit { at: whole, text }));
+                self.old(whole, "the retired spelling `IN` is written `List.includes(xs, v)` outside walk brackets".into(), Some(Edit { at: whole, text }));
             }
             _ => {}
         }
@@ -700,7 +737,7 @@ impl<'s> Canon<'s> {
                 }
                 let right = args.pop().unwrap().value;
                 let left = args.pop().unwrap().value;
-                *e = MExpr::Binary { op: BinaryOp::Contains, left: Box::new(left), right: Box::new(right), at };
+                *e = MExpr::Binary { op: BinaryOp::Contains, left: Box::new(left), right: Box::new(right), at, spelled: Spelled::Call };
                 return;
             }
             Shape::ListIncludes => {
@@ -709,7 +746,7 @@ impl<'s> Canon<'s> {
                 }
                 let value = args.pop().unwrap().value;
                 let list = args.pop().unwrap().value;
-                *e = MExpr::Binary { op: BinaryOp::In, left: Box::new(value), right: Box::new(list), at };
+                *e = MExpr::Binary { op: BinaryOp::In, left: Box::new(value), right: Box::new(list), at, spelled: Spelled::Call };
                 return;
             }
             Shape::SettingsLast | Shape::ReduceOrder if args.len() == 3 => args.swap(1, 2),

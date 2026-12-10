@@ -510,7 +510,7 @@ impl Checker<'_> {
         let message = format!(
             "this listen filters '-[:{}]->' with `{}`, but {module}'s arrivals on '-[:{}]->' don't carry the {position} they are under, and listing every {position} to re-check it isn't cheap — filter on what arrives, or wait on one record in a run: `await {}{rest}-[:{}]->`",
             hop.step.edge_type_id,
-            spell(filter, hop.step.alias.as_deref()),
+            crate::families::filter_split::spell_on(filter, hop.step.alias.as_deref(), instance.schema.positions.get(hop.to)),
             last.step.edge_type_id,
             spell_name(&alias),
             spell_name(&last.step.edge_type_id)

@@ -88,14 +88,15 @@ pub fn generic_membership(in_walk: bool, negated: bool) -> String {
     membership_form(in_walk, negated, "…", "…")
 }
 
-/// `list` holds `one`, as a program writes it: `v IN xs` inside a walk's
-/// brackets, `List.includes(xs, v)` outside them, and the negation of each.
+/// `list` holds `one`, as a program writes it: `List.includes(xs, v)`
+/// inside a walk's brackets and outside them; its negation `NOT …` inside
+/// them, `!…` outside.
 pub fn membership_form(in_walk: bool, negated: bool, list: &str, one: &str) -> String {
+    let test = format!("{}({list}, {one})", list_includes());
     match (in_walk, negated) {
-        (true, false) => format!("{one} IN {list}"),
-        (true, true) => format!("NOT ({one} IN {list})"),
-        (false, false) => format!("{}({list}, {one})", list_includes()),
-        (false, true) => format!("!{}({list}, {one})", list_includes()),
+        (_, false) => test,
+        (true, true) => format!("NOT {test}"),
+        (false, true) => format!("!{test}"),
     }
 }
 
