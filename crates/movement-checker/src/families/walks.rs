@@ -433,7 +433,7 @@ pub fn report_walk_read_absent(typing: &mut Typing, walk: Option<&str>, field: &
             "'{walk}' may hold no record, and '{walk}.{quoted}' reads through it. Read it with `{walk}?.{quoted}` (absent when it holds none), or name the record and test the name first: `x = {walk}`, then `exists(x)`."
         ),
         None => format!(
-            "this walk may hold no record, and '.{quoted}' reads through it. Write `?.` for the `.` (the read is absent when it holds none), or name the record and test the name first, then read '{quoted}' off the name. (The walk has a WHERE, a LIMIT or a backwards hop, so it cannot be spelled back here.)"
+            "this walk may hold no record, and '.{quoted}' reads through it. Write ?. in place of the . (the read is absent when it holds none), or name the record and test the name first, then read '{quoted}' off the name. (The walk has a WHERE, a LIMIT or a backwards hop, so it cannot be spelled back here.)"
         ),
     };
     typing.report(codes::ABSENT_REQUIRED, message);
@@ -451,7 +451,7 @@ pub fn report_walk_deep_read_absent(typing: &mut Typing, walk: Option<&str>, rea
             "'{walk}' may hold no record, and '{walk}.{read}' reads through it. Name the record and test the name first: `x = {walk}`, then `exists(x)`, and read `x.{read}` where it holds one."
         ),
         None => format!(
-            "this walk may hold no record, and '.{read}' reads through it. Name the record and test the name first, then read `.{read}` off the name where it holds one."
+            "this walk may hold no record, and '.{read}' reads through it. Name the record and test the name first, then read .{read} off the name where it holds one. (The walk has a WHERE, a LIMIT or a backwards hop, so it cannot be spelled back here.)"
         ),
     };
     typing.report(codes::ABSENT_REQUIRED, message);

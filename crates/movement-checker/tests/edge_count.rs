@@ -321,3 +321,44 @@ fn a_second_name_for_many_records_holds_many() {
     assert_eq!(codes("  monster-[n:Lair]-> {\n    write game-[:notes]-> { Title: n-[:Site]->.Title }\n  }"), Vec::<String>::new());
     assert_eq!(codes("  monster-[n:Home]-> {\n    write game-[:notes]-> { Title: n-[:Site]->.Title }\n  }"), Vec::<String>::new());
 }
+
+/// Where the walk cannot be spelled back (a WHERE, a LIMIT or a backwards
+/// hop in it) the absence message names its remedy in words and prints no
+/// code; where it can, every form it prints checks clean substituted.
+#[test]
+fn the_absent_read_message_prints_only_forms_that_check_clean() {
+    let walk = "monster-[n:Home WHERE n.Title == \"a\"]->";
+    let drawn = said(&format!("  v = {walk}.Title"));
+    assert_eq!(
+        drawn,
+        ["MOV_ABSENT_REQUIRED this walk may hold no record, and '.Title' reads through it. Write ?. in place of the . (the read is absent when it holds none), or name the record and test the name first, then read 'Title' off the name. (The walk has a WHERE, a LIMIT or a backwards hop, so it cannot be spelled back here.) (see handbook: front#maybe-absent)"]
+    );
+    assert!(!drawn[0].contains('`'), "{drawn:?}");
+    // The two remedies in words, written out, check clean.
+    for body in [format!("  v = {walk}?.Title"), format!("  x = {walk}\n  if (exists(x)) {{\n    write game-[:notes]-> {{ Title: x.Title }}\n  }}")] {
+        assert_eq!(said(&body), Vec::<String>::new(), "{body}");
+    }
+    // A read on past a held record: the same words, and no code.
+    let deep = said(&format!("  v = {walk}.Extra.Owner"));
+    assert_eq!(
+        deep,
+        ["MOV_ABSENT_REQUIRED this walk may hold no record, and '.Extra.Owner' reads through it. Name the record and test the name first, then read .Extra.Owner off the name where it holds one. (The walk has a WHERE, a LIMIT or a backwards hop, so it cannot be spelled back here.) (see handbook: front#maybe-absent)"]
+    );
+    assert!(!deep[0].contains('`'), "{deep:?}");
+    assert_eq!(said(&format!("  x = {walk}\n  if (exists(x)) {{\n    write game-[:notes]-> {{ Title: x.Extra.Owner }}\n  }}")), Vec::<String>::new());
+    // A walk that can be spelled prints it, and each form checks clean.
+    let spelled = said("  v = monster-[:Home]->.Title");
+    assert!(spelled[0].contains("`monster-[:Home]->?.Title`") && spelled[0].contains("`x = monster-[:Home]->`"), "{spelled:?}");
+}
+
+/// A LIMIT in the brackets of an edge that holds exactly one may leave none,
+/// like a WHERE: typed as one or none. Without an order it is also refused
+/// as any LIMIT is (MOV_LIMIT_NEEDS_ORDER).
+#[test]
+fn a_limit_on_an_edge_that_holds_exactly_one_may_leave_none() {
+    assert_eq!(typed("  v = monster-[n:Den ORDER BY n.Title LIMIT 1]->"), (Some("Note | null".into()), vec![]));
+    assert_eq!(typed("  v = monster-[n:Den ORDER BY n.Title LIMIT 1]->?.Title"), (Some("text | null".into()), vec![]));
+    assert_eq!(codes("  v = monster-[n:Den ORDER BY n.Title LIMIT 1]->.Title"), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("  v = monster-[n:Den LIMIT 1]->.Title"), ["MOV_LIMIT_NEEDS_ORDER", "MOV_ABSENT_REQUIRED"]);
+    assert_eq!(typed("  v = monster-[n:Lair LIMIT 1]->"), (Some("Note[]".into()), vec!["MOV_LIMIT_NEEDS_ORDER".into()]));
+}
