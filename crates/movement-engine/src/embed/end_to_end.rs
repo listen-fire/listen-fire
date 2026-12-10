@@ -571,6 +571,38 @@ fn an_ai_call_runs_the_same_through_the_typed_and_the_json_route() {
     assert_eq!(typed, json);
 }
 
+/// What a run holds for an `ai()` call, by the reply the model gives: text,
+/// or nothing. The checker types the call as text that may be absent on
+/// this fact.
+#[test]
+fn an_ai_answer_is_text_or_absent_whatever_the_model_replies() {
+    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line }\n");
+    let value = |v: Json| json!({ "value": v, "has_value": true });
+    let replies = [
+        ("text", value(json!("A fine line.")), Data::text("A fine line.")),
+        ("a number", value(json!(42)), Data::text("42")),
+        ("a boolean", value(json!(true)), Data::text("true")),
+        ("a structure", value(json!({ "Rank": "master", "Score": 3 })), Data::text(r#"{"Rank":"master","Score":3}"#)),
+        ("a list", value(json!(["a", 1])), Data::text(r#"["a",1]"#)),
+        ("blank", value(json!("   ")), Data::Null),
+        ("no value", json!({ "value": "ignored", "has_value": false }), Data::Null),
+        ("a null value", value(Json::Null), Data::Null),
+        ("an answer key", json!({ "answer": 7 }), Data::text("7")),
+        ("a bare number", json!(7), Data::text("7")),
+    ];
+    for (reply, parsed, held) in replies {
+        let (mut world, mut model) = (World::default(), Model { reply: Data::from(parsed), calls: Vec::new() });
+        finished(block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model), &input(&source))));
+        let written: Vec<Data> = world
+            .calls
+            .iter()
+            .filter(|(method, _)| method == "createRecord")
+            .map(|(_, args)| args.get("fields").and_then(|f| f.get("Title")).cloned().unwrap_or(Data::Null))
+            .collect();
+        assert_eq!(written, vec![held], "the reply {reply}");
+    }
+}
+
 /// Plain JSON as the eval wire writes it, for scripting a JSON host.
 fn wire(value: Json) -> Json {
     match value {
