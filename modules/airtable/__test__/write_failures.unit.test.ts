@@ -5,6 +5,7 @@
 // and the run says so; a write it refused, or that never left, says it was not
 // applied.
 
+import { isHttp404 } from '@listen-fire/module-kit/adapter/not_found';
 import { errorAnswer } from '@listen-fire/module-kit/adapter_protocol';
 import { ComponentHeaders, ComponentResponse } from '@listen-fire/module-kit/component/web';
 import { POLICY_REFUSAL_CODE } from '@listen-fire/module-kit/retry_fetch';
@@ -93,6 +94,50 @@ describe.each(Object.entries(writes))('a record %s that fails', (_kind, write) =
     const error = await write(vendor.client).catch((e: unknown) => e);
     expect(code(error)).toMatchObject(NOT_APPLIED);
     expect(error).toMatchObject({ message: expect.stringMatching(/the host may not reach api\.airtable\.com/) });
+    expect(vendor.sent()).toBe(1);
+  });
+});
+
+describe.each(Object.entries(writes))('a record %s that Airtable answers', (_kind, write) => {
+  it('with 403 was not applied', async () => {
+    const vendor = airtable(() => ({ status: 403, body: '{"error":{"type":"INVALID_PERMISSIONS"}}' }));
+    const error = await write(vendor.client).catch((e: unknown) => e);
+    expect(code(error)).toMatchObject(NOT_APPLIED);
+    expect(error).toMatchObject({ message: expect.stringMatching(/HTTP 403 .*INVALID_PERMISSIONS/) });
+    expect(vendor.sent()).toBe(1);
+  });
+
+  it('with "slow down" every time was not applied, once the retries are spent', async () => {
+    const vendor = airtable(() => ({ status: 429, body: '{"error":{"type":"RATE_LIMIT_REACHED"}}' }));
+    expect(code(await write(vendor.client).catch((e: unknown) => e))).toMatchObject(NOT_APPLIED);
+    expect(vendor.sent()).toBe(2);
+  });
+
+  it('with "slow down" and then a server error may have been applied, and is not sent again after the server error', async () => {
+    const vendor = airtable((n) => (n === 1 ? { status: 429, body: '{}' } : { status: 500, body: '{"error":"SERVER_ERROR"}' }));
+    expect(code(await write(vendor.client).catch((e: unknown) => e))).toMatchObject(MAY_HAVE_APPLIED);
+    expect(vendor.sent()).toBe(2);
+  });
+
+  it('with success but an answer of the wrong shape may have been applied, since Airtable took it', async () => {
+    const vendor = airtable(() => ({ status: 200, body: '{"unexpected":true}' }));
+    expect(code(await write(vendor.client).catch((e: unknown) => e))).toMatchObject(MAY_HAVE_APPLIED);
+    expect(vendor.sent()).toBe(1);
+  });
+});
+
+describe('a record that is gone', () => {
+  it('still reads as not found when an update is answered 404', async () => {
+    const vendor = airtable(() => ({ status: 404, body: '{"error":"NOT_FOUND"}' }));
+    const error = await writes.update(vendor.client).catch((e: unknown) => e);
+    expect(isHttp404(error)).toBe(true);
+    expect(code(error)).toMatchObject(NOT_APPLIED);
+  });
+
+  it('was not applied when a delete is answered 404', async () => {
+    const vendor = airtable(() => ({ status: 404, body: '{"error":"NOT_FOUND"}' }));
+    const error = await writes.delete(vendor.client).catch((e: unknown) => e);
+    expect(code(error)).toMatchObject(NOT_APPLIED);
     expect(vendor.sent()).toBe(1);
   });
 });
