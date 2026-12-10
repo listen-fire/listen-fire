@@ -109,7 +109,7 @@ function review(run: <manual-[:Invocations]->>) {
   r = race(
     () => {
       press = await msg-[:Interactions]->
-      return { choice: only(press-[:Actions]->)?.Value, by: press-[:By]->.Name }
+      return { choice: only(press-[:Actions]->)?.Value, by: press-[:By]->?.Name }
     },
     () => { await sleep(1d) },
   )

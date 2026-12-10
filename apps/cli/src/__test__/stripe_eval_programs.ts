@@ -52,14 +52,14 @@ function \`Weekly Charges\`(t: ${trigger}) {
   week = pay-[c:Charges WHERE c.Created WITHIN 7d AND c.Status == "succeeded"]->
   rows = map(week, (c) => { return { currency: c.Currency, amount: c.Amount } })
   by = List.groupBy(rows, (r) => r.currency)
-  unlisted = count(rows) - List.sum(map(members(<Money>), (cur) => count(coalesce(by[cur], []))))
+  unlisted = count(rows) - Number.sum(map(members(<Money>), (cur) => count(coalesce(by[cur], []))))
   if (unlisted != 0) { fail("\${unlisted} successful charges are in a currency this report has no line for") }
 
   lines = map(members(<Money>), (cur) => {
     mine = coalesce(by[cur], [])
-    total = Number.format(List.sum(map(mine, (r) => r.amount)), "grouped")
+    total = Number.format(Number.sum(map(mine, (r) => r.amount)), "grouped")
     top = pay-[c:Charges WHERE c.Created WITHIN 7d AND c.Status == "succeeded" AND c.Currency == cur ORDER BY c.Amount DESC LIMIT 3]->
-    largest = map(top, (c) => "\${coalesce(c-[:Customer]->.Name, "unknown")} \${Number.format(c.Amount, "grouped")}")
+    largest = map(top, (c) => "\${coalesce(c-[:Customer]->?.Name, "unknown")} \${Number.format(c.Amount, "grouped")}")
     return count(mine) == 0 ? "" : "\${Text.upper(cur)}: \${count(mine)} charges, \${total} total. Largest: \${Text.join(largest, ", ")}"
   })
 
