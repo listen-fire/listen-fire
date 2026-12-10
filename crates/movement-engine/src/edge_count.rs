@@ -78,3 +78,28 @@ pub(crate) fn enforce(schema: Option<&InstanceSchema>, from: Option<&str>, step:
         ),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use movement_parser::lowering::expression::TraversalStep;
+
+    /// What a hop pushes to its module for a WHERE that tests a field holding
+    /// many options against one option: `==` (which the checker now refuses
+    /// for a list), membership (`IN`) and its negation. Each is the
+    /// program's predicate as written: the engine translates none of them
+    /// into a filter; a module that reads `==` as "has this option" (Attio's
+    /// `pushdownEqualityFilter`) is the only translation, and it takes no
+    /// `IN`.
+    #[test]
+    fn what_a_hop_pushes_for_a_list_field_compared_and_tested_for_membership() {
+        let pushed = |hops: &str| {
+            let crate::traverse::Probe::Walk(steps) = crate::traverse::head_probe("crm", hops, &[]).unwrap_or_else(|_| panic!("{hops}")) else { panic!("{hops}") };
+            let [TraversalStep::Edge(step)] = steps.as_slice() else { panic!("{hops}") };
+            let members = crate::order_limit::hop_pushdown(step).members(&[]);
+            members.into_iter().map(|(k, v)| format!("{k}: {}", crate::js::json_stringify(&v, 0))).collect::<Vec<_>>()
+        };
+        assert_eq!(pushed("-[c:companies WHERE c.Categories == \"Lead\"]->"), vec![r#"where: {"type":"compare","op":"eq","left":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true},"right":{"type":"static","value":"Lead"}}"#]);
+        assert_eq!(pushed("-[c:companies WHERE \"Lead\" IN c.Categories]->"), vec![r#"where: {"type":"compare","op":"in","left":{"type":"static","value":"Lead"},"right":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true}}"#]);
+        assert_eq!(pushed("-[c:companies WHERE NOT (\"Lead\" IN c.Categories)]->"), vec![r#"where: {"type":"not","expression":{"type":"compare","op":"in","left":{"type":"static","value":"Lead"},"right":{"type":"edge_property","propertyTypeId":"Categories","fieldOnly":true}}}"#]);
+    }
+}
