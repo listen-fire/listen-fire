@@ -185,6 +185,15 @@ impl Checker<'_> {
         {
             return Some(SymbolTypes { pos: Some(pos), ..SymbolTypes::default() });
         }
+        // A second name for a value already refused (or for a name nothing
+        // binds) is refused with it, so the one fault is said once where it
+        // is. Only a bare name is carried: an expression that merely
+        // contains one is typed as written.
+        if let Some(name) = crate::types::narrowing::bare_name(&expr)
+            && (!env.name_in_scope(name) || env.is_refused_name(name))
+        {
+            return Some(SymbolTypes { refused: true, ..SymbolTypes::default() });
+        }
         let ty = if holds_value { typing.infer_exact(&expr) } else { typing.infer(&expr) };
         let may_hold = typing.may_hold_type(&expr);
         // The arms a value was built of travel with it where its type no

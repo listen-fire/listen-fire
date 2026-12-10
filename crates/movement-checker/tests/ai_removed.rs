@@ -18,7 +18,7 @@ const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"
 
 /// `body` in a function over the `crm` system, after `declared`.
 fn crm(declared: &str, body: &str) -> Vec<Diagnostic> {
-    let source = format!("import {{ crm }} from adapters\nc = connect crm\n{declared}function m(t: <text>, n: <number>) {{\n{body}\n  return 1\n}}\n");
+    let source = format!("import {{ crm }} from adapters\nc = connect crm\n{declared}function m(t: <text>, n: <number>, j: <json>) {{\n{body}\n  return 1\n}}\n");
     let found = check_source(&source, &CatalogSnapshot::load(CRM).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}"));
     found.into_iter().filter(|d| d.severity.is_none()).collect()
 }
@@ -116,3 +116,47 @@ fn the_remedies_the_message_gives_check_clean() {
 }
 
 
+
+const CANNOT_TELL: &str = "Number.toText takes a number, and the checker cannot tell what this is: read it first — `Number.toText(Number.parse(y))`";
+
+/// A fault said once where it is stays once through a second name for the
+/// value: a name bound to exactly a refused name is refused with it.
+#[test]
+fn a_second_name_for_a_refused_value_is_refused_with_it() {
+    removed_once(&crm("", "  k = ai(\"p\")\n  y = k\n  s = Number.toText(y)"), "a second name for the call's name");
+    removed_once(&crm("", "  k = ai(\"p\")\n  y = k\n  z = y\n  s = Number.toText(z)"), "a third name");
+    for body in ["  x = typo\n  s = Number.toText(x)", "  x = typo\n  y = x\n  s = Number.toText(y)"] {
+        let found = crm("", body);
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"], "{body}: {found:#?}");
+    }
+}
+
+/// An expression that merely contains a refused name is typed as written:
+/// what it draws today is pinned, so a widening is a decision.
+#[test]
+fn an_expression_holding_a_refused_name_is_typed_as_written() {
+    let found = crm("", "  k = ai(\"p\")\n  y = k ?? \"z\"\n  s = Number.toText(y)");
+    assert_eq!(said(&found), [("MOV_V5_SPELLING", REMOVED), ("MOV_BUILTIN_ARG_TYPE", CANNOT_TELL)], "{found:#?}");
+}
+
+/// The rule that must not weaken: a value of unknown type with no error
+/// anywhere is still refused, through any number of names.
+#[test]
+fn an_untyped_value_with_no_error_is_still_refused() {
+    for body in ["  x = j.a\n  s = Number.toText(x)", "  x = j.a\n  y = x\n  s = Number.toText(y)"] {
+        let found = crm("", body);
+        let want = if body.contains("y = x") { CANNOT_TELL.to_string() } else { CANNOT_TELL.replace("(y)", "(x)") };
+        assert_eq!(said(&found), [("MOV_BUILTIN_ARG_TYPE", want.as_str())], "{body}: {found:#?}");
+    }
+}
+
+/// A call with no parentheses content is a call of a movement function
+/// named `ai`, which nothing binds: one diagnostic, the unknown name's (a
+/// call written whole as its slot is read that way; inside an expression it
+/// is the removed call).
+#[test]
+fn a_call_with_no_argument_draws_one_diagnostic() {
+    let found = crm("", "  s = ai()");
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"], "{found:#?}");
+    removed_once(&crm("", "  s = ai() + 1"), "inside an expression");
+}
