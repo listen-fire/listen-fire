@@ -1082,7 +1082,7 @@ impl<'a> Typing<'a> {
             && let Some(Ty::HeldRecord(fields)) = field.as_ref().map(strip_absent)
         {
             let held = HeldRead { spelled: format!("'{label}'"), subject: label, holder: read.root, held: fields };
-            return Some(self.read_off_held(&held, is_maybe_absent(field.as_ref()) && !optional, past_steps, past));
+            return Some(self.read_off_held(&held, Through { maybe_absent: is_maybe_absent(field.as_ref()), optional }, past_steps, past));
         }
         let next = match past {
             Expression::Property { property_type_id, .. } if past_steps.is_empty() => Some(property_type_id.as_str()),
@@ -1105,16 +1105,23 @@ impl<'a> Typing<'a> {
     }
 
     /// A read on past what a `record` field holds: its fields read as the
-    /// record's do; a walk is refused, since a value has no edges.
-    fn read_off_held(&mut self, held: &HeldRead, maybe_absent: bool, steps: &[TraversalStep], past: &Expression) -> Option<Ty> {
+    /// record's do; a walk is refused, since a value has no edges. Through a
+    /// record that may be absent, `.` is refused and `?.` reads absent when
+    /// it is (TypeScript's `a?.b`), as the run answers it.
+    fn read_off_held(&mut self, held: &HeldRead, through: Through, steps: &[TraversalStep], past: &Expression) -> Option<Ty> {
         let hops = walk_hops(steps, past);
         if !hops.is_empty() {
             crate::families::walks::report_walk_off_held(self, held, hops);
             return None;
         }
-        if maybe_absent && let Some(field) = field_read_name(past) {
+        if through.maybe_absent && !through.optional && let Some(field) = field_read_name(past) {
             crate::families::walks::report_read_through_absent(self, &held.subject, field);
         }
+        let read = self.read_on_held(held, past);
+        if through.maybe_absent && through.optional { maybe_absent_opt(read) } else { read }
+    }
+
+    fn read_on_held(&mut self, held: &HeldRead, past: &Expression) -> Option<Ty> {
         // Read on as the record it is once there, whether or not it was
         // proved present: a refused read says so once, where it is written.
         let fields = held.held.position.clone();
@@ -1327,7 +1334,7 @@ impl<'a> Typing<'a> {
                     && let Some((fields, maybe_absent)) = self.held_by_name(root)
                 {
                     let held = HeldRead { spelled: format!("'{root}'"), subject: crate::families::values::quote_name(root), holder: None, held: &fields };
-                    return (self.read_off_held(&held, maybe_absent && !optional, steps, expression), Vec::new());
+                    return (self.read_off_held(&held, Through { maybe_absent, optional: *optional }, steps, expression), Vec::new());
                 }
                 if let Some(root) = alias_root.as_deref()
                     && let hops = walk_hops(steps, expression)
@@ -2301,4 +2308,12 @@ pub(crate) fn absent_record_position(held: &Ty) -> Option<Position> {
         Position::MaybeEmpty(of) => *of,
         one => one,
     })
+}
+
+/// How a read reaches the record a field holds: whether that record may be
+/// absent, and whether it is read with `?.`.
+#[derive(Clone, Copy)]
+struct Through {
+    maybe_absent: bool,
+    optional: bool,
 }

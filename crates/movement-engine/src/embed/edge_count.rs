@@ -22,10 +22,20 @@ fn catalog_json(holds: bool) -> String {
             "positions": {
                 "Monster": { "properties": { "Name": "text" }, "edges": { "Lair": { "target": "Note" }, "Home": counted("oneOrZero"), "Den": counted("one") } },
                 "Note": {
-                    "properties": { "Title": "text", "Rank": "number", "Counts": { "kind": "list", "of": "number" }, "Extra": { "kind": "record", "position": { "kind": "position", "position": "Keeper" } } },
+                    "properties": {
+                        "Title": "text", "Rank": "number", "Counts": { "kind": "list", "of": "number" },
+                        "Extra": { "kind": "record", "position": { "kind": "position", "position": "Keeper" } },
+                        "Nick": { "kind": "maybeAbsent", "of": "text" },
+                        "Spare": { "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "Keeper" } } }
+                    },
                     "edges": { "Team": { "target": "Note" }, "Spot": counted("oneOrZero"), "Site": counted("one"), "Any": { "target": "Note", "polymorphic": true, "holds": "one" } }
                 },
-                "Keeper": { "properties": { "Owner": "text" }, "edges": {} }
+                "Keeper": { "properties": {
+                    "Owner": "text", "Pet": { "kind": "maybeAbsent", "of": "text" },
+                    "Inner": { "kind": "record", "position": { "kind": "position", "position": "Depth" } },
+                    "Hollow": { "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "Depth" } } }
+                }, "edges": {} },
+                "Depth": { "properties": { "Name": "text", "Tag": { "kind": "maybeAbsent", "of": "text" } }, "edges": {} }
             },
             "collections": { "notes": { "target": "Note" }, "Monster": { "target": "Monster", "readable": false, "listenable": true, "delivery": "connection" } },
             "supportsInPlaceUpdate": true,
@@ -119,12 +129,50 @@ pub(super) struct World {
     pub(super) answers: Answers,
     pub(super) answered_as: Option<&'static str>,
     pub(super) calls: Vec<(String, Data)>,
+    /// What each note leaves out, by title: a field's path
+    /// (`Extra.Inner.Name`), the last name of it left out.
+    pub(super) gaps: Vec<(&'static str, &'static str)>,
 }
 
 impl World {
     fn new(answers: Answers) -> Self {
-        World { answers, answered_as: None, calls: Vec::new() }
+        World { answers, answered_as: None, calls: Vec::new(), gaps: Vec::new() }
     }
+}
+
+/// A note's data, its title `title` and its place `place` from one: a
+/// field held in a field is lowered title text (`Extra.Owner` "a",
+/// `Extra.Inner.Name` "na"), its last name's first letter before it.
+fn note_data(title: &str, place: usize, gaps: &[(&str, &str)]) -> Data {
+    let low = title.to_lowercase();
+    let mut data = Data::map([
+        ("Title", Data::text(title)),
+        ("Rank", Data::Number(place as f64)),
+        ("Counts", Data::List(vec![Data::Number(place as f64), Data::Number(10.0)])),
+        ("Nick", Data::text(format!("{title}!"))),
+        (
+            "Extra",
+            Data::map([
+                ("Owner", Data::text(low.clone())),
+                ("Pet", Data::text(format!("p{low}"))),
+                ("Inner", Data::map([("Name", Data::text(format!("n{low}"))), ("Tag", Data::text(format!("t{low}")))])),
+                ("Hollow", Data::map([("Name", Data::text(format!("h{low}")))])),
+            ]),
+        ),
+        ("Spare", Data::map([("Owner", Data::text(format!("s{low}")))])),
+    ]);
+    for (_, path) in gaps.iter().filter(|(gap, _)| *gap == title) {
+        let names: Vec<&str> = path.split('.').collect();
+        let (last, within) = names.split_last().unwrap();
+        let mut at = &mut data;
+        for name in within {
+            let Data::Map(fields) = at else { panic!("{path}") };
+            at = fields.iter_mut().find(|(key, _)| key == name).map(|(_, value)| value).unwrap_or_else(|| panic!("{path}"));
+        }
+        let Data::Map(fields) = at else { panic!("{path}") };
+        fields.retain(|(key, _)| key != last);
+    }
+    data
 }
 
 fn written_record(id: &str, fields: Data) -> Data {
@@ -149,12 +197,7 @@ impl Adapters for World {
                         .iter()
                         .enumerate()
                         .map(|(i, title)| {
-                            let data = Data::map([
-                                ("Title", Data::text(*title)),
-                                ("Rank", Data::Number((i + 1) as f64)),
-                                ("Counts", Data::List(vec![Data::Number((i + 1) as f64), Data::Number(10.0)])),
-                                ("Extra", Data::map([("Owner", Data::text(title.to_lowercase()))])),
-                            ]);
+                            let data = note_data(title, i + 1, &self.gaps);
                             Data::map([(
                                 "position",
                                 Data::map([("recordType", Data::text(record_type)), ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(format!("note-{title}"))), ("data", data)]))]),
@@ -546,6 +589,80 @@ fn a_deep_read_off_a_walk_is_what_the_walk_is_of_the_inner_field() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// A row whose world answers `n` notes, each leaving out what `gaps` names.
+type GapRow = (&'static str, Option<&'static str>, Vec<(usize, Vec<(&'static str, &'static str)>, Result<Json, String>)>);
+
+/// A read whose member may be absent on some record, shallow and deep:
+/// the deep read keeps a member absent where the shallow one does, and
+/// both are typed so (`(text | null)[]` over many, `text | null` off one
+/// record). A field that may be absent (`Nick`, `Extra.Pet`,
+/// `Extra.Inner.Tag`), and a record held in a field that may be absent,
+/// read on with `?.` (`Spare?.Owner`, `Extra.Hollow?.Name`), for none, one
+/// and two records, the member missing on each.
+fn gap_rows() -> Vec<GapRow> {
+    let lair = |lines, ty, field: &'static str, a: Json, b: Json| -> GapRow {
+        (
+            lines,
+            Some(ty),
+            vec![
+                (0, vec![], ok(json!([]))),
+                (1, vec![], ok(json!([a.clone()]))),
+                (1, vec![("A", field)], ok(json!([null]))),
+                (2, vec![], ok(json!([a.clone(), b.clone()]))),
+                (2, vec![("A", field)], ok(json!([null, b]))),
+                (2, vec![("B", field)], ok(json!([a, null]))),
+                (2, vec![("A", field), ("B", field)], ok(json!([null, null]))),
+            ],
+        )
+    };
+    let den = |lines, field: &'static str, a: Json| -> GapRow {
+        (lines, Some("text | null"), vec![(0, vec![], failed("Den", 0)), (1, vec![], ok(a)), (1, vec![("A", field)], ok(Json::Null)), (2, vec![], failed("Den", 2))])
+    };
+    vec![
+        // Shallow: the field may be absent.
+        lair("  v = monster-[:Lair]->.Nick\n", "(text | null)[]", "Nick", json!("A!"), json!("B!")),
+        lair("  v = monster-[n:Lair]-> { return n.Nick }\n", "(text | null)[]", "Nick", json!("A!"), json!("B!")),
+        // Two levels: the inner field may be absent, or the held record.
+        lair("  v = monster-[:Lair]->.Extra.Pet\n", "(text | null)[]", "Extra.Pet", json!("pa"), json!("pb")),
+        lair("  v = monster-[:Lair]->.Spare?.Owner\n", "(text | null)[]", "Spare", json!("sa"), json!("sb")),
+        lair("  s = monster-[:Lair]->\n  v = s.Spare?.Owner\n", "(text | null)[]", "Spare", json!("sa"), json!("sb")),
+        lair("  v = monster-[n:Lair]-> { return n.Spare?.Owner }\n", "(text | null)[]", "Spare", json!("sa"), json!("sb")),
+        // Three levels: absent at the last, or at the record between.
+        lair("  v = monster-[:Lair]->.Extra.Inner.Tag\n", "(text | null)[]", "Extra.Inner.Tag", json!("ta"), json!("tb")),
+        lair("  v = monster-[:Lair]->.Extra.Hollow?.Name\n", "(text | null)[]", "Extra.Hollow", json!("ha"), json!("hb")),
+        // Off one record.
+        den("  v = monster-[:Den]->.Nick\n", "Nick", json!("A!")),
+        den("  v = monster-[:Den]->.Spare?.Owner\n", "Spare", json!("sa")),
+        den("  v = monster-[:Den]->.Extra.Hollow?.Name\n", "Extra.Hollow", json!("ha")),
+        den("  d = monster-[:Den]->\n  v = d.Spare?.Owner\n", "Spare", json!("sa")),
+        // Through a record held that may be absent, `.` is refused.
+        ("  v = monster-[:Lair]->.Spare.Owner\n", Some("text[]"), vec![(2, vec![], Err("refused MOV_ABSENT_REQUIRED".into()))]),
+        ("  v = monster-[:Lair]->.Extra.Hollow.Name\n", Some("text[]"), vec![(2, vec![], Err("refused MOV_ABSENT_REQUIRED".into()))]),
+        // Present on every record: the plain value, three levels deep.
+        ("  v = monster-[:Lair]->.Extra.Inner.Name\n", Some("text[]"), vec![(0, vec![], ok(json!([]))), (1, vec![], ok(json!(["na"]))), (2, vec![], ok(json!(["na", "nb"])))]),
+        ("  v = monster-[:Den]->.Extra.Inner.Name\n", Some("text"), vec![(1, vec![], ok(json!("na")))]),
+    ]
+}
+
+/// A member absent on some record, read shallow and deep: the type and the
+/// run's value agree.
+#[test]
+fn a_member_absent_on_a_record_is_read_deep_as_it_is_shallow() {
+    let mut wrong = Vec::new();
+    for (lines, ty, cells) in gap_rows() {
+        let found_ty = typed(lines);
+        let found: Vec<Result<Json, String>> = cells
+            .iter()
+            .map(|(n, gaps, _)| as_row(written_by(&source(lines), World { gaps: gaps.clone(), ..World::new(Answers::all(*n)) }, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null))))
+            .collect();
+        let wanted: Vec<Result<Json, String>> = cells.iter().map(|(_, _, value)| value.clone()).collect();
+        if (found_ty.as_deref(), &found) != (ty, &wanted) {
+            wrong.push(format!("{lines}  typed {found_ty:?} (wanted {ty:?})\n  ran {found:?}\n  wanted {wanted:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// A walk off each kind of record a name can hold one of, over an edge off
 /// that record that holds exactly one (`Site`), one or none (`Spot`) and
 /// many (`Team`). Only the walked edge's count varies; every other edge
@@ -752,7 +869,7 @@ fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
     let lines = "  v = monster-[:Den]->-[:Site]->.Title\n";
     assert_eq!(typed(lines).as_deref(), Some("text"));
     let ran = |n: usize, lines: &str| {
-        let world = World { answers: Answers::each(&[("Den", 1), ("Site", n)]), answered_as: Some("Monster"), calls: Vec::new() };
+        let world = World { answers: Answers::each(&[("Den", 1), ("Site", n)]), answered_as: Some("Monster"), calls: Vec::new(), gaps: Vec::new() };
         written_by(&source(lines), world, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null))
     };
     let reached = "'Monster-[:Den]->-[:Site]->' reached 2 records for the Monster 'm1' in module 'world', and the module declares each edge along it holds at most one record. The module's declaration or its data is wrong: a walk read as one record cannot hold many.";
@@ -794,3 +911,4 @@ fn a_run_parked_under_an_older_compatibility_key_is_refused_at_the_resume_before
     let at_017 = movement_parser::version::refusal("0.16.5", "0.17.0").unwrap();
     assert!(at_017.contains("0.16.5") && at_017.contains("0.17"), "{at_017}");
 }
+
