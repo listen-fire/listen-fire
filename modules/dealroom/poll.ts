@@ -93,7 +93,7 @@ function split(taken: readonly TakenComparison[]): { must: DealroomMustFilters; 
       const field = COMPANY_TERM_KEYS[key];
       if (field === undefined) here.push(comparison);
       else {
-        throw new Error(`Dealroom matches a round's ${field} by any of its terms, never by all: write one CONTAINS (or an OR of them) on '${field}' in a listen on ${DEALROOM_FUNDING_ROUNDS_COLLECTION}`);
+        throw new Error(`Dealroom matches a round's ${field} by any of its terms, never by all: write one List.includes (or an OR of them) on '${field}' in a listen on ${DEALROOM_FUNDING_ROUNDS_COLLECTION}`);
       }
     } else must[key] = terms;
   }

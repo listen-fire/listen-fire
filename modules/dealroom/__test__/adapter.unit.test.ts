@@ -535,6 +535,16 @@ describe('the WHERE pushdown', () => {
     });
   });
 
+  it('sends `contains` on a company list field as the terms `in` with the value on the left sends', () => {
+    for (const field of ['Industries', 'Tags']) {
+      const key = field.toLowerCase();
+      const includes = companySearchFromWhere(cmp(prop(field), 'contains', value('fintech')));
+      const membership = companySearchFromWhere(cmp(value('fintech'), 'in', prop(field)));
+      expect(includes.must).toEqual({ [key]: ['fintech'] });
+      expect(membership.must).toEqual(includes.must);
+    }
+  });
+
   it('sends a Website as an exact domain search, and prefers it over a Name in the same WHERE', () => {
     const request = companySearchFromWhere(
       and(cmp(prop('Name'), 'eq', value('Acme')), cmp(prop('Website'), 'eq', value('acme.com'))),

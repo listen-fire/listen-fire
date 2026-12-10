@@ -521,7 +521,7 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
     const twice = keys.find((key, i) => keys.indexOf(key) !== i);
     if (twice !== undefined) {
       const field = asked.find((a) => a.key === twice)?.fieldId === DEALROOM_COMPANY_INDUSTRIES_FIELD_ID ? DEALROOM_COMPANY_INDUSTRIES_FIELD : DEALROOM_COMPANY_LOCATIONS_FIELD;
-      throw new Error(`Dealroom matches a round's ${field} by any of its terms, never by all: write one CONTAINS (or an OR of them) on '${field}' in a walk of ${DEALROOM_FUNDING_ROUNDS_COLLECTION}`);
+      throw new Error(`Dealroom matches a round's ${field} by any of its terms, never by all: write one List.includes (or an OR of them) on '${field}' in a walk of ${DEALROOM_FUNDING_ROUNDS_COLLECTION}`);
     }
     // Every combination of one term per conjunct, each one search.
     let variants: { key: AskedTerms['key']; fieldId: AskedTerms['fieldId']; term: string }[][] = [[]];
