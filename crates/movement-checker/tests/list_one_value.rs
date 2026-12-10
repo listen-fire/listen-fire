@@ -124,8 +124,7 @@ fn a_list_written_into_a_field_that_holds_one_value_is_refused() {
     // A name bound to the list is the list.
     assert_eq!(codes("  u = ys\n  write game-[:notes]-> { Title: u }"), ["MOV_WRITE_FIELD_TYPE"]);
     assert_eq!(codes("  write game-[:notes]-> { Title: [\"a\"] }"), ["MOV_WRITE_FIELD_TYPE"]);
-    // `[]` has no type (it widens to nothing), so no rule of type reads it.
-    assert_eq!(codes("  write game-[:notes]-> { Title: [] }"), Vec::<String>::new());
+    assert_eq!(codes("  write game-[:notes]-> { Title: [] }"), ["MOV_WRITE_FIELD_TYPE"]);
 }
 
 /// A field the catalog declares to hold a list (`{"kind":"list",…}`) takes
@@ -404,4 +403,65 @@ fn a_list_compared_with_one_of_its_members_is_asked_whether_it_holds_it_under_al
         assert!(!found.is_empty(), "{body}");
         assert!(found.iter().all(|d| d.fix.is_none()), "{body}: {found:#?}");
     }
+}
+
+/// `[]` is a list of nothing, as TypeScript types it (`never[]`): it fits
+/// any list and no one value. Before, it had no type at all, so nothing read
+/// it: `Title: []` and `Text.upper([])` were clean.
+#[test]
+fn an_empty_list_is_a_list_of_nothing() {
+    // Where one value is taken: the same refusal as any list.
+    for (body, field) in [("  write game-[:notes]-> { Title: [] }", "'Title' on Note is text"), ("  write game-[:notes]-> { Title: \"t\", Size: [] }", "'Size' on Note is number"), ("  u = []\n  write game-[:notes]-> { Title: u }", "'Title' on Note is text")] {
+        let found = errors(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(found[0].code, "MOV_WRITE_FIELD_TYPE", "{body}");
+        assert!(found[0].message.starts_with(&format!("{field}, but this expression produces never[]: a list is not one value")), "{body}: {}", found[0].message);
+    }
+    // Where a list is taken: clearing a list field, an append, any data, a
+    // default for a list that may be absent.
+    for body in [
+        "  write game-[:notes]-> { Title: \"t\", Tags: [] }",
+        "  write game-[:notes]-> { Title: \"t\", Tags +: [] }",
+        "  write game-[:notes]-> { Title: \"t\", Tags +?: [] }",
+        "  write game-[:notes]-> { Title: \"t\", Data: [] }",
+        "  e = []\n  write game-[:notes]-> { Title: \"t\", Tags: e }",
+        "  write game-[:notes]-> { Title: \"t\", Tags: coalesce(monster-[:Home]->?.Tags, []) }",
+        "  write game-[:notes]-> { Title: \"t\", Tags: monster-[:Home]->?.Tags ?? [] }",
+        "  v = Text.join([], \",\")",
+        "  e = []\n  v = Text.join(e, \",\")",
+        "  e = []\n  v = count(e)",
+        "  e = []\n  v = Number.sum(e)",
+        "  e = []\n  v = map(e, (x) => x)",
+        "  v = map([], (x) => x + 1)",
+        "  v = map([], (x) => Text.upper(x))",
+        "  v = map([], (x) => x.Name)",
+        "  v = map([], (x) => x == \"a\")",
+        "  v = map([], (x) => x ? 1 : 2)",
+        "  v = map([], (x) => x > 1)",
+        "  e = []\n  v = [\"a\", ...e]",
+        "  e = []\n  v = e ?? ys",
+        "  e = []\n  v = flag ? e : ys",
+        "  e = []\n  v = e == e",
+        "  v = only(game-[n:notes WHERE n.Tags == []]->)",
+        "  v = only(game-[n:notes WHERE n.Title IN []]->)",
+        "  v = ys == []",
+    ] {
+        assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    }
+    assert_eq!(type_of("  v = coalesce(monster-[:Home]->?.Tags, [])").as_deref(), Some("text[]"));
+    assert_eq!(type_of("  v = flag ? [] : ys").as_deref(), Some("text[]"));
+    assert_eq!(type_of("  e = []\n  v = map(e, (x) => x)").as_deref(), Some("never[]"));
+    // Where text or one value is taken, or a comparison with one value.
+    for (body, code) in [
+        ("  e = []\n  v = \"${e}\"", "MOV_TEXT_PART_LIST"),
+        ("  e = []\n  v = Text.upper(e)", "MOV_BUILTIN_ARG_TYPE"),
+        ("  e = []\n  v = e == \"a\"", "MOV_COMPARE_TYPE_MISMATCH"),
+        ("  e = []\n  v = e > 3", "MOV_COMPARE_TYPE_MISMATCH"),
+        ("  v = [] != \"a\"", "MOV_COMPARE_TYPE_MISMATCH"),
+    ] {
+        assert_eq!(codes(body), [code], "{body}");
+    }
+    // A comparison with a member has no membership test to offer: the list
+    // holds nothing of that type.
+    assert!(!errors("  e = []\n  v = e == \"a\"")[0].message.contains("ask whether"));
 }

@@ -595,6 +595,11 @@ fn widen_tuple_in(
     widened: &mut HashMap<NodeKey, Option<Ty>>,
 ) -> Option<Ty> {
     let members: Vec<Option<Ty>> = tuple_members(of, rest).into_iter().map(|m| widen_tuples_in(m, widening, joins, widened)).collect();
+    // `[]` holds nothing, so it is a list of what never arrives, as
+    // TypeScript's `never[]`: it fits any list and no one value.
+    if members.is_empty() {
+        return Some(Ty::list(Ty::Never));
+    }
     // What the members share comes first, so a tuple that widened before
     // still widens to exactly that.
     if let Some(shared) = unify_value_types_under(&members, joins) {
@@ -732,6 +737,8 @@ fn member_absorbs(wide: &Ty, narrow: &Ty) -> bool {
                 let held = |m: Option<&Ty>| m.is_some_and(|m| member_absorbs(of, m));
                 members.iter().all(|m| held(m.as_ref())) && rest.as_ref().is_none_or(|r| held(r.of.as_deref()))
             }
+            // `string[] | never[]` is `string[]`: a list of nothing is one of any list's values.
+            Ty::List { of: narrow_of, .. } => matches!(strip_absent(narrow_of), Ty::Never),
             _ => false,
         },
         _ => false,
@@ -1603,6 +1610,10 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     let target = strip_absent(target);
     // A value that never arrives fits wherever it is written (TypeScript's `never`).
     if matches!(source, Ty::Never) || field_type_equals(source, target) {
+        return true;
+    }
+    // `[]` is a list of nothing (TypeScript's `never[]`): any list takes it.
+    if matches!(source, Ty::List { of, .. } if matches!(strip_absent(of), Ty::Never)) && matches!(target, Ty::List { .. }) {
         return true;
     }
     if let (Some(s), Some(t)) = (closure_of_record(source), closure_of_record(target)) {

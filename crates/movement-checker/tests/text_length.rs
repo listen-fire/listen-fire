@@ -69,10 +69,10 @@ fn text_or_a_list_is_refused_with_no_fix_and_the_signature_message() {
 }
 
 #[test]
-fn a_value_the_checker_cannot_type_is_accepted_as_scalar_functions_accept_it() {
-    // A name bound to `[]` carries no type (the literal widens to nothing).
-    assert_eq!(told(&slot("  e = []\n  y = Text.upper(e)")), vec![]);
-    assert_eq!(told(&slot("  e = []\n  x = Text.length(e)")), vec![]);
+fn an_empty_list_is_a_list_where_text_is_taken() {
+    // `[]` is a list of nothing (`never[]`): a list is not text.
+    let found = told(&slot("  e = []\n  y = Text.upper(e)"));
+    assert_eq!(found.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_BUILTIN_ARG_TYPE", "Text.upper's 'text' takes text, and this is never[] — Text.upper(text)")]);
 }
 
 #[test]

@@ -632,12 +632,13 @@ fn a_rename_that_changes_an_absent_member_is_asked() {
     }
 }
 
-/// `e = []` is typed as nothing, as the literal is, which is also what a
-/// name the checker could not type has: passing it needs a case on the name.
+/// `e = []` is a list of nothing, as the literal is (TypeScript's
+/// `never[]`): a function that takes a list of numbers takes it, by its
+/// type and not by a case on the name, as it takes the literal.
 #[test]
-fn a_name_bound_to_an_empty_literal_is_not_known_to_be_empty() {
+fn a_name_bound_to_an_empty_literal_is_a_list_of_nothing() {
     assert_eq!(errors("  s = Number.sum([])"), vec![]);
-    assert_eq!(codes("  e = []\n  s = Number.sum(e)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  e = []\n  s = Number.sum(e)"), Vec::<&str>::new());
 }
 
 /// An old fold inside another's closure: the closure's parameter is typed

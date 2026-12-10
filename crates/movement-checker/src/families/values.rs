@@ -309,7 +309,8 @@ fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expr
     }
     let offenders: Vec<(&str, &Ty)> = sides
         .iter()
-        .filter_map(|(label, t)| t.filter(|t| base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t)))
+        // A value that never arrives (what a member of `[]` is) is any type's, as TypeScript's `never`.
+        .filter_map(|(label, t)| t.filter(|t| !matches!(t, Ty::Never) && base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t)))
         .collect();
     if offenders.is_empty() {
         return None;
@@ -517,6 +518,9 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
             }
             check_within_duration(typing, right);
         }
+        // A list of nothing (`[]`) is compared with any list or member: it
+        // holds no member to differ.
+        CompareRule::ElementWise if l.into_iter().chain(r).any(is_empty_list) => {}
         CompareRule::ElementWise => {
             let lu = l.map(unwrap_list);
             let ru = r.map(unwrap_list);
@@ -543,6 +547,11 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
     }
     check_owned_literal_operand(typing, left, r);
     check_owned_literal_operand(typing, right, l);
+}
+
+/// `[]`: a list of nothing (`never[]`).
+fn is_empty_list(ty: &Ty) -> bool {
+    matches!(strip_absent(ty), Ty::List { of, .. } if matches!(strip_absent(of), Ty::Never))
 }
 
 /// A list compared with one value (`==`, `!=`, an ordering): refused by the
@@ -650,6 +659,10 @@ struct Compared<'e> {
 fn check_comparable(typing: &mut Typing, left: Option<&Ty>, right: Option<&Ty>, compared: Compared<'_>) {
     let overlap = compared.overlap;
     let (Some(left), Some(right)) = (left, right) else { return };
+    // A value that never arrives (a member of `[]`) is comparable with any.
+    if matches!(left, Ty::Never) || matches!(right, Ty::Never) {
+        return;
+    }
     if is_record(Some(left)) || is_record(Some(right)) {
         if !is_record(Some(left)) || !is_record(Some(right)) {
             report_compare_mismatch(typing, left, right, compared);
