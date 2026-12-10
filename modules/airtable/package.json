@@ -51,7 +51,7 @@
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
     "lru-cache": "10.4.3",
-    "zod": "4.1.12"
+    "zod": "4.6.7"
   },
   "peerDependencies": {
     "@listen-fire/engine": ">=0.13.0 <1.0.0",

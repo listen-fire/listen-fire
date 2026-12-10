@@ -20,7 +20,7 @@
     "form-data": "4.0.6",
     "html-to-text": "9.0.5",
     "mailgun.js": "10.2.3",
-    "zod": "4.1.12"
+    "zod": "4.6.7"
   },
   "peerDependencies": {
     "@listen-fire/engine": ">=0.12.0 <1.0.0",

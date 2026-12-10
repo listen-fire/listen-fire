@@ -20,6 +20,8 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+- Every published package now asks for zod 4.6.7, where thirty of them asked for 4.1.12. This repository already ran and tested on 4.6.7, but only through a setting that does not travel with a published package, so installing from npm gave you the older zod, and the type files the packages ship (built against 4.6.7) did not type-check against it unless you turned library checks off. Install the new releases and both match.
+
 A release of the 0.16 key: it adds the `fire` statement, installing modules from a registry (`add`, `install`, `update`, `remove` and `lf.lock`), publishing a module to a registry (`modules publish`), and Airtable as a WebAssembly component. It changes what a waiting run is checked against when it resumes (the tightening and the loosening below), when the bundled modules send a write again, and the Node version every package needs. **Which pins it reads:** `0.16.x`; a program that checks today checks the same, and only the resume of a run parked by this release or later can end differently. It drops no pins.
 
 - `fire Name(arguments)` starts a new run of a top level function on the text the project holds now, for the file that declares it. The firing run does not wait for it and carries on with its next statement. A call (`Name(arguments)`) stays inside the run and the text it was saved with. Why: a waiting run resumes on the text it started with, so a flow that waits weeks for a person ran old text after the wait. Written as a chain of functions, each waiting with `await` and then firing the next, every step after a wait runs on the newest text ([handbook](packages/handbook/chapters/asks.ts), `hand-off-to-a-new-run`).
