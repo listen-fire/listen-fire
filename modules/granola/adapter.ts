@@ -360,7 +360,7 @@ const NOTE_FIELDS: SchemaFieldDescriptor[] = [
   { fieldId: 'scheduled_end', displayName: 'Meeting End', kind: 'date', writable: false, required: false, description: 'When the meeting was scheduled to end.' },
   { fieldId: 'organizer_email', displayName: 'Organizer Email', kind: 'string', writable: false, required: false, description: 'The meeting organizer.' },
   { fieldId: 'folder_names', displayName: 'Folder Names', kind: 'string', writable: false, required: false, description: 'The Granola folders this note belongs to.' },
-  { fieldId: GRANOLA_FOLDERS_FIELD_ID, displayName: GRANOLA_FOLDERS_FIELD, kind: 'string', cardinality: 'many', writable: false, required: false, capability: { filterOperators: ['contains'] }, description: 'The folders this note is in, by name, lowercased: `n.Folders CONTAINS "deals"`.' },
+  { fieldId: GRANOLA_FOLDERS_FIELD_ID, displayName: GRANOLA_FOLDERS_FIELD, kind: 'string', cardinality: 'many', writable: false, required: false, capability: { filterOperators: ['contains'] }, description: 'The folders this note is in, by name, lowercased: `List.includes(n.Folders, "deals")`.' },
   { fieldId: 'note_owner_email', displayName: 'Note Owner Email', kind: 'string', brands: ['claim:email/address'], writable: false, required: true, description: 'The Granola user who owns the note, lower case. A claim Granola vouches for: the address is its own answer to the connection\'s credential, and a plugin function such as a team check accepts it where it refuses plain text.' },
   { fieldId: 'note_owner_name', displayName: 'Note Owner Name', kind: 'string', writable: false, required: false },
   { fieldId: 'created_at', displayName: 'Created At', kind: 'date', writable: false, required: true },
