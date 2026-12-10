@@ -86,6 +86,7 @@ addFile('Guides', 'lf-json', 'docs/lf-json.md');
 addFile('Guides', 'embedding', 'docs/embedding.md');
 addFile('Guides', 'adapter-protocol', 'docs/adapter-protocol.md');
 addFile('Guides', 'migrating-to-0.12', 'docs/language/migrating-to-0.12.md');
+addFile('Guides', 'migrating-to-0.17', 'docs/language/migrating-to-0.17.md');
 addFile('Guides', 'migrating-to-0.16', 'docs/language/migrating-to-0.16.md');
 addFile('Guides', 'migrating-to-0.15', 'docs/language/migrating-to-0.15.md');
 addFile('Guides', 'migrating-to-0.14', 'docs/language/migrating-to-0.14.md');
