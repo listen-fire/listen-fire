@@ -82,8 +82,6 @@ fn a_fallback_that_can_be_taken_stays_clean() {
     clean("  v = coalesce(d.Data, [\"x\"])");
     clean("  v = d.Data ?? \"x\"");
     clean("  v = coalesce(d.Body, \"x\")");
-    // A value that is a list only on one arm.
-    clean("  v = coalesce(flag ? ys : \"x\", \"y\")");
 }
 
 #[test]
@@ -314,4 +312,40 @@ fn a_list_written_over_lines_is_told_in_words() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("This value is a list"), "{}", said[0]);
     assert!(said[0].ends_with("To act on an empty list, test whether its count is 0."), "{}", said[0]);
+}
+
+// ── A value that may be a list and is never absent ──
+
+/// A union with a list arm that is never absent (`flag ? walk : "-"`): a
+/// null test and a fallback say nothing of its list arm, whose answer
+/// changed in 0.17, so they are refused. As a condition its text arm makes
+/// it meaningful, so a condition keeps its meaning.
+#[test]
+fn a_null_test_or_a_fallback_on_a_value_that_may_be_a_list_is_refused() {
+    let c = "  c = flag ? monster-[:Lair]->.Title : \"-\"\n";
+    for test in ["v = c == null", "v = c != null", "v = null == c", "v = exists(c)", "v = c ?? \"x\"", "v = coalesce(c, \"x\")"] {
+        refused(&format!("{c}  {test}"));
+    }
+    refused("  v = coalesce(flag ? ys : \"x\", \"y\")");
+    refused("  v = (flag ? ys : \"x\") == null");
+    let said = messages(&format!("{c}  v = c == null"));
+    assert_eq!(
+        said,
+        ["'c' is never absent, and it may be a list (an empty list is not absent), so testing it for null is always false. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it is empty, test whether its count is 0 where it is a list."]
+    );
+    // A condition on it keeps its meaning: the text arm decides.
+    clean(&format!("{c}  if (c) {{\n    v = 1\n  }}"));
+    clean(&format!("{c}  v = c ? 1 : 2"));
+}
+
+/// A value that may be absent or a list keeps its null test and fallback:
+/// they say something (the absent arm).
+#[test]
+fn a_value_that_may_be_absent_or_a_list_keeps_its_null_test_and_fallback() {
+    let c = "  c = flag ? monster-[:Lair]->.Title : null\n";
+    for test in ["v = c == null", "v = c != null", "v = exists(c)", "v = coalesce(c, [\"none\"])", "v = c ?? [\"none\"]"] {
+        clean(&format!("{c}  {test}"));
+    }
+    // A union with a JSON arm is not judged: JSON may hold null.
+    clean("  v = coalesce(flag ? ys : d.Data, \"y\")");
 }

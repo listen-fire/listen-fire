@@ -260,13 +260,15 @@ fn a_walk_read_in_the_where_of_an_outer_walk() {
 /// "-"`): typed as text or a list of text, so the name cannot be written as
 /// one text or into text (the run's check refuses both). What the run holds
 /// is the same as for the read in place: a list, empty for none, so a test
-/// against `null` says some for each (under 0.16, none for none); joined by
-/// a comma it is "", "A" and "A,B".
+/// against `null` is refused by the check (it is never absent, and its list
+/// arm's answer changed in 0.17: under 0.16, none for none; the run's answer
+/// is pinned in `edge_count` over a value that may be absent or a list);
+/// joined by a comma it is "", "A" and "A,B".
 #[test]
 fn a_walk_read_as_a_condition_s_arm_bound_to_a_name() {
     let lines = "  c = monster.Flag ? monster-[:Lair]->.Title : \"-\"\n";
     refused_by_the_check(lines, "c", "MOV_WRITE_FIELD_TYPE");
     refused_by_the_check(lines, "\"${c}\"", "MOV_TEXT_PART_LIST");
-    assert_eq!(over(lines, "c == null ? \"none\" : \"some\""), texts(["some", "some", "some"]));
+    refused_by_the_check(lines, "c == null ? \"none\" : \"some\"", "MOV_LIST_NEVER_ABSENT");
     assert_eq!(over(lines, "Text.join(c, \",\")"), texts(["", "A", "A,B"]));
 }

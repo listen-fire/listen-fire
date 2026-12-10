@@ -79,6 +79,8 @@ pub struct Diagnostic {
 pub struct NeverAbsent {
     pub subject: movement_parser::lowering::expression::Expression,
     pub asked: NeverAbsentAsk,
+    /// Every member of its type is a list; else it only may be one.
+    pub every_list: bool,
 }
 
 /// How a list that is never absent was used: before a fallback, tested for

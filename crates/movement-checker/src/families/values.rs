@@ -43,7 +43,7 @@ use movement_parser::ast::{ExprSlot, Span};
 use movement_parser::tree::MExpr;
 use crate::types::field::{
     BaseKind, CollectionOrder, Ty, base_kinds, collection_element_of, collection_order_of, comparison_category, spell_type,
-    field_type_equals, is_list_never_absent, is_maybe_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
+    field_type_equals, is_list_never_absent, is_maybe_absent, may_be_list_never_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
     union_members, unwrap_list, ComparisonCategory,
 };
 use crate::types::infer::Typing;
@@ -125,9 +125,9 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
         Expression::Traverse { .. } => {
             if let Some(name) = crate::types::narrowing::exists_subject(expr) {
                 let held = typing.scalar_type(name);
-                if held.as_ref().is_some_and(is_list_never_absent) {
+                if let Some(held) = held.as_ref().filter(|held| may_be_list_never_absent(held)) {
                     let subject = crate::slots::expression_of_text(&spell_name(name)).unwrap_or_else(|_| expr.clone());
-                    report_list_null_test(typing, &subject, true);
+                    report_list_null_test(typing, (&subject, held), true);
                 } else {
                     report_constant_presence_test(typing, name, &typing.code(&format!("EXISTS({name})")), "always true");
                 }
@@ -873,8 +873,8 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
         }
         // By the type alone, whatever the value's shape: a call, a deep
         // read, an index or a parenthesised value as much as a name.
-        if subject_ty.is_some_and(is_list_never_absent) {
-            report_list_null_test(typing, subject, !eq);
+        if let Some(ty) = subject_ty.filter(|ty| may_be_list_never_absent(ty)) {
+            report_list_null_test(typing, (subject, ty), !eq);
             continue;
         }
         if refuse_text_presence_test(typing, subject, if eq { PresenceAsk::Absent } else { PresenceAsk::Present }) {
@@ -905,8 +905,11 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
 /// `MOV_LIST_NEVER_ABSENT`'s message: the list as written, where the slot
 /// it stands in shows it (`written`), else "This value", and the test that
 /// asks what was meant, as a call over the list as written, else in words.
-pub fn never_absent_message(asked: NeverAbsentAsk, written: Option<&str>) -> String {
+pub fn never_absent_message(asked: NeverAbsentAsk, written: Option<&str>, every_list: bool) -> String {
     let subject = written.map_or_else(|| "This value".to_string(), |written| format!("'{written}'"));
+    // A value that is a list on one arm only: no count of it checks, so the
+    // test is said of the list it may be.
+    let written = written.filter(|_| every_list);
     // A name in backticks is quoted in double ones, as Markdown spells it.
     let code = |text: String| if text.contains('`') { format!("`` {text} ``") } else { format!("`{text}`") };
     let count = |op: &str, words: &str| written.map_or_else(|| format!("whether its count is {words}"), |written| code(format!("count({written}) {op}")));
@@ -916,14 +919,20 @@ pub fn never_absent_message(asked: NeverAbsentAsk, written: Option<&str>) -> Str
         NeverAbsentAsk::NullTest { always_true: true } => ("testing it for null is always true", format!("To ask whether it holds anything, test {}", count("> 0", "more than 0"))),
         NeverAbsentAsk::Condition => ("as a condition it is always true", format!("To ask whether it holds anything, test {}", count("> 0", "more than 0"))),
     };
-    format!("{subject} is a list, and a list is never absent (an empty list is not absent), so {said}. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. {remedy}.")
+    let (is, remedy) = if every_list {
+        ("is a list, and a list is never absent (an empty list is not absent)", remedy)
+    } else {
+        ("is never absent, and it may be a list (an empty list is not absent)", format!("{remedy} where it is a list"))
+    };
+    format!("{subject} {is}, so {said}. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. {remedy}.")
 }
 
 /// `MOV_LIST_NEVER_ABSENT` for `subject`, its message in words until the
 /// slot it stands in prints it as written (`place_never_absent`).
-pub fn never_absent_diagnostic(subject: &Expression, asked: NeverAbsentAsk, span: Span) -> Diagnostic {
-    let mut diagnostic = Diagnostic::error(codes::LIST_NEVER_ABSENT, never_absent_message(asked, None), span);
-    diagnostic.never_absent = Some(NeverAbsent { subject: subject.clone(), asked });
+pub fn never_absent_diagnostic((subject, ty): (&Expression, &Ty), asked: NeverAbsentAsk, span: Span) -> Diagnostic {
+    let every_list = is_list_never_absent(ty);
+    let mut diagnostic = Diagnostic::error(codes::LIST_NEVER_ABSENT, never_absent_message(asked, None, every_list), span);
+    diagnostic.never_absent = Some(NeverAbsent { subject: subject.clone(), asked, every_list });
     diagnostic
 }
 
@@ -934,10 +943,8 @@ pub fn refuse_dead_fallback(typing: &mut Typing, args: &[Expression], types: &[O
     let Some(last) = args.len().checked_sub(1) else { return false };
     // The first such list makes every argument after it unreachable: one fault.
     for (arg, ty) in args[..last].iter().zip(types) {
-        if !ty.as_ref().is_some_and(is_list_never_absent) {
-            continue;
-        }
-        typing.diagnostics.push(never_absent_diagnostic(arg, NeverAbsentAsk::Fallback, typing.span));
+        let Some(ty) = ty.as_ref().filter(|ty| may_be_list_never_absent(ty)) else { continue };
+        typing.diagnostics.push(never_absent_diagnostic((arg, ty), NeverAbsentAsk::Fallback, typing.span));
         return true;
     }
     false
@@ -945,7 +952,7 @@ pub fn refuse_dead_fallback(typing: &mut Typing, args: &[Expression], types: &[O
 
 /// A null test on a list that is never absent: `always_true` for `!= null`
 /// and for `exists`, which are true for every list.
-fn report_list_null_test(typing: &mut Typing, subject: &Expression, always_true: bool) {
+fn report_list_null_test(typing: &mut Typing, subject: (&Expression, &Ty), always_true: bool) {
     typing.diagnostics.push(never_absent_diagnostic(subject, NeverAbsentAsk::NullTest { always_true }, typing.span));
 }
 
@@ -965,7 +972,8 @@ pub fn refuse_list_condition(typing: &mut Typing, condition: &Expression, ty: Op
 /// `refuse_list_condition`'s diagnostic, for a place that reports without a
 /// `Typing`.
 pub fn list_condition_refusal(condition: &Expression, ty: Option<&Ty>, span: Span) -> Option<Diagnostic> {
-    ty.is_some_and(is_list_never_absent).then(|| never_absent_diagnostic(condition, NeverAbsentAsk::Condition, span))
+    let ty = ty.filter(|ty| is_list_never_absent(ty))?;
+    Some(never_absent_diagnostic((condition, ty), NeverAbsentAsk::Condition, span))
 }
 
 /// Each `MOV_LIST_NEVER_ABSENT` raised in `slot` names its list as the slot
@@ -978,15 +986,15 @@ pub fn place_never_absent(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
     if !diagnostics.iter().any(|d| d.never_absent.is_some()) {
         return;
     }
-    let marks: Vec<Option<(serde_json::Value, NeverAbsentAsk)>> =
-        diagnostics.iter_mut().map(|d| d.never_absent.take().map(|m| (crate::families::value_itself::plain(&m.subject), m.asked))).collect();
+    let marks: Vec<Option<(serde_json::Value, NeverAbsentAsk, bool)>> =
+        diagnostics.iter_mut().map(|d| d.never_absent.take().map(|m| (crate::families::value_itself::plain(&m.subject), m.asked, m.every_list))).collect();
     let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
     let src = movement_parser::util::utf16::Utf16::new(&slot.raw);
-    let wanted: Vec<&serde_json::Value> = marks.iter().flatten().map(|(subject, _)| subject).collect();
+    let wanted: Vec<&serde_json::Value> = marks.iter().flatten().map(|(subject, _, _)| subject).collect();
     let mut found: Vec<(serde_json::Value, String)> = Vec::new();
     outermost_written(&tree, (&slot.raw, &src), &wanted, &mut found);
     for (diagnostic, mark) in diagnostics.iter_mut().zip(&marks) {
-        let Some((subject, asked)) = mark else { continue };
+        let Some((subject, asked, every_list)) = mark else { continue };
         let written: Vec<&String> = found.iter().filter(|(lowered, _)| lowered == subject).map(|(_, text)| text).collect();
         // One text, however often it stands, so whichever was refused is it.
         let Some(first) = written.first() else { continue };
@@ -996,7 +1004,7 @@ pub fn place_never_absent(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
         if first.contains('\n') {
             continue;
         }
-        diagnostic.message = never_absent_message(*asked, Some(first));
+        diagnostic.message = never_absent_message(*asked, Some(first), *every_list);
     }
 }
 

@@ -1546,6 +1546,19 @@ pub fn is_list_never_absent(ty: &Ty) -> bool {
     !members.is_empty() && members.iter().all(|arm| matches!(arm, Ty::List { .. } | Ty::Tuple { .. }))
 }
 
+/// A value that can never be absent and that may be a list: every member of
+/// its type is known, none absent and none JSON, and one of them is a list
+/// (`flag ? m-[:Lair]->.Title : "-"`). A null test or a fallback on it says
+/// nothing of the list it may be, which since 0.17 is never absent.
+pub fn may_be_list_never_absent(ty: &Ty) -> bool {
+    let ty = unbranded(ty);
+    if matches!(ty, Ty::MaybeAbsent(_) | Ty::Absent) {
+        return false;
+    }
+    let members = union_members(&ty);
+    members.iter().all(|arm| !matches!(arm, Ty::MaybeAbsent(_) | Ty::Absent | Ty::Json)) && members.iter().any(|arm| matches!(arm, Ty::List { .. } | Ty::Tuple { .. }))
+}
+
 /// Whether a field of type `target` takes a list: one declared to hold a
 /// list (or that may), or one that holds any data.
 pub fn takes_a_list(target: &Ty) -> bool {
