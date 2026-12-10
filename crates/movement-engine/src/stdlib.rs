@@ -1901,6 +1901,13 @@ mod tests {
         same(old(s("2026-03-12T23:30:00-05:00")), s("2026-03-12T23:30:00-05:00"));
         same(call("date.format_iso", vec![s("2026-03-12T23:30:00-05:00")]), s("2026-03-13T04:30:00.000Z"));
         same(call("date.format", vec![s("2026-03-12T23:30:00-05:00"), s("YYYY-MM-DD")]), s("2026-03-13"));
+        // A date field holding the empty text (embed::empty_date: a module
+        // that hands it on is read as held): the old call wrote it as the
+        // empty text, the unasked rewrite answers absent. Kept unasked by
+        // ruling (no bundled module hands it back); the migration guide
+        // names the difference.
+        same(old(s("")), s(""));
+        same(call("date.format", vec![s(""), s("YYYY-MM-DD")]), Js::Null);
     }
 
     /// `fail`'s message and `File.from`'s content are written as the old
