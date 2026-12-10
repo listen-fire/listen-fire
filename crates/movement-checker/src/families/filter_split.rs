@@ -159,7 +159,7 @@ fn suggested_alias(edge: &str) -> String {
 }
 
 /// Whether a field's declared type holds a list, through absence and brands.
-fn holds_a_list(field: &FieldType) -> bool {
+pub(crate) fn holds_a_list(field: &FieldType) -> bool {
     match field {
         FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => holds_a_list(of),
         FieldType::Composite(Composite::List { .. }) => true,

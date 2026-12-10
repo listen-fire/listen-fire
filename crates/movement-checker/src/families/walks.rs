@@ -994,7 +994,7 @@ pub fn observe_hop(typing: &mut Typing, from: Option<&Position>, step: &EdgeStep
     let Some(capability) = edge_capability_for(from, edge) else { return };
     let root = matches!(from, Position::Meta { .. });
     if let Some(filter) = step.expression_filter.as_deref().filter(|_| fetched) {
-        gate_filter(typing, &capability, filter, edge, target_schema.as_ref(), root);
+        gate_filter(typing, &capability, filter, step, target_schema.as_ref(), root);
     }
     if let Some(order_by) = step.cardinality.as_ref().and_then(|c| c.order_by.as_deref()) {
         let direction = step.cardinality.as_ref().and_then(|c| c.order_direction).unwrap_or(OrderDirection::Asc);
@@ -1164,7 +1164,8 @@ fn edge_capability_for(from: &Position, edge: &str) -> Option<EdgeCapability> {
     }
 }
 
-fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, edge: &str, target: Option<&PositionSchema>, root: bool) {
+fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, step: &EdgeStep, target: Option<&PositionSchema>, root: bool) {
+    let edge = step.edge_type_id.as_str();
     match cap.filter {
         None => typing.report(
             codes::HOP_FILTER_UNSUPPORTED,
@@ -1197,10 +1198,11 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, e
                 if supported { pushed.push(described) } else { residual.push(described) }
             }
             if !residual.is_empty() && pushed.is_empty() {
+                let remedies = held_membership(filter, target).map(|test| membership_remedies(test, step.alias.as_deref(), target)).unwrap_or_default();
                 typing.report(
                     codes::HOP_FILTER_UNSUPPORTED,
                     format!(
-                        "This source can't filter '{edge}' by {} — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first.",
+                        "This source can't filter '{edge}' by {} — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first.{remedies}",
                         residual.join(" or ")
                     ),
                 );
@@ -1315,6 +1317,40 @@ fn filter_op_name(op: &movement_parser::catalog::types::FilterOperator) -> &'sta
         Op::Within => "within",
         Op::ContainsAny => "containsAny",
     }
+}
+
+/// The first test in `filter` of whether a list field of the landing holds
+/// a value, where the landing does not declare `contains` for that field.
+fn held_membership<'e>(filter: &'e Expression, target: &PositionSchema) -> Option<&'e Expression> {
+    match filter {
+        Expression::Compare { op: FilterOperator::Contains, left, .. } => {
+            let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = left.as_ref() else { return None };
+            let declared = target
+                .property_capabilities
+                .as_ref()
+                .and_then(|caps| caps.get(field))
+                .and_then(|c| c.filter_operators.as_ref())
+                .is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == "contains"));
+            let list = target.properties.get(field).is_some_and(crate::families::filter_split::holds_a_list);
+            (list && !declared).then_some(filter)
+        }
+        Expression::Logical { operands, .. } => operands.iter().find_map(|o| held_membership(o, target)),
+        Expression::Not { expression } => held_membership(expression, target),
+        _ => None,
+    }
+}
+
+/// The two ways to keep a list membership the source cannot filter by, a
+/// sentence each: the module declares `contains` for the field, or the
+/// movement tests the walk's records after it, with `filter` and a function
+/// of one record that holds the test as the WHERE writes it.
+fn membership_remedies(test: &Expression, alias: Option<&str>, target: &PositionSchema) -> String {
+    let Expression::Compare { left, .. } = test else { return String::new() };
+    let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = left.as_ref() else { return String::new() };
+    let declare = format!(" Either the module declares `contains` for `{field}`, so the source filters by it.");
+    let Some(alias) = alias else { return declare };
+    let written = crate::families::filter_split::spell_on(test, Some(alias), Some(target));
+    format!("{declare} Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, ({alias}) => {written})`.")
 }
 
 /// Whether the source can read every list membership in a hop's WHERE:

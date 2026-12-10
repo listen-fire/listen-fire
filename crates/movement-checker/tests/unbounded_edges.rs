@@ -412,7 +412,7 @@ fn the_filter_gate_sees_list_membership_written_as_the_call() {
     assert_eq!(check("  xs = gmail-[m:Messages WHERE List.includes(m.Regions, \"EU\")]->\n"), Vec::<String>::new());
     assert_eq!(
         check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"deals\")]->\n"),
-        ["MOV_HOP_FILTER_UNSUPPORTED 2:8-2:68 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first."]
+        ["MOV_HOP_FILTER_UNSUPPORTED 2:8-2:68 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. Either the module declares `contains` for `Folders`, so the source filters by it. Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, (m) => List.includes(m.Folders, \"deals\"))`."]
     );
     assert_eq!(
         check("  xs = gmail-[m:Messages WHERE m.Query == \"from:acme\" AND List.includes(m.Folders, \"deals\")]->\n"),
@@ -426,7 +426,47 @@ fn contains_inside_walk_brackets_is_retired_beside_what_the_gate_says() {
         check("  xs = gmail-[m:Messages WHERE m.Folders CONTAINS \"deals\"]->\n"),
         [
             "MOV_V5_SPELLING 2:32-2:58 the retired spelling `CONTAINS` is written `List.includes(xs, v)` for a list",
-            "MOV_HOP_FILTER_UNSUPPORTED 2:8-2:61 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first.",
+            "MOV_HOP_FILTER_UNSUPPORTED 2:8-2:61 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. Either the module declares `contains` for `Folders`, so the source filters by it. Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, (m) => List.includes(m.Folders, \"deals\"))`.",
         ]
     );
+}
+
+/// A list that is no field of the landed record (one written, one the
+/// movement holds, one read off another hop's record) is tested by the
+/// host: the module takes only the field's membership. Spelled back, the
+/// list keeps its call.
+#[test]
+fn a_membership_in_a_list_that_is_no_field_is_checked_by_the_host() {
+    let split = split_of(r#"List.includes(m.Tags, "a") AND List.includes(["a", "b"], o.Kind)"#);
+    assert_eq!(spelled(&split.taken), [r#"List.includes(m.Tags, "a")"#]);
+    assert_eq!(spelled(&split.checked), [r#"List.includes(["a", "b"], o.Kind)"#]);
+    let split = split_of(r#"List.includes(m.Tags, "a") AND List.includes(o.Tags, "b")"#);
+    assert_eq!(spelled(&split.checked), [r#"List.includes(o.Tags, "b")"#]);
+    // A value that is a name written bare keeps `in`, and is written as the call.
+    let split = split_of(r#"List.includes(m.Tags, "a") AND List.includes(["a", "b"], q)"#);
+    assert_eq!(spelled(&split.checked), [r#"List.includes(["a", "b"], q)"#]);
+}
+
+/// The engine sends no WHERE whose membership a module cannot read
+/// (order_limit.rs `membership_on_fields`), so over an unbounded source
+/// such a WHERE is refused as one that runs in the app is.
+#[test]
+fn a_walk_whose_membership_is_no_field_is_not_sent_over_an_unbounded_source() {
+    let refused = check("  xs = gmail-[m:Messages WHERE List.includes(m.Tags, \"a\") AND List.includes([pick, q], \"a\")]->\n  return count(xs)\n");
+    assert!(refused.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.contains("the list is not a field of the record")), "{refused:#?}");
+    let sent = check("  xs = gmail-[m:Messages WHERE List.includes(m.Tags, \"a\") AND m.Query == pick]->\n  return count(xs)\n");
+    assert!(!sent.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED")), "{sent:#?}");
+}
+
+/// A list field whose module does not declare `contains` cannot be
+/// filtered by membership at the source: the walk stays refused, and the
+/// message names both ways to keep the test, each of which checks clean.
+#[test]
+fn a_membership_the_source_cannot_filter_names_its_two_remedies() {
+    let refused = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\")]->\n  return count(xs)\n");
+    let message = "MOV_HOP_FILTER_UNSUPPORTED 2:8-2:64 This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. Either the module declares `contains` for `Folders`, so the source filters by it. Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, (m) => List.includes(m.Folders, \"a\"))`.";
+    assert_eq!(refused, [message]);
+    let kept = "(m) => List.includes(m.Folders, \"a\")";
+    assert!(message.contains(kept));
+    assert_eq!(check(&format!("  xs = filter(gmail-[m:Messages]->, {kept})\n  return count(xs)\n")), Vec::<String>::new());
 }
