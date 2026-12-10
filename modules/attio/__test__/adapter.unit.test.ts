@@ -2861,3 +2861,47 @@ describe('AttioAdapter.translateFilter — membership of a multiselect keeps the
     expect(result.residual).toEqual(expression);
   });
 });
+
+describe('AttioAdapter.translateFilter — a null or empty literal is never pushed as membership', () => {
+  const adapterOver = () => {
+    const adapter = new AttioAdapter(testHost('team-null-member'));
+    const fakeClient = {
+      listObjects: async () => [{ id: 'companies', name: 'Company', singular: 'Company', slug: 'companies' }],
+      listLists: async () => [],
+      listAttributes: async () => [
+        { id: 'a-cats', name: 'Categories', type: 'select', apiSlug: 'categories', isWritable: true, isRequired: false, isMulti: true },
+        { id: 'a-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false },
+      ],
+    } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
+    (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
+    return adapter;
+  };
+  const field = (propertyTypeId: string) => ({ type: 'edge_property', propertyTypeId, fieldOnly: true }) as const;
+  const literal = (value: unknown) => ({ type: 'static', value }) as const;
+
+  it.each([
+    ['contains', null],
+    ['contains', ''],
+    ['in', null],
+    ['in', ''],
+  ] as const)('%s with %j sends nothing for that conjunct and still pushes the rest', async (op, value) => {
+    const membership = op === 'contains'
+      ? { type: 'compare', op, left: field('Categories'), right: literal(value) }
+      : { type: 'compare', op, left: literal(value), right: field('Categories') };
+    const name = { type: 'compare', op: 'eq', left: field('Name'), right: literal('Acme') };
+    const result = await adapterOver().translateFilter({ expression: { type: 'logical', op: 'and', operands: [membership, name] } as never, entityType: 'Company' });
+    expect(result.native).toEqual({ kind: 'records', filter: { name: { $eq: 'Acme' } } });
+    expect(result.residual).toEqual(membership);
+  });
+
+  it.each([
+    ['contains', null],
+    ['in', ''],
+  ] as const)('%s with %j alone pushes nothing', async (op, value) => {
+    const membership = op === 'contains'
+      ? { type: 'compare', op, left: field('Categories'), right: literal(value) }
+      : { type: 'compare', op, left: literal(value), right: field('Categories') };
+    const result = await adapterOver().translateFilter({ expression: membership as never, entityType: 'Company' });
+    expect(result.native).toEqual({ kind: 'all' });
+  });
+});

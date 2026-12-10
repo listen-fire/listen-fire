@@ -4360,6 +4360,13 @@ function flattenAndConjuncts(expr: Expression): Expression[] {
   return [expr];
 }
 
+/** A literal Attio's `$eq` can test membership of. An empty or null literal
+ *  stays with the engine: Attio reads `{$eq: null}` / `{$eq: ""}` as "has no
+ *  value", which is not what membership of an empty value means. */
+function isPushableMember(value: unknown): boolean {
+  return !Array.isArray(value) && value !== null && value !== undefined && value !== '';
+}
+
 /** The attribute and literal a WHERE conjunct pushes as Attio's `$eq`:
  *  `field == value`, and for a multiselect field `field contains value` (what
  *  `List.includes(field, value)` sends) and `value IN field` (older cores send
@@ -4381,13 +4388,13 @@ function pushableEquality(
   }
   if (conjunct.op === 'in' && conjunct.left.type === 'static') {
     const slug = slugOf(conjunct.right);
-    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && !Array.isArray(conjunct.left.value)
+    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && isPushableMember(conjunct.left.value)
       ? { slug, value: conjunct.left.value }
       : undefined;
   }
   if (conjunct.op === 'contains' && conjunct.right.type === 'static') {
     const slug = slugOf(conjunct.left);
-    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && !Array.isArray(conjunct.right.value)
+    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && isPushableMember(conjunct.right.value)
       ? { slug, value: conjunct.right.value }
       : undefined;
   }
