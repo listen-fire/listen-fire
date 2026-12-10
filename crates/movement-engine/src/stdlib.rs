@@ -1872,9 +1872,11 @@ mod tests {
 
     /// The retired `Text.from` (`tostring`) is rewritten by what it is
     /// given (0.17). Each rewrite the upgrade makes unasked answers what the
-    /// old call answered, present or absent; the date's (for a date field
-    /// holding the empty text) and the date and time's (in UTC) do not, so
-    /// they wait for `--all`.
+    /// old call answered, present or absent, for the values the type holds;
+    /// those of a date (for a date field holding the empty text), of a number
+    /// and of a boolean (for a field holding the empty text), and of a date
+    /// and time (in UTC) do not, so they wait for `--all`. Only text is
+    /// itself, whatever it holds.
     #[test]
     fn text_from_and_each_rewrite_answer_alike() {
         let old = |v: Js| call("tostring", vec![v]);
@@ -1899,6 +1901,14 @@ mod tests {
             same(call("date.format", vec![absent.clone(), s("YYYY-MM-DD")]), Js::Null);
             same(call("date.format_iso", vec![absent.clone()]), Js::Null);
         }
+        // A number or boolean field a module hands back as the empty text
+        // (as a sheet does for an empty cell): the old call wrote it as that
+        // text, the rewrites read it as a number (0) and a boolean (false).
+        // So the rewrites of a number and of a boolean are made only with
+        // `--all`.
+        same(old(s("")), s(""));
+        same(call("number.to_text", vec![s("")]), s("0"));
+        same(call("boolean.to_text", vec![s("")]), s("false"));
         // Unsafe, pinned: a date and time is written in UTC, where the old
         // call kept the text as it was held. A date a module hands back with
         // a time on it differs the same way (the rewrite reads its UTC day),

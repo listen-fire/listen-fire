@@ -432,7 +432,7 @@ fn a_call_with_two_wrong_arguments_prints_a_call_only_where_it_reads_both() {
     const TEXT: &str = "write it as text first, with `Number.toText`";
     const READ: &str = "read it first, with `Date.parse`";
     let untyped_text = |n: usize| format!("Text.concat takes text in every argument, and the checker cannot tell what argument {n} is: write it as text first, with interpolation (`\"${{…}}\"`), {ABSENT}");
-    let number = |n: usize| format!("Text.concat takes text in every argument, and argument {n} is a number: {TEXT}");
+    let number = |n: usize| format!("Text.concat takes text in every argument, and argument {n} is a number: {TEXT}; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it");
     let untyped_date = |n: usize| format!("Date.daysBetween takes a date in every argument, and the checker cannot tell what argument {n} is: {READ}");
     let text = |n: usize| format!("Date.daysBetween takes a date in every argument, and argument {n} is text: {READ}");
     // (the call, each message in order, and whether each has a fix)

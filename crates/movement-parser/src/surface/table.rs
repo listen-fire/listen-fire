@@ -456,8 +456,8 @@ const TEXT_FROM: Retirement = Retirement {
     reads: Reads::Value,
     successors: &[
         Successor { members: MemberType::Text, now: Now::Itself, keeps: Keeps::Always },
-        Successor { members: MemberType::Number, now: Now::Function("NUMBER.TO_TEXT"), keeps: Keeps::Always },
-        Successor { members: MemberType::Boolean, now: Now::Function("BOOLEAN.TO_TEXT"), keeps: Keeps::Always },
+        Successor { members: MemberType::Number, now: Now::Function("NUMBER.TO_TEXT"), keeps: Keeps::Never { did: EMPTY_NUMBER_WRITTEN } },
+        Successor { members: MemberType::Boolean, now: Now::Function("BOOLEAN.TO_TEXT"), keeps: Keeps::Never { did: EMPTY_BOOLEAN_WRITTEN } },
         Successor { members: MemberType::Date, now: Now::FunctionThen("DATE.FORMAT", "\"YYYY-MM-DD\""), keeps: Keeps::Never { did: EMPTY_DATE_WRITTEN } },
         Successor {
             members: MemberType::Datetime,
@@ -475,6 +475,8 @@ const TEXT_FROM: Retirement = Retirement {
 /// it as no date and answered absent.
 const EMPTY_DATE_HANDED_ON: &str = "answered absent for a date field that holds no readable date (an empty text, say), where the value itself is handed on as it is held";
 const EMPTY_DATE_WRITTEN: &str = "wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it";
+const EMPTY_NUMBER_WRITTEN: &str = "wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\"";
+const EMPTY_BOOLEAN_WRITTEN: &str = "wrote a boolean field that holds an empty text as that empty text, where `Boolean.toText` writes \"false\"";
 const EMPTY_DATE_SORTED: &str = "put a date field that holds an empty text first, where `Date.sort` puts it after every date";
 const NOT_A_NUMBER_SORTED: &str = "compared a number field that holds text (an empty text, say) as text, and left a number that is not one (arithmetic past the largest number makes one) among the others, where `Number.sort` reads the text as a number and puts a number that is not one last";
 const EMPTY_DATE_FAILS: &str = "answered absent for a date field that holds no readable date (an empty text, say), where `DateTime.at` fails the run";

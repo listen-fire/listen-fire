@@ -795,31 +795,53 @@ mod tests {
         format!("function go(t: <text>, n: <number>, b: <boolean>, d: <date>, dt: <datetime>, ys: <text[]>, j: <json>) {{\n{body}\n}}\n")
     }
 
-    /// The retired `Text.from` of a value whose type has a text of its own
-    /// is rewritten to it unasked, in every spelling of the old name, in as
-    /// many rounds as the spelling needs; the pin moves.
+    /// The retired `Text.from` of text is the value itself, rewritten unasked
+    /// in every spelling of the old name; the pin moves.
     #[test]
-    fn text_from_of_a_number_is_rewritten_unasked() {
+    fn text_from_of_text_is_rewritten_unasked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, usize); 8] = [
-            ("Text.from(n)", "Number.toText(n)", 1),
-            ("TOSTRING(n)", "Number.toText(n)", 1),
-            ("tostring(n)", "Number.toText(n)", 1),
-            ("ToString(n)", "Number.toText(n)", 1),
-            ("text.from(n)", "Number.toText(n)", 1),
-            ("TEXT.FROM(n)", "Number.toText(n)", 1),
-            ("Text.from(b)", "Boolean.toText(b)", 1),
-            ("Text.from(t)", "t", 1),
-        ];
-        for (written, rewritten, passes) in cases {
+        for written in ["Text.from(t)", "TOSTRING(t)", "tostring(t)", "ToString(t)", "text.from(t)", "TEXT.FROM(t)"] {
             let source = as_text(&format!("  s = {written}\n  return s"));
             for all in [false, true] {
                 let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
-                assert_eq!(upgraded.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}, all: {all}");
+                assert_eq!(upgraded.source, as_text("  s = t\n  return s"), "{written}, all: {all}");
                 assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
                 assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
-                assert_eq!(rounds(&source, &catalog, all), passes, "{written}");
+                assert_eq!(rounds(&source, &catalog, all), 1, "{written}");
             }
+        }
+    }
+
+    /// The retired `Text.from` of a number or a boolean is rewritten only
+    /// with `--all`: a number or boolean field a module hands back as empty
+    /// text was written as that text, and `Number.toText` writes "0",
+    /// `Boolean.toText` "false" (`embed::stdlib` `text_from_and_each_rewrite_answer_alike`).
+    #[test]
+    fn text_from_of_a_number_or_a_boolean_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let number = "the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it";
+        let boolean = "the old call wrote a boolean field that holds an empty text as that empty text, where `Boolean.toText` writes \"false\", so `listen-fire upgrade --all` applies it";
+        let cases: [(&str, &str, &str, &str); 7] = [
+            ("Text.from(n)", "Number.toText(n)", "number", number),
+            ("TOSTRING(n)", "Number.toText(n)", "number", number),
+            ("tostring(n)", "Number.toText(n)", "number", number),
+            ("ToString(n)", "Number.toText(n)", "number", number),
+            ("text.from(n)", "Number.toText(n)", "number", number),
+            ("TEXT.FROM(n)", "Number.toText(n)", "number", number),
+            ("Text.from(b)", "Boolean.toText(b)", "boolean", boolean),
+        ];
+        for (written, rewritten, what, reason) in cases {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(unasked.source, source, "{written}");
+            let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+            assert_eq!(left, [format!("the retired spelling `{}` of a {what} is written `{rewritten}`; {reason}", written.split('(').next().unwrap())], "{written}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{written}");
+            let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(asked.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}");
+            assert!(asked.remaining.is_empty(), "{written}: {:?}", asked.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+            assert_eq!(rounds(&source, &catalog, true), 1, "{written}");
         }
     }
 
@@ -1175,7 +1197,6 @@ mod tests {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         for (written, fixed, left) in [
             ("Date.daysBetween(t, t)", "Date.daysBetween(Date.parse(t), Date.parse(t))", None),
-            ("Text.concat(n, n)", "Text.concat(Number.toText(n), Number.toText(n))", None),
             (
                 "Date.daysBetween(w, t)",
                 "Date.daysBetween(w, Date.parse(t))",
@@ -1186,17 +1207,39 @@ mod tests {
                 "Date.daysBetween(Date.parse(t), w)",
                 Some("Date.daysBetween takes a date in every argument, and the checker cannot tell what argument 2 is: read it first — `Date.daysBetween(Date.parse(t), Date.parse(w))`"),
             ),
-            (
-                "Text.concat(w, n)",
-                "Text.concat(w, Number.toText(n))",
-                Some("Text.concat takes text in every argument, and the checker cannot tell what argument 1 is: write it as text first — `Text.concat(\"${w}\", Number.toText(n))`, which writes an absent value as empty text"),
-            ),
         ] {
             let source = as_text(&format!("  w = j.a\n  s = {written}\n  return s"));
             let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
             assert_eq!(upgraded.source, as_text(&format!("  w = j.a\n  s = {fixed}\n  return s")), "{written}");
             assert_eq!(upgraded.remaining.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), left.into_iter().collect::<Vec<_>>(), "{written}");
         }
+    }
+
+    /// Numbers handed to `Text.concat` wait for `--all`, each its own
+    /// message; asked for, each is fixed and what is left is the argument
+    /// the checker cannot type.
+    #[test]
+    fn a_call_with_two_numbers_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let number = "the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it";
+        let source = as_text("  w = j.a\n  s = Text.concat(n, n)\n  return s");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        assert_eq!(
+            unasked.remaining.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
+            (1..=2).map(|n| format!("Text.concat takes text in every argument, and argument {n} is a number: write it as text first, with `Number.toText`; {number}")).collect::<Vec<_>>()
+        );
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 2, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, as_text("  w = j.a\n  s = Text.concat(Number.toText(n), Number.toText(n))\n  return s"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+        let source = as_text("  w = j.a\n  s = Text.concat(w, n)\n  return s");
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, as_text("  w = j.a\n  s = Text.concat(w, Number.toText(n))\n  return s"));
+        assert_eq!(
+            asked.remaining.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            ["Text.concat takes text in every argument, and the checker cannot tell what argument 1 is: write it as text first — `Text.concat(\"${w}\", Number.toText(n))`, which writes an absent value as empty text"]
+        );
     }
 
     /// The retired calls of a value the checker cannot type meet the
@@ -1242,16 +1285,17 @@ mod tests {
         let source = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Text.from(n), Text.from(Text.from(b))]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  v = Text.from(\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
         let crlf = |text: &str| as_text(text).replace('\n', "\r\n").replace("\r\r\n", "\r\n");
-        // The date waits for `--all`; every other call is rewritten.
-        let want = crlf("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  v = (\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]");
+        // The date, the number and the boolean wait for `--all`; the text is
+        // the value itself.
+        let want = crlf("  label = \"é😀\"\r\n  s = [\"é😀\", Text.from(n), Text.from(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  v = (\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]");
         assert_eq!(upgraded.source, want);
-        assert_eq!(upgraded.remaining.len(), 1, "{:?}", upgraded.remaining);
+        assert_eq!(upgraded.remaining.len(), 3, "{:?}", upgraded.remaining);
         let asked = upgrade_source(&source, &catalog, true, "0.16.5");
         let want = crlf("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Date.format(\r\n    d, \"YYYY-MM-DD\"\r\n  )\r\n  v = (\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]");
         assert_eq!(asked.source, want);
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
         let fail = as_text("  if (n > 1) {\r\n    fail(\"é😀\" == t ? n : 2)\r\n  }\r\n  return 1").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
-        let fixed = upgrade_source(&fail, &catalog, false, "0.16.5");
+        let fixed = upgrade_source(&fail, &catalog, true, "0.16.5");
         assert_eq!(fixed.source, fail.replace("fail(\"é😀\" == t ? n : 2)", "fail(Number.toText(\"é😀\" == t ? n : 2))"));
         assert!(fixed.remaining.is_empty(), "{:?}", fixed.remaining);
     }
@@ -1342,13 +1386,14 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
-    /// A list that may be absent is mapped as `xs ?? []`, unasked, and the
-    /// pin moves.
+    /// A list that may be absent is mapped as `xs ?? []`, with `--all`, and
+    /// the pin moves.
     #[test]
     fn a_join_of_a_list_that_may_be_absent_is_mapped_as_empty() {
         let catalog = CatalogSnapshot::load(ORDERS).unwrap();
         let source = orders("  s = Text.join(o.Scores, \", \")");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgrade_source(&source, &catalog, false, "0.16.5").source, source);
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, orders("  s = Text.join(map(o.Scores ?? [], (x) => Number.toText(x)), \", \")"));
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
         assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", upgraded.source);
@@ -1531,9 +1576,12 @@ mod tests {
             assert_eq!(left, ["File.from takes text, and this is a list: join it first — `File.from(Text.join(ys, \"\\n\"), \"text\")`"], "all: {all}");
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
         }
-        // A number given to either is written as text unasked.
+        // A number given to either is written as text with `--all`.
         let source = as_text("  f = File.from(n, \"text\")\n  if (n > 1) {\n    fail(n)\n  }\n  return f");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        assert_eq!(unasked.remaining.len(), 2, "{:?}", unasked.remaining);
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, as_text("  f = File.from(Number.toText(n), \"text\")\n  if (n > 1) {\n    fail(Number.toText(n))\n  }\n  return f"));
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
@@ -1544,36 +1592,34 @@ mod tests {
     }
 
     /// A join of numbers, booleans or dates maps each through its own
-    /// type's text, unasked, in one round; the pin moves.
+    /// type's text, with `--all`; the pin moves.
     #[test]
-    fn a_join_of_numbers_is_rewritten_unasked() {
+    fn a_join_of_numbers_waits_for_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = as_text("  xs = [n, 2]\n  s = [Text.join(xs, \", \"), Text.join([b], \"-\"), Text.join([d])]\n  return s");
-        // The join of dates waits for `--all`: a date field holding empty text.
-        let want = as_text("  xs = [n, 2]\n  s = [Text.join(map(xs, (x) => Number.toText(x)), \", \"), Text.join(map([b], (x) => Boolean.toText(x)), \"-\"), Text.join([d])]\n  return s");
+        // Each waits for `--all`: a field holding empty text.
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        assert_eq!(upgraded.source, want);
-        assert_eq!(upgraded.remaining.len(), 1, "{:?}", upgraded.remaining);
-        assert_eq!(one_pass(&source, &catalog), want, "one round");
+        assert_eq!(upgraded.source, source);
+        assert_eq!(upgraded.remaining.len(), 3, "{:?}", upgraded.remaining);
+        assert_eq!(one_pass(&source, &catalog), source, "one round");
         let asked = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(asked.source, as_text("  xs = [n, 2]\n  s = [Text.join(map(xs, (x) => Number.toText(x)), \", \"), Text.join(map([b], (x) => Boolean.toText(x)), \"-\"), Text.join(map([d], (x) => Date.format(x, \"YYYY-MM-DD\")))]\n  return s"));
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
-    /// Each argument of a concat that is not text is wrapped, all in one
-    /// round, across CRLF and wide characters; a nested concat and a join
-    /// inside one converge too.
+    /// Each argument of a concat that is not text is wrapped, with `--all`,
+    /// all in one round, across CRLF and wide characters; a nested concat
+    /// and a join inside one converge too.
     #[test]
-    fn a_concat_of_a_number_is_rewritten_unasked() {
+    fn a_concat_of_a_number_waits_for_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let crlf = |s: String| s.replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         let source = crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", n, \" \", b, Text.concat(\"b\", d))\n  u = Text.concat(\n    \"a\",\n    Text.join([n])\n  )\n  return [s, u]"));
-        // The date written as text waits for `--all`.
-        let want = crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", Number.toText(n), \" \", Boolean.toText(b), Text.concat(\"b\", d))\n  u = Text.concat(\n    \"a\",\n    Text.join(map([n], (x) => Number.toText(x)))\n  )\n  return [s, u]"));
+        // Each number, boolean and date written as text waits for `--all`.
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        assert_eq!(upgraded.source, want);
-        assert_eq!(upgraded.remaining.len(), 1, "{:?}", upgraded.remaining);
-        assert_eq!(one_pass(&source, &catalog), want, "one round");
+        assert_eq!(upgraded.source, source);
+        assert_eq!(upgraded.remaining.len(), 4, "{:?}", upgraded.remaining);
+        assert_eq!(one_pass(&source, &catalog), source, "one round");
         let asked = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(asked.source, crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", Number.toText(n), \" \", Boolean.toText(b), Text.concat(\"b\", Date.format(d, \"YYYY-MM-DD\")))\n  u = Text.concat(\n    \"a\",\n    Text.join(map([n], (x) => Number.toText(x)))\n  )\n  return [s, u]")));
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);

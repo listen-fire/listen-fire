@@ -22,6 +22,8 @@ const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction g
 /// What the message adds where the old call answered otherwise for a value
 /// the type allows: the sort of numbers, of dates, and a date written as text.
 const NAN_SORTED: &str = "; the old call compared a number field that holds text (an empty text, say) as text, and left a number that is not one (arithmetic past the largest number makes one) among the others, where `Number.sort` reads the text as a number and puts a number that is not one last, so `listen-fire upgrade --all` applies it";
+const EMPTY_NUMBER_WRITTEN: &str = "; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it";
+const EMPTY_BOOLEAN_WRITTEN: &str = "; the old call wrote a boolean field that holds an empty text as that empty text, where `Boolean.toText` writes \"false\", so `listen-fire upgrade --all` applies it";
 const EMPTY_DATE_SORTED: &str = "; the old call put a date field that holds an empty text first, where `Date.sort` puts it after every date, so `listen-fire upgrade --all` applies it";
 const EMPTY_DATE_WRITTEN: &str = "; the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it";
 
@@ -1686,16 +1688,16 @@ fn text_from_is_respelled_by_what_it_is_given() {
     for (before, after, safe) in [
         ("  s = Text.from(\"a\")", "  s = \"a\"", true),
         ("  s = Text.from(t)", "  s = t", true),
-        ("  s = Text.from(2)", "  s = Number.toText(2)", true),
-        ("  s = Text.from(n)", "  s = Number.toText(n)", true),
-        ("  s = Text.from(true)", "  s = Boolean.toText(true)", true),
-        ("  s = Text.from(flag)", "  s = Boolean.toText(flag)", true),
+        ("  s = Text.from(2)", "  s = Number.toText(2)", false),
+        ("  s = Text.from(n)", "  s = Number.toText(n)", false),
+        ("  s = Text.from(true)", "  s = Boolean.toText(true)", false),
+        ("  s = Text.from(flag)", "  s = Boolean.toText(flag)", false),
         ("  s = Text.from(@current_date)", "  s = Date.format(@current_date, \"YYYY-MM-DD\")", false),
         ("  s = Text.from(day)", "  s = Date.format(day, \"YYYY-MM-DD\")", false),
         ("  s = Text.from(@current_timestamp)", "  s = DateTime.toIso(@current_timestamp)", false),
         ("  s = Text.from(stamp)", "  s = DateTime.toIso(stamp)", false),
         // A nested call as the argument is left as it is written.
-        ("  s = Text.from(Number.sum(xs))", "  s = Number.toText(Number.sum(xs))", true),
+        ("  s = Text.from(Number.sum(xs))", "  s = Number.toText(Number.sum(xs))", false),
         ("  s = Text.from(Text.upper(t))", "  s = Text.upper(t)", true),
         // A date and time's text is text: the value itself, unasked.
         ("  s = Text.from(DateTime.toIso(stamp))", "  s = DateTime.toIso(stamp)", true),
@@ -1704,8 +1706,8 @@ fn text_from_is_respelled_by_what_it_is_given() {
         ("  s = Text.from(t ?? \"a\") == \"b\"", "  s = (t ?? \"a\") == \"b\"", true),
         ("  s = Text.from(t ?? \"a\")", "  s = t ?? \"a\"", true),
         // A multi-byte character before the call, and a call over lines.
-        ("  s = [\"é😀\", Text.from(n)]", "  s = [\"é😀\", Number.toText(n)]", true),
-        ("  s = Text.from(\n    n\n  )", "  s = Number.toText(\n    n\n  )", true),
+        ("  s = [\"é😀\", Text.from(n)]", "  s = [\"é😀\", Number.toText(n)]", false),
+        ("  s = Text.from(\n    n\n  )", "  s = Number.toText(\n    n\n  )", false),
         ("  s = Text.from(\n    day\n  )", "  s = Date.format(\n    day, \"YYYY-MM-DD\"\n  )", false),
     ] {
         let d = refused(before);
@@ -1714,7 +1716,8 @@ fn text_from_is_respelled_by_what_it_is_given() {
         assert_eq!(applied(before, &d), after, "{before}");
         assert_eq!(errors(after), vec![], "{before}");
     }
-    assert_eq!(refused("  s = Text.from(2)").message, "the retired spelling `Text.from` of a number is written `Number.toText(2)`");
+    assert_eq!(refused("  s = Text.from(2)").message, format!("the retired spelling `Text.from` of a number is written `Number.toText(2)`{EMPTY_NUMBER_WRITTEN}"));
+    assert_eq!(refused("  s = Text.from(flag)").message, format!("the retired spelling `Text.from` of a boolean is written `Boolean.toText(flag)`{EMPTY_BOOLEAN_WRITTEN}"));
     assert_eq!(refused("  s = Text.from(t)").message, "the retired spelling `Text.from` of text is written `t`");
     assert_eq!(refused("  s = Text.from(day)").message, format!("the retired spelling `Text.from` of a date is written `Date.format(day, \"YYYY-MM-DD\")`{EMPTY_DATE_WRITTEN}"));
     assert_eq!(
@@ -1730,7 +1733,7 @@ fn a_text_from_of_a_value_that_may_be_absent_upgrades_clean() {
         ("  s = Text.from(Number.average(xs)) ?? \"\"", "  s = Number.toText(Number.average(xs)) ?? \"\""),
     ] {
         let d = refused(before);
-        assert!(is_safe(&d), "{before}: an absent value is absent both ways");
+        assert!(!is_safe(&d), "{before}: a number is asked for, whether or not it may be absent");
         assert_eq!(applied(before, &d), after);
         assert_eq!(errors(after), vec![], "{after}");
     }
@@ -1810,12 +1813,12 @@ fn file_from_and_fail_take_text() {
         assert!(found[0].code == "MOV_BUILTIN_ARG_TYPE" && found[0].fix.is_none() && found[0].message.contains("the checker cannot tell what this is"), "{body}: {}", found[0].message);
     }
     for (before, after, message, safe) in [
-        ("  f = File.from(2, \"text\")", "  f = File.from(Number.toText(2), \"text\")", "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(2), \"text\")`", true),
+        ("  f = File.from(2, \"text\")", "  f = File.from(Number.toText(2), \"text\")", "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(2), \"text\")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it", false),
         ("  f = File.from(day, \"text\")", "  f = File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")", "File.from takes text, and this is a date: write it as text first — `File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")`; the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it", false),
-        ("  s = Number.smallest(xs) ?? fail(2)", "  s = Number.smallest(xs) ?? fail(Number.toText(2))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(2))`", true),
-        ("  s = map(xs, (x) => x > 1 ? x : fail(x))", "  s = map(xs, (x) => x > 1 ? x : fail(Number.toText(x)))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(x))`", true),
-        ("  if (n > 1) {\n    fail(n)\n  }", "  if (n > 1) {\n    fail(Number.toText(n))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(n))`", true),
-        ("  if (n > 1) {\n    fail(flag)\n  }", "  if (n > 1) {\n    fail(Boolean.toText(flag))\n  }", "fail takes text, and this is a boolean: write it as text first — `fail(Boolean.toText(flag))`", true),
+        ("  s = Number.smallest(xs) ?? fail(2)", "  s = Number.smallest(xs) ?? fail(Number.toText(2))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(2))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it", false),
+        ("  s = map(xs, (x) => x > 1 ? x : fail(x))", "  s = map(xs, (x) => x > 1 ? x : fail(Number.toText(x)))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(x))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it", false),
+        ("  if (n > 1) {\n    fail(n)\n  }", "  if (n > 1) {\n    fail(Number.toText(n))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(n))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it", false),
+        ("  if (n > 1) {\n    fail(flag)\n  }", "  if (n > 1) {\n    fail(Boolean.toText(flag))\n  }", "fail takes text, and this is a boolean: write it as text first — `fail(Boolean.toText(flag))`; the old call wrote a boolean field that holds an empty text as that empty text, where `Boolean.toText` writes \"false\", so `listen-fire upgrade --all` applies it", false),
         (
             "  if (n > 1) {\n    fail(stamp)\n  }",
             "  if (n > 1) {\n    fail(DateTime.toIso(stamp))\n  }",
@@ -1828,7 +1831,7 @@ fn file_from_and_fail_take_text() {
             "File.from takes text, and this is a date and time: write it as text first — `File.from(DateTime.toIso(stamp), \"text\")`; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it",
             false,
         ),
-        ("  if (n > 1) {\n    fail(Number.smallest(xs))\n  }", "  if (n > 1) {\n    fail(Number.toText(Number.smallest(xs)))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(Number.smallest(xs)))`", true),
+        ("  if (n > 1) {\n    fail(Number.smallest(xs))\n  }", "  if (n > 1) {\n    fail(Number.toText(Number.smallest(xs)))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(Number.smallest(xs)))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it", false),
     ] {
         let found = told(before);
         assert_eq!(found.len(), 1, "{before}: {found:#?}");

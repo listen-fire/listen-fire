@@ -92,8 +92,8 @@ fn text_concat_takes_text() {
     assert_eq!(errors("  s = Text.concat(\"a\", \"b\")"), vec![]);
     let d = refused("  s = Text.concat(\"Total: \", 2)");
     assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE");
-    assert_eq!(d.message, "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"Total: \", Number.toText(2))`");
-    assert!(is_safe(&d));
+    assert_eq!(d.message, "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"Total: \", Number.toText(2))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it");
+    assert!(!is_safe(&d));
     assert_eq!(fixed("  s = Text.concat(\"Total: \", 2)", &d), "  s = Text.concat(\"Total: \", Number.toText(2))");
     assert_eq!(codes("  s = Text.concat(2, true)"), vec!["MOV_BUILTIN_ARG_TYPE", "MOV_BUILTIN_ARG_TYPE"]);
     assert!(!is_safe(&refused("  s = Text.concat(\"at \", @current_timestamp)")));
@@ -120,14 +120,14 @@ fn interpolation_still_writes_any_plain_value() {
 #[test]
 fn a_concat_argument_is_written_as_text_by_its_type() {
     for (before, after, message, safe) in [
-        ("  s = Text.concat(\"a\", n)", "  s = Text.concat(\"a\", Number.toText(n))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(n))`".to_string(), true),
-        ("  s = Text.concat(\"a\", flag)", "  s = Text.concat(\"a\", Boolean.toText(flag))", "Text.concat takes text in every argument, and argument 2 is a boolean: write it as text first — `Text.concat(\"a\", Boolean.toText(flag))`".into(), true),
+        ("  s = Text.concat(\"a\", n)", "  s = Text.concat(\"a\", Number.toText(n))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(n))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it".to_string(), false),
+        ("  s = Text.concat(\"a\", flag)", "  s = Text.concat(\"a\", Boolean.toText(flag))", "Text.concat takes text in every argument, and argument 2 is a boolean: write it as text first — `Text.concat(\"a\", Boolean.toText(flag))`; the old call wrote a boolean field that holds an empty text as that empty text, where `Boolean.toText` writes \"false\", so `listen-fire upgrade --all` applies it".into(), false),
         ("  s = Text.concat(\"a\", day)", "  s = Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))", format!("Text.concat takes text in every argument, and argument 2 is a date: write it as text first — `Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))`{EMPTY_DATE_WRITTEN}"), false),
         ("  s = Text.concat(\"a\", stamp)", "  s = Text.concat(\"a\", DateTime.toIso(stamp))", format!("Text.concat takes text in every argument, and argument 2 is a date and time: write it as text first — `Text.concat(\"a\", DateTime.toIso(stamp))`{UTC}"), false),
         ("  s = Text.concat(\"at \", @current_timestamp)", "  s = Text.concat(\"at \", DateTime.toIso(@current_timestamp))", format!("Text.concat takes text in every argument, and argument 2 is a date and time: write it as text first — `Text.concat(\"at \", DateTime.toIso(@current_timestamp))`{UTC}"), false),
         // A value that may be absent: absent adds nothing either way.
-        ("  s = Text.concat(\"a\", Number.smallest(xs))", "  s = Text.concat(\"a\", Number.toText(Number.smallest(xs)))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(Number.smallest(xs)))`".into(), true),
-        ("  s = Text.concat(n, \"a\")", "  s = Text.concat(Number.toText(n), \"a\")", "Text.concat takes text in every argument, and argument 1 is a number: write it as text first — `Text.concat(Number.toText(n), \"a\")`".into(), true),
+        ("  s = Text.concat(\"a\", Number.smallest(xs))", "  s = Text.concat(\"a\", Number.toText(Number.smallest(xs)))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(Number.smallest(xs)))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it".into(), false),
+        ("  s = Text.concat(n, \"a\")", "  s = Text.concat(Number.toText(n), \"a\")", "Text.concat takes text in every argument, and argument 1 is a number: write it as text first — `Text.concat(Number.toText(n), \"a\")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it".into(), false),
     ] {
         let d = refused(before);
         assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message.as_str()), "{before}");
@@ -199,8 +199,8 @@ fn each_wrong_argument_of_a_concat_is_its_own_diagnostic() {
     let found = said(body);
     assert_eq!(found.len(), 3, "{found:#?}");
     assert!(found.iter().all(|d| d.code == "MOV_BUILTIN_ARG_TYPE"));
-    // The number and the boolean are unasked; the date is asked for.
-    assert_eq!(found.iter().filter(|d| is_safe(d)).count(), 2);
+    // A number, a boolean and a date are each asked for.
+    assert_eq!(found.iter().filter(|d| is_safe(d)).count(), 0);
     let after = fixed_all(body);
     assert_eq!(after, "  s = Text.concat(Number.toText(n), \" and \", Boolean.toText(flag), \" on \", Date.format(day, \"YYYY-MM-DD\"))");
     assert_eq!(errors(&after), vec![]);
@@ -253,13 +253,13 @@ fn text_join_takes_a_list_of_text() {
         assert_eq!(errors(body), vec![], "{body}");
     }
     for (before, after, message, safe) in [
-        ("  s = Text.join(xs, \", \")", "  s = Text.join(map(xs, (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(xs, (x) => Number.toText(x)), \", \")`".to_string(), true),
-        ("  s = Text.join([1, 2], \", \")", "  s = Text.join(map([1, 2], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([1, 2], (x) => Number.toText(x)), \", \")`".into(), true),
-        ("  s = Text.join(xs)", "  s = Text.join(map(xs, (x) => Number.toText(x)))", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(xs, (x) => Number.toText(x)))`".into(), true),
-        ("  s = Text.join(bs, \"-\")", "  s = Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")", "Text.join takes a list of text, and this list's members are booleans: write them as text first — `Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")`".into(), true),
+        ("  s = Text.join(xs, \", \")", "  s = Text.join(map(xs, (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(xs, (x) => Number.toText(x)), \", \")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it".to_string(), false),
+        ("  s = Text.join([1, 2], \", \")", "  s = Text.join(map([1, 2], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([1, 2], (x) => Number.toText(x)), \", \")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it".into(), false),
+        ("  s = Text.join(xs)", "  s = Text.join(map(xs, (x) => Number.toText(x)))", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(xs, (x) => Number.toText(x)))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it".into(), false),
+        ("  s = Text.join(bs, \"-\")", "  s = Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")", "Text.join takes a list of text, and this list's members are booleans: write them as text first — `Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")`; the old call wrote a boolean field that holds an empty text as that empty text, where `Boolean.toText` writes \"false\", so `listen-fire upgrade --all` applies it".into(), false),
         ("  s = Text.join(ds, \", \")", "  s = Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")", format!("Text.join takes a list of text, and this list's members are dates: write them as text first — `Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")`{EMPTY_DATE_WRITTEN}"), false),
         ("  s = Text.join(dts, \", \")", "  s = Text.join(map(dts, (x) => DateTime.toIso(x)), \", \")", format!("Text.join takes a list of text, and this list's members are date and times: write them as text first — `Text.join(map(dts, (x) => DateTime.toIso(x)), \", \")`{UTC}"), false),
-        ("  s = Text.join([n, null], \", \")", "  s = Text.join(map([n, null], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([n, null], (x) => Number.toText(x)), \", \")`".into(), true),
+        ("  s = Text.join([n, null], \", \")", "  s = Text.join(map([n, null], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([n, null], (x) => Number.toText(x)), \", \")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it".into(), false),
     ] {
         let d = refused(before);
         assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message.as_str()), "{before}");
@@ -304,7 +304,7 @@ fn a_list_that_may_be_absent_is_mapped_as_empty() {
         ("  s = Text.join(n > 1 ? xs : null, \", \")", "  s = Text.join(map((n > 1 ? xs : null) ?? [], (x) => Number.toText(x)), \", \")"),
     ] {
         let d = refused(before);
-        assert!(is_safe(&d), "{before}");
+        assert!(!is_safe(&d), "{before}");
         assert_eq!(fixed(before, &d), after, "{before}");
         assert_eq!(errors(after), vec![], "{after}");
         printed_calls_check_clean(&d.message, "  ms = n > 1 ? xs : null\n");
@@ -331,17 +331,16 @@ fn a_join_of_a_walk_of_numbers_is_rewritten_and_checks_clean() {
     let d = refused(body);
     assert_eq!(
         d.message,
-        "Text.join takes a list of text, and this list's members are numbers: write them as text first, over the walk's records — `Text.join(map(co-[o:Orders ORDER BY o.Amount]->, (o) => Number.toText(o.Amount)), \", \")`"
+        "Text.join takes a list of text, and this list's members are numbers: write them as text first, over the walk's records — `Text.join(map(co-[o:Orders ORDER BY o.Amount]->, (o) => Number.toText(o.Amount)), \", \")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"
     );
     assert!(d.fix.is_none());
     assert_eq!(printed_calls_check_clean(&d.message, ""), 1);
     // A walk read bound to a name is a list of numbers like any other, and
     // is mapped as one.
     let d = refused("  amounts = co-[o:Orders ORDER BY o.Amount]->.Amount\n  s = Text.join(amounts, \", \")");
-    assert_eq!(d.message, "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(amounts, (x) => Number.toText(x)), \", \")`");
-    // Unasked: the program it fixes was refused before too. A run maps the
-    // read once a walk over none or one hands back a list (task E3).
-    assert_eq!(d.fix.as_ref().and_then(|f| f.get("safe")), Some(&serde_json::json!(true)));
+    assert_eq!(d.message, "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(amounts, (x) => Number.toText(x)), \", \")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it");
+    // Asked for, as every number written as text is.
+    assert!(!is_safe(&d));
 }
 
 /// The closure's parameter is a name nothing else in the slot or the scope
@@ -403,8 +402,8 @@ fn a_join_fix_leaves_the_list_as_written() {
 fn a_hoisted_list_is_left_as_written() {
     let with = |body: &str| format!("{PRELUDE}function f(n: <number>) {{\n  return [n]\n}}\nfunction g(n: <number>) {{\n  return n\n}}\nfunction go({P}) {{\n{body}\n  return 1\n}}\n");
     for (body, after, message) in [
-        ("  s = Text.join(f(n), \", \")", "  s = Text.join(map(f(n), (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first, with `Number.toText`"),
-        ("  s = Text.concat(\"a\", g(n))", "  s = Text.concat(\"a\", Number.toText(g(n)))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first, with `Number.toText`"),
+        ("  s = Text.join(f(n), \", \")", "  s = Text.join(map(f(n), (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first, with `Number.toText`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"),
+        ("  s = Text.concat(\"a\", g(n))", "  s = Text.concat(\"a\", Number.toText(g(n)))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first, with `Number.toText`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"),
     ] {
         let source = with(body);
         let found = told(&source);
@@ -429,7 +428,7 @@ fn inside_walk_brackets() {
         assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE", "{place}");
         assert_eq!(
             d.message,
-            "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(o.Amount))`; inside walk brackets the old text could be built by the module itself, which may write it otherwise, so `listen-fire upgrade --all` applies it",
+            "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(o.Amount))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it",
             "{place}"
         );
         assert!(!is_safe(d), "{place}");
@@ -451,10 +450,10 @@ fn inside_walk_brackets() {
         assert_eq!(d.message, format!("Text.join takes a list of text, and this list's members are numbers: inside walk brackets no function can write them as text{instead}"), "{place}");
         assert!(d.fix.is_none(), "{place}");
     }
-    // Asked exactly where the fix stops the WHERE being handed to the
-    // module (`walks::is_pure_predicate`): a nested concat is a concat, and
-    // handed; a call elsewhere in it keeps it from the module already.
-    for (filter, safe) in [("Text.concat(\"a\", o.Amount, Text.concat(\"b\")) == \"ab5\"", false), ("Text.concat(\"a\", o.Amount) == \"a5\" && Text.length(o.Note) > 0", true)] {
+    // Asked for either way: the number is the reason. The fix reads the same
+    // whether or not it stops the WHERE being handed to the module
+    // (`walks::is_pure_predicate`).
+    for (filter, safe) in [("Text.concat(\"a\", o.Amount, Text.concat(\"b\")) == \"ab5\"", false), ("Text.concat(\"a\", o.Amount) == \"a5\" && Text.length(o.Note) > 0", false)] {
         for (place, source) in places(&format!("co-[o:Orders WHERE {filter}]->")) {
             let found = told(&source);
             assert_eq!(found.len(), 1, "{place}: {found:#?}");

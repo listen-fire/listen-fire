@@ -22,8 +22,8 @@ fn once(what: &str, source: &str) -> Diagnostic {
 #[test]
 fn text_from_inside_walk_brackets_is_respelled_in_every_place() {
     for (call, rewrite, safe) in [
-        ("Text.from(o.Amount) == \"5\"", "Number.toText(o.Amount) == \"5\"", true),
-        ("Text.from(o.Done) == \"true\"", "Boolean.toText(o.Done) == \"true\"", true),
+        ("Text.from(o.Amount) == \"5\"", "Number.toText(o.Amount) == \"5\"", false),
+        ("Text.from(o.Done) == \"true\"", "Boolean.toText(o.Done) == \"true\"", false),
         ("Text.from(o.Close) == \"2026-03-12\"", "Date.format(o.Close, \"YYYY-MM-DD\") == \"2026-03-12\"", false),
         // A field alone may be filtered by the module itself: asked.
         ("Text.from(o.Note) == \"a\"", "o.Note == \"a\"", false),
@@ -55,7 +55,7 @@ fn text_from_inside_walk_brackets_is_respelled_in_every_place() {
 #[test]
 fn text_from_inside_brackets_says_what_it_says_outside() {
     let d = once("slot", &slot("  x = co-[o:Orders WHERE Text.from(o.Amount) == \"5\"]->"));
-    assert_eq!(d.message, "the retired spelling `Text.from` of a number is written `Number.toText(o.Amount)`");
+    assert_eq!(d.message, "the retired spelling `Text.from` of a number is written `Number.toText(o.Amount)`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it");
     let d = once("slot", &slot("  x = co-[o:Orders WHERE Text.from(o.Note) == \"a\"]->"));
     assert_eq!(
         d.message,
@@ -79,16 +79,16 @@ fn text_from_in_a_type_address_is_refused_by_name() {
 fn a_hoisted_argument_is_left_as_written() {
     let with = |body: &str| format!("{PRELUDE}function f(n: <number>) {{\n  return n\n}}\nfunction go({PARAMS}) {{\n{body}\n  return 1\n}}\n");
     for (body, after, message) in [
-        ("  x = Text.from(f(n))", "  x = Number.toText(f(n))", "the retired spelling `Text.from` of a number is written `Number.toText`"),
-        ("  x = Text.from(f(n)) == \"1\"", "  x = Number.toText(f(n)) == \"1\"", "the retired spelling `Text.from` of a number is written `Number.toText`"),
-        ("  x = File.from(f(n), \"text\")", "  x = File.from(Number.toText(f(n)), \"text\")", "File.from takes text, and this is a number: write it as text first, with `Number.toText`"),
-        ("  x = n > 1 ? \"a\" : fail(f(n))", "  x = n > 1 ? \"a\" : fail(Number.toText(f(n)))", "fail takes text, and this is a number: write it as text first, with `Number.toText`"),
-        ("  if (n > 1) {\n    fail(f(n))\n  }", "  if (n > 1) {\n    fail(Number.toText(f(n)))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(f(n)))`"),
+        ("  x = Text.from(f(n))", "  x = Number.toText(f(n))", "the retired spelling `Text.from` of a number is written `Number.toText`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"),
+        ("  x = Text.from(f(n)) == \"1\"", "  x = Number.toText(f(n)) == \"1\"", "the retired spelling `Text.from` of a number is written `Number.toText`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"),
+        ("  x = File.from(f(n), \"text\")", "  x = File.from(Number.toText(f(n)), \"text\")", "File.from takes text, and this is a number: write it as text first, with `Number.toText`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"),
+        ("  x = n > 1 ? \"a\" : fail(f(n))", "  x = n > 1 ? \"a\" : fail(Number.toText(f(n)))", "fail takes text, and this is a number: write it as text first, with `Number.toText`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"),
+        ("  if (n > 1) {\n    fail(f(n))\n  }", "  if (n > 1) {\n    fail(Number.toText(f(n)))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(f(n)))`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it"),
     ] {
         let source = with(body);
         let d = once(body, &source);
         assert_eq!(d.message, message, "{body}");
-        assert!(is_safe(&d), "{body}");
+        assert!(!is_safe(&d), "{body}");
         let fixed = applied(&source, &d);
         assert_eq!(fixed, source.replacen(body, after, 1), "{body}");
         assert_eq!(told(&fixed), vec![], "{body}:\n{fixed}");
@@ -110,7 +110,7 @@ fn every_form_of_fail_takes_text() {
         let source = slot(body);
         let d = once(body, &source);
         assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE", "{body}");
-        assert!(is_safe(&d), "{body}");
+        assert!(!is_safe(&d), "{body}");
         let fixed = applied(&source, &d);
         assert_eq!(fixed, source.replacen(body, after, 1), "{body}");
         assert_eq!(told(&fixed), vec![], "{body}:\n{fixed}");
@@ -210,13 +210,13 @@ fn text_from_of_json_is_the_opaque_value_rule_s_alone() {
 /// clean.
 #[test]
 fn text_from_inside_interpolation_is_respelled_in_place() {
-    for (body, after) in [
-        ("  s = \"${Text.from(n)} left\"", "  s = \"${Number.toText(n)} left\""),
-        ("  s = \"é😀 ${Text.from(t)}\"", "  s = \"é😀 ${t}\""),
+    for (body, after, safe) in [
+        ("  s = \"${Text.from(n)} left\"", "  s = \"${Number.toText(n)} left\"", false),
+        ("  s = \"é😀 ${Text.from(t)}\"", "  s = \"é😀 ${t}\"", true),
     ] {
         let source = slot(body);
         let d = once(body, &source);
-        assert!(is_safe(&d), "{body}: {}", d.message);
+        assert_eq!(is_safe(&d), safe, "{body}: {}", d.message);
         let fixed = applied(&source, &d);
         assert_eq!(fixed, slot(after), "{body}");
         assert_eq!(told(&fixed), vec![], "{body}:\n{fixed}");
@@ -239,8 +239,8 @@ fn file_from_in_a_write_body_takes_text() {
     let found = told(&source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].code, "MOV_BUILTIN_ARG_TYPE");
-    assert_eq!(found[0].message, "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(digest), \"text\")`");
-    assert!(is_safe(&found[0]));
+    assert_eq!(found[0].message, "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(digest), \"text\")`; the old call wrote a number field that holds an empty text as that empty text, where `Number.toText` writes \"0\", so `listen-fire upgrade --all` applies it");
+    assert!(!is_safe(&found[0]));
     let fixed = applied(&source, &found[0]);
     assert_eq!(fixed, program("Number.toText(digest)"));
     assert_eq!(told(&fixed), vec![], "{fixed}");
