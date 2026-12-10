@@ -9,9 +9,11 @@
 // Without LF_BIN, the test that runs the built component in listen-fire is skipped.
 // Run it with node, never through a pnpm script: pnpm sets NODE_PATH to this
 // workspace's modules, where the build tools are, and the host half would find them.
-// Nothing is fetched: a package missing from the local store fails the install.
+// Its installs run offline, against this machine's package store, which must
+// already hold the third party packages; a package missing from it fails the install.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -45,6 +47,12 @@ const kitTarball = pack('packages/module-kit', tarballs);
 // so the author folder takes these from this checkout or it proves nothing about it.
 const contractsTarball = pack('packages/engine-contracts', tarballs);
 const languageTarball = pack('packages/movement-lang', tarballs);
+const PACKED = {
+  '@listen-fire/module-runtime': runtimeTarball,
+  '@listen-fire/module-kit': kitTarball,
+  '@listen-fire/engine-contracts': contractsTarball,
+  '@listen-fire/movement-lang': languageTarball,
+};
 const FROM_THIS_CHECKOUT = {
   '@listen-fire/module-runtime': `file:${runtimeTarball}`,
   '@listen-fire/engine-contracts': `file:${contractsTarball}`,
@@ -66,6 +74,32 @@ function makeModule(folder, manifest) {
     }),
   );
   return dir;
+}
+
+const integrityOf = (file) => `sha512-${createHash('sha512').update(readFileSync(file)).digest('base64')}`;
+
+/** What each package manager's lock file records as the integrity of each
+ *  installed package. A version number can be equal by accident; a hash of
+ *  the tarball cannot. */
+const LOCKED_INTEGRITY = {
+  pnpm(dir) {
+    const lock = readFileSync(join(dir, 'pnpm-lock.yaml'), 'utf8');
+    return (name) => lock.match(new RegExp(String.raw`^  '${name}@file:[^\n]*':\n    resolution: \{integrity: (\S+?),`, 'm'))?.[1];
+  },
+  npm(dir) {
+    const { packages } = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'));
+    return (name) => packages[`node_modules/${name}`]?.integrity;
+  },
+};
+
+/** Fails, naming the package, when the folder holds a copy other than the one packed here:
+ *  an override that did not apply would leave the registry's. */
+function assertPackedHere(dir, manager, names = Object.keys(PACKED)) {
+  const locked = LOCKED_INTEGRITY[manager](dir);
+  for (const name of names) {
+    const tarball = PACKED[name];
+    assert.equal(locked(name), integrityOf(tarball), `${name} in ${dir} is not the copy packed from this checkout (${tarball}); the ${manager} lock file records ${locked(name) ?? 'none'}`);
+  }
 }
 
 function makeEcho(folder) {
@@ -112,6 +146,8 @@ test('a host that installs the kit gets neither build tool, and the builder says
   const echo = makeEcho('echo-host');
   const install = run('corepack', ['pnpm', 'install', '--offline'], echo);
   assert.equal(install.status, 0, install.stderr);
+  // A host installs the kit alone: its peers, the other three, are an author's to add.
+  assertPackedHere(echo, 'pnpm', ['@listen-fire/module-kit']);
   const kitDir = realpathSync(join(echo, 'node_modules/@listen-fire/module-kit'));
   const fromKit = createRequire(join(kitDir, 'package.json'));
   for (const tool of TOOLS) assert.throws(() => fromKit.resolve(tool), { code: 'MODULE_NOT_FOUND' }, `${tool} resolves from the installed kit`);
@@ -130,6 +166,7 @@ test('an author who adds the tools builds the page\'s module with pnpm', () => {
   const weather = makeWeather('weather-pnpm');
   const install = run('corepack', ['pnpm', 'install', '--offline'], weather);
   assert.equal(install.status, 0, install.stderr);
+  assertPackedHere(weather, 'pnpm');
   const builder = join(weather, 'node_modules/@listen-fire/module-kit/dist/component/build.mjs');
   const direct = spawnSync(builder, [], { cwd: weather });
   assert.equal(direct.status, 0, direct.stderr.toString());
@@ -190,6 +227,7 @@ test('an author who adds the tools builds the page\'s module with npm', (t) => {
     return;
   }
   assert.equal(install.status, 0, install.stderr);
+  assertPackedHere(weather, 'npm');
   const linked = spawnSync(join(weather, 'node_modules/.bin/lf-build-component'), [], { cwd: weather });
   assert.equal(linked.status, 0, linked.stderr.toString());
   assert.deepEqual([...readFileSync(join(weather, 'dist/weather.wasm')).subarray(0, 4)], WASM_MAGIC);
