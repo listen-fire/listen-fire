@@ -118,7 +118,7 @@ test("a listen's WHERE reads a message's fields by the names the run reads them 
     '',
     'function deal(m: <inbox-[:Emails]->>) { return "deal: ${m.Subject}" }',
     '',
-    'listen to inbox-[e:Emails WHERE e.Key == "deals" AND e.Subject CONTAINS "Series A" AND e.From CONTAINS "acme.test" AND e.Body CONTAINS "term sheet"]-> fire deal',
+    'listen to inbox-[e:Emails WHERE e.Key == "deals" AND Text.includes(e.Subject, "Series A") AND Text.includes(e.From, "acme.test") AND Text.includes(e.Body, "term sheet")]-> fire deal',
     '',
   ].join('\n');
   const dir = await intake(listens);

@@ -32,7 +32,7 @@ test('a gmail listen polls its query at Gmail and applies the subject over what 
       join(dir, 'movements/hello.mvt'),
       program(`${HEARD('invoices')}
 
-listen to mail-[m:Messages WHERE m.Labels CONTAINS "INBOX" AND m.Query == "from:acme" AND m.Subject CONTAINS "invoice"]-> fire invoices`),
+listen to mail-[m:Messages WHERE List.includes(m.Labels, "INBOX") AND m.Query == "from:acme" AND Text.includes(m.Subject, "invoice")]-> fire invoices`),
     );
     const checked = lf(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
@@ -57,7 +57,7 @@ test('two gmail listens with one WHERE share a poll, and each hears the mail', a
   const fake = await fakeChannels();
   try {
     const { dir } = await gmailProject(fake, 'gmail');
-    const where = 'm:Messages WHERE m.Labels CONTAINS "INBOX" AND m.Query == "from:acme"';
+    const where = 'm:Messages WHERE List.includes(m.Labels, "INBOX") AND m.Query == "from:acme"';
     writeFileSync(
       join(dir, 'movements/hello.mvt'),
       program(`${HEARD('deals')}
@@ -382,7 +382,7 @@ test('a walk of Messages by a user label name returns its messages, whose Labels
     await fake.message({ id: 'm-deals', subject: 'A term sheet', labelIds: ['INBOX', deals] });
     await fake.message({ id: 'm-plain', subject: 'A newsletter', labelIds: ['INBOX'] });
     writeFileSync(join(dir, 'movements/hello.mvt'), program(`function look(run: <manual-[:Invocations]->>) {
-  m = only(mail-[x:Messages WHERE x.Labels CONTAINS "Deals"]->)
+  m = only(mail-[x:Messages WHERE List.includes(x.Labels, "Deals")]->)
   if (m == null) { fail("no Deals mail") }
   return "\${m.Subject} / \${m.Labels}"
 }

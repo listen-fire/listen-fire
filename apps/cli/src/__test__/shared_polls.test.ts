@@ -66,7 +66,7 @@ function runsOf(dir: string, letter: string): number {
 const A_IS_A = 'listen to f-[n:Notes WHERE n.Title == "a"]-> fire a';
 
 test('two listens on one connection and edge share one poll; each fires on its own filter', () => {
-  const dir = notesProject([A_IS_A, 'listen to f-[n:Notes WHERE n.Title CONTAINS "b"]-> fire b']);
+  const dir = notesProject([A_IS_A, 'listen to f-[n:Notes WHERE Text.includes(n.Title, "b")]-> fire b']);
   feed(dir, [{ id: 'n1', title: 'a', at: 1 }]);
   const check = lf(dir, 'check');
   assert.equal(check.code, 0, check.out);
@@ -223,13 +223,13 @@ test('the operator\'s pollEvery for a connection is its interval, over the edge\
 });
 
 test('two drains at once poll an edge once', async () => {
-  const dir = notesProject([A_IS_A, 'listen to f-[n:Notes WHERE n.Title CONTAINS "b"]-> fire b']);
+  const dir = notesProject([A_IS_A, 'listen to f-[n:Notes WHERE Text.includes(n.Title, "b")]-> fire b']);
   await Promise.all([lfAsync(dir, ['drain', '--until-idle']), lfAsync(dir, ['drain', '--until-idle'])]);
   assert.deepEqual(edgePolls(dir), [{ edge: 'Notes' }]);
 });
 
 test('listen-fire run --poll polls a listen\'s edge at once, once for every listen sharing it', () => {
-  const dir = notesProject([A_IS_A, 'listen to f-[n:Notes WHERE n.Title CONTAINS "b"]-> fire b']);
+  const dir = notesProject([A_IS_A, 'listen to f-[n:Notes WHERE Text.includes(n.Title, "b")]-> fire b']);
   // The first poll only arms.
   const armed = lfAt(dir, ['run', '--poll', 'a']);
   assert.equal(armed.code, 0, armed.out);
@@ -270,7 +270,7 @@ test('a poll first made by run --poll is polled by the drains after it', () => {
 });
 
 test('an edge without a cursor lists all of it again: what the arming poll saw is not fired by the next', () => {
-  const dir = notesProject(['listen to f-[n:Notes WHERE n.Title CONTAINS "a"]-> fire a']);
+  const dir = notesProject(['listen to f-[n:Notes WHERE Text.includes(n.Title, "a")]-> fire a']);
   writeFileSync(join(dir, 'externals/feed/nocursor'), '');
   feed(dir, [
     { id: 'n1', title: 'a1', at: 1 },
@@ -292,11 +292,11 @@ test('an edge without a cursor lists all of it again: what the arming poll saw i
 });
 
 test('a listen that joins an edge without a cursor arms on its first poll, and a listing unchanged since keeps nothing', () => {
-  const dir = notesProject(['listen to f-[n:Notes WHERE n.Title CONTAINS "a"]-> fire a']);
+  const dir = notesProject(['listen to f-[n:Notes WHERE Text.includes(n.Title, "a")]-> fire a']);
   writeFileSync(join(dir, 'externals/feed/nocursor'), '');
   feed(dir, [{ id: 'n1', title: 'a1', at: 1 }]);
   lfAt(dir, ['drain', '--until-idle']);
-  writeListens(dir, ['listen to f-[n:Notes WHERE n.Title CONTAINS "a"]-> fire a', 'listen to f-[n:Notes]-> fire b']);
+  writeListens(dir, ['listen to f-[n:Notes WHERE Text.includes(n.Title, "a")]-> fire a', 'listen to f-[n:Notes]-> fire b']);
   const joined = lfAt(dir, ['drain', '--until-idle'], 61_000);
   assert.match(joined.out, /notes:b armed; it fires on changes from now/);
   assert.doesNotMatch(joined.out, /notes:a armed/, 'the listen armed before is not armed again');
@@ -323,7 +323,7 @@ test('a listen that joins an edge without a cursor arms on its first poll, and a
 });
 
 test('an edge with a cursor keeps no receipts for what its arming poll saw: its cursor holds the backlog back', () => {
-  const dir = notesProject(['listen to f-[n:Notes WHERE n.Title CONTAINS "a"]-> fire a']);
+  const dir = notesProject(['listen to f-[n:Notes WHERE Text.includes(n.Title, "a")]-> fire a']);
   feed(dir, [{ id: 'n1', title: 'a1', at: 1 }]);
   lfAt(dir, ['drain', '--until-idle']);
   assert.equal(runsOf(dir, 'a'), 0);
