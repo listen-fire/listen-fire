@@ -29,8 +29,8 @@
         "via": "lf catalog over a project connecting the real @lf/telegram, @lf/whatsapp and @lf/system modules (offline): the whole of each entry; 0.16: telegram and whatsapp recaptured on 2026-11-13 with their claim fields (Sender Email, Sender Phone)"
       },
       "gmail": {
-        "capturedAt": "2026-11-02",
-        "via": "lf catalog over a project connecting the real @lf/gmail module against fake-channels' Gmail: the whole gmail entry"
+        "capturedAt": "2026-12-10",
+        "via": "lf catalog over a project connecting the real @lf/gmail module against fake-channels' Gmail: the whole gmail entry; 2026-12-10: recaptured whole, with From Address, To Addresses and Cc Addresses"
       },
       "airtable": {
         "capturedAt": "2026-11-21",
@@ -633,7 +633,8 @@
               "filterOperators": [
                 "eq",
                 "neq",
-                "in"
+                "in",
+                "contains"
               ],
               "orderable": false
             },
@@ -4035,6 +4036,15 @@
               "kind": "list",
               "of": "text"
             },
+            "From Address": "text",
+            "To Addresses": {
+              "kind": "list",
+              "of": "text"
+            },
+            "Cc Addresses": {
+              "kind": "list",
+              "of": "text"
+            },
             "Date": "date",
             "Snippet": "text",
             "Body": "text",
@@ -4087,15 +4097,26 @@
             },
             "To": {
               "filterOperators": [
-                "eq",
-                "in",
                 "contains"
               ]
             },
             "Cc": {
               "filterOperators": [
-                "eq",
-                "in",
+                "contains"
+              ]
+            },
+            "From Address": {
+              "filterOperators": [
+                "eq"
+              ]
+            },
+            "To Addresses": {
+              "filterOperators": [
+                "contains"
+              ]
+            },
+            "Cc Addresses": {
+              "filterOperators": [
                 "contains"
               ]
             },
@@ -4135,9 +4156,12 @@
             "Message Id": "Gmail's own id for the message.",
             "Thread Id": "The conversation this message belongs to. Read-only: a reply joins a conversation by being written along that message’s `Replies` edge, never by naming its thread.",
             "Subject": "On a read, the subject line; a WHERE reaches Gmail as a `subject:` search — `=` and `contains` alike, since Gmail matches words rather than whole strings, and the engine then narrows `=` to an exact match. On a send, the subject to use; a reply that leaves it unset gets the parent’s subject with `Re:` in front.",
-            "From": "The \"From\" header whole, display name included (\"Rita Okoye\" <rita@…>). Read-only on a send too: mail always leaves as the connected mailbox, which is the only address this deployment is allowed to be. A WHERE reaches Gmail as a `from:` search.",
-            "To": "The addresses on the \"To\" header — a list, each either a bare address or `\"Name\" <address>`. Required on a new message; a reply that leaves it unset answers whoever sent the parent. A WHERE reaches Gmail as a `to:` search.",
-            "Cc": "The addresses on the \"Cc\" header, written the same way as `To`. A reply does NOT inherit the parent’s Cc — copy people in deliberately. A WHERE reaches Gmail as a `cc:` search.",
+            "From": "The \"From\" header whole, display name included (\"Rita Okoye\" <rita@…>). Read-only on a send too: mail always leaves as the connected mailbox, which is the only address this deployment is allowed to be. A WHERE reaches Gmail as a `from:` search. For a test by address use `From Address`.",
+            "To": "The entries on the \"To\" header — a list, each one WHOLE as the header wrote it: either a bare address (`rita@acme.com`) or a name with its address (`\"Rita\" <rita@acme.com>`). `List.includes(m.To, …)` matches an entry exactly, so a bare address finds only recipients written bare; a recipient written with a name is found only by the whole entry. (The search sent to Gmail is by address, a superset; the exact match is made over what comes back.) For a test by address use `To Addresses`. Required on a new message; a reply that leaves it unset answers whoever sent the parent.",
+            "Cc": "The entries on the \"Cc\" header, each whole and matched exactly the same way as `To` (a recipient written with a name is found only by the whole entry). For a test by address use `Cc Addresses`. A reply does NOT inherit the parent’s Cc — copy people in deliberately.",
+            "From Address": "The sender’s address alone, in lower case: no display name, no angle brackets (`rita@acme.com`). Absent when the header holds no address. Test it with `m.`From Address` == \"rita@acme.com\"` (the literal in lower case). A WHERE reaches Gmail as a `from:` search. Read-only.",
+            "To Addresses": "The addresses on the \"To\" header, one per entry, each the address alone in lower case: a recipient written `\"Rita\" <Rita@Acme.com>` is `rita@acme.com`. An entry with no address contributes nothing. Test it with `List.includes(m.`To Addresses`, \"rita@acme.com\")` (the literal in lower case). A WHERE reaches Gmail as a `to:` search. Read-only.",
+            "Cc Addresses": "The addresses on the \"Cc\" header, one per entry, each the address alone in lower case, as `To Addresses` holds them. Test it with `List.includes(m.`Cc Addresses`, \"rita@acme.com\")` (the literal in lower case). A WHERE reaches Gmail as a `cc:` search. Read-only.",
             "Date": "When Gmail received the message. Bounds reach the search as `after:` / `before:`, which are whole-second and inclusive over there — the engine narrows the edges.",
             "Snippet": "Gmail's own short preview.",
             "Body": "On a read, the normalised body — plain text, derived from the HTML when only HTML arrived; use this for \"what it says\", and a `contains` reaches Gmail as a word search. On a send, the plain-text body. Every send needs a `Body` or an `HTML Body`.",
@@ -4155,6 +4179,9 @@
             "From": "from",
             "To": "to",
             "Cc": "cc",
+            "From Address": "fromAddress",
+            "To Addresses": "toAddresses",
+            "Cc Addresses": "ccAddresses",
             "Date": "date",
             "Snippet": "snippet",
             "Body": "body",
@@ -4215,6 +4242,15 @@
               "kind": "list",
               "of": "text"
             },
+            "From Address": "text",
+            "To Addresses": {
+              "kind": "list",
+              "of": "text"
+            },
+            "Cc Addresses": {
+              "kind": "list",
+              "of": "text"
+            },
             "Date": "date",
             "Snippet": "text",
             "Body": "text",
@@ -4229,9 +4265,9 @@
           "edges": {
             "Message": {
               "target": "Message",
+              "holds": "one",
               "linkable": false,
-              "description": "The message that was labelled, whole: walk its `Attachments`, or reply along its `Replies`.",
-              "holds": "one"
+              "description": "The message that was labelled, whole: walk its `Attachments`, or reply along its `Replies`."
             }
           },
           "propertyCapabilities": {
@@ -4266,15 +4302,26 @@
             },
             "To": {
               "filterOperators": [
-                "eq",
-                "in",
                 "contains"
               ]
             },
             "Cc": {
               "filterOperators": [
-                "eq",
-                "in",
+                "contains"
+              ]
+            },
+            "From Address": {
+              "filterOperators": [
+                "eq"
+              ]
+            },
+            "To Addresses": {
+              "filterOperators": [
+                "contains"
+              ]
+            },
+            "Cc Addresses": {
+              "filterOperators": [
                 "contains"
               ]
             },
@@ -4310,9 +4357,12 @@
             "Message Id": "Gmail's own id for the message.",
             "Thread Id": "The conversation this message belongs to. Read-only: a reply joins a conversation by being written along that message’s `Replies` edge, never by naming its thread.",
             "Subject": "On a read, the subject line; a WHERE reaches Gmail as a `subject:` search — `=` and `contains` alike, since Gmail matches words rather than whole strings, and the engine then narrows `=` to an exact match. On a send, the subject to use; a reply that leaves it unset gets the parent’s subject with `Re:` in front.",
-            "From": "The \"From\" header whole, display name included (\"Rita Okoye\" <rita@…>). Read-only on a send too: mail always leaves as the connected mailbox, which is the only address this deployment is allowed to be. A WHERE reaches Gmail as a `from:` search.",
-            "To": "The addresses on the \"To\" header — a list, each either a bare address or `\"Name\" <address>`. Required on a new message; a reply that leaves it unset answers whoever sent the parent. A WHERE reaches Gmail as a `to:` search.",
-            "Cc": "The addresses on the \"Cc\" header, written the same way as `To`. A reply does NOT inherit the parent’s Cc — copy people in deliberately. A WHERE reaches Gmail as a `cc:` search.",
+            "From": "The \"From\" header whole, display name included (\"Rita Okoye\" <rita@…>). Read-only on a send too: mail always leaves as the connected mailbox, which is the only address this deployment is allowed to be. A WHERE reaches Gmail as a `from:` search. For a test by address use `From Address`.",
+            "To": "The entries on the \"To\" header — a list, each one WHOLE as the header wrote it: either a bare address (`rita@acme.com`) or a name with its address (`\"Rita\" <rita@acme.com>`). `List.includes(m.To, …)` matches an entry exactly, so a bare address finds only recipients written bare; a recipient written with a name is found only by the whole entry. (The search sent to Gmail is by address, a superset; the exact match is made over what comes back.) For a test by address use `To Addresses`. Required on a new message; a reply that leaves it unset answers whoever sent the parent.",
+            "Cc": "The entries on the \"Cc\" header, each whole and matched exactly the same way as `To` (a recipient written with a name is found only by the whole entry). For a test by address use `Cc Addresses`. A reply does NOT inherit the parent’s Cc — copy people in deliberately.",
+            "From Address": "The sender’s address alone, in lower case: no display name, no angle brackets (`rita@acme.com`). Absent when the header holds no address. Test it with `m.`From Address` == \"rita@acme.com\"` (the literal in lower case). A WHERE reaches Gmail as a `from:` search. Read-only.",
+            "To Addresses": "The addresses on the \"To\" header, one per entry, each the address alone in lower case: a recipient written `\"Rita\" <Rita@Acme.com>` is `rita@acme.com`. An entry with no address contributes nothing. Test it with `List.includes(m.`To Addresses`, \"rita@acme.com\")` (the literal in lower case). A WHERE reaches Gmail as a `to:` search. Read-only.",
+            "Cc Addresses": "The addresses on the \"Cc\" header, one per entry, each the address alone in lower case, as `To Addresses` holds them. Test it with `List.includes(m.`Cc Addresses`, \"rita@acme.com\")` (the literal in lower case). A WHERE reaches Gmail as a `cc:` search. Read-only.",
             "Date": "When Gmail received the message. Bounds reach the search as `after:` / `before:`, which are whole-second and inclusive over there — the engine narrows the edges.",
             "Snippet": "Gmail's own short preview.",
             "Body": "On a read, the normalised body — plain text, derived from the HTML when only HTML arrived; use this for \"what it says\", and a `contains` reaches Gmail as a word search. On a send, the plain-text body. Every send needs a `Body` or an `HTML Body`.",
@@ -4332,6 +4382,9 @@
             "From": "from",
             "To": "to",
             "Cc": "cc",
+            "From Address": "fromAddress",
+            "To Addresses": "toAddresses",
+            "Cc Addresses": "ccAddresses",
             "Date": "date",
             "Snippet": "snippet",
             "Body": "body",
@@ -4498,6 +4551,15 @@
               "kind": "list",
               "of": "text"
             },
+            "From Address": "text",
+            "To Addresses": {
+              "kind": "list",
+              "of": "text"
+            },
+            "Cc Addresses": {
+              "kind": "list",
+              "of": "text"
+            },
             "Date": "date",
             "Snippet": "text",
             "Body": "text",
@@ -4541,8 +4603,8 @@
           },
           "fieldDocs": {
             "Subject": "On a read, the subject line; a WHERE reaches Gmail as a `subject:` search — `=` and `contains` alike, since Gmail matches words rather than whole strings, and the engine then narrows `=` to an exact match. On a send, the subject to use; a reply that leaves it unset gets the parent’s subject with `Re:` in front.",
-            "To": "The addresses on the \"To\" header — a list, each either a bare address or `\"Name\" <address>`. Required on a new message; a reply that leaves it unset answers whoever sent the parent. A WHERE reaches Gmail as a `to:` search.",
-            "Cc": "The addresses on the \"Cc\" header, written the same way as `To`. A reply does NOT inherit the parent’s Cc — copy people in deliberately. A WHERE reaches Gmail as a `cc:` search.",
+            "To": "The entries on the \"To\" header — a list, each one WHOLE as the header wrote it: either a bare address (`rita@acme.com`) or a name with its address (`\"Rita\" <rita@acme.com>`). `List.includes(m.To, …)` matches an entry exactly, so a bare address finds only recipients written bare; a recipient written with a name is found only by the whole entry. (The search sent to Gmail is by address, a superset; the exact match is made over what comes back.) For a test by address use `To Addresses`. Required on a new message; a reply that leaves it unset answers whoever sent the parent.",
+            "Cc": "The entries on the \"Cc\" header, each whole and matched exactly the same way as `To` (a recipient written with a name is found only by the whole entry). For a test by address use `Cc Addresses`. A reply does NOT inherit the parent’s Cc — copy people in deliberately.",
             "Body": "On a read, the normalised body — plain text, derived from the HTML when only HTML arrived; use this for \"what it says\", and a `contains` reaches Gmail as a word search. On a send, the plain-text body. Every send needs a `Body` or an `HTML Body`.",
             "HTML Body": "The HTML alternative. Set it alongside `Body` on a send and the message goes out as both, so a reader that cannot show HTML still sees the text.",
             "Files": "Files to attach to a message being sent — a list of file values the run already holds (an attachment read off another message, a document a movement produced). Send-side only: the files on a RECEIVED message are on its `Attachments` edge."
