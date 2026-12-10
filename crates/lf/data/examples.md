@@ -90,7 +90,7 @@ search: arrival event about related record subject issue pull request notificati
 
 ```program
 function `Assigned`(n: <gh-[:Notification]->>) {
-  issue = only(n-[:Issue]->)
+  issue = n-[:Issue]->
   if (issue == null) { fail("not about an issue") }
   return issue.Title
 }
@@ -181,7 +181,7 @@ search: write child related edge under attach comment label linked nested create
 
 ```program
 function `Triage`(n: <gh-[:Notification]->>) {
-  issue = only(n-[:Issue]->)
+  issue = n-[:Issue]->
   if (issue == null) { fail("not about an issue") }
   write issue-[:Labels]-> { Name: "triage" }
   write issue-[:Comments]-> { Body: "Looking at this." }
@@ -485,7 +485,7 @@ search: optional chaining question dot safe navigation field of maybe absent nul
 
 ```program
 function `Title`(n: <gh-[:Notification]->>) {
-  title = only(n-[:Issue]->)?.Title
+  title = n-[:Issue]->?.Title
   return title ?? n.Title
 }
 ```
@@ -761,8 +761,7 @@ search: stripe payment failed failure invoice listen decline card billing custom
 pay = connect `@lf/stripe` using stripe_account
 
 listen to pay-[:Invoices]->-[c:Changes WHERE c.Kind == "payment_failed"]-> fire `Payment Failed` {
-  invoice = only(c-[:Invoice]->)
-  if (invoice == null) { fail("a payment failure with no invoice") }
+  invoice = c-[:Invoice]->
   return invoice.`Customer Email`
 }
 ```
