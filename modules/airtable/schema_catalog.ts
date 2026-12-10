@@ -106,13 +106,47 @@ export async function freshTables(input: {
 }
 
 /** A base's tables as the changes a delivery brings carry them: the kept
- *  ones while read within the last minute and naming every table the
- *  changes do, else read again (a table renamed or made since). */
-export async function doorTables(input: { client: AirtableAPIClient; teamId: string; baseId: string; tableIds: ReadonlySet<string> }): Promise<AirtableTableMeta[]> {
+ *  ones while read within the last minute and naming every table and field
+ *  the changes do, else read again (a table or field renamed or made since). */
+export async function doorTables(input: {
+  client: AirtableAPIClient;
+  teamId: string;
+  baseId: string;
+  tableIds: ReadonlySet<string>;
+  /** Every field id a cell of the changes is keyed by. */
+  fieldIds: ReadonlySet<string>;
+}): Promise<AirtableTableMeta[]> {
   const key = tableCacheKey(input.teamId, input.baseId);
   const kept = readRecently(`tables:${key}`) ? tableCatalogCache.get(key) : undefined;
-  if (kept !== undefined && [...input.tableIds].every((id) => kept.some((table) => table.id === id))) return kept;
+  const keptFieldIds = new Set(kept?.flatMap((table) => table.fields.map((field) => field.id)));
+  if (kept !== undefined && [...input.tableIds].every((id) => kept.some((table) => table.id === id)) && [...input.fieldIds].every((id) => keptFieldIds.has(id))) return kept;
   return freshTables(input);
+}
+
+/**
+ * A table's fields, as rows answered now are filled by (`withEmptyCells`): the
+ * kept ones, or the base's read again when they lack the table or a cell one
+ * of the rows holds. Either says the kept ones predate a change to the table,
+ * and a list field made since would otherwise be left out of every row while
+ * the catalog the program was checked against declares it never absent.
+ */
+export async function fieldsForRows(input: {
+  client: AirtableAPIClient;
+  teamId: string;
+  baseId: string;
+  tableId: string;
+  rows: ReadonlyArray<Record<string, unknown>>;
+}): Promise<AirtableFieldMeta[]> {
+  const covers = (tables: AirtableTableMeta[]): AirtableFieldMeta[] | undefined => {
+    const fields = tables.find((table) => table.id === input.tableId)?.fields;
+    if (fields === undefined) return undefined;
+    const named = new Set(fields.map((field) => field.name));
+    return input.rows.every((row) => Object.keys(row).every((name) => named.has(name))) ? fields : undefined;
+  };
+  const kept = covers(await cachedTables(input));
+  if (kept !== undefined) return kept;
+  const fresh = await freshTables(input);
+  return fresh.find((table) => table.id === input.tableId)?.fields ?? [];
 }
 
 async function cachedBases(input: {

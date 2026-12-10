@@ -73,6 +73,7 @@ import {
   baseNameOf,
   doorTables,
   cachedTables,
+  fieldsForRows,
   freshTables,
   invalidateTableCache,
   loadTableCatalog,
@@ -87,6 +88,7 @@ import {
   AIRTABLE_TABLES_EDGE,
   airtablePingSchema,
   arrivalsFromPayload,
+  cellFieldIds,
   changeDataOf,
   changesTables,
   type AirtableArrival,
@@ -522,8 +524,9 @@ export class AirtableAdapter extends BaseAdapter {
           throw err;
         });
         if (row === null) return [];
-        const fields = (await cachedTables({ client, teamId: this.teamId, baseId: change.row.baseId })).find((t) => t.id === change.row.tableId)?.fields ?? [];
-        return [{ position: makeStablePosition({ adapterType: this.adapterType, recordType: change.row.table, recordId: row.id, data: withEmptyCells(row.fields ?? {}, fields) }) }];
+        const cells = row.fields ?? {};
+        const fields = await fieldsForRows({ client, teamId: this.teamId, baseId: change.row.baseId, tableId: change.row.tableId, rows: [cells] });
+        return [{ position: makeStablePosition({ adapterType: this.adapterType, recordType: change.row.table, recordId: row.id, data: withEmptyCells(cells, fields) }) }];
       }
     }
 
@@ -586,6 +589,7 @@ export class AirtableAdapter extends BaseAdapter {
       if (!table) return [];
       return listCollection({
         client,
+        teamId: this.teamId,
         adapterType: this.adapterType,
         baseId: containerBaseId,
         table,
@@ -700,8 +704,7 @@ export class AirtableAdapter extends BaseAdapter {
     const ids = await this.structuredIdFor(input.recordType);
     if (!ids) return null;
     const client = await this.getApiClient();
-    const fields = (await cachedTables({ client, teamId: this.teamId, baseId: ids.baseId })).find((t) => t.id === ids.tableId)?.fields ?? [];
-    return recordReadRecord({ client, ids, fields, read: input });
+    return recordReadRecord({ client, teamId: this.teamId, ids, read: input });
   }
 
   // ── 7. Arrivals (notify-then-pull) ────────────────────────────────────────
@@ -736,8 +739,9 @@ export class AirtableAdapter extends BaseAdapter {
       this.tableCatalogCache = undefined;
     }
     const changedTables = new Set(payloads.flatMap((payload) => Object.keys(payload.changedTablesById ?? {})));
+    const changedFields = new Set(payloads.flatMap((payload) => Object.values(payload.changedTablesById ?? {}).flatMap(cellFieldIds)));
     const baseName = await this.baseNameOf(base.id);
-    const context = { baseId: base.id, ...(baseName !== undefined ? { baseName } : {}), positioned, ...(await this.fieldsOf(base.id, changedTables)) };
+    const context = { baseId: base.id, ...(baseName !== undefined ? { baseName } : {}), positioned, ...(await this.fieldsOf(base.id, changedTables, changedFields)) };
     return { events: [], arrivals: payloads.flatMap((payload) => arrivalsFromPayload(payload, context)), checkpoint: cursor };
   }
 
@@ -762,12 +766,12 @@ export class AirtableAdapter extends BaseAdapter {
    *  table's: kept per base, and read again when a minute old or when a
    *  change names a table the kept ones lack (`doorTables`). A metadata
    *  failure leaves them keyed by id rather than dropping the delivery. */
-  private async fieldsOf(baseId: string, changedTables: ReadonlySet<string>): Promise<{ fieldsByTable: FieldsByTable; tableNamesById: Map<string, string> }> {
+  private async fieldsOf(baseId: string, changedTables: ReadonlySet<string>, changedFields: ReadonlySet<string>): Promise<{ fieldsByTable: FieldsByTable; tableNamesById: Map<string, string> }> {
     const fieldsByTable: FieldsByTable = new Map();
     const tableNamesById = new Map<string, string>();
     try {
       const client = await this.getApiClient();
-      for (const table of await doorTables({ client, teamId: this.teamId, baseId, tableIds: changedTables })) {
+      for (const table of await doorTables({ client, teamId: this.teamId, baseId, tableIds: changedTables, fieldIds: changedFields })) {
         fieldsByTable.set(table.id, new Map(table.fields.map((f) => [f.id, { name: f.name, type: f.type }])));
         tableNamesById.set(table.id, table.name);
       }
