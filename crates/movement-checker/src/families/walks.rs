@@ -44,7 +44,7 @@
 use indexmap::IndexMap;
 use movement_parser::ast::{PathHead, PathRoot};
 use movement_parser::catalog::types::{CollectionSchema, EdgeCapability, EdgeSchema, PositionSchema, PushMode};
-use movement_parser::lowering::expression::{AggregationFunction, EdgeStep, Expression, FilterOperator, ListElement, OrderDirection, StaticValue, TraversalStep};
+use movement_parser::lowering::expression::{AggregationFunction, EdgeStep, Expression, FilterOperator, ListElement, LogicalOp, OrderDirection, StaticValue, TraversalStep};
 
 use movement_parser::surface::phrase::spell_word;
 
@@ -1365,27 +1365,68 @@ pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<F
 }
 
 /// Whether the source applies the whole of a hop's WHERE itself, so that
-/// what it answers is exactly what the WHERE lets through: the reading the
-/// gate reports by (`gate_filter`) and the engine sends a hop's LIMIT by
-/// (movement-engine traverse.rs `pushdown_args`): a module that applies
-/// only part of a WHERE and honours a LIMIT answers its first N by that
-/// part, and the WHERE applied after to those N misses every match past
-/// them.
+/// what it answers is exactly what the WHERE lets through: what the engine
+/// sends a hop's LIMIT by (movement-engine traverse.rs `pushdown_args`). A
+/// module that applies only part of a WHERE and honours a LIMIT answers its
+/// first N by that part, and the WHERE applied after to those N misses every
+/// match past them.
+///
+/// This is stricter than the gate (`gate_filter`, by `field_tests`): the gate
+/// asks "is there anything the source can narrow by", this asks "does the
+/// source apply all of it", so a WHERE the gate lets pass quietly may still
+/// be one the source applies only part of.
 ///
 /// - An edge that declares no capability: nothing is said of it (the gate
 ///   is silent), so it is taken on trust.
 /// - A source that runs the WHERE in the app (`bounded`, the gate's
 ///   `MOV_HOP_FILTER_ENGINE` off a system's root), or takes no WHERE: no.
-/// - A source that filters (`native`): every test of a landing's field is
-///   one its `filterOperators` declare (the gate's `MOV_HOP_FILTER_RESIDUAL`
-///   is said otherwise); a landing that declares no capabilities, or is
-///   unknown, is taken on trust.
+/// - A source that filters (`native`) over a landing that declares no
+///   capabilities, or is unknown: taken on trust.
+/// - Otherwise only a top level conjunction (one test, or tests joined by
+///   `AND`) each of whose conjuncts is a comparison of a field of the record
+///   with a value that reads nothing off the record, the operator one the
+///   field declares in `filterOperators`; or an `OR` of such comparisons of
+///   one field by `==` or `CONTAINS` (the shape a module takes as one
+///   `in` or `containsAny`). A `NOT`, any other `OR`, a `?:`, and a conjunct
+///   of any other shape are the engine's to apply, as modules ignore them.
 pub fn source_applies_where(capability: Option<&EdgeCapability>, filter: &Expression, target: Option<&PositionSchema>) -> bool {
     let Some(capability) = capability else { return true };
     match capability.filter {
         None | Some(PushMode::Bounded) => false,
-        Some(PushMode::Native) => target.and_then(|t| field_tests(filter, t)).is_none_or(|tests| tests.iter().all(|t| t.applied)),
+        Some(PushMode::Native) => match target {
+            Some(target) if target.property_capabilities.is_some() => applies_conjuncts(filter, target),
+            _ => true,
+        },
     }
+}
+
+fn applies_conjuncts(filter: &Expression, target: &PositionSchema) -> bool {
+    match filter {
+        Expression::Logical { op: LogicalOp::And, operands } => operands.iter().all(|o| applies_conjuncts(o, target)),
+        Expression::Logical { op: LogicalOp::Or, operands } => {
+            let each: Option<Vec<(&str, FilterOperator)>> = operands.iter().map(|o| declared_comparison(o, target)).collect();
+            each.is_some_and(|each| {
+                let one_field = each.iter().all(|(field, _)| *field == each[0].0);
+                one_field && each.iter().all(|(_, op)| matches!(op, FilterOperator::Eq | FilterOperator::Contains))
+            })
+        }
+        other => declared_comparison(other, target).is_some(),
+    }
+}
+
+/// `field <op> value` of the landing's field with the operator it declares,
+/// the value reading nothing off the record: the field and the operator.
+fn declared_comparison<'e>(expr: &'e Expression, target: &PositionSchema) -> Option<(&'e str, FilterOperator)> {
+    let Expression::Compare { op, left, right } = expr else { return None };
+    let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = &**left else { return None };
+    let declared = target.properties.contains_key(field)
+        && target
+            .property_capabilities
+            .as_ref()
+            .and_then(|caps| caps.get(field))
+            .and_then(|c| c.filter_operators.as_ref())
+            .is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == filter_op(*op).0));
+    (declared && crate::families::filter_split::reads_fields(right, target).is_empty()).then_some((field.as_str(), *op))
 }
 
 fn gate_order(
@@ -1511,7 +1552,7 @@ fn membership_remedies(test: &Expression, step: &EdgeStep, target: &PositionSche
     // LIMIT took, not to all of them: a different answer.
     if let Some(limit) = step.cardinality.as_ref().and_then(|c| c.limit) {
         let n = movement_parser::util::js::number_to_string(limit.0);
-        return format!(" The module declares `contains` for `{field}`, so the source filters by it. The test cannot be kept after this walk instead: its 'LIMIT {n}' would take {n} records before the test, not {n} that pass it.");
+        return format!(" Only a module that declares `contains` for `{field}` can filter by it. The test cannot be kept after this walk instead: its 'LIMIT {n}' would take {n} records before the test, not {n} that pass it.");
     }
     let declare = format!(" Either the module declares `contains` for `{field}`, so the source filters by it.");
     let Some(alias) = step.alias.as_deref() else { return declare };

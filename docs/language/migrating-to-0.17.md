@@ -15,7 +15,7 @@ Three ideas run through the release:
 - [3. The standard library's names](#3-the-standard-librarys-names)
 - [4. `ai(…)` is removed](#4-ai-is-removed)
 - [5. How many records an edge holds](#5-how-many-records-an-edge-holds)
-- [6. A read over many is always a list](#6-a-read-over-many-is-always-a-list)
+- [6. A read over many is always a list, and other runs that answer differently](#6-a-read-over-many-is-always-a-list-and-other-runs-that-answer-differently)
 - [7. A list where one value is taken, and list membership](#7-a-list-where-one-value-is-taken-and-list-membership)
 - [8. A list is never absent](#8-a-list-is-never-absent)
 - [9. A list written into text, and a walk in no order](#9-a-list-written-into-text-and-a-walk-in-no-order)
@@ -80,7 +80,7 @@ In 0.16 `List.min(xs)` over dates checked clean and answered absent every time. 
 | `Number.parse(x)` of a number | `x` | `--all` (the old call answered absent for an infinite number) |
 | `Number.parse(x)` of a boolean, a date or a date and time | none: it always answered absent | never |
 | `Text.concat`, `fail`, `File.from` given a number, a boolean, a date or a date and time | the argument written as in the `Text.from` rows | `--all`, for the reasons of those rows |
-| `Text.join(xs, s)` over numbers, booleans, dates or date and times | `Text.join(map(xs, (x) => Number.toText(x)), s)`, with the matching function | `--all` where the list is a name or a `map`; a list read straight off a walk, or inside a walk's brackets, is left to you with the rewrite in the message |
+| `Text.join(xs, s)` over numbers, booleans, dates or date and times | `Text.join(map(xs, (x) => Number.toText(x)), s)`, with the matching function | `--all`; inside a walk's brackets no closure can be written, and the message says to test the list after the walk |
 | `Date.addDays`, `Date.daysBetween`, `DateTime.toIso`, `Date.format` given text | the argument wrapped in `Date.parse` or `DateTime.parse`; `Date.format(t, p)` is `DateTime.format(DateTime.parse(t), p)` | unasked |
 | `Date.format(x, p)` of a date and time | `DateTime.format(x, p)` | unasked |
 | `Date.addDays`, `Date.daysBetween`, `DateTime.at` given a date and time | the argument wrapped in `DateTime.toDate` | `--all` (the old call read the date written at its start, and `toDate` takes the UTC day) |
@@ -133,10 +133,10 @@ In 0.16 every walk was a set of records. In 0.17 a module may say an edge holds 
 - A `WHERE` or a `LIMIT` in the brackets of an exactly one edge makes it one or none. A backwards hop holds many.
 - `?.` reads one field. `monster-[:Home]->?.Title.Foo` does not parse (`MOV_EXPR_PARSE`). To read two fields deep (`.Extra.Owner`) over an edge that may be empty, name the record and test it first: `x = monster-[:Home]->`, then `exists(x)`, and read `x.Extra.Owner` where it holds one.
 - A name bound to an edge that may be empty must be tested before it is read through, whatever bound it (`MOV_ABSENT_REQUIRED`): `h = monster-[:Home]->` then `h.Title` is refused, and `h?.Title` is clean.
-- A walk off a record you hold by name is counted by the type the catalog says the edge's far end is, not by a type the module stamps on the record.
+- A walk off a record you hold by name (`d = monster-[:Den]->`, then `d-[:Site]->`) is counted by the type the catalog says the edge's far end is, not by a type the module stamps on the record. Where the module stamps a Monster on what the catalog calls a Note and answers two records for `Site`, which the catalog says holds exactly one, the run now fails at that hop (section 13).
 - A module's count that is wrong now fails the run, not the check (section 13).
 
-## 6. A read over many is always a list
+## 6. A read over many is always a list, and other runs that answer differently
 
 In 0.16 a field read over an edge that holds many gave one value for one record, a list for several, and nothing for none. In 0.17 it is a list in every case, `[]` for none and `["a"]` for one. A program that still checks clean under both can run differently:
 
@@ -146,6 +146,16 @@ In 0.16 a field read over an edge that holds many gave one value for one record,
 - A field of a record held in a field, read off a walk (`monster-[:Lair]->.Extra.Owner`), runs, one value for each record. In 0.16 the engine refused it at run time.
 - `count(monster-[:Lair]->.Counts)`, where `Counts` is a list field, counts the lairs: it is a list of lists, one for each lair.
 - A field read off the record before a write (`h-[:@old]->.F`) gives `[x]` and `[]` where it gave `x` and nothing.
+
+Other runs answer differently as well, and the checker says nothing about them. Each item is the smallest case.
+
+- **Run time: a walk with a LIMIT and a filter its module does not apply whole.** `game-[m:Messages WHERE m.Subject != "x" ORDER BY m.Date LIMIT 5]->`, over a module that filters `Subject` by `==` only. 0.16 told the module to stop at 5. The module stopped at its first 5, the engine kept those that pass the WHERE, and the walk answered fewer than 5 records, or none. 0.16.x has the same fault. 0.17 answers the first 5 that pass.
+  - The LIMIT goes to the module only when the walk has no WHERE, or the module applies the whole WHERE. That is a plain `AND` of tests, each a comparison of one field of the record with a value, by an operator the module declares for that field, or an `OR` of `==` or membership tests on one field. A module that declares nothing about its filters is trusted.
+  - Otherwise the engine reads what the edge answers, filters, orders and limits itself. An answer can only gain records that were wrongly missing.
+  - Such a walk reads the whole edge and does not stop once it holds N records. A module outside this repository that pages and honours `limit` is called for every page of the edge, where it was called for the first page.
+- **Run time: a list a module leaves out reads `[]`, at every depth.** A list field the catalog declares never absent, left out or answered null by the module, reads as `[]` in a record held in a field and in a list's members too, by the type the catalog gives where the walk lands. `count(x.Extra.Items) == 0` is true where `Extra` is there and lacks `Items`; in 0.16 `Items` was absent. Records walked off a connection (`game-[:notes]->`) are read as the collection's target type, whatever type the module stamps on them. A listen's filter reads the same, so `listen to store-[x:Book WHERE count(x.Mark?.Items) == 0]-> fire m` now fires where it was skipped.
+- **Run time: a field the module said it could not read stays unread.** An arrival can name a field its module could not read. It is never filled: `x.Tags` is absent, and `[...x.Tags, "n"]` fails the run (`'...' splices a list's members into a list, and this value is null`), where filling would write `["n"]` over a list nobody read. After `refresh`, it stays unread unless the refresh answered a value for it.
+- **Run time: a list written to a list field is sent as a list.** The field is a list in the catalog, but the module's `describe` leaves out `many`. 0.16 joined the list into one text with `", "`. No bundled module's field changes.
 
 ## 7. A list where one value is taken, and list membership
 
@@ -161,7 +171,7 @@ A list is not one value. In 0.16 these checked clean and compared or wrote the l
 
 | 0.16 | 0.17 | `upgrade` |
 |---|---|---|
-| inside brackets: `m.Labels CONTAINS "urgent"`, `"urgent" IN m.Labels`, `v IN xs` with `xs` any list | `List.includes(m.Labels, "urgent")` | unasked |
+| inside brackets: `m.Labels CONTAINS "urgent"`, `"urgent" IN m.Labels`, `v IN xs` with `xs` typed a list | `List.includes(m.Labels, "urgent")` | unasked |
 | outside brackets: `monster.Tags CONTAINS "urgent"` over a list | `List.includes(monster.Tags, "urgent")` | `--all` |
 | `m.Tags CONTAINS m.Name`, a value that itself reads the record | `List.includes(m.Tags, m.Name)` | `--all` |
 | `m.Subject CONTAINS "invoice"` | `Text.includes(m.Subject, "invoice")` | unasked |
@@ -170,8 +180,10 @@ A list is not one value. In 0.16 these checked clean and compared or wrote the l
 | `d.Stage IN ["Won", "Lost"]` | unchanged | |
 
 - Why: one spelling for one test, and a module takes a list filter the same way however it is spelled (section 13).
-- A list field filtered by membership over an unbounded source (one a module reads only through filters it declares) is refused (`MOV_HOP_FILTER_UNSUPPORTED`, or the warning `MOV_HOP_FILTER_RESIDUAL` when another test in the WHERE narrows the walk) unless its module declares `contains` for the field. The message names the two remedies: the module declares it, or the walk drops the test from its WHERE and keeps records after it with `filter(walk, (m) => List.includes(m.Folders, "a"))`.
-- Over an unbounded source a membership test whose list is not a field of the record (one read on through a field, off another hop's record, or held by the program) is refused the same way, since it cannot be sent.
+- A list field filtered by membership over an unbounded source (one a module reads only through filters it declares) is refused (`MOV_HOP_FILTER_UNSUPPORTED`, or the warning `MOV_HOP_FILTER_RESIDUAL` when another test in the WHERE narrows the walk) unless its module declares `contains` for the field. The refusal offers two remedies: the module declares `contains` for `Folders`, or the walk leaves the test out of its WHERE and its records are kept after it with `filter(…, (m) => List.includes(m.Folders, "a"))`. On a walk with a LIMIT it offers only the first ("Only a module that declares `contains` for `Folders` can filter by it"), since a test kept after the walk would apply to the records the LIMIT took.
+- A program over a module outside this repository that filters a list field without declaring `contains` for it can be refused now. Its author adds the declaration (section 13).
+- Over an unbounded source a membership test whose list is not a field of the record (one read on through a field, off another hop's record, or written in the program) is refused the same way, since it cannot be sent. A name the program holds is a variable: `d.Stage IN stages`, with `stages = ["Won", "Lost"]`, is sent to the module with the list written out. A list that holds an absent member or a record is not sent, and the engine applies the test.
+- A bare name inside the brackets is a variable from outside the walk, and a field is read through the hop's alias (`d.Stage`). A bare field beside a retired `IN` draws one error, not two: "a walk's field is read through the hop's alias: `d.Stage`", and `upgrade` applies it unasked.
 - A list compared with a text that is no option of its field is refused for the unknown option (`MOV_ENUM_UNKNOWN_VALUE`), as any unknown option is.
 
 ## 8. A list is never absent
@@ -188,7 +200,7 @@ An empty list is not absent. In 0.16 `walk.F ?? "none"` took the fallback for no
 
 - Use `count(xs) == 0` and `count(xs) > 0`. The same holds for `Text.split(…)` and a list written in place.
 - A list field of a record that may be absent (`text[] | null`) keeps its old behaviour.
-- A list field a module leaves out of a record, or answers as null, reads as `[]` in a run and in a listen's filter, unless the catalog marks the field possibly absent. In 0.16 it was absent: `x.Tags == []` was false and `map(x.Tags, …)` failed the run.
+- A list field a module leaves out of a record, or answers as null, reads as `[]` in a run and in a listen's filter, unless the catalog marks the field possibly absent. In 0.16 it was absent: `x.Tags == []` was false and `map(x.Tags, …)` failed the run (section 6).
 - `upgrade` offers no rewrite: the meaning differs, so the author chooses.
 
 ## 9. A list written into text, and a walk in no order
@@ -211,11 +223,11 @@ In 0.16 `"${xs}"` wrote a list's members with commas and no space, and `Text.con
 | `monster.Name.lower()` | refused (`MOV_FUNCTION_UNKNOWN`): `Text.lower(monster.Name)` |
 | `x = monster-[:Home]->` then `x.Title` | refused (`MOV_ABSENT_REQUIRED`): `x?.Title`, or test `x` first |
 | `Title: null` into a required field | refused (`MOV_ABSENT_REQUIRED`): write a value that is there |
-| `c.Previous?.Score + 1`, or `Name: c.Previous?.Name` into a required field, where `c.Previous` may be absent | refused (`MOV_ABSENT_REQUIRED`): `(c.Previous?.Score ?? 0) + 1`, `Name: c.Previous?.Name ?? "unknown"`, or test `c.Previous` first |
+| `c.Previous?.Score + 1`, or `Name: c.Previous?.Name` into a required field, where `c.Previous` may be absent | refused (`MOV_ABSENT_REQUIRED`): `(c.Previous?.Score ?? 0) + 1`, `Name: c.Previous?.Name ?? "unknown"`, or `if (exists(c.Previous)) { … }` |
 
 - A call after a dot, on a record or a walk, is refused wherever it stands, a write's field value included. Call the function by name with the value as its first argument. The message writes the call when exactly one function fits.
 - A record that may be absent is guarded whatever bound it: a name, a function's answer, a conditional (`flag ? only(w) : null`).
-- `x?.F` through a record that may be absent may itself be absent, so it is no more a present value than the record was.
+- `x?.F` through a record that may be absent is typed `T | null`, so it is no more a present value than the record was. Where `?.` would itself be refused again, the message offers no `?.` fix. It says "`c.Previous?.Score` would be absent there too", prints a fallback to write (the value after `??` is an example: write the one the program means), or the guard `if (exists(c.Previous)) { … }`. Reads that overlap print only the guard. `upgrade` stops at such a read.
 - `Kind: null` into a field that is not required is clean.
 
 ## 11. A function a field offers
@@ -252,15 +264,16 @@ A module declares, for each edge in its schema:
 - **The engine now fails the run when the module answers otherwise.** In 0.16 the count was never checked. The failure says what was declared and that the declaration or the data is wrong:
   - an edge that holds one or none answered two: `'Monster-[:Home]->' answered 2 records for the Monster 'm1' in module 'world', and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.`
   - an edge declared exactly one answered none: `… answered no record for the Monster 'm1' …, and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong.`
+  - a hop off a record the walk already holds is counted by the type the catalog lands it as, so `d = monster-[:Den]->` then `d-[:Site]->` answering 2 fails the run at that hop, naming the Note the catalog says it is: `'Note-[:Site]->' answered 2 records for the Note 'note-A' in module 'world', and the module declares the edge holds exactly one record. …`
   - a walk read as one record through several hops reached two: `'Monster-[:Den]->-[:Site]->' reached 2 records for the Monster 'm1' in module 'world', and the module declares each edge along it holds at most one record. … a walk read as one record cannot hold many.`
 - Declare `neverEmpty` only where the vendor guarantees the record. Never derive it from `required`: `required` is a rule about writing, and a record saved before the rule has none.
 - `neverEmpty` beside `cardinality: 'many'` is refused when the module is described, saying why.
 - A module that reads a vendor's history answers only the current value on an edge that holds one. Attio's reference attributes skip a value marked no longer active.
-- Answer a declared list field as a list, `[]` when it is empty, never left out. The engine reads a missing one as `[]`, but a module that knows should say so.
+- Answer a declared list field as a list, `[]` when it is empty, never left out. The engine reads a missing one as `[]`, but a module that knows should say so. A field the module could not read at all is named in the arrival's `unknown`, and the engine leaves it unfilled.
 - A record that is missing on an edge that holds exactly one answers none, never an error. The engine's count message then names the edge. Throw only for a real failure.
 - List membership reaches a module as op `contains` with the list field on the left, whichever way a program spells it (section 7), where the value reads nothing off the record. A module that may run beside an older core also accepts op `in` with the value on the left, and treats the two alike.
 - A list field a program filters by membership must declare `contains`, or a walk filtering on it is refused (section 7).
-- `filterOperators` declares exactly the operators the module pushes, each with its real meaning. A vendor term that means membership is pushed for membership only.
+- `filterOperators` declares exactly the operators the module pushes, each with its real meaning. A vendor term that means membership is pushed for membership only. The engine sends a LIMIT only where these declarations cover the whole WHERE (section 6), so an operator declared and not applied makes the module cut its answer before the engine's own test.
 - A webhook door answers 400 only for a body it cannot parse. A verified delivery it will not use answers 2xx with a logged reason, since a vendor retries a 400 for days.
 - Two fields that share a display name: a write is refused when any of them is required and missing, as the engine fails it.
 - A field's `functions` (section 11) reach the checker; a module need do nothing more than list them.
@@ -271,8 +284,9 @@ A module declares, for each edge in its schema:
 - The catalog carries two more optional members, so the catalog snapshot stays version 3: `holds` on an edge (`"one"` or `"oneOrZero"`; absent means many) and `fieldFunctions` on a writable root (the names each field offers). See [the snapshot](../contracts/catalog-snapshot.md).
 - **A host that sends neither gets every edge as many, and every field function refused by the check.** A program that reads `m-[:E]->.Name` in text then checks clean under `listen-fire` and is refused on that host. Pass the counts through.
 - A run parked under a 0.16 pin is refused by name on resume (section 1).
-- A parked run's state may carry a new optional member `declaredType` on a record the run holds, the type the catalog lands it as (section 5). A state without it resumes as before.
-- A host that judges a listen's filter itself must read a declared list field that an arrival leaves out as `[]`, as the engine's judge answers.
+- A parked run's state may carry two new optional members on a record the run holds: `declaredType`, the type the catalog lands it as (section 5), and `unknown`, the fields its module said it could not read (section 6). A state without them resumes as before ([park-state.md](../contracts/park-state.md)).
+- The program tree that crosses to a host carries `"spelled":"call"` on a membership written as a call (`List.includes(xs, v)`), and nothing on the retired operator, so a host tells the two apart by it.
+- A host that judges a listen's filter itself must fill a declared list field that an arrival leaves out as `[]`, at every depth and by the type the catalog gives the record, as the engine's judge does. A field named in the arrival's `unknown` is left unfilled, and a filter that reads it is undecided.
 
 ## 15. A whole program
 

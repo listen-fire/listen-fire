@@ -321,7 +321,7 @@ fn landing_field<'e>(expr: &'e Expression, target: &PositionSchema) -> Option<&'
 /// The landing's fields `expr` reads, in the order it reads them. A walk
 /// inside it reads the records it walks to, and a read off another alias
 /// (`a.Name`) reads that alias's record, not the landing.
-fn reads_fields(expr: &Expression, target: &PositionSchema) -> Vec<String> {
+pub(crate) fn reads_fields(expr: &Expression, target: &PositionSchema) -> Vec<String> {
     fn visit(expr: &Expression, target: &PositionSchema, out: &mut Vec<String>) {
         if let Some(field) = landing_field(expr, target) {
             if !out.iter().any(|f| f == field) {

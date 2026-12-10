@@ -504,7 +504,7 @@ fn a_membership_the_source_cannot_filter_names_its_two_remedies() {
 #[test]
 fn a_membership_the_source_cannot_filter_on_a_limited_walk_names_one_remedy() {
     let refused = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\") ORDER BY m.Subject LIMIT 5]->\n  return count(xs)\n");
-    let message = "This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. The module declares `contains` for `Folders`, so the source filters by it. The test cannot be kept after this walk instead: its 'LIMIT 5' would take 5 records before the test, not 5 that pass it.";
+    let message = "This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. Only a module that declares `contains` for `Folders` can filter by it. The test cannot be kept after this walk instead: its 'LIMIT 5' would take 5 records before the test, not 5 that pass it.";
     assert!(refused.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.ends_with(message)), "{refused:#?}");
     let ordered = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\") ORDER BY m.Subject]->\n  return count(xs)\n");
     assert!(ordered.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.contains("Or the walk leaves the test out of its WHERE")), "{ordered:#?}");
