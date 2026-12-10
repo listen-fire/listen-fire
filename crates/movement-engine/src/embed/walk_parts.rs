@@ -1,0 +1,159 @@
+//! A walk read for a field (`m-[:Lair]->.Title`) is one value per record the
+//! walk lands on; the edge catalog says nothing of how many there are. What
+//! a run holds and writes for such a read, in each form a program writes it,
+//! is held here for a walk landing on no record, one and two. The programs
+//! are run as the engine runs any program: the checker, which refuses some
+//! of them, is not asked.
+
+use super::test_time::block_on;
+use super::*;
+use serde_json::json;
+
+fn catalog() -> Catalog {
+    let json = json!({
+        "adapters": { "world": { "constructionArgs": [], "canFire": true, "schemas": { "": {
+            "positions": {
+                "Monster": { "properties": { "Name": "text", "Flag": "boolean" }, "edges": { "Lair": { "target": "Note" } } },
+                "Note": { "properties": { "Title": "text" }, "edges": { "Team": { "target": "Note" } } }
+            },
+            "collections": { "notes": { "target": "Note" }, "Monster": { "target": "Monster", "readable": false, "listenable": true, "delivery": "connection" } },
+            "writableRoots": { "Note": { "fields": { "Title": "text" }, "resultShape": { "externalId": "text" } } }
+        } } } },
+        "credentials": {},
+        "plugins": {}
+    });
+    Catalog::from_json(&json.to_string()).unwrap()
+}
+
+/// A world whose monster's lair holds one note per title.
+struct Lair {
+    titles: Vec<&'static str>,
+    calls: Vec<(String, Data)>,
+}
+
+impl Adapters for Lair {
+    fn resolve(&mut self, request: AdapterRequest) -> HostFuture<AdapterInstance> {
+        assert_eq!(request.adapter_type, "world");
+        ready(Ok(AdapterInstance { id: "w".into(), methods: ["createRecord", "resolveEntity", "getRelated", "getFieldValue", "describe"].map(String::from).to_vec() }))
+    }
+
+    fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
+        self.calls.push((call.method.clone(), call.args.clone()));
+        ready(Ok(match call.method.as_str() {
+            "getRelated" => AdapterReply::ok(Data::List(
+                self.titles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, title)| {
+                        Data::map([(
+                            "position",
+                            Data::map([
+                                ("recordType", Data::text("Note")),
+                                ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(format!("note-{i}"))), ("data", Data::map([("Title", Data::text(*title))]))])),
+                            ]),
+                        )])
+                    })
+                    .collect(),
+            )),
+            "getFieldValue" => {
+                let field = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
+                let data = call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("data")).cloned();
+                AdapterReply::ok(data.and_then(|d| d.get(&field).cloned()).unwrap_or(Data::Null))
+            }
+            "describe" => AdapterReply::ok(Data::Null),
+            "resolveEntity" => AdapterReply::ok(Data::map([("candidates", Data::List(Vec::new()))])),
+            "createRecord" => {
+                let fields = call.args.get("fields").cloned().unwrap_or(Data::Null);
+                AdapterReply::ok(Data::map([("adapterType", Data::text("world")), ("externalId", Data::text("n1")), ("recordType", Data::text("Note")), ("data", fields)]))
+            }
+            other => AdapterReply::error("adapter_error", format!("the world does not answer {other}")),
+        }))
+    }
+}
+
+pub(super) fn source(lines: &str, title: &str) -> String {
+    format!(
+        "import {{ world }} from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>) {{\n{lines}  write game-[:notes]-> {{ Title: {title} }}\n}}\nlisten to game-[:Monster]-> fire m\n"
+    )
+}
+
+/// What a run of `Title: title` after `lines` writes, the lair holding
+/// `titles`: the value written, or the run's failure.
+fn ran(lines: &str, title: &str, titles: &[&'static str]) -> Result<Data, String> {
+    let source = source(lines, title);
+    let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("Flag", Data::Bool(true))])).of_type("monster").about("Monster", "m1");
+    let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog());
+    let mut world = Lair { titles: titles.to_vec(), calls: Vec::new() };
+    match block_on(run(&mut Hosts::new().adapters(&mut world), &input)).unwrap() {
+        Outcome::Finished(_) => {}
+        Outcome::Failed(failure) => return Err(failure.message),
+        other => panic!("not finished: {other:?}\n{source}"),
+    }
+    let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
+    Ok(args.get("fields").and_then(|f| f.get("Title")).cloned().unwrap_or(Data::Null))
+}
+
+/// For no record, one and two.
+fn over(lines: &str, title: &str) -> [Result<Data, String>; 3] {
+    [ran(lines, title, &[]), ran(lines, title, &["A"]), ran(lines, title, &["A", "B"])]
+}
+
+fn text(t: &str) -> Result<Data, String> {
+    Ok(Data::text(t))
+}
+
+fn texts(each: [&str; 3]) -> [Result<Data, String>; 3] {
+    each.map(text)
+}
+
+/// The run's own check refuses `body`'s program with `code`, whatever the
+/// lair holds.
+fn refused_by_the_check(lines: &str, title: &str, code: &str) {
+    for each in over(lines, title) {
+        let message = each.expect_err(title);
+        assert!(message.starts_with("the movement program failed checking:\n  ") && message.contains(&format!("  {code} (line ")), "{title}: {message}");
+    }
+}
+
+/// What the run holds for a walk read, written as a field's value: absent
+/// where the walk lands on no record, the one value where it lands on one,
+/// and where it lands on two, both (which a text field is written as, the
+/// two joined by a comma and a space).
+#[test]
+fn a_walk_read_is_absent_one_value_or_many() {
+    let both = Ok(Data::text("A, B"));
+    assert_eq!(over("", "monster-[:Lair]->.Title"), [Ok(Data::Null), text("A"), both.clone()]);
+    assert_eq!(over("  lair = monster-[:Lair]->\n", "lair.Title"), [Ok(Data::Null), text("A"), both.clone()]);
+    assert_eq!(over("", "monster.Flag ? monster-[:Lair]->.Title : \"-\""), [Ok(Data::Null), text("A"), both.clone()]);
+    // So a fallback over it is written where the walk lands on nothing.
+    assert_eq!(over("", "coalesce(monster-[:Lair]->.Title, \"unknown\")"), [text("unknown"), text("A"), both.clone()]);
+    assert_eq!(over("", "monster-[:Lair]->.Title ?? \"x\""), [text("x"), text("A"), both]);
+}
+
+/// What each form of a walk read writes as a part of a text, for no record,
+/// one and two. The read written in place is refused by the run's own
+/// check (MOV_TEXT_PART_LIST); the same read as the arm of a condition, and
+/// off a name bound to the walk, writes what it wrote: nothing, the one
+/// value, both joined by a comma.
+#[test]
+fn a_walk_read_written_into_text_in_each_form() {
+    refused_by_the_check("", "\"${monster-[:Lair]->.Title}\"", "MOV_TEXT_PART_LIST");
+    assert_eq!(over("", "\"${monster.Flag ? monster-[:Lair]->.Title : \"-\"}\""), texts(["", "A", "A,B"]));
+    assert_eq!(over("  lair = monster-[:Lair]->\n", "\"${lair.Title}\""), texts(["", "A", "A,B"]));
+    // A fallback: written where the walk lands on nothing, as a part and
+    // through a name.
+    assert_eq!(over("", "\"${coalesce(monster-[:Lair]->.Title, \"unknown\")}\""), texts(["unknown", "A", "A,B"]));
+    assert_eq!(over("", "\"${monster-[:Lair]->.Title ?? \"x\"}\""), texts(["x", "A", "A,B"]));
+    assert_eq!(over("  c = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", "\"${c}\""), texts(["unknown", "A", "A,B"]));
+    assert_eq!(over("  c = monster-[:Lair]->.Title ?? \"x\"\n", "\"${c}\""), texts(["x", "A", "A,B"]));
+    // One record read off the walk: the run fails where there are two.
+    let [none, one, two] = over("", "\"${only(monster-[:Lair]->)?.Title}\"");
+    assert_eq!((none, one), (text(""), text("A")));
+    assert_eq!(two, Err("ONLY(only(monster-[:Lair]->)) says there is exactly one, and there are 2. Narrow it until there is.".to_string()));
+    // The first of a walk in no particular order is refused; ordered, it is
+    // the first.
+    refused_by_the_check("", "\"${first(monster-[:Lair]->.Title)}\"", "MOV_FOLD_NEEDS_ORDER");
+    assert_eq!(over("", "\"${first(monster-[n:Lair ORDER BY n.Title DESC]->.Title)}\""), texts(["", "A", "B"]));
+    // A name bound to the read: joined, it writes what the read wrote.
+    assert_eq!(over("  names = monster-[:Lair]->.Title\n", "\"${Text.join(names, \",\")}\""), texts(["", "A", "A,B"]));
+}

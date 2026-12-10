@@ -45,6 +45,8 @@ mod text_part_list;
 #[cfg(test)]
 mod to_iso_value;
 #[cfg(test)]
+mod walk_parts;
+#[cfg(test)]
 mod parsed_answers;
 #[cfg(test)]
 mod date_params;
