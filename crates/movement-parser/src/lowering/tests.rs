@@ -845,12 +845,15 @@ fn a_value_that_reads_nothing_off_the_record_is_contains_whatever_the_list() {
     assert_eq!(earlier["left"]["aliasRoot"], "y", "{earlier}");
     assert_eq!(later("List.includes(y.Labels, \"u\")"), earlier);
     // A field of the record on the left, bare or read on through: `in`. So
-    // is a name written bare, which the engine reads as the record's field
-    // where no variable of that name is bound.
-    for kept in ["x.Stage IN [\"a\", \"b\"]", "x.Meta.Stage IN [\"a\", \"b\"]", "x.Stage IN outer", "x.Stage IN y.Stages", "Stage IN [\"a\", \"b\"]", "s IN x.Labels"] {
+    // is a name written bare against a list that reads nothing off the
+    // record: the engine reads it as the record's field where no variable of
+    // that name is bound.
+    for kept in ["x.Stage IN [\"a\", \"b\"]", "x.Meta.Stage IN [\"a\", \"b\"]", "x.Stage IN outer", "x.Stage IN y.Stages", "Stage IN [\"a\", \"b\"]"] {
         let tree = later(kept);
         assert_eq!(tree["op"], "in", "{kept}: {tree}");
     }
+    // A name written bare held by the record's list field is the value.
+    assert_eq!(later("s IN x.Labels"), later("x.Labels CONTAINS s"));
     // Outside brackets nothing changes.
     assert_eq!(value("msg.kind IN [\"a\", \"b\"]")["op"], "in");
 }

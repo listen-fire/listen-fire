@@ -431,18 +431,18 @@ pub fn reads_own_record(e: &MExpr, own: Option<&str>) -> bool {
     }
 }
 
-/// Whether the value of a membership test may read the record whose
-/// brackets it is in: it reads it (`reads_own_record`), or it is a name
-/// written bare, which lowers to an edge property the engine reads as the
-/// record's field where no variable of that name is bound (the spelling
-/// before alias reads, `name IN ["a", "b"]`). The lowering builds `contains`
-/// only where it may not (`membership`).
-pub fn may_read_own_record(value: &MExpr, own: Option<&str>) -> bool {
+/// Whether `value IN list` inside a hop's brackets keeps `in`, the value on
+/// the left: the value reads the record (`reads_own_record`), or it is a
+/// name written bare, which the engine reads as the record's field where no
+/// variable of that name is bound (the spelling before alias reads,
+/// `name IN ["a", "b"]`), against a list that reads nothing off the record.
+/// Any other is built `list contains value` (`membership`).
+pub fn keeps_in(value: &MExpr, list: &MExpr, own: Option<&str>) -> bool {
     let mut bare = value;
     while let MExpr::Paren { expr, .. } = bare {
         bare = expr;
     }
-    matches!(bare, MExpr::Name { field: false, .. }) || reads_own_record(value, own)
+    reads_own_record(value, own) || (matches!(bare, MExpr::Name { field: false, .. }) && !reads_own_record(list, own))
 }
 
 /// Whether `e` is a field of the record whose brackets it is in: `d.Stage`
@@ -612,7 +612,7 @@ impl Lowering {
             MExpr::Binary { op, left: value, right: held, .. } => {
                 let left = self.lower(value, ctx)?;
                 let right = self.lower(held, ctx)?;
-                if *op == BinaryOp::In && ctx.edge_props && !may_read_own_record(value, ctx.own) {
+                if *op == BinaryOp::In && ctx.edge_props && !keeps_in(value, held, ctx.own) {
                     membership(right, left)
                 } else {
                     combine(*op, left, right)

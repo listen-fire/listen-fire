@@ -549,7 +549,7 @@ fn membership(e: &MExpr, (place, own): (Place, Option<&str>), (src, names): Read
     let call = |callee: &str, safe: bool| Some(TypedFix { at: *at, text: format!("{callee}({}, {})", operand(held_by)?, operand(value)?), also: Vec::new(), safe });
     let kind = kind_of(held_by);
     let (is_list, is_text) = (is_list(kind.clone()), kind == Some(ValueKind::Text));
-    let same_tree = place == Place::InBrackets && !movement_parser::lowering::may_read_own_record(value, own);
+    let same_tree = place == Place::InBrackets && !movement_parser::lowering::keeps_in(value, held_by, own);
     let said = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: *at, message: message.into(), fix, replaces_arity_of: None });
     let misuse = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Misuse, at: *at, message: message.into(), fix, replaces_arity_of: None });
     match (spelled, op) {
