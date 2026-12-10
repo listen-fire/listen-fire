@@ -109,6 +109,7 @@ interface ModuleLock {
 interface LockedModule {
   checksum?: string;       // "sha256:<hex of module.wasm>"; absent for a kind with no file
   digest: string;          // "sha256:<hex of the image manifest>"
+  listed?: boolean;        // true: added by name through the modules list; written only when true
   manifest: ModuleManifest; // the annotation's JSON as the registry holds it
   range: string;           // never empty; what an update stays within
   source: string;          // the registry address the module was fetched from
@@ -123,6 +124,7 @@ interface LockedModule {
     "@lf/airtable": {
       "checksum": "sha256:<hex of the .wasm>",
       "digest": "sha256:<hex of the image manifest>",
+      "listed": true,
       "manifest": {
         "name": "@lf/airtable",
         "protocol": 2,
@@ -145,6 +147,7 @@ interface LockedModule {
   - its key is a module name;
   - its `version` is a semantic version (semver.org 2.0.0), and its `source` is a registry address;
   - its `digest`, and its `checksum` when present, are `sha256:` followed by 64 lower case hex characters;
+  - its `listed`, when present, is `true` or `false`;
   - its `range` is a range (below) that contains `version`;
   - its `manifest` is a module manifest whose `name` is the entry's key and whose `version` is the entry's `version`;
   - it has a `checksum` when its manifest says `runs: component`.
@@ -156,7 +159,7 @@ interface LockedModule {
     1. Its key is a module name.
     2. It is an object.
     3. None of its fields is unknown (`LOCK_FIELD_UNKNOWN`, naming `modules.<name>.<field>`).
-    4. `version`, then `source`, then `digest`, then `checksum`.
+    4. `version`, then `source`, then `digest`, then `checksum`, then `listed`.
     5. `range`, including that it holds `version`.
     6. `manifest`, in the order below.
     7. A component has a `checksum`.
@@ -198,6 +201,7 @@ interface LockedModule {
 - **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So any new field there ships with a new `lockVersion`.
 - **Fields inside `manifest` are kept whole.** A reader ignores those it does not know, except that their numbers must be whole numbers, and a rewrite keeps them.
 - **`digest`** lets an install fetch exactly what was locked, even if a tag has since moved.
+- **`listed`** is `true` when `add` found the module by name in the modules list. `update` then reads the module's entry in the list again, and takes only a version the list records, with the checksum the list records for it. A writer writes the field only when it is `true`. A reader reads `false` as it reads an absent field. `install`, `check` and `run` never read the list.
 - **`manifest`** is the annotation as the registry holds it. A module that states no `protocolMinor` has none here either.
 - **`range`** is always a non-empty string. It is what an update stays within. The rules below say how a range is read, and what the lock records when `add` is given none.
   - Giving `add` no range means it picks the newest release. That is about the command's argument only. The lock never records an empty range.
@@ -300,3 +304,4 @@ A module's allowed hosts are its manifest's `reaches`, plus whatever the host's 
 - **Version 1:** first version (0.16.x, the release that ships `listen-fire add`).
 - **Version 1, next release:** the rules a second reader needs, written down; no lock file changes meaning.
 - **Version 1, the release that ships `listen-fire modules publish`:** a registry entry may carry the annotation `org.opencontainers.image.source`, and a writer's config blob and JSON texts follow [What a writer writes](#what-a-writer-writes). A reader reads every entry as it did, and `lockVersion` stays 1.
+- **Version 1, the release that ships the modules list:** a lock entry may carry `listed`. No release before it reads `lf.lock`, so `lockVersion` stays 1.

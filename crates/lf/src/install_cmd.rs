@@ -421,7 +421,7 @@ fn locked_from(entry: &Entry, pinning: Pinning<'_>) -> Result<Locked, Refusal> {
         code: "MODULE_ENTRY_UNREADABLE",
         message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
     })?;
-    Ok(Locked { version: version.clone(), range, source: at.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), manifest })
+    Ok(Locked { version: version.clone(), range, source: at.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), listed: false, manifest })
 }
 
 /// The entry the lock's digest names must be the module the lock records, down to its file.
@@ -665,6 +665,7 @@ mod tests {
             source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
             digest: format!("sha256:{}", "a".repeat(64)),
             checksum: Some(format!("sha256:{}", "b".repeat(64))),
+            listed: false,
             manifest: airtable_manifest(),
         };
         let mut lock = Lock::default();

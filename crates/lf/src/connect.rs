@@ -810,6 +810,7 @@ mod tests {
             source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
             digest: format!("sha256:{}", "a".repeat(64)),
             checksum: Some(format!("sha256:{}", "b".repeat(64))),
+            listed: false,
             manifest,
         };
         lock.modules.insert("@lf/airtable".into(), locked);
