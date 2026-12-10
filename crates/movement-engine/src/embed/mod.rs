@@ -46,6 +46,8 @@ mod to_iso_value;
 mod parsed_answers;
 #[cfg(test)]
 mod date_params;
+#[cfg(test)]
+mod empty_date;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;

@@ -151,3 +151,25 @@ fn a_parse_given_the_other_type_is_its_remedy() {
         assert!(same(&answer("DateTime.parse(Date.parse(x))", &day), &answer("DateTime.at(Date.parse(x), \"00:00\", \"UTC\")", &day)), "{day}");
     }
 }
+
+/// A date field a sheet like source holds empty reaches the program as the
+/// empty text (`empty_date.rs`), not as absent. Every old call of it
+/// answered absent: the value itself is the empty text, and `DateTime.at`
+/// fails the run. So each rewrite of a date is made only with `--all`.
+#[test]
+fn an_empty_date_field_answers_absent_from_the_old_call_and_otherwise_from_its_rewrite() {
+    let x = json!("");
+    for (old, new) in [("Date.from(x)", "x"), ("Date.parse(x)", "x"), ("DateTime.toDate(x)", "x")] {
+        assert!(matches!(answer(old, &x), Js::Null), "{old}");
+        assert!(same(&answer(new, &x), &Js::str("")), "{new}");
+    }
+    assert!(matches!(answer("DateTime.from(x)", &x), Js::Null));
+    assert!(matches!(answer("DateTime.parse(x)", &x), Js::Null));
+    assert!(matches!(answer("DateTime.toIso(x)", &x), Js::Null));
+    for new in ["DateTime.at(x, \"00:00\", \"UTC\")", "DateTime.toIso(DateTime.at(x, \"00:00\", \"UTC\"))"] {
+        assert!(tried_answer(new, json!({ "x": x })).is_err(), "{new}");
+    }
+    // A date and time field held empty: the value itself was never the
+    // answer of `DateTime.toDate`, which answers absent as the old call did.
+    assert!(same(&answer("Date.from(x)", &x), &answer("DateTime.toDate(x)", &x)));
+}
