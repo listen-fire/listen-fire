@@ -538,6 +538,15 @@ fn spread_rows() -> Vec<Row> {
         row("  v = [...monster-[:Lair]->.Title]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
         row("  t = monster-[:Lair]->.Title\n  v = [...t]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
         row("  v = [...monster-[:Den]->.Counts]\n", Some("number[]"), [failed("Den", 0), ok(json!([1.0, 10.0])), failed("Den", 2)]),
+        // The mark a name bound to a walk read carries, carried on by a
+        // second name, never changes what the list holds: none, one or two
+        // members, a list field's lists kept whole (never flattened), and
+        // beside a member written out.
+        row("  t = monster-[:Lair]->.Title\n  u = t\n  v = [...u]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  t = monster-[:Lair]->.Title\n  v = [...t, ...t]\n", Some("text[]"), [ok(json!([])), ok(json!(["A", "A"])), ok(json!(["A", "B", "A", "B"]))]),
+        row("  t = monster-[:Lair]->.Counts\n  v = [...t]\n", Some("number[][]"), [ok(json!([])), ok(json!([[1.0, 10.0]])), ok(json!([[1.0, 10.0], [2.0, 10.0]]))]),
+        row("  t = monster-[:Den]->.Counts\n  v = [...t]\n", Some("[...number[]]"), [failed("Den", 0), ok(json!([1.0, 10.0])), failed("Den", 2)]),
+        row("  t = monster-[:Lair]->.Title\n  v = [\"x\", ...t]\n", Some("text[]"), [ok(json!(["x"])), ok(json!(["x", "A"])), ok(json!(["x", "A", "B"]))]),
         // One value spread is refused by the check, so the mark (which
         // would read it as a list of one) never decides a checked value.
         row("  v = [...monster-[:Den]->.Title]\n", Some("[...?[]]"), refused("MOV_LIST_SPREAD_NOT_A_LIST")),
@@ -549,6 +558,11 @@ fn spread_rows() -> Vec<Row> {
 fn a_walk_read_spread_into_a_list() {
     let wrong = disagreements(spread_rows());
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    // A park saves the mark beside the value: the resumed spread holds the
+    // same list.
+    let titles = |t: &[&'static str]| Answers { rest: t.to_vec(), edges: Vec::new() };
+    let spread = "  t = monster-[:Lair]->.Title\n  await sleep(1h)\n  v = [...t]\n";
+    assert_eq!([&[][..], &["A"], &["A", "B"]].map(|before| parked_and_resumed(spread, titles(before), titles(&["X"]))), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]);
 }
 
 /// A list field read off a walk over many is a list of lists.
