@@ -11,14 +11,14 @@ Three ideas run through the release:
 ## Contents
 
 - [1. How the pin moves](#1-how-the-pin-moves)
-- [2. `fire` is a reserved word](#2-fire-is-a-reserved-word)
+- [2. `fire` and the other statement words are reserved](#2-fire-and-the-other-statement-words-are-reserved)
 - [3. The standard library's names](#3-the-standard-librarys-names)
 - [4. `ai(…)` is removed](#4-ai-is-removed)
 - [5. How many records an edge holds](#5-how-many-records-an-edge-holds)
 - [6. A read over many is always a list](#6-a-read-over-many-is-always-a-list)
-- [7. A list where one value is taken](#7-a-list-where-one-value-is-taken)
+- [7. A list where one value is taken, and list membership](#7-a-list-where-one-value-is-taken-and-list-membership)
 - [8. A list is never absent](#8-a-list-is-never-absent)
-- [9. A list written into text](#9-a-list-written-into-text)
+- [9. A list written into text, and a walk in no order](#9-a-list-written-into-text-and-a-walk-in-no-order)
 - [10. No methods, and guarding what may be absent](#10-no-methods-and-guarding-what-may-be-absent)
 - [11. A function a field offers](#11-a-function-a-field-offers)
 - [12. Smaller changes](#12-smaller-changes)
@@ -29,52 +29,68 @@ Three ideas run through the release:
 
 ## 1. How the pin moves
 
-- `listen-fire upgrade` checks every movement file as a move up from its pin. It applies the rewrites that keep a program's meaning unasked. It applies the others only with `--all`, and says why each one needs you to look. It leaves alone what has no rewrite.
-- The pin (`engine:` in `lf.yaml`) moves to `0.17.0` only when no file has an error. Nothing is moved by an ordinary edit.
+To upgrade, check the program under 0.17 and change each line the errors name. `listen-fire upgrade --check` lists, for every line that must change, an error with its code and the replacement to write, and writes nothing. An agent or a person makes each change from the error and this guide.
+
+- `listen-fire upgrade` makes the changes that cannot alter what a program means: pure respellings. `--all` makes the rest, and each message says why that one was not made unasked. It leaves alone what has no rewrite. Each section below says which is which.
+- The pin (`engine:` in `lf.yaml`) moves to `0.17.0` only when no file has an error and no upgrade warning without a rewrite stands (`--all` moves it once you have checked those). Nothing is moved by an ordinary edit.
 - A run that is waiting when you upgrade keeps the pin it parked under, and 0.17 refuses to resume it by name (`MOVENG_LANGUAGE_VERSION`). Let waiting runs finish on 0.16 before you move the project.
-- Each section below says what `upgrade` does for its change.
 
-## 2. `fire` is a reserved word
+## 2. `fire` and the other statement words are reserved
 
-In 0.16 `fire` was a name like any other. In 0.17 it starts a new run (`fire Name(arguments)`), so no binding, parameter, alias, import or function is called `fire`.
+In 0.16 `fire` was a name like any other, and a parameter, function or alias could be called by a word that starts a statement. In 0.17 `fire` starts a new run (`fire Name(arguments)`), and no binding, parameter, alias, import or function is called by `fire` or by any other word that starts a statement: `listen`, `write`, `link`, `unlink`, `delete`, `refresh`, `await`, `extract`, `callback`, `if`, `else`, `return`, `import`, `export`, `shape`, `movement`, `function`, `edge`. (`run` stays allowed: a manual listen's function takes its invocation by it.)
 
 | 0.16 | 0.17 |
 |---|---|
 | `function intake(fire: <w-[:Monster]->>) {` | refused (`MOV_V5_HIDES_BUILTIN`, suggesting `fired`) |
+| `function intake(listen: <w-[:Monster]->>) {` | refused (the same code, suggesting `theListen`) |
 | `function intake(fired: <w-[:Monster]->>) {` | clean |
 
-- A field, a record's key, an edge or a string called `fire` stays as it is.
+- A field, a record's key, an edge or a string called `fire` or `listen` stays as it is.
 - `upgrade` renames nothing. Rename the declaration and every read of it by hand. The refusal holds the pin.
 - The statement itself is new: `fire review(monster)` starts a new run of the top level function `review` on the text the project holds now, and the firing run carries on. Why it exists is in the CHANGELOG and the handbook's chapter on handing off to a new run.
 
 ## 3. The standard library's names
 
-In 0.16 `List.min(xs)` over dates checked clean and answered absent every time. In 0.17 each function is named for the type it works on, and the old name is refused with its rewrite.
+In 0.16 `List.min(xs)` over dates checked clean and answered absent every time. In 0.17 each function is named for the type it works on, and the old name is refused with its rewrite. Where the third column says a rewrite waits for `--all`, the old answer differs from the new one.
 
 | 0.16 | 0.17 | `upgrade` |
 |---|---|---|
-| `List.sum`, `List.avg`, `List.min`, `List.max` over numbers | `Number.sum`, `Number.average`, `Number.smallest`, `Number.largest` | unasked |
-| `List.min`, `List.max` over dates, or over date and times | `Date.earliest`, `Date.latest`, `DateTime.earliest`, `DateTime.latest` | `--all` (the old call always answered absent) |
+| `List.sum` over numbers | `Number.sum` | unasked |
+| `List.avg`, `List.min`, `List.max` over numbers | `Number.average`, `Number.smallest`, `Number.largest` | unasked where no member can be absent; `--all` where one may be (the old functions counted an absent member as 0, `avg` also in its divisor, and the new ones skip it) |
+| `List.min`, `List.max` over dates, or over date and times | `Date.earliest`, `Date.latest`, `DateTime.earliest`, `DateTime.latest` | `--all` (the old call never answered a date) |
 | `List.sum`, `List.avg` over text or over members of unknown type; `List.min`, `List.max` over text | none: the message gives the remedy (sort and take the first, for text) | never |
+| `TONUMBER(t)` | `Number.parse(t)` | unasked |
 | `Number.round(x, 2)` | `Number.toPrecision(x, 2)` (`Number.round(x)` is whole numbers only) | `--all` (the old call ignored the 2) |
-| `Text.length(list)` | `count(list)` | unasked; inside a walk's brackets `--all` |
-| `sort(xs, key, direction)` | `Number.sort`, `Text.sort`, `Date.sort` or `DateTime.sort`, named for the key's type | unasked for numbers, text and dates; `DateTime.sort` with `--all`; never where the key's type is unknown |
-| `Text.from(x)` of a number, a boolean, a date | `Number.toText(x)`, `Boolean.toText(x)`, `Date.format(x, "YYYY-MM-DD")`; text stays `x` | unasked |
-| `Text.from(x)` of a date and time | `DateTime.toIso(x)` (writes it in UTC) | `--all` |
+| `Text.length(list)` | `count(list)` | unasked, inside a walk's brackets too |
+| `sort(xs, key, direction)` over text | `Text.sort` | unasked |
+| `sort(xs, key, direction)` over numbers | `Number.sort` | `--all` |
+| `sort(xs, key, direction)` over dates, date and times | `Date.sort`, `DateTime.sort` | `--all`: a date field holding empty text sorted first and now sorts last; date and times were compared as text, which can order them differently. Never where the key's type is unknown |
+| `Text.from(x)` of text, a number, a boolean | `x`, `Number.toText(x)`, `Boolean.toText(x)` | unasked |
+| `Text.from(x)` of a date | `Date.format(x, "YYYY-MM-DD")` | `--all` (a date field holding empty text was written as empty text, and `Date.format` answers absent for it) |
+| `Text.from(x)` of a date and time | `DateTime.toIso(x)` | `--all` (the old call kept the text as held, and `toIso` writes it in UTC) |
 | `Date.from(x)` of text | `DateTime.toDate(DateTime.parse(x))`, or `Date.parse(x)` where the text holds only a date | unasked |
+| `Date.from(x)` of a date and time | `DateTime.toDate(x)` | unasked |
+| `Date.from(x)` of a date | `x` | `--all` (a date field with no readable date answered absent, and is now handed on as held) |
 | `DateTime.from(x)` of text | `DateTime.parse(x)` | unasked |
-| `DateTime.from(x)` of a date | `DateTime.at(x, "00:00", "UTC")` | `--all` (the old call answered absent for a date field with no readable date; `DateTime.at` fails the run) |
+| `DateTime.from(x)` of a date | `DateTime.at(x, "00:00", "UTC")` | `--all` (the same field answered absent, and `DateTime.at` fails the run) |
+| `DateTime.from(x)` of a date and time | `x` | `--all` (the old call wrote its text in UTC, and the value is now kept as held) |
 | `Date.from(x)` or `DateTime.from(x)` of a value of unknown type | the same `parse` calls | `--all` (a number at run time was read as milliseconds) |
 | `Date.from(x)` or `DateTime.from(x)` of a number or a boolean | none: no number is read as a date | never |
-| `Number.parse(x)` of a number | `x` | `--all` |
-| `Text.concat`, `fail`, `File.from` given a number, boolean or date | the argument written as in the `Text.from` rows | as the row for its type |
-| `Text.join(xs, s)` over numbers, booleans or dates | `Text.join(map(xs, (x) => Number.toText(x)), s)` | unasked where the list is a name or a `map`; `--all` over date and times; a list read straight off a walk is left to you, with the rewrite in the message |
-| `Date.addDays`, `Date.daysBetween`, `Date.format`, `DateTime.toIso` given text | the argument wrapped in `Date.parse` or `DateTime.parse` | unasked |
+| `Number.parse(x)` of a number | `x` | `--all` (the old call answered absent for an infinite number) |
+| `Number.parse(x)` of a boolean, a date or a date and time | none: it always answered absent | never |
+| `Text.concat`, `fail`, `File.from` given a number, a boolean | the argument written as in the `Text.from` rows | unasked |
+| `Text.concat`, `fail`, `File.from` given a date or a date and time | the same | `--all`, for the reasons of those rows |
+| `Text.join(xs, s)` over numbers or booleans | `Text.join(map(xs, (x) => Number.toText(x)), s)` | unasked where the list is a name or a `map`; a list read straight off a walk, or inside a walk's brackets, is left to you with the rewrite in the message |
+| `Text.join(xs, s)` over dates or date and times | the same, with the date row's function | `--all` |
+| `Date.addDays`, `Date.daysBetween`, `DateTime.toIso`, `Date.format` given text | the argument wrapped in `Date.parse` or `DateTime.parse`; `Date.format(t, p)` is `DateTime.format(DateTime.parse(t), p)` | unasked |
 | `Date.format(x, p)` of a date and time | `DateTime.format(x, p)` | unasked |
+| `Date.addDays`, `Date.daysBetween`, `DateTime.at` given a date and time | the argument wrapped in `DateTime.toDate` | `--all` (the old call read the date written at its start, and `toDate` takes the UTC day) |
+| `DateTime.at(x, …)` given text | the argument wrapped in `Date.parse` | `--all` (text that reads as no date failed the run, and now makes the answer absent) |
+| `DateTime.toIso(x)` given a date | `DateTime.toIso(DateTime.at(x, "00:00", "UTC"))` | `--all` (the same field answered absent, and `DateTime.at` fails the run) |
 
+- **Inside a walk's brackets a rewrite waits for `--all` where it changes whether the module is handed the WHERE** (a bare field read becomes a call, or the reverse). The module may then compare the value otherwise than a run does.
 - `Date.sort` and the date rewrites assume a module's date is ten characters of ISO text, as its contract says. A module that hands back anything else now sorts it last, where 0.16 sorted it as text.
 - `Number.sum` of an empty list is `0`. `Number.average`, `smallest`, `largest`, `earliest` and `latest` answer absent for an empty list, so a rewritten program can gain a new absent value to handle, and hold its pin until you do.
-- Interpolation is unchanged: `"${n}"` writes any plain value, as before. A list is the exception (section 9).
 
 **A value the checker cannot type is refused by the functions that narrowed.** A field read off a JSON value, or a model's answer with no declared shape, has no type the checker knows. `Number.toText`, `Boolean.toText`, `DateTime.toDate`, `DateTime.format`, `Text.concat`, `File.from`, `fail`, `Date.addDays`, `Date.daysBetween`, `Date.format`, `DateTime.at` and `DateTime.toIso` refuse it (`MOV_BUILTIN_ARG_TYPE`), with no rewrite.
 
@@ -102,7 +118,7 @@ In 0.16 every walk was a set of records. In 0.17 a module may say an edge holds 
 
 | The edge holds | `m-[:E]->.F` is | `m-[:E]->?.F` is |
 |---|---|---|
-| many (the default) | a list of `F` | for one or none edges |
+| many (the default) | a list of `F` | a list of `F`: the `?` changes nothing |
 | one or none | refused (`MOV_ABSENT_REQUIRED`) | `F`, or absent |
 | exactly one | `F` | `F` |
 
@@ -111,12 +127,12 @@ In 0.16 every walk was a set of records. In 0.17 a module may say an edge holds 
 | `"From ${monster-[:Home]->.Title}"` over an edge that holds one or none | `"From ${monster-[:Home]->?.Title}"` | unasked |
 | `"From ${monster-[:Lair]->.Title}"` over an edge that holds many | refused (`MOV_TEXT_PART_LIST`); write `"${only(monster-[:Lair]->)?.Title}"`, which fails the run where the edge holds more than one | `--all` |
 | `"${only(monster-[:Home]->)?.Title}"` | still clean | left as written |
-| `"${monster-[:Den]->.Title}"` over an edge that holds exactly one | clean | |
+| `"${monster-[:Den]->.Title}"` over an edge that holds exactly one | clean | nothing to change |
 
-- `only(…)`, `first(…)` and `last(…)` around a walk stay accepted and change nothing for an edge that holds one or none.
+- `only(…)`, `first(…)` and `last(…)` around a walk stay accepted and change nothing for an edge that holds one or none. Over an edge that holds many and comes back in no order, `first` and `last` are refused (section 9).
 - A walk of several hops holds many if any hop holds many. Otherwise it may be empty if any hop may be empty.
 - A `WHERE` or a `LIMIT` in the brackets of an exactly one edge makes it one or none. A backwards hop holds many.
-- `?.` reads one field. `monster-[:Home]->?.Title.Foo` does not parse (`MOV_EXPR_PARSE`): name the record, test it, then read the fields (`h = monster-[:Home]->`, then `h?.Title`).
+- `?.` reads one field. `monster-[:Home]->?.Title.Foo` does not parse (`MOV_EXPR_PARSE`). To read two fields deep (`.Extra.Owner`) over an edge that may be empty, name the record and test it first: `x = monster-[:Home]->`, then `exists(x)`, and read `x.Extra.Owner` where it holds one.
 - A name bound to an edge that may be empty must be tested before it is read through, whatever bound it (`MOV_ABSENT_REQUIRED`): `h = monster-[:Home]->` then `h.Title` is refused, and `h?.Title` is clean.
 - A module's count that is wrong now fails the run, not the check (section 13).
 
@@ -129,19 +145,27 @@ In 0.16 a field read over an edge that holds many gave one value for one record,
 - Written into a list field, a read over none writes `[]` (it wrote nothing before). Written into a field that takes any data, it writes a list for none and for one.
 - A field of a record held in a field, read off a walk (`monster-[:Lair]->.Extra.Owner`), runs, one value for each record. In 0.16 the engine refused it at run time.
 - `count(monster-[:Lair]->.Counts)`, where `Counts` is a list field, counts the lairs: it is a list of lists, one for each lair.
-- Three more reads give `[x]` and `[]` where they gave `x` and nothing: a field read off the record before a write (`h-[:@old]->.F`), an extraction's hop read, and a field read off a block's returned records (`xs.F`).
+- A field read off the record before a write (`h-[:@old]->.F`) gives `[x]` and `[]` where it gave `x` and nothing.
 
-## 7. A list where one value is taken
+## 7. A list where one value is taken, and list membership
 
 A list is not one value. In 0.16 these checked clean and compared or wrote the list's members one by one, or wrote nothing. In 0.17 each is refused.
 
 | 0.16 | 0.17 | `upgrade` |
 |---|---|---|
 | `Title: monster-[:Lair]->.Title` into a text field | refused (`MOV_WRITE_FIELD_TYPE`): read one record with `only(…)?.Title`, or join the list | `--all`, where the read fits the place (a required field cannot take an absent value, so you choose) |
-| `monster.Tags == "lead"` | refused (`MOV_COMPARE_TYPE_MISMATCH`): `List.includes(monster.Tags, "lead")` | `--all` (the old test compared each member; a comparison with one value does not) |
-| `"lead" IN monster.Tags` outside a walk's brackets | `List.includes(monster.Tags, "lead")` (`MOV_V5_SPELLING`) | unasked |
+| `monster.Tags == "lead"`, and `c.Categories == "Lead"` inside a walk's brackets | refused (`MOV_COMPARE_TYPE_MISMATCH`): `List.includes(monster.Tags, "lead")` | `--all` (the old test compared each member; a comparison with one value does not) |
+| `[...tx]` with `tx` one text or one record | refused (`MOV_LIST_SPREAD_NOT_A_LIST`): write it as a member, `[a, tx]`, or spread a list | none |
 
-- Membership is `"lead" IN c.Categories` inside a walk's brackets, and `List.includes(c.Categories, "lead")` outside them.
+`CONTAINS` is retired everywhere, and `value IN listField` inside a walk's brackets with it. One spelling tests membership inside brackets and outside:
+
+| 0.16 | 0.17 | `upgrade` |
+|---|---|---|
+| `m.Labels CONTAINS "urgent"`, `"urgent" IN m.Labels` | `List.includes(m.Labels, "urgent")` (`MOV_V5_SPELLING`) | unasked |
+| `m.Subject CONTAINS "invoice"` | `Text.includes(m.Subject, "invoice")` (`MOV_V5_SPELLING`) | unasked |
+| `d.Stage IN ["Won", "Lost"]` | unchanged | |
+
+- Why: one spelling for one test, and a module takes a list filter the same way however it is spelled (section 13).
 - A list compared with a text that is no option of its field is refused for the unknown option (`MOV_ENUM_UNKNOWN_VALUE`), as any unknown option is.
 
 ## 8. A list is never absent
@@ -153,13 +177,14 @@ An empty list is not absent. In 0.16 `walk.F ?? "none"` took the fallback for no
 | `coalesce(monster-[:Lair]->.Title, ["none"])` | refused: a fallback after a list is never taken |
 | `monster-[:Lair]->.Title == null` | refused: always false |
 | `monster-[:Lair]->.Title ? "a" : "b"` | refused: a list is always true, even empty |
+| `exists(ys)` with `ys` a list | refused: always true; `exists(monster-[:Lair]->)` on the walk itself stays clean |
 | `count(monster-[:Lair]->.Title) == 0 ? "none" : "some"` | clean: ask whether it is empty by counting |
 
 - Use `count(xs) == 0` and `count(xs) > 0`. The same holds for `Text.split(…)` and a list written in place.
 - A list field of a record that may be absent (`text[] | null`) keeps its old behaviour.
 - `upgrade` offers no rewrite: the meaning differs, so the author chooses.
 
-## 9. A list written into text
+## 9. A list written into text, and a walk in no order
 
 In 0.16 `"${xs}"` wrote a list's members with commas and no space, and `Text.concat` did the same. In 0.17 a list is refused in text (`MOV_TEXT_PART_LIST`).
 
@@ -169,7 +194,8 @@ In 0.16 `"${xs}"` wrote a list's members with commas and no space, and `Text.con
 | `Text.concat("a", monster.Tags)` | `Text.concat("a", Text.join(monster.Tags, ","))` | the author chooses |
 | `"${monster-[:Lair]->.Title}"` | `Text.join(…)` once the walk is ordered, or `only(monster-[:Lair]->)?.Title` where it holds one | `--all` writes the `only(…)` form |
 
-- A walk read in no particular order cannot be joined (`MOV_FOLD_NEEDS_ORDER`): add `ORDER BY l.Title` on the hop.
+- A walk read in no particular order cannot be joined, nor handed to `first`, `last`, `xs[0]` or `reduce` (`MOV_FOLD_NEEDS_ORDER`): add `ORDER BY l.Title` on the hop, or write `only(…)` where you mean the one that matched.
+- A hop that holds many after a hop in no order leaves the walk in no order, ordered or not. An ordered hop followed only by hops that each hold one keeps its order.
 
 ## 10. No methods, and guarding what may be absent
 
@@ -213,13 +239,15 @@ A module declares, for each edge in its schema:
 | `cardinality: 'one'` | at most one record |
 | `cardinality: 'one'` and `neverEmpty: true` | exactly one record |
 
-- **The engine now fails the run when the module answers otherwise.** In 0.16 the count was never checked. The failure reads, for an edge that holds one or none that answered two:
-  - `'Monster-[:Home]->' answered 2 records for the Monster 'm1' in module 'world', and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.`
-- For an edge declared exactly one that answered none: `… answered no record for the Monster 'm1' …, and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong.`
+- **The engine now fails the run when the module answers otherwise.** In 0.16 the count was never checked. The failure says what was declared and that the declaration or the data is wrong:
+  - an edge that holds one or none answered two: `'Monster-[:Home]->' answered 2 records for the Monster 'm1' in module 'world', and the module declares the edge holds one record or none. The module's declaration or its data is wrong: a walk over this edge cannot be read as many.`
+  - an edge declared exactly one answered none: `… answered no record for the Monster 'm1' …, and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong.`
+  - a walk read as one record through several hops reached two: `'Monster-[:Den]->-[:Site]->' reached 2 records for the Monster 'm1' in module 'world', and the module declares each edge along it holds at most one record. … a walk read as one record cannot hold many.`
 - Declare `neverEmpty` only where the vendor guarantees the record. Never derive it from `required`: `required` is a rule about writing, and a record saved before the rule has none.
 - `neverEmpty` beside `cardinality: 'many'` is refused when the module is described, saying why.
 - A module that reads a vendor's history answers only the current value on an edge that holds one. Attio's reference attributes skip a value marked no longer active.
-- A module that pushes `==` on a list field to its vendor must push `"x" IN field` the same way. The engine sends it as op `in` with the literal on the left.
+- List membership reaches a module as op `contains` with the field on the left, whichever way a program spells it (section 7). A module that filters a list field declares `contains` for it.
+- Two fields that share a display name: a write is refused when any of them is required and missing, as the engine fails it.
 - A field's `functions` (section 11) reach the checker; a module need do nothing more than list them.
 - Where an edge's count depends on data that arrives whole, refuse a delivery that breaks it at the door, as Stripe does for a delivery whose object is not the kind its event names.
 
@@ -227,7 +255,6 @@ A module declares, for each edge in its schema:
 
 - The catalog carries two more optional members, so the catalog snapshot stays version 3: `holds` on an edge (`"one"` or `"oneOrZero"`; absent means many) and `fieldFunctions` on a writable root (the names each field offers). See [the snapshot](../contracts/catalog-snapshot.md).
 - **A host that sends neither gets every edge as many, and every field function refused by the check.** A program that reads `m-[:E]->.Name` in text then checks clean under `listen-fire` and is refused on that host. Pass the counts through.
-- A host that runs the engine reads the engine's count failures (`MOVENG_RUNTIME`, section 13) as it reads any run failure.
 - A run parked under a 0.16 pin is refused by name on resume (section 1).
 
 ## 15. A whole program
@@ -258,14 +285,15 @@ Codes keep their names across releases; only their texts change.
 
 | code | what 0.17 reports |
 |---|---|
-| `MOV_V5_HIDES_BUILTIN` | a name called `fire` |
-| `MOV_V5_SPELLING` | a retired function name, `ai(…)`, an old spelling in a head, `IN` outside brackets |
+| `MOV_V5_HIDES_BUILTIN` | a name called `fire` or by another statement word |
+| `MOV_V5_SPELLING` | a retired function name, `ai(…)`, an old spelling in a head, `CONTAINS`, `value IN listField` |
 | `MOV_BUILTIN_ARG_TYPE` | a function handed the wrong type, or a value the checker cannot type |
 | `MOV_TEXT_PART_LIST` | a list written into text |
-| `MOV_FOLD_NEEDS_ORDER` | a join, `first` or `reduce` over a walk read in no particular order |
+| `MOV_FOLD_NEEDS_ORDER` | a join, `first`, `last`, `xs[0]` or `reduce` over a walk read in no particular order |
+| `MOV_LIST_SPREAD_NOT_A_LIST` | `...` of one value |
 | `MOV_WRITE_FIELD_TYPE` | a list written into a field that holds one value |
 | `MOV_COMPARE_TYPE_MISMATCH` | a list compared with one value |
-| `MOV_LIST_NEVER_ABSENT` | a fallback, a null test or a condition on a list |
+| `MOV_LIST_NEVER_ABSENT` | a fallback, a null test (`exists(xs)` included) or a condition on a list |
 | `MOV_ABSENT_REQUIRED` | a read through a record or an edge that may be absent, or `null` into a required field |
 | `MOV_FUNCTION_UNKNOWN` | a method call, or a field's function used outside its field |
 | `MOV_EXPR_PARSE` | `?.` two fields deep |
