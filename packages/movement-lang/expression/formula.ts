@@ -513,9 +513,14 @@ export interface Token {
   limitCount?: number;
 }
 
-/** Canonical reserved-word set for the formula grammar. Exported so the
- *  web editor's display lexer (syntax highlighting) classifies keywords
- *  exactly as the parser does, without maintaining a second copy. */
+/** Canonical reserved-word set for the formula grammar: the Rust lexer's
+ *  (crates/movement-parser/src/lexer.rs). Exported so the web editor's
+ *  display lexer (syntax highlighting) classifies keywords exactly as the
+ *  parser does, without maintaining a second copy. `CONTAINS` and `IN` stay
+ *  reserved although 0.17 refuses `CONTAINS` everywhere and `IN` outside
+ *  `field IN [values]` in a walk's brackets: the lexer still reads both
+ *  words, so the checker can refuse them with their rewrite, and a key
+ *  spelled as one is still quoted. Completions offer only what 0.17 takes. */
 export const KEYWORDS = new Set([
   'AND', 'OR', 'NOT', 'IF', 'THEN', 'ELSE', 'END', 'TRUE', 'FALSE', 'NULL',
   'CONTAINS', 'EXISTS', 'IN',
@@ -1120,12 +1125,13 @@ const SPECIAL_COMPLETIONS: Completion[] = [
 ];
 
 // Operators grouped by what types they're valid for
+// `contains` is retired in 0.17 (Text.includes / List.includes), and `in`
+// is offered only in a walk's brackets (`field IN [values]`): see opsFor.
 const TEXT_OPS: Completion[] = [
   { label: '=', insert: '=', kind: 'operator' },
   { label: '!=', insert: '!=', kind: 'operator' },
-  { label: 'contains', insert: 'contains', kind: 'operator' },
-  { label: 'in', insert: 'in', kind: 'operator' },
 ];
+const IN_OP: Completion = { label: 'in', insert: 'in', kind: 'operator' };
 const NUMERIC_OPS: Completion[] = [
   { label: '=', insert: '=', kind: 'operator' },
   { label: '!=', insert: '!=', kind: 'operator' },
@@ -1150,9 +1156,7 @@ const ALL_OPS: Completion[] = [
   { label: '>=', insert: '>=', kind: 'operator' },
   { label: '<', insert: '<', kind: 'operator' },
   { label: '<=', insert: '<=', kind: 'operator' },
-  { label: 'contains', insert: 'contains', kind: 'operator' },
   { label: 'exists', insert: 'exists', kind: 'operator' },
-  { label: 'in', insert: 'in', kind: 'operator' },
   { label: '+', insert: '+', kind: 'operator' },
   { label: '-', insert: '-', kind: 'operator' },
   { label: '*', insert: '*', kind: 'operator' },
@@ -1178,6 +1182,14 @@ function opsForValueType(valueType?: string): Completion[] {
     case 'boolean': return BOOLEAN_OPS;
     case 'date': case 'datetime': return NUMERIC_OPS; // dates compare with >, <, =
     default: return ALL_OPS;
+  }
+}
+
+/** Inside a walk's brackets a field also takes `IN [values]`. */
+function walkOpsForValueType(valueType?: string): Completion[] {
+  switch (valueType) {
+    case 'boolean': return BOOLEAN_OPS;
+    default: return [...opsForValueType(valueType), IN_OP];
   }
 }
 
@@ -1636,7 +1648,7 @@ export function getCompletions(
         const ep = epList.find(p => p.name.toLowerCase() === whereLastTok.value.toLowerCase());
         valueType = ep?.valueType;
       }
-      return filterCompletions([...opsForValueType(valueType), ...LOGICAL_OPS], whereLastWord);
+      return filterCompletions([...walkOpsForValueType(valueType), ...LOGICAL_OPS], whereLastWord);
     }
 
     return [];

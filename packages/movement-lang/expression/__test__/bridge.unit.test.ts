@@ -374,15 +374,6 @@ describe('parseMovementExpression', () => {
       });
     });
 
-    it('desugars interpolation inside an AI() prompt argument', () => {
-      // The motivating case: AI("…${x}…") used to throw; the prompt is now a
-      // concat carried as the llm node's promptExpression.
-      const parsed = parseMovementExpression('AI("the company in ${msg.`Subject`}")');
-      expect(parsed.type).toBe('llm');
-      if (parsed.type !== 'llm') return;
-      expect(parsed.promptExpression).toEqual(parseMovementExpression('"the company in ${msg.`Subject`}"'));
-    });
-
     it('lifts multiple nested interpolated literals independently', () => {
       expect(parseMovementExpression('CONCAT("a ${b}", "c ${d}")')).toEqual({
         type: 'concat',
@@ -394,48 +385,23 @@ describe('parseMovementExpression', () => {
     });
 
     it('leaves a non-interpolated literal beside an interpolated one untouched', () => {
-      // AI(prompt, "thorough") — the tier literal has no ${…} and must stay a
-      // plain static string, not get lifted.
-      const parsed = parseMovementExpression('AI("name in ${msg.`Body`}", "thorough")');
-      expect(parsed.type).toBe('llm');
-      if (parsed.type !== 'llm') return;
-      expect(parsed.tier).toBe('thorough');
-      expect(parsed.promptExpression?.type).toBe('concat');
+      // The plain literal has no ${…} and must stay a static string, not get
+      // lifted.
+      expect(parseMovementExpression('CONCAT("name in ${msg.`Body`}", "thorough")')).toEqual({
+        type: 'concat',
+        parts: [parseMovementExpression('"name in ${msg.`Body`}"'), { type: 'static', value: 'thorough' }],
+      });
     });
   });
 
-  describe("AI()'s tier", () => {
-    const tierOf = (source: string): string | undefined => {
-      const parsed = parseMovementExpression(source);
-      return parsed.type === 'llm' ? parsed.tier : undefined;
-    };
-
-    it('carries the written word through, unresolved', () => {
-      expect(tierOf('AI("x", "quick")')).toBe('quick');
-      expect(tierOf('AI("x", "careful")')).toBe('careful');
-      expect(tierOf('AI("x", "thorough")')).toBe('thorough');
-      expect(tierOf('AI("x")')).toBeUndefined();
-    });
-
-    // A word nobody recognises has to REACH the checker, which owns the closed
-    // set and the did-you-mean; dropping it here would be the silence this
-    // language refuses.
-    it('carries a word that is no tier through to the checker', () => {
-      expect(tierOf('AI("x", "loud")')).toBe('loud');
-      expect(tierOf('AI("x", "smart")')).toBe('smart');
-    });
-
-    it('refuses a computed tier — it is read where the program is saved', () => {
-      expect(() => parseMovementExpression('AI("x", msg.`Body`)')).toThrow(BridgeError);
-      expect(() => parseMovementExpression('AI("x", 3)')).toThrow(BridgeError);
-    });
-
-    it('spells the tier back — a call without it is a different call', () => {
-      const named = (id: string) => id;
-      expect(serialize(parseMovementExpression('AI("x", "thorough")'), named))
-        .toBe('AI("x", "thorough")');
-      expect(serialize(parseMovementExpression('AI("x")'), named)).toBe('AI("x")');
-    });
+  // `ai(…)` is removed in 0.17 (docs/language/migrating-to-0.17.md): the
+  // bridge still reads it into the tree it always named, so the checker
+  // refuses it once, by that tree's kind; whatever follows the prompt is
+  // read and never refused here (Rust: lowering/tests.rs ai_is_an_llm_node).
+  it('reads the removed AI() into its tree, whatever follows the prompt', () => {
+    expect(parseMovementExpression('AI("p", "quick")')).toEqual({ type: 'llm', prompt: 'p', tier: 'quick' });
+    expect(parseMovementExpression('AI("p", msg.`Body`)')).toEqual({ type: 'llm', prompt: 'p' });
+    expect(parseMovementExpression('AI("p", 3)')).toEqual({ type: 'llm', prompt: 'p' });
   });
 
   describe('amendment 4 — retired extraction constructs', () => {
