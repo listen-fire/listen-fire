@@ -419,12 +419,30 @@ pub fn spell(expr: &Expression, alias: Option<&str>) -> String {
     spell_on(expr, alias, None)
 }
 
+/// Whether `expr` reads anything off the record a WHERE filters (a field
+/// of it, its alias), however deep.
+fn reads_record(expr: &Expression, alias: Option<&str>, landing: Option<&PositionSchema>) -> bool {
+    is_record_field(expr, alias, landing)
+        || matches!(expr, Expression::AliasRef { name } if alias == Some(name.as_str()))
+        || crate::families::values::sub_expressions(expr).into_iter().any(|e| reads_record(e, alias, landing))
+}
+
 /// `spell`, a field's membership test written by what the field holds in
 /// `landing`: `List.includes(xs, v)` for a list, `Text.includes(t, v)`
 /// otherwise. With no landing to read, a field is taken to hold a list,
 /// as list membership is what reaches a module as `contains` most.
 pub fn spell_on(expr: &Expression, alias: Option<&str>, landing: Option<&PositionSchema>) -> String {
-    let spell = |e: &Expression, alias: Option<&str>| spell_on(e, alias, landing);
+    spell_among(expr, alias, landing, &|_| None)
+}
+
+/// `spell_on`, a field read off an earlier hop's record (`b.Tags`) typed
+/// by `earlier`, the record type the hop of that alias lands on. A list
+/// side whose type is not known (a field of a record no landing names, a
+/// variable) is written `List.includes`, as `spell_on` takes it: this text
+/// is shown, never written into a program (a rewrite writes only its own
+/// fields' tests, against a known landing).
+pub fn spell_among<'s>(expr: &Expression, alias: Option<&str>, landing: Option<&'s PositionSchema>, earlier: &dyn Fn(&str) -> Option<&'s PositionSchema>) -> String {
+    let spell = |e: &Expression, alias: Option<&str>| spell_among(e, alias, landing, earlier);
     let operand = |e: &Expression| match e {
         Expression::Logical { .. } => format!("({})", spell(e, alias)),
         _ => spell(e, alias),
@@ -462,22 +480,28 @@ pub fn spell_on(expr: &Expression, alias: Option<&str>, landing: Option<&Positio
             format!("{} WITHIN {duration}", operand(left))
         }
         Expression::Compare { op: FilterOperator::Contains, left, right } => {
+            let held = |on: Option<&'s PositionSchema>, field: &str| on.and_then(|on| on.properties.get(field)).is_none_or(holds_a_list);
             let holds_list = match &**left {
-                Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => {
-                    landing.and_then(|landing| landing.properties.get(property_type_id)).is_none_or(holds_a_list)
-                }
-                // Only text, written, holds text; any other list side (one
-                // written, one read off another record) is taken to be a list.
+                Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => held(landing, property_type_id),
+                Expression::Traverse { alias_root: Some(root), steps, expression, .. } if steps.is_empty() => match &**expression {
+                    Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => {
+                        held(if alias == Some(root.as_str()) { landing } else { earlier(root) }, property_type_id)
+                    }
+                    _ => true,
+                },
+                // Only text, written, holds text; any other list side (a
+                // list written, a variable) is taken to be a list.
                 Expression::Static { .. } | Expression::Concat { .. } => false,
                 _ => true,
             };
             let callee = if holds_list { "List.includes" } else { "Text.includes" };
             format!("{callee}({}, {})", spell(left, alias), spell(right, alias))
         }
-        // `IN` keeps one shape, a field of the record against a list; any
-        // other is written as the call (`List.includes(x.Tags, x.Name)`, which
-        // the lowering leaves `in` when the value reads the record too).
-        Expression::Compare { op: FilterOperator::In, left, right } if !is_record_field(left, alias, landing) => {
+        // `IN` keeps one shape, a field of the record against a list that
+        // reads nothing off the record (the parser's rule); any other is
+        // written as the call (`List.includes(x.Tags, x.Name)`, which the
+        // lowering leaves `in` when the value reads the record too).
+        Expression::Compare { op: FilterOperator::In, left, right } if !is_record_field(left, alias, landing) || reads_record(right, alias, landing) => {
             format!("List.includes({}, {})", spell(right, alias), spell(left, alias))
         }
         Expression::Compare { op, left, right } => {

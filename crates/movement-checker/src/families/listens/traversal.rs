@@ -450,7 +450,7 @@ impl Checker<'_> {
                 Judging::Resolved => HopJudged::Resolved,
                 Judging::None => HopJudged::None,
                 Judging::Unwatchable => {
-                    self.report_unwatchable(module, hop, &hops[i + 1..], instance, path);
+                    self.report_unwatchable(module, (&hops[..=i], &hops[i + 1..]), instance, path);
                     unwatchable = true;
                     HopJudged::None
                 }
@@ -501,8 +501,10 @@ impl Checker<'_> {
     /// MOV_LISTEN_UNWATCHABLE: `hop`'s filter is neither carried by what
     /// arrives on the last edge nor cheap to re-check by listing. The way
     /// out is a wait, in a run, on one record `hop` lands on.
-    fn report_unwatchable(&mut self, module: &str, hop: &Hop, below: &[Hop], instance: &Instance, path: &PathHead) {
+    fn report_unwatchable(&mut self, module: &str, (above, below): (&[Hop], &[Hop]), instance: &Instance, path: &PathHead) {
+        let Some((hop, earlier)) = above.split_last() else { return };
         let Some(filter) = hop.step.expression_filter.as_deref() else { return };
+        let landed_at = |alias: &str| earlier.iter().find(|h| h.step.alias.as_deref() == Some(alias)).and_then(|h| instance.schema.positions.get(h.to));
         let Some(last) = below.last() else { return };
         let position = crate::types::position::display_name_of(instance, hop.to);
         let alias = hop.step.alias.clone().unwrap_or_else(|| position.chars().next().map_or("x".to_string(), |c| c.to_lowercase().to_string()));
@@ -510,7 +512,7 @@ impl Checker<'_> {
         let message = format!(
             "this listen filters '-[:{}]->' with `{}`, but {module}'s arrivals on '-[:{}]->' don't carry the {position} they are under, and listing every {position} to re-check it isn't cheap — filter on what arrives, or wait on one record in a run: `await {}{rest}-[:{}]->`",
             hop.step.edge_type_id,
-            crate::families::filter_split::spell_on(filter, hop.step.alias.as_deref(), instance.schema.positions.get(hop.to)),
+            crate::families::filter_split::spell_among(filter, hop.step.alias.as_deref(), instance.schema.positions.get(hop.to), &landed_at),
             last.step.edge_type_id,
             spell_name(&alias),
             spell_name(&last.step.edge_type_id)

@@ -17,7 +17,7 @@
 //! A listen is a traversal (Task 5 gives it its statement): until then a
 //! wait on the path checks its hop the same way, so `check_listen` waits.
 
-use movement_checker::families::filter_split::{EdgeView, Split, spell, spell_on, split_where};
+use movement_checker::families::filter_split::{EdgeView, Split, spell, spell_among, spell_on, split_where};
 use movement_checker::{CheckOptions, Diagnostic};
 use movement_parser::catalog::types::{CatalogSnapshot, PositionSchema};
 use movement_parser::lowering::expression::{Expression, TraversalStep};
@@ -123,6 +123,32 @@ fn spelled(conjuncts: &[Expression]) -> Vec<String> {
     let catalog = CatalogSnapshot::load(CATALOG).unwrap();
     let target = &catalog.adapters["gmail"].schemas[""].positions["Message"];
     conjuncts.iter().map(|c| spell_on(c, Some("m"), Some(target))).collect()
+}
+
+/// The split's printer writes `IN` only in the shape the parser keeps it
+/// (a field of the record against a list that reads nothing off it), and a
+/// membership test of a field read off an earlier hop's record by that
+/// field's type, as the hop of that alias lands it.
+#[test]
+fn the_printer_keeps_in_as_the_parser_does_and_types_an_earlier_hops_field() {
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let target: &PositionSchema = &catalog.adapters["gmail"].schemas[""].positions["Message"];
+    let where_of = |filter: &str| {
+        let walk = movement_checker::slots::expression_of_text(&format!("gmail-[m:Messages WHERE {filter}]->")).unwrap();
+        let Expression::Traverse { steps, .. } = walk else { panic!("a walk") };
+        let TraversalStep::Edge(step) = &steps[0] else { panic!("an edge step") };
+        step.expression_filter.as_deref().unwrap().clone()
+    };
+    let earlier = |alias: &str| (alias == "o").then_some(target);
+    let printed = |filter: &str| spell_among(&where_of(filter), Some("m"), Some(target), &earlier);
+    assert_eq!(printed("m.Subject IN m.Tags"), "List.includes(m.Tags, m.Subject)");
+    assert_eq!(printed("m.Subject IN [\"a\", \"b\"]"), "m.Subject IN [\"a\", \"b\"]");
+    assert_eq!(printed("Text.includes(o.Subject, \"a\")"), "Text.includes(o.Subject, \"a\")");
+    assert_eq!(printed("List.includes(o.Tags, \"a\")"), "List.includes(o.Tags, \"a\")");
+    for printed in [printed("m.Subject IN m.Tags"), printed("Text.includes(o.Subject, \"a\")")] {
+        let found = check(&format!("  o = only(gmail-[:Messages]->)\n  xs = gmail-[m:Messages WHERE {printed} AND m.Query == \"q\"]->\n  return count(xs)\n"));
+        assert!(!found.iter().any(|d| d.starts_with("MOV_V5_SPELLING") || d.starts_with("MOV_BUILTIN_ARG_TYPE")), "{printed}: {found:#?}");
+    }
 }
 
 #[test]
