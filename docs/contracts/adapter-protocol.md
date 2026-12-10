@@ -251,7 +251,7 @@ The manifest file registers your server with a team:
   where a settings value is spelled otherwise on the field). The comparison is
   `eq`, `neq`, `in`, `contains` (a member of a list field; several values are an OR
   of them, `labels: ["INBOX", "SPAM"]` becoming
-  `m.Labels CONTAINS "INBOX" OR m.Labels CONTAINS "SPAM"`) or `type`. The upgrade turns
+  `List.includes(m.Labels, "INBOX") OR List.includes(m.Labels, "SPAM")`) or `type`. The upgrade turns
   that listen into `listen to gh-[n:Notifications WHERE n.Reason IN ["mention"]]->`.
   A module whose records hold their row before and after a change says
   `fieldChange`: the hop, the two settings keys that name a field and the value
@@ -283,7 +283,7 @@ The manifest file registers your server with a team:
   edge), and nor has one naming an event `byEvent` does not beside one it
   does. Events of one edge whose mappings differ only by keys one compares
   besides take the mapping that compares least (Slack's `message` with
-  `app_mention`: a mention is a message). Several values of a `contains` key become an OR of `CONTAINS`: the
+  `app_mention`: a mention is a message). Several values of a `contains` key become an OR of `List.includes` tests: the
   rewrite is safe only when the field declares `containsAny`. A rewrite is offered only when every literal it writes is one the field's
   owned scalar takes. A `values` entry of `null` says that value narrowed
   nothing, so the key compares nothing (GitHub's
@@ -445,7 +445,7 @@ reads every declaration from it, the listen declarations included.
   `changedIn.unchangedValues` (optional, a list of strings) names the values
   that mean what they always did (gmail's own labels, `INBOX`, `UNREAD`, …):
   a comparison of the field with literals that are all among them
-  (`==`, `!=`, `CONTAINS`, `IN`) is not warned, and the checker only compares
+  (`==`, `!=`, `List.includes`, `IN`) is not warned, and the checker only compares
   the literal with the list. The pin stays until the author has checked each read and confirmed the
   upgrade (`--all`). A field with any other `kind` is silently dropped, and the
   type's position is then left open: automations may read any field name
@@ -1582,7 +1582,7 @@ interval is the edge's own (below).
   the edge that you take (an expression, as a hop's `where` hint is: a field
   your declaration gives `filterOperators`, on an edge whose `capability` says
   `filter: "native"`); absent when you take none of it. An OR of `==` on one
-  field reaches you when the field declares `in`, and an OR of `CONTAINS` on
+  field reaches you when the field declares `in`, and an OR of `List.includes` on
   one field (a record containing any of the values) when it declares
   `containsAny`; module-kit's `takenComparisons` reads them as `in` and
   `containsAny`. `scope` is the id of

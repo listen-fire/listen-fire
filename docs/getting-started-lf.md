@@ -59,7 +59,7 @@ listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1"]-> fire digest {
 
 `listen-fire run hello` runs the first. The second runs every Monday at 09:00 UTC while `listen-fire serve` or `listen-fire drain` is running (section 6).
 
-Some systems send no webhooks: Granola, Evertrace, Dealroom and GitHub's notifications. listen-fire polls them, asking for new records on a timer, and you listen to them the same way: `listen to granola-[n:Meetings WHERE n.Folders CONTAINS "deals"]-> fire summarise`.
+Some systems send no webhooks: Granola, Evertrace, Dealroom and GitHub's notifications. listen-fire polls them, asking for new records on a timer, and you listen to them the same way: `listen to granola-[n:Meetings WHERE List.includes(n.Folders, "deals")]-> fire summarise`.
 
 Run `listen-fire check` after every edit. It lists each mistake with its file and line. Fix them before you run.
 

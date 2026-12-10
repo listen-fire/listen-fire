@@ -73,7 +73,7 @@ interface FieldChange {
 interface KeyBecomes {
   hop: number;                                    // the index into `path` of the hop it narrows
   field?: string;                                 // the field it compares; absent for `type`
-  op: 'eq' | 'neq' | 'in' | 'contains' | 'type';  // `field == value`, `field != value`, `field IN [values]`, `field CONTAINS value` (several: an OR of them), or the landing's declared type (`payload: <T>`)
+  op: 'eq' | 'neq' | 'in' | 'contains' | 'type';  // `field == value`, `field != value`, `field IN [values]`, `List.includes(field, value)` (several: an OR of them), or the landing's declared type (`payload: <T>`)
   values?: Record<string, string | boolean | null>; // a settings value's spelling as a field value (`"record.created"` → `"created"`; `true` and `false` by theirs); null: the value narrowed nothing, so the key compares nothing
   absent?: string | string[];                     // what a listen that left the key out meant (`""`: the box itself); its rewrite compares it
   absentField?: string;                           // the field `absent` is compared on, when not the key's own (gmail's `labels` left out of a label listen: `Label Type == "user"`)

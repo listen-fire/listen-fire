@@ -244,7 +244,7 @@ search: where filter condition match records query contains in and or not search
 pdfs = m-[a:Attachments WHERE a.`Content Type` == "application/pdf" AND a.Size < 5000000]->
 ```
 
-Inside the brackets a test reads like SQL: `AND`, `OR`, `NOT`, `CONTAINS`, `IN`.
+Inside the brackets a test reads like SQL: `AND`, `OR`, `NOT`, `IN`.
 
 ### match-ignoring-case
 
@@ -354,7 +354,7 @@ search: count how many number of total records length size tally exists any has 
 
 ```body
 n    = count(m-[:Attachments]->)
-pdfs = exists(m-[a:Attachments WHERE a.Name CONTAINS ".pdf"]->)
+pdfs = exists(m-[a:Attachments WHERE Text.includes(a.Name, ".pdf")]->)
 ```
 
 ### group-and-count
