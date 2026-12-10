@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn a_date_from_of_text_is_rewritten_unasked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, usize); 10] = [
+        let cases: [(&str, &str, usize); 9] = [
             ("Date.from(t)", "DateTime.toDate(DateTime.parse(t))", 1),
             ("DATE(t)", "DateTime.toDate(DateTime.parse(t))", 1),
             ("date.from(t)", "DateTime.toDate(DateTime.parse(t))", 1),
@@ -860,7 +860,6 @@ mod tests {
             ("datetime.from(t)", "DateTime.parse(t)", 1),
             ("Number.parse(t)", "Number.parse(t)", 0),
             ("NUMBER(t)", "Number.parse(t)", 1),
-            ("TONUMBER(t)", "Number.parse(t)", 1),
         ];
         for (written, rewritten, passes) in cases {
             let source = as_text(&format!("  s = {written}\n  return s"));
@@ -1045,6 +1044,28 @@ mod tests {
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
+    /// `TONUMBER` is not a respelling of `Number.parse`: it read an absent
+    /// value as 0 and the text "Infinity" as an infinity
+    /// (`embed::parsed_answers`), so plain `upgrade` leaves it and holds the
+    /// pin, and `--all` writes `Number.parse`.
+    #[test]
+    fn tonumber_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = TONUMBER(t)\n  return s");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            left,
+            ["the retired spelling `TONUMBER` is written `Number.parse`; the old call read an absent value as 0, and the text \"Infinity\" as an infinity, where `Number.parse` answers absent for both, so `listen-fire upgrade --all` applies it"]
+        );
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, as_text("  s = Number.parse(t)\n  return s"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", asked.remaining.len(), asked.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
     /// `TONUMBER` is `Number.parse` of text: a number is the value itself
     /// (asked), and a boolean or a date never was a number.
     #[test]
@@ -1052,8 +1073,8 @@ mod tests {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = as_text("  s = TONUMBER(n)\n  return s");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        assert_eq!(upgraded.source, as_text("  s = Number.parse(n)\n  return s"));
-        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        assert_eq!(upgraded.source, source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{:?}", upgraded.remaining);
         let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, as_text("  s = n\n  return s"));
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
@@ -1062,8 +1083,10 @@ mod tests {
             let source = as_text(&format!("  s = {written}\n  return s"));
             for all in [false, true] {
                 let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
-                assert_eq!(upgraded.source, as_text(&format!("  s = {}\n  return s", written.replace("TONUMBER", "Number.parse"))), "{written}, all: {all}");
-                assert_eq!(upgraded.remaining.len(), 1, "{written}, all: {all}");
+                let want = if all { written.replace("TONUMBER", "Number.parse") } else { written.to_string() };
+                assert_eq!(upgraded.source, as_text(&format!("  s = {want}\n  return s")), "{written}, all: {all}");
+                // Unasked, the spelling waits beside the refusal of the type.
+                assert_eq!(upgraded.remaining.len(), if all { 1 } else { 2 }, "{written}, all: {all}");
                 assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
             }
         }

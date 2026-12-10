@@ -184,3 +184,22 @@ fn arithmetic_past_the_largest_number_can_make_a_number_that_is_not_one() {
         assert!(matches!(answer(made, &Json::Null), Js::Number(n) if n.is_nan()), "{made}");
     }
 }
+
+/// `TONUMBER` is not a rename of `Number.parse`: it read an absent value as
+/// 0, and an infinite text as an infinity, where `Number.parse` answers
+/// absent for both. The rewrite is made only with `--all`.
+#[test]
+fn tonumber_and_number_parse_answer_alike_except_for_an_absent_value_and_an_infinity() {
+    let number = |n: f64| format!("{:?}", Js::Number(n));
+    let cases = [
+        (Json::Null, number(0.0), "Null".to_string()),
+        (json!(""), "Null".to_string(), "Null".to_string()),
+        (json!("12"), number(12.0), number(12.0)),
+        (json!("abc"), "Null".to_string(), "Null".to_string()),
+        (json!("Infinity"), number(f64::INFINITY), "Null".to_string()),
+    ];
+    for (x, old, new) in cases {
+        let (got_old, got_new) = (format!("{:?}", answer("TONUMBER(x)", &x)), format!("{:?}", answer("Number.parse(x)", &x)));
+        assert_eq!((got_old, got_new), (old, new), "{x}");
+    }
+}

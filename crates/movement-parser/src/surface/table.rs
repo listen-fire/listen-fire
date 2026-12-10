@@ -70,33 +70,44 @@ pub struct Spelling {
     /// tree it reads into (`ai`, removed in 0.17), which is where the
     /// refusal is said once: the parser reads it and says nothing.
     pub removed: bool,
+    /// Where the old call answered otherwise for a value the rename's
+    /// function takes, what it did (one clause): the rename is made only
+    /// when asked (`--all`). Never read by the parser, which reads both
+    /// names into one tree.
+    #[serde(skip)]
+    pub did: Option<&'static str>,
 }
 
 const fn row(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: false, removed: false }
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: false, removed: false, did: None }
 }
 
 const fn old(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: false, removed: false }
+    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: false, removed: false, did: None }
+}
+
+/// An old name whose rename is not a respelling: see `Spelling::did`.
+const fn old_asked(canonical: &'static str, current: &'static str, shape: Shape, did: &'static str) -> Spelling {
+    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: false, removed: false, did: Some(did) }
 }
 
 const fn new(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: true, retired: false, removed: false }
+    Spelling { canonical, current, shape, old_only: false, new_only: true, retired: false, removed: false, did: None }
 }
 
 const fn retired(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true, removed: false }
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true, removed: false, did: None }
 }
 
 /// A second tree name of a retired spelling (`SORTBY`, `sort` by a
 /// function key): refused as the spelling it names is.
 const fn old_retired(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: true, removed: false }
+    Spelling { canonical, current, shape, old_only: true, new_only: false, retired: true, removed: false, did: None }
 }
 
 /// A built-in removed with no successor (`Spelling::removed`).
 const fn removed(canonical: &'static str, current: &'static str, shape: Shape) -> Spelling {
-    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true, removed: true }
+    Spelling { canonical, current, shape, old_only: false, new_only: false, retired: true, removed: true, did: None }
 }
 
 /// What a retired spelling's refusal says where the checker cannot say more
@@ -741,7 +752,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("FLOOR", "Number.floor", Same),
     row("CEIL", "Number.ceil", Same),
     row("NUMBER", "Number.parse", Same),
-    old("TONUMBER", "Number.parse", Same),
+    old_asked("TONUMBER", "Number.parse", Same, "read an absent value as 0, and the text \"Infinity\" as an infinity, where `Number.parse` answers absent for both"),
     row("NUMBER.FORMAT", "Number.format", Same),
     row("NUMBER.SUM", "Number.sum", Same),
     row("NUMBER.AVERAGE", "Number.average", Same),

@@ -624,7 +624,10 @@ impl<'s> Canon<'s> {
         let a = |i: usize| self.arg_text(args, i);
         let rename = Edit { at: callee_at, text: row.current.to_string() };
         let (message, edit) = match row.shape {
-            Shape::Same | Shape::Contains | Shape::ListIncludes => (format!("the retired spelling `{written}` is written `{}`", row.current), Some(rename)),
+            Shape::Same | Shape::Contains | Shape::ListIncludes => {
+                let asked = row.did.map(|did| format!("; the old call {did}, so `listen-fire upgrade --all` applies it")).unwrap_or_default();
+                (format!("the retired spelling `{written}` is written `{}`{asked}", row.current), Some(rename))
+            }
             Shape::SettingsLast if args.len() == 3 => {
                 (format!("`{written}` is written `{}`, its settings last", row.current), Some(Edit { at, text: format!("{}({}, {}, {})", row.current, a(0), a(2), a(1)) }))
             }
@@ -680,7 +683,7 @@ impl<'s> Canon<'s> {
         let safe = match row.shape {
             Shape::NullTest => false,
             Shape::ExistsWalk => args.first().is_some_and(|arg| is_walk(&arg.value)),
-            _ => true,
+            _ => row.did.is_none(),
         };
         self.findings.push(Finding { code: SPELLING_CODE, message, at, edits: edit.map(|e| vec![e]), unless_bound: None, safe, unsafe_if_bound: Vec::new() });
     }
