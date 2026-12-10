@@ -312,6 +312,6 @@ With `--ephemeral`, a command's runs and receipts are gone when it exits.
 
 ## 7. Upgrade a project
 
-`engine:` in `lf.yaml` is the language version your programs are written for, such as `0.16.0`. listen-fire runs any project pinned to its own minor version: listen-fire 0.16.5 runs `0.16.x`. It refuses a newer pin, telling you to upgrade listen-fire, and an older one, telling you to run `listen-fire upgrade`.
+`engine:` in `lf.yaml` is the language version your programs are written for, such as `0.17.0`. listen-fire runs any project pinned to its own minor version: listen-fire 0.17.0 runs `0.17.x`. It refuses a newer pin, telling you to upgrade listen-fire, and an older one, telling you to run `listen-fire upgrade`.
 
 `listen-fire upgrade --check` prints what would change. `listen-fire upgrade` rewrites your programs in the current language and moves `engine:` to it.
