@@ -13,7 +13,7 @@ fn catalog() -> Catalog {
     let json = json!({
         "adapters": { "world": { "constructionArgs": [], "canFire": true, "schemas": { "": {
             "positions": {
-                "Monster": { "properties": { "Name": "text", "Flag": "boolean" }, "edges": { "Lair": { "target": "Note" } } },
+                "Monster": { "properties": { "Name": "text", "Flag": "boolean" }, "edges": { "Lair": { "target": "Note" }, "Home": { "target": "Note", "holds": "oneOrZero" } } },
                 "Note": { "properties": { "Title": "text" }, "edges": { "Team": { "target": "Note" } } }
             },
             "collections": { "notes": { "target": "Note" }, "Monster": { "target": "Monster", "readable": false, "listenable": true, "delivery": "connection" } },
@@ -131,24 +131,26 @@ fn a_walk_read_is_absent_one_value_or_many() {
 }
 
 /// What each form of a walk read writes as a part of a text, for no record,
-/// one and two. The read written in place is refused by the run's own
-/// check (MOV_TEXT_PART_LIST), as is the field read off a name bound to the
-/// walk; the same reads as the arm of a condition write what the part
-/// wrote: nothing, the one value, both joined by a comma.
+/// one and two. The read is a list, so the run's own check refuses it as a
+/// part (MOV_TEXT_PART_LIST) in place, off a name bound to the walk, as the
+/// arm of a condition, and under a fallback, written in place or bound to a
+/// name. (Before task E2 typed the read as a list, the arm and the
+/// fallbacks checked clean and wrote nothing or the fallback, the one
+/// value, and both joined by a comma.)
 #[test]
 fn a_walk_read_written_into_text_in_each_form() {
-    refused_by_the_check("", "\"${monster-[:Lair]->.Title}\"", "MOV_TEXT_PART_LIST");
-    assert_eq!(over("", "\"${monster.Flag ? monster-[:Lair]->.Title : \"-\"}\""), texts(["", "A", "A,B"]));
-    // Off a name bound to the walk: refused as in place, and as an arm of a
-    // condition written as it wrote.
-    refused_by_the_check("  lair = monster-[:Lair]->\n", "\"${lair.Title}\"", "MOV_TEXT_PART_LIST");
-    assert_eq!(over("  lair = monster-[:Lair]->\n", "\"${monster.Flag ? lair.Title : \"-\"}\""), texts(["", "A", "A,B"]));
-    // A fallback: written where the walk lands on nothing, as a part and
-    // through a name.
-    assert_eq!(over("", "\"${coalesce(monster-[:Lair]->.Title, \"unknown\")}\""), texts(["unknown", "A", "A,B"]));
-    assert_eq!(over("", "\"${monster-[:Lair]->.Title ?? \"x\"}\""), texts(["x", "A", "A,B"]));
-    assert_eq!(over("  c = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", "\"${c}\""), texts(["unknown", "A", "A,B"]));
-    assert_eq!(over("  c = monster-[:Lair]->.Title ?? \"x\"\n", "\"${c}\""), texts(["x", "A", "A,B"]));
+    for (lines, part) in [
+        ("", "monster-[:Lair]->.Title"),
+        ("", "monster.Flag ? monster-[:Lair]->.Title : \"-\""),
+        ("  lair = monster-[:Lair]->\n", "lair.Title"),
+        ("  lair = monster-[:Lair]->\n", "monster.Flag ? lair.Title : \"-\""),
+        ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")"),
+        ("", "monster-[:Lair]->.Title ?? \"x\""),
+        ("  c = coalesce(monster-[:Lair]->.Title, \"unknown\")\n", "c"),
+        ("  c = monster-[:Lair]->.Title ?? \"x\"\n", "c"),
+    ] {
+        refused_by_the_check(lines, &format!("\"${{{part}}}\""), "MOV_TEXT_PART_LIST");
+    }
     // One record read off the walk: the run fails where there are two.
     let [none, one, two] = over("", "\"${only(monster-[:Lair]->)?.Title}\"");
     assert_eq!((none, one), (text(""), text("A")));
@@ -157,39 +159,64 @@ fn a_walk_read_written_into_text_in_each_form() {
     // the first.
     refused_by_the_check("", "\"${first(monster-[:Lair]->.Title)}\"", "MOV_FOLD_NEEDS_ORDER");
     assert_eq!(over("", "\"${first(monster-[n:Lair ORDER BY n.Title DESC]->.Title)}\""), texts(["", "A", "B"]));
-    // A name bound to the read: joined, it writes what the read wrote.
-    assert_eq!(over("  names = monster-[:Lair]->.Title\n", "\"${Text.join(names, \",\")}\""), texts(["", "A", "A,B"]));
+    // A name bound to the read: joined, it writes what the read wrote. In no
+    // particular order the join is refused through the name, as in place.
+    refused_by_the_check("  names = monster-[:Lair]->.Title\n", "\"${Text.join(names, \",\")}\"", "MOV_FOLD_NEEDS_ORDER");
+    assert_eq!(over("  names = monster-[n:Lair ORDER BY n.Title]->.Title\n", "\"${Text.join(names, \",\")}\""), texts(["", "A", "A,B"]));
 }
 
 /// The fix `listen-fire upgrade --all` makes of a walk read in no particular
 /// order written as a part (`only(walk)?.Field`; `only(lair)?.Field` for a
 /// name bound to the walk, `only(names)` for one bound to the read): where the walk lands on no record or one, it
 /// writes what the part wrote; where it lands on two, the part wrote both
-/// and the run now fails. The old part is refused by the run's check, so
-/// what it wrote is read through a condition with it as an arm.
+/// and the run now fails. The old part, and the condition with it as an arm
+/// that this test read it through before, are refused by the run's check
+/// now, so what it wrote is the one measured that way under 0.16.
 #[test]
 fn the_read_off_one_record_writes_what_the_part_wrote_for_none_and_one() {
-    for (lines, old, new, failed) in [
+    for (lines, _old, new, failed) in [
         ("", "monster-[:Lair]->.Title", "only(monster-[:Lair]->)?.Title", "ONLY(only(monster-[:Lair]->)) says there is exactly one, and there are 2. Narrow it until there is."),
         ("  lair = monster-[:Lair]->\n", "lair.Title", "only(lair)?.Title", "ONLY(lair) says there is exactly one, and there are 2. Narrow it until there is, or fold with something that takes many."),
         ("  names = monster-[:Lair]->.Title\n", "names", "only(names)", "ONLY(names) says there is exactly one, and there are 2. Narrow it until there is, or fold with something that takes many."),
     ] {
-        let [none, one, two] = over(lines, &format!("\"Lair: ${{monster.Flag ? {old} : \"-\"}}\""));
         let [fixed_none, fixed_one, fixed_two] = over(lines, &format!("\"Lair: ${{{new}}}\""));
-        assert_eq!((&none, &one, &two), (&text("Lair: "), &text("Lair: A"), &text("Lair: A,B")), "{old}");
-        assert_eq!((fixed_none, fixed_one), (none, one), "{new}");
+        assert_eq!((fixed_none, fixed_one), (text("Lair: "), text("Lair: A")), "{new}");
         assert_eq!(fixed_two, Err(failed.to_string()), "{new}");
     }
 }
 
 /// What a run holds for a walk read in the single value places the other
 /// tests do not cover, for no record, one and two: a comparison, and the
-/// argument of a text function. Neither gives an empty list for none; two
-/// compare as one value equal to neither, and are lowered as the text
-/// "a,b".
+/// argument of a text function. A comparison gives no empty list for none,
+/// and two compare as one value equal to neither (task E3 makes the read a
+/// list). A text function is refused by the run's check now that the read
+/// is typed as a list; before, it lowered two as the text "a,b".
 #[test]
 fn a_walk_read_compared_and_given_to_a_text_function() {
     assert_eq!(over("", "monster-[:Lair]->.Title == \"A\" ? \"yes\" : \"no\""), texts(["no", "yes", "no"]));
     assert_eq!(over("", "monster-[:Lair]->.Title == null ? \"none\" : \"some\""), texts(["none", "some", "some"]));
-    assert_eq!(over("", "Text.lower(monster-[:Lair]->.Title)"), [Ok(Data::Null), text("a"), text("a,b")]);
+    refused_by_the_check("", "Text.lower(monster-[:Lair]->.Title)", "MOV_BUILTIN_ARG_TYPE");
+}
+
+/// `map` over a walk read for a field, which the checker takes now that the
+/// read is typed as the list it is: a run holds no list for it over none or
+/// one record, so `map` fails there today. Task E3 makes the read a list
+/// (empty for none), and this pin then changes.
+#[test]
+fn a_walk_read_mapped() {
+    let ran = over("", "Text.join(map(monster-[n:Lair ORDER BY n.Title]->.Title, (x) => Text.upper(x)), \",\")");
+    assert!(matches!(&ran[0], Err(e) if e.contains("got nothing")), "{ran:?}");
+    assert!(matches!(&ran[1], Err(e) if e.contains("got string")), "{ran:?}");
+    assert_eq!(ran[2], text("A,B"));
+}
+
+/// `?.` after a walk over an edge that holds one record or none parses,
+/// checks and runs: absent for none (so the fallback), the field for one.
+/// For two the run today writes both, as `.` over many did (task E3 fails
+/// the run there).
+#[test]
+fn an_optional_read_after_a_walk_runs() {
+    assert_eq!(over("", "monster-[:Home]->?.Title ?? \"none\""), [text("none"), text("A"), text("A, B")]);
+    let [none, one, _] = over("", "\"${monster-[:Home]->?.Title}\"");
+    assert_eq!((none, one), (text(""), text("A")));
 }
