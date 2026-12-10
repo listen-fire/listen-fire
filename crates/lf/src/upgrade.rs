@@ -1464,7 +1464,7 @@ mod tests {
             let upgraded = upgrade_source(source, &catalog, all, "0.16.5");
             assert_eq!(upgraded.source, source, "all: {all}");
             let left: Vec<(&str, &str)> = upgraded.remaining.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect();
-            assert_eq!(left, [("MOV_JSON_OPAQUE", "json is a structured value and nothing describes its shape, so it can't be handed to TOSTRING — pass it through unchanged into a json field instead")], "all: {all}");
+            assert_eq!(left, [("MOV_JSON_OPAQUE", "json is a structured value and nothing describes its shape, so it can't be handed to Text.from — pass it through unchanged into a json field instead")], "all: {all}");
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "all: {all}");
         }
     }
