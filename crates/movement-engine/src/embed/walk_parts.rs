@@ -160,3 +160,23 @@ fn a_walk_read_written_into_text_in_each_form() {
     // A name bound to the read: joined, it writes what the read wrote.
     assert_eq!(over("  names = monster-[:Lair]->.Title\n", "\"${Text.join(names, \",\")}\""), texts(["", "A", "A,B"]));
 }
+
+/// The fix `listen-fire upgrade --all` makes of a walk read in no particular
+/// order written as a part (`only(walk)?.Field`, `only(lair)?.Field` for a
+/// name bound to the walk): where the walk lands on no record or one, it
+/// writes what the part wrote; where it lands on two, the part wrote both
+/// and the run now fails. The old part is refused by the run's check, so
+/// what it wrote is read through a condition with it as an arm.
+#[test]
+fn the_read_off_one_record_writes_what_the_part_wrote_for_none_and_one() {
+    for (lines, old, new, failed) in [
+        ("", "monster-[:Lair]->.Title", "only(monster-[:Lair]->)?.Title", "ONLY(only(monster-[:Lair]->)) says there is exactly one, and there are 2. Narrow it until there is."),
+        ("  lair = monster-[:Lair]->\n", "lair.Title", "only(lair)?.Title", "ONLY(lair) says there is exactly one, and there are 2. Narrow it until there is, or fold with something that takes many."),
+    ] {
+        let [none, one, two] = over(lines, &format!("\"Lair: ${{monster.Flag ? {old} : \"-\"}}\""));
+        let [fixed_none, fixed_one, fixed_two] = over(lines, &format!("\"Lair: ${{{new}}}\""));
+        assert_eq!((&none, &one, &two), (&text("Lair: "), &text("Lair: A"), &text("Lair: A,B")), "{old}");
+        assert_eq!((fixed_none, fixed_one), (none, one), "{new}");
+        assert_eq!(fixed_two, Err(failed.to_string()), "{new}");
+    }
+}

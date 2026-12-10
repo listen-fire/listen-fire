@@ -97,12 +97,12 @@ fn refused(body: &str) -> Diagnostic {
 #[test]
 fn a_field_read_off_a_name_bound_to_a_walk_is_refused_as_the_walk_read_is() {
     let d = refused("  lair = monster-[:Lair]->\n  s = \"${lair.Title}\"");
-    assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_TEXT_PART_LIST", in_no_order("only(lair)?.Title").as_str()));
+    assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_TEXT_PART_LIST", in_no_order_fixed("only(lair)?.Title").as_str()));
     let walked = refused("  s = \"${monster-[:Lair]->.Title}\"");
-    assert_eq!(walked.message, in_no_order("only(monster-[:Lair]->)?.Title"));
+    assert_eq!(walked.message, in_no_order_fixed("only(monster-[:Lair]->)?.Title"));
     // Text.concat given it: the same refusal.
     let d = refused("  lair = monster-[:Lair]->\n  s = Text.concat(\"a\", lair.Title)");
-    assert_eq!(d.message, in_no_order("only(lair)?.Title").replace(LEAD, "Text.concat takes text in every argument, and argument 2 is a list"));
+    assert_eq!(d.message, in_no_order_fixed("only(lair)?.Title").replace(LEAD, "Text.concat takes text in every argument, and argument 2 is a list"));
     // Ordered: the join, unasked, as in place.
     let d = refused("  lair = monster-[n:Lair ORDER BY n.Title]->\n  s = \"${lair.Title}\"");
     assert_eq!(d.message, format!("{LEAD}: join it first — `Text.join(lair.Title, \",\")`"));
@@ -132,4 +132,69 @@ fn outside_a_text_part_the_read_off_the_name_is_as_it_was() {
     // A function of a list reads it as the list it is, as it reads the walk
     // read in place: `Text.sort` of it was refused ("this is text").
     assert_eq!(said("  lair = monster-[:Lair]->\n  v = Text.sort(lair.Title)"), vec![]);
+}
+
+/// The message a walk read in no particular order draws where the read off
+/// one record is the fix, which `--all` applies.
+fn in_no_order_fixed(one: &str) -> String {
+    in_no_order(one).replace("which fails the run where there are more;", "which fails the run where there are more, so `listen-fire upgrade --all` applies it;")
+}
+
+/// A walk read in no particular order, written as a part: the fix reads the
+/// field off the one record the walk lands on, two insertions around the
+/// walk (`only(` before it, `)?` after it), never unasked, as it fails the
+/// run where the walk lands on more than one record. The program it makes
+/// checks clean.
+#[test]
+fn a_walk_read_in_no_order_is_read_off_one_record_under_all() {
+    for (body, one, after) in [
+        ("  s = \"${monster-[:Lair]->.Title}\"", "only(monster-[:Lair]->)?.Title", "  s = \"${only(monster-[:Lair]->)?.Title}\""),
+        ("  lair = monster-[:Lair]->\n  s = \"${lair.Title}\"", "only(lair)?.Title", "  lair = monster-[:Lair]->\n  s = \"${only(lair)?.Title}\""),
+        ("  s = \"${monster-[n:Lair WHERE n.Title != \"x\"]->.Title}\"", "only(monster-[n:Lair WHERE n.Title != \"x\"]->)?.Title", "  s = \"${only(monster-[n:Lair WHERE n.Title != \"x\"]->)?.Title}\""),
+        ("  s = \"${monster-[:Lair]->-[:Team]->.Title}\"", "only(monster-[:Lair]->-[:Team]->)?.Title", "  s = \"${only(monster-[:Lair]->-[:Team]->)?.Title}\""),
+        ("  s = \"${monster-[:Lair]->.`Full Name`}\"", "only(monster-[:Lair]->)?.`Full Name`", "  s = \"${only(monster-[:Lair]->)?.`Full Name`}\""),
+        ("  s = \"héllo 🙂 ${monster-[:Lair]->.Title}!\"", "only(monster-[:Lair]->)?.Title", "  s = \"héllo 🙂 ${only(monster-[:Lair]->)?.Title}!\""),
+        ("  s = \"a ${ monster-[:Lair]->.Title } b\"", "only(monster-[:Lair]->)?.Title", "  s = \"a ${ only(monster-[:Lair]->)?.Title } b\""),
+    ] {
+        let d = refused(body);
+        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_TEXT_PART_LIST", in_no_order_fixed(one).as_str()), "{body}");
+        assert!(!is_safe(&d), "{body}");
+        let fixed = applied(&src(body), &d);
+        assert_eq!(fixed, src(after), "{body}");
+        assert_eq!(told_of(&fixed), vec![], "{fixed}");
+    }
+    // Two walk parts in one text: two diagnostics, made in one pass.
+    let source = src("  s = \"${monster-[:Lair]->.Title} and ${monster-[:Lair]->-[:Team]->.Title}\"");
+    let found = told_of(&source);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let mut once = source.clone();
+    for d in found.iter().rev() {
+        once = applied(&once, d);
+    }
+    assert_eq!(once, src("  s = \"${only(monster-[:Lair]->)?.Title} and ${only(monster-[:Lair]->-[:Team]->)?.Title}\""));
+    assert_eq!(told_of(&once), vec![]);
+    // Over CRLF.
+    let source = src("  lair = monster-[:Lair]->\r\n  s = \"Lair: ${lair.Title}\"").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+    let found = told_of(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let fixed = applied(&source, &found[0]);
+    assert!(fixed.contains("  s = \"Lair: ${only(lair)?.Title}\"\r\n"), "{fixed}");
+    assert_eq!(told_of(&fixed), vec![]);
+}
+
+/// `Text.concat` given a walk read in no particular order: the same
+/// refusal, and the same fix where it checks clean.
+#[test]
+fn text_concat_of_a_walk_read_is_the_same_refusal() {
+    for (body, after) in [
+        ("  s = Text.concat(\"a\", monster-[:Lair]->.Title)", "  s = Text.concat(\"a\", only(monster-[:Lair]->)?.Title)"),
+        ("  lair = monster-[:Lair]->\n  s = Text.concat(\"a\", lair.Title, \"b\")", "  lair = monster-[:Lair]->\n  s = Text.concat(\"a\", only(lair)?.Title, \"b\")"),
+    ] {
+        let d = refused(body);
+        assert!(d.message.starts_with("Text.concat takes text in every argument, and argument 2 is a list: it comes back in no particular order: "), "{}", d.message);
+        assert!(!is_safe(&d));
+        let fixed = applied(&src(body), &d);
+        assert_eq!(fixed, src(after));
+        assert_eq!(told_of(&fixed), vec![], "{fixed}");
+    }
 }

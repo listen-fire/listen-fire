@@ -942,12 +942,22 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
             // A walk read for a field that holds one record (an edge to one
             // sender) is read off that record; so is the field read off a
             // name bound to the walk.
+            // The fix is that read, two insertions around the walk; never
+            // unasked, as it fails the run where the walk lands on more.
+            let (only, open, close) = (movement_parser::surface::table::spell("ONLY"), "(", ")?");
             let one = match part.list {
-                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => quotable(object, src).map(|walk| format!("only({walk})?{}", src.text(object.at().end, part.list.at().end))),
+                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => quotable(object, src).map(|walk| {
+                    let read = format!("{only}{open}{walk}{close}{}", src.text(object.at().end, part.list.at().end));
+                    let at = object.at();
+                    (read, TypedFix { at: At { start: at.start, end: at.start }, text: format!("{only}{open}"), also: vec![movement_parser::surface::Edit { at: At { start: at.end, end: at.end }, text: close.to_string() }], safe: false })
+                }),
                 _ => None,
             };
-            let one = one.map(|read| format!("where it holds one record, read the field off that one — `{read}`, which fails the run where there are more; otherwise ")).unwrap_or_default();
-            return refuse(format!("{}: it comes back in no particular order: {one}order it first (`ORDER BY` on the hop it is read from), then join it with `{join}`", part.written.lead("a list")), None);
+            let (one, fix) = match one {
+                Some((read, fix)) => (format!("where it holds one record, read the field off that one — `{read}`, which fails the run where there are more, so `listen-fire upgrade --all` applies it; otherwise "), Some(fix)),
+                None => (String::new(), None),
+            };
+            return refuse(format!("{}: it comes back in no particular order: {one}order it first (`ORDER BY` on the hop it is read from), then join it with `{join}`", part.written.lead("a list")), fix);
         }
         ValueKind::Joined { members, may_be_absent, each_interpolated, .. } => match members.kind {
             MemberKind::Of(_) | MemberKind::Nothing => (members, *may_be_absent),
