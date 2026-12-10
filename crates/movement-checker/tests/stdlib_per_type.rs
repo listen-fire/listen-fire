@@ -464,9 +464,10 @@ fn every_remedy_printed_checks_clean() {
             let messages: Vec<String> = told(&format!("  s = {new}({list})")).into_iter().map(|d| d.message).chain(old.map(|old| refused(&format!("  s = {old}({list})")).message)).collect();
             for message in messages {
                 let remedies = remedies_of(&message);
-                // JSON members are given a type, not converted: no call is printed.
+                // No function reads inside a JSON value: no call is printed,
+                // and nothing promises a construct that would give it a type.
                 if ["jl", "j", "[j]", "[1, j]"].contains(&list) {
-                    assert!(remedies.is_empty() && message.contains("members are JSON values") && message.contains("given a type"), "{message}");
+                    assert!(remedies.is_empty() && message.contains("members are JSON values") && message.contains("no function reads inside a JSON value") && !message.contains("given a type"), "{message}");
                 }
                 // A list of text has no smallest or largest of its own: it
                 // is sorted (`List.min`, `List.max`).
@@ -896,7 +897,7 @@ fn date_and_time_extremes_take_members_that_may_be_absent() {
 /// unknown rather than JSON, and `Number.parse` takes an untyped member.
 #[test]
 fn json_members_are_given_a_type_rather_than_converted() {
-    let json = "this list's members are JSON values: each is a structured value and nothing describes its shape, so they must be given a type before a function can read them";
+    let json = "this list's members are JSON values: each is a structured value and nothing describes its shape, and no function reads inside a JSON value";
     for list in ["jl", "j", "[j]", "[1, j]"] {
         assert_eq!(errors(&format!("  s = Number.sum({list})")), vec![("MOV_BUILTIN_ARG_TYPE", format!("Number.sum takes a list of numbers, and {json}"))], "{list}");
     }
@@ -977,7 +978,7 @@ fn typed_sorts_check_their_type() {
     assert_eq!(errors("  s = Number.sort(rows, (r) => r.Done)"), vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers a boolean".into())]);
     assert_eq!(
         errors("  s = Number.sort(rows, (r) => j)"),
-        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers a JSON value: each is a structured value and nothing describes its shape, so it must be given a type before a sort can rank by it".into())]
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sort ranks the members by what its function answers, and it answers a JSON value: it is a structured value and nothing describes its shape, and no function reads inside a JSON value, so a sort cannot rank by it".into())]
     );
     // A body that only returns is its expression; any other body is not
     // rewritten: the sort that ranks what it answers is named.
@@ -1251,7 +1252,7 @@ fn plain_sorts_are_respelled_by_their_members() {
     // JSON members are given a type, not converted.
     let (fixed, _, message) = respelled("  s = sort(jl)");
     assert_eq!(fixed, None);
-    assert_eq!(message, format!("{replaced}, and this list's members are JSON values: each is a structured value and nothing describes its shape, so they must be given a type before a function can read them"));
+    assert_eq!(message, format!("{replaced}, and this list's members are JSON values: each is a structured value and nothing describes its shape, and no function reads inside a JSON value"));
     // Members no sort ranks by themselves.
     let (fixed, _, message) = respelled("  s = sort(bs)");
     assert_eq!((fixed, message), (None, format!("{replaced}, and this list's members are booleans")));
@@ -1296,7 +1297,7 @@ fn a_keyed_sort_is_respelled_by_what_its_function_answers() {
     assert_eq!(respelled("  ranked = sort(rows, (r) => r.Done)"), (None, false, format!("{replaced}, and it answers a boolean")));
     assert_eq!(
         respelled("  ranked = sort(rows, (r) => j)"),
-        (None, false, format!("{replaced}, and it answers a JSON value: each is a structured value and nothing describes its shape, so it must be given a type before a sort can rank by it"))
+        (None, false, format!("{replaced}, and it answers a JSON value: it is a structured value and nothing describes its shape, and no function reads inside a JSON value, so a sort cannot rank by it"))
     );
     let (fixed, _, message) = respelled("  ranked = sort(rows, (r) => j.x, { order: \"desc\" })");
     assert_eq!(fixed, None);

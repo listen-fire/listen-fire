@@ -239,7 +239,7 @@ pub fn free_param(written: &str, bound: &dyn Fn(&str) -> bool) -> Option<&'stati
 /// printed over it.
 pub fn value_explained(one: &OneValue, value: Option<&str>) -> String {
     match one {
-        OneValue::Json => format!("this is a JSON value: it is {JSON_SHAPELESS}, so it must be given a type before a function can read it"),
+        OneValue::Json => format!("this is a JSON value: it is {JSON_SHAPELESS}, and no function reads inside a JSON value"),
         OneValue::Untyped => {
             let what = "the checker does not know what this value is: read it into its type first, or write";
             match value {
@@ -359,8 +359,8 @@ fn said(members: &Members) -> Option<String> {
         MemberKind::Of(of) => format!("this list's members are {}", of.plural()),
         MemberKind::Other(spelled) => format!("this list's members are {spelled}"),
         // No conversion is offered: `Number.parse` and `Date.parse` refuse a
-        // JSON value, which has to be given a type before any function reads it.
-        MemberKind::Unknown => format!("this list's members are JSON values: each is {JSON_SHAPELESS}, so they must be given a type before a function can read them"),
+        // JSON value, and the language has no deterministic way to give one a type.
+        MemberKind::Unknown => format!("this list's members are JSON values: each is {JSON_SHAPELESS}, and no function reads inside a JSON value"),
         MemberKind::Untyped => "the checker does not know what this list's members are".to_string(),
         MemberKind::Nothing => return None,
     })
@@ -525,7 +525,7 @@ pub fn key_explained(answers: &Members, takes: &[MemberType], written: Option<&W
     let what = match &answers.kind {
         MemberKind::Of(of) => format!("it answers {}", of.one()),
         MemberKind::Other(spelled) => format!("it answers {spelled}"),
-        MemberKind::Unknown => format!("it answers a JSON value: each is {JSON_SHAPELESS}, so it must be given a type before a sort can rank by it"),
+        MemberKind::Unknown => format!("it answers a JSON value: it is {JSON_SHAPELESS}, and no function reads inside a JSON value, so a sort cannot rank by it"),
         MemberKind::Untyped => {
             let what = "the checker does not know what it answers";
             return match (takes, written) {
