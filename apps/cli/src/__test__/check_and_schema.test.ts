@@ -294,6 +294,7 @@ const INTROSPECTIONS: Record<string, unknown> = {
             { fieldId: 'orphan', name: 'Orphan', targetTypeId: 'missing', cardinality: 'one', direction: 'outgoing' },
             { fieldId: '_resources', name: 'Resources', targetTypeId: 'res', cardinality: 'many', direction: 'outgoing' },
             { fieldId: 'old', name: '@old', targetTypeId: 'pp', cardinality: 'one', direction: 'outgoing' },
+            { fieldId: 'lead', name: 'Lead', targetTypeId: 'pp', cardinality: 'one', neverEmpty: true, direction: 'outgoing' },
           ],
           uniquenessConstraints: { any: [{ all: [{ field: 'name' }] }, { all: [{ field: 'people' }] }, { all: [{ field: 'nope' }] }, { all: [] }] },
           supportsFuzzyResolution: ['name', 'secret', 'missing'],
@@ -403,7 +404,7 @@ const INTROSPECTIONS: Record<string, unknown> = {
  *  an output that exercises nothing cannot pass for one. */
 const EXERCISES: Record<string, { members: string[]; notes: number }> = {
   'a wide adapter: kinds, clashes, unions, write unions, discriminated writes': {
-    members: ['listenable', 'cursor', 'identity', 'version', 'unions', 'unionDisplayNames', 'createShapes', 'updateShapes', 'discriminated', 'writeOnlyProperties', 'ambiguousProperties', 'pinnedProperties', 'propertyCapabilities', 'nativeUniqueness', 'fuzzyResolution', 'writeUnion', 'requiredEdges', 'fieldDocs', 'resources', 'polymorphic'],
+    members: ['listenable', 'cursor', 'identity', 'version', 'unions', 'unionDisplayNames', 'createShapes', 'updateShapes', 'discriminated', 'writeOnlyProperties', 'ambiguousProperties', 'pinnedProperties', 'propertyCapabilities', 'nativeUniqueness', 'fuzzyResolution', 'writeUnion', 'requiredEdges', 'fieldDocs', 'resources', 'polymorphic', 'lands'],
     notes: 6,
   },
   'a walked instance: a root descriptor, reached types, a scoped describe': { members: ['capability', 'edgesCarryProperties', 'undescribed'], notes: 1 },
