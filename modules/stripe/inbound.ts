@@ -9,6 +9,8 @@
 // An event of a type this module does not type (a payout, a dispute, …) is
 // answered 200 and runs nothing: the endpoint may be subscribed to more than
 // the program listens for, and a non-2xx answer would only make Stripe retry.
+// So is any signed body this module cannot use, its reason logged; only a
+// body that is not JSON is answered 400.
 
 import type { Arrival, AwaitLanding } from 'engine-contracts';
 import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
@@ -36,22 +38,30 @@ export interface StripeDoorSources {
   log: { warn(message: string): void };
 }
 
-/** An event body as Stripe sends it, or why it is not one. */
-export function eventOf(body: unknown): { ok: true; payload: StripeEventPayload } | { ok: false; ignored: boolean; message: string } {
+/** Why a body makes no change: `unread` when it is not JSON at all (the one
+ *  body answered 400), `routine` for an event type this module does not type
+ *  (the endpoint may be subscribed to more than the program listens for),
+ *  `unexpected` for an event this module types or a JSON body Stripe could
+ *  still have signed (a thin event, a reshaped payload) that it cannot use. */
+export type NoChange = { ok: false; why: 'unread' | 'routine' | 'unexpected'; message: string };
+
+/** An event body as Stripe sends it, or why it makes no change. */
+export function eventOf(body: unknown): { ok: true; payload: StripeEventPayload } | NoChange {
+  if (body === undefined) return { ok: false, why: 'unread', message: 'the body is not JSON' };
   if (!isObject(body) || body['object'] !== 'event' || typeof body['id'] !== 'string' || typeof body['type'] !== 'string') {
-    return { ok: false, ignored: false, message: 'the body is not a Stripe event: a JSON object with "object": "event", an "id" and a "type"' };
+    return { ok: false, why: 'unexpected', message: 'the body is not a Stripe event this module reads: a JSON object with "object": "event", an "id" and a "type"' };
   }
   const type = body['type'];
   if (!isStripeEventType(type)) {
-    return { ok: false, ignored: true, message: `${type} is not an event @lf/stripe types (${STRIPE_EVENT_TYPES.length} invoice, subscription, customer and charge events): it runs nothing` };
+    return { ok: false, why: 'routine', message: `${type} is not an event @lf/stripe types (${STRIPE_EVENT_TYPES.length} invoice, subscription, customer and charge events): it runs nothing` };
   }
   const data = body['data'];
   const object = isObject(data) ? data['object'] : undefined;
-  if (!isObject(object)) return { ok: false, ignored: false, message: `the ${type} event carries no data.object` };
+  if (!isObject(object)) return { ok: false, why: 'unexpected', message: `the ${type} event carries no data.object` };
   // A change answers its object along the edge `neverEmpty` declares; the
-  // adapter answers none for an object of another kind, so refuse it here.
+  // adapter answers none for an object of another kind, so no change is made.
   const expectedKind = changedObjectOf(type).kind;
-  if (object['object'] !== expectedKind) return { ok: false, ignored: false, message: `the ${type} event carries a data.object that is not ${expectedKind === 'invoice' ? 'an' : 'a'} ${expectedKind}` };
+  if (object['object'] !== expectedKind) return { ok: false, why: 'unexpected', message: `the ${type} event carries a data.object that is not ${expectedKind === 'invoice' ? 'an' : 'a'} ${expectedKind}` };
   const previous = isObject(data) && isObject(data['previous_attributes']) ? data['previous_attributes'] : null;
   const created = body['created'];
   return {
@@ -87,9 +97,11 @@ export async function checkStripeDelivery(input: InboundCheckInput, sources: Str
   }
   const event = eventOf(request.json());
   if (!event.ok) {
-    return event.ignored
-      ? reply(200, { json: { received: true, ignored: event.message } })
-      : reply(400, { json: { error: 'not_a_stripe_event', message: event.message } });
+    // A 400 makes Stripe retry for days: only a body no one could read gets
+    // one. A delivery Stripe signed that this module cannot use runs nothing.
+    if (event.why === 'unread') return reply(400, { json: { error: 'not_json', message: event.message } });
+    if (event.why === 'unexpected') sources.log.warn(`stripe delivery ignored: ${event.message}`);
+    return reply(200, { json: { received: true, ignored: event.message } });
   }
   return accepted([], { deliveryId: event.payload.id, arrivals: [changeArrival(event.payload)] });
 }
