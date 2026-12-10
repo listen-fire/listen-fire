@@ -203,3 +203,22 @@ fn tonumber_and_number_parse_answer_alike_except_for_an_absent_value_and_an_infi
         assert_eq!((got_old, got_new), (old, new), "{x}");
     }
 }
+
+/// A list's length and its existence, written as the older language wrote
+/// them (`length(x)`, `EXISTS(x)`), against their rewrites (`count(x)`,
+/// `count(x) > 0`): over a list, an empty list and an absent one they answer
+/// alike, and so does the existence of a list a module hands back as the
+/// empty text (as a sheet does for an empty cell), but its length does not:
+/// it was no characters long, where it is one member to a count.
+#[test]
+fn a_lists_existence_is_its_rewrite_and_its_length_is_not_for_an_empty_text() {
+    let shown = |text: &str, x: &Json| format!("{:?}", answer(text, x));
+    for x in [json!([1, 2, 3]), json!([]), json!([null]), Json::Null] {
+        assert_eq!(shown("length(x)", &x), shown("count(x)", &x), "length of {x}");
+    }
+    for x in [json!([1, 2, 3]), json!([]), json!([null]), Json::Null, json!("")] {
+        assert_eq!(shown("EXISTS(x)", &x), shown("count(x) > 0", &x), "exists of {x}");
+    }
+    let x = json!("");
+    assert_eq!((shown("length(x)", &x), shown("count(x)", &x)), ("Number(0.0)".to_string(), "Number(1.0)".to_string()));
+}

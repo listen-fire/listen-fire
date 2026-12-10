@@ -152,10 +152,10 @@ fn inside_a_walk_a_list_s_length_is_count() {
     let walk = |predicate: &str| format!("{HEAD5}function go(c: <chat-[:channel]->>, xs: <text[]>) {{\n  ms = c-[m:Messages WHERE {predicate}]->\n}}");
     let found = check(&walk("LENGTH(m.Tags) > 2"));
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_V5_SPELLING"], "{found:?}");
-    assert_eq!(found[0].message, "inside walk brackets `LENGTH` of a list is written `count(m.Tags)`, as it is outside them");
+    assert_eq!(found[0].message, "inside walk brackets `LENGTH` of a list is written `count(m.Tags)`, as it is outside them; the old call answered 0 for a list field that holds an empty text, where `count` answers 1, so `listen-fire upgrade --all` applies it");
     let fix = found[0].fix.as_ref().unwrap();
     assert_eq!(fix["edits"][0]["text"], "count");
-    assert_eq!(fix["safe"], serde_json::json!(true), "{fix}");
+    assert!(fix.get("safe").is_none_or(|s| s == false), "{fix}");
     // The diagnostic names the walk word, as the parser's does; the fix
     // renames it, and leaves the argument as it is written.
     assert_eq!(found[0].span.end.col - found[0].span.start.col, "LENGTH".len());

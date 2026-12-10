@@ -9,6 +9,9 @@ use places::*;
 
 const MESSAGE: &str = "`Text.length` takes text; a list's length is `count";
 const MESSAGE_UNQUOTED: &str = "`Text.length` takes text; a list is counted with `count`";
+/// Why the fix is asked for: a list field holding an empty text (engine
+/// `a_lists_existence_is_its_rewrite_and_its_length_is_not_for_an_empty_text`).
+const ASKED: &str = "; the old call answered 0 for a list field that holds an empty text, where `count` answers 1, so `listen-fire upgrade --all` applies it";
 
 /// The one diagnostic `source` says, with the fix that renames the callee.
 fn refused_once(place: &str, source: &str, list: &str) -> Diagnostic {
@@ -16,7 +19,7 @@ fn refused_once(place: &str, source: &str, list: &str) -> Diagnostic {
     assert_eq!(found.len(), 1, "{place}: {source}\n{found:#?}");
     let d = found.into_iter().next().unwrap();
     assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE", "{place}");
-    assert_eq!(d.message, if list.is_empty() { MESSAGE_UNQUOTED.to_string() } else { format!("{MESSAGE}({list})`") }, "{place}");
+    assert_eq!(d.message, if list.is_empty() { format!("{MESSAGE_UNQUOTED}{ASKED}") } else { format!("{MESSAGE}({list})`{ASKED}") }, "{place}");
     assert_eq!(replaced(source, &d), ["Text.length"], "{place}: the callee alone");
     d
 }
@@ -26,7 +29,7 @@ fn a_list_given_text_length_is_refused_once_in_a_slot_with_its_own_argument_in_t
     for list in ["ys", "xs", "rs", "ls", "[]", "[\"a\", \"b\"]", "Text.sort(ys)", "co-[o:Orders]->", "co-[o:Orders]->.Tags", "co-[o:Orders]->.MaybeTags"] {
         let source = slot(&format!("  x = Text.length({list})"));
         let d = refused_once("slot", &source, list);
-        assert!(is_safe(&d), "{list}: the fix keeps the meaning");
+        assert!(!is_safe(&d), "{list}: an empty text is counted as one");
         let fixed = applied(&source, &d);
         assert_eq!(fixed, source.replacen("Text.length(", "count(", 1), "{list}");
         assert_eq!(told(&fixed), vec![], "{list}: the remedy checks clean");
@@ -87,7 +90,7 @@ fn a_list_in_a_nested_call_and_in_a_closure_is_refused_once() {
     ] {
         let source = slot(body);
         let d = refused_once(body, &source, list);
-        assert!(is_safe(&d), "{body}");
+        assert!(!is_safe(&d), "{body}");
         assert_eq!(told(&applied(&source, &d)), vec![], "{body}");
     }
 }
@@ -100,7 +103,7 @@ fn a_list_in_a_walk_s_brackets_and_in_every_head_is_refused_once_and_its_fix_is_
             let walk = if position == "WHERE" { format!("co-[o:Orders WHERE {predicate}]->") } else { format!("co-[o:Orders ORDER BY {}{tail}]->", predicate.trim_end_matches(" > 1")) };
             for (place, source) in places(&walk) {
                 let d = refused_once(&format!("{position} in a {place}"), &source, list);
-                assert!(is_safe(&d), "{position} in a {place}: `count` of a list answers what the old length did, judged or run");
+                assert!(!is_safe(&d), "{position} in a {place}");
                 // `count` inside brackets is no refusal: its fix checks clean there too.
                 let fixed = applied(&source, &d);
                 assert_eq!(told(&fixed), vec![], "{position} in a {place}:\n{fixed}");
@@ -155,7 +158,7 @@ fn a_hoisted_argument_prints_no_call_and_keeps_its_fix() {
     for list in ["map(ys, (y) => y)", "filter(ys, (y) => true)"] {
         let source = slot(&format!("  x = Text.length({list})"));
         let d = refused_once("hoisted", &source, "");
-        assert!(is_safe(&d));
+        assert!(!is_safe(&d));
         let fixed = applied(&source, &d);
         assert_eq!(fixed, source.replacen("Text.length(", "count(", 1));
         assert_eq!(told(&fixed), vec![], "{list}");
@@ -171,16 +174,16 @@ fn an_older_spelling_of_a_list_s_length_is_one_diagnostic_with_the_authors_argum
         let source = slot(&format!("  x = {written}(ys)"));
         let found = told(&source);
         assert_eq!(found.len(), 1, "{written}: {found:#?}");
-        assert_eq!(found[0].message, format!("the retired spelling `{written}` of a list is written `count(ys)`"));
+        assert_eq!(found[0].message, format!("the retired spelling `{written}` of a list is written `count(ys)`{ASKED}"));
         assert_eq!(replaced(&source, &found[0]), [written], "the callee alone");
-        assert!(is_safe(&found[0]));
+        assert!(!is_safe(&found[0]));
         assert_eq!(told(&applied(&source, &found[0])), vec![]);
         for (place, source) in places(&format!("co-[o:Orders WHERE {written}(o.Tags) > 1]->")) {
             let found = told(&source);
             assert_eq!(found.len(), 1, "{written} in a {place}: {found:#?}");
-            assert_eq!(found[0].message, format!("inside walk brackets `{written}` of a list is written `count(o.Tags)`, as it is outside them"), "{place}");
+            assert_eq!(found[0].message, format!("inside walk brackets `{written}` of a list is written `count(o.Tags)`, as it is outside them{ASKED}"), "{place}");
             assert_eq!(replaced(&source, &found[0]), [written], "{place}: the callee alone");
-            assert!(is_safe(&found[0]), "{place}");
+            assert!(!is_safe(&found[0]), "{place}");
             assert_eq!(told(&applied(&source, &found[0])), vec![], "{place}");
         }
     }
@@ -202,7 +205,7 @@ fn a_list_typed_through_a_narrowing_or_a_closure_parameter_is_refused_once() {
     ] {
         let source = slot(body);
         let d = refused_once(body, &source, list);
-        assert!(is_safe(&d), "{body}");
+        assert!(!is_safe(&d), "{body}");
         assert_eq!(told(&applied(&source, &d)), vec![], "{body}");
     }
     // Text read through the same closure is text, and clean.

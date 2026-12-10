@@ -342,18 +342,25 @@ enum Place {
     InBrackets,
 }
 
+/// What `count` answers otherwise than the old length of a list: a list
+/// field a module hands back as the empty text (as a sheet does for an empty
+/// cell) was no characters long, and is one member to a count
+/// (`embed::parsed_answers`). Over a list, an empty one and an absent one
+/// they answer alike.
+const EMPTY_LIST_COUNTED: &str = "the old call answered 0 for a list field that holds an empty text, where `count` answers 1";
+
 /// The refusal of a list's length written as text's, and its remedy: the
 /// callee becomes `count`, the argument left as it is written (so the call
-/// printed is the author's own). The fix is safe wherever it is written:
-/// `count` of a list answers what the old length of it did, a walk pushes
-/// neither to a host (each is evaluated by the run), and a listen's judge
-/// and a wait fold `count` as a run does. An older spelling inside walk
-/// brackets is the parser's finding at its name alone (a walk word), outside
-/// at the whole call.
+/// printed is the author's own). The fix is made only when asked: see
+/// `EMPTY_LIST_COUNTED`. A walk pushes neither to a host (each is evaluated
+/// by the run), and a listen's judge and a wait fold `count` as a run does.
+/// An older spelling inside walk brackets is the parser's finding at its
+/// name alone (a walk word), outside at the whole call.
 fn list_length(length: &Length<'_>, place: Place) -> TypedSpelling {
     let Length { at, callee, written, list } = length;
     let (at, callee) = (*at, *callee);
-    let fix = Some(TypedFix { at: callee, text: "count".into(), also: Vec::new(), safe: true });
+    let fix = Some(TypedFix { at: callee, text: "count".into(), also: Vec::new(), safe: false });
+    let asked = format!("; {EMPTY_LIST_COUNTED}, so `listen-fire upgrade --all` applies it");
     let written_as = match list {
         Some(list) => format!("is written `count({list})`"),
         None => "is counted with `count`".to_string(),
@@ -363,17 +370,17 @@ fn list_length(length: &Length<'_>, place: Place) -> TypedSpelling {
             found: Found::Misuse,
             at,
             message: match list {
-                Some(list) => format!("`Text.length` takes text; a list's length is `count({list})`"),
-                None => "`Text.length` takes text; a list is counted with `count`".to_string(),
+                Some(list) => format!("`Text.length` takes text; a list's length is `count({list})`{asked}"),
+                None => format!("`Text.length` takes text; a list is counted with `count`{asked}"),
             },
             fix,
             replaces_arity_of: None,
         },
-        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}"), fix, replaces_arity_of: None },
+        (false, Place::Outside) => TypedSpelling { found: Found::Respell, at, message: format!("the retired spelling `{written}` of a list {written_as}{asked}"), fix, replaces_arity_of: None },
         (false, Place::InBrackets) => TypedSpelling {
             found: Found::Respell,
             at: callee,
-            message: format!("inside walk brackets `{written}` of a list {written_as}, as it is outside them"),
+            message: format!("inside walk brackets `{written}` of a list {written_as}, as it is outside them{asked}"),
             fix,
             replaces_arity_of: None,
         },

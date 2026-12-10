@@ -539,14 +539,14 @@ fn every_remedy_printed_checks_clean() {
     for list in ["ys", "xs", "ls", "rs", "[]", "[\"a\"]", "Text.sort(ys)", "co-[o:Orders]->", "co-[o:Orders]->.Tags"] {
         let found: Vec<String> = told(&format!("  s = Text.length({list})")).into_iter().map(|d| d.message).collect();
         let [message] = found.as_slice() else { panic!("{list}: {found:?}") };
-        let remedy = message.rsplit_once('`').and_then(|(rest, _)| rest.rsplit_once('`')).map(|(_, code)| code.to_string()).unwrap();
+        let remedy = message.split('`').nth(3).unwrap().to_string();
         assert_eq!(remedy, format!("count({list})"), "{message}");
         assert_eq!(errors(&format!("  s = {remedy}")), vec![], "{message}");
         tried += 1;
     }
     for list in ["map(ys, (y) => y)", "filter(ys, (y) => true)"] {
         let found: Vec<String> = told(&format!("  s = Text.length({list})")).into_iter().map(|d| d.message).collect();
-        assert_eq!(found, ["`Text.length` takes text; a list is counted with `count`"], "{list}");
+        assert_eq!(found, ["`Text.length` takes text; a list is counted with `count`; the old call answered 0 for a list field that holds an empty text, where `count` answers 1, so `listen-fire upgrade --all` applies it"], "{list}");
     }
     // Whether a list holds anything, written with the retired `EXISTS`, is
     // its count above 0, over the argument as written; no call where it
@@ -569,7 +569,7 @@ fn every_remedy_printed_checks_clean() {
         }
     }
     let found: Vec<String> = told("  s = co-[o:Orders WHERE Text.length(o.Tags) > 1]->").into_iter().map(|d| d.message).collect();
-    assert_eq!(found, ["`Text.length` takes text; a list's length is `count(o.Tags)`"]);
+    assert_eq!(found, ["`Text.length` takes text; a list's length is `count(o.Tags)`; the old call answered 0 for a list field that holds an empty text, where `count` answers 1, so `listen-fire upgrade --all` applies it"]);
     assert!(clean("  s = co-[o:Orders WHERE count(o.Tags) > 1]->"), "the remedy inside brackets checks clean");
     tried += 1;
     // Each of the eight new folds over `ys`, `["a"]` and `j.items`; the
@@ -1943,4 +1943,29 @@ fn a_remedy_quotes_a_hoisted_call_spaces_and_parentheses_as_written() {
             assert!(told_with_parts(&substituted).is_empty(), "{substituted}: {:?}", told_with_parts(&substituted));
         }
     }
+}
+
+/// A list's length and existence, rewritten to `count`: the result checks
+/// clean for a list that may be absent as for any other.
+#[test]
+fn a_length_and_an_existence_of_a_list_check_clean_once_counted_even_where_it_may_be_absent() {
+    let mut counted = 0;
+    for list in ["xs", "ys", "co-[o:Orders]->.Scores", "(n > 1 ? xs : null)", "co-[o:Orders]->.Opt"] {
+        for call in ["Text.length", "LENGTH", "length", "EXISTS"] {
+            let body = format!("  s = {call}({list})");
+            let found: Vec<Diagnostic> = check(&body).into_iter().filter(|d| d.fix.is_some()).collect();
+            if found.is_empty() {
+                continue;
+            }
+            assert_eq!(found.len(), 1, "{body}: {found:#?}");
+            let after = applied(&body, &found[0]);
+            // `EXISTS` of a walk's field is the parser's `!= null`, a
+            // different refusal.
+            if after.contains("count") {
+                assert_eq!(errors(&after), vec![], "{body} -> {after}");
+                counted += 1;
+            }
+        }
+    }
+    assert!(counted >= 8, "{counted}");
 }
