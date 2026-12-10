@@ -924,7 +924,7 @@ pub fn never_absent_message(asked: NeverAbsentAsk, written: Option<&str>, every_
     } else {
         ("is never absent, and it may be a list (an empty list is not absent)", format!("{remedy} where it is a list"))
     };
-    format!("{subject} {is}, so {said}. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. {remedy}.")
+    format!("{subject} {is}, so {said}. Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent. {remedy}.")
 }
 
 /// `MOV_LIST_NEVER_ABSENT` for `subject`, its message in words until the

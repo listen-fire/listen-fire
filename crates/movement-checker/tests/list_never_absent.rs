@@ -88,11 +88,11 @@ fn a_fallback_that_can_be_taken_stays_clean() {
 fn the_fallback_message_says_why_and_what_to_write() {
     assert_eq!(
         messages("  v = coalesce(ys, [\"none\"])"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To act on an empty list, test `count(ys) == 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent. To act on an empty list, test `count(ys) == 0`."]
     );
     assert_eq!(
         messages("  v = monster-[:Lair]->.Title ?? [\"none\"]"),
-        ["'monster-[:Lair]->.Title' is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To act on an empty list, test `count(monster-[:Lair]->.Title) == 0`."]
+        ["'monster-[:Lair]->.Title' is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent. To act on an empty list, test `count(monster-[:Lair]->.Title) == 0`."]
     );
 }
 
@@ -141,11 +141,11 @@ fn a_null_test_that_says_something_stays_clean() {
 fn the_null_test_message_says_what_it_was_and_what_to_write() {
     assert_eq!(
         messages("  v = ys == null"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always false. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it is empty, test `count(ys) == 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always false. Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent. To ask whether it is empty, test `count(ys) == 0`."]
     );
     assert_eq!(
         messages("  v = ys != null"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always true. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it holds anything, test `count(ys) > 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always true. Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent. To ask whether it holds anything, test `count(ys) > 0`."]
     );
 }
 
@@ -206,7 +206,7 @@ fn a_condition_that_is_not_such_a_list_keeps_its_meaning() {
 fn the_condition_message_says_what_it_was_and_what_to_write() {
     assert_eq!(
         messages("  v = ys ? 1 : 2"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so as a condition it is always true. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it holds anything, test `count(ys) > 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so as a condition it is always true. Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent. To ask whether it holds anything, test `count(ys) > 0`."]
     );
 }
 
@@ -244,7 +244,7 @@ fn the_messages_say_nothing_false_of_a_plain_list() {
     for body in ["  v = Text.split(tx, \",\") ?? []", "  v = [] ?? ys", "  v = ys == null", "  if (ys) {\n    v = 1\n  }"] {
         for message in messages(body) {
             assert!(!message.contains("was absent and") && !message.contains("made this test") && !message.contains("took as false"), "{body}: {message}");
-            assert!(message.contains("Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent."), "{body}: {message}");
+            assert!(message.contains("Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent."), "{body}: {message}");
         }
     }
 }
@@ -331,7 +331,7 @@ fn a_null_test_or_a_fallback_on_a_value_that_may_be_a_list_is_refused() {
     let said = messages(&format!("{c}  v = c == null"));
     assert_eq!(
         said,
-        ["'c' is never absent, and it may be a list (an empty list is not absent), so testing it for null is always false. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it is empty, test whether its count is 0 where it is a list."]
+        ["'c' is never absent, and it may be a list (an empty list is not absent), so testing it for null is always false. Since 0.17 a field read over an edge that holds many is a list, empty for no record; in 0.16 it was absent. To ask whether it is empty, test whether its count is 0 where it is a list."]
     );
     // A condition on it keeps its meaning: the text arm decides.
     clean(&format!("{c}  if (c) {{\n    v = 1\n  }}"));
