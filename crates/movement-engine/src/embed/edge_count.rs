@@ -476,6 +476,26 @@ fn list_field_rows() -> Vec<Row> {
     ]
 }
 
+/// A walk read spread into a list (`[...walk.F]`): the one place the run
+/// still reads the `many` mark a name bound to a walk read carries.
+fn spread_rows() -> Vec<Row> {
+    vec![
+        row("  v = [...monster-[:Lair]->.Title]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  t = monster-[:Lair]->.Title\n  v = [...t]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  v = [...monster-[:Den]->.Counts]\n", Some("number[]"), [failed("Den", 0), ok(json!([1.0, 10.0])), failed("Den", 2)]),
+        // One value spread is refused by the check, so the mark (which
+        // would read it as a list of one) never decides a checked value.
+        row("  v = [...monster-[:Den]->.Title]\n", Some("[...?[]]"), refused("MOV_LIST_SPREAD_NOT_A_LIST")),
+        row("  v = [...monster-[:Home]->?.Title]\n", Some("[...?[]]"), refused("MOV_ABSENT_REQUIRED")),
+    ]
+}
+
+#[test]
+fn a_walk_read_spread_into_a_list() {
+    let wrong = disagreements(spread_rows());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// A list field read off a walk over many is a list of lists.
 #[test]
 fn a_list_field_read_off_a_walk_over_many_is_a_list_of_lists() {
