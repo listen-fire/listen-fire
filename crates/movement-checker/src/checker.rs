@@ -999,7 +999,7 @@ impl<'c> Checker<'c> {
                 crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
                 diagnostics.extend(crate::families::values::list_condition_refusal(expr, ty.as_ref(), slot.span));
                 crate::families::values::place_never_absent(slot, &mut diagnostics);
-        crate::families::values::place_ai_removed(slot, &mut diagnostics);
+                crate::families::values::place_ai_removed(slot, &mut diagnostics);
                 self.push_typed(diagnostics);
                 // Gating on a structured value is always true, never a decision.
                 if let Some(message) = crate::families::values::json_opaque_message(ty.as_ref(), "used as a condition") {

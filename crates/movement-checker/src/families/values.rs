@@ -968,12 +968,6 @@ pub fn list_condition_refusal(condition: &Expression, ty: Option<&Ty>, span: Spa
     Some(never_absent_diagnostic((condition, ty), NeverAbsentAsk::Condition, span))
 }
 
-/// Each `MOV_LIST_NEVER_ABSENT` raised in `slot` names its list as the slot
-/// writes it, and prints its test over that text: where the list's lowered
-/// form is written exactly as often in the slot as it was refused (the
-/// diagnostics do not say which occurrence they are about). Elsewhere (a
-/// WHERE's alias read, which lowers otherwise alone) the message stays in
-/// words.
 /// The span of the removal of `ai(…)` (`AI_REMOVED`), raised at the slot
 /// while typing, narrowed to the call where the slot holds exactly one call
 /// that lowers to one (found by its kind in the lowered tree) and the slot
@@ -997,6 +991,12 @@ pub fn place_ai_removed(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
     }
 }
 
+/// Each `MOV_LIST_NEVER_ABSENT` raised in `slot` names its list as the slot
+/// writes it, and prints its test over that text: where the list's lowered
+/// form is written exactly as often in the slot as it was refused (the
+/// diagnostics do not say which occurrence they are about). Elsewhere (a
+/// WHERE's alias read, which lowers otherwise alone) the message stays in
+/// words.
 pub fn place_never_absent(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
     if !diagnostics.iter().any(|d| d.never_absent.is_some()) {
         return;
