@@ -123,7 +123,8 @@ fn each_kind_of_list_is_refused_by_what_its_members_are() {
         // A mixture of plain values, each written out; lists, which are not.
         ("  s = \"${[n, t]}\"", format!("{LEAD}; this list's members are number | text: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text; it is not for records or lists — `Text.join(map([n, t], (x) => \"${{x}}\"), \",\")`"), None),
         ("  s = \"${ls}\"", format!("{LEAD}; this list's members are text[]: write each as text first, then join them with `Text.join`"), None),
-        ("  ns = co-[q:Orders WHERE q.Amount > 1]->.Note\n  s = \"${ns}\"", format!("{LEAD}: join it first — `Text.join(ns, \",\")`"), Some("  ns = co-[q:Orders WHERE q.Amount > 1]->.Note\n  s = \"${Text.join(ns, \",\")}\"")),
+        // Through a name bound to an ordered walk read: joined, as in place.
+        ("  ns = co-[q:Orders ORDER BY q.Amount]->.Note\n  s = \"${ns}\"", format!("{LEAD}: join it first — `Text.join(ns, \",\")`"), Some("  ns = co-[q:Orders ORDER BY q.Amount]->.Note\n  s = \"${Text.join(ns, \",\")}\"")),
         // No member at all.
         ("  s = \"${[]}\"", format!("{LEAD}: join it first — `Text.join([], \",\")`"), None),
     ] {

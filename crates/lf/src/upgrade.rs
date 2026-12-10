@@ -1316,6 +1316,35 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    const LAIRS: &str = r#"{"adapters":{
+      "world":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+        "Monster":{"properties":{"Name":"text"},"edges":{"Lair":{"target":"Note"}}},
+        "Note":{"properties":{"Title":"text"},"edges":{}}},
+        "collections":{"Monsters":{"target":"Monster"}},"writableRoots":{}}}}
+    },"credentials":{},"plugins":{}}"#;
+
+    fn lairs(body: &str) -> String {
+        format!("import {{ world }} from adapters\ngame = connect world\nfunction go(monster: <game-[:Monsters]->>) {{\n{body}\n  return 1\n}}\n")
+    }
+
+    /// A walk read in no particular order written into text, in place and
+    /// through a name bound to the walk or to the read: unasked, the source
+    /// and the pin are held; `--all` reads the field off the one record
+    /// (which fails the run where the walk lands on more), and the pin moves.
+    #[test]
+    fn a_walk_read_in_no_order_written_into_text_waits_for_all() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let source = lairs("  lair = monster-[:Lair]->\n  names = monster-[:Lair]->.Title\n  s = \"${monster-[:Lair]->.Title} ${lair.Title} ${names}\"");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, source);
+        assert_eq!(upgraded.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_TEXT_PART_LIST"; 3]);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 3, .. }));
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, lairs("  lair = monster-[:Lair]->\n  names = monster-[:Lair]->.Title\n  s = \"${only(monster-[:Lair]->)?.Title} ${only(lair)?.Title} ${only(names)}\""));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
     const KEPT: &str = r#"{"adapters":{
       "shop":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
         "Order":{"properties":{"Status":{"kind":"enum","options":["open","paid"]},"Note":"text",

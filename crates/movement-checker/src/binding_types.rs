@@ -190,8 +190,11 @@ impl Checker<'_> {
         // The arms a value was built of travel with it where its type no
         // longer shows an engine object they hold.
         let may_hold = may_hold.filter(|held| crate::types::field::shows_more_handles(held, ty.as_ref()));
-        let many_valued = crate::types::narrowing::is_walk_projection(&expr)
-            || crate::types::narrowing::bare_name(&expr).is_some_and(|n| env.is_many_valued_name(n));
+        let many_valued = if crate::types::narrowing::is_walk_projection(&expr) {
+            Some(crate::families::values::collection_ordering(&typing, &expr, None).0)
+        } else {
+            crate::types::narrowing::bare_name(&expr).and_then(|n| env.many_valued_order(n))
+        };
         Some(SymbolTypes { field: ty, may_hold, many_valued, ..SymbolTypes::default() })
     }
 

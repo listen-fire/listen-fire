@@ -77,10 +77,10 @@ pub fn write_types(types: &SymbolTypes, text_only: TextOnly) -> Option<Written> 
     if types.is_record {
         return None;
     }
-    let Some(ty) = &types.field else { return (!types.many_valued).then_some(Written::Field(Json::Null)) };
+    let Some(ty) = &types.field else { return types.many_valued.is_none().then_some(Written::Field(Json::Null)) };
     // Many values under one value's type: a written field would say one.
     // Only records and files keep no data of their own to type.
-    if types.many_valued {
+    if types.many_valued.is_some() {
         return only_records_and_files(ty, text_only).then_some(Written::Live);
     }
     if matches!(strip_absent(ty), Ty::File) {

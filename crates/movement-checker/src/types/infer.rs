@@ -76,6 +76,10 @@ pub trait TypeEnv {
     fn is_many_valued_name(&self, _name: &str) -> bool {
         false
     }
+    /// The order such a name's values come back in: the walk's.
+    fn many_valued_order(&self, _name: &str) -> Option<CollectionOrder> {
+        None
+    }
     /// `isDeclaredGraphToken`: the instance is a declared shape's own graph
     /// (its records' fields are the program's words), not a system's.
     fn is_declared_graph(&self, _instance: &super::position::InstanceRef) -> bool {

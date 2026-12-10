@@ -938,19 +938,24 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
     let refuse = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::ListPart, at: part.at, message, fix, replaces_arity_of: None, argument: None });
     let (members, may_be_absent) = match kind {
         ValueKind::MayBeList(spelled) => return refuse(format!("{}: write each kind of value it may be as text first, a list with `{join}`", part.written.lead(&format!("{spelled}, which may be a list"))), None),
-        ValueKind::Joined { in_no_order: true, .. } => {
+        ValueKind::Joined { in_no_order: true, members, .. } => {
             // A walk read for a field that holds one record (an edge to one
             // sender) is read off that record; so is the field read off a
-            // name bound to the walk.
+            // name bound to the walk, and a name bound to the read.
             // The fix is that read, two insertions around the walk; never
             // unasked, as it fails the run where the walk lands on more.
-            let (only, open, close) = (movement_parser::surface::table::spell("ONLY"), "(", ")?");
+            let only = movement_parser::surface::table::spell("ONLY");
+            let around = |walk: &MExpr, close: &str, field: &str| {
+                quotable(walk, src).map(|written| {
+                    let at = walk.at();
+                    let fix = TypedFix { at: At { start: at.start, end: at.start }, text: format!("{only}("), also: vec![movement_parser::surface::Edit { at: At { start: at.end, end: at.end }, text: close.to_string() }], safe: false };
+                    (format!("{only}({written}{close}{field}"), fix)
+                })
+            };
             let one = match part.list {
-                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => quotable(object, src).map(|walk| {
-                    let read = format!("{only}{open}{walk}{close}{}", src.text(object.at().end, part.list.at().end));
-                    let at = object.at();
-                    (read, TypedFix { at: At { start: at.start, end: at.start }, text: format!("{only}{open}"), also: vec![movement_parser::surface::Edit { at: At { start: at.end, end: at.end }, text: close.to_string() }], safe: false })
-                }),
+                _ if !members.walk_read => None,
+                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => around(object, ")?", &src.text(object.at().end, part.list.at().end)),
+                MExpr::Name { .. } => around(part.list, ")", ""),
                 _ => None,
             };
             let (one, fix) = match one {
@@ -1711,11 +1716,8 @@ impl Checker<'_> {
                     let member = if members.walk_read { ty.clone() } else { ty.as_ref().and_then(crate::types::field::collection_element_of) };
                     let each_interpolated = member.as_ref().is_none_or(|m| !crate::families::values::refused_in_text(Some(m)) && !crate::families::values::may_be_list(m));
                     let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref()) && !members.walk_read;
-                    // Read off a name that holds records: in the order the list holds them.
-                    let order = match crate::families::members::records_read_through_name(&env, &lowered) {
-                        Some(list) => crate::types::field::collection_order_of(Some(&list)),
-                        None => crate::families::values::collection_ordering(&typing, &lowered, None).0,
-                    };
+                    // Reached through a name: in the order of what it holds.
+                    let order = crate::families::members::order_read_through_name(&env, &lowered).unwrap_or_else(|| crate::families::values::collection_ordering(&typing, &lowered, None).0);
                     let in_no_order = walk_values && order == crate::types::field::CollectionOrder::Unordered;
                     ValueKind::Joined { members, may_be_absent, in_no_order, each_interpolated }
                 };

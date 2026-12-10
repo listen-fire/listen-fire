@@ -27,8 +27,9 @@ pub struct SymbolTypes {
     /// …or these fields read off it (`nonBlank.fields`).
     pub non_blank_fields: std::collections::BTreeSet<String>,
     /// A value that is many values under one value's type: a walk read for a
-    /// field, or a second name for one (`ScopeSymbol.plural`).
-    pub many_valued: bool,
+    /// field, or a second name for one (`ScopeSymbol.plural`), and the order
+    /// the walk comes back in.
+    pub many_valued: Option<CollectionOrder>,
     /// A name bound to a list of functions written down: what each returns,
     /// in order (`ScopeSymbol.armReturns`).
     pub arm_returns: Option<Vec<super::position::ReturnShape>>,
@@ -154,7 +155,11 @@ impl TypeEnv for ScopeEnv<'_> {
     }
 
     fn is_many_valued_name(&self, name: &str) -> bool {
-        self.types(name).is_some_and(|t| t.many_valued)
+        self.types(name).is_some_and(|t| t.many_valued.is_some())
+    }
+
+    fn many_valued_order(&self, name: &str) -> Option<CollectionOrder> {
+        self.types(name)?.many_valued
     }
 
     fn same_entry(&self, proof: &PresenceProof) -> Vec<PresenceProof> {

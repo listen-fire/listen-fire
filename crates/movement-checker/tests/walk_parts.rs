@@ -39,7 +39,7 @@ fn type_of(body: &str, name: &str) -> (Option<String>, bool) {
     let analysis = movement_checker::query::analyze(&program, &CatalogSnapshot::load(WORLD).unwrap(), options());
     let last = body.lines().count() + 4;
     let id = analysis.resolve(Loc { line: last, col: 3 }, name).unwrap_or_else(|| panic!("{name} is not bound in {body}"));
-    (analysis.type_text(id), analysis.symbol(id).types.many_valued)
+    (analysis.type_text(id), analysis.symbol(id).types.many_valued.is_some())
 }
 
 /// What the checker binds each form of a walk read to: (its type, whether
@@ -196,5 +196,43 @@ fn text_concat_of_a_walk_read_is_the_same_refusal() {
         let fixed = applied(&src(body), &d);
         assert_eq!(fixed, src(after));
         assert_eq!(told_of(&fixed), vec![], "{fixed}");
+    }
+}
+
+/// A name bound to a walk read is the walk read: the same answer as in
+/// place. In no particular order, no join is offered (`Text.join` of the
+/// read in place is refused for its order, MOV_FOLD_NEEDS_ORDER), and
+/// `--all` reads the one record's value; ordered, the join, unasked.
+#[test]
+fn a_name_bound_to_a_walk_read_is_refused_as_the_read_in_place_is() {
+    let body = "  names = monster-[:Lair]->.Title\n  s = \"${names}\"";
+    let d = refused(body);
+    assert_eq!(d.message, in_no_order_fixed("only(names)"));
+    assert!(!is_safe(&d));
+    let fixed = applied(&src(body), &d);
+    assert_eq!(fixed, src("  names = monster-[:Lair]->.Title\n  s = \"${only(names)}\""));
+    assert_eq!(told_of(&fixed), vec![]);
+    // A second name for it, and Text.concat given it: the same.
+    let d = refused("  names = monster-[:Lair]->.Title\n  again = names\n  s = Text.concat(\"a\", again)");
+    assert_eq!(d.message, in_no_order_fixed("only(again)").replace(LEAD, "Text.concat takes text in every argument, and argument 2 is a list"));
+    // Ordered: the join, unasked.
+    let body = "  names = monster-[n:Lair ORDER BY n.Title]->.Title\n  s = \"${names}\"";
+    let d = refused(body);
+    assert_eq!(d.message, format!("{LEAD}: join it first — `Text.join(names, \",\")`"));
+    assert!(is_safe(&d));
+    assert_eq!(told_of(&applied(&src(body), &d)), vec![]);
+}
+
+/// Not refused: a fold of a walk read, its count and the read off its one
+/// record, each one value.
+#[test]
+fn a_fold_of_a_walk_read_is_one_value() {
+    for body in [
+        "  s = \"${first(monster-[n:Lair ORDER BY n.Title LIMIT 1]->.Title)}\"",
+        "  s = \"${count(monster-[:Lair]->.Title)} notes\"",
+        "  s = \"${only(monster-[:Lair]->)?.Title}\"",
+        "  s = \"${only(monster-[:Lair]->.Title)}\"",
+    ] {
+        assert_eq!(said(body), vec![], "{body}");
     }
 }

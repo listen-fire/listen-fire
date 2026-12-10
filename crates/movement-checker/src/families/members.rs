@@ -76,6 +76,16 @@ pub fn records_read_through_name(env: &dyn TypeEnv, arg: &Expression) -> Option<
     matches!(strip_absent(&element), Ty::Record(_) | Ty::HeldRecord(_)).then_some(held)
 }
 
+/// The order a walk read reached through a name comes back in: the order
+/// of the records the name holds (`records_read_through_name`), or of the
+/// walk read the name is bound to. `None` where `arg` is neither.
+pub fn order_read_through_name(env: &dyn TypeEnv, arg: &Expression) -> Option<crate::types::field::CollectionOrder> {
+    match records_read_through_name(env, arg) {
+        Some(list) => Some(crate::types::field::collection_order_of(Some(&list))),
+        None => env.many_valued_order(bare_name(arg)?),
+    }
+}
+
 /// Whether `arg` is a list as a length reads one (`count(xs)`), `ty` its
 /// type: a list or a tuple, present or not, or the empty literal `[]`
 /// (which widens to no type). The one test of it: `Text.length` of such a
