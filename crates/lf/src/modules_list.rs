@@ -329,6 +329,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_setting_that_is_not_text_is_refused_not_read_as_unset() {
         use std::os::unix::ffi::OsStrExt;
         let refused = base_of(Some(OsStr::from_bytes(b"https://x.example/\xff\x1b[2K"))).unwrap_err();
@@ -531,7 +532,6 @@ mod tests {
             elsewhere.message,
             format!("The modules list could not be read at {URL}: it sent the request elsewhere, and listen-fire does not follow that. Nothing was added. To add a module without the list, give its address: listen-fire add <registry>/<path>.")
         );
-        // A redirect whose body was too long arrives here the same way: `listing` has no `Location` left to give.
         assert_eq!(said(301, None, Purpose::Adding).message, elsewhere.message);
         let with_location = said(302, Some("https://evil.example/\u{1b}[2K"), Purpose::Adding);
         assert!(with_location.message.contains("(https://evil.example/\\u{1b}[2K)") && !with_location.message.contains('\u{1b}'), "{}", with_location.message);

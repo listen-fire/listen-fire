@@ -1,7 +1,7 @@
 //! Where a module comes from, as text a person or `lf.lock` writes: a registry
-//! address, the address `@lf/<name>` maps to, a version range, and a sha256
-//! digest (docs/contracts/module-lock.md, "Names"). Parsing only: every build has
-//! it, so a build without the registry client still checks `lf.lock` whole.
+//! address, a version range, and a sha256 digest (docs/contracts/module-lock.md,
+//! "Names"). Parsing only: every build has it, so a build without the registry
+//! client still checks `lf.lock` whole.
 
 use std::fmt;
 
