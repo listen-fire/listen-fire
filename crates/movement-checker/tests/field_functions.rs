@@ -1,7 +1,7 @@
 //! A function a write's destination field offers (its describe's
 //! `functions`, carried as the write shape's `fieldFunctions`) is called by
-//! its bare name as that field's value, anywhere inside it, as the engine
-//! runs it. Anywhere else the name is unknown: MOV_FUNCTION_UNKNOWN, saying
+//! its bare name as that field's value, anywhere inside it but a closure's
+//! body, as the engine runs it. Anywhere else the name is unknown: MOV_FUNCTION_UNKNOWN, saying
 //! which field offers it.
 
 #[path = "support/places.rs"]
@@ -111,4 +111,19 @@ fn a_member_call_of_an_offered_name_is_refused() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].code, "MOV_FUNCTION_UNKNOWN");
     assert!(found[0].message.starts_with("'game.SHOUT(…)' runs 'SHOUT' in 'game', and 'SHOUT' is no built-in"), "{}", found[0].message);
+}
+
+/// In a condition's arm inside the value it is taken, as the engine runs
+/// it when the arm is; inside a closure's body it is refused, since the
+/// engine runs a closure's body with no write field (the engine's
+/// `field_function_values` tests pin both).
+#[test]
+fn a_condition_s_arm_takes_it_and_a_closure_s_body_does_not() {
+    assert_eq!(codes("  write game-[:notes]-> { Title: flag ? SHOUT(\"say hi\") : \"plain\" }"), Vec::<String>::new());
+    for body in [
+        "  write game-[:notes]-> { Title: Text.join(map(ys, (y) => SHOUT(y)), \",\") }",
+        "  write game-[:notes]-> { Title: Text.join(map(ys, (y) => flag ? SHOUT(y) : y), \",\") }",
+    ] {
+        assert_eq!(codes(body), ["MOV_FUNCTION_UNKNOWN"], "{body}");
+    }
 }
