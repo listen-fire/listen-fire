@@ -225,7 +225,7 @@ listen to team-[:Channels]->-[m:Messages WHERE m.\`Mentions App\` == true]-> fir
 team = connect \`@lf/slack\` using team_workspace
 
 function ask_lunch(msg: <team-[:Message]->>) {
-  office = only(msg-[:Channel]->)
+  office = msg-[:Channel]->
   if (office == null) { fail("no channel") }
   write office-[:Messages]-> {
     Message: "Lunch on Friday?"
@@ -235,9 +235,9 @@ function ask_lunch(msg: <team-[:Message]->>) {
 }
 
 function count_vote(press: <team-[:Interaction]->>) {
-  poll = only(press-[:Message]->)
+  poll = press-[:Message]->
   if (poll == null) { fail("a press with no message") }
-  return "\${only(press-[:By]->)?.Name} said \${only(press-[:Actions]->)?.Value} to \${poll.Id}"
+  return "\${press-[:By]->?.Name} said \${only(press-[:Actions]->)?.Value} to \${poll.Id}"
 }
 
 listen to team-[:Channels]->-[m:Messages WHERE m.\`Mentions App\` == true]-> fire ask_lunch

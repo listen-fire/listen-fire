@@ -12,7 +12,7 @@ const GITHUB_HANDBOOK_CONTENT = `GitHub as a graph: your notifications feed, you
 
 \`\`\`
 function triage(n: <gh-[:Notifications]->>) {
-  pr = only(n-[:\`Pull Request\`]->)
+  pr = n-[:\`Pull Request\`]->
   …
 }
 

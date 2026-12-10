@@ -27,8 +27,7 @@ mail = connect `@lf/gmail` using billing_mail
 chat = connect `@lf/slack` using team_slack
 
 function `Payment Failed`(e: <pay-[:InvoiceChange]->>) {
-  inv = only(e-[:Invoice]->)
-  if (inv == null) { fail("${e.Type} is not about an invoice") }
+  inv = e-[:Invoice]->
   c = only(cr-[x:find_customer_by_email WHERE x.email == inv.`Customer Email`]->)
   if (c == null || c.found != true) {
     fail("payment failed on ${inv.Number} but no CRM customer for ${inv.`Customer Email`}")

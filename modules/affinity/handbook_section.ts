@@ -79,5 +79,6 @@ Affinity does not send the value a change replaced, so a filter reading \`Previo
 ### Common mistakes
 
 - **Writing one block per name.** A name is a value like any other — walk the names you have and \`match\`, guard and \`link\` inside the walk.
-- **Computing the list name.** The list decides which fields exist, so it has to be known while the program is being written, not while it runs.`,
+- **Computing the list name.** The list decides which fields exist, so it has to be known while the program is being written, not while it runs.
+- **Walking a list's reference field.** \`match\` and \`link\` reach a field such as \`Owners\`, but a walk that reads it (\`entry-[:Owners]->.Name\`) fails the run: Affinity's custom references cannot be walked yet.`,
 };

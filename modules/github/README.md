@@ -25,12 +25,12 @@ chat = connect `@lf/slack` using team_slack
 function triage(n: <gh-[:Notifications]->>) {
   general = only(chat-[ch:Channels WHERE ch.Name == "general"]->)
   if (general == null) { fail("no #general channel") }
-  pr = only(n-[:`Pull Request`]->)
+  pr = n-[:`Pull Request`]->
   if (pr != null) {
     write general-[:Messages]-> { Message: "Review requested by ${pr.Author}: ${pr.Title} ${pr.`HTML URL`}" }
     write pr-[:Labels]-> { Name: "triaged" }
   } else {
-    write general-[:Messages]-> { Message: "${n.Reason} in ${only(n-[:Repository]->)?.`Full Name`}: ${n.Title}" }
+    write general-[:Messages]-> { Message: "${n.Reason} in ${n-[:Repository]->.`Full Name`}: ${n.Title}" }
   }
 }
 
@@ -51,12 +51,12 @@ listen to gh-[n:Notifications WHERE n.Reason IN ["review_requested", "mention", 
 | the account | `Notifications` | Notification | unread now; an `Updated At` bound reaches GitHub |
 | the account | `Repositories` | Repository | yours, by full name; `Full Name == "owner/name"` fetches that one |
 | Notification | `Pull Request`, `Issue` | the subject | nothing when the subject is something else |
-| Notification | `Repository` | Repository | |
+| Notification | `Repository` | Repository | always one |
 | Repository | `Pull Requests` | Pull Request | open and closed, newest first; `State` reaches GitHub |
 | Repository | `Issues` | Issue | open and closed, newest first, never pull requests; `State`, `Author`, a label, an assignee and an `Updated At` floor reach GitHub |
 | Pull Request, Issue | `Comments` | Comment | the conversation, oldest first; writable |
 | Pull Request, Issue | `Labels` | Label | writable |
-| Pull Request, Issue | `Repository` | Repository | |
+| Pull Request, Issue | `Repository` | Repository | always one |
 
 - Field names are GitHub's: `Number`, `Title`, `Body`, `State`, `HTML URL`, `Author` (the login), `Assignees`, `Label Names`, `Created At`, `Updated At`.
 - A pull request adds `Draft`, `Merged`, `Merged At`, `Requested Reviewers`, `Head Ref` and `Base Ref`.

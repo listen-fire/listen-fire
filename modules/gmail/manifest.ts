@@ -29,7 +29,7 @@ A listen on \`Messages\` fires once per message added to the mailbox since the l
 listen to gmail-[l:Labelings WHERE l.Label == "Deals"]-> fire file_deal
 
 function file_deal(l: <gmail-[:Labelings]->>) {
-  msg = only(l-[:Message]->)
+  msg = l-[:Message]->
   who = l.From
 }
 \`\`\`

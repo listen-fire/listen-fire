@@ -12,7 +12,7 @@ const STRIPE_HANDBOOK_CONTENT = `Stripe as a graph: its events, your customers, 
 
 \`\`\`
 function \`Payment Failed\`(c: <pay-[:InvoiceChange]->>) {
-  invoice = only(c-[:Invoice]->)
+  invoice = c-[:Invoice]->
   owed = Currency.formatFigure(invoice.\`Amount Due\`, invoice.Currency)
   …
 }
