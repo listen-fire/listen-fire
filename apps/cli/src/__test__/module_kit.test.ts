@@ -393,6 +393,109 @@ test('a folder with no package.json is refused as the kit\'s own error, in the w
   assert.equal(ran.out, `listen-fire: the kit's own error, not a verdict on the module: ${empty}/package.json cannot be read: it is not there.\n`);
 });
 
+const PIPEDRIVE = join(REPO, 'test-modules/pipedrive');
+const PIPEDRIVE_WASM = join(PIPEDRIVE, 'dist/pipedrive.wasm');
+
+function pipedriveBuilt(): void {
+  assert.ok(existsSync(PIPEDRIVE_WASM), `${PIPEDRIVE_WASM} is not built: build it: corepack pnpm --filter @listen-fire/pipedrive build:component`);
+}
+
+/** A new project of a person's own, not the kit's, whose settings file names `@acme/x` as its component, and a program that connects it, so `check` starts it. */
+function projectNamingAcme(t: { after(fn: () => void): void }): string {
+  const parent = mkdtempSync(join(tmpdir(), 'lf-not-the-kit-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  assert.equal(lfSync(parent, 'init', 'proj').code, 0);
+  const dir = join(parent, 'proj');
+  mkdirSync(join(dir, 'externals/x'), { recursive: true });
+  writeFileSync(join(dir, 'externals/x/lf-external.yaml'), 'name: x\ncomponent: "@acme/x"\n');
+  writeFileSync(join(dir, 'movements/use_x.mvt'), 'fx = connect `x`\n\nfunction use_x(run: <manual-[:Invocations]->>) {\n  return 1\n}\n\nlisten to manual-[:Invocations]-> fire use_x\n');
+  return dir;
+}
+
+/** `listen-fire check` in `dir`, with the kit's two variables exactly as `kitVariables` gives them, and unset otherwise. */
+function checkWith(dir: string, kitVariables: Record<string, string>): { code: number; out: string } {
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_NO_WARNINGS: '1' };
+  delete env.LF_KIT_MODULE;
+  delete env.LF_KIT_PROJECT;
+  const [bin, argv] = lfCommand(['check']);
+  const ran = spawnSync(bin, argv, { cwd: dir, encoding: 'utf8', env: { ...env, ...kitVariables } });
+  return { code: ran.status ?? -1, out: `${ran.stdout}${ran.stderr}` };
+}
+
+test('a project\'s component: "@acme/x" is refused by name', (t) => {
+  const ran = checkWith(projectNamingAcme(t), {});
+  assert.equal(ran.code, 1, ran.out);
+  assert.equal(ran.out, 'listen-fire: external "x": `component:` names a built-in module (`@lf/<name>`), not "@acme/x"\n');
+});
+
+test("the kit's variables, set by hand, change nothing for a project that is not the kit's", (t) => {
+  pipedriveBuilt();
+  const dir = projectNamingAcme(t);
+  const elsewhere = mkdtempSync(join(tmpdir(), 'lf-not-the-kit-elsewhere-'));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const unset = checkWith(dir, {});
+  const byHand: Array<Record<string, string>> = [
+    { LF_KIT_MODULE: `@acme/x=${PIPEDRIVE}` },
+    { LF_KIT_MODULE: `@acme/x=${PIPEDRIVE}`, LF_KIT_PROJECT: elsewhere },
+    { LF_KIT_MODULE: `@acme/x=${PIPEDRIVE}`, LF_KIT_PROJECT: relative(dir, elsewhere) },
+  ];
+  for (const variables of byHand) {
+    assert.deepEqual(checkWith(dir, variables), unset, JSON.stringify(variables));
+  }
+});
+
+/** Each line of a report, by what it is about (a pass's name), with the failures listed under it; times left out. */
+function passes(out: string): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  let under: string[] | undefined;
+  for (const line of verdict(out).split('\n')) {
+    const named = line.match(/^(\S.*?)\s{2,}(\S.*)$/);
+    if (named !== null) {
+      under = [named[2]!];
+      found.set(named[1]!, under);
+    } else if (line.startsWith(' ')) {
+      under?.push(line.trim());
+    } else {
+      under = undefined;
+    }
+  }
+  return found;
+}
+
+test("a built module's folder, under a name of its own, gets the verdict the module gets by name, pass by pass", { timeout: 10 * 60_000 }, (t) => {
+  pipedriveBuilt();
+  const elsewhere = mkdtempSync(join(tmpdir(), 'lf-kit-built-'));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const folder = join(elsewhere, 'pipedrive');
+  const generated = ['node_modules', 'kit-report.json', 'kit-shapes.json'];
+  cpSync(PIPEDRIVE, folder, { recursive: true, filter: (from) => from === PIPEDRIVE || !generated.includes(basename(from)) });
+  symlinkSync(join(PIPEDRIVE, 'node_modules'), join(folder, 'node_modules'));
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  manifest.lf.name = '@acme/pipedrive';
+  writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
+  for (const program of readdirSync(join(folder, 'kit-writes'))) {
+    const path = join(folder, 'kit-writes', program);
+    writeFileSync(path, readFileSync(path, 'utf8').replaceAll('`@lf/pipedrive`', '`@acme/pipedrive`'));
+  }
+
+  const byName = kit([], { module: '@lf/pipedrive' });
+  const byFolder = kit([], { module: folder });
+  assert.match(byFolder.out, /^@acme\/pipedrive tested by listen-fire /, byFolder.out);
+  assert.ok(byFolder.code === 0 || byFolder.code === 1, byFolder.out);
+  const [named, foldered] = [passes(byName.out.replaceAll(PIPEDRIVE, '<folder>')), passes(byFolder.out.replaceAll(realpathSync(folder), '<folder>'))];
+  assert.deepEqual([...foldered.keys()], [...named.keys()]);
+  // Pipedrive's own error text names @lf/pipedrive (test-modules/pipedrive/api_client.ts), so the renamed copy's names neither its connection nor its module.
+  const [[namedHead, ...namedFailures], [folderHead, ...folderFailures]] = [named.get('not signed in') ?? [], foldered.get('not signed in') ?? []];
+  assert.equal(namedHead, '1 of 2 programs pass', byName.out);
+  assert.equal(folderHead, '0 of 2 programs pass', byFolder.out);
+  const unnamed = ['FAIL  kit_reads: the error does not name the connection', 'FAIL  create_person: the error does not name the connection'];
+  assert.deepEqual(folderFailures.filter((failure) => unnamed.includes(failure)), unnamed, byFolder.out);
+  assert.deepEqual(folderFailures.filter((failure) => !unnamed.includes(failure)), namedFailures, byFolder.out);
+  named.delete('not signed in');
+  foldered.delete('not signed in');
+  assert.deepEqual(foldered, named);
+});
+
 test('--connect-with is refused by name without --live, as the kit\'s own error', () => {
   const ran = kit(['--connect-with', "{ base: 'x' }"]);
   assert.equal(ran.code, 2, ran.out);

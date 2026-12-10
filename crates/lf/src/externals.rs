@@ -734,7 +734,8 @@ pub fn addable_adapters(program: &Program) -> Vec<Addable> {
     let mut found: Vec<Addable> = Vec::new();
     for (_, adapter) in imported_names(program).into_iter().filter(|(plugin, _)| !plugin) {
         let module = if adapter.starts_with('@') { adapter.clone() } else { format!("@lf/{adapter}") };
-        if crate::installed::is_module_name(&module) && bundled_module(&module).is_none() && !found.iter().any(|a| a.adapter == adapter) {
+        // The kit's own module is connected in the kit's project, so the catalog has its adapter and the checker never asks for its hint.
+        if crate::installed::is_module_name(&module) && release_module(&module).is_none() && !found.iter().any(|a| a.adapter == adapter) {
             found.push(Addable { adapter, module });
         }
     }
@@ -785,14 +786,14 @@ pub async fn start_externals(project: &Project, externals: &[External], credenti
     crate::module_hosts::configure(project.module_idle_timeout, project.call_timeout);
     // Every process registered before any starts, so the shared host
     // starts once with all its modules.
-    let mut reaches = Vec::new();
+    let mut starting = Vec::new();
     for external in externals {
         if let (Some(runtime), None) = (external.manifest.runtime(), &external.manifest.url) {
             crate::module_hosts::check_runtime(&external.manifest.name, runtime)?;
         }
-        reaches.push(reach(project, external, credentials)?);
+        starting.push(Starting { external, reach: reach(project, external, credentials)?, package: package_of(&project.root, external) });
     }
-    let started = movement_engine::executor::join_all(externals.iter().zip(reaches).map(|(external, reach)| start_external(external, reach, credentials, tenant)).collect()).await;
+    let started = movement_engine::executor::join_all(starting.into_iter().map(|starting| start_external(starting, credentials, tenant)).collect()).await;
     let base = project.public_url.as_deref().or(crate::serve::host_url());
     started
         .into_iter()
@@ -817,15 +818,23 @@ fn inbound_url(base: &str, running: &RunningExternal, credentials: &Credentials)
     Some(url.to_string())
 }
 
+/// An external about to start: how it is reached, and the package a refusal of its protocol names.
+struct Starting<'e> {
+    external: &'e External,
+    reach: Reach,
+    package: Option<Package>,
+}
+
 /// One external's process started and its manifest read.
-async fn start_external(external: &External, reach: Reach, credentials: &Credentials, tenant: &str) -> Result<RunningExternal, String> {
+async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenant: &str) -> Result<RunningExternal, String> {
+    let Starting { external, reach, package } = starting;
     let name = &external.manifest.name;
     let install = install_of(credentials, name);
     let reached = reach.lease().await?;
     let target = Target { external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits: &crate::limiter::ModuleLimits::default(), inbound_url: None };
     let raw = call(&target, credentials, tenant, "manifest", json!({})).await?;
     drop(reached);
-    crate::protocol::protocol_standing(&raw, &Speaker { name, slot: None, package: package_of(external) })?;
+    crate::protocol::protocol_standing(&raw, &Speaker { name, slot: None, package })?;
     let manifest = WireManifest::read(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if manifest.adapter_type != *name {
         return Err(format!("external folder \"{name}\" serves \"{}\"; the names must agree", manifest.adapter_type));
@@ -874,12 +883,12 @@ fn per_request_limits_refusal(external: &External, limits: &crate::limiter::Modu
 
 /// The package an external serves, for a refusal to name: its built-in
 /// module's folder in the release's bundle, else its own folder.
-fn package_of(external: &External) -> Option<Package> {
+fn package_of(project_root: &Path, external: &External) -> Option<Package> {
     // The bundled package beside an installed module is another version.
     if external.installed.is_some() {
         return None;
     }
-    let bundled = external.manifest.module_name().and_then(bundled_module).map(PathBuf::from);
+    let bundled = external.manifest.module_name().and_then(|module| bundled_module(project_root, module)).map(PathBuf::from);
     Package::in_dir(bundled.as_deref().unwrap_or(&external.dir))
 }
 
@@ -1143,7 +1152,7 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
         let cache_dir = cache_dir();
         #[cfg(not(feature = "wasm"))]
         let cache_dir = None;
-        return component_reach(external, component, ComponentConfig { base_url_override, credentials, call_deadline: project.call_timeout, cache_dir });
+        return component_reach(external, component, ComponentConfig { project_root: &project.root, base_url_override, credentials, call_deadline: project.call_timeout, cache_dir });
     }
     let state_dir = project.lf_dir.join("externals").join(name);
     std::fs::create_dir_all(&state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
@@ -1170,7 +1179,7 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
         let command = external.manifest.command.as_deref().unwrap_or_default();
         return Ok(Reach::Process(ModuleProcess::isolated(name, launch(command, &external.dir, [host_env, own_env.into_iter().collect()].concat())?)));
     };
-    let module = bundled_module(module).unwrap_or_else(|| module.clone());
+    let module = bundled_module(&project.root, module).unwrap_or_else(|| module.clone());
     let serve = serve_module_command(project, name)?;
     let shareable = external.manifest.is_trusted()
         && crate::module_hosts::is_mount_path(name)
@@ -1186,6 +1195,8 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
 /// What a component is run with, from the module's install and credentials.
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
 struct ComponentConfig<'c> {
+    /// Where the kit's own module is found, when this is the kit's project.
+    project_root: &'c Path,
     /// The install's `--base-url`, lent to the module as a served one's
     /// MODULE_BASE_URL_OVERRIDE is.
     base_url_override: Option<&'c str>,
@@ -1213,7 +1224,10 @@ fn component_reach(external: &External, component: &str, config: ComponentConfig
             installed.check_protocol()?;
             DeclaredComponent::installed(ready)
         }
-        None => DeclaredComponent::of(&external.manifest.name, component)?,
+        None => {
+            let folder = bundled_module(config.project_root, component).ok_or_else(|| DeclaredComponent::not_bundled(&external.manifest.name, component))?;
+            DeclaredComponent::in_folder(&external.manifest.name, component, Path::new(&folder))?
+        }
     };
     load_component(Declaring { external, declared, config })
 }
@@ -1294,9 +1308,9 @@ impl LoadKey<'_> {
 /// declares a WebAssembly component this build can run: `listen-fire
 /// connect` installs it as that component, built or not yet (running it
 /// refuses an unbuilt one, naming the build).
-pub fn ships_component(module: &str) -> bool {
+pub fn ships_component(project_root: &Path, module: &str) -> bool {
     cfg!(feature = "wasm")
-        && bundled_module(module).is_some_and(|folder| {
+        && bundled_module(project_root, module).is_some_and(|folder| {
             let manifest = std::fs::read(Path::new(&folder).join("package.json")).ok().and_then(|bytes| Js::parse(&bytes).ok());
             manifest.is_some_and(|manifest| manifest.get("lf").and_then(|lf| lf.get("component")).and_then(Js::as_str).is_some())
         })
@@ -1337,19 +1351,15 @@ impl DeclaredComponent {
         DeclaredComponent { path: ready.wasm, reaches: ready.reaches, checked: Some(ready.checked) }
     }
 
-    /// `component` (`@lf/airtable`) in the release's modules: the file its
-    /// package names, which must be built. Running never builds it.
-    fn of(external: &str, component: &str) -> Result<DeclaredComponent, String> {
-        let Some(folder) = bundled_module(component) else {
-            return Err(format!(
-                "external \"{external}\": {}",
-                match component.starts_with("@lf/") {
-                    true => format!("{component} is not among this release's modules ({})", bundled_modules_root().map_or("none found".to_string(), |root| root.display().to_string())),
-                    false => format!("`component:` names a built-in module (`@lf/<name>`), not \"{component}\""),
-                }
-            ));
-        };
-        Self::in_folder(external, component, Path::new(&folder))
+    /// Why `component` names no module of the release's, nor the kit's in its own project.
+    fn not_bundled(external: &str, component: &str) -> String {
+        format!(
+            "external \"{external}\": {}",
+            match component.starts_with("@lf/") {
+                true => format!("{component} is not among this release's modules ({})", bundled_modules_root().map_or("none found".to_string(), |root| root.display().to_string())),
+                false => format!("`component:` names a built-in module (`@lf/<name>`), not \"{component}\""),
+            }
+        )
     }
 
     /// The component the package in `folder` declares.
@@ -1415,16 +1425,39 @@ pub(crate) fn bundled_module_versions() -> Option<(PathBuf, Vec<String>)> {
 /// files can point `component:` at a folder.
 pub const KIT_MODULE_ENV: &str = "LF_KIT_MODULE";
 
-/// The folder of the module `modules test` is testing, for `module` when it
-/// is that module, else the built-in module's folder (`release_module`).
-pub fn bundled_module(module: &str) -> Option<String> {
-    let told = std::env::var(KIT_MODULE_ENV).ok();
-    told.as_deref().and_then(|told| folder_told(told, module)).map(str::to_string).or_else(|| release_module(module))
+/// Set beside `KIT_MODULE_ENV`, to the project the kit made for this run. The
+/// kit makes that folder new and private each time, so a value set by hand or
+/// left in a shell names no project a person works in, and is ignored there.
+pub const KIT_PROJECT_ENV: &str = "LF_KIT_PROJECT";
+
+/// The folder of the module `modules test` is testing, for a command in the
+/// kit's own project and `module` that module, else the built-in module's
+/// folder (`release_module`).
+pub fn bundled_module(project_root: &Path, module: &str) -> Option<String> {
+    KitTold::from_env().and_then(|told| told.folder_of(project_root, module)).or_else(|| release_module(module))
 }
 
-/// A module name holds no `=`, so the first one ends it.
-fn folder_told<'t>(told: &'t str, module: &str) -> Option<&'t str> {
-    told.split_once('=').filter(|(name, _)| *name == module).map(|(_, folder)| folder)
+/// What `modules test` told the command it started.
+struct KitTold {
+    project: String,
+    module: String,
+}
+
+impl KitTold {
+    fn from_env() -> Option<KitTold> {
+        Some(KitTold { project: std::env::var(KIT_PROJECT_ENV).ok()?, module: std::env::var(KIT_MODULE_ENV).ok()? })
+    }
+
+    /// Honoured only as the kit gives it, a real folder whole, in the kit's own project; anything else is ignored as if unset.
+    /// The projects are compared as real paths, never by anything in a project's files, which a project could carry.
+    fn folder_of(&self, project_root: &Path, module: &str) -> Option<String> {
+        // A module name holds no `=`, so the first one ends it.
+        let (name, folder) = self.module.split_once('=')?;
+        let (kit_project, folder) = (Path::new(&self.project), Path::new(folder));
+        let given_whole = !name.is_empty() && name == module && kit_project.is_absolute() && folder.is_absolute() && folder.is_dir();
+        let in_kit_project = given_whole && kit_project.canonicalize().ok()? == project_root.canonicalize().ok()?;
+        in_kit_project.then(|| folder.display().to_string())
+    }
 }
 
 /// `@lf/<name>` names a built-in module of the release: its folder in the
@@ -1566,13 +1599,69 @@ mod tests {
         }
     }
 
+    /// A kit project, a module folder in it, and another project, removed when dropped.
+    struct KitFolders(PathBuf);
+
+    impl KitFolders {
+        fn new() -> KitFolders {
+            let root = std::env::temp_dir().join(format!("lf-kit-told-{}", uuid::Uuid::new_v4()));
+            for folder in ["kit project", "my weather=1", "elsewhere"] {
+                std::fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            KitFolders(root)
+        }
+
+        fn at(&self, folder: &str) -> String {
+            self.0.join(folder).display().to_string()
+        }
+
+        fn told(&self, module: &str) -> KitTold {
+            KitTold { project: self.at("kit project"), module: module.to_string() }
+        }
+    }
+
+    impl Drop for KitFolders {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn the_kit_names_one_module_and_its_folder_and_no_other_module_is_found_there() {
-        assert_eq!(folder_told("@acme/weather=/work/my weather", "@acme/weather"), Some("/work/my weather"));
-        assert_eq!(folder_told("@acme/weather=/a=b", "@acme/weather"), Some("/a=b"));
-        assert_eq!(folder_told("@acme/weather=/work/weather", "@acme/other"), None);
-        assert_eq!(folder_told("@acme/weather=/work/weather", "@lf/weather"), None);
-        assert_eq!(folder_told("@acme/weather", "@acme/weather"), None);
+        let folders = KitFolders::new();
+        let weather = folders.at("my weather=1");
+        let kit_project = folders.0.join("kit project");
+        let told = folders.told(&format!("@acme/weather={weather}"));
+        assert_eq!(told.folder_of(&kit_project, "@acme/weather"), Some(weather.clone()));
+        assert_eq!(told.folder_of(&kit_project.join("."), "@acme/weather"), Some(weather.clone()), "the same folder, spelled another way");
+        assert_eq!(told.folder_of(&kit_project, "@acme/other"), None);
+        assert_eq!(told.folder_of(&kit_project, "@lf/weather"), None);
+        assert_eq!(folders.told("@acme/weather").folder_of(&kit_project, "@acme/weather"), None);
+    }
+
+    #[test]
+    fn the_kit_s_module_is_found_only_in_the_project_the_kit_made() {
+        let folders = KitFolders::new();
+        let told = folders.told(&format!("@acme/weather={}", folders.at("my weather=1")));
+        assert_eq!(told.folder_of(&folders.0.join("elsewhere"), "@acme/weather"), None, "a project that is not the kit's");
+        assert_eq!(told.folder_of(&folders.0.join("nowhere"), "@acme/weather"), None, "a project folder that does not exist");
+        let no_project = KitTold { project: String::new(), module: told.module.clone() };
+        assert_eq!(no_project.folder_of(Path::new(""), "@acme/weather"), None, "an empty project");
+        let relative = KitTold { project: "kit project".into(), module: told.module.clone() };
+        assert_eq!(relative.folder_of(Path::new("kit project"), "@acme/weather"), None, "a relative project");
+        let gone = KitTold { project: folders.at("gone"), module: told.module.clone() };
+        assert_eq!(gone.folder_of(&folders.0.join("gone"), "@acme/weather"), None, "a kit project that no longer exists");
+    }
+
+    #[test]
+    fn a_folder_the_kit_could_not_have_given_is_ignored() {
+        let folders = KitFolders::new();
+        let kit_project = folders.0.join("kit project");
+        let ignored = |module: &str, asked: &str| folders.told(module).folder_of(&kit_project, asked);
+        assert_eq!(ignored("@acme/weather=my weather=1", "@acme/weather"), None, "a relative folder");
+        assert_eq!(ignored(&format!("@acme/weather={}", folders.at("missing")), "@acme/weather"), None, "a folder that does not exist");
+        assert_eq!(ignored("@acme/weather=", "@acme/weather"), None, "an empty folder");
+        assert_eq!(ignored(&format!("={}", folders.at("my weather=1")), ""), None, "an empty name");
     }
 
     #[cfg(feature = "wasm")]
@@ -1591,7 +1680,7 @@ mod tests {
     #[test]
     fn a_build_without_wasm_refuses_a_component_by_name() {
         let external = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: airtable\ncomponent: \"@lf/airtable\"\n").unwrap(), installed: None };
-        let config = ComponentConfig { base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1), cache_dir: None };
+        let config = ComponentConfig { project_root: Path::new("/x"), base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1), cache_dir: None };
         let refusal = component_reach(&external, "@lf/airtable", config).err().unwrap();
         assert_eq!(refusal, "external \"airtable\": this build of listen-fire has no WebAssembly support");
     }
@@ -1899,7 +1988,7 @@ mod tests {
             std::fs::write(root.join("lf-modules/@lf/airtable/module.wasm"), b"not the checked module").unwrap();
             let credentials = Vec::new();
             let cache = temp_root();
-            let config = ComponentConfig { base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
+            let config = ComponentConfig { project_root: &root, base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
             match load_component(Declaring { external: &found[0], declared, config }) {
                 Ok(Reach::Component(_)) => {}
                 Ok(_) => panic!("expected a component"),

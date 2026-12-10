@@ -97,7 +97,7 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
     let (external, scratch) = match &installed {
         Some(external) => (external.clone(), None),
         None => {
-            if crate::externals::bundled_module(reference).is_none() {
+            if crate::externals::bundled_module(&project.root, reference).is_none() {
                 return Err(format!("no module \"{reference}\" is installed here or bundled with this listen-fire; listen-fire modules lists them"));
             }
             let (external, scratch) = scratch_external(reference)?;

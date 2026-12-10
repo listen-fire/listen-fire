@@ -533,6 +533,7 @@ fn counted_requests(methods: impl Iterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::tool::Place;
 
     #[test]
     fn the_closing_text_counts_the_fields_the_fake_lacks_and_says_nothing_for_none() {
@@ -712,7 +713,7 @@ mod tests {
                 );
                 std::fs::write(&exe, script).unwrap();
                 std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-                let tool = Tool::of(exe, project);
+                let tool = Tool::at(Place { exe, dir: project }, &facts);
 
                 let run = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await.unwrap();
                 assert_eq!(run.result.err().as_ref().map(NoRun::why), Some("listen-fire run kit_reads: the run stopped"));
@@ -727,7 +728,9 @@ mod tests {
 
     #[test]
     fn live_mode_writes_no_shapes_from_a_run_that_failed() {
-        let tool = Tool::of(std::path::PathBuf::from("/nonexistent/lf"), std::env::temp_dir().join(format!("lf-kit-none-{}", uuid::Uuid::new_v4()))).withholding_output();
+        let facts = facts::facts_of(facts::Declared { module: "@lf/x", folder: std::path::Path::new("/nonexistent/x"), package: &serde_json::json!({ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }) }).unwrap();
+        let place = Place { exe: std::path::PathBuf::from("/nonexistent/lf"), dir: std::env::temp_dir().join(format!("lf-kit-none-{}", uuid::Uuid::new_v4())) };
+        let tool = Tool::at(place, &facts).withholding_output();
         let failed = compare::RunResult { status: "failed".into(), error: Some("Pipeline Tracker has no field Stage".into()), ..compare::tests::run_returning("null") };
         let Err(Stop::Module(said)) = completed_against_the_real_system(&failed, &tool) else { panic!("a failed live run was kept") };
         assert!(said.starts_with("the read program failed against the real system, so no shapes were written: "), "{said}");
@@ -755,7 +758,7 @@ mod tests {
                 let script = format!("#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1 $2\" in\n  'credential add') echo 'the token exchange was refused' >&2; exit 3;;\nesac\nexit 0\n", log = log.display());
                 std::fs::write(&exe, script).unwrap();
                 std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-                let tool = Tool::of(exe, project);
+                let tool = Tool::at(Place { exe, dir: project }, &facts);
 
                 let Some(Stop::Module(said)) = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await.err() else { panic!("a sign in that fails stops the kit, as the module's failure") };
                 assert!(said.starts_with("the kit could not sign in again on a fresh fake: "), "{said}");
@@ -785,14 +788,14 @@ mod tests {
         let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new() };
         let in_place = InPlace { facts: &facts, plan: &plan, connect_with: None, only_reads: true };
 
-        let live = Tool::of(exe.clone(), project.clone()).withholding_output();
+        let live = Tool::at(Place { exe: exe.clone(), dir: project.clone() }, &facts).withholding_output();
         let Err(Stop::Module(said)) = programs_in_place(&live, &in_place).await else { panic!("a program that does not check is the module's failure") };
         assert!(said.starts_with("the program kit_reads does not check"), "{said}");
         assert!(!said.contains("Pipeline Tracker"), "{said}");
         drop(live);
 
         std::fs::create_dir_all(project.join("movements")).unwrap();
-        let normal = Tool::of(exe, project);
+        let normal = Tool::at(Place { exe, dir: project }, &facts);
         assert!(matches!(programs_in_place(&normal, &in_place).await, Err(Stop::Module(said)) if said.contains("Pipeline Tracker")));
         drop(normal);
         let _ = std::fs::remove_dir_all(&root);

@@ -722,7 +722,7 @@ pub fn core_entry_name(module: &str) -> String {
 /// Install `reference`: a module package the project has, else a module run
 /// separately at a server URL.
 async fn install_external(project: &Project, reference: &str, interview: &mut Interview<'_>, url: Option<&str>) -> Result<External, String> {
-    let as_package = url.is_none() && (resolves_from(&project.root, reference) || crate::externals::bundled_module(reference).is_some());
+    let as_package = url.is_none() && (resolves_from(&project.root, reference) || crate::externals::bundled_module(&project.root, reference).is_some());
     let url = match (as_package, url) {
         (true, _) => None,
         (false, Some(url)) => Some(url.to_string()),
@@ -753,7 +753,7 @@ async fn install_external(project: &Project, reference: &str, interview: &mut In
     // A path is kept absolute: the manifest is read from the external's folder.
     let module = if reference.starts_with('.') { project.root.join(reference).display().to_string() } else { reference.to_string() };
     let body = match &url {
-        None if crate::externals::ships_component(&module) => format!("name: {}\ncomponent: {}\n", yaml_scalar(&name), yaml_scalar(&module)),
+        None if crate::externals::ships_component(&project.root, &module) => format!("name: {}\ncomponent: {}\n", yaml_scalar(&name), yaml_scalar(&module)),
         None => format!("name: {}\nmodule: {}\n", yaml_scalar(&name), yaml_scalar(&module)),
         Some(url) => format!("name: {}\nurl: {}\nauth:\n  kind: bearer\n  field: {SERVER_SECRET_FIELD}\n", yaml_scalar(&name), yaml_scalar(url)),
     };

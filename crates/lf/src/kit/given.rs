@@ -27,20 +27,30 @@ pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
     match given(argument) {
         Given::Name(name) => {
             let folder = crate::externals::release_module(name).ok_or_else(|| Stop::Kit(no_such_module(name)))?;
-            Ok(facts_in(name, Path::new(&folder))?)
+            // The commands the kit runs work in a project of their own, so they are told the folder whole.
+            let whole = std::path::absolute(&folder).map_err(|e| unresolved(Path::new(&folder), &e))?;
+            Ok(facts_in(name, &whole)?)
         }
         Given::Folder(folder) => facts_in_folder(folder),
     }
 }
 
 fn no_such_module(name: &str) -> String {
-    format!("{} is read as a module's name, since it starts with @. No module of that name comes with this listen-fire. To test a module in a folder, give the folder, such as ./weather.", escaped(name))
+    format!("{} is read as a module's name, since it starts with @. No module of that name comes with this listen-fire. To test a module in a folder, give the folder. A folder whose path starts with @ is given with ./ in front.", escaped(name))
+}
+
+fn unresolved(folder: &Path, e: &std::io::Error) -> Stop {
+    Stop::Kit(format!("cannot tell where {} is: {e}", escaped(&folder.display().to_string())))
 }
 
 /// Read by `modules publish`'s rules, so a folder the kit takes is one publish takes, but for its version: a module is tested before it is given one.
 fn facts_in_folder(folder: &Path) -> Result<Facts, Stop> {
+    let shown = escaped(&folder.display().to_string());
+    if !folder.exists() {
+        return Err(Stop::Kit(format!("there is no folder at {shown}. Give the folder that holds the module's package.json.")));
+    }
     if !folder.is_dir() {
-        return Err(Stop::Kit(format!("{} is not a folder. Give the folder that holds the module's package.json.", escaped(&folder.display().to_string()))));
+        return Err(Stop::Kit(format!("{shown} is not a folder. Give the folder that holds the module's package.json.")));
     }
     let NamedFolder { package, name } = read_named_folder(folder).map_err(|refusal| Stop::Kit(refusal.message))?;
     // The kit runs the file publish would send; a module that declares none is served from its source, as a bundled one is.
@@ -48,7 +58,7 @@ fn facts_in_folder(folder: &Path) -> Result<Facts, Stop> {
         component_file(folder, component).map_err(|refusal| Stop::Kit(refusal.message))?;
     }
     // The commands the kit runs work in a project of their own, so they are told the folder whole. A link on the way to the folder is the person's own.
-    let whole = folder.canonicalize().map_err(|e| Stop::Kit(format!("cannot tell where {} is: {e}", escaped(&folder.display().to_string()))))?;
+    let whole = folder.canonicalize().map_err(|e| unresolved(folder, &e))?;
     Ok(facts_of(Declared { module: &name, folder: &whole, package: &Value::Object(package) })?)
 }
 
@@ -103,7 +113,7 @@ mod tests {
     fn a_name_that_does_not_come_with_this_listen_fire_is_refused_and_told_to_give_the_folder() {
         assert_eq!(
             kit_error("@acme/weather"),
-            "@acme/weather is read as a module's name, since it starts with @. No module of that name comes with this listen-fire. To test a module in a folder, give the folder, such as ./weather."
+            "@acme/weather is read as a module's name, since it starts with @. No module of that name comes with this listen-fire. To test a module in a folder, give the folder. A folder whose path starts with @ is given with ./ in front."
         );
     }
 
@@ -113,7 +123,7 @@ mod tests {
         let file = dir.join("package.json");
         assert_eq!(kit_error(&file.display().to_string()), format!("{}/package.json is not a folder. Give the folder that holds the module's package.json.", dir.display()));
         let missing = dir.join("nowhere");
-        assert_eq!(kit_error(&missing.display().to_string()), format!("{}/nowhere is not a folder. Give the folder that holds the module's package.json.", dir.display()));
+        assert_eq!(kit_error(&missing.display().to_string()), format!("there is no folder at {}/nowhere. Give the folder that holds the module's package.json.", dir.display()));
     }
 
     #[test]

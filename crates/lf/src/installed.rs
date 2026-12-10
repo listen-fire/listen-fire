@@ -1015,7 +1015,7 @@ pub fn remove_command(project: &crate::project::Project, removing: Removing<'_>)
     };
     for external in externals.iter().filter(|external| external.points_at(name)) {
         let folder = shown(&external.folder());
-        say(if crate::externals::ships_component(name) {
+        say(if crate::externals::ships_component(&project.root, name) {
             format!("externals/{folder} still names {name}, so it runs the version bundled with this listen-fire")
         } else {
             format!("externals/{folder} still names {name}, and this listen-fire bundles no such module: add it again, or delete externals/{folder}")

@@ -177,7 +177,7 @@ This runs the module test kit and prints its report, the same document it writes
 
 - 0: the report has no failure.
 - 1: the module, its fake or its facts failed. This is a report with a failure, or a stop before any report: the fake did not start, a write program does not check, `lf.kit` is not valid, `modules show` failed for the module, or the module could not sign in on its fake. It prints `{"error"}` for a stop.
-- 2: the kit's own trouble, or a wrong use of it. Its proxy could not start, its temporary project could not be made, a flag was used wrongly (such as `--connect-with` without `--live`), it could not start its own `listen-fire`, or it was interrupted. It prints `{"error"}`, and the error starts `the kit's own error, not a verdict on the module`.
+- 2: the kit's own trouble, or a wrong use of it. Its proxy could not start, its temporary project could not be made, a flag was used wrongly (such as `--connect-with` without `--live`), the folder was refused (for example, it has no `package.json`, or its module file is not built), it could not start its own `listen-fire`, or it was interrupted. It prints `{"error"}`, and the error starts `the kit's own error, not a verdict on the module`.
 
 ```json
 { "module": "@lf/kit-fixture", "listenFire": "…", "ok": true, "failureCount": 0,

@@ -2216,11 +2216,11 @@ It prints a short report, and writes the same report as `kit-report.json` in the
 
 - 0: nothing failed.
 - 1: the module, its fake or its facts failed. This covers a failure in the report, and a stop before any report: the fake does not start, a write program does not check, `lf.kit` is not valid, or the module cannot sign in on its fake.
-- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`, or a folder that `modules publish` would refuse. Stopping the kit, with Ctrl-C or SIGTERM, exits 2 as well. The error starts `the kit's own error, not a verdict on the module`.
+- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`, or a folder whose `package.json` or module file `modules publish` would refuse. Stopping the kit, with Ctrl-C or SIGTERM, exits 2 as well. The error starts `the kit's own error, not a verdict on the module`.
 
 The command needs the full `listen-fire`: the light build refuses it by name.
 
-The folder may be anywhere, and its name does not matter. The kit reads the folder's `package.json` as `modules publish` does, and refuses it in the same words when it has no `lf.name`, or when the name is not a module name. The module is the one `lf.name` names, and programs connect it by that name, your write programs too. When the package names a WebAssembly file in `lf.component`, the kit runs that file, which must be built. Otherwise it runs the module's source. The modules that come with `listen-fire` are also tested by name, such as `listen-fire modules test @lf/airtable`: an argument that starts with `@` is a name.
+The folder may be anywhere, and its name does not matter. The kit reads the folder's `package.json` and the file `lf.component` names with the code `modules publish` reads them with, and refuses what that code refuses, in the same words: for example, no `lf.name`, or a module file that is not built. The kit does not check the version or `repository`, which publish also checks. The module is the one `lf.name` names, and programs connect it by that name, your write programs too. When the package names a WebAssembly file in `lf.component`, the kit runs that file, which must be built. Otherwise it runs the module's source. The modules that come with `listen-fire` are also tested by name, such as `listen-fire modules test @lf/airtable`: an argument that starts with `@` is a name. The kit tells the commands it runs where the folder is through the variables `LF_KIT_MODULE` and `LF_KIT_PROJECT`, and only a command in the project the kit made for that run honours them.
 
 `listen-fire modules publish` starts a built module once and reads the `protocolMinor` its `manifest` answer states. It writes that minor into the registry entry, so the minor a module states is the minor `add` checks against.
 
@@ -2401,7 +2401,7 @@ listen-fire modules test ./airtable --live
 First it runs the kit's read program against the module's own fake, as a normal run does, and notes the paths the fake was asked for and the shape of each answer it gave. Then it connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. It ends with these lines:
 
 ```
-shapes of 8 answers written to modules/airtable/kit-shapes.json
+shapes of 8 answers written to /home/you/airtable/kit-shapes.json
 the real account answered 14 fields your fake does not; they are not recorded
 Read the file before you commit it: it holds only the field names and path words your fake already uses, with their types.
 ```
