@@ -653,14 +653,23 @@ function `Read Order`(m: <mail-[:Message]->>) {
 
 The descriptions are the model's instructions; `extract` returns a list, `extractOne` one or absent.
 
-### ai-value
+### judge-or-draft
 
-Compute one value with a model's judgement
-search: ai model llm judgement classify categorise summarise summary prompt generate decide
+Classify, summarise or draft one value from data with a model
+search: ai model llm judgement classify categorise summarise summary prompt generate decide draft reply write
 
-```body
-kind = ai("one of: bug, question, other — for this email: ${m.Subject}")
+```program
+type Kind = <"bug" | "question" | "other">
+node Triage: "how to file this email" {
+  kind:  <Kind> "what the email is"
+  reply: <text> "one line that thanks the sender for writing"
+}
+function `File Mail`(m: <mail-[:Message]->>) {
+  return extractOne([m.Subject, m.Body], Triage)?.kind
+}
 ```
+
+The model sees only the content handed in; text that needs no data is written out.
 
 ### email-attachments
 

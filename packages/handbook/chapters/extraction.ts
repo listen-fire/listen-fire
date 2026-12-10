@@ -5,7 +5,7 @@ export const extraction: Chapter = {
   title: 'Extraction — structured records from unstructured data',
   content: `## Extraction — structured records from unstructured data
 
-\`extract(content, Shape, settings)\` turns text and documents into records you can walk and write from: one declared tree, one model call. For a single value — a summary, a category — use \`ai()\` instead.
+\`extract(content, Shape, settings)\` turns text and documents into records you can walk and write from: one declared tree, one model call. The model sees only the content you hand it.
 
 ### basics
 
@@ -75,9 +75,26 @@ if (lead.\`Is Warm\`) {
 
 A \`<boolean>\` field is the condition itself. A missing one reads as false; guard it with \`== null\` when "couldn't tell" should stop the run. A description that argues both ways gives the model a real decision rather than a value to lean toward.
 
+### drafted-text
+
+\`\`\`
+node FollowUp: "the follow-up this email calls for, if any" {
+  action: <text> "one brief, actionable next step, in a sentence"
+}
+
+followUp = extractOne([m.Subject, m.Body], FollowUp)
+if (followUp != null) {
+  channel = only(team-[ch:Channels WHERE ch.Name == "follow-ups"]->)
+  if (channel == null) { fail("no #follow-ups channel") }
+  write channel-[:Messages]-> { Message: followUp.action }
+}
+\`\`\`
+
+A field's description may tell the model to compose — a summary, a reply, a next step — and it writes that from the content. Where nothing may apply, say so ("if any"): the record is then absent, so gate on it. One value alone is read off the record: \`extractOne([m.Body], FollowUp)?.action\`. Text that needs no data is written into the program as it is.
+
 ### how-hard-it-works
 
-\`tier\` says how much thinking the extraction is worth — the same three words \`ai()\` takes:
+\`tier\` says how much thinking the extraction is worth:
 
 - \`"quick"\` — fast and cheap. Right when the values sit in the text and only have to be lifted out: names, dates, amounts.
 - \`"careful"\` — a solid general answer. Right when a field calls for a small judgement, or the source is messy.
@@ -286,6 +303,27 @@ function \`Triage\`(m: <inbox-[:Emails]->>) {
   if (lead == null) { fail("no company in this email") }
   if (lead.\`Is Warm\`) {
     write crm-[:Companies]-> { unique by (FUZZY Name), Name: lead.name, Description: "Warm Lead" }
+  }
+}
+`,
+    },
+    {
+      construct: 'a drafted text field on an extractOne that may be absent, gated with a != null test',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/email\`
+team  = connect \`@lf/slack\` using acme_slack
+
+node FollowUp: "the follow-up this email calls for, if any" {
+  action: <text> "one brief, actionable next step, in a sentence"
+}
+
+function \`Follow Up\`(m: <inbox-[:Emails]->>) {
+  followUp = extractOne([m.Subject, m.Body], FollowUp)
+  if (followUp != null) {
+    channel = only(team-[ch:Channels WHERE ch.Name == "follow-ups"]->)
+    if (channel == null) { fail("no #follow-ups channel") }
+    write channel-[:Messages]-> { Message: followUp.action }
   }
 }
 `,

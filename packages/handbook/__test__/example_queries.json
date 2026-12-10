@@ -56,7 +56,7 @@
     { "query": "sleep one hour", "top": "pause-a-while" },
     { "query": "run things in parallel", "top": "do-several-at-once" },
     { "query": "extract fields from an email", "top": "extract-fields" },
-    { "query": "classify with ai", "top": "ai-value" },
+    { "query": "classify with ai", "top": "judge-or-draft" },
     { "query": "add days to a date", "top": "date-arithmetic" },
     { "query": "days until an event", "top": "days-between-dates" },
     { "query": "how many days away is the event", "top": "days-between-dates" },

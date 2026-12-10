@@ -40,7 +40,7 @@ Saving the file registers its listeners; if one can't go live, the save says so.
 
 ### where-a-filter-is-judged
 
-A listen may filter any hop: \`chat-[ch:Channels WHERE ch.Name == "deals"]->-[m:Messages WHERE m.Message CONTAINS "intro"]->\`. A \`WHERE\` reads only its own hops, literals and pure calls — never a name a run holds, \`ai(…)\`, or another walk. A call is pure when it reads no clock, model or source: a built-in such as \`Text.regexExtract\`, or a host's function that declares itself pure (*who-acted*). Each part of it is judged in one of three places:
+A listen may filter any hop: \`chat-[ch:Channels WHERE ch.Name == "deals"]->-[m:Messages WHERE m.Message CONTAINS "intro"]->\`. A \`WHERE\` reads only its own hops, literals and pure calls — never a name a run holds or another walk. A call is pure when it reads no clock, model or source: a built-in such as \`Text.regexExtract\`, or a host's function that declares itself pure (*who-acted*). Each part of it is judged in one of three places:
 
 - **By the system**, which sends only what matches, as it does for a read.
 - **On arrival**, against the record that landed and the records it carries: a Slack message carries its channel, a press its channel and message. Each system's chapter says what its arrivals carry.

@@ -66,21 +66,6 @@
   },
   {
     "chapter": "expressions",
-    "construct": "ai() null returns gated with a != null test on the binding",
-    "source": "\ninbox = connect `@lf/email`\nteam  = connect `@lf/slack` using acme_slack\n\nfunction `Follow Up`(m: <inbox-[:Emails]->>) {\n  `Suggested Action` = ai(\"a brief, actionable next step — only if one is genuinely needed\")\n  if (`Suggested Action` != null) {\n    channel = only(team-[ch:Channels WHERE ch.Name == \"follow-ups\"]->)\n    if (channel == null) { fail(\"no #follow-ups channel\") }\n    write channel-[:Messages]-> { Message: `Suggested Action` }\n  }\n}\n"
-  },
-  {
-    "chapter": "expressions",
-    "construct": "ai() values and file-scope prompt bindings (bare-name reads)",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\n`Company Prompt` = \"the company name this email is about\"\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  name = ai(`Company Prompt`)\n  if (name != null) {\n    write crm-[:Companies]-> {\n      Name: name\n      Description ?: ai(\"summarise this message\")\n    }\n  }\n}\n"
-  },
-  {
-    "chapter": "expressions",
-    "construct": "ai() tiers — how much thinking the answer is worth",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Triage`(m: <inbox-[:Emails]->>) {\n  name = ai(\"the company name this email is about\", { tier: \"quick\" })\n  if (name != null) {\n    write crm-[:Companies]-> {\n      Name:         name\n      Domains     ?: ai(\"the company's website\", { tier: \"careful\" })\n      Description ?: ai(\"weigh this company against our thesis and say where it lands\", { tier: \"thorough\" })\n    }\n  }\n}\n"
-  },
-  {
-    "chapter": "expressions",
     "construct": "exists() tests, including hop WHERE filters",
     "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  if (exists(m-[a:Attachments WHERE a.Name CONTAINS \"pdf\"]->)) {\n    write crm-[:Companies]-> { Name: m.Subject }\n  }\n}\n"
   },
@@ -227,7 +212,7 @@
   {
     "chapter": "writes",
     "construct": "traversing edges onward from a write handle (block head and expression form)",
-    "source": "crm  = connect `@lf/attio` using acme_main\nfunction m(go: <manual-[:Invocation]->>) {\n  co = write crm-[:Companies]-> {\n    unique by (FUZZY Name)\n    Name: \"Acme\"\n  }\n  co-[p:Team]-> {\n    write co-[:Notes]-> { Title: \"Team member\", Content: p.Name }\n  }\n  write co-[:Notes]-> { Title: \"Team\", Content: \"${co-[:Team]->.Name}\" }\n}\nlisten to manual-[:Invocations]-> fire m\n"
+    "source": "crm  = connect `@lf/attio` using acme_main\nfunction m(go: <manual-[:Invocation]->>) {\n  co = write crm-[:Companies]-> {\n    unique by (FUZZY Name)\n    Name: \"Acme\"\n  }\n  co-[p:Team]-> {\n    write co-[:Notes]-> { Title: \"Team member\", Content: p.Name }\n  }\n  write co-[:Notes]-> { Title: \"Team\", Content: Text.join(co-[p:Team ORDER BY p.Name]->.Name, \", \") }\n}\nlisten to manual-[:Invocations]-> fire m\n"
   },
   {
     "chapter": "traversal",
@@ -273,6 +258,11 @@
     "chapter": "extraction",
     "construct": "a <boolean> extraction field on extractOne, guarded then branched on directly with if",
     "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nnode Lead: \"the company this email is about\" {\n  name:      <text> \"the company's name\"\n  `Is Warm`: <boolean> \"true when the sender already knows us — a referral, a reply to outreach, or a repeat contact; false otherwise\"\n}\n\nfunction `Triage`(m: <inbox-[:Emails]->>) {\n  lead = extractOne([m.Body], Lead)\n  if (lead == null) { fail(\"no company in this email\") }\n  if (lead.`Is Warm`) {\n    write crm-[:Companies]-> { unique by (FUZZY Name), Name: lead.name, Description: \"Warm Lead\" }\n  }\n}\n"
+  },
+  {
+    "chapter": "extraction",
+    "construct": "a drafted text field on an extractOne that may be absent, gated with a != null test",
+    "source": "\ninbox = connect `@lf/email`\nteam  = connect `@lf/slack` using acme_slack\n\nnode FollowUp: \"the follow-up this email calls for, if any\" {\n  action: <text> \"one brief, actionable next step, in a sentence\"\n}\n\nfunction `Follow Up`(m: <inbox-[:Emails]->>) {\n  followUp = extractOne([m.Subject, m.Body], FollowUp)\n  if (followUp != null) {\n    channel = only(team-[ch:Channels WHERE ch.Name == \"follow-ups\"]->)\n    if (channel == null) { fail(\"no #follow-ups channel\") }\n    write channel-[:Messages]-> { Message: followUp.action }\n  }\n}\n"
   },
   {
     "chapter": "extraction",
@@ -377,7 +367,7 @@
   {
     "chapter": "reviews",
     "construct": "write an ask along a Check family edge, deliver its Url, and await its Response inside a race arm; the timeout is a null test on the slot",
-    "source": "\ninbox = connect `@lf/email`\nteam  = connect `@lf/slack` using team_workspace\ncrm   = connect `@lf/attio` using acme_main\nasks  = connect `@lf/ask`\n\nfunction `Triage Inbound`(msg: <inbox-[:Emails]->>) {\n  `Company Name` = ai(\"the company this message is about\")\n\n  q = write asks-[:Check]-> {\n    Prompt: \"Pursue ${`Company Name`}?\"\n    Detail: \"${msg.Subject}\"\n  }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"New: ${`Company Name`}. Pursue it? ${q.Url}\" }\n\n  r = race(\n    () => {\n      a = await q-[:Response]->\n      return a.Answer\n    },\n    () => { await sleep(2d) },\n  )\n\n  decision = r[0]\n  if (decision == true && `Company Name` != null) {\n    write crm-[:Companies]-> {\n      unique by (FUZZY Name)\n      Name: `Company Name`\n    }\n  }\n  if (decision == null) {\n    write dealflow-[:Messages]-> { Message: \"Nobody decided in time.\" }\n  }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire `Triage Inbound`\n"
+    "source": "\ninbox = connect `@lf/email`\nteam  = connect `@lf/slack` using team_workspace\ncrm   = connect `@lf/attio` using acme_main\nasks  = connect `@lf/ask`\n\nnode Company: \"the company this message is about\" { Name: <text> \"its name\" }\n\nfunction `Triage Inbound`(msg: <inbox-[:Emails]->>) {\n  `Company Name` = extractOne([msg.Subject, msg.Body], Company)?.Name\n\n  q = write asks-[:Check]-> {\n    Prompt: \"Pursue ${`Company Name`}?\"\n    Detail: \"${msg.Subject}\"\n  }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"New: ${`Company Name`}. Pursue it? ${q.Url}\" }\n\n  r = race(\n    () => {\n      a = await q-[:Response]->\n      return a.Answer\n    },\n    () => { await sleep(2d) },\n  )\n\n  decision = r[0]\n  if (decision == true && `Company Name` != null) {\n    write crm-[:Companies]-> {\n      unique by (FUZZY Name)\n      Name: `Company Name`\n    }\n  }\n  if (decision == null) {\n    write dealflow-[:Messages]-> { Message: \"Nobody decided in time.\" }\n  }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire `Triage Inbound`\n"
   },
   {
     "chapter": "reviews",

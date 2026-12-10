@@ -12,10 +12,15 @@ Reach for the shape that matches the brief. Each is an idiom, not a whole file �
 Something arrives, a record is created or updated, the team is told.
 
 \`\`\`
+node Sender: "the person who sent this email" {
+  name: <text | null> "their name, cleaned — no email address, no 'via', no company suffix"
+}
+
+sender = extractOne([msg.From], Sender)
 person = write crm-[:People]-> {
   unique by (Email)
   Email: msg.From
-  Name:  ai("the sender's name, cleaned — no email address, no 'via', no company suffix: \${msg.From}") ?? msg.From
+  Name:  sender?.name ?? msg.From
 }
 
 intake = only(chat-[ch:Channels WHERE ch.Name == "intake"]->)
@@ -23,7 +28,7 @@ if (intake == null) { fail("no #intake channel") }
 write intake-[:Messages]-> { Message: "New sender: \${msg.From} (\${person.externalId})" }
 \`\`\`
 
-Key the identity on something actually carried in the message, so a second arrival updates rather than duplicates. The \`ai()\` touch is a micro-judgement — tidying a display name; pulling an entity *out of* the prose would be an \`extract\` job — and it falls back with \`??\` because \`Name\` is required and a judgement can come back with nothing.
+Key the identity on something actually carried in the message, so a second arrival updates rather than duplicates. The extraction is a micro-judgement — tidying a display name — and it falls back with \`??\` because \`Name\` is required and the model may find nothing.
 
 ### multi-target
 

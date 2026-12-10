@@ -14,58 +14,7 @@ Message: "New enquiry from \${only(msg-[:Sender]->)?.Name}:
   \${company.url}"
 \`\`\`
 
-Double-quoted strings span newlines and interpolate with \`\${…}\`. A value that may not be there prints as nothing, so \`"\${x}"\` needs no fallback — in an \`ai("…")\` prompt too. Whenever you are composing prose a person will read, write it as a template rather than as a \`Text.concat\` — the template shows the paragraphs it produces.
-
-### ai
-
-\`\`\`
-name = ai("the company name this email is about.
-  Prefer the legal entity name over the brand name;
-  ignore the sender's own firm.
-
-  The email:
-  Subject: \${msg.Subject}
-  \${msg.Body}")
-\`\`\`
-
-\`ai("…")\` answers an instruction in plain prose with free text. **The model sees only your prompt** — not the triggering event, not the message body, nothing else from the run — so interpolate in the content the judgement needs. A prompt with no interpolated content is answered blind, and that is the usual cause of an \`ai()\` value that comes back empty or generic. For several records with several fields each, declare an \`extract\` tree instead: one pass rather than many independent calls.
-
-A settings record says how much thinking the answer is worth, as \`{ tier: … }\`. Three tiers, and nothing else to choose:
-
-- \`"quick"\` — fast and cheap. Right for reformatting, tidying and classification: work where the answer is already in the prompt and only has to be picked out or restated.
-- \`"careful"\` — a solid general answer. Right when the judgement is real but not hard.
-- \`"thorough"\` — slow and expensive, and it genuinely reasons. Worth it for ranking, weighing trade-offs, or working something out over a long input; wasted on anything else.
-
-Leave it off and you get \`"quick"\`. Nothing here names a model: which one answers, and how long it may take over the answer, is ours to keep current, and it changes without your automation changing.
-
-\`\`\`
-summary = ai(\`Digest Prompt\`, { tier: "careful" })
-ranking = ai("rank these by how well each fits the thesis: \${\`Candidates\`}", { tier: "thorough" })
-\`\`\`
-
-Long prompts read best bound once at file scope under a name of their own, then passed by that name where the call needs them.
-
-\`ai()\` answers text only. For a value with a shape — one of a set of options, a number, a date — declare the shape and read it with \`extractOne\` (\`extract\` for a list of them; see the extraction chapter):
-
-\`\`\`
-type Kind = <"bug" | "feature" | "question">
-node Triage: "how to file this email" {
-  kind: <Kind> "what the email is"
-}
-triage = extractOne([msg.Subject, msg.Body], Triage)
-\`\`\`
-
-\`ai()\` may decide **nothing applies**, and then resolves to a real null rather than placeholder text like "none" or "N/A". Write the prompt so that no answer is a legitimate outcome ("only if…", "if any"), and gate on the result:
-
-\`\`\`
-\`Suggested Action\` = ai("a brief, actionable next step — only if one is
-  genuinely needed — suggested by this email: \${msg.bodyText}")
-if (\`Suggested Action\` != null) {
-  channel = only(team-[ch:Channels WHERE ch.Name == "follow-ups"]->)
-  if (channel == null) { fail("no #follow-ups channel") }
-  write channel-[:Messages]-> { Message: \`Suggested Action\` }
-}
-\`\`\`
+Double-quoted strings span newlines and interpolate with \`\${…}\`. A value that may not be there prints as nothing, so \`"\${x}"\` needs no fallback. Whenever you are composing prose a person will read, write it as a template rather than as a \`Text.concat\` — the template shows the paragraphs it produces.
 
 ### meta-fields
 
@@ -309,7 +258,7 @@ Both the zone (\`"Europe/Berlin"\`, \`"America/New_York"\`, \`"UTC"\`) and the t
 
 \`Date.from(value)\`, \`DateTime.from(value)\` and \`Number.parse(value)\` are **coercers** — they say "treat this as a calendar day / an instant / a number". Reach for a coercer when a comparison spans two kinds of value: a comparison only makes sense within one kind, so \`\`Snoozed Until\` <= 5\` is refused when you save and \`\`Snoozed Until\` <= Date.from(…)\` is the repair (from text, the coerced value may be absent: test it before ordering on it). (Dates and timestamps compare freely — a date is midnight. When a value's type isn't known, the comparison is left alone; only a definite clash is flagged.)
 
-Prefer a helper over \`ai()\` whenever one fits: it is instant, free, and gives the same answer every run.
+Prefer a helper over extraction whenever one fits: it is instant, free, and gives the same answer every run.
 
 Beyond the built-ins, a target system may supply functions of its own on particular fields — a chat system's message formatter on a message's text, say. Those are members of the adapter's imported package (\`Message: slack.<formatter>(…)\`) and run **as the value of the write field that advertises them**: the target supplies the function, so it exists exactly where you write to that target. Calling one anywhere else — a condition, a plain binding — or calling a name no field advertises, fails the run naming the function.
 
@@ -383,62 +332,6 @@ function \`Roster\`(go: <manual-[:Invocation]->>) {
 }
 
 listen to manual-[:Invocations]-> fire \`Roster\`
-`,
-    },
-    {
-      construct: 'ai() null returns gated with a != null test on the binding',
-      status: 'runs',
-      probe: `
-inbox = connect \`@lf/email\`
-team  = connect \`@lf/slack\` using acme_slack
-
-function \`Follow Up\`(m: <inbox-[:Emails]->>) {
-  \`Suggested Action\` = ai("a brief, actionable next step — only if one is genuinely needed")
-  if (\`Suggested Action\` != null) {
-    channel = only(team-[ch:Channels WHERE ch.Name == "follow-ups"]->)
-    if (channel == null) { fail("no #follow-ups channel") }
-    write channel-[:Messages]-> { Message: \`Suggested Action\` }
-  }
-}
-`,
-    },
-    {
-      construct: 'ai() values and file-scope prompt bindings (bare-name reads)',
-      status: 'runs',
-      probe: `
-inbox = connect \`@lf/email\`
-crm   = connect \`@lf/attio\` using acme
-
-\`Company Prompt\` = "the company name this email is about"
-
-function \`Intake\`(m: <inbox-[:Emails]->>) {
-  name = ai(\`Company Prompt\`)
-  if (name != null) {
-    write crm-[:Companies]-> {
-      Name: name
-      Description ?: ai("summarise this message")
-    }
-  }
-}
-`,
-    },
-    {
-      construct: 'ai() tiers — how much thinking the answer is worth',
-      status: 'runs',
-      probe: `
-inbox = connect \`@lf/email\`
-crm   = connect \`@lf/attio\` using acme
-
-function \`Triage\`(m: <inbox-[:Emails]->>) {
-  name = ai("the company name this email is about", { tier: "quick" })
-  if (name != null) {
-    write crm-[:Companies]-> {
-      Name:         name
-      Domains     ?: ai("the company's website", { tier: "careful" })
-      Description ?: ai("weigh this company against our thesis and say where it lands", { tier: "thorough" })
-    }
-  }
-}
 `,
     },
     {

@@ -82,14 +82,6 @@ total = reduce(lines, (carried, t) => { return carried + Text.length(t) }, 0)
 theses = members(<Thesis>)
 ```
 
-### ai
-
-`ai("…")` → free text from a language model, or absent when nothing applies: its type is `text | null`, so gate it with `!= null` or fall back with `??`. Optional settings record last: `{ tier: "quick" }` (default), `"careful"`, `"thorough"`. It answers text only: for a value with a shape (one of a set of options, a number, a date), declare the shape and read it with `extractOne` (`extract` for a list). See *ai* in the expressions chapter for the full treatment — prompting, tiers, and the null-gating idiom.
-
-```
-summary = ai("one line on what this email asks for: ${msg.Subject}", { tier: "careful" })
-```
-
 ## Operators and indexing
 
 ### conditional

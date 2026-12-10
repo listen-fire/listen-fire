@@ -188,9 +188,7 @@ mod vocabulary_agrees {
                 assert!(line.contains(&format!("`{}", option.key)), "builtins.md's {} does not name `{}`", contract.fn_, option.key);
             }
         }
-        let ai = reference_line("ai").unwrap();
-        for tier in v.ai_tiers {
-            assert!(ai.contains(&format!("\"{tier}\"")), "builtins.md's ai does not name the tier \"{tier}\"");
-        }
+        // The tiers are extraction's setting since `ai` was removed (0.17):
+        // the extraction chapter names them, not this reference.
     }
 }

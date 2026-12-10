@@ -82,7 +82,7 @@ export const INTENT_INDEX: IntentEntry[] = [
   { intent: 'What a person or company does, from a name or link', chapter: 'plugin:research' },
   { intent: 'Find a profile address from a name', chapter: 'plugin:research', section: 'what-comes-back' },
   { intent: 'Attach the source files to a written record', chapter: 'extraction', section: 'attaching-the-source-files' },
-  { intent: 'Compute one value with judgement', chapter: 'expressions', section: 'ai' },
+  { intent: 'Draft text or judge one value from data', chapter: 'extraction', section: 'drafted-text' },
   { intent: "Today's date, the acting user, a record's owner", chapter: 'expressions', section: 'meta-fields' },
   { intent: 'Only act when a condition holds', chapter: 'branching', section: 'conditions' },
   { intent: 'Narrow a multi-kind source; stop a run', chapter: 'branching', section: 'narrowing' },

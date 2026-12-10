@@ -18,7 +18,7 @@ inbox = connect \`@lf/email\`                          # a system by its name; n
 crm   = connect \`@lf/attio\` using acme_main          # with a stored connection, by its saved name
 crm   = connect \`@lf/attio\` using acme_main { dryRun: true }   # dryRun is universal
 
-prompt = "the company this email is about"     # file-scope binding
+signoff = "Thanks for writing to us."          # file-scope binding
 
 function \`Intake\`(m: <inbox-[:Emails]->>) { … }  # declaration; one typed parameter — the email ITSELF (read \`m.Subject\` straight off it)
 export function \`Log Lead\`(l: <Lead>) { … }    # shared across files
@@ -74,8 +74,7 @@ Types **always** wear angle brackets; positions, scalar values, and handles **ne
 - Value iteration (each takes a function, \`(member) => { return … }\` or \`(member) => expression\`): \`map(list, f)\` and \`map(list, f, { onError: "warn", concurrency: 4, initialConcurrency: 1 })\` (alone may skip \`return\`; legal as a bare statement too; \`filter\` takes the same settings), \`filter(list, f)\`, \`reduce(list, f, start)\` (needs an ordered list; \`f\` is \`(carried, member)\`), \`List.groupBy(list, key)\` → dict of lists, \`List.keyBy(list, key)\` → dict of members (a repeated key fails the run); \`Dict.keys(d)\`, \`Dict.values(d)\`, \`Dict.entries(d)\` → a dict's keys, values or \`{ key, value }\` entries, in no order; \`List.distinct(list)\` → each value once, in first-seen order. The function may \`await\`: each member waits on its own, and the op finishes once every member has.
 - \`members(<T>)\` — a closed type's values, in declaration order. Refused on a known-values (open) field.
 - Value-level conditional: \`cond ? a : b\` (the \`if\` statement branches statements).
-- Strings: double-quoted, may span newlines, and interpolate with \${…} — including directly inside a call argument, e.g. \`ai("the company in \${msg.Subject}")\`. An interpolated \`T | absent\` value prints as nothing. A list is refused (\`MOV_TEXT_PART_LIST\`): write its join, \`"Tags: \${Text.join(tags, ", ")}"\`.
-- \`ai("…")\` — free text from a language model (\`text | null\`); it sees only the prompt, so interpolate the context in. Optional second arg is the settings record, whose \`tier\` is \`"quick"\` (default), \`"careful"\` or \`"thorough"\`. Resolves to a real null when nothing applies — gate with \`x != null\`. A value with a shape (an option, a number, a date) is \`extractOne(content, Shape)\` with a declared shape.
+- Strings: double-quoted, may span newlines, and interpolate with \${…} — including directly inside a call argument, e.g. \`fail("no company in \${msg.Subject}")\`. An interpolated \`T | absent\` value prints as nothing. A list is refused (\`MOV_TEXT_PART_LIST\`): write its join, \`"Tags: \${Text.join(tags, ", ")}"\`.
 - Text and number helpers (always there): \`Text.trim\` \`Text.lower\` \`Text.upper\` \`Text.length\` \`Text.from\` \`Text.split\` \`Number.abs\` \`Number.round\` \`Number.floor\` \`Number.ceil\` \`Number.parse\`. A list's length is \`count(xs)\`.
 - Unary minus: \`-x\`, \`-(a + b)\` — arithmetic negation; the traversal \`-[\` form is unrelated.
 - Remainder: \`a % b\` — same precedence as \`*\` \`/\`, TypeScript semantics (the sign follows the dividend: \`-7 % 20\` is \`-7\`).
@@ -235,7 +234,7 @@ Content is a list (shared content first, record-specific content last, so repeat
 - **\`=\` in a condition.** Comparison is \`==\`; \`=\` binds names.
 - **Comparing across types.** \`==\` / \`<\` / … only make sense within one kind — coerce one side (\`Date.from(…)\`, \`Number.parse(…)\`).
 - **Joining strings with \`+\`.** \`+\` is arithmetic; a non-numeric operand is refused when you save. \`"\${…}"\` interpolation is the string-building form (\`Text.concat\` also works; interpolation reads as what it produces).
-- **\`ai\` where a plain read or a namespace function works.** Read the field, or use \`Date.\` / \`Currency.\` / \`Text.\` for deterministic jobs.
+- **Extraction where a plain read or a namespace function works.** Read the field, or use \`Date.\` / \`Currency.\` / \`Text.\` for deterministic jobs.
 - **A bare name from nowhere.** Everything is imported, bound, or a parameter.
 - **Guessed type or field names.** Targets are workspace-specific (\`crm.Company\` vs \`crm.Companies\`) — read the live schema.
 - **Reading before binding.** A handle bound later cannot be read earlier; reorder.

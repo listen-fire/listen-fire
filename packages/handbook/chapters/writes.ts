@@ -12,7 +12,7 @@ Use \`write\` to create or update a record in another system.
 \`\`\`
 company = write crm-[:Companies]-> {
   unique by (Domains)
-  Name:    ai("the company name this email is about")
+  Name:    lead.name
   Domains: [msg-[:Sender]->.domain]
 }
 \`\`\`
@@ -21,7 +21,7 @@ company = write crm-[:Companies]-> {
 - \`unique by (…)\` gives the record its identity, so a repeat event updates instead of duplicating.
 - \`...e\` writes every **field** of \`e\` as if each were its own line (\`name: e.name\`, \`stage: e.stage\`, …) — never its nested nodes, which are writes of their own. \`e\` is a record whose fields the automation spells out: an extracted record, a parameter typed on a declaration (\`d: <Deal>\` spreads exactly \`Deal\`'s fields), a graph you built, or a record you wrote — however the name came to hold it (a \`first\` pick, a \`map\` parameter, a map's key: \`...m.k\`). A record read from a system is written field by field. A field the target lacks is flagged by name, and so is one that may be absent (use \`?...e\`, below). An explicit line for a field wins over the spread's value for it.
 - The assignment gives you a **handle**: a position in the target's graph carrying the written fields plus results like \`externalId\` and \`url\`, read like any position (\`company.url\`).
-- A target may declare fields and connections its type **cannot exist without**; omit one and the write is flagged before it runs. Fix a missing connection by moving that parent into the write target (linked or tuple form, below); give a required field's \`ai()\` a fallback with \`??\`, since it can resolve to null.
+- A target may declare fields and connections its type **cannot exist without**; omit one and the write is flagged before it runs. Fix a missing connection by moving that parent into the write target (linked or tuple form, below); give a required field fed by a value that may be absent a fallback with \`??\`.
 
 ### what-the-write-did
 
@@ -68,7 +68,7 @@ A plain \`:\` on a multi-valued field **replaces** the whole list. To add to it:
 
 \`\`\`
 Categories  +: ["inbound"]
-Categories +?: [ai("a one-word category for this lead")]
+Categories +?: [lead.category]
 \`\`\`
 
 \`+:\` appends, duplicates and all; \`+?:\` appends only what's missing, so re-running never piles up duplicates. Both need a list — on a single-valued field they're flagged at save. Pair them with \`unique by\`, or the repeats land on different records with nothing to accumulate into.
@@ -112,7 +112,7 @@ Use \`match\` to find a record you will not create:
 company = match crm-[:Companies]-> {
   unique by (FUZZY Name)
   unique by (Domains)
-  Name:    ai("the company name this email is about")
+  Name:    lead.name
   Domains: [msg-[:Sender]->.domain]
 }
 if (company == null) {
