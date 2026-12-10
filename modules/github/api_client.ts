@@ -6,7 +6,7 @@
 
 import { z } from 'zod';
 
-import { networkErrorCode, retryingFetch, type AttemptFailure, type ModuleLog, type RetryFetchOptions } from 'module-kit';
+import { retryingFetch, type ModuleLog, type RetryFetchOptions } from 'module-kit';
 
 import type {
   GithubCommentPayload,
@@ -167,15 +167,6 @@ export interface GithubClientOptions {
 const PAGE_SIZE = 100;
 const NOTIFICATIONS_PAGE_SIZE = 50;
 
-/** A request that changes something is sent again only where it cannot have
- *  reached GitHub: a 429, or a connection that was never made. */
-function mayResend(failure: AttemptFailure, init: RequestInit | undefined): boolean {
-  if ((init?.method ?? 'GET') === 'GET') return true;
-  if (failure.kind === 'status') return failure.status === 429;
-  const code = networkErrorCode(failure.error);
-  return code === 'ECONNREFUSED' || code === 'ENOTFOUND';
-}
-
 /** Whether GitHub's `Link` header names a next page. */
 function hasNextPage(res: Response): boolean {
   return /<[^>]*>;\s*rel="next"/.test(res.headers.get('link') ?? '');
@@ -198,7 +189,6 @@ export class GithubClient {
     this.token = options.token;
     this.fetchImpl = retryingFetch(options.fetch, {
       ...options.retry,
-      mayRetry: mayResend,
       onRetry: (note) => options.log.warn(`[github] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
     });
     this.log = options.log;

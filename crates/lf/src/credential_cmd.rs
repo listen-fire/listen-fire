@@ -351,7 +351,9 @@ fn user_name() -> String {
 pub const COMMANDS: &[&str] = &["connect", "credential", "completion", "modules"];
 
 pub const USAGE: &str = "  listen-fire modules [--json]                  the modules this listen-fire can install (the bundled @lf/* ones, each with a line on what it is) and the ones this project has
-  listen-fire modules show <module> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so)
+  listen-fire modules show <module or module folder> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so); give a path to a folder (./weather) to read a module you are writing, with no project; showing a module that runs from its source starts that module with Node on this machine, as modules test does
+  listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
+  listen-fire modules publish <module folder> [--to <registry address>] [--dry-run] [--json]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
     --yes asks nothing: each answer comes from a flag or its default, else the command names the flag it needs and writes nothing
     the answers as flags: --setting <name>=<value> (repeat)  --server-secret <secret>  --webhook-secret <secret>  --client-id <id>  --client-secret <secret>  --redirect-port <port>  (a secret on a command line shows in the process list)
@@ -384,8 +386,13 @@ struct Line {
     headless: bool,
     public: bool,
     no_reauthorize: bool,
+    live: bool,
+    vendor_url: Option<String>,
+    connect_with: Option<String>,
     json: bool,
     yes: bool,
+    to: Option<String>,
+    dry_run: bool,
 }
 
 fn parse(argv: &[String]) -> Result<Line, String> {
@@ -420,8 +427,13 @@ fn parse(argv: &[String]) -> Result<Line, String> {
             "--headless" => line.headless = true,
             "--public" => line.public = true,
             "--no-reauthorize" => line.no_reauthorize = true,
+            "--live" => line.live = true,
+            "--vendor-url" => line.vendor_url = Some(value("--vendor-url")?),
+            "--connect-with" => line.connect_with = Some(value("--connect-with")?),
             "--json" => line.json = true,
             "--yes" => line.yes = true,
+            "--to" => line.to = Some(value("--to")?),
+            "--dry-run" => line.dry_run = true,
             "--ephemeral" => {}
             flag if flag.starts_with('-') && flag != "-" => return Err(format!("unknown option \"{flag}\"")),
             positional => line.positionals.push(positional.to_string()),
@@ -440,19 +452,85 @@ pub async fn dispatch(argv: &[String]) -> Option<Result<i32, String>> {
     Some(run(argv).await)
 }
 
+/// Where the command looks for its project: `--dir`, or the folder it runs in.
+fn project_dir(line: &Line) -> Result<std::path::PathBuf, String> {
+    match &line.dir {
+        Some(dir) => Ok(dir.clone()),
+        None => std::env::current_dir().map_err(|e| e.to_string()),
+    }
+}
+
 fn project_at(line: &Line) -> Result<Project, String> {
-    let dir = match &line.dir {
-        Some(dir) => dir.clone(),
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    load_project(&dir)
+    load_project(&project_dir(line)?)
+}
+
+/// The project the command runs in, or None when no `lf.yaml` is in the folder or above it. A project that is there but does not load is an error.
+fn project_here(line: &Line) -> Result<Option<Project>, String> {
+    let dir = project_dir(line)?;
+    match crate::project::project_root_above(&dir)? {
+        Some(_) => load_project(&dir).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// `modules show <argument>`: a name needs a project, a path never looks for one, and a bare word is a
+/// module of the project when it has one by that word and a folder of that name otherwise.
+async fn show_module(line: &Line, rest: &[String]) -> Result<i32, String> {
+    use crate::modules::Showing;
+    let argument = &rest[1];
+    match crate::modules::showing(argument) {
+        Showing::Name(_) => {
+            let project = project_here(line)?.ok_or_else(|| format!("{}. A module's folder is given as a path, such as ./weather, and needs no project.", crate::project::no_project()))?;
+            crate::modules::run(&project, rest, line.json).await
+        }
+        Showing::Path(folder) => crate::modules::show_folder(folder, line.json).await,
+        Showing::Word(word) => {
+            let project = project_here(line)?;
+            if let Some(project) = &project
+                && crate::modules::known_here(project, word)?
+            {
+                return crate::modules::run(project, rest, line.json).await;
+            }
+            let folder = std::path::Path::new(word);
+            if !folder.exists() {
+                return Err(crate::modules::unknown_word(word, project.is_some()));
+            }
+            crate::modules::show_folder(folder, line.json).await
+        }
+    }
 }
 
 async fn run(argv: &[String]) -> Result<i32, String> {
     let line = parse(argv)?;
     let (command, rest) = line.positionals.split_first().ok_or("no command")?;
+    let publishing = command == "modules" && rest.first().map(String::as_str) == Some("publish");
+    // These belong to publish; to any other command they are as unknown as they were before.
+    for (flag, given) in [("--to", line.to.is_some()), ("--dry-run", line.dry_run)] {
+        if given && !publishing {
+            return Err(format!("unknown option \"{flag}\""));
+        }
+    }
     match command.as_str() {
         "completion" => completion::run(rest.first().map(String::as_str), line.list.as_deref(), line.dir.as_deref()),
+        "modules" if rest.first().map(String::as_str) == Some("test") => {
+            let [_, module] = rest else {
+                eprintln!("usage: listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
+                return Ok(2);
+            };
+            let options = crate::kit::KitOptions { json: line.json, live: line.live, vendor_url: line.vendor_url.clone(), connect_with: line.connect_with.clone(), settings: line.settings.clone() };
+            crate::kit::command(module, &options).await
+        }
+        "modules" if publishing => {
+            const USAGE: &str = "usage: listen-fire modules publish <module folder> [--to <registry address>] [--dry-run] [--json]";
+            let [_, folder] = rest else {
+                eprintln!("{USAGE}");
+                return Ok(2);
+            };
+            let mut out = std::io::stdout().lock();
+            let publishing = crate::publish_cmd::Publishing { folder: std::path::Path::new(folder), to: line.to.as_deref(), dry_run: line.dry_run, json: line.json, out: &mut out };
+            crate::publish_cmd::publish(publishing).await
+        }
+        "modules" if rest.first().map(String::as_str) == Some("show") && rest.len() == 2 => show_module(&line, rest).await,
         "modules" => crate::modules::run(&project_at(&line)?, rest, line.json).await,
         "connect" => {
             let project = project_at(&line)?;

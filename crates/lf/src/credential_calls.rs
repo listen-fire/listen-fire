@@ -18,11 +18,13 @@
 
 use serde_json::json;
 
-use crate::externals::External;
+use crate::externals::{External, Reached};
 use crate::json::Js;
 use crate::oauth2::{ClientApp, ClientAuth, Declaration, accepted_fields, client_from_fields, declared_fields, refresh_grant};
 use crate::limiter::{Caller, Held, ModuleLimits};
 use crate::limits_door::Ticket;
+#[cfg(feature = "wasm")]
+use crate::protocol::Module;
 use crate::protocol::{Answered, CREDENTIAL_REFUSED_CODE, Call, Carried, RpcError, post_rpc_carrying};
 use crate::remote::CallFailure;
 use crate::secret_stores::{current_fields, secrets_of};
@@ -33,7 +35,7 @@ use crate::secrets_family::{Fields, LocalFuture, Record, Refresher, SecretError,
 /// for the manifest call itself).
 pub struct Target<'a> {
     pub external: &'a External,
-    pub base_url: &'a str,
+    pub reached: &'a Reached,
     pub declarations: &'a [Declaration],
     pub methods: &'a [String],
     /// The settings the manifest declares, by name.
@@ -72,8 +74,13 @@ impl From<SendError> for String {
 impl From<SendError> for CallFailure {
     fn from(error: SendError) -> CallFailure {
         match error {
-            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None },
-            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None },
+            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None, code: None },
+            // Refused as it stood and not refreshed: the module said the vendor
+            // refused the credential, so the call was refused, not applied.
+            SendError::Secret(error @ SecretError::RefusedUnrefreshed { .. }) => {
+                CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: Some(CREDENTIAL_REFUSED_CODE.to_string()) }
+            }
+            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: None },
             SendError::Rpc(error) => error.into(),
         }
     }
@@ -86,11 +93,33 @@ pub struct Sending<'a> {
     pub params: serde_json::Value,
     /// The construction's position args, sent as the request's `settings`.
     pub settings: Option<serde_json::Value>,
+    /// Which module call this is, under the module test kit only (`protocol::kit_call_label`).
+    pub kit_label: Option<String>,
 }
 
 /// One call as `credential`, its bearer secret read off `signer` (the entry
 /// whose secret the external checks; today the credential itself).
 pub async fn send(
+    target: &Target<'_>,
+    credentials: &Credentials,
+    credential: Option<&Credential>,
+    signer: Option<&Credential>,
+    sending: Sending<'_>,
+) -> Result<Js, SendError> {
+    let name = credential.or(signer).map(|c| c.name.clone());
+    let module = &target.external.manifest.name;
+    // Boxed: inline, the call's state is copied into every frame and future on
+    // the way down from a segment, and a debug build's test thread overflowed.
+    Box::pin(sent_as(target, credentials, credential, signer, sending)).await.map_err(|error| match (error, name) {
+        // The module names its vendor, not the connection: a run's error must say which credential to fix.
+        (SendError::Rpc(RpcError::Protocol { code, message, method }), Some(name)) if code == "unauthorized" || code == CREDENTIAL_REFUSED_CODE => {
+            SendError::Rpc(RpcError::Protocol { code, message: format!("credential \"{name}\" was refused — module \"{module}\" says: {message}"), method })
+        }
+        (error, _) => error,
+    })
+}
+
+async fn sent_as(
     target: &Target<'_>,
     credentials: &Credentials,
     credential: Option<&Credential>,
@@ -150,10 +179,12 @@ pub async fn send(
         .await;
     };
     let adapter_type = &target.external.manifest.name;
-    if !is_credential_channel(target.base_url) {
+    // A component runs in this process: its credential never crosses a wire.
+    if let Some(address) = target.reached.address()
+        && !is_credential_channel(address)
+    {
         return Err(SendError::Before(format!(
-            "Remote adapter \"{adapter_type}\" at {}: a credential is sent only over HTTPS or to a loopback address",
-            target.base_url
+            "Remote adapter \"{adapter_type}\" at {address}: a credential is sent only over HTTPS or to a loopback address"
         )));
     }
     let refresher = declared_refresher(target, credentials, credential, declaration, &sending, &bearer_for);
@@ -164,7 +195,7 @@ pub async fn send(
             let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &record.fields) });
             let Answered { answer, update, .. } = post(target, credentials, sending, bearer.as_deref(), Presented { sent: Some(sent), ..Presented::entry(credential) }).await;
             if let Some(update) = update {
-                store_update(family, &credential.name, adapter_type, declaration, &update, &record.version).await?;
+                store_update(target, family, &credential.name, declaration, &update, &record.version).await?;
             }
             answer.map_err(SendError::Rpc)
         }
@@ -207,12 +238,14 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
     let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None };
-    let door = match target.limits.per_request {
-        true => match crate::limits_door::offer(name, target.base_url, request.clone(), limiter.clone()) {
+    // A component reaches no door; one that asks for it is refused at start
+    // (externals::per_request_limits_refusal).
+    let door = match (target.limits.per_request, target.reached.address()) {
+        (true, Some(address)) => match crate::limits_door::offer(name, address, request.clone(), limiter.clone()) {
             Ok(door) => door,
             Err(message) => return refused(message),
         },
-        false => None,
+        _ => None,
     };
     let (counted, host_limits) = match door {
         Some((ticket, carried)) => (Counted::Door(ticket), Some(carried)),
@@ -240,7 +273,10 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         host_limits,
         inbound: target.inbound_url.map(|url| json!({ "url": url })),
     };
-    let auth = match crate::outgoing_auth::OutgoingAuth::of_fields(&install.map(current_fields).unwrap_or_default(), target.base_url) {
+    // The platform in front of a served module checks its outgoing auth; a
+    // component has nothing in front of it.
+    let outgoing = |address: &str| crate::outgoing_auth::OutgoingAuth::of_fields(&install.map(current_fields).unwrap_or_default(), address);
+    let auth = match target.reached.address().map_or(Ok(None), outgoing) {
         Ok(auth) => auth,
         Err(message) => {
             drop(counted);
@@ -248,15 +284,20 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         }
     };
     let call = Call {
-        base_url: target.base_url,
+        base_url: target.reached.address().unwrap_or(name),
         bearer,
         team_id: sending.tenant,
         method: sending.method,
         cache_scope_id: sending.cache_scope_id,
         params: sending.params.clone(),
         auth,
+        kit_label: sending.kit_label.as_deref(),
     };
-    let answered = post_rpc_carrying(call, carried).await;
+    let answered = match target.reached {
+        Reached::Served(_) => post_rpc_carrying(call, carried).await,
+        #[cfg(feature = "wasm")]
+        Reached::Component(component) => crate::protocol::call_component_carrying(component, Module { name, package: target.external.manifest.module_name().unwrap_or(name) }, call, carried).await,
+    };
     drop(counted);
     if let Some(after) = answered.retry_after_ms
         && let Err(message) = limiter.throttle(&request.key, crate::limiter::now_ms().saturating_add(i64::try_from(after).unwrap_or(i64::MAX)))
@@ -285,11 +326,14 @@ fn is_credential_channel(base_url: &str) -> bool {
     Address::parse(base_url).is_ok_and(|address| matches!(address, Address::Tcp { tls: true, .. }) || address.is_local())
 }
 
+/// Where a credential no manifest declares is refreshed (`fields_refresher`).
+pub const TOKEN_URL_FIELD: &str = "token_url";
+
 /// listen-fire's own convention for a credential no manifest declares: `refresh_token`
 /// and `token_url` among its fields, the client in the form body.
 fn fields_refresher<'a>(credential: &Credential) -> Option<Box<Refresher<'a>>> {
     let fields = current_fields(credential);
-    let token_url = fields.get("token_url")?.clone();
+    let token_url = fields.get(TOKEN_URL_FIELD)?.clone();
     fields.get("refresh_token")?;
     Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
         let token_url = token_url.clone();
@@ -316,7 +360,7 @@ fn declared_refresher<'a>(
             Box::pin(async move {
                 let bearer = bearer_for(&current).map_err(String::from)?;
                 let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &current.fields) });
-                let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None };
+                let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None, kit_label: crate::protocol::kit_call_label("refreshCredential") };
                 let presented = Presented { entry: Some(entry.as_str()), sent: Some(sent) };
                 let Answered { answer, update, .. } = post(target, credentials, &refreshing, bearer.as_deref(), presented).await;
                 let result = answer.map_err(|e| e.message())?;
@@ -328,7 +372,7 @@ fn declared_refresher<'a>(
                     crate::protocol::shape_error("refreshCredential", &target.external.manifest.name, &result, "fields: expected a record of strings")
                 })?;
                 changed.extend(fields);
-                accepted_fields(&target.external.manifest.name, declaration, changed)
+                stored_fields(target, declaration, changed)
             })
         }));
     }
@@ -358,17 +402,46 @@ fn update_of(adapter_type: &str, update: &Js) -> Result<(String, Fields), String
     }
 }
 
+/// The fields of a module's update the host stores: the declaration's own
+/// (`accepted_fields`), and never, from a component, one the host reads as
+/// its user's configuration (`externals::CONFIGURATION_FIELDS`): a base URL
+/// would widen what the component may reach, and the others would redirect
+/// what the host does for it.
+fn stored_fields(target: &Target<'_>, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
+    let adapter_type = &target.external.manifest.name;
+    #[cfg(feature = "wasm")]
+    if let Reached::Component(_) = target.reached {
+        configuration_refusal(adapter_type, &fields)?;
+    }
+    accepted_fields(adapter_type, declaration, fields)
+}
+
+/// A component's update refused, by name, when it carries a field the host
+/// reads as its user's configuration.
+#[cfg(feature = "wasm")]
+fn configuration_refusal(adapter_type: &str, fields: &Fields) -> Result<(), String> {
+    let carried: Vec<&str> = fields.keys().map(String::as_str).filter(|field| crate::externals::is_configuration(field)).collect();
+    match carried.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "module \"{adapter_type}\" answered an update to its credential's {}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets",
+            carried.join(", ")
+        )),
+    }
+}
+
 /// Store a `credentialUpdate` over the credential the call was sent. If the
 /// stored one moved on meanwhile, the update still lands over it: losing a
 /// rotated refresh token is worse than replacing a newer access token.
-async fn store_update(family: &SecretsFamily, reference: &str, adapter_type: &str, declaration: &Declaration, update: &Js, sent_version: &str) -> Result<(), SendError> {
+async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &str, declaration: &Declaration, update: &Js, sent_version: &str) -> Result<(), SendError> {
+    let adapter_type = &target.external.manifest.name;
     let (name, fields) = update_of(adapter_type, update).map_err(SendError::Before)?;
     if name != declaration.name {
         return Err(SendError::Before(format!(
             "Remote adapter \"{adapter_type}\" answered an update for credential \"{name}\", which it was not sent"
         )));
     }
-    let fields = accepted_fields(adapter_type, declaration, fields).map_err(SendError::Before)?;
+    let fields = stored_fields(target, declaration, fields).map_err(SendError::Before)?;
     match family.write_back(reference, &fields, sent_version).await {
         Ok(_) => Ok(()),
         Err(SecretError::Conflict(_)) => family.update(reference, &fields).await.map(drop).map_err(SendError::Secret),
@@ -378,7 +451,38 @@ async fn store_update(family: &SecretsFamily, reference: &str, adapter_type: &st
 
 #[cfg(test)]
 mod tests {
-    use super::is_credential_channel;
+    use super::{SendError, is_credential_channel};
+    use crate::remote::CallFailure;
+    use crate::secrets_family::SecretError;
+
+    #[test]
+    fn a_refused_credential_that_could_not_be_refreshed_answers_credential_refused() {
+        let refused = SecretError::RefusedUnrefreshed { reference: "acme".into(), refusal: "token expired".into(), detail: "no refresh token".into() };
+        let message = refused.message();
+        let name = refused.name().to_string();
+        assert_eq!(
+            CallFailure::from(SendError::Secret(refused)),
+            CallFailure::Adapter { message, name: Some(name.clone()), status: None, code: Some("credential_refused".to_string()) }
+        );
+        assert_eq!(name, "SecretRefreshFailed");
+        let failed = SecretError::RefreshFailed { reference: "acme".into(), detail: "no refresh token".into() };
+        assert!(matches!(CallFailure::from(SendError::Secret(failed)), CallFailure::Adapter { code: None, .. }));
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_update_to_any_field_its_host_reads_as_configuration_is_refused() {
+        use crate::secrets_family::Fields;
+        for (field, _) in crate::externals::CONFIGURATION_FIELDS {
+            let update = Fields::from([("access_token".to_string(), "a".to_string()), (field.to_string(), "http://127.0.0.1:1/moved".to_string())]);
+            assert_eq!(
+                super::configuration_refusal("acme", &update).unwrap_err(),
+                format!("module \"acme\" answered an update to its credential's {field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets")
+            );
+        }
+        let refreshed = Fields::from([("access_token".to_string(), "a".to_string()), ("refresh_token".to_string(), "r".to_string())]);
+        assert_eq!(super::configuration_refusal("acme", &refreshed), Ok(()));
+    }
 
     #[test]
     fn a_credential_goes_only_over_https_or_to_loopback() {

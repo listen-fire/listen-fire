@@ -39,7 +39,7 @@ export const MANIFEST_PROTOCOL_VERSION = 2;
 
 /** The highest minor of version 2 this release speaks: a host reads 2.0 to
  *  2.`PROTOCOL_MINOR` (docs/contracts/adapter-protocol.md "Minors of version 2"). */
-export const PROTOCOL_MINOR = 10;
+export const PROTOCOL_MINOR = 11;
 
 /** The method that names a minor's feature, by name or by its ending
  *  (`<slot>.watch`). Data, so the Rust twin (module-wire
@@ -53,8 +53,8 @@ export type ProtocolMinorUse = { method: string } | { methodEndingWith: string }
  *  (`plugins.invalidate`): an older host keeps no answers, so it has none to
  *  forget. A minor that names no method has no row: 2.0, 2.3
  *  (labelled poll events), 2.7 (`pollAgainAt`), 2.8 (`hostRelease` on a
- *  slot request) and 2.9 (`proven` on an actor identity, gone from 2.10),
- *  each a host behaviour. */
+ *  slot request), 2.9 (`proven` on an actor identity, gone from 2.10) and
+ *  2.11 (two kinds of failed write), each a host behaviour. */
 export const PROTOCOL_MINORS: readonly { minor: number; feature: string; uses: ProtocolMinorUse }[] = [
   { minor: 1, feature: 'a <slot>.watch method', uses: { methodEndingWith: '.watch' } },
   { minor: 2, feature: 'work.enqueueIfAbsent', uses: { method: 'work.enqueueIfAbsent' } },
@@ -222,6 +222,15 @@ export type RpcErrorShape = z.infer<typeof RpcError>;
  *  credential (an expired or revoked token): the host refreshes that
  *  credential and retries the call once. */
 export const CREDENTIAL_REFUSED_CODE = 'credential_refused';
+
+/** The `code` of a write the vendor refused or never received: nothing changed
+ *  there, and sending it again is safe. */
+export const WRITE_NOT_APPLIED_CODE = 'write_not_applied';
+
+/** The `code` of a write that may have reached the vendor (its answer was lost,
+ *  or it failed in a way that does not say): sending it again may apply it
+ *  twice. */
+export const WRITE_MAY_HAVE_APPLIED_CODE = 'write_may_have_applied';
 
 /** The provider's throttle signal, in seconds: it asked for no further call
  *  on this credential (or install) for that long. The host's limiter holds

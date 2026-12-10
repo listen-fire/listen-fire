@@ -1,13 +1,16 @@
 //! The two implementations of the environment services agree: the native
-//! one (jiff, url, ICU4X) answers every request in tests/env/fixture.json as
-//! Node answered it through packages/movement-lang/wasm/env_services.ts,
-//! which is the WASM artifact's implementation (the loader's import).
+//! one (jiff, ICU4X) answers every request in tests/env/fixture.json as Node
+//! answered it through packages/movement-lang/wasm/env_services.ts, which is
+//! the WASM artifact's implementation (the loader's import). The fixture's
+//! URL answers are frozen, and the engine's own parser (src/url_parts.rs),
+//! the one every build runs, gives them.
 
 #![cfg(feature = "native-env")]
 
 use std::collections::BTreeMap;
 
 use movement_engine::env_services::{self, Op};
+use movement_engine::url_parts;
 use serde_json::{Value as Json, json};
 
 /// Every number a double: `3` and `3.0` are one JavaScript number.
@@ -37,7 +40,10 @@ fn the_native_services_answer_as_node_does() {
     for case in &cases {
         let op = case["request"]["op"].as_str().unwrap().to_string();
         *counts.entry(op.clone()).or_default() += 1;
-        let got = Op::answer_with(&case["request"], services).unwrap();
+        let got = match op.as_str() {
+            "url_parse" => json!(url_parts::parse(case["request"]["text"].as_str().unwrap())),
+            _ => Op::answer_with(&case["request"], services).unwrap(),
+        };
         if shape(&got) != shape(&case["answer"]) {
             mismatches.entry(op).or_default().push(format!("{}\n    native {got}\n    node   {}", case["request"], case["answer"]));
         }

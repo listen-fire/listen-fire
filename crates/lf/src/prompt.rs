@@ -83,6 +83,11 @@ impl Prompter {
         Ok(line.is_some_and(|answer| matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")))
     }
 
+    /// Whether a person at a terminal answers, rather than piped input.
+    pub fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
     /// A line of progress, between questions.
     pub fn print(&self, line: &str) {
         write_out(&format!("{line}\n"));

@@ -5,7 +5,7 @@
 // adapter carries its own behavioral reference.
 
 import type { AirtableAPIClient } from './api_client';
-import type { UniquenessConstraints } from 'movement-engine/public/adapter-support';
+import type { UniquenessConstraints } from '@listen-fire/engine/public/adapter-support';
 import type {
   ResolveEntityInput,
   ResolveEntityResult,
@@ -23,18 +23,18 @@ import type {
   DeleteInput,
   DeleteResult,
   LinkedObjectCandidate,
-} from 'movement-engine/public/adapter';
-import type { ModuleFiles } from 'module-kit';
+} from '@listen-fire/engine/public/adapter';
+import type { ModuleFiles } from '@listen-fire/module-kit';
 
-import { logger } from 'movement-engine/public/log';
-import { UPDATE_NOT_FOUND, isHttp404 } from 'module-kit/adapter/not_found';
+import { logger } from '@listen-fire/engine/public/log';
+import { UPDATE_NOT_FOUND, isHttp404 } from '@listen-fire/module-kit/adapter/not_found';
 import {
   isStablePosition,
   makeStablePosition,
   positionData,
   positionRecordId,
   type SourcePosition,
-} from 'movement-engine/public/catalog';
+} from '@listen-fire/engine/public/catalog';
 import {
   AIRTABLE_ADAPTER_TYPE,
   BASE_META_TYPE,

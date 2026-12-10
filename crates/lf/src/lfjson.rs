@@ -7,11 +7,13 @@ use std::path::PathBuf;
 
 use crate::backend::RunHostStore;
 use crate::check::FileDiagnostic;
+use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE};
 use crate::waiting_report::WaitingDiagnostic;
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::runs::{Fired, RerunRefused, RunOutcome};
 use crate::secrets::MissingCredential;
+use crate::segment::WriteOutcome;
 use crate::store::{DeliveryRow, RunRow};
 use crate::store_wire::Wire;
 use crate::waits::{Stranded, StrandedOf};
@@ -34,14 +36,18 @@ fn opt(text: Option<&str>) -> Js {
 
 fn diagnostic(file: &str, d: &FileDiagnostic) -> Js {
     let span = obj! { "line" => num(d.line as u64), "column" => num(d.column as u64), "endLine" => num(d.end_line as u64), "endColumn" => num(d.end_column as u64) };
-    Js::Obj(obj! {
+    let mut found = obj! {
         "code" => Js::str(&d.code),
         "severity" => Js::str(d.severity),
         "file" => Js::str(file),
         "span" => Js::Obj(span),
         "message" => Js::str(&d.message),
         "fixes" => Js::Arr(d.fix.iter().cloned().collect()),
-    })
+    };
+    if let Some(hint) = &d.hint {
+        found.insert("hint".to_string(), Js::str(hint));
+    }
+    Js::Obj(found)
 }
 
 fn missing_diagnostic(m: &MissingCredential) -> Js {
@@ -52,6 +58,31 @@ fn missing_diagnostic(m: &MissingCredential) -> Js {
         "file" => Js::str(m.file.display().to_string()),
         "span" => Js::Obj(span),
         "message" => Js::str(&m.message),
+        "fixes" => Js::Arr(Vec::new()),
+    })
+}
+
+/// What a check found besides its files' diagnostics.
+pub struct Found<'a> {
+    /// The project's folder, whose `lf.lock` the installed findings are filed under.
+    pub project_root: &'a std::path::Path,
+    pub missing: &'a [MissingCredential],
+    pub installed: &'a [Finding],
+    pub waiting: &'a [WaitingDiagnostic],
+}
+
+/// A problem with the installed modules, filed under `lf.lock` because that is what they are checked against.
+fn installed_diagnostic(project_root: &std::path::Path, f: &Finding) -> Js {
+    let span = obj! { "line" => num(1), "column" => num(1), "endLine" => num(1), "endColumn" => num(1) };
+    Js::Obj(obj! {
+        "code" => Js::str(f.refusal.code),
+        "severity" => Js::str(match f.severity {
+            InstalledSeverity::Error => "error",
+            InstalledSeverity::Warning => "warning",
+        }),
+        "file" => Js::str(project_root.join(LOCK_FILE).display().to_string()),
+        "span" => Js::Obj(span),
+        "message" => Js::str(&f.refusal.message),
         "fixes" => Js::Arr(Vec::new()),
     })
 }
@@ -69,12 +100,13 @@ fn waiting_diagnostic(w: &WaitingDiagnostic) -> Js {
     Js::Obj(shown)
 }
 
-pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], missing: &[MissingCredential], waiting: &[WaitingDiagnostic]) -> Js {
-    let mut diagnostics: Vec<Js> = missing.iter().map(missing_diagnostic).collect();
+pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], found: Found<'_>) -> Js {
+    let mut diagnostics: Vec<Js> = found.installed.iter().map(|f| installed_diagnostic(found.project_root, f)).collect();
+    diagnostics.extend(found.missing.iter().map(missing_diagnostic));
     for (path, found) in files {
         diagnostics.extend(found.iter().map(|d| diagnostic(&path.display().to_string(), d)));
     }
-    diagnostics.extend(waiting.iter().map(waiting_diagnostic));
+    diagnostics.extend(found.waiting.iter().map(waiting_diagnostic));
     let errors = diagnostics.iter().filter(|d| d.get("severity").and_then(Js::as_str) == Some("error")).count();
     Js::Obj(obj! {
         "ok" => Js::Bool(errors == 0),
@@ -103,6 +135,7 @@ pub fn outcome(o: &RunOutcome) -> Js {
         "dryRunWrites" => o.captured.as_ref().map_or(Js::Null, |writes| Js::Arr(writes.clone())),
         "traceEntries" => num(o.trace_entries),
         "error" => opt(o.error.as_deref()),
+        "writeFailed" => opt(o.write_failed.map(WriteOutcome::json_name)),
         "returned" => o.returned.clone().unwrap_or(Js::Null),
     })
 }
@@ -138,7 +171,7 @@ pub fn rerun_doc(attempt: i64, outcome: &RunOutcome) -> Js {
     Js::Obj(doc)
 }
 
-/// `runs rerun` refused: why (`notFailed`, `busy` or `committedWrites`),
+/// `runs rerun` refused: why (`notFailed`, `busy`, `committedWrites` or `writeMayHaveApplied`),
 /// the latest attempt's status and number, the writes it committed and the
 /// runs the run fired.
 pub fn rerun_refused_doc(run_id: &str, refused: &RerunRefused) -> Js {
@@ -146,6 +179,7 @@ pub fn rerun_refused_doc(run_id: &str, refused: &RerunRefused) -> Js {
         RerunRefused::NotFailed { status, attempt } => (Js::str(status), num(*attempt), Js::Null, Js::Null),
         RerunRefused::Busy => (Js::Null, Js::Null, Js::Null, Js::Null),
         RerunRefused::CommittedWrites { attempt, writes, fired } => (Js::str("failed"), num(*attempt), Js::Arr(writes.clone()), Js::strings(fired.clone())),
+        RerunRefused::WriteMayHaveApplied { attempt } => (Js::str("failed"), num(*attempt), Js::Null, Js::Null),
     };
     Js::Obj(obj! {
         "ok" => Js::Bool(false),
@@ -220,6 +254,7 @@ fn attempts(run: &RunRow) -> Js {
             "writes" => field("writes"),
             "writeRecords" => field("writeRecords"),
             "error" => field("error"),
+            "writeFailed" => field("writeFailed"),
         })
     };
     let latest = crate::store::kept_attempt(run);
@@ -319,6 +354,7 @@ pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String
     shown.insert("writes".into(), outcome.get("writes").cloned().unwrap_or(Js::Null));
     shown.insert("writeRecords".into(), outcome.get("writeRecords").cloned().unwrap_or(Js::Null));
     shown.insert("error".into(), outcome.get("error").cloned().unwrap_or(Js::Null));
+    shown.insert("writeFailed".into(), outcome.get("writeFailed").cloned().unwrap_or(Js::Null));
     shown.insert("returned".into(), outcome.get("returned").cloned().unwrap_or(Js::Null));
     shown.insert("outcome".into(), outcome);
     shown.insert("costMicrodollars".into(), serde_json::Number::from_f64(store.run_spent(run_id).map_err(io)?).map_or(Js::Null, Js::Num));

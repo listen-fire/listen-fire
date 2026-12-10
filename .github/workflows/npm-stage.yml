@@ -31,7 +31,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.23.4
+          node-version: 24.23.0
           registry-url: "https://registry.npmjs.org"
       # `npm stage` needs npm 11.15.0 or later; pinned so a release never changes under us.
       - run: npm install -g npm@11.21.2

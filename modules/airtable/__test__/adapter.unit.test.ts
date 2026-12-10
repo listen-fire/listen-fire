@@ -13,7 +13,7 @@
 // master key, logger → casl, the broken zod chain) are stubbed exactly as the
 // Attio adapter test does.
 
-jest.mock('movement-engine/public/log', () => ({
+jest.mock('@listen-fire/engine/public/log', () => ({
   logger: {
     debug: jest.fn(),
     info: jest.fn(),
@@ -23,7 +23,7 @@ jest.mock('movement-engine/public/log', () => ({
 }));
 
 
-import type { ResolveEntityInput } from 'movement-engine/public/adapter';
+import type { ResolveEntityInput } from '@listen-fire/engine/public/adapter';
 
 import { AirtableAdapter } from '../index';
 import {
@@ -41,10 +41,10 @@ import {
   type FakeRecord,
 } from '../testing';
 import { coerceAirtableValue } from '../record';
-import { makeStablePosition, makeMetaPosition, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
+import { makeStablePosition, makeMetaPosition, makeUnstablePosition, positionData } from '@listen-fire/engine/public/catalog';
 import { arrivalsFromPayload, changeDataOf, changesTables } from '../webhook';
 import { mayBeEmpty, withEmptyCells } from '../types';
-import { instanceSchemaFromDescriptors } from 'movement-engine/public/catalog';
+import { instanceSchemaFromDescriptors } from '@listen-fire/engine/public/catalog';
 
 
 // ---------------------------------------------------------------------------

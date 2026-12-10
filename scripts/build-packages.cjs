@@ -50,7 +50,7 @@ const PACKAGES = [
   { dir: 'packages/model-providers' },
   { dir: 'packages/files-s3' },
   { dir: 'packages/ocr-google' },
-  { dir: 'packages/module-kit' },
+  { dir: 'packages/module-kit', assets: [/^native_import\.cjs$/, /^wit\/.+\.wit$/] },
   // The embedded host: the engine's public entries and the module kit.
   { dir: 'packages/embed' },
   // The authoring tools over MCP: the handbook and the engine's public entries.
@@ -166,7 +166,9 @@ function build({ dir, assets = [], copies = [] }) {
         outDir: 'dist',
         paths,
       },
-      exclude: ['node_modules', 'dist', '**/__test__/**', '**/__conformance__/**', '__embed_smoke__', 'jest.config.ts', 'jest.config.cjs', ...(dir === 'packages/movement-lang' ? ['conformance', 'checker/harvest', 'parser/harvest', 'parser/expression/harvest'] : [])],
+      // A module's `component.ts` is its WebAssembly component's entry, built
+      // into the component below, never loaded as JavaScript.
+      exclude: ['node_modules', 'dist', '**/__test__/**', '**/__conformance__/**', '__embed_smoke__', 'jest.config.ts', 'jest.config.cjs', 'component.ts', ...(dir === 'packages/movement-lang' ? ['conformance', 'checker/harvest', 'parser/harvest', 'parser/expression/harvest'] : [])],
     }),
   );
   try {
@@ -206,6 +208,11 @@ function build({ dir, assets = [], copies = [] }) {
     fs.writeFileSync(target, fs.readFileSync(path.join(at, source), 'utf8').replace(/require\('\.\.\/(\w+)\.ts'\)/g, "require('../$1.js')"));
     fs.chmodSync(target, 0o755);
   }
+  // A module that declares a WebAssembly component (`lf.component`) carries it
+  // in its build, made by module-kit's component build from its sources.
+  if (manifestOf(dir).lf?.component !== undefined) {
+    execFileSync(process.execPath, [path.join(ROOT, 'packages/module-kit/component/build.mjs'), at], { stdio: 'inherit' });
+  }
   assertPublishedEntriesExist(dir);
   process.stdout.write(`built ${manifestOf(dir).name} (${dir}/dist)\n`);
 }
@@ -228,13 +235,18 @@ function restoreManifest(dir) {
   if (fs.existsSync(backup)) fs.renameSync(backup, path.join(ROOT, dir, 'package.json'));
 }
 
-const restoring = process.argv[2] === '--restore';
-const only = restoring ? process.argv[3] : process.argv[2];
-if (restoring) {
-  restoreManifest(path.relative(ROOT, path.resolve(only)));
-  process.exit(0);
+// A test reads PACKAGES by requiring this file, which must not build.
+if (require.main === module) {
+  const restoring = process.argv[2] === '--restore';
+  const only = restoring ? process.argv[3] : process.argv[2];
+  if (restoring) {
+    restoreManifest(path.relative(ROOT, path.resolve(only)));
+    process.exit(0);
+  }
+  const targets = only === undefined ? PACKAGES : closureOf(path.relative(ROOT, path.resolve(only)));
+  if (targets.length === 0) throw new Error(`${only} is not a publishable package`);
+  targets.forEach(build);
+  if (only !== undefined) stripWorkspaceAliases(path.relative(ROOT, path.resolve(only)));
 }
-const targets = only === undefined ? PACKAGES : closureOf(path.relative(ROOT, path.resolve(only)));
-if (targets.length === 0) throw new Error(`${only} is not a publishable package`);
-targets.forEach(build);
-if (only !== undefined) stripWorkspaceAliases(path.relative(ROOT, path.resolve(only)));
+
+module.exports = { PACKAGES };

@@ -7,7 +7,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { CredentialRefusedError } from 'module-kit';
+import { CredentialRefusedError } from '@listen-fire/module-kit';
+import { errorAnswer } from '@listen-fire/module-kit/adapter_protocol';
 
 import { AirtableAPIClient, AirtableRequestError } from '../api_client';
 
@@ -125,6 +126,32 @@ describe('the Airtable client against a refusing or failing Airtable', () => {
       const error = await client.listBases().catch((e: unknown) => e);
       expect((error as Error).message).toMatch(/^Airtable GET \/v0\/meta\/bases failed: HTTP 429 after 2 attempts \(waited 30\.0s\)/);
       expect(waits).toEqual([30_000]);
+    } finally {
+      await airtable.close();
+    }
+  });
+
+  it('a create refused 429 until the retries are spent names Airtable, and the answer\'s code says it was not applied', async () => {
+    const airtable = await stub(() => ({ status: 429, body: '{"errors":[{"error":"RATE_LIMIT_REACHED"}]}' }));
+    try {
+      const { client } = clientAt(airtable.baseUrl, unrefreshable);
+      const error = await client.createRecord({ baseId: 'app1', tableId: 'tbl1', fields: { Name: 'x' } }).catch((e: unknown) => e);
+      expect((error as Error).message).toMatch(/^Airtable POST \/v0\/app1\/tbl1 failed: POST \/v0\/app1\/tbl1: HTTP 429 after 2 attempts .*the write was not applied/);
+      expect(errorAnswer('createRecord', error)).toMatchObject({ ok: false, error: { code: 'write_not_applied', retryable: false } });
+    } finally {
+      await airtable.close();
+    }
+  });
+
+  it('a create answered 500 is not sent again; the answer\'s code says it may have been applied', async () => {
+    const airtable = await stub(() => ({ status: 500, body: '{"error":"SERVER_ERROR"}' }));
+    try {
+      const { client, waits } = clientAt(airtable.baseUrl, unrefreshable);
+      const error = await client.createRecord({ baseId: 'app1', tableId: 'tbl1', fields: { Name: 'x' } }).catch((e: unknown) => e);
+      expect((error as Error).message).toMatch(/^Airtable POST \/v0\/app1\/tbl1 failed: POST \/v0\/app1\/tbl1: HTTP 500: {"error":"SERVER_ERROR"}; the write may have been applied/);
+      expect(airtable.requests()).toBe(1);
+      expect(waits).toEqual([]);
+      expect(errorAnswer('createRecord', error)).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', retryable: false } });
     } finally {
       await airtable.close();
     }

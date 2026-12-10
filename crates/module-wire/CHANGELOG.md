@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1 - 2026-12-08
+
+- `WRITE_NOT_APPLIED_CODE` and `WRITE_MAY_HAVE_APPLIED_CODE`: the two error codes of a failed write, one the vendor refused or never received (sending it again is safe), one that may have been applied (sending it again may apply it twice). Both are not retryable; additive, within adapter protocol 2.
+- `PROTOCOL_MINOR` is 11: adapter protocol 2.11 records the two kinds of failed write above. A host behaviour, so `PROTOCOL_MINORS` gains no row.
+
 ## 0.13.0 - 2026-11-13
 
 - 2.10 also retires who acted as a module answers it: the result shapes of `getActorCandidates` and `extractActor` are gone (no host calls them), and an actor identity reads no `proven`.

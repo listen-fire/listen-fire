@@ -1,0 +1,3 @@
+# Built by build.mjs, which both hosts' tests run first.
+reacher.wasm
+reacher.wasm.*

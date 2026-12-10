@@ -140,6 +140,11 @@ fn held_by(store: &dyn SecretsStore) -> Result<Credentials, String> {
         .collect())
 }
 
+/// The keys of an entry that name what it belongs to, never fields.
+pub const EXTERNAL_KEY: &str = "external";
+pub const MODULE_KEY: &str = "module";
+pub const CREDENTIAL_KEY: &str = "credential";
+
 /// One entry: the external it belongs to (`module:`, written by `listen-fire connect` /
 /// `listen-fire credential`, or a hand-written `external:`) and its fields. A user
 /// credential's `credential:` names the declared credential it binds; it is
@@ -152,9 +157,9 @@ pub fn parse_entry(raw: serde_yaml::Value) -> Result<(String, Binding, BTreeMap<
     for (key, value) in entry {
         let (serde_yaml::Value::String(key), serde_yaml::Value::String(value)) = (key, value) else { return Err(shape()) };
         match key.as_str() {
-            "external" => external = Some(value),
-            "module" => module = Some(value),
-            "credential" => credential = Some(value),
+            EXTERNAL_KEY => external = Some(value),
+            MODULE_KEY => module = Some(value),
+            CREDENTIAL_KEY => credential = Some(value),
             _ => {
                 fields.insert(key, value);
             }

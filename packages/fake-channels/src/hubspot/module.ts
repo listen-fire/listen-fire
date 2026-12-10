@@ -10,10 +10,10 @@
 // its token endpoint is declared from HUBSPOT_PROVIDER_URL, read once at load,
 // since a declaration is data the host acts on before any call.
 
-import type { Adapter, RelatedResult } from 'movement-engine/public/adapter';
+import type { Adapter, RelatedResult } from '@listen-fire/engine/public/adapter';
 
-import { BASE_RUNTIME_CAPABILITIES } from 'movement-engine/public/adapter';
-import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'module-kit/define';
+import { BASE_RUNTIME_CAPABILITIES } from '@listen-fire/engine/public/adapter';
+import { defineModule, type AdapterModuleMethods, type ModuleContext } from '@listen-fire/module-kit/define';
 
 const PROVIDER = process.env.HUBSPOT_PROVIDER_URL ?? 'https://api.hubapi.com';
 const DEAL = 'Deal';

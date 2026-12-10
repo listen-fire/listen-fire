@@ -1,0 +1,101 @@
+// A failed write says whether it was applied: two error classes, two codes,
+// kept through a module's own wrapping error.
+
+import { BASE_RUNTIME_CAPABILITIES, PROTOCOL_VERSION } from 'engine-contracts';
+import type { Adapter } from 'module-runtime/adapter';
+
+import { answerEnvelope, type EnvelopeHost } from '../answer_envelope';
+import { errorAnswer, thrownFor } from '../adapter_protocol';
+import { defineModule } from '../define';
+import { refusingFiles, refusingKv } from '../in_process';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
+
+const quietLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+
+test('a write that was not applied answers write_not_applied, not retryable', () => {
+  expect(errorAnswer('createRecord', new WriteNotAppliedError('x'))).toEqual({ ok: false, error: { code: 'write_not_applied', message: 'x', retryable: false } });
+});
+
+test('a write that may have been applied answers write_may_have_applied', () => {
+  expect(errorAnswer('createRecord', new WriteMayHaveAppliedError('x'))).toEqual({ ok: false, error: { code: 'write_may_have_applied', message: 'x', retryable: false } });
+});
+
+test("a write error under a module's own wrapping error keeps its code", () => {
+  const wrapped = new Error('Airtable POST failed', { cause: new WriteMayHaveAppliedError('500') });
+  expect(errorAnswer('createRecord', wrapped)).toEqual({ ok: false, error: { code: 'write_may_have_applied', message: 'Airtable POST failed', retryable: false } });
+});
+
+// The walk looks at the error itself and three causes under it.
+function wrappedTimes(layers: number): Error {
+  return Array.from({ length: layers }).reduce<Error>((inner) => new Error('wrapper', { cause: inner }), new WriteMayHaveAppliedError('500'));
+}
+
+test('a write error three causes down is still found', () => {
+  expect(errorAnswer('createRecord', wrappedTimes(3))).toMatchObject({ ok: false, error: { code: 'write_may_have_applied' } });
+});
+
+test('a write error four causes down is not mapped', () => {
+  expect(errorAnswer('createRecord', wrappedTimes(4))).toMatchObject({ ok: false, error: { code: 'adapter_error' } });
+});
+
+// A module that loads its own copy of module-kit throws classes the host's copy does not know.
+function lookAlike(name: string, message: string): Error {
+  const error = new Error(message);
+  error.name = name;
+  return error;
+}
+
+test('an error from another copy of module-kit is told apart by its name', () => {
+  expect(errorAnswer('createRecord', lookAlike('WriteNotAppliedError', 'x'))).toMatchObject({ ok: false, error: { code: 'write_not_applied', message: 'x' } });
+  expect(errorAnswer('createRecord', new Error('wrapper', { cause: lookAlike('WriteMayHaveAppliedError', 'y') }))).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', message: 'wrapper' } });
+  expect(errorAnswer('createRecord', lookAlike('CredentialRefusedError', 'z'))).toMatchObject({ ok: false, error: { code: 'credential_refused', message: 'z' } });
+  expect(errorAnswer('createRecord', lookAlike('SomeOtherError', 'w'))).toMatchObject({ ok: false, error: { code: 'adapter_error' } });
+});
+
+// A module may throw a plain object, or one made in another realm, that carries the name.
+test('a thrown object that is not an Error is told apart by its name', () => {
+  expect(errorAnswer('createRecord', { name: 'WriteNotAppliedError', message: 'x' })).toEqual({ ok: false, error: { code: 'write_not_applied', message: 'x', retryable: false } });
+  expect(errorAnswer('createRecord', new Error('wrapper', { cause: { name: 'WriteMayHaveAppliedError', message: 'y' } }))).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', message: 'wrapper' } });
+  expect(errorAnswer('createRecord', { name: 'CredentialRefusedError', message: 'z' })).toEqual({ ok: false, error: { code: 'credential_refused', message: 'z', retryable: false } });
+});
+
+test('each code becomes its class again in process', () => {
+  const notApplied = thrownFor({ code: 'write_not_applied', message: 'm', retryable: false });
+  expect(notApplied).toBeInstanceOf(WriteNotAppliedError);
+  expect(notApplied.message).toBe('m');
+  const mayHave = thrownFor({ code: 'write_may_have_applied', message: 'm', retryable: false });
+  expect(mayHave).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect(mayHave.message).toBe('m');
+});
+
+test('a component answers the same', async () => {
+  const definition = defineModule({
+    kind: 'adapter',
+    name: '@lf/fake',
+    manifest: { adapterType: 'fake', displayName: 'Fake', supportedTriggers: [], methods: [] },
+    credentials: [],
+    create: (): Adapter => ({
+      adapterType: 'fake',
+      supportedTriggers: [],
+      runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+      listEntryPoints: async () => [],
+      describe: async () => null,
+      resolveEntity: async () => ({ candidates: [] }),
+      getFieldValue: async () => null,
+      getRelated: async () => [],
+      createRecord: async () => {
+        throw new WriteMayHaveAppliedError('the answer was lost');
+      },
+      updateRecord: async () => {
+        throw new Error('read-only');
+      },
+      deleteRecord: async () => {
+        throw new Error('read-only');
+      },
+    }),
+  });
+  const host: EnvelopeHost = { fetch, log: quietLog, files: refusingFiles('no files'), kv: refusingKv('no kv') };
+  const sent = { protocolVersion: PROTOCOL_VERSION, cacheScopeId: 's', method: 'createRecord', params: { recordType: 'T', fields: {}, evidence: {}, mutationContext: { source: {}, occurredAt: '2026-10-11T00:00:00.000Z' } } };
+  const answer = await answerEnvelope(definition, { tenant: 't', envelope: sent }, host);
+  expect(answer.body).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', retryable: false } });
+});

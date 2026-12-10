@@ -1,0 +1,169 @@
+openapi: 3.0.3
+info:
+  title: Kit Fixture
+  version: "1"
+  description: A made up vendor, for the module test kit.
+servers:
+  - url: https://api.kit-fixture.invalid/v1
+security:
+  - bearer: []
+paths:
+  /things:
+    get:
+      operationId: listThings
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        200:
+          description: A page of things.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThingList"
+        401:
+          description: Not signed in.
+    post:
+      operationId: createThing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewThing"
+      responses:
+        201:
+          description: The thing that was made.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Thing"
+        401:
+          description: Not signed in.
+  /things/{id}:
+    get:
+      operationId: getThing
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        200:
+          description: One thing.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Thing"
+        401:
+          description: Not signed in.
+        404:
+          description: No such thing.
+  /people:
+    get:
+      operationId: listPeople
+      responses:
+        200:
+          description: Every person.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Person"
+        401:
+          description: Not signed in.
+  /people/{id}:
+    get:
+      operationId: getPerson
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        200:
+          description: One person.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Person"
+        401:
+          description: Not signed in.
+        404:
+          description: No such person.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    Thing:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        size:
+          type: integer
+        status:
+          type: string
+          enum: [active, archived]
+        owner_id:
+          type: string
+          nullable: true
+    Person:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    Page:
+      type: object
+      properties:
+        next_cursor:
+          type: string
+          nullable: true
+    ThingList:
+      allOf:
+        - $ref: "#/components/schemas/Page"
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: "#/components/schemas/Thing"
+    NewThing:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        size:
+          type: integer

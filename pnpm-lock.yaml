@@ -27,7 +27,6 @@ overrides:
   proxy-addr@>=2.0.0 <2.0.8: ^2.0.8
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': ^1.32.0
   body-parser@>=1.0.0 <1.20.9: ^1.20.9
-  zod@>=4.0.0 <4.6.6: ^4.6.7
   cross-spawn@>=7.0.0 <7.1.0: ^7.1.0
   dompurify@>=3.0.0 <3.5.0: ^3.5.0
 
@@ -59,6 +58,9 @@ importers:
       '@listen-fire/fake-channels':
         specifier: workspace:^
         version: link:../../packages/fake-channels
+      embed:
+        specifier: workspace:@listen-fire/embed@*
+        version: link:../../packages/embed
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
@@ -75,7 +77,7 @@ importers:
         specifier: 2.5.0
         version: 2.5.0
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@types/node':
@@ -149,7 +151,7 @@ importers:
         specifier: 6.1.44
         version: 6.1.44
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -195,7 +197,7 @@ importers:
         specifier: 10.4.3
         version: 10.4.3
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -204,6 +206,9 @@ importers:
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
+      '@listen-fire/fake-channels':
+        specifier: workspace:^
+        version: link:../../packages/fake-channels
       '@listen-fire/movement-lang':
         specifier: workspace:^
         version: link:../../packages/movement-lang
@@ -213,18 +218,12 @@ importers:
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
-      engine-contracts:
-        specifier: workspace:@listen-fire/engine-contracts@*
-        version: link:../../packages/engine-contracts
-      module-kit:
-        specifier: workspace:@listen-fire/module-kit@*
-        version: link:../../packages/module-kit
-      movement-engine:
-        specifier: workspace:@listen-fire/engine@*
-        version: link:../../packages/movement-engine
-      movement-lang:
-        specifier: workspace:@listen-fire/movement-lang@*
-        version: link:../../packages/movement-lang
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -241,7 +240,7 @@ importers:
         specifier: 3.8.0
         version: 3.8.0
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -272,7 +271,7 @@ importers:
         specifier: 10.4.3
         version: 10.4.3
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -312,7 +311,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -386,7 +385,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -435,7 +434,7 @@ importers:
         specifier: 10.2.3
         version: 10.2.3
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -472,7 +471,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -549,7 +548,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -598,7 +597,7 @@ importers:
         specifier: 9.0.5
         version: 9.0.5
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -647,7 +646,7 @@ importers:
         specifier: 164.1.0
         version: 164.1.0
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -678,7 +677,7 @@ importers:
         specifier: 3.1.1
         version: 3.1.1
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -718,7 +717,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -758,7 +757,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -807,7 +806,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-runtime
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -905,7 +904,7 @@ importers:
         specifier: 5.22.0
         version: 5.22.0(ws@8.23.1)(zod@4.6.7)
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -973,7 +972,7 @@ importers:
         specifier: 8.12.0
         version: 8.12.0
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1038,7 +1037,7 @@ importers:
         specifier: 7.11.0
         version: 7.11.0
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1078,7 +1077,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1118,7 +1117,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1158,7 +1157,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/module-kit
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1241,7 +1240,7 @@ importers:
         specifier: 4.2.1
         version: 4.2.1
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1327,7 +1326,7 @@ importers:
         specifier: 4.0.3
         version: 4.0.3
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1441,7 +1440,7 @@ importers:
         specifier: workspace:^
         version: link:../movement-lang
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@types/node':
@@ -1460,8 +1459,8 @@ importers:
         specifier: workspace:^
         version: link:../module-kit
       better-sqlite3:
-        specifier: ^11.7.0
-        version: 11.10.0
+        specifier: ^12.4.1
+        version: 12.11.1
       express:
         specifier: ^4.21.0
         version: 4.22.1
@@ -1469,7 +1468,7 @@ importers:
         specifier: 4.21.0
         version: 4.21.0
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine':
@@ -1484,12 +1483,6 @@ importers:
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
-      module-kit:
-        specifier: workspace:@listen-fire/module-kit@*
-        version: link:../module-kit
-      movement-engine:
-        specifier: workspace:@listen-fire/engine@*
-        version: link:../movement-engine
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -1598,7 +1591,7 @@ importers:
         specifier: workspace:^
         version: link:../../modules/anthropic
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@anthropic-ai/sdk':
@@ -1637,10 +1630,22 @@ importers:
       '@listen-fire/module-runtime':
         specifier: workspace:^
         version: link:../module-runtime
+      core-js:
+        specifier: 3.38.1
+        version: 3.38.1
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@bytecodealliance/jco-transpile':
+        specifier: 0.25.0
+        version: 0.25.0
+      '@bytecodealliance/preview2-shim':
+        specifier: 0.32.0
+        version: 0.32.0
+      '@bytecodealliance/preview3-shim':
+        specifier: 0.15.0
+        version: 0.15.0
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../engine-contracts
@@ -1653,9 +1658,15 @@ importers:
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../module-runtime
@@ -1672,12 +1683,15 @@ importers:
   packages/module-runtime:
     dependencies:
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../engine-contracts
+      '@types/jest':
+        specifier: 29.5.14
+        version: 29.5.14
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
@@ -1703,7 +1717,7 @@ importers:
         specifier: 2.5.0
         version: 2.5.0
       zod:
-        specifier: ^4.6.7
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@types/jest':
@@ -1772,17 +1786,173 @@ importers:
         specifier: 5.5.4
         version: 5.5.4
 
+  test-modules/kit-fixture:
+    dependencies:
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../../packages/module-kit
+    devDependencies:
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../../packages/movement-engine
+      '@listen-fire/engine-contracts':
+        specifier: workspace:^
+        version: link:../../packages/engine-contracts
+      '@listen-fire/movement-lang':
+        specifier: workspace:^
+        version: link:../../packages/movement-lang
+      '@types/node':
+        specifier: 20.16.5
+        version: 20.16.5
+      engine-contracts:
+        specifier: workspace:@listen-fire/engine-contracts@*
+        version: link:../../packages/engine-contracts
+      module-kit:
+        specifier: workspace:@listen-fire/module-kit@*
+        version: link:../../packages/module-kit
+      movement-engine:
+        specifier: workspace:@listen-fire/engine@*
+        version: link:../../packages/movement-engine
+      movement-lang:
+        specifier: workspace:@listen-fire/movement-lang@*
+        version: link:../../packages/movement-lang
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
+      typescript:
+        specifier: 5.5.4
+        version: 5.5.4
+
+  test-modules/pipedrive:
+    dependencies:
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../../packages/module-kit
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../../packages/movement-engine
+      '@listen-fire/engine-contracts':
+        specifier: workspace:^
+        version: link:../../packages/engine-contracts
+      '@listen-fire/movement-lang':
+        specifier: workspace:^
+        version: link:../../packages/movement-lang
+      '@types/jest':
+        specifier: 29.5.14
+        version: 29.5.14
+      '@types/node':
+        specifier: 20.16.5
+        version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
+      engine-contracts:
+        specifier: workspace:@listen-fire/engine-contracts@*
+        version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
+      module-kit:
+        specifier: workspace:@listen-fire/module-kit@*
+        version: link:../../packages/module-kit
+      movement-engine:
+        specifier: workspace:@listen-fire/engine@*
+        version: link:../../packages/movement-engine
+      movement-lang:
+        specifier: workspace:@listen-fire/movement-lang@*
+        version: link:../../packages/movement-lang
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
+      typescript:
+        specifier: 5.5.4
+        version: 5.5.4
+
+  test-modules/weather:
+    dependencies:
+      '@listen-fire/engine-contracts':
+        specifier: workspace:^
+        version: link:../../packages/engine-contracts
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../../packages/module-kit
+    devDependencies:
+      '@types/node':
+        specifier: 20.16.5
+        version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
+      typescript:
+        specifier: 5.5.4
+        version: 5.5.4
+
 packages:
 
   '@ampproject/remapping@2.3.0':
     resolution: {integrity: sha512-30iZtAPgz+LTIYoeivqYo853f02jBYSd5uGnGpkFV0M3xOt9aN73erkgYAmZU43x4VfqcnLxW9Kpg3R5LC4YYw==}
     engines: {node: '>=6.0.0'}
 
+  '@andreiltd/componentize-qjs-binding-darwin-arm64@0.6.1':
+    resolution: {integrity: sha512-h1eKg/EmXPoT+oBoUPS/z83QNE0GV0nqXxoCoT7gLHdBWSWQ8lpHrifLof02us3GJ3BxM/2JXE7598rnzPju0Q==}
+    engines: {node: '>=18.0.0'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@andreiltd/componentize-qjs-binding-darwin-x64@0.6.1':
+    resolution: {integrity: sha512-4eaPg+iyZp81EzRAry/zYKKECPDpZrnYTyoa6dZbD2/W4KR8OanykKl0Arv7ImHW7OSGO96e3c1HF9lvrTG9vA==}
+    engines: {node: '>=18.0.0'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@andreiltd/componentize-qjs-binding-linux-arm64-gnu@0.6.1':
+    resolution: {integrity: sha512-CJ9Sun5y2Xcvj4ECSMe1ddq/RgcI0NSCoirbYrQUdm8neMSKMs7ZVideYblzNFhcg0mxr1lUybM3zgi+RIQ6aQ==}
+    engines: {node: '>=18.0.0'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@andreiltd/componentize-qjs-binding-linux-arm64-musl@0.6.1':
+    resolution: {integrity: sha512-WJ1K+zml9ZLZXDl37th+eCC+ASrqw01V4XFJzZ5rRXzF51wYPctCCDjjLaBd5YXBI+M4OlYijHDMbq1wVAcGuA==}
+    engines: {node: '>=18.0.0'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@andreiltd/componentize-qjs-binding-linux-x64-gnu@0.6.1':
+    resolution: {integrity: sha512-vIfTs9KpaEnfQUIhL2FfHpheI4gdyrTG8kec7N58jHKe1ssdYi1numARIV+VOHZ0C+qpZgFOGSN8Wb5dCR8Kzw==}
+    engines: {node: '>=18.0.0'}
+    cpu: [x64]
+    os: [linux]
+
+  '@andreiltd/componentize-qjs-binding-linux-x64-musl@0.6.1':
+    resolution: {integrity: sha512-ccNyTn6RUJyKhuRxkH0WVMxujODgF++CWdP3aDW8d+lCA2wpLRvzOVw9qItF3erh0jlyXMMKly8yWl4cF4LVBA==}
+    engines: {node: '>=18.0.0'}
+    cpu: [x64]
+    os: [linux]
+
+  '@andreiltd/componentize-qjs-binding-win32-arm64-msvc@0.6.1':
+    resolution: {integrity: sha512-iui9kDzIVJIi7GIJcjyzPucnrjvO6xjfZQdiVChlASiiNWq3e7veJiGyAzAoZuboWjBGjcNBkUNhq1LyE4Pf0w==}
+    engines: {node: '>=18.0.0'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@andreiltd/componentize-qjs-binding-win32-x64-msvc@0.6.1':
+    resolution: {integrity: sha512-yDtgx8NG9sFPES0s8jmoLIalvohRtGZmhRKhSn60uhlQSomdHuL2CRA1EVpJ6ewGSfi1GI8+aEgK7EpW5ZImZQ==}
+    engines: {node: '>=18.0.0'}
+    cpu: [x64]
+    os: [win32]
+
   '@anthropic-ai/sdk@0.126.0':
     resolution: {integrity: sha512-VhiZl6rA/8uC+MgDaOhEcAWaIZ2tPnIY885jlZqxrGrutUW2nqCtophBtlsX0tk5kChBUjV/1NVjL3y0M4OwUg==}
     hasBin: true
     peerDependencies:
-      zod: ^4.6.7
+      zod: ^3.25.0 || ^4.0.0
     peerDependenciesMeta:
       zod:
         optional: true
@@ -2137,6 +2307,119 @@ packages:
 
   '@bcoe/v8-coverage@0.2.3':
     resolution: {integrity: sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==}
+
+  '@bytecodealliance/jco-node-fs-darwin-arm64@0.3.2':
+    resolution: {integrity: sha512-WXQq1tRVUWhbK+ImH0G8Kni2AR0sdokLf/KyXRw5P6n4A9ZbgMHOuPfN/PEsYgw4eosuTAonutK0xILk/hA81A==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@bytecodealliance/jco-node-fs-darwin-arm64@0.3.3':
+    resolution: {integrity: sha512-Id6SFVGhPeh4InWWMLOmuJJ1KzhYV2iPAARBbGkp5VunrnofLUC16xKAZy9h7HboEMlN/5IWkTjgS3H1KdFF8Q==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@bytecodealliance/jco-node-fs-darwin-x64@0.3.2':
+    resolution: {integrity: sha512-Fy/OjHnto7hNE5ksewVkmAMXG/uXyj+RAKFZWQFTzFkp73UyT5vuPjKq3nvx9KolUGWBG37BudEMb4ZAoD9TbQ==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@bytecodealliance/jco-node-fs-darwin-x64@0.3.3':
+    resolution: {integrity: sha512-9cN0l6QLwVp9S8EHAgTog1RKKDwAT2Rmf9x9aXvGay66OHoAccTPCZM7dW0Fr+80KwvhllLn1J/cyMyEjabsIw==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-gnu@0.3.2':
+    resolution: {integrity: sha512-OafRtRu3tfOFQARfkia/LDEqSo2R3yAL1xPwzf4RcRW6JqkOY7qKWsUS5+LPVo/aFaSkMX7F7bdFGpFPmcoZJg==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-gnu@0.3.3':
+    resolution: {integrity: sha512-U8snRaxEKA0Glr5nqFlpdZ6ifEjvjFVr6t09H0tNQAQ7NsNFcOuvm5BCh5RHxqi/1piEoSclm4mzqAEfeyMvMw==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-musl@0.3.2':
+    resolution: {integrity: sha512-JblDiwD7+Y+w0d/tjaNDX4QdGvh5lyuDc+S/jDeT7sYA1caA9yiwIjLa8PC/lm2xudqSxD+Cuy4AosXvl+qI0g==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-musl@0.3.3':
+    resolution: {integrity: sha512-hx5JkOinr9HPJRu2Q1yUrNkNKZrf6CGUfNjDKm2TJM/RgzPTOXiqjE2EtWydkHB4G9Q2VN3rtUjvSu9NvOSVDg==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-linux-x64-gnu@0.3.2':
+    resolution: {integrity: sha512-6FzmHoLOsa6b4X9AuFLsvlpNF66Dt4sRRftZHaT1I1pYzCWrJkkpgNJhRXxf67ZPmOwBZJT4dan/g752Rx4xRw==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-linux-x64-gnu@0.3.3':
+    resolution: {integrity: sha512-w38tUflh7DM3k67ldXeOo0J3HgNYFX0ayicN+Jn5yB8Mejwx4KD25iVOxWymOlLTSis65J3Mug35n0fwwszqeg==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-linux-x64-musl@0.3.2':
+    resolution: {integrity: sha512-SbAJG2PDV8YAHBESHU9sVSckOitJyvlezdF4CGP5/mOp01JnijVkLVXzGK62yVSfa5TpAybbSd1rk+v36NAW/Q==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-linux-x64-musl@0.3.3':
+    resolution: {integrity: sha512-w+JIoiPqQAmCSkux7ZcmXgXPTJLcZlbxLwmrDQaAhvz5ZrlYyfLM8GxZ0uktS3H113VNvODTViTNO1n22gkpJw==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [linux]
+
+  '@bytecodealliance/jco-node-fs-win32-arm64-msvc@0.3.2':
+    resolution: {integrity: sha512-nUWYdFysRQJGsIOCk0KAYN2smkNYiHG7rZ7m+0ZXqP+5wqWxKEjkDsORwXiBjdaWFLVww0anZ3SBxrju6P7hXQ==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@bytecodealliance/jco-node-fs-win32-arm64-msvc@0.3.3':
+    resolution: {integrity: sha512-OJkG/oDYaGwUnPCbYyrena58qccHAJBo3z2xR78f5UFzYHNFbdj8NA5ngjrS6Cqmj5YxDF9tM86FkD22sZGVEQ==}
+    engines: {node: '>=20'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@bytecodealliance/jco-node-fs-win32-x64-msvc@0.3.2':
+    resolution: {integrity: sha512-RsPj2t8TvltsMWK7/Z7JcVC/IWPMi07/AJkNLiNTCuGTdT/sseqTThJJwhuz3sjFw7dJdxA+bSGT+23y/KT0fw==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [win32]
+
+  '@bytecodealliance/jco-node-fs-win32-x64-msvc@0.3.3':
+    resolution: {integrity: sha512-OvpNn72XRjgoSfYm4i7URcItnJ2Gw0RZnmtbVOxLEsg3MRlQsjX1o5gtDNOjSDjqZxZN6EO7KqXsRPR/XJ2WNA==}
+    engines: {node: '>=20'}
+    cpu: [x64]
+    os: [win32]
+
+  '@bytecodealliance/jco-node-fs@0.3.2':
+    resolution: {integrity: sha512-yxvqQreNcOQdMsEKZomkSqThtkxrAz3f1Cmy8BsV0UHi9saa2/D1KDB14IAXPYwDq/maS6lCzS+MuMQx6QkUgA==}
+    engines: {node: '>=20'}
+
+  '@bytecodealliance/jco-node-fs@0.3.3':
+    resolution: {integrity: sha512-D9FxGVXDHAUoYoGDLe6je452W4OUsWrvr+AmLwu66qs/KSsZh64KLkjUErHDA+YyX/oG7/STo8n74/bC35vGhg==}
+    engines: {node: '>=20'}
+
+  '@bytecodealliance/jco-transpile@0.25.0':
+    resolution: {integrity: sha512-S+zno0qCmM/7nuMEbLmu7dMimSlv/sZLs/xrmkKgm3ZMISy4ASzoPX7vfxGUSTi3r7DnaNqo4HPhnOFySqst2A==}
+
+  '@bytecodealliance/preview2-shim@0.32.0':
+    resolution: {integrity: sha512-yQJSilILbENZP0iRlqzyizzJAPRsGryyfQELNx0YD3vGaEPjJLLbFMqZyX3Vvo2XPDw4T2X6BeU4wuWyceSY9g==}
+
+  '@bytecodealliance/preview3-shim@0.15.0':
+    resolution: {integrity: sha512-JAfjGAqX+S2bjZmup+DSx2O2VAn9XoEkLwdcF+CtNsskFEgQIJIbt0tvtQin95PHFO6FAcz5szckePM44Ev8qg==}
 
   '@changesets/apply-release-plan@8.1.1':
     resolution: {integrity: sha512-nk2Hbq3M9NeHMdaIRBDvawKrQJzXB9sGyBUE5yWnIKtvdcNCPj75zBekJYr0gTT2ecJH3eFeTrc8eisPImcv0Q==}
@@ -2545,7 +2828,7 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       '@cfworker/json-schema': ^4.1.1
-      zod: ^4.6.7
+      zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
@@ -2639,6 +2922,120 @@ packages:
   '@node-rs/crc32@1.10.3':
     resolution: {integrity: sha512-4UgH0fDRxs0eMSgrUN0UUM4BpIEbVKutiSkFLICwegbgIger3c1t7V3jOYralK0xTBHraW3r59wlESdc3h/nQg==}
     engines: {node: '>= 10'}
+
+  '@oxc-minify/binding-android-arm-eabi@0.151.0':
+    resolution: {integrity: sha512-Y1kwFf+GCq62PWojA4u5ME99T1quxdM+VPB67kIC1x0wLmfGAWAhS9cwKIxe/bW95loAxGIruvkYDVMCrvOBvw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm]
+    os: [android]
+
+  '@oxc-minify/binding-android-arm64@0.151.0':
+    resolution: {integrity: sha512-IuRgG5pZ5Axv88yMK5nIeQHOQqrWkGd2Wcu4yUlGhV9NMr2C6N/HpJ7crLWwpflZSHgWXW5s/5AsmEN2CBJw0w==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [android]
+
+  '@oxc-minify/binding-darwin-arm64@0.151.0':
+    resolution: {integrity: sha512-Uuo84npyREYIOJ8ohYdc7eA+QKVcZnX4524U81+6nhdmxkMp19AZHaBGmd/tN6c7KDfsF3ATXQUOxKkCOGGxUQ==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@oxc-minify/binding-darwin-x64@0.151.0':
+    resolution: {integrity: sha512-XiWlF2PpwoiX6RcqWmFTvcxW5hH+C96l9km164vbM9wisSBoapo95dvZjEzG7lEmffHOGzb4BOAlAeeZ/WlRWw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [x64]
+    os: [darwin]
+
+  '@oxc-minify/binding-freebsd-x64@0.151.0':
+    resolution: {integrity: sha512-fM6/wcqfGp1R+zxYxHXs+P+wBpTlhU1Nr7iiZyBoCg+mphrgyYS7drUiHWoWzAvUSpicnmFm6rag9bSSWTDUMA==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@oxc-minify/binding-linux-arm-gnueabihf@0.151.0':
+    resolution: {integrity: sha512-s/aBPTyIMW9uAD0mP+xSz7UbuxXfEIi/1rEpqTd1gGjVCz2Sl58sbc65FauI4K26S9nDpk7fGc7y9C9rjK9L+A==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-arm-musleabihf@0.151.0':
+    resolution: {integrity: sha512-9t44xCPN7E93Pmxsov9qwEGcTc0UJa+z0ZJzvjCk0LqXdLNOQhd15k8KgVuzVbWitI19TvOX/fEC3ZVF6LB/kw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-arm64-gnu@0.151.0':
+    resolution: {integrity: sha512-a77EK4y+3fyD1GZiMnOUSr8x52Hx6eKjPnfIzeh4C9UgnUZBRYMsdHBbBDHLLOX1adjyluxtn4Tze7yTVByCeA==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-arm64-musl@0.151.0':
+    resolution: {integrity: sha512-2AjX1jJsj/guky9OuM1jKmuwRVvy+8UUChK3uvrRWV89I/FyrQj9wKPj8TkuL0Ay5yL2xvZj/Ti1Qg0qiRsP+w==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-ppc64-gnu@0.151.0':
+    resolution: {integrity: sha512-l3iUa60pK2WenCy9jhO4UTK/yz9RjVIXPXqfzMdz7DA0QQZ9dxAk/p2p3ERf4KZq/MEIfvs9e4LuFVYg5PFYdQ==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [ppc64]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-riscv64-gnu@0.151.0':
+    resolution: {integrity: sha512-v+sdB36Rp8BxmQoP5Jt6ixz7G0aN9Nayh/LvdNBW/0nkKoLHFyEAcV/Uy+79R3oB0uBC1J6DM9XlDxCC1uMkbA==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [riscv64]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-riscv64-musl@0.151.0':
+    resolution: {integrity: sha512-QER/ajZukltjbfFi4rGx6/jC5XEnImAma5P606Xnej0D3fyMC8rXPmae5Z3HyUJMt1Hd5POOkC3S5yQBNPppwQ==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [riscv64]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-s390x-gnu@0.151.0':
+    resolution: {integrity: sha512-+r7s5IPrWPtdz/x5LiNSk0ySmzvdP0/VLwt23ULFvcU6jsMrw8DseylMfp4HxvGlJcYyKAUj7JSGxwEmEACUvw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [s390x]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-x64-gnu@0.151.0':
+    resolution: {integrity: sha512-O1Rs0HbgKvEhTiq1bVcZnsOY6q8f4LoPE6pgOieB19Coyz1XP/ugq7XILUD6evlszBGRKliRAwycRScbl2kjqg==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [x64]
+    os: [linux]
+
+  '@oxc-minify/binding-linux-x64-musl@0.151.0':
+    resolution: {integrity: sha512-RSbyV8xzLsvypVTo871IYAfL5We9/8JNyAQLMXiCRnQGD/daFm/bp+iLhtoy2jelgOa6kp4H3bkdl+ci5SSwDQ==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [x64]
+    os: [linux]
+
+  '@oxc-minify/binding-openharmony-arm64@0.151.0':
+    resolution: {integrity: sha512-WHwdIt3Kj0TQSVey3RiWXgyeZpXUz3Hapq/mdCXyxVCBkvRk/KHIxmHE32EGE/PRx+EQFHVo1+gm627XOde/qg==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [openharmony]
+
+  '@oxc-minify/binding-win32-arm64-msvc@0.151.0':
+    resolution: {integrity: sha512-mFL0B3HByMlBxspR+SeqyBR8b96QkoI2D8quQOwBXEUExR4Ozu3Ya0uyYR9MBdwvQHZZWQ2EWgum8bdHdTfl/w==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [win32]
+
+  '@oxc-minify/binding-win32-ia32-msvc@0.151.0':
+    resolution: {integrity: sha512-p6QBBxYsg0A0jUQu5NRqW/UuPtoLtmA72SE8N7Rkhn43m/gSLNTE/nFjsLSsX6T9yM8d8k5PfnYvFnSUf+IlRw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [ia32]
+    os: [win32]
+
+  '@oxc-minify/binding-win32-x64-msvc@0.151.0':
+    resolution: {integrity: sha512-lkP3SsNXm3JUrNX9c9Ijhl3Iipw0fWuCAOOxju+YjH2AolPUbTLE664KeEDdxt8kaLCh+wCBNyqnV67OLVHZWA==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [x64]
+    os: [win32]
 
   '@pnpm/deps.graph-sequencer@1100.0.1':
     resolution: {integrity: sha512-pOr5+q1fLYKwFN3LAJuGZEnfXDcQ73zqgDHMtGy+K+uIoUqyY+6MeDCWFwfu+4EFuq76I5EPFofoNAI+Bmmq4A==}
@@ -3265,8 +3662,9 @@ packages:
     resolution: {integrity: sha512-Al3nHGQGqDYqqinXhQzmwmcRToe/3WyBv4N8aZc5Pef8xw2neZlR9VPi84Sa23JtgWcucu18HxVZrnI0fn2etw==}
     engines: {node: '>=0.8'}
 
-  better-sqlite3@11.10.0:
-    resolution: {integrity: sha512-EwhOpyXiOEL/lKzHz9AW1msWFNzGc/z+LzeB3/jnFJpxu+th2yqvzsSWas1v9jgs9+xiXJcD5A8CJxAG2TaghQ==}
+  better-sqlite3@12.11.1:
+    resolution: {integrity: sha512-dq9AtApgg5PGFtBzPFSBl3HZQjHok5gaQCM6zh2Yk0aSmDCs1CbnVI8/HgASQkNKsWFpseIO9beg5xxpYhbIfA==}
+    engines: {node: 20.x || 22.x || 23.x || 24.x || 25.x || 26.x}
 
   big-integer@1.6.52:
     resolution: {integrity: sha512-QxD8cf2eVqJOOz63z6JIN9BzvVs/dlySa5HGSBH5xtR8dPteIRQnBxxKqkNTiT6jbDTF6jAfrd4oMcND9RGbQg==}
@@ -3277,6 +3675,10 @@ packages:
 
   binary@0.3.0:
     resolution: {integrity: sha512-D4H1y5KYwpJgK8wk1Cue5LLPgmwHKYSChkbspQg5JtVuR5ulGckxfR62H3AE9UDkdMC8yyXlqYihuz3Aqg2XZg==}
+
+  binaryen@132.0.0:
+    resolution: {integrity: sha512-4Usg7yEvwO3FMso3Oov6qkOOHSod1IEv+boKkh77kTljM+eNBouqCTbqWswGzbG+vDNO/b/v2C4gfEh1WgB9Lg==}
+    hasBin: true
 
   bindings@1.5.0:
     resolution: {integrity: sha512-p2q/t/mhvuOj/UeLlV6566GD/guowlr0hHxClI0W9m7MWYkL1F0hLo+0Aexs9HSPCtR1SXQ0TD3MMKrXZajbiQ==}
@@ -3427,6 +3829,11 @@ packages:
   combined-stream@1.0.8:
     resolution: {integrity: sha512-FQN4MRfuJeHf7cBbBMJFXhKSDq+2kAArBlmRBvcvFE5BB1HZKXtSFASDhdlz9zOYwxh8lDdnvmMOe/+5cdoEdg==}
     engines: {node: '>= 0.8'}
+
+  componentize-qjs@0.6.1:
+    resolution: {integrity: sha512-5us74J+QqGUEF1CXnEuJqeQnfLwKlcfn739MXYpFLQdbOaG64IeonmOzKr9kSFM1ZaKEkaJyZPCH7O3nQLrPIA==}
+    engines: {node: '>=18.0.0'}
+    hasBin: true
 
   compress-commons@4.1.2:
     resolution: {integrity: sha512-D3uMHtGc/fcO1Gt1/L7i1e33VOvD4A9hfQLP+6ewd+BvG/gQ84Yh4oftEhAdjSMgBgwGL+jsppT7JYNpo6MHHg==}
@@ -4649,6 +5056,10 @@ packages:
       zod:
         optional: true
 
+  oxc-minify@0.151.0:
+    resolution: {integrity: sha512-fYdJw3+WYswBWedCl3G0ReJPlHIR1msz3uf5cGAgpHOlQOxfrVu5nOp2gLnccA91Vs7Yw2nH00lj8pc0rjZvYg==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+
   p-finally@1.0.0:
     resolution: {integrity: sha512-LICb2p9CB7FS+0eR1oqWnHhp0FljGLZCWBE9aix0Uye9W8LTQPwMTYVGWQWIw9RdQiDg4+epXQODwIYJtSJaow==}
     engines: {node: '>=4'}
@@ -5482,7 +5893,7 @@ packages:
   zod-to-json-schema@3.25.2:
     resolution: {integrity: sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==}
     peerDependencies:
-      zod: ^4.6.7
+      zod: ^3.25.28 || ^4
 
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
@@ -5493,6 +5904,30 @@ snapshots:
     dependencies:
       '@jridgewell/gen-mapping': 0.3.5
       '@jridgewell/trace-mapping': 0.3.25
+
+  '@andreiltd/componentize-qjs-binding-darwin-arm64@0.6.1':
+    optional: true
+
+  '@andreiltd/componentize-qjs-binding-darwin-x64@0.6.1':
+    optional: true
+
+  '@andreiltd/componentize-qjs-binding-linux-arm64-gnu@0.6.1':
+    optional: true
+
+  '@andreiltd/componentize-qjs-binding-linux-arm64-musl@0.6.1':
+    optional: true
+
+  '@andreiltd/componentize-qjs-binding-linux-x64-gnu@0.6.1':
+    optional: true
+
+  '@andreiltd/componentize-qjs-binding-linux-x64-musl@0.6.1':
+    optional: true
+
+  '@andreiltd/componentize-qjs-binding-win32-arm64-msvc@0.6.1':
+    optional: true
+
+  '@andreiltd/componentize-qjs-binding-win32-x64-msvc@0.6.1':
+    optional: true
 
   '@anthropic-ai/sdk@0.126.0(zod@4.6.7)':
     dependencies:
@@ -6226,6 +6661,92 @@ snapshots:
 
   '@bcoe/v8-coverage@0.2.3': {}
 
+  '@bytecodealliance/jco-node-fs-darwin-arm64@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-darwin-arm64@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-darwin-x64@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-darwin-x64@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-gnu@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-gnu@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-musl@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-arm64-musl@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-x64-gnu@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-x64-gnu@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-x64-musl@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-linux-x64-musl@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-win32-arm64-msvc@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-win32-arm64-msvc@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-win32-x64-msvc@0.3.2':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs-win32-x64-msvc@0.3.3':
+    optional: true
+
+  '@bytecodealliance/jco-node-fs@0.3.2':
+    optionalDependencies:
+      '@bytecodealliance/jco-node-fs-darwin-arm64': 0.3.2
+      '@bytecodealliance/jco-node-fs-darwin-x64': 0.3.2
+      '@bytecodealliance/jco-node-fs-linux-arm64-gnu': 0.3.2
+      '@bytecodealliance/jco-node-fs-linux-arm64-musl': 0.3.2
+      '@bytecodealliance/jco-node-fs-linux-x64-gnu': 0.3.2
+      '@bytecodealliance/jco-node-fs-linux-x64-musl': 0.3.2
+      '@bytecodealliance/jco-node-fs-win32-arm64-msvc': 0.3.2
+      '@bytecodealliance/jco-node-fs-win32-x64-msvc': 0.3.2
+
+  '@bytecodealliance/jco-node-fs@0.3.3':
+    optionalDependencies:
+      '@bytecodealliance/jco-node-fs-darwin-arm64': 0.3.3
+      '@bytecodealliance/jco-node-fs-darwin-x64': 0.3.3
+      '@bytecodealliance/jco-node-fs-linux-arm64-gnu': 0.3.3
+      '@bytecodealliance/jco-node-fs-linux-arm64-musl': 0.3.3
+      '@bytecodealliance/jco-node-fs-linux-x64-gnu': 0.3.3
+      '@bytecodealliance/jco-node-fs-linux-x64-musl': 0.3.3
+      '@bytecodealliance/jco-node-fs-win32-arm64-msvc': 0.3.3
+      '@bytecodealliance/jco-node-fs-win32-x64-msvc': 0.3.3
+
+  '@bytecodealliance/jco-transpile@0.25.0':
+    dependencies:
+      '@bytecodealliance/preview2-shim': 0.32.0
+      '@bytecodealliance/preview3-shim': 0.15.0
+      binaryen: 132.0.0
+      oxc-minify: 0.151.0
+
+  '@bytecodealliance/preview2-shim@0.32.0':
+    dependencies:
+      '@bytecodealliance/jco-node-fs': 0.3.3
+
+  '@bytecodealliance/preview3-shim@0.15.0':
+    dependencies:
+      '@bytecodealliance/jco-node-fs': 0.3.2
+      '@bytecodealliance/preview2-shim': 0.32.0
+
   '@changesets/apply-release-plan@8.1.1':
     dependencies:
       '@changesets/config': 4.0.1
@@ -6829,6 +7350,63 @@ snapshots:
       '@node-rs/crc32-win32-arm64-msvc': 1.10.3
       '@node-rs/crc32-win32-ia32-msvc': 1.10.3
       '@node-rs/crc32-win32-x64-msvc': 1.10.3
+
+  '@oxc-minify/binding-android-arm-eabi@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-android-arm64@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-darwin-arm64@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-darwin-x64@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-freebsd-x64@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-arm-gnueabihf@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-arm-musleabihf@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-arm64-gnu@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-arm64-musl@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-ppc64-gnu@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-riscv64-gnu@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-riscv64-musl@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-s390x-gnu@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-x64-gnu@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-linux-x64-musl@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-openharmony-arm64@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-win32-arm64-msvc@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-win32-ia32-msvc@0.151.0':
+    optional: true
+
+  '@oxc-minify/binding-win32-x64-msvc@0.151.0':
+    optional: true
 
   '@pnpm/deps.graph-sequencer@1100.0.1': {}
 
@@ -7645,7 +8223,7 @@ snapshots:
 
   bessel@1.0.2: {}
 
-  better-sqlite3@11.10.0:
+  better-sqlite3@12.11.1:
     dependencies:
       bindings: 1.5.0
       prebuild-install: 7.1.3
@@ -7658,6 +8236,8 @@ snapshots:
     dependencies:
       buffers: 0.1.1
       chainsaw: 0.1.0
+
+  binaryen@132.0.0: {}
 
   bindings@1.5.0:
     dependencies:
@@ -7830,6 +8410,17 @@ snapshots:
     dependencies:
       delayed-stream: 1.0.0
 
+  componentize-qjs@0.6.1:
+    optionalDependencies:
+      '@andreiltd/componentize-qjs-binding-darwin-arm64': 0.6.1
+      '@andreiltd/componentize-qjs-binding-darwin-x64': 0.6.1
+      '@andreiltd/componentize-qjs-binding-linux-arm64-gnu': 0.6.1
+      '@andreiltd/componentize-qjs-binding-linux-arm64-musl': 0.6.1
+      '@andreiltd/componentize-qjs-binding-linux-x64-gnu': 0.6.1
+      '@andreiltd/componentize-qjs-binding-linux-x64-musl': 0.6.1
+      '@andreiltd/componentize-qjs-binding-win32-arm64-msvc': 0.6.1
+      '@andreiltd/componentize-qjs-binding-win32-x64-msvc': 0.6.1
+
   compress-commons@4.1.2:
     dependencies:
       buffer-crc32: 0.2.13
@@ -7857,8 +8448,7 @@ snapshots:
 
   cookie@0.7.2: {}
 
-  core-js@3.38.1:
-    optional: true
+  core-js@3.38.1: {}
 
   core-util-is@1.0.3: {}
 
@@ -9254,7 +9844,7 @@ snapshots:
 
   node-abi@3.87.0:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.5
 
   node-domexception@1.0.0: {}
 
@@ -9306,6 +9896,28 @@ snapshots:
     optionalDependencies:
       ws: 8.23.1
       zod: 4.6.7
+
+  oxc-minify@0.151.0:
+    optionalDependencies:
+      '@oxc-minify/binding-android-arm-eabi': 0.151.0
+      '@oxc-minify/binding-android-arm64': 0.151.0
+      '@oxc-minify/binding-darwin-arm64': 0.151.0
+      '@oxc-minify/binding-darwin-x64': 0.151.0
+      '@oxc-minify/binding-freebsd-x64': 0.151.0
+      '@oxc-minify/binding-linux-arm-gnueabihf': 0.151.0
+      '@oxc-minify/binding-linux-arm-musleabihf': 0.151.0
+      '@oxc-minify/binding-linux-arm64-gnu': 0.151.0
+      '@oxc-minify/binding-linux-arm64-musl': 0.151.0
+      '@oxc-minify/binding-linux-ppc64-gnu': 0.151.0
+      '@oxc-minify/binding-linux-riscv64-gnu': 0.151.0
+      '@oxc-minify/binding-linux-riscv64-musl': 0.151.0
+      '@oxc-minify/binding-linux-s390x-gnu': 0.151.0
+      '@oxc-minify/binding-linux-x64-gnu': 0.151.0
+      '@oxc-minify/binding-linux-x64-musl': 0.151.0
+      '@oxc-minify/binding-openharmony-arm64': 0.151.0
+      '@oxc-minify/binding-win32-arm64-msvc': 0.151.0
+      '@oxc-minify/binding-win32-ia32-msvc': 0.151.0
+      '@oxc-minify/binding-win32-x64-msvc': 0.151.0
 
   p-finally@1.0.0: {}
 

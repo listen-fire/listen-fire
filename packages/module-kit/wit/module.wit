@@ -1,0 +1,27 @@
+// A listen-fire module built as a WebAssembly component. The host hands
+// `handle` one adapter-protocol envelope at a time and may overlap calls on
+// one instance, so `handle` is async (WASI 0.3). Everything the module reaches
+// outside itself goes through the imports below; the host checks every
+// outbound request against the module's allowed hosts.
+//
+// `deps/` is WASI 0.3.0 as wasmtime-wasi-http 51.0.1 ships it.
+package lf:module@0.1.0;
+
+interface adapter {
+  handle: async func(tenant: string, envelope: string) -> string;
+}
+
+interface host {
+  log: func(level: string, message: string);
+  /// The API root the module's user points it at in place of its provider's
+  /// (a fake, a proxy): a served module's MODULE_BASE_URL_OVERRIDE.
+  base-url-override: func() -> option<string>;
+}
+
+world adapter-component {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  export adapter;
+}

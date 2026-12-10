@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
+use movement_checker::codes::IMPORT_UNKNOWN;
 use movement_checker::host::native::NativeZones;
 use movement_checker::{CheckOptions, Severity};
 use movement_parser::ast::Program;
@@ -21,7 +22,9 @@ use serde_json::json;
 use crate::catalog::{ConnectionSchemas, Described, catalog_of, connections_of};
 use crate::member_walk::{Walk, Walker, position_arg_options};
 use crate::externals::{External, RunningExternal, needed_externals, rpc_in, scan_externals, start_externals};
+use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE, MODULES_DIR, check_installed};
 use crate::json::Js;
+use crate::lfjson::Found;
 use crate::project::Project;
 use crate::refinements::{InstanceChain, Refining, refine_instance_schema};
 use crate::protocol::shape_error;
@@ -59,6 +62,9 @@ pub struct FileDiagnostic {
     pub severity: &'static str,
     /// The exact rewrite that resolves it, when the checker offers one.
     pub fix: Option<Js>,
+    /// What to try when the diagnostic may mean a module was never added; not part of the
+    /// diagnostic's own text.
+    pub hint: Option<String>,
 }
 
 /// Every diagnostic one file has. A file that does not parse has one, its parse refusal.
@@ -78,14 +84,20 @@ pub fn check_parsed(file: &MovementFile, parsed: &Result<Program, ParseError>, c
             message: refused.message.clone(),
             severity: "error",
             fix: None,
+            hint: None,
         }]);
     }
+    let addable = parsed.as_ref().map(crate::externals::addable_adapters).unwrap_or_default();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
     let diagnostics = movement_checker::check_source(&file.source, catalog, options)
         .map_err(|refusal| format!("the Rust checker refused {}: {}", file.path.display(), refusal.message))?;
     Ok(diagnostics
         .into_iter()
         .map(|d| FileDiagnostic {
+            hint: (d.code == IMPORT_UNKNOWN)
+                .then(|| addable.iter().find(|a| d.message == a.unknown_message()))
+                .flatten()
+                .map(crate::externals::Addable::hint),
             line: d.span.start.line,
             column: d.span.start.col,
             end_line: d.span.end.line,
@@ -152,7 +164,7 @@ pub async fn open_checking_in(project: &Project, scope: Scope) -> Result<Opened,
 pub async fn open_checking_of(project: &Project, program: &MovementFile) -> Result<Opened, String> {
     let parsed = Parsed::of(program);
     let externals = scan_externals(project)?;
-    let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module.as_deref() == Some(module)));
+    let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module_name() == Some(module)));
     let all_installed = parsed.program.as_ref().is_ok_and(|program| crate::secrets::Named::of(program).adapters().all(|module| installed(&module)));
     open_reading(project, if all_installed { Scope::Used } else { Scope::Held }, Some(program)).await
 }
@@ -347,7 +359,7 @@ fn connection_filter<'a>(running: &'a RunningExternal, key: &'a str) -> impl Fn(
     let construction_args = position_construction_args(running);
     move |construction: &Construction| {
         let args: Args = JsMap(construction.args.iter().cloned().collect());
-        (manifest.name == construction.adapter || manifest.module.as_deref() == Some(construction.adapter.as_str()))
+        (manifest.name == construction.adapter || manifest.module_name() == Some(construction.adapter.as_str()))
             && instance_schema_key(construction.credential.as_deref(), Some(&position_key(&construction_args, Some(&args)))) == key
     }
 }
@@ -405,7 +417,7 @@ fn positions_of<'a>(running: &RunningExternal, imported: &'a Imported) -> Vec<(&
     }
     let manifest = &running.external.manifest;
     let mut positions = Vec::new();
-    for construction in imported.constructions.iter().filter(|c| manifest.name == c.adapter || manifest.module.as_deref() == Some(c.adapter.as_str())) {
+    for construction in imported.constructions.iter().filter(|c| manifest.name == c.adapter || manifest.module_name() == Some(c.adapter.as_str())) {
         let args: Args = JsMap(construction.args.iter().cloned().collect());
         let key = position_key(&construction_args, Some(&args));
         let Some(settings) = running.position_settings(&construction.args).filter(|_| !key.is_empty()) else { continue };
@@ -501,8 +513,13 @@ fn is_type_descriptor(descriptor: &Js) -> bool {
 }
 
 /// A diagnostic of the file at `path`, as `check` prints it.
+/// Its hint, when it has one, is the line under it.
 pub fn diagnostic_line(path: &std::path::Path, d: &FileDiagnostic) -> String {
-    format!("{}:{}:{} {} {} {}", path.display(), d.line, d.column, d.severity, d.code, d.message)
+    let line = format!("{}:{}:{} {} {} {}", path.display(), d.line, d.column, d.severity, d.code, d.message);
+    match &d.hint {
+        Some(hint) => format!("{line}\n{hint}"),
+        None => line,
+    }
 }
 
 /// A missing credential, as `check` words it.
@@ -510,15 +527,40 @@ pub fn missing_line(m: &MissingCredential) -> String {
     format!("{}:{}:{} error MISSING_CREDENTIAL {}", m.file.display(), m.line, m.column, m.message)
 }
 
+/// A problem with the installed modules, as `check` words it.
+fn installed_line(f: &Finding) -> String {
+    let warning = match f.severity {
+        InstalledSeverity::Error => "",
+        InstalledSeverity::Warning => "warning: ",
+    };
+    format!("{}: {warning}{} ({})", LOCK_FILE, f.refusal.message, f.refusal.code)
+}
+
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
 /// Then the waiting runs whose `fire` would fail against these files, as
 /// warnings (never an error: the exit code is the files'). `store` is the
 /// project's store as the other commands name it; it is read, never created.
 pub async fn run(project: &Project, json: bool, store: Result<crate::backend::StoreSpec, String>, out: &mut impl Write) -> Result<i32, String> {
+    // Read before anything scans the project's modules, which stops on a lock it cannot read.
+    let installed = check_installed(&project.root);
+    let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
+    if json {
+        if installed_errors > 0 {
+            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed, waiting: &[] }), 1);
+        }
+    } else {
+        for f in &installed {
+            writeln!(out, "{}", installed_line(f)).map_err(|e| e.to_string())?;
+        }
+        if installed_errors > 0 {
+            writeln!(out, "{installed_errors} error(s) in {}/", MODULES_DIR).map_err(|e| e.to_string())?;
+            return Ok(1);
+        }
+    }
     let checking = match open_checking(project).await? {
         Opened::MissingCredentials(missing) => {
             if json {
-                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], &missing, &[]), 1);
+                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, waiting: &[] }), 1);
             }
             for m in &missing {
                 writeln!(out, "{}", missing_line(m)).map_err(|e| e.to_string())?;
@@ -548,7 +590,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     let waiting = report.warnings;
     let code = if errors > 0 { 1 } else { 0 };
     if json {
-        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, &[], &waiting), code);
+        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed, waiting: &waiting }), code);
     }
     for w in &waiting {
         writeln!(out, "{}", diagnostic_line(&w.path, &w.diagnostic)).map_err(|e| e.to_string())?;

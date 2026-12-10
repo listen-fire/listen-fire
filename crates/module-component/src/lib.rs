@@ -1,0 +1,656 @@
+//! A listen-fire module built as a WebAssembly component, run in process on
+//! wasmtime. The component speaks the `lf:module` world
+//! (packages/module-kit/wit): it exports an async `handle` that takes one
+//! adapter-protocol envelope, and reaches the network only through
+//! `wasi:http`, where every request is checked against the hosts the module
+//! may reach.
+//!
+//! A module keeps one instance for every caller, as a served module keeps one
+//! process: its caches outlive a call. That instance lives in a task of its
+//! own on the caller's `LocalSet`, fed by a channel, so calls from separate
+//! callers overlap on it.
+//!
+//! A call past its deadline is answered `TimedOut` and let go, as a served
+//! module's caller lets its request go: the instance and the other calls on
+//! it carry on (the abandoned call runs to its end, unheard). Only a guest
+//! that keeps the thread for a whole deadline, never waiting on anything,
+//! is stopped; that, or a trap, fails every call in flight, and the next call
+//! starts a fresh instance, as a crashed module process restarts.
+//!
+//! Everything here runs on the current-thread runtime listen-fire runs on: no
+//! call blocks the thread or needs another. A running guest yields to the
+//! runtime on every tick of the engine's epoch, ticked by one thread.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
+use tokio::sync::{mpsc, oneshot};
+use wasmtime::component::{Component, Linker, ResourceTable, TypedFunc};
+use wasmtime::error::Context as _;
+use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
+use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
+
+pub use http::{HeaderName, HeaderValue};
+
+/// The interface and function the component exports.
+const ADAPTER: &str = "lf:module/adapter@0.1.0";
+const HANDLE: &str = "handle";
+const HOST: &str = "lf:module/host@0.1.0";
+
+/// The envelope member through which a host lends one call its id, and the
+/// header the module's `ctx.fetch` then names that id in on every request
+/// (module-kit's `component/call.ts`). Only a call given a header of its own
+/// is lent one.
+const HOST_PART: &str = "lfHost";
+const CALL_HEADER: &str = "lf-call";
+
+/// How often a running guest gives the thread back.
+const EPOCH_TICK: Duration = Duration::from_millis(10);
+
+/// What went wrong loading or calling a component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComponentError {
+    /// The component could not be read, compiled, linked or instantiated.
+    Load(String),
+    /// The instance failed mid-call: a trap, with wasmtime's whole account
+    /// of it (the guest's backtrace). A crashed module.
+    Crashed(String),
+    /// The call did not answer within its deadline.
+    TimedOut(Duration),
+}
+
+impl ComponentError {
+    fn load(doing: &str, error: wasmtime::Error) -> Self {
+        Self::Load(format!("{doing}: {error:?}"))
+    }
+}
+
+impl fmt::Display for ComponentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(message) | Self::Crashed(message) => f.write_str(message),
+            Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
+        }
+    }
+}
+
+impl std::error::Error for ComponentError {}
+
+/// One line the module logged through `lf:module/host.log`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    pub level: String,
+    pub message: String,
+}
+
+/// The hosts a module may reach. A request to any other fails before it is
+/// sent, as `HTTP-request-denied`, which the module's `fetch` marks so
+/// `retryingFetch` does not retry it.
+#[derive(Debug, Clone, Default)]
+pub struct Reaches {
+    /// The hosts its package declares (`lf.reaches`): over HTTPS, on the
+    /// default port, only.
+    pub declared: Vec<String>,
+    /// The host of a base URL the module's user gave it (a fake, a proxy):
+    /// over any scheme, on any port, as the user wrote it.
+    pub user: Vec<String>,
+}
+
+impl Reaches {
+    fn allow(&self, uri: &http::Uri) -> bool {
+        let Some(host) = uri.host() else { return false };
+        let named = |hosts: &[String]| hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host));
+        let https_default = uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.port_u16().is_none_or(|port| port == 443);
+        named(&self.user) || (https_default && named(&self.declared))
+    }
+}
+
+/// How a component is loaded and run.
+#[derive(Debug, Clone)]
+pub struct Loading {
+    pub reaches: Reaches,
+    /// The API root the module calls in place of its provider's (a served
+    /// module's `MODULE_BASE_URL_OVERRIDE`): `ctx.config.baseUrlOverride`.
+    pub base_url_override: Option<String>,
+    /// How long one call may take: a served module's `callTimeout`.
+    pub call_deadline: Duration,
+    /// Where compiled code is kept between programs, keyed by the
+    /// component's bytes and the engine's settings. None compiles on every
+    /// load; a cache that cannot be used does too.
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl Loading {
+    /// Reaching `reaches`, with a served module's default `callTimeout` and
+    /// no cache.
+    pub fn new(reaches: Reaches) -> Self {
+        Self { reaches, base_url_override: None, call_deadline: Duration::from_secs(300), cache_dir: None }
+    }
+}
+
+/// What a module's instances are made from: the compiled component, the
+/// hosts it may reach and what the module reads of its user's configuration.
+struct Loaded {
+    engine: Engine,
+    linker: Linker<Guest>,
+    component: Component,
+    reaches: Arc<Reaches>,
+    base_url_override: Option<String>,
+    deadline: Duration,
+    logs: Arc<Mutex<Vec<LogLine>>>,
+}
+
+/// A compiled component and the one instance its calls share.
+pub struct ComponentModule {
+    loaded: Rc<Loaded>,
+    driver: RefCell<Option<mpsc::UnboundedSender<Job>>>,
+}
+
+/// One component to compile, and what its errors say was being done.
+struct Compiling<'a> {
+    bytes: &'a [u8],
+    doing: &'a str,
+    loading: Loading,
+}
+
+/// One call of `handle`.
+pub struct Calling<'a> {
+    pub tenant: &'a str,
+    pub envelope: &'a [u8],
+    /// A header every request the call sends through the module's `ctx.fetch`
+    /// carries. A request the module sends with the global `fetch` names no
+    /// call, so it carries none.
+    pub header: Option<(HeaderName, HeaderValue)>,
+}
+
+/// One call waiting for the instance.
+struct Job {
+    tenant: String,
+    envelope: String,
+    header: Option<(HeaderName, HeaderValue)>,
+    answer: oneshot::Sender<Result<String, ComponentError>>,
+}
+
+/// The headers of the calls in flight that were given one, by the id each was lent.
+type Lent = Arc<Mutex<HashMap<String, (HeaderName, HeaderValue)>>>;
+
+/// The engine for components compiled into `cache_dir` (or none), its epoch
+/// ticked by one thread; one per directory for the whole program.
+fn engine(cache_dir: Option<&Path>) -> Result<Engine, ComponentError> {
+    static ENGINES: Mutex<Option<HashMap<Option<PathBuf>, Engine>>> = Mutex::new(None);
+    let mut engines = ENGINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let engines = engines.get_or_insert_with(HashMap::new);
+    if let Some(engine) = engines.get(&cache_dir.map(Path::to_path_buf)) {
+        return Ok(engine.clone());
+    }
+    let mut config = Config::new();
+    config.wasm_component_model_async(true);
+    config.epoch_interruption(true);
+    // A cache it cannot open costs only the compile it would have saved.
+    config.cache(cache_dir.and_then(|dir| Cache::new(CacheConfig::new().with_directory(dir).clone()).ok()));
+    let engine = Engine::new(&config).map_err(|e| ComponentError::load("configuring wasmtime", e))?;
+    let ticked = engine.weak();
+    std::thread::Builder::new()
+        .name("lf-wasm-epoch".into())
+        .spawn(move || {
+            while let Some(engine) = ticked.upgrade() {
+                engine.increment_epoch();
+                drop(engine);
+                std::thread::sleep(EPOCH_TICK);
+            }
+        })
+        .map_err(|e| ComponentError::Load(format!("starting the epoch thread: {e}")))?;
+    engines.insert(cache_dir.map(Path::to_path_buf), engine.clone());
+    Ok(engine)
+}
+
+impl ComponentModule {
+    /// Compiles the component at `path` (or reads it compiled from the
+    /// cache); its outbound requests may reach `loading.reaches` and no
+    /// other host.
+    pub fn load(path: &Path, loading: Loading) -> Result<Self, ComponentError> {
+        let compiling = format!("compiling {}", path.display());
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("failed to read input file: {}", path.display()))
+            .map_err(|e| ComponentError::load(&compiling, e))?;
+        Self::compile(Compiling { bytes: &bytes, doing: &compiling, loading })
+    }
+
+    /// `load`, from a component's bytes already in memory: a host that
+    /// checked the bytes it read loads those, never the file again.
+    pub fn load_bytes(bytes: &[u8], loading: Loading) -> Result<Self, ComponentError> {
+        Self::compile(Compiling { bytes, doing: "compiling the component", loading })
+    }
+
+    fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
+        let Compiling { bytes, doing, loading } = compiling;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir } = loading;
+        let engine = engine(cache_dir.as_deref())?;
+        let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
+        let mut linker = Linker::new(&engine);
+        // QuickJS itself is built against WASI 0.2; the module's own imports are 0.3.
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|e| ComponentError::load("linking WASI 0.2", e))?;
+        wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|e| ComponentError::load("linking WASI 0.3", e))?;
+        wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|e| ComponentError::load("linking wasi:http 0.3", e))?;
+        linker
+            .instance(HOST)
+            .and_then(|mut host| {
+                host.func_wrap(
+                    "log",
+                    |mut store: wasmtime::StoreContextMut<'_, Guest>, (level, message): (String, String)| {
+                        store.data_mut().logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(LogLine { level, message });
+                        Ok(())
+                    },
+                )?;
+                host.func_wrap("base-url-override", |store: wasmtime::StoreContextMut<'_, Guest>, (): ()| {
+                    Ok((store.data().base_url_override.clone(),))
+                })
+            })
+            .map_err(|e| ComponentError::load("linking lf:module/host", e))?;
+        let loaded = Loaded { engine, linker, component, reaches: Arc::new(reaches), base_url_override, deadline: call_deadline, logs: Arc::default() };
+        Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
+    }
+
+    /// Calls `handle` once with one adapter-protocol envelope, on the
+    /// module's instance (started now if none is running), and answers the
+    /// module's answer envelope. Must run inside a `LocalSet`.
+    pub async fn call(&self, tenant: &str, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
+        self.call_with(Calling { tenant, envelope, header: None }).await
+    }
+
+    /// `call`, whose requests carry `calling.header` when it has one.
+    pub async fn call_with(&self, calling: Calling<'_>) -> Result<Vec<u8>, ComponentError> {
+        let Calling { tenant, envelope, header } = calling;
+        let envelope = String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))?;
+        let (answer, answered) = oneshot::channel();
+        self.instance().send(Job { tenant: tenant.to_owned(), envelope, header, answer }).unwrap_or_else(|unsent| {
+            let _ = unsent.0.answer.send(Err(ComponentError::Crashed("the instance stopped".to_owned())));
+        });
+        match answered.await {
+            Ok(answer) => answer.map(String::into_bytes),
+            Err(_) => Err(ComponentError::Crashed("the instance stopped before it answered".to_owned())),
+        }
+    }
+
+    /// Whether the module could itself reach `uri` through `wasi:http`: an
+    /// http or https URL to a host it may reach. A URL the module hands its
+    /// host to fetch (a file's) is fetched only when this holds, so the host
+    /// never reaches further for it than it could.
+    pub fn may_reach(&self, uri: &http::Uri) -> bool {
+        let web = uri.scheme() == Some(&http::uri::Scheme::HTTP) || uri.scheme() == Some(&http::uri::Scheme::HTTPS);
+        web && self.loaded.reaches.allow(uri)
+    }
+
+    /// The lines logged so far, by every instance, oldest first; taking them
+    /// empties the log.
+    pub fn take_logs(&self) -> Vec<LogLine> {
+        std::mem::take(&mut *self.loaded.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    /// The running instance's queue, or a fresh instance's when the last one
+    /// stopped.
+    fn instance(&self) -> mpsc::UnboundedSender<Job> {
+        let mut driver = self.driver.borrow_mut();
+        if let Some(jobs) = driver.as_ref().filter(|jobs| !jobs.is_closed()) {
+            return jobs.clone();
+        }
+        let (jobs, queue) = mpsc::unbounded_channel();
+        tokio::task::spawn_local(drive(self.loaded.clone(), queue));
+        *driver = Some(jobs.clone());
+        jobs
+    }
+}
+
+/// How a call ended, for the instance.
+enum Ended {
+    /// Answered, or let go past its deadline: the instance carries on.
+    Done,
+    /// The instance is no use any more: every call on it fails.
+    Fatal,
+}
+
+/// When the instance's own loop last had a turn. The loop is polled whenever
+/// no guest code is running; while one guest call keeps the thread, it is
+/// not, so this stands still.
+#[derive(Clone)]
+struct Turns(Arc<Mutex<Instant>>);
+
+impl Turns {
+    fn now() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    fn mark(&self) {
+        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+    }
+
+    fn since(&self) -> Duration {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).elapsed()
+    }
+}
+
+/// `inner`, marking each turn the instance's loop is given.
+struct Marking<F> {
+    turns: Turns,
+    inner: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Marking<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        self.turns.mark();
+        self.inner.as_mut().poll(cx)
+    }
+}
+
+/// One instance, serving the queue until a call is fatal to it or every
+/// sender is gone.
+async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
+    let Some(first) = queue.recv().await else { return };
+    let (mut store, handle) = match instantiate(&loaded).await {
+        Ok(started) => started,
+        Err(error) => {
+            let _ = first.answer.send(Err(error.clone()));
+            queue.close();
+            while let Some(job) = queue.recv().await {
+                let _ = job.answer.send(Err(error.clone()));
+            }
+            return;
+        }
+    };
+    // The answers owed, kept outside the instance's run so a failing run
+    // still answers each of them with why.
+    let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();
+    let deadline = loaded.deadline;
+    let (turns, stopped, lent) = (store.data().turns.clone(), store.data().stopped.clone(), store.data().hooks.lent.clone());
+    let ever_lent = store.data().hooks.ever_lent.clone();
+    let base_url_override = loaded.base_url_override.as_deref();
+    let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
+        true => ComponentError::TimedOut(deadline),
+        false => ComponentError::Crashed(format!("{trap:?}")),
+    };
+    let run = {
+        let owed = owed.clone();
+        let failed = &failed;
+        store.run_concurrent(async move |accessor| {
+            let serving = async {
+                let mut next_id = 0u64;
+                let mut in_flight = FuturesUnordered::new();
+                let mut call = |job: Job| {
+                    let id = next_id;
+                    next_id += 1;
+                    owed.borrow_mut().insert(id, job.answer);
+                    let owed = owed.clone();
+                    let lent = lent.clone();
+                    let ever_lent = ever_lent.clone();
+                    let envelope = match job.header {
+                        Some(header) => {
+                            ever_lent.store(true, Ordering::Relaxed);
+                            lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), header);
+                            with_host_part(&job.envelope, &id.to_string(), base_url_override)
+                        }
+                        None => job.envelope,
+                    };
+                    async move {
+                        // Past its deadline the call is let go: wasmtime runs
+                        // a dropped call to its end and drops its answer.
+                        let called = tokio::time::timeout(deadline, handle.call_concurrent(accessor, (job.tenant, envelope))).await;
+                        lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id.to_string());
+                        let (answer, ended) = match called {
+                            Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
+                            Ok(Err(trap)) => (Err(failed(&trap)), Ended::Fatal),
+                            Err(_) => (Err(ComponentError::TimedOut(deadline)), Ended::Done),
+                        };
+                        if let Some(owed) = owed.borrow_mut().remove(&id) {
+                            let _ = owed.send(answer);
+                        }
+                        ended
+                    }
+                };
+                in_flight.push(call(first));
+                loop {
+                    tokio::select! {
+                        job = queue.recv() => match job {
+                            Some(job) => in_flight.push(call(job)),
+                            None => {
+                                while let Some(Ended::Done) = in_flight.next().await {}
+                                return;
+                            }
+                        },
+                        Some(ended) = in_flight.next(), if !in_flight.is_empty() => {
+                            if matches!(ended, Ended::Fatal) {
+                                queue.close();
+                                return;
+                            }
+                        }
+                    }
+                }
+            };
+            Marking { turns, inner: Box::pin(serving) }.await
+        })
+    };
+    let why = match run.await {
+        Ok(()) => ComponentError::Crashed("an earlier call crashed the instance".to_owned()),
+        Err(trap) => failed(&trap),
+    };
+    for (_, owed) in owed.borrow_mut().drain() {
+        let _ = owed.send(Err(why.clone()));
+    }
+}
+
+/// A fresh instance with its own memory, and its `handle`.
+async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, TypedFunc<(String, String), (String,)>), ComponentError> {
+    let guest = Guest {
+        table: ResourceTable::new(),
+        wasi: WasiCtx::builder().build(),
+        http: WasiHttpCtx::new(),
+        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default() },
+        logs: loaded.logs.clone(),
+        base_url_override: loaded.base_url_override.clone(),
+        turns: Turns::now(),
+        stopped: Arc::default(),
+    };
+    let mut store = Store::new(&loaded.engine, guest);
+    // Every tick a running guest yields to the runtime, so a module that
+    // computes for long cannot hold the thread. A guest that has run a whole
+    // deadline without once waiting (the instance's loop had no turn) is
+    // spinning: it traps, and the instance goes with it. A call merely
+    // waiting is timed by its own timer instead, and costs no one else.
+    let deadline = loaded.deadline;
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(move |store| {
+        let guest = store.data();
+        if guest.turns.since() > deadline {
+            guest.stopped.store(true, Ordering::Relaxed);
+            return Ok(UpdateDeadline::Interrupt);
+        }
+        Ok(UpdateDeadline::Yield(1))
+    });
+    let instance = loaded
+        .linker
+        .instantiate_async(&mut store, &loaded.component)
+        .await
+        .map_err(|e| ComponentError::load("instantiating", e))?;
+    let handle = instance
+        .get_export_index(&mut store, None, ADAPTER)
+        .and_then(|adapter| instance.get_export_index(&mut store, Some(&adapter), HANDLE))
+        .ok_or_else(|| ComponentError::Load(format!("the component exports no {ADAPTER}#{HANDLE}")))?;
+    let handle = instance
+        .get_typed_func::<(String, String), (String,)>(&mut store, handle)
+        .map_err(|e| ComponentError::load(&format!("reading {ADAPTER}#{HANDLE}"), e))?;
+    Ok((store, handle))
+}
+
+/// The store's state: WASI's, the hosts the module may reach, and what the
+/// host lends it.
+struct Guest {
+    table: ResourceTable,
+    wasi: WasiCtx,
+    http: WasiHttpCtx,
+    hooks: Hooks,
+    logs: Arc<Mutex<Vec<LogLine>>>,
+    base_url_override: Option<String>,
+    turns: Turns,
+    /// Set once a spinning guest was stopped.
+    stopped: Arc<AtomicBool>,
+}
+
+impl WasiView for Guest {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
+    }
+}
+
+impl WasiHttpView for Guest {
+    fn http(&mut self) -> WasiHttpCtxView<'_> {
+        WasiHttpCtxView { ctx: &mut self.http, table: &mut self.table, hooks: &mut self.hooks }
+    }
+}
+
+struct Hooks {
+    reaches: Arc<Reaches>,
+    lent: Lent,
+    /// Set when this instance first lends an id and never cleared: from then on
+    /// `lf-call` is the host's own header, so it never leaves, even naming an id
+    /// that has since left `lent` (a call past its deadline keeps running).
+    ever_lent: Arc<AtomicBool>,
+}
+
+/// Swaps the `lf-call` header of a request for the header its call was lent,
+/// and drops it when this instance has lent ids but that one is no longer lent.
+/// An instance that never lent an id sends every request as it always did.
+fn swap_call_header(headers: &mut http::HeaderMap, lent: &Lent, ever_lent: &AtomicBool) {
+    if !ever_lent.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(id) = headers.remove(CALL_HEADER) else { return };
+    let lent = lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((name, value)) = id.to_str().ok().and_then(|id| lent.get(id)).cloned() {
+        headers.insert(name, value);
+    }
+}
+
+/// `envelope` (a JSON object) with the host part lending the call `id`, and
+/// the user's base URL: a module lent a part reads its base URL there.
+fn with_host_part(envelope: &str, id: &str, base_url_override: Option<&str>) -> String {
+    let Some(members) = envelope.trim_start().strip_prefix('{') else { return envelope.to_owned() };
+    let base_url = base_url_override.map(|url| format!(r#","baseUrlOverride":{}"#, json_string(url))).unwrap_or_default();
+    let more = if members.trim_start().starts_with('}') { "" } else { "," };
+    format!(r#"{{"{HOST_PART}":{{"call":{}{base_url}}}{more}{members}"#, json_string(id))
+}
+
+fn json_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => quoted.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+type Io = Box<dyn Future<Output = wasmtime_wasi_http::Result<()>> + Send>;
+type Sent = Box<dyn Future<Output = wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)>> + Send>;
+
+impl WasiHttpHooks for Hooks {
+    // `HttpRequestDenied` comes from here alone: wasmtime's own send path
+    // never answers it, so the module reads it as this refusal and no other.
+    fn send_request(
+        &mut self,
+        mut request: http::Request<WasiBody>,
+        options: Option<RequestOptions>,
+        processed: Io,
+    ) -> Sent {
+        if !self.reaches.allow(request.uri()) {
+            return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
+        }
+        swap_call_header(request.headers_mut(), &self.lent, &self.ever_lent);
+        wasmtime_wasi_http::default_hooks().send_request(request, options, processed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lent, Reaches, swap_call_header, with_host_part};
+    use std::sync::atomic::AtomicBool;
+
+    fn headers(call: &str) -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("lf-call", call.parse().unwrap());
+        headers
+    }
+
+    fn lent_one() -> Lent {
+        let lent = Lent::default();
+        lent.lock().unwrap().insert("7".to_owned(), (http::HeaderName::from_static("x-listen-fire-kit-call"), "7 describe".parse().unwrap()));
+        lent
+    }
+
+    #[test]
+    fn a_request_naming_a_lent_id_goes_out_with_the_kits_header_alone() {
+        let mut sent = headers("7");
+        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true));
+        assert!(sent.get("lf-call").is_none());
+        assert_eq!(sent.get("x-listen-fire-kit-call").unwrap(), "7 describe");
+    }
+
+    #[test]
+    fn a_request_naming_an_id_no_longer_lent_goes_out_with_neither_header() {
+        let mut sent = headers("8");
+        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true));
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn an_instance_that_never_lent_an_id_sends_a_modules_own_lf_call_untouched() {
+        let mut sent = headers("7");
+        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(false));
+        assert_eq!(sent.get("lf-call").unwrap(), "7");
+        assert!(sent.get("x-listen-fire-kit-call").is_none());
+    }
+
+    #[test]
+    fn the_host_part_is_lent_first_with_the_users_base_url_quoted() {
+        assert_eq!(with_host_part(r#"{"method":"m"}"#, "3", None), r#"{"lfHost":{"call":"3"},"method":"m"}"#);
+        assert_eq!(with_host_part(" {}", "0", Some("http://127.0.0.1:9/a\"b")), r#"{"lfHost":{"call":"0","baseUrlOverride":"http://127.0.0.1:9/a\"b"}}"#);
+    }
+
+    fn reaches() -> Reaches {
+        Reaches { declared: vec!["api.airtable.com".into()], user: vec!["127.0.0.1".into()] }
+    }
+
+    #[test]
+    fn a_declared_host_is_reached_over_https_on_the_default_port_only() {
+        let allow = |uri: &str| reaches().allow(&uri.parse().unwrap());
+        assert!(allow("https://api.airtable.com/v0/meta"));
+        assert!(allow("https://API.airtable.com:443/v0/meta"));
+        assert!(!allow("http://api.airtable.com/v0/meta"));
+        assert!(!allow("https://api.airtable.com:8443/v0/meta"));
+        assert!(!allow("https://api.airtable.com./v0/meta"));
+    }
+
+    #[test]
+    fn the_users_own_host_is_reached_on_any_scheme_and_port() {
+        let allow = |uri: &str| reaches().allow(&uri.parse().unwrap());
+        assert!(allow("http://127.0.0.1:5123/airtable"));
+        assert!(allow("https://127.0.0.1/airtable"));
+        assert!(!allow("http://localhost:5123/airtable"));
+    }
+}

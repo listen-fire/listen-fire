@@ -4,7 +4,7 @@
 // the platform's tests, which run the
 // adapter through their own projection.
 
-import type { FileRef } from 'movement-engine/public/adapter';
+import type { FileRef } from '@listen-fire/engine/public/adapter';
 
 import { AirtableAdapter } from './adapter';
 import type { AirtableWebhookPayload } from './api_client';

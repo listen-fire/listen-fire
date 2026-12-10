@@ -1,7 +1,7 @@
 # The adapter protocol
 
 Version: 2
-Minor: 10
+Minor: 11
 
 A remote adapter connects a system you run to Listen-Fire. It is an HTTP
 server you host, in any language. Listen-Fire calls it to learn your data
@@ -117,6 +117,7 @@ Every module kind — adapter, plugin, and every core slot (store, models, judge
 - **A module the host starts** is told where to listen: `MODULE_SOCKET` (a socket path) when set, else `PORT` (`0` picks one). It requires `Authorization: Bearer <MODULE_TOKEN>` when that is set, and prints one line on its stdout once it answers: `listening unix:<socket path>`, or `listening <port>`.
 - **A URL below a socket** (a file a module serves) is `http+unix://<socket path, percent-encoded>/<path>`.
 - **A remote module** is an `lf-external.yaml` with `url:` (and `auth:` naming the install field holding its secret). A credential goes only over HTTPS, a socket or loopback.
+- **The kit's call label.** Under `listen-fire modules test` only, each request to a module carries `x-listen-fire-kit-call`, naming the call ([Which call sent a request](#which-call-sent-a-request)). A module host of your own may ignore it.
 - **Outgoing auth.** A remote module behind a platform's own sign-in (Cloud Run with IAM, a proxy) is reached with a second credential, set per install: `outgoing_auth: google-identity` sends a Google identity token for `outgoing_audience` (default: the URL's origin), minted by the metadata server; `outgoing_auth: bearer` sends `outgoing_token`. It goes in `outgoing_header`, by default `authorization`, or `x-serverless-authorization` when the module's own secret holds `authorization`. The module never sees these fields as settings.
 
 ## Versioning
@@ -130,7 +131,7 @@ The protocol's version is 2.N: a major, 2, and a minor, N, counted within it.
   - A method you offer never raises it, whatever minor introduced the method: a host calls only the methods it speaks, so an older host leaves a newer one alone and your module works there as before.
   - So rebuilding a module with a newer kit, or offering a newer method, never makes an older host refuse it.
   - An absent `protocolMinor` is unstated, read as 2.0. Every module published up to 0.12.5 states none.
-- **What a host refuses, by name.** `listen-fire` and the engine speak 2.0 to 2.10. They refuse a manifest that states another major (newer or older), or a minor above 10. `listen-fire` reads a core module's manifest before any other method it asks of it: as `listen-fire drain` opens, for the modules it starts then, and at the first call otherwise. The text names the module, its package and version when the host finds them, what it speaks and what the host speaks, and what to upgrade. Installing probes your server the same way: Listen-Fire calls `manifest` with the secret and refuses it outside that range.
+- **What a host refuses, by name.** `listen-fire` and the engine speak 2.0 to 2.11. They refuse a manifest that states another major (newer or older), or a minor above 11. `listen-fire` reads a core module's manifest before any other method it asks of it: as `listen-fire drain` opens, for the modules it starts then, and at the first call otherwise. The text names the module, its package and version when the host finds them, what it speaks and what the host speaks, and what to upgrade. Installing probes your server the same way: Listen-Fire calls `manifest` with the secret and refuses it outside that range.
 - **The floor stays 2.0 within the major.** A host reads every minor from 2.0 up, so a module that predates a feature still loads. A method a host needs a module to have is checked by name where it is needed, never by the stated minor, and the refusal names the minor that introduced it: `listen-fire serve` refuses a movements module that does not answer `movements.watch` (adapter protocol 2.1), and arming a polled listen fails on a store module that does not answer `work.enqueueIfAbsent` (adapter protocol 2.2).
 - **An addition that names nothing in the manifest keeps the minor.** A new optional field or declaration is learned from the manifest, never from the version: a method is called only when it is listed in `methods`, and a declaration (`credentials`, `inbound`, `poll`, `periodic`) is acted on only when it is present. An older server sends neither and is unchanged; an older host ignores both.
 - An install typed by hand before its secret is supplied stores the version its manifest file claims; the probe runs when the secret is linked. An install made by address has no such gap, since it is read with the secret.
@@ -151,6 +152,7 @@ The protocol's version is 2.N: a major, 2, and a minor, N, counted within it.
 | 2.8 | a host behaviour, additive: a runner's requests to the slots it fills carry `hostRelease`, the release of the runner that sent it ([The envelope](#the-envelope)). A module serving runners of several releases answers each by its line; a request without it did not state its sender's release (a runner before 0.15.2, or a host or module that does not set it). An older module ignores the member, so no module needs to state 2.8 | listen-fire 0.15.2 |
 | 2.9 | a host behaviour, additive: an actor identity may say the source system vouches for it (`proven`), and a host that offered an `Actor` field read it as `Actor.Proven`. Gone from 2.10. An older host ignores the member and reads the identity as not proven, so no module needs to state 2.9 | listen-fire 0.15.3 |
 | 2.10 | a host keeps a pure plugin's answers ([Pure plugins and their answers](#pure-plugins-and-their-answers)): a listen's filter or a wait's `WHERE` may call a plugin whose spec says `pure: true`, the host keeps each answer by its plugin and arguments until the plugin's `maxAgeSeconds` passes (five minutes at most), and a module says an answer changed at the host's plugins door (`plugins.invalidate`). An older host keeps no answers, so it has none to forget: a module that invalidates states no minor for it. Hosts no longer call `getActorCandidates` or `extractActor`, and an actor identity has no `proven`: who acted is a claim on the landing ([Who acted](#who-acted)) | listen-fire 0.16.0 |
+| 2.11 | a host behaviour, additive: `listen-fire` records whether a failed write was applied, from the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)), and `listen-fire runs rerun` refuses a run whose write may have been applied. The Node engine reads either code as a failed write and records no kind. A module states no minor for it: an older host reads either code as a plain failure | listen-fire 0.16.6 |
 
 A module offering one of these methods states no minor for it. Until 0.12.9 the kits stamped a module with the minor of the methods it offered; from 0.12.10 they stamp only what its author declares.
 
@@ -1914,6 +1916,19 @@ writes only when the key still holds `expected` (undefined: unset), compared
 as JSON values, and answers whether it wrote — of two writers that read the
 same value, one wins.
 
+### A module as a WebAssembly component
+
+A module built with the module kit may be compiled to a WebAssembly component and loaded in process, with no process to start and no Node on the host's box. `listen-fire` (wasmtime) and an embedder's Node product load the same file and speak the same protocol to it. `@lf/airtable` ships this way.
+
+- **Naming it.** An `lf-external.yaml` names a built-in module with `component:` (`@lf/<name>`; anything else is refused by name) where a served module names `module:` or `command:`. The module's `package.json` lists the file in `lf.component` and the hosts it reaches in `lf.reaches`. `listen-fire connect` writes `component:`. A listen-fire before this release refuses such a project by name.
+- **The world.** The component is built from `packages/module-kit/wit/module.wit`. It exports `adapter.handle(tenant, envelope) -> string`, async: one envelope in, the protocol's answer out, and calls may overlap on one instance. It imports `host.log`, `host.base-url-override` (the API root the user pointed the module at, if any) and WASI 0.3 `http` and `clocks`. It reaches nothing else: no files, no sockets, no environment.
+- **Allowed hosts.** The module reaches its `lf.reaches` hosts over https on the default port, and the host of every base URL a user gave it (a connection's override, or a credential's `baseUrl` as the user wrote it), on any scheme and port, for as long as the instance lives. One instance serves every tenant, so that list is the union over them. A request elsewhere is refused with `LF_POLICY_REFUSAL` and never retried. A redirect is handed back to the module, never followed. A URL the module hands its host to fetch, such as a file's from `resolveFileRef`, obeys the same hosts, over http or https only. A credential update or refresh from the module that carries a field its host reads as the user's configuration is refused by name, and nothing is stored. In listen-fire those are `baseUrl`, `base_url_override`, `oauth_authorize_url`, `oauth_token_url`, `token_url`, `client_id`, `client_secret`, `redirect_port`, `external`, `module` and `credential`; in Node, `baseUrl`, `client_id` and `client_secret`.
+- **Failure.** A module that traps answers the retryable transport fault, and the next call gets a fresh instance. In `listen-fire`, a module that loops past its deadline answers the same, and an I/O timeout drops only the call that waited.
+- **Logs.** A component's own log lines go to the host process's console, once per instance, not to a connection's log.
+- **In `listen-fire`.** Compiled code is kept under `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere; a cache that cannot be used is compiled past. The light build (no WebAssembly) refuses a component with "this build of listen-fire has no WebAssembly support".
+- **In Node.** Loading a component needs Node 24.20 or later (older Node is refused by name) and two optional peers of `module-kit`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`; without them the load is refused with that command. Requests go out through the embedder's own `ctx.fetch` on its main thread. That `ctx.fetch` must honour `redirect: 'manual'`: an answer it reached by following a redirect is refused by name. There is no per-call deadline: a component that loops forever freezes the embedder, as an in-process TypeScript module would.
+- **Not lent yet.** `listen-fire` refuses, by name, a component whose manifest declares limits counted per provider request (`hostLimits`), and an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). Node passes `hostLimits` on to the embedder, which counts them as it does for any module. In Node, a write of an attachment through a component is refused, since the Node host exposes no stored file at a URL.
+
 ## Paging
 
 `getRelated` returns everything at once. For a large collection implement
@@ -2030,8 +2045,16 @@ Inside the envelope (HTTP 200, `ok: false`):
 |---|---|---|
 | `method_not_implemented` | false | Unknown method, or one you do not implement |
 | `adapter_error` | true | Your code failed (the flag is not yet acted on: [Limits](#limits-and-timeouts)) |
+| `write_not_applied` | false | A write the vendor refused or never received: nothing changed there, and sending it again is safe |
+| `write_may_have_applied` | false | A write that may have reached the vendor (its answer was lost, or it failed in a way that does not say): sending it again may apply it twice |
 | `bad_request` | false | `params` did not match the method's schema (the message is `<method>: <path>: <problem>`), or you refused the request (a cursor you never minted) |
 | `protocol_version` | false | The request's `protocolVersion` is not `"2"` |
+
+Both write codes are about the whole call, not one request of it:
+
+- A call that makes more than one request answers `write_not_applied` only if none of its requests changed anything at the vendor.
+- Once a request of the call was applied (a create, before the call links the new record), any later failure answers `write_may_have_applied`. This holds for a refused credential too.
+- The shared retry helper in `module-kit` sees one request at a time, so this duty is the module's. Wrap a failure after the first applied request in `WriteMayHaveAppliedError`, with the failure as its `cause`.
 
 Outside it:
 
@@ -2176,8 +2199,231 @@ from `apps/cli`.
    Stop `listen-fire serve` when done. `listen-fire runs show <run-id>` shows the park and the
    wake that ended it.
 
+## Testing a module: `listen-fire modules test`
+
+`listen-fire modules test <module folder>` is the module test kit, called the kit below. It checks a module against its fake without a real account. [Writing a module](../writing-a-module.md) runs it on a small module from start to finish.
+
+```
+listen-fire modules test ./weather
+```
+
+It starts your module's fake, the small server that stands in for the vendor. It runs the module against the fake through a proxy that records every message. Then it checks three things. Passing them does not prove the module right: [what the kit cannot see](#what-the-kit-cannot-see) lists the gaps.
+
+- Every message the module sends, and every answer the fake gives, matches the vendor's description of its API.
+- The run reads every collection, follows every link and makes every kind of record the module can make.
+- The module behaves when the vendor's answers go wrong. The kit breaks the answers one way at a time, and judges the module by what reaches the vendor.
+
+It prints a short report, and writes the same report as `kit-report.json` in the module's folder ([the format](../lf-json.md#listen-fire-modules-test-module-folder---json)). It exits with one of three codes:
+
+- 0: nothing failed.
+- 1: the module, its fake or its facts failed. This covers a failure in the report, and a stop before any report: the fake does not start, a write program does not check, `lf.kit` is not valid, or the module cannot sign in on its fake.
+- 2: the kit's own trouble, or a wrong use of it, such as `--connect-with` without `--live`, or a folder whose `package.json` or module file `modules publish` would refuse. Stopping the kit, with Ctrl-C or SIGTERM, exits 2 as well. The error starts `the kit's own error, not a verdict on the module`.
+
+The command needs the full `listen-fire`: the light build refuses it by name.
+
+The folder may be anywhere, and its name does not matter. The kit reads the folder's `package.json` and the file `lf.component` names with the code `modules publish` reads them with, and refuses what that code refuses, in the same words: for example, no `lf.name`, or a module file that is not built. The kit does not check the version or `repository`, which publish also checks. The module is the one `lf.name` names, and programs connect it by that name, your write programs too. When the package names a WebAssembly file in `lf.component`, the kit runs that file, which must be built. Otherwise it runs the module's source. The modules that come with `listen-fire` are also tested by name, such as `listen-fire modules test @lf/airtable`: an argument that starts with `@` is a name. The kit tells the commands it runs where the folder is through the variables `LF_KIT_MODULE` and `LF_KIT_PROJECT`, and only a command in the project the kit made for that run honours them. `listen-fire modules show <module folder>` reads a folder by the same rules, and needs no project. It asks a built WebAssembly file what it states as `modules publish` does, with no network. It reads a module that runs from its source through a project of the kit's, told of the folder in the same way.
+
+`listen-fire modules publish` starts a built module once and reads the `protocolMinor` its `manifest` answer states. It writes that minor into the registry entry, so the minor a module states is the minor `add` checks against.
+
+The kit runs the module's fake and its programs as they are: it does not sandbox them. Run it on a module you trust, or in a CI job, which is then the sandbox. The proxy refuses a request or an answer longer than 64 MiB, and gives up on a vendor that has not answered within 120 seconds.
+
+### What you declare: `lf.kit`
+
+The kit needs a few facts from you. Put them in your module's `package.json`, under `lf.kit`, beside `lf.reaches`. This is the whole of the kit's own test module:
+
+```json
+"lf": {
+  "reaches": ["api.kit-fixture.invalid"],
+  "kit": {
+    "fake": ["node", "--require", "tsx/cjs", "fake.ts"],
+    "credential": { "answers": ["kit-fixture-token"] },
+    "writes": "kit-writes",
+    "description": {
+      "url": "https://kit-fixture.invalid/openapi.yaml",
+      "sha256": "6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f"
+    }
+  }
+}
+```
+
+The kit refuses a key it does not know, and says which.
+
+- `fake` (required): the command line that starts your fake, run in the module's folder. The fake prints one line, `listening <address>` (the address includes any path prefix the vendor's API has), and keeps running. The address must be on this machine: 127.0.0.1 (or another 127 address), `localhost` or `[::1]`. The kit refuses any other. The kit starts a new fake for each run.
+  - The kit starts the fake as the leader of its own process group. It stops the fake by killing that whole group, so a helper process the fake starts stops with it. The kit stops the fake, with its helper processes, when the kit ends, when you interrupt it with Ctrl-C, and when it is sent SIGTERM (as a CI job's timeout does). A kit killed outright (SIGKILL) leaves the fake running, and in live mode its temporary project too.
+  - The kit keeps what the fake prints to itself. It shows it only when the fake fails to start, or exits before the kit is done with it.
+- `credential` (required): `answers` lists what the kit types when `listen-fire connect` asks for the credential. `declared` names the credential's kind when the module has more than one.
+- `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks. When the vendor refuses the module's sign in, the module must refresh it exactly once, and then give the clean result ([not signed in](#the-passes)). A fresh fake knows none of the tokens an earlier fake gave, so the kit signs in again on each fresh fake, before the run. Your fake may refuse a refresh token it did not give.
+- `writes`: the folder of write programs, relative to the module. The default is `kit-writes`. It must be inside the module's folder: the kit refuses an absolute path and one with `..`.
+- `description`: where the vendor's own description of its API is (`url`) and its checksum (`sha256`, 64 hex characters). It must be an OpenAPI 3 file, in YAML or JSON. Without it, the kit cannot check your messages, and the report says the fake rests on documentation only.
+- `repeatHeader`: the header the vendor uses to apply the same write once when it is sent twice, such as `Idempotency-Key`. Declare it when the vendor has one. It changes what the kit expects (below).
+- `onlyReads`: requests that look like writes but only read, such as a search sent as POST. Each is `{ "method": "POST", "path": "/v2/objects/{object}/records/query" }`. `{name}` stands for any one path segment, and the path may be the end of the whole path. The path must name at least one fixed word: one with none would match every request of its method, and the kit refuses it.
+- `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable's answer names no wait, but its documentation says to wait 30 seconds, so its module declares `waitSeconds: 30`. The `status` is 400 to 599, and `waitSeconds` is from 0 to 300.
+  - With `{seconds}` in the answer, or with the plain 429, the kit slows the first read and the first write of each program, and asks for 1 second each time. It slows nothing else.
+  - A `waitSeconds` with no `{seconds}` anywhere slows one request of each program: the first read of the kit's read program, and the first write of each of your write programs.
+- `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
+- `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
+
+### Write programs
+
+The kit cannot invent a believable person or deal. For each kind of record the module can make, you write one small program in the `writes` folder. Each file holds one function, named as the file, and connects with the name `kit_test`. This is `kit-writes/create_thing.mvt`:
+
+```
+fx = connect `@lf/kit-fixture` using kit_test
+
+function create_thing(run: <manual-[:Invocations]->>) {
+  write fx-[:Things]-> { Name: "Made by the kit", Size: 3 }
+}
+
+listen to manual-[:Invocations]-> fire create_thing
+```
+
+The program must pass `listen-fire check`. Do not name a program `kit_reads`: the kit uses that name for the program it writes itself, and refuses yours. The kit writes that program from the module's own description (`listen-fire modules show`).
+
+- It reads every collection whole, every page of it, and counts the records.
+- It reads the fields, and follows the links, of only the first three records of each list, in the order the module gave them. Reading every field and link of every record could pass the engine's limit on module calls in a run.
+- So a link counts as followed only when one of the first three records of a list carries it. Seed your fake so that one of them does.
+- It returns the count and those first three records, never every record. A trouble pass compares that with the clean run.
+
+The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read.
+
+A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not exercise listening.
+
+### The passes
+
+First the clean run: every program runs once, with nothing broken. It must complete. Its messages are the ones checked against the vendor's description. Then each program runs again for each kind of trouble below, on a freshly started fake. A run that no trouble reached must give the clean result.
+
+| The kit does this | A read must | A write must, with no repeat header | A write must, with a repeat header |
+|---|---|---|---|
+| Slow down: answers "slow down" to the first read and the first write, and does not pass them on | Give the clean result, after waiting as long as the vendor asked. | Give the clean result. The write reaches the fake once. | Give the clean result. The write reaches the fake once. |
+| Server error: answers with a server error once, and does not pass the request on | Give the clean result. | Fail, saying the write may have been applied. The write reaches the fake zero times and is not sent again. | Give the clean result. The write is sent again with the same header value. |
+| Lost answer: passes the request on, then drops the answer | Give the clean result. | Fail, saying the write may have been applied. The write reaches the fake once and is not sent again. | Give the clean result. The fake sees the write twice, with the same header value. |
+| Fails every time: answers with a server error every time | Fail with a named error after at most 10 tries and 60 seconds. | Fail with a named error after at most 10 tries and 60 seconds, saying the write may have been applied. | Fail with a named error after at most 10 tries and 60 seconds, saying the write may have been applied. |
+| Not signed in: answers "not signed in" | Without `oauth`: fail after one try, with an error that names the credential or the module. With `oauth`: refresh the sign in exactly once, then give the clean result. The run must not fail. | Without `oauth`: fail after one try, saying the write was not applied. With `oauth`: refresh the sign in exactly once, then give the clean result. | Without `oauth`: fail after one try, saying the write was not applied. With `oauth`: refresh the sign in exactly once, then give the clean result. |
+
+With `oauth` declared, the kit fails a module that refreshes any other number of times: `refreshed the sign in <n> times after "not signed in", 1 expected`.
+
+Some runs stop before they start. For a module whose types come from the account, every run first reads the account's types, and the trouble can land on that read. Then `listen-fire run` fails, and there is no run to read back.
+
+- Where the pass expects the run to fail (fails every time, and not signed in without `oauth`), such a run is judged as a failed run is. Its error must say what failed, and its tries and time must be within the limits. The kit counts the tries from the messages it saw. The note says so: `gave up after 5 tries, 10.7 s, before the run started`.
+- Where the pass expects the clean result, such a run is a failure, with its error.
+
+A pass in which no program ran, because every program's clean run failed, says `not run` and counts as a failure.
+
+Three more rules hold in every pass:
+
+- The run's own account must agree with the fake. A run that says it wrote must have written: if the write never reached the fake, the kit fails it.
+- A failed write says one of two things, in the run's JSON as `writeFailed`: `notApplied` or `mayHaveApplied`. A module says it with the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)). Your retry code does not need to; the shared retry helper in `module-kit` does it, and its default meets this table.
+- A run may not say a write was not applied after the fake took one of its writes (answered it below 400). The kit fails it: `the run said the write was not applied, but a write had already reached the vendor`. A write call that makes two requests must say "may have been applied" when its second one fails ([Errors](#errors)).
+
+In every pass with trouble, no write may reach the vendor more often than it did in the clean run. The write the trouble hit is held to its own count, in the table above. Every other module call may send each write once, as in the clean run below. The kit also compares the other writes with the clean run in two ways:
+
+- A write the clean run also sent, with the same method, path, query and body, may not reach the vendor more often than it did there. A module that makes its whole create again after a read failed fails like this: `a write reached the vendor 2 times in this pass, 1 in the clean run`.
+- A write the clean run never sent is counted by its method and path, without the query. This covers a body that holds a new id or time on every run, and a new repeat header value. All the writes at that method and path may not reach the vendor more often than all of the clean run's writes there did: `POST /v1/things reached the vendor 2 times in this pass, 1 in the clean run`. A module that makes its whole create again under a new repeat header value fails this way.
+
+A repeat header changes what the kit expects. With one declared, the module sends a failed write again with the same header value, and the vendor applies it once. With none, the module must not send a write again after a server error or a lost answer. The run must then say the write may have been applied, so that a person knows whether running again is safe. The kit also fails a module that declares a repeat header and sends a write without it: `the write was sent without the <header> header`.
+
+The clean run holds a module to three rules:
+
+- A declared repeat header must be on every write.
+- One module call may not send the same write twice. Two writes are the same when their method, path, query and body match, or their repeat header values do. It fails like this: `POST /v1/things was sent 2 times by one createRecord call`. A program may make several writes, and two identical records on purpose: each is its own call.
+- The same write may not reach the vendor more often than the run says it made writes. This counts every request that repeats another one, over the whole program, and fails like this: `identical writes reached the vendor 2 times, but the run says it made 1 write`. It is the only rule for a request that names no call.
+
+### Which call sent a request
+
+The kit labels each module call of a program's run. Every request the module sends its vendor during the call carries the header `x-listen-fire-kit-call`, naming the call's number and method: `17 createRecord`. The proxy takes the header off before it checks, records or passes on the request, so the vendor and the fake never see it.
+
+- Only the kit asks for the label. `listen-fire run` sends it only when the kit sets `LF_KIT_CALL_LABELS=1`. `--live` never sets it.
+- A module served by `module-kit` adds it for you, through `ctx.fetch` and through the global `fetch`.
+- A module built as a WebAssembly component gets it through `ctx.fetch` only. A request it sends with the global `fetch` names no call.
+- A module host of your own receives the header on each request to the module. Put it on every request the call sends its vendor to get the per call rule.
+- A request without the label is judged by the older rule alone: the count over the whole program.
+
+When something fails, the report names it. This is the report of the kit's test module with a fault added, one that sends a write again after a server error:
+
+```
+@lf/kit-fixture tested by listen-fire <version>
+
+the fake rests on           the vendor's description (openapi.yaml, sha256 6150b9751ebd)
+covered                     2 of 2 collections, 1 of 1 links, 1 of 1 creates
+messages                    18 checked against the vendor's description
+clean run                   pass
+slow down                   pass (waited 1.0 s, as asked)
+server error on reads       pass
+server error on writes      0 of 1 programs pass
+  FAIL  create_thing: the write was sent again after a server error; the vendor has no repeat header, so it could be applied twice
+lost answer on reads        pass
+lost answer on writes       0 of 1 programs pass
+  FAIL  create_thing: the write reached the vendor 2 times, 1 expected
+  FAIL  create_thing: the run completed, though the vendor's answer to the write was lost
+fails every time on reads   pass (gave up after 4 tries, 0.5 s)
+fails every time on writes  0 of 1 programs pass
+  FAIL  create_thing: the run failed without saying whether the write was applied
+not signed in               pass (1 try, error names the connection kit_test)
+
+4 failures. Report written to test-modules/kit-fixture/kit-report.json
+```
+
+Without the fault, every line says `pass` and the last line reads `no failures.`
+
+`listen-fire runs show <run id>` shows any run in detail. Each program in the report names its run.
+
+### What the kit cannot see
+
+- A write sent twice with a different random id in its body each time. The kit sees two different writes.
+- Whether a module waits between tries when the vendor names no wait. The kit checks the wait only when the vendor asks for one.
+- Messages in the passes that break the vendor's answers. Only the clean run's messages are checked against the vendor's description.
+- Listens, polls and webhooks. The kit does not exercise them.
+- Updates and deletes. The kit exercises one only when a write program does it.
+- Coverage counts only the kinds of record a program created. It does not count updates or deletes.
+- A wrong field or link in a record after the third of a list, when the count holds. A trouble pass compares only the count and the first three records.
+- A retry that returns the first page again in place of the second, when both pages hold the same number of records.
+- A program that makes two identical writes on purpose, when the module derives its repeat header from the write's content. Both writes carry the same value, so the kit counts one write, and the module fails though it is right. Make the value random for each write, or make the two writes differ.
+- A module that rightly sends the same request twice in one call, for example to make two identical records. The kit cannot tell that from a duplicate, so the module fails the rule that the same write may not arrive more than once inside one call.
+- A write sent twice in a program that makes other writes too, when the module's requests name no call ([Which call sent a request](#which-call-sent-a-request)). A program that creates a record and then updates it names two writes; a module that sends the create twice also passes, and every pass with trouble compares with that run.
+
+A person reviewing the module still reads what a program cannot check.
+
+### The vendor's description
+
+The kit reads the description from `lf.kit.description.url` once, checks it against the checksum, and keeps it in a cache folder named by the checksum. It fetches only an `http` or `https` address, and refuses a file longer than 32 MiB. It does not touch the network again while the cached file matches. The cache is `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere. In CI, put the file at `$LF_CACHE_DIR/descriptions/<sha256>` first and the command needs no network.
+
+When the vendor changes its file, the checksum no longer matches. The kit fails, the report says the description changed and names both checksums, and the exit is 1. The kit fails the same way when it cannot fetch the file and has no cached copy. Read the change, update the fake and the module if they need it, and then update the checksum.
+
+Some things in a description the kit cannot check, such as a query parameter style it does not decode or a schema keyword it does not handle. The report lists each under the messages line as `could not check`, with how many places. These are never failures.
+
+### Against a real system: `--live`
+
+A fake is only as true as its author's reading of the vendor. Some vendors publish no description. Then the real system is the only source.
+
+```
+listen-fire modules test ./airtable --live
+```
+
+First it runs the kit's read program against the module's own fake, as a normal run does, and notes the paths the fake was asked for and the shape of each answer it gave. Then it connects the module to your own account, reads once through the proxy, and writes `kit-shapes.json` in the module's folder. It ends with these lines:
+
+```
+shapes of 8 answers written to /home/you/airtable/kit-shapes.json
+the real account answered 14 fields your fake does not; they are not recorded
+Read the file before you commit it: it holds only the field names and path words your fake already uses, with their types.
+```
+
+The file holds the shape of each answer: field names and types, and no values. Each answer is filed under its path. A word of that path is kept only when the fake was asked for the same word in the same place; every other word is written `{}`. A field name is kept only when the fake's own answer at the same address, in the same place in the answer, has a field of that name. This holds at every depth. So a table name, a handle, an id or a column of your own does not reach the file. Where the fake gave no answer at an address, the file keeps no field names for it.
+
+The second line counts the fields your account answered that the fake does not. It is not printed when the count is 0. It never shows a name, an address or a value. A high count says the fake is thin: it answers less than the real system does. Read the file before you commit it.
+
+Later runs of `modules test` hold the fake to those shapes whenever the file exists. With a declared description, the shapes are checked on top of it: they check that the description is itself true. Each of the fake's answers takes the shape of the recorded path it fits, `{}` fitting any one word. When several fit, the one with the most kept words wins. When none of the fake's answers fits any recorded path, the run fails: `none of the fake's answers matches an answer recorded from the real system (kit-shapes.json); record them again with --live`. The report says what the fake rests on: the description first, then the shapes.
+
+- `--live` only reads. The proxy refuses every write, and the command fails by name. The one exception is a request an `onlyReads` pattern matches: the module declares that it only reads, so the proxy passes it on to the real system. The module's own sign in (the OAuth token exchange) goes straight to the vendor, not through the proxy.
+- It asks for the credential on your terminal, and keeps it in a temporary folder that is removed when the command ends. It keeps no value of an answer, and shows none of what the real system said.
+- `--vendor-url <url>` says where the real system is. The kit uses it whenever it is given. Without it, the kit uses the first host of `lf.reaches`, and refuses to start when that is a pattern with `*`.
+- `--connect-with <text>` says what your account connects with, for a module that declares `connectWith`. The declared text names something only the fake has, such as its base, so the command refuses to start without yours: `--connect-with '{ base: "My base" }'`.
+- It writes the file only when the read program completed. A read that failed writes nothing, and the error says what failed, without what the real system said.
+- It writes no `kit-report.json`.
+
 ## Changes
 
+- **Adapter protocol 2.11: two kinds of failed write** (within version 2; listen-fire 0.16.6; additive). A module answers a failed write with `write_not_applied` or `write_may_have_applied`, and `listen-fire` reports which in the run's JSON (`writeFailed`, [lf-json.md](../lf-json.md)). The Node engine reads either code as a failed write and does not record which. Why: a person deciding whether running again is safe needs to know. An older host fails the run with the message as before. A host behaviour: a module states no minor for it, because an older host reads either code as a plain failure.
+- **A module may be a WebAssembly component** (within version 2, no bump; additive; no change for an existing project). `@lf/airtable` is built as a component that `listen-fire` and an embedder's Node load in process, named by `component:` in `lf-external.yaml`, with the hosts it may reach declared in `lf.reaches` ([A module as a WebAssembly component](#a-module-as-a-webassembly-component)). Why: a module that runs inside the host needs no process and no Node on the box, and one file runs the same under both hosts. A module served as a process, and every project that names one, is unchanged.
 - **Adapter protocol 2.10: a host keeps a pure plugin's answers, and asks no module who acted** (within version 2; listen-fire 0.16.0). A plugin may declare itself pure (`pure: true`, `maxAgeSeconds`, members of its spec), a listen's filter and a wait's `WHERE` may call one, and the host keeps each answer by its plugin and arguments ([Pure plugins and their answers](#pure-plugins-and-their-answers)). A module says an answer changed with `plugins.invalidate`, the first method a module calls at its host to name a minor: an older host keeps no answers and serves no plugins door, and the kits read its refusal as nothing to forget, so a module states no minor for it. Why: a host function (`team.isMember(m.\`User Email\`)`) is asked on each arrival a listen judges; keeping its answers makes a repeated sender cost no call, and invalidation keeps a kept answer from outliving the fact behind it. A host keeps no answer longer than five minutes, whatever its spec declares: an invalidation reaches only the process that started the module. In the same minor, hosts stop calling `getActorCandidates` and `extractActor`, and an actor identity's `proven` (2.9) is gone. Why: 0.16 retires `@user_*`, `@actor_*` and listen-fire's `Actor` field; who acted is a claim on the landing ([Who acted](#who-acted)), which a module publishes only when it vouches for it. The arrival's `actor` (2.7) goes too: nothing reads it, so a host ignores one a module still sends. A module that still offers the methods is never asked them, and a `proven` or `actor` it sends is dropped, so no module breaks.
 - **Adapter protocol 2.9: an actor identity may say it is proven** (within version 2; listen-fire 0.15.3; additive; gone from 2.10). `ActorIdentity` gains `proven`, true when the module checked that the source system vouches for the identity. Why: a host that offers who acted as a field on what lands (listen-fire's `Actor` field, until 0.16) lets a movement compare an address, and a comparison is only worth trusting when the module says the address was checked. A host behaviour, as 2.7 and 2.8 were: an older host ignores the member and reads the identity as not proven, so a module states no minor for it.
 - **Adapter protocol 2.8: a slot request says which release sent it** (within version 2; listen-fire 0.15.2; additive). Every request `listen-fire` sends a slot module it fills (store, movements, secrets) carries `hostRelease`, its core version ([The envelope](#the-envelope)). A request without it did not state its sender's release: a runner before 0.15.2, or a host or module that does not set it (requests to the browser slot come from modules and carry none; a TypeScript host can state its own through `SlotClient`'s optional `hostRelease`). Why: a hosted product serves a team's own runners on two releases at once (0.12 and 0.15 during a move between them), whose store methods differ, and some kept their names while their meaning changed (`waits.sweep`, `inbound.keepDelivery`'s mark, [store-slot.md](store-slot.md#changes)); with only the protocol's major on a request, it could not tell the two apart. A host behaviour, as 2.7 was: an older module ignores the member, so a module states no minor for it.

@@ -168,6 +168,8 @@ test('listen-fire connect installs a separately-run module at its server URL', a
   const dir = freshProject(STATIC);
   const refused = await lf(dir, ['connect', '@acme/hubspot'], { answers: ['ftp://nope'] }).done;
   assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@acme\/hubspot is not installed here and is not one of this release's modules/);
+  assert.match(refused.out, /listen-fire add <its registry address>/);
   assert.match(refused.out, /server URL of the separately-run module/);
   assert.match(refused.out, /must be http\(s\)/);
   assert.equal(existsSync(join(dir, 'externals/hubspot')), false, 'nothing left behind');
@@ -175,6 +177,14 @@ test('listen-fire connect installs a separately-run module at its server URL', a
   const unreachable = await lf(dir, ['connect', '@acme/hubspot', '--url', 'http://127.0.0.1:9/'], { answers: ['s3cret'] }).done;
   assert.equal(unreachable.code, 1, unreachable.out);
   assert.equal(existsSync(join(dir, 'externals/hubspot')), false);
+});
+
+test('listen-fire connect of an @lf module this release lacks names listen-fire add with it', async () => {
+  const dir = freshProject(STATIC);
+  const refused = await lf(dir, ['connect', '@lf/nosuch', '--yes']).done;
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@lf\/nosuch is not installed here and is not one of this release's modules/);
+  assert.match(refused.out, /listen-fire add @lf\/nosuch/);
 });
 
 // ── listen-fire credential add (OAuth 2) ─────────────────────────────────────────────

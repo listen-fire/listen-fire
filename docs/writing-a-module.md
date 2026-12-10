@@ -1,0 +1,254 @@
+# Writing a module
+
+You write programs with listen-fire, and a system you use has no module yet: say, the weather service your team checks each morning. You can write the module yourself, in TypeScript. Here you write one for a made up weather service, then build it, test it, publish it, and run a program that reads through it.
+
+## The files
+
+You write three files in a folder named `weather`: `package.json`, `component.ts` (the module's code) and `fake.mjs` (a fake weather service to test it against). [`test-modules/weather`](../test-modules/weather) has them.
+
+`package.json` names the module and says how to test it:
+
+```json
+{
+  "name": "@acme/weather",
+  "version": "0.1.0",
+  "lf": {
+    "name": "@acme/weather",
+    "component": "dist/weather.wasm",
+    "reaches": ["api.weather.example"],
+    "kit": {
+      "fake": ["node", "fake.mjs"],
+      "credential": { "answers": ["test-token"] }
+    }
+  }
+}
+```
+
+- `lf.name` is the name a program connects the module by. Name it under your own scope: `@lf/` is for the modules listen-fire publishes.
+- `lf.component` is the file you build.
+- `lf.reaches` lists the hosts the module may send requests to. listen-fire refuses any other.
+- `lf.kit` says how to start the fake weather service when you test the module, and the token to use with it.
+
+`component.ts` is the module:
+
+```ts
+// First, so that the module kit's code finds the globals it needs as it loads.
+import '@listen-fire/module-kit/component/install';
+
+import { baseUrlOverride, log } from 'lf:module/host@0.1.0';
+import { META_RECORD_TYPE, makeStablePosition, type GetRelatedInput, type SchemaTypeDescriptor } from '@listen-fire/engine-contracts';
+import { CredentialRefusedError } from '@listen-fire/module-kit/adapter_protocol';
+import { BaseAdapter } from '@listen-fire/module-kit/adapter/base';
+import { componentAdapter } from '@listen-fire/module-kit/component_entry';
+import { defineModule, type ModuleContext } from '@listen-fire/module-kit/define';
+import { retryingFetch } from '@listen-fire/module-kit/retry_fetch';
+
+class Weather extends BaseAdapter {
+  readonly adapterType = 'weather';
+  readonly supportedTriggers = [];
+
+  constructor(private readonly ctx: ModuleContext) {
+    super();
+  }
+
+  async listEntryPoints() {
+    return [{ typeId: 'City', displayName: 'City', collectionName: 'Cities', readable: true, writable: false }];
+  }
+
+  async describe(typeId: string): Promise<SchemaTypeDescriptor | null> {
+    if (typeId === META_RECORD_TYPE) {
+      return { typeId, displayName: 'Weather', fields: [], references: [{ fieldId: 'Cities', name: 'Cities', targetTypeId: 'City', cardinality: 'many', direction: 'outgoing' }] };
+    }
+    if (typeId !== 'City') return null;
+    return {
+      typeId,
+      displayName: 'City',
+      references: [],
+      fields: [
+        { fieldId: 'name', displayName: 'Name', kind: 'string', required: true, writable: false },
+        { fieldId: 'temperature', displayName: 'Temperature', kind: 'number', required: true, writable: false },
+      ],
+    };
+  }
+
+  async getRelated(input: GetRelatedInput) {
+    if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== 'Cities') return [];
+    const { token } = await this.ctx.credential.fields();
+    const send = retryingFetch(this.ctx.fetch);
+    const base = this.ctx.config.baseUrlOverride ?? 'https://api.weather.example/v1';
+    const cities = [];
+    let next = '';
+    do {
+      const answer = await send(`${base}/cities?page=${next}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (answer.status === 401) throw new CredentialRefusedError('The weather service refused the token.');
+      if (!answer.ok) throw new Error(`The weather service answered ${answer.status}.`);
+      const body = await answer.json();
+      cities.push(...body.cities);
+      next = body.next;
+    } while (next);
+    return cities.map((city) => ({ position: makeStablePosition({ adapterType: 'weather', recordType: 'City', recordId: city.name, data: city }) }));
+  }
+}
+
+const weather = defineModule({
+  kind: 'adapter',
+  name: '@acme/weather',
+  manifest: { adapterType: 'weather', displayName: 'Weather', supportedTriggers: [], methods: ['listEntryPoints', 'describe', 'getFieldValue', 'getRelated'] },
+  credentials: [{ name: 'weather', kind: 'static', fields: [{ name: 'token' }] }],
+  create: (ctx) => new Weather(ctx),
+});
+
+export const adapter = componentAdapter(weather, { log, baseUrlOverride });
+```
+
+A program that connects this module as `weather` reads its cities with `weather-[:Cities]->`. That read starts at the module's top record, `META_RECORD_TYPE` in the code, and follows `Cities` from there. The module sends each city back as its type, its id and its data: that is the call to `makeStablePosition`. [The adapter protocol](contracts/adapter-protocol.md#methods) says what each method takes and returns.
+
+- `listEntryPoints` lists the collections a program can start from: here, `Cities`.
+- `describe` gives each kind of record its fields and links: the top record links to the cities, and a city has a name and a temperature.
+- `getRelated` fetches the cities, every page of them, with the token from the credential the program connects with.
+- `retryingFetch` sends a request again when the service asks the module to slow down or fails for a moment.
+- `CredentialRefusedError` tells listen-fire the service refused the token.
+- `baseUrlOverride` is the address given with `--base-url`, in place of the service's own. When you test the module, it is the fake's address.
+- `adapterType` must match the module's name. Use the last part of the name: `@acme/weather` is `weather`.
+- `credentials` lists what `listen-fire credential add` asks for: here, a token.
+
+`fake.mjs` is the fake weather service: a small server on your machine that answers as the weather service does. It holds three cities and answers two a page, so the module has to read a second page. When it is ready, it prints `listening` and its address, which is how `listen-fire modules test` finds it.
+
+```js
+import { createServer } from 'node:http';
+
+const cities = [
+  { name: 'Lisbon', temperature: 19 },
+  { name: 'Oslo', temperature: 4 },
+  { name: 'Lagos', temperature: 31 },
+];
+
+const server = createServer((request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  response.setHeader('Content-Type', 'application/json');
+  if (request.headers.authorization !== 'Bearer test-token') {
+    response.writeHead(401).end('{}');
+  } else if (url.pathname === '/v1/cities') {
+    const start = Number(url.searchParams.get('page') || 0);
+    const next = start + 2 < cities.length ? String(start + 2) : '';
+    response.end(JSON.stringify({ cities: cities.slice(start, start + 2), next }));
+  } else {
+    response.writeHead(404).end('{}');
+  }
+});
+
+server.listen(0, '127.0.0.1', () => console.log(`listening http://127.0.0.1:${server.address().port}/v1`));
+```
+
+## Build it
+
+In the `weather` folder, install the two packages the code imports: the module kit and the engine contracts. The module kit brings the build command, `lf-build-component`, and needs Node 24.20 or a later Node 24. The first build says which two build tools to add:
+
+```
+$ npm install @listen-fire/module-kit @listen-fire/engine-contracts
+…
+$ npx lf-build-component
+lf-build-component needs esbuild and componentize-qjs, which this package does not have. The module kit uses them only to build a module. Add them to the module's development dependencies: "esbuild@^0.27.4" and "componentize-qjs@^0.6.1". With npm: npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"
+```
+
+Run the command in that message, then build again. If you type-check your module, add `typescript` and `@types/node` to its development dependencies too. The build turns `component.ts` into `dist/weather.wasm`, the file you test and publish:
+
+```
+$ npm install --save-dev "esbuild@^0.27.4" "componentize-qjs@^0.6.1"
+…
+$ npx lf-build-component
+dist/weather.wasm: <size> bytes
+```
+
+## Test it
+
+From the folder above `weather`:
+
+```
+$ listen-fire modules test ./weather
+@acme/weather tested by listen-fire <version>
+
+the fake rests on           documentation only: nothing a program can check, so the review must check each field against the vendor's pages
+covered                     1 of 1 collections, 0 of 0 links, 0 of 0 creates
+messages                    not checked: there is no description of the vendor to check them against
+clean run                   pass
+slow down                   pass (waited 1.0 s, as asked)
+server error on reads       pass
+server error on writes      not run: it has no program to run
+lost answer on reads        pass
+lost answer on writes       not run: it has no program to run
+fails every time on reads   pass (gave up after 4 tries, <seconds> s)
+fails every time on writes  not run: it has no program to run
+not signed in               pass (1 try, error names the connection kit_test)
+
+no failures. Report written to /home/you/weather/kit-report.json
+```
+
+`modules test` starts the fake weather service and runs the built file against it. Then it breaks the fake's answers one way at a time: it slows them, fails them, loses them, and refuses the token. Your module passes when it waits when asked to, tries again after a failure, and gives up with an error when it must. When something fails, the report says what.
+
+[The adapter protocol](contracts/adapter-protocol.md#testing-a-module-listen-fire-modules-test) has what else you can put in `lf.kit`, such as programs to test a module that writes records.
+
+## Publish it
+
+You publish a module to a container registry, such as GitHub's. Check first:
+
+```
+$ listen-fire modules publish ./weather --dry-run --to ghcr.io/acme/weather
+@acme/weather 0.1.0, to ghcr.io/acme/weather
+It runs inside listen-fire as a WebAssembly module. It needs adapter protocol 2.0.
+It may send requests to: api.weather.example
+Its file is <size> MB, checksum sha256:<first 12 hex characters>.
+Nothing was published (--dry-run).
+```
+
+Then put a token that can write to the registry in `LF_REGISTRY_TOKEN_GHCR_IO`, and publish:
+
+```
+$ listen-fire modules publish ./weather --to ghcr.io/acme/weather
+…
+published @acme/weather 0.1.0 to ghcr.io/acme/weather
+checksum sha256:<checksum>
+next: listen-fire add ghcr.io/acme/weather@0.1.0
+```
+
+To publish a change, raise `version` in `package.json` first.
+
+## Use it
+
+Go to one of your projects, or make one with `listen-fire init trip` and go into `trip`. Add the module:
+
+```
+$ listen-fire add ghcr.io/acme/weather@0.1
+@acme/weather 0.1.0, from ghcr.io/acme/weather
+It runs inside listen-fire as a WebAssembly module.
+It may send requests to: api.weather.example
+It may also send requests to any address you give it when you connect it.
+Add it? [y/N]: y
+added @acme/weather 0.1.0 in lf-modules/@acme/weather (lf.lock pins it)
+next: listen-fire connect @acme/weather
+```
+
+Connect the module and add a credential. The weather service is made up, so the fake plays it here. Start the fake in a second terminal: `node fake.mjs` in the `weather` folder. Give the address it prints to `--base-url`. A module for a real service needs no `--base-url`. When `credential add` asks for the token, type `test-token`, the one the fake accepts.
+
+```
+listen-fire connect @acme/weather --yes --base-url http://127.0.0.1:<port>/v1
+listen-fire credential add --module weather my_weather
+```
+
+A program reads the cities as it reads any system. Save this as `movements/forecast.mvt`:
+
+```
+weather = connect `@acme/weather` using my_weather
+
+listen to manual-[:Invocations]-> fire forecast {
+  return weather-[c:Cities WHERE c.Temperature > 15]->.Name
+}
+```
+
+```
+$ listen-fire run forecast
+run <id> forecast:forecast completed — 0 write(s), 0 trace entries
+  returned ["Lisbon","Lagos"]
+```
+
+[The adapter protocol](contracts/adapter-protocol.md) has everything else a module can do, such as writing records and listening for changes. [The module lock contract](contracts/module-lock.md) has what publish writes to the registry.

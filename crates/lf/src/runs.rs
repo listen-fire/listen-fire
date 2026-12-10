@@ -34,7 +34,7 @@ use crate::run_host::{
     settle_if_cancel_requested, with_run_lease, work_failed,
 };
 use crate::secrets::{Secrets, credential_for, imported_credentials, missing_credentials};
-use crate::segment::{Ended, Entry, FireAnswer, FireRefused, FireRequest, FireRuns, Ran, SegmentHost, SegmentHostParts, SegmentInput, commit, run_segment};
+use crate::segment::{Ended, Entry, FireAnswer, FireRefused, FireRequest, FireRuns, Ran, RunFailure, SegmentHost, SegmentHostParts, SegmentInput, WriteOutcome, commit, run_segment};
 use crate::movements_slot::{Change, ChangeKind, Listed, MovementsStore, Watched, movement_file, ordered};
 use crate::sources::{MOVEMENT_EXTENSION, MovementFile, Parsed, scan_movements};
 use crate::backend::{RunHostStore, StoreSpec, open_store};
@@ -99,6 +99,8 @@ fn hold_all(running: &[Rc<RunningExternal>], keep: Keep) -> Vec<Hold> {
         .filter_map(|r| match &r.reach {
             Reach::Process(process) => Some(process.hold(keep)),
             Reach::Url(_) => None,
+            #[cfg(feature = "wasm")]
+            Reach::Component(_) => None,
         })
         .collect()
 }
@@ -698,6 +700,9 @@ pub struct RunOutcome {
     pub captured: Option<Vec<Js>>,
     pub trace_entries: i64,
     pub error: Option<String>,
+    /// Whether the write a failed run failed on was applied, as its module
+    /// said (`writeFailed`).
+    pub write_failed: Option<WriteOutcome>,
     /// What the movement returned, as the run's history keeps it
     /// (crate::returned), once the run has completed.
     pub returned: Option<Js>,
@@ -740,9 +745,9 @@ fn with_writes(before: Option<&str>, writes: usize, records: Vec<Js>, returned: 
     Js::Obj(outcome)
 }
 
-/// The outcome of a run that failed with `message`: what it settled with
+/// The outcome of a run that failed with `failure`: what it settled with
 /// before, the writes its failed segment made (`committed`) beside them.
-fn failed_outcome(before: Option<&str>, committed: &[Js], message: &str) -> Js {
+fn failed_outcome(before: Option<&str>, committed: &[Js], failure: &RunFailure) -> Js {
     let mut outcome = match before.and_then(|text| Js::parse(text.as_bytes()).ok()) {
         Some(Js::Obj(outcome)) => outcome,
         _ => Obj::new(),
@@ -752,8 +757,28 @@ fn failed_outcome(before: Option<&str>, committed: &[Js], message: &str) -> Js {
     {
         outcome.extend(writes);
     }
-    outcome.insert("error".into(), Js::str(message));
+    outcome.insert("error".into(), Js::str(&failure.message));
+    keep_write_failed(&mut outcome, failure.write);
     Js::Obj(outcome)
+}
+
+/// The outcome says whether the write its run failed on was applied; an
+/// earlier settle's says nothing of this failure.
+fn keep_write_failed(outcome: &mut Obj, write: Option<WriteOutcome>) {
+    match write {
+        Some(write) => {
+            outcome.insert("writeFailed".into(), Js::str(write.json_name()));
+        }
+        None => {
+            outcome.shift_remove("writeFailed");
+        }
+    }
+}
+
+/// `writeFailed` as a settled outcome keeps it.
+fn write_failed_of(outcome: Option<&str>) -> Option<WriteOutcome> {
+    let outcome = Js::parse(outcome?.as_bytes()).ok()?;
+    WriteOutcome::from_json_name(outcome.get("writeFailed").and_then(Js::as_str)?)
 }
 
 /// What a run entry has done so far: its writes, as the run's history
@@ -1710,9 +1735,9 @@ impl Session {
         let ran = match ran {
             Ok(ran) => ran,
             Err(Ended::LeaseLost) => return Ok(StepOutcome::LeaseLost),
-            Err(Ended::Failed(message)) => {
+            Err(Ended::Failed(failure)) => {
                 tally.borrow_mut().writes.extend(committed);
-                return Ok(StepOutcome::Failed(message));
+                return Ok(StepOutcome::Failed(failure.message));
             }
         };
         if let Some(captured) = captured {
@@ -1729,19 +1754,21 @@ impl Session {
         })
     }
 
-    /// The run fails with `message`, the writes its failed segment had
+    /// The run fails with `failure`, the writes its failed segment had
     /// already made (`committed`) kept beside the ones before it: a rerun
-    /// reads them to say what the failed attempt already did. A run already
-    /// settled stays, as `mark_failed` leaves it.
-    fn fail_keeping_writes(&self, run_id: &str, message: &str, committed: &[Js]) -> Result<(), String> {
-        if !committed.is_empty()
+    /// reads them to say what the failed attempt already did. Whether the
+    /// write it failed on was applied is kept beside them, so no store's
+    /// `mark_failed` need know of it. A run already settled stays, as
+    /// `mark_failed` leaves it.
+    fn fail_keeping_writes(&self, run_id: &str, failure: &RunFailure, committed: &[Js]) -> Result<(), String> {
+        if (!committed.is_empty() || failure.write.is_some())
             && let Some(row) = self.store.run(run_id).map_err(|e| e.to_string())?
             && (row.status == "running" || row.status == "parked")
         {
-            let outcome = with_writes(row.outcome.as_deref(), committed.len(), committed.to_vec(), None);
+            let outcome = failed_outcome(row.outcome.as_deref(), committed, failure);
             self.store.settle_run(run_id, &row.status, &outcome, &iso(0)).map_err(|e| e.to_string())?;
         }
-        self.store.mark_failed(run_id, message).map_err(|e| e.to_string())
+        self.store.mark_failed(run_id, &failure.message).map_err(|e| e.to_string())
     }
 
     /// One engine segment of the run, entered as `entry`, under `fence`, and
@@ -1860,13 +1887,14 @@ impl Session {
         let ran = match ran {
             Ok(ran) => ran,
             Err(Ended::LeaseLost) => return Ok(Err(Ended::LeaseLost)),
-            Err(Ended::Failed(message)) => return self.end_failed_segment(host, message, committed),
+            Err(Ended::Failed(failure)) => return self.end_failed_segment(host, failure, committed),
         };
         let before = || -> Result<Option<String>, String> { Ok(self.store.run(run_id).map_err(|e| e.to_string())?.and_then(|row| row.outcome)) };
         let (status, outcome) = if ran.cancelled {
             let reason = self.store.cancel_request(run_id).map_err(|e| e.to_string())?.flatten();
             host.discard_progress();
-            ("failed", failed_outcome(before()?.as_deref(), &[], reason.as_deref().unwrap_or(CANCELLED_BY_OPERATOR)))
+            let cancelled = RunFailure::from(reason.as_deref().unwrap_or(CANCELLED_BY_OPERATOR).to_string());
+            ("failed", failed_outcome(before()?.as_deref(), &[], &cancelled))
         } else {
             let outcome = with_writes(before()?.as_deref(), ran.writes, ran.write_records.clone(), ran.returned.clone());
             let ends = ran.parked_address.is_none() && !host.holds_progress() && ran.deferred_race_frames.is_empty() && self.nothing_left(run_id, completing)?;
@@ -1879,9 +1907,9 @@ impl Session {
             Ok(()) => Ok(Ok(ran)),
             Err(Ended::LeaseLost) => Ok(Err(Ended::LeaseLost)),
             // Refused, or a replay that diverged: nothing was written.
-            Err(Ended::Failed(message)) => {
-                self.fail_keeping_writes(run_id, &message, committed)?;
-                Ok(Err(Ended::Failed(message)))
+            Err(Ended::Failed(failure)) => {
+                self.fail_keeping_writes(run_id, &failure, committed)?;
+                Ok(Err(Ended::Failed(failure)))
             }
         }
     }
@@ -1889,19 +1917,19 @@ impl Session {
     /// A segment that failed its run: the failure, with the writes it made,
     /// kept in its commit beside the end of the leaf it resumed. A run
     /// already settled stays, as `mark_failed` leaves it.
-    fn end_failed_segment(&self, host: &SegmentHost<'_>, message: String, committed: &[Js]) -> Result<Result<Ran, Ended>, String> {
+    fn end_failed_segment(&self, host: &SegmentHost<'_>, failure: RunFailure, committed: &[Js]) -> Result<Result<Ran, Ended>, String> {
         let run_id = host.run_id.as_str();
         host.discard_progress();
         let row = self.store.run(run_id).map_err(|e| e.to_string())?;
-        let Some(row) = row.filter(|row| row.status == "running" || row.status == "parked") else { return Ok(Err(Ended::Failed(message))) };
-        let outcome = failed_outcome(row.outcome.as_deref(), committed, &message);
+        let Some(row) = row.filter(|row| row.status == "running" || row.status == "parked") else { return Ok(Err(Ended::Failed(failure))) };
+        let outcome = failed_outcome(row.outcome.as_deref(), committed, &failure);
         let at = iso(0);
         match commit(host, Some(RunSettle { status: "failed", outcome: &outcome, at: &at }), &[]) {
             Ok(()) => {}
             Err(Ended::LeaseLost) => return Ok(Err(Ended::LeaseLost)),
-            Err(Ended::Failed(_)) => self.fail_keeping_writes(run_id, &message, committed)?,
+            Err(Ended::Failed(_)) => self.fail_keeping_writes(run_id, &failure, committed)?,
         }
-        Ok(Err(Ended::Failed(message)))
+        Ok(Err(Ended::Failed(failure)))
     }
 
     /// Whether nothing of the run is left but `completing`: no join waits,
@@ -1911,6 +1939,14 @@ impl Session {
             None => run_quiescent(&*self.store, run_id),
             Some(leaf) => run_complete_without(&*self.store, run_id, leaf),
         }
+    }
+
+    /// A failed run's error, with the hints `check` prints for the same files appended. The stored error is not changed.
+    fn with_add_hints(&self, error: String) -> String {
+        let set = self.file_set.borrow().clone();
+        // A hint is advice; a set the checker cannot read again leaves the engine's own error as it was.
+        let hints = add_hints(&set.files, &set.parsed, &set.catalog).unwrap_or_default();
+        std::iter::once(error).chain(hints).collect::<Vec<_>>().join("\n")
     }
 
     /// Where a run stands once an entry into it is over, as its row says. A
@@ -1928,6 +1964,7 @@ impl Session {
             captured: None,
             trace_entries,
             error: None,
+            write_failed: None,
             returned: None,
             fired_by: row.fired_by.clone(),
         };
@@ -1943,7 +1980,8 @@ impl Session {
             "failed" => {
                 outcome.status = "failed".into();
                 let error = row.outcome.as_deref().and_then(|o| Js::parse(o.as_bytes()).ok()).and_then(|o| o.get("error").and_then(Js::as_str).map(str::to_string));
-                outcome.error = Some(error.unwrap_or_else(|| "failed".into()));
+                outcome.error = Some(self.with_add_hints(error.unwrap_or_else(|| "failed".into())));
+                outcome.write_failed = write_failed_of(row.outcome.as_deref());
             }
             "parked" | "running" => {
                 if let Some(wake_at) = next_timer_wake(&*self.store, run_id)? {
@@ -2022,7 +2060,8 @@ impl Session {
     /// at once run once. Refused when the run's latest attempt did not fail
     /// (a rerun after a rerun that succeeded runs nothing), when another listen-fire
     /// holds the run, and, unless `force`, when the failed attempt already
-    /// committed writes (a rerun from the start makes them again).
+    /// committed writes (a rerun from the start makes them again) or failed on
+    /// a write that may have been applied.
     pub async fn rerun(&self, run_id: &str, force: bool) -> Result<Rerun, String> {
         let set = self.file_set();
         let row = self.store.run(run_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no run {run_id}"))?;
@@ -2043,6 +2082,9 @@ impl Session {
             let fired = self.store.runs_fired_by(run_id).map_err(|e| e.to_string())?;
             if (!writes.is_empty() || !fired.is_empty()) && !force {
                 return Ok(Err(RerunRefused::CommittedWrites { attempt: row.attempt, writes, fired }));
+            }
+            if write_failed_of(row.outcome.as_deref()) == Some(WriteOutcome::MayHaveApplied) && !force {
+                return Ok(Err(RerunRefused::WriteMayHaveApplied { attempt: row.attempt }));
             }
             let facts = self.rerun_facts(&set, &row)?;
             let input = facts.to_js().to_json();
@@ -2660,6 +2702,12 @@ fn error_diagnostics(files: &[MovementFile], parsed: &[Rc<Parsed>], catalog: &Js
     files.iter().zip(parsed).map(|(file, parsed)| Ok(check_parsed(file, &parsed.program, &catalog)?.into_iter().filter(|d| d.severity == "error").collect())).collect()
 }
 
+/// The hints `check` gives its unknown adapter diagnostics, one per diagnostic, in the files' order.
+fn add_hints(files: &[MovementFile], parsed: &[Rc<Parsed>], catalog: &Js) -> Result<Vec<String>, String> {
+    let diagnostics = error_diagnostics(files, parsed, catalog)?;
+    Ok(diagnostics.into_iter().flatten().filter(|d| d.code == movement_checker::codes::IMPORT_UNKNOWN).filter_map(|d| d.hint).collect())
+}
+
 /// Why a set does not check: each of its files' check errors, as `listen-fire
 /// check` prints it, then each listen that would never fire
 /// (crate::routing::Listens::unwatched). Empty for a set that checks.
@@ -2986,6 +3034,8 @@ pub enum RerunRefused {
     /// The failed attempt committed these writes, or the run fired these
     /// runs, before it failed.
     CommittedWrites { attempt: i64, writes: Vec<Js>, fired: Vec<String> },
+    /// The failed attempt failed on a write its module says may have been applied.
+    WriteMayHaveApplied { attempt: i64 },
 }
 
 impl RerunRefused {
@@ -2995,6 +3045,7 @@ impl RerunRefused {
             RerunRefused::NotFailed { .. } => "notFailed",
             RerunRefused::Busy => "busy",
             RerunRefused::CommittedWrites { .. } => "committedWrites",
+            RerunRefused::WriteMayHaveApplied { .. } => "writeMayHaveApplied",
         }
     }
 
@@ -3021,6 +3072,9 @@ impl RerunRefused {
                 message.push_str(&format!("\nrerun it anyway with listen-fire runs rerun {run_id} --force"));
                 message
             }
+            RerunRefused::WriteMayHaveApplied { attempt } => format!(
+                "run {run_id}: attempt {attempt} failed on a write that may have been applied, which a rerun from the start may make again\nrerun it anyway with listen-fire runs rerun {run_id} --force"
+            ),
         }
     }
 }
@@ -3517,6 +3571,8 @@ mod tests {
             .filter_map(|r| match &r.reach {
                 Reach::Process(process) => Some((r.external.manifest.name.clone(), process.clone())),
                 Reach::Url(_) => None,
+                #[cfg(feature = "wasm")]
+                Reach::Component(_) => None,
             })
             .collect()
     }
@@ -3926,6 +3982,31 @@ mod tests {
             let named: Vec<&str> = log.lines().skip(1).filter(|l| *l != RUN_CHECK).collect();
             assert!(!named.is_empty() && named.iter().all(|l| l.contains("hello.mvt:")), "the importer it breaks is named: {log}");
             assert_eq!(returns(session, "hello").await, "Hello, v4!", "the set that checked runs on");
+        });
+    }
+
+    /// The hint comes from the checker's diagnostic for the files held, whatever the engine's own error says,
+    /// so a reworded engine error cannot lose it. (`@acme/crm`, because a workspace build bundles `@lf/airtable`.)
+    #[test]
+    fn an_unknown_adapter_gets_its_hint_from_the_diagnostic_alone() {
+        let source = "import { `@acme/crm` as crm } from adapters\n";
+        let file = MovementFile { name: "hello".into(), path: "hello.mvt".into(), source: source.into(), version: None };
+        let parsed = vec![Rc::new(Parsed::of(&file))];
+        let catalog = crate::catalog::catalog_of(&[], &IndexMap::new(), &Vec::new(), std::slice::from_ref(&file));
+        let hints = super::add_hints(std::slice::from_ref(&file), &parsed, &catalog).unwrap();
+        assert_eq!(hints, vec!["If @acme/crm is a module from the registry, run listen-fire add @acme/crm.".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_run_whose_files_name_an_unknown_adapter_ends_its_error_with_the_hint() {
+        let source = format!("import {{ `@acme/crm` as crm }} from adapters\n\n{MANUAL_V1}");
+        let root = refresh_project(&[("hello.mvt", &source)]);
+        with_session(&root.clone(), async |session| {
+            let fired = session.run_manual("hello", None, false).await.unwrap();
+            let outcome = &fired.outcomes[0];
+            assert_eq!(outcome.status, "failed", "{:?}", outcome.error);
+            let error = outcome.error.as_deref().unwrap_or_default();
+            assert!(error.ends_with("\nIf @acme/crm is a module from the registry, run listen-fire add @acme/crm."), "{error}");
         });
     }
 }

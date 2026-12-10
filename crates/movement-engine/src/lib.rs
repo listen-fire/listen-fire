@@ -71,6 +71,7 @@ pub mod still_runs;
 pub mod trace;
 pub mod traverse;
 pub mod unique;
+pub mod url_parts;
 pub mod verbs;
 mod waits;
 pub mod waiting_fires;

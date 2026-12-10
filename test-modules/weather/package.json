@@ -1,0 +1,29 @@
+{
+  "name": "@acme/weather",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The smallest module that does something real: it reads a made up weather service's cities, page by page. docs/writing-a-module.md shows it.",
+  "scripts": {
+    "build:component": "lf-build-component",
+    "code:type-check": "tsc --pretty --noEmit"
+  },
+  "lf": {
+    "name": "@acme/weather",
+    "component": "dist/weather.wasm",
+    "reaches": ["api.weather.example"],
+    "kit": {
+      "fake": ["node", "fake.mjs"],
+      "credential": { "answers": ["test-token"] }
+    }
+  },
+  "dependencies": {
+    "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/module-kit": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
+    "esbuild": "0.27.4",
+    "typescript": "5.5.4"
+  }
+}

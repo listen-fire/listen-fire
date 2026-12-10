@@ -2,7 +2,7 @@
 // edge inputs adapter protocol 2.6 defines, so the contract must accept them.
 // The check is the compiler's (`pnpm code:type-check`); jest only loads it.
 
-import type { Adapter } from 'engine-contracts';
+import type { Adapter } from '@listen-fire/engine-contracts';
 
 import type { AirtableAdapter } from '../index';
 

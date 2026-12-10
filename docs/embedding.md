@@ -17,7 +17,7 @@ You supply four things:
 npm install @listen-fire/embed @listen-fire/engine @listen-fire/engine-contracts @listen-fire/module-kit
 ```
 
-The packages run on Node 22, from 22.23.4. With TypeScript, set `moduleResolution` to `node16`, `nodenext` or `bundler`. Plain `node` works too, through the packages' `typesVersions`.
+The packages run on Node 24, from 24.20.0. With TypeScript, set `moduleResolution` to `node16`, `nodenext` or `bundler`. Plain `node` works too, through the packages' `typesVersions`.
 
 | package | what it is |
 |---|---|
@@ -66,7 +66,7 @@ To let programs listen for new records of a type, mark it `listenable`, and say 
 listEntryPoints: async () => [{ typeId: 'Company', displayName: 'Company', readable: true, writable: true, listenable: true, delivery: 'connection' }],
 ```
 
-You then report each new record to the host (section 2). [`examples/embed-saas/src/crm.ts`](../examples/embed-saas/src/crm.ts) is a whole module.
+You then report each new record to the host (section 2). [`examples/embed-saas/src/crm.ts`](../examples/embed-saas/src/crm.ts) is a whole module. [Writing a module](writing-a-module.md) builds, tests and publishes a smaller one.
 
 ## 2. The embedded host
 
@@ -123,6 +123,39 @@ You choose the name a program connects each module by.
 - A module you list with a package name, `{ module: slackModule, package: '@lf/slack' }`, is connected by that name: ``team = connect `@lf/slack` using slack_workspace``. `listen-fire` connects it the same way, so a program written for `listen-fire` runs here unchanged.
 
 Use the same names in the handbook and guidance your customers' agents read.
+
+### Modules from a registry
+
+No module is published to a registry yet, so the commands below work once the Airtable module is published ([the commands](getting-started-lf.md#modules-from-a-registry)).
+
+You want Airtable in your product. You want your customers to run the version you tested. `listen-fire add` writes that version into a file called `lf.lock`. `listen-fire install` then fetches the module `lf.lock` names.
+
+Loading a module needs two more packages, `@bytecodealliance/jco-transpile` and `@bytecodealliance/preview3-shim`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`.
+
+Your build runs `listen-fire install --frozen`, which makes the `lf-modules/` folder from `lf.lock`. This Dockerfile assumes the image already has the `listen-fire` command and Node 24.20 or later (below 25). It also assumes the build can reach the registry:
+
+```dockerfile
+COPY lf.yaml lf.lock ./
+RUN listen-fire install --frozen
+COPY dist ./dist
+CMD ["node", "dist/server.js"]
+```
+
+Your code loads that folder and connects the module. The websites the module may call come from its manifest, which `lf.lock` pins. You copy nothing by hand. Change `base` to your Airtable base. Change the token to your customer's:
+
+```ts
+import { createEmbeddedHost, loadInstalledModules } from '@listen-fire/embed';
+
+const modules = await loadInstalledModules('./lf-modules');
+const airtable = modules.find((m) => m.package === '@lf/airtable');
+if (airtable === undefined) throw new Error('lf.lock does not name @lf/airtable');
+const host = createEmbeddedHost({ modules, moduleHost: () => ({ constructionArgs: { base: 'Pipeline Tracker' } }) });
+await host.connect('acme', { name: 'crm_key', module: airtable.module, credential: { access_token: 'replace-with-your-token' } });
+```
+
+A program then connects the module by its package name: ``crm = connect `@lf/airtable` using crm_key``.
+
+Loading checks every file against `lf.lock`. When a file has changed, loading fails and names the file. Run `listen-fire install` to fetch that file again. Only WebAssembly modules load this way in this release. The formats of `lf.lock` and the module files are in the lock contract, the document every reader of them follows ([module-lock.md](contracts/module-lock.md)).
 
 ### Connecting
 

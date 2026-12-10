@@ -1,0 +1,207 @@
+// docs/writing-a-module.md, step by step, on the module it shows
+// (test-modules/weather): build it, test it against its fake, publish it to a
+// registry in memory (fake_registry.ts), add it to a new project, and run a
+// program that reads through it. The outputs the page shows are these, with
+// the stand-in registry's address written as the page's.
+
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { after, test } from 'node:test';
+
+import { startFakeRegistry, type FakeRegistry } from './fake_registry';
+import { lf } from './interactive';
+
+const WT = resolve(__dirname, '../../../..');
+const MODULES = join(WT, 'test-modules');
+const WEATHER = join(MODULES, 'weather');
+const WASM = join(WEATHER, 'dist/weather.wasm');
+// Long and unlike anything else printed, so finding it in the output can only be a leak.
+const TOKEN = 'weather-publish-token-4f2a8c1e9b';
+
+const work = mkdtempSync(join(tmpdir(), 'lf-writing-a-module-'));
+const env = { LF_CACHE_DIR: join(work, 'cache') };
+const stops: (() => Promise<void> | void)[] = [];
+after(async () => {
+  for (const stop of stops) await stop();
+  rmSync(work, { recursive: true, force: true });
+});
+
+/** The fake the module's package.json names, started as the kit starts it; its address. */
+async function fakeWeather(): Promise<string> {
+  const child = spawn('node', ['fake.mjs'], { cwd: WEATHER, stdio: ['ignore', 'pipe', 'inherit'] });
+  stops.push(() => void child.kill('SIGTERM'));
+  for await (const line of createInterface({ input: child.stdout })) {
+    const address = /^listening (\S+)$/.exec(line)?.[1];
+    if (address !== undefined) return address;
+  }
+  throw new Error('fake.mjs ended before it printed its address');
+}
+
+async function run(dir: string, args: string[], options: { answers?: string[]; env?: Record<string, string> } = {}): Promise<string> {
+  const { code, out } = await lf(dir, args, { ...options, env: { ...env, ...options.env } }).done;
+  assert.ok(!out.includes(TOKEN), `the token was printed:\n${out}`);
+  assert.equal(code, 0, out);
+  return out;
+}
+
+/** The page's fenced blocks tagged `language`, in order, each without its fences. */
+function blocks(page: string, language: string): string[] {
+  return [...page.matchAll(new RegExp(`^\`\`\`${language}\\n([\\s\\S]*?)^\`\`\`$`, 'gm'))].map((block) => block[1] ?? '');
+}
+
+test('the page shows the files it builds, and the versions the module kit asks for', () => {
+  const page = readFileSync(join(WT, 'docs/writing-a-module.md'), 'utf8');
+  const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
+  const kit = JSON.parse(readFileSync(join(WT, 'packages/module-kit/package.json'), 'utf8'));
+
+  const manifests = blocks(page, 'json');
+  assert.equal(manifests.length, 1);
+  assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
+  assert.deepEqual(blocks(page, 'ts'), [readFileSync(join(WEATHER, 'component.ts'), 'utf8')]);
+  assert.deepEqual(blocks(page, 'js'), [readFileSync(join(WEATHER, 'fake.mjs'), 'utf8')]);
+
+  // The builder does not export its message, so a copy of it runs beside the kit's manifest where neither tool resolves, and prints it.
+  const bare = join(work, 'bare-kit');
+  mkdirSync(join(bare, 'component'), { recursive: true });
+  copyFileSync(join(WT, 'packages/module-kit/component/build.mjs'), join(bare, 'component/build.mjs'));
+  writeFileSync(join(bare, 'package.json'), JSON.stringify({ name: 'kit', peerDependencies: kit.peerDependencies }));
+  const bareBuild = spawnSync(process.execPath, [join(bare, 'component/build.mjs'), bare], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+  assert.notEqual(bareBuild.status, 0);
+  const shownMessages = page.split('\n').filter((line) => line.startsWith('lf-build-component needs'));
+  assert.equal(shownMessages.length, 1, 'the page shows the missing tools message once');
+  assert.equal(`${shownMessages[0]}\n`, bareBuild.stderr, 'the missing tools message on the page is not the one the builder prints');
+
+  // The page shows the build tools with the ranges the builder prints, which are the kit's peers.
+  const tools = [...page.matchAll(/"(esbuild|componentize-qjs)@([^"]+)"/g)];
+  assert.ok(tools.length > 0, 'the page shows no build tool');
+  for (const [, tool, range] of tools) assert.equal(range, kit.peerDependencies[tool ?? ''], `${tool}'s range`);
+
+  const engines = /^>=(\d+)\.(\d+)\.0 <(\d+)$/.exec(kit.engines.node);
+  assert.ok(engines, `the kit's Node range is a new shape (${kit.engines.node}): say it on the page and here`);
+  const [, major, minor, below] = engines;
+  assert.equal(Number(below), Number(major) + 1, `the kit's Node range spans more than one major (${kit.engines.node})`);
+  assert.ok(page.includes(`Node ${major}.${minor} or a later Node ${major}.`), `the page does not say the kit needs Node ${major}.${minor} or a later Node ${major}`);
+});
+
+test('the page names only development packages the module has', () => {
+  const page = readFileSync(join(WT, 'docs/writing-a-module.md'), 'utf8');
+  const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
+  const sentence = page.split(/(?<=\.) /).find((each) => each.includes('type-check'));
+  assert.ok(sentence, 'the page says nothing to an author who type-checks');
+  const named = [...sentence.matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? '');
+  assert.deepEqual(named, ['typescript', '@types/node']);
+  for (const name of named) assert.ok(name in tracked.devDependencies, `the page names ${name}, which test-modules/weather does not list as a development dependency`);
+});
+
+test('lf-build-component builds the module named in package.json', () => {
+  rmSync(join(WEATHER, 'dist'), { recursive: true, force: true });
+  const built = spawnSync(join(WEATHER, 'node_modules/.bin/lf-build-component'), [], { cwd: WEATHER, encoding: 'utf8' });
+  assert.equal(built.status, 0, built.stderr);
+  assert.equal(built.stdout, `dist/weather.wasm: ${statSync(WASM).size} bytes\n`);
+});
+
+test('modules test passes the module against its fake', async () => {
+  const out = await run(MODULES, ['modules', 'test', './weather']);
+  const shown = out.replace(/^@acme\/weather tested by listen-fire \S+\n/, '').replace(/gave up after (\d+) tries, [\d.]+ s/, 'gave up after $1 tries, <seconds> s');
+  assert.equal(
+    shown,
+    [
+      '',
+      "the fake rests on           documentation only: nothing a program can check, so the review must check each field against the vendor's pages",
+      'covered                     1 of 1 collections, 0 of 0 links, 0 of 0 creates',
+      'messages                    not checked: there is no description of the vendor to check them against',
+      'clean run                   pass',
+      'slow down                   pass (waited 1.0 s, as asked)',
+      'server error on reads       pass',
+      'server error on writes      not run: it has no program to run',
+      'lost answer on reads        pass',
+      'lost answer on writes       not run: it has no program to run',
+      'fails every time on reads   pass (gave up after 4 tries, <seconds> s)',
+      'fails every time on writes  not run: it has no program to run',
+      'not signed in               pass (1 try, error names the connection kit_test)',
+      '',
+      `no failures. Report written to ${WEATHER}/kit-report.json`,
+      '',
+    ].join('\n'),
+  );
+});
+
+const file = (): { megabytes: string; checksum: string } => ({
+  megabytes: (statSync(WASM).size / 1_000_000).toFixed(1),
+  checksum: `sha256:${createHash('sha256').update(readFileSync(WASM)).digest('hex')}`,
+});
+
+test('publish --dry-run says what it would send, and sends nothing', async () => {
+  const { megabytes, checksum } = file();
+  const out = await run(MODULES, ['modules', 'publish', './weather', '--dry-run', '--to', 'ghcr.io/acme/weather']);
+  assert.equal(
+    out,
+    [
+      '@acme/weather 0.1.0, to ghcr.io/acme/weather',
+      'It runs inside listen-fire as a WebAssembly module. It needs adapter protocol 2.0.',
+      'It may send requests to: api.weather.example',
+      `Its file is ${megabytes} MB, checksum ${checksum.slice(0, 'sha256:'.length + 12)}.`,
+      'Nothing was published (--dry-run).',
+      '',
+    ].join('\n'),
+  );
+});
+
+test('publish, then add it to a project, connect it to its fake, and run a program that reads through it', async () => {
+  const registry: FakeRegistry = await startFakeRegistry({ pushPassword: TOKEN });
+  stops.push(() => registry.close());
+  const address = `${registry.address}/acme/weather`;
+  const port = registry.address.split(':')[1] ?? '';
+  const { megabytes, checksum } = file();
+
+  const published = await run(MODULES, ['modules', 'publish', './weather', '--to', address], { env: { [`LF_REGISTRY_TOKEN_127_0_0_1___${port}`]: TOKEN } });
+  assert.equal(
+    published,
+    [
+      `@acme/weather 0.1.0, to ${address}`,
+      'It runs inside listen-fire as a WebAssembly module. It needs adapter protocol 2.0.',
+      'It may send requests to: api.weather.example',
+      `Its file is ${megabytes} MB, checksum ${checksum.slice(0, 'sha256:'.length + 12)}.`,
+      `published @acme/weather 0.1.0 to ${address}`,
+      `checksum ${checksum}`,
+      `next: listen-fire add ${address}@0.1.0`,
+      '',
+    ].join('\n'),
+  );
+
+  await run(work, ['init', 'trip']);
+  const dir = join(work, 'trip');
+  const added = await run(dir, ['add', `${address}@0.1`, '--yes']);
+  assert.equal(
+    added,
+    [
+      `@acme/weather 0.1.0, from ${address}`,
+      'It runs inside listen-fire as a WebAssembly module.',
+      'It may send requests to: api.weather.example',
+      'It may also send requests to any address you give it when you connect it.',
+      'added @acme/weather 0.1.0 in lf-modules/@acme/weather (lf.lock pins it)',
+      'next: listen-fire connect @acme/weather',
+      '',
+    ].join('\n'),
+  );
+
+  const fake = await fakeWeather();
+  const connected = await run(dir, ['connect', '@acme/weather', '--yes', '--base-url', fake]);
+  assert.ok(connected.includes('next, a user credential: listen-fire credential add --module weather <name>\n'), connected);
+  const credential = await run(dir, ['credential', 'add', '--module', 'weather', 'my_weather'], { answers: ['test-token'] });
+  assert.ok(credential.includes('  x = connect `@acme/weather` using my_weather\n'), credential);
+
+  mkdirSync(join(dir, 'movements'), { recursive: true });
+  writeFileSync(
+    join(dir, 'movements/forecast.mvt'),
+    ['weather = connect `@acme/weather` using my_weather', '', 'listen to manual-[:Invocations]-> fire forecast {', '  return weather-[c:Cities WHERE c.Temperature > 15]->.Name', '}', ''].join('\n'),
+  );
+  assert.equal(await run(dir, ['check']), '2 file(s), 0 error(s)\n');
+  const ran = await run(dir, ['run', 'forecast']);
+  assert.match(ran, /^run \S+ forecast:forecast completed — 0 write\(s\), 0 trace entries\n {2}returned \["Lisbon","Lagos"\]\n$/);
+});

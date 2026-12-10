@@ -733,6 +733,7 @@ mod tests {
             captured: None,
             trace_entries: 0,
             error: None,
+            write_failed: None,
             returned: Some(Js::Obj(obj! { "value" => Js::str("secret summary") })),
             fired_by: None,
         };
@@ -756,6 +757,7 @@ mod tests {
             captured: None,
             trace_entries: 0,
             error: None,
+            write_failed: None,
             returned: None,
             fired_by: fired_by.map(str::to_string),
         };

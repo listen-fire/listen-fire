@@ -101,4 +101,4 @@ if [ -L "$old" ]; then
     "$root"/*) echo "An earlier install's lf is still at $old; the command is now listen-fire, so remove it: rm \"$old\"" ;;
   esac
 fi
-echo "Node 22 is needed only once a system is connected."
+echo "Node 24.20 or later is needed only once a system is connected."

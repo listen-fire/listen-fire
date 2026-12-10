@@ -1,0 +1,49 @@
+{
+  "name": "@listen-fire/kit-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "description": "A tiny made up module with its own fake vendor, which the module test kit's own tests run against.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
+  "scripts": {
+    "code:type-check": "tsc --pretty --noEmit"
+  },
+  "main": "index.ts",
+  "types": "index.ts",
+  "type": "commonjs",
+  "lf": {
+    "reaches": [
+      "api.kit-fixture.invalid"
+    ],
+    "kit": {
+      "fake": ["node", "--require", "tsx/cjs", "fake.ts"],
+      "credential": { "answers": ["kit-fixture-token"] },
+      "writes": "kit-writes",
+      "description": {
+        "url": "https://kit-fixture.invalid/openapi.yaml",
+        "sha256": "6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f"
+      }
+    }
+  },
+  "dependencies": {
+    "@listen-fire/module-kit": "workspace:^"
+  },
+  "peerDependencies": {
+    "@listen-fire/engine": ">=0.13.0 <1.0.0",
+    "@listen-fire/engine-contracts": ">=0.13.0 <1.0.0",
+    "@listen-fire/movement-lang": ">=0.13.0 <1.0.0"
+  },
+  "devDependencies": {
+    "@listen-fire/engine": "workspace:^",
+    "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/movement-lang": "workspace:^",
+    "@types/node": "20.16.5",
+    "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "module-kit": "workspace:@listen-fire/module-kit@*",
+    "movement-engine": "workspace:@listen-fire/engine@*",
+    "movement-lang": "workspace:@listen-fire/movement-lang@*",
+    "tsx": "4.21.0",
+    "typescript": "5.5.4"
+  }
+}

@@ -76,7 +76,8 @@ the checker. The conformance corpora run on this engine.
 | `program` | the pinned source parsed, joined with the `check.program` host call's answer: diagnostics, the import link, the checker's stamps by AST path; the declarations (`Declarations`: the root's and each library's shapes and `type`s, each shape with the file that wrote it, and the plugin imports, by local name) |
 | `extract` | the extraction call (`extract(content, Shape, { … })`, `extractOne(…)`, `call`): a declaration's spec resolved per firing (`spec`), a reply read as zod reads it (`validate`), files read and resources stamped (`resources`), the record an ask's correction answers (`emission`), and what the call and the `AI()` expression share: tier settings, priced calls, plugin invocation (`run`) |
 | `plugin` | a plugin called plainly (`page = fetch_url(url: …)`): its arguments, the invocation timed and priced, what it binds by its declared output |
-| `env_services` | `EnvServices`: zones, WHATWG URLs, locale numbers and Unicode normalisation, from the JavaScript runtime (WASM) or natively (below); never a clock |
+| `env_services` | `EnvServices`: zones, locale numbers and Unicode normalisation, from the JavaScript runtime (WASM) or natively (below); never a clock |
+| `url_parts` | WHATWG URL parsing by the `url` crate, in every build, so no host's runtime moves the language's URL answers |
 | `filter` | packages/movement-lang/expression/filter.ts: `compareValues`, `compareToNull`, `evaluatePredicate` |
 | `listen_judge` | `judge_arrival`: whether an arrival fires a listen, by the record types it carries and its plan's filters (`{fires}`, `{skips}` with a `reason` for another record type, or `{undecided}`), the one judge both hosts call; held to packages/engine-contracts/conformance/listen-arrivals.json |
 | `env` | value bindings in scopes with a parent chain; the wire values and trails cross on, and a segment's one wire with its host |
@@ -244,7 +245,7 @@ module; `frozen::…` is tests/stdlib_frozen.rs).
 | `Date.UTC` round trip | `validParts` refuses years 0–99 (Date.UTC reads them as 19xx), months outside 1–12, days past the month | `stdlib::tests::dates_parse_add_and_format` |
 | `toISOString` | six-digit signed years outside 0000–9999; an instant past ±8.64e15 ms throws `RangeError: Invalid time value` (DATE.ADD_DAYS) | `js_date::tests::iso_strings_outside_four_digit_years`, `js_date::tests::time_clip_bounds_and_truncates`, `tests::coalesce_short_circuits` |
 | regexes (TEXT.REGEX_EXTRACT) | a flagless dialect over code points (an astral character is one character), compiled to a flat program run on an explicit backtracking stack: each iteration of a group clears its captures, an empty iteration ends a loop, `.` stops at line terminators; lookahead and lookbehind, named groups (ASCII names) and `\k<name>`, backreferences, `\xHH`, `\uHHHH`, `\u{H…}`, `\cX` with a letter, an escaped non-letter. Annex B is not read: an octal escape, `\N` past the groups, `\c` without a letter and an unknown letter escape are malformed. Groups nested past 1,000 are malformed. No step budget. A malformed pattern is null, as `new RegExp` throws | `js_regex::tests::*`, `regex_frozen::regexes_match_as_they_were_frozen` (7,209 seeded cases) |
-| `URL` (URL.HOST) | `new URL` itself, asked of the environment (`url_parse`); only the TypeScript's own pre-reading (trim, the assumed `http://`, opaque uris) is written here | `stdlib::tests::url_host_as_whatwg_reads_it`, `frozen::…` (`url.host`) |
+| `URL` (URL.HOST) | the `url` crate (crate::url_parts), in every build, held to the answers Node 22's `new URL` gave (tests/env/fixture.json); the TypeScript's own pre-reading (trim, the assumed `http://`, opaque uris) is written here | `stdlib::tests::url_host_as_whatwg_reads_it`, `frozen::…` (`url.host`) |
 | `normalize("NFKD")` (TEXT.SLUG) | asked of the environment (`normalize`) | `stdlib::tests::text_members`, `frozen::…` (`text.slug`) |
 | `Intl.DateTimeFormat` (DATE.TODAY, DATETIME.AT) | the zone's wall reading asked of the environment (`tz_convert`); `instantAtZonedWallTime`'s search over those readings written out, `Date.UTC`'s 19xx years included | `stdlib::tests::datetime_at_names_the_instant_on_the_zones_wall_clock`, `frozen::…` (`date.today`, `datetime.at`) |
 | `JSON.stringify` (TEXT.SERIALISE) | its quoting and two-space layout; keys sorted as texts, then laid out in object order | `js::tests::json_stringify_indents_as_javascript_does`, `stdlib::tests::text_members` |
@@ -1232,15 +1233,17 @@ among the diagnostics.
 ## Environment services
 
 What the language leans on JavaScript's runtime for — the zone database,
-WHATWG URL parsing, locale number formatting, Unicode normalisation — the
-engine asks of `EnvServices` (src/env_services.rs), four operations. No
-clock: every instant the engine needs comes from the run's pin or the host's
-`clock.now`.
+locale number formatting, Unicode normalisation — the engine asks of
+`EnvServices` (src/env_services.rs), three operations. No clock: every
+instant the engine needs comes from the run's pin or the host's
+`clock.now`. URLs are not among them: the engine parses those itself
+(src/url_parts.rs, the `url` crate, natively and on WASM alike), because
+Node's own parser answers some hosts differently from one release to the
+next.
 
 | operation | answers | JavaScript |
 |---|---|---|
 | `tz_convert {instantIso, zone}` | `{year, month, day, hour, minute, second, millisecond, offsetMinutes, weekday}` or null (not a zone) | `Intl.DateTimeFormat('en-US', {timeZone, hourCycle: 'h23', …}).formatToParts` |
-| `url_parse {text}` | `{href, protocol, username, password, host, hostname, port, pathname, search, hash}` or null | `new URL(text)` |
 | `number_format {value, locale, options}` | text, or null | `Intl.NumberFormat` (decimal; `minimumFractionDigits`, `maximumFractionDigits`, `useGrouping`) |
 | `normalize {text, form}` | text | `String.prototype.normalize` |
 
@@ -1249,29 +1252,35 @@ Two implementations:
 - **WASM** (`HostImports`): the import `movement_env.call`, a request's
   JSON in and `{value}` out, which the loader gives every instance from
   packages/movement-lang/wasm/env_services.ts. Synchronous, so the evaluator
-  calls it mid-expression. The TypeScript engine and the Rust one read zones,
-  URLs and text from the one runtime.
+  calls it mid-expression. The TypeScript engine and the Rust one read zones
+  and text from the one runtime.
 - **Native** (`native::Native`, the default `native-env` feature, inert on
-  wasm32): `jiff` with its bundled zone data, the `url` crate, ICU4X's
-  normaliser and decimal formatter.
+  wasm32): `jiff` with its bundled zone data, ICU4X's normaliser and
+  decimal formatter.
 
 tests/env_services.rs holds the native one to tests/env/fixture.json:
-8,457 requests answered by Node 22.20 through the very module the loader
-imports (generate.ts; seeded; every IANA zone at seven instants including a
+7,861 requests, the zone and normalisation ones answered by Node 24.23
+through the very module the loader imports, and the URL ones (1,523) frozen
+as Node 22's `new URL` answered them, which crate::url_parts gives in every
+build (generate.ts; seeded; every IANA zone at seven instants including a
 European daylight-saving week and one before the common era; every half
 hour across the US (2026-03-08, 2026-11-01) and southern-hemisphere
 (2026-04-05, 2026-10-04) changes in the zones that keep them; aliases, offsets,
 invalid names; IDN, IPv4/IPv6, percent-encoded and opaque hosts; NFC/NFD/
 NFKC/NFKD over compatibility, Hangul and combining sequences; 14 locales).
 packages/movement-lang/wasm/__test__/env_services.unit.test.ts holds the
-JavaScript one to the same file. Where they differed, and what was done:
+JavaScript one to the same file, and
+packages/movement-engine/services/movement_engine/__test__/wasm_url_parse.unit.test.ts
+the WASM artifact's URL answers, through URL.HOST. Where they differed, and
+what was done:
 
 | difference | handling |
 |---|---|
-| zone data: Node 22.20's ICU carries tzdata 2025b, current jiff 2026e (Morocco's and Moldova's rules, Tijuana 1974) | `jiff-tzdb` pinned to 0.1.4 (2025b), so `jiff` held at 0.2.16; `both_sides_read_one_zone_database` checks the pin against tests/env/versions.json |
+| zone data: Node's ICU carries one tzdata release (2026e on Node 24.23), jiff's bundle may carry another | `jiff-tzdb` pinned to Node's (0.1.9, 2026e), so `jiff` held at 0.2.16; `both_sides_read_one_zone_database` checks the pin against tests/env/versions.json |
 | `Factory` is an IANA file but not an ICU zone | refused natively |
 | Intl writes the year of its era (1 BC is 1), and the TypeScript derives the offset and the weekday from that reading through `Date.UTC` | the native fields are derived the same way |
-| the `url` crate reads a `\` in a non-special URL's authority into the path; WHATWG fails it | refused natively |
+| the `url` crate reads a `\` in a non-special URL's authority into the path; WHATWG fails it | refused (crate::url_parts) |
+| Node's parser moves between releases: Node 24's accepts an `xn--` label that is not valid punycode (`http://xn--a.com/`), which Node 22's and the `url` crate refuse | no Node parses the language's URLs: the engine does, in every build, and the fixture's URL answers stay as Node 22 gave them |
 | `de-CH` groups with ’ in ICU4C 77 and with ' in ICU4X 2.3's data | **accepted divergence**, not in the fixture; nothing formats locale numbers yet |
 | `-0` | not in the fixture (JSON writes it as `0`) |
 

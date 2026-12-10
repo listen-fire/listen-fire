@@ -1,27 +1,13 @@
 // The environment services the Rust engine asks its JavaScript host for
 // (crates/movement-engine/src/env_services.rs, `EnvServices`): the zone
-// database, WHATWG URL parsing, locale number formatting and Unicode
-// normalisation, answered by the very runtime the TypeScript engine runs on,
-// so the two engines read zones, URLs and text alike by construction.
+// database, locale number formatting and Unicode normalisation, answered by
+// the very runtime the TypeScript engine runs on, so the two engines read
+// zones and text alike by construction. URLs the engine parses itself, so a
+// Node release whose parser moved cannot move the language's answers.
 //
 // The loader hands every instance `answerEnvRequest` as its `movement_env`
 // import; crates/movement-engine/tests/env/generate.ts writes the native
 // implementation's fixture through it too. Each answer is `{value}`.
-
-// Declared here rather than taken from a lib, as the loader declares its
-// globals: this package compiles without the DOM and Node libs.
-declare const URL: new (text: string) => {
-  href: string;
-  protocol: string;
-  username: string;
-  password: string;
-  host: string;
-  hostname: string;
-  port: string;
-  pathname: string;
-  search: string;
-  hash: string;
-};
 
 /** The wall-clock reading of an instant in a zone. */
 export interface ZonedFields {
@@ -38,7 +24,6 @@ export interface ZonedFields {
 
 export type EnvRequest =
   | { op: 'tz_convert'; instantIso: string; zone: string }
-  | { op: 'url_parse'; text: string }
   | { op: 'normalize'; text: string; form: NormalForm };
 
 export type NormalForm = 'NFC' | 'NFD' | 'NFKC' | 'NFKD';
@@ -99,25 +84,12 @@ export function tzConvert(instantIso: string, zone: string): ZonedFields | null 
   };
 }
 
-export function urlParse(text: string): Record<string, string> | null {
-  let url: InstanceType<typeof URL>;
-  try {
-    url = new URL(text);
-  } catch {
-    return null;
-  }
-  const { href, protocol, username, password, host, hostname, port, pathname, search, hash } = url;
-  return { href, protocol, username, password, host, hostname, port, pathname, search, hash };
-}
-
 /** One request's answer, `{value}`. Throws for a request it cannot read. */
 export function answerEnvRequest(request: unknown): { value: unknown } {
   const r = readRequest(request);
   switch (r.op) {
     case 'tz_convert':
       return { value: tzConvert(r.instantIso, r.zone) };
-    case 'url_parse':
-      return { value: urlParse(r.text) };
     case 'normalize':
       return { value: r.text.normalize(r.form) };
     default: {
@@ -139,8 +111,6 @@ function readRequest(request: unknown): EnvRequest {
   switch (op) {
     case 'tz_convert':
       return { op, instantIso: text('instantIso'), zone: text('zone') };
-    case 'url_parse':
-      return { op, text: text('text') };
     case 'normalize': {
       const form = text('form');
       if (form !== 'NFC' && form !== 'NFD' && form !== 'NFKC' && form !== 'NFKD') {

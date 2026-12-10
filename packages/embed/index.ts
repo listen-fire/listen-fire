@@ -99,11 +99,15 @@ import {
 import { createMemoryVault, createSecretsFamily, type SecretFields, type SecretsBackend } from 'movement-engine/public/secrets';
 
 import { MANUAL, MANUAL_MANIFEST, invocationOf, manualAdapter } from './manual';
+import { shown } from './installed_lock';
 
 type CatalogSnapshot = RunInput['catalog'];
 
 /** What a module reports arrived on a listenable edge (adapter protocol 2.6). */
 export type { Arrival } from 'engine-contracts';
+
+/** The modules `listen-fire install` placed, checked against `lf.lock` (docs/contracts/module-lock.md). */
+export { InstalledModuleRefused, loadInstalledModules, type InstalledRefusalCode } from './installed';
 
 /** A program a tenant saved: its source, the release it was checked under,
  *  and the check's plan of each of its listens, read once on save. */
@@ -345,7 +349,17 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const vault = options.secrets ?? createMemoryVault();
   const secrets = createSecretsFamily({ backend: vault });
   const registered = options.modules.map((entry) => ('package' in entry ? entry : { module: entry, package: undefined }));
-  const modules = new Map(registered.map(({ module }) => [module.manifest.adapterType, module]));
+  const modules = new Map<string, AdapterModuleDefinition>();
+  const holders = new Map<string, string>();
+  for (const { module, package: name } of registered) {
+    const adapterType = module.manifest.adapterType;
+    const holder = name ?? adapterType;
+    const earlier = holders.get(adapterType);
+    // A loaded module wrote its own adapter type, and its bytes may come from a registry.
+    if (earlier !== undefined) throw new Error(`two modules have the adapter type "${shown(adapterType)}": ${shown(earlier)} and ${shown(holder)}. Keep one of them.`);
+    holders.set(adapterType, holder);
+    modules.set(adapterType, module);
+  }
   const packages = new Map(registered.flatMap(({ module, package: name }) => (name !== undefined ? [[module.manifest.adapterType, name] as const] : [])));
   const limits = options.limits ?? {};
   // The run host's `manual` unit, unless a module of that type replaces it.

@@ -14,6 +14,7 @@ import {
   HOST_FAMILIES_VERSION,
   HostModelRequest,
   MANIFEST_PROTOCOL_VERSION,
+  MODULE_LOCK_VERSION,
   PARK_STATE_VERSION,
   PROTOCOL_MINOR,
   PROTOCOL_VERSION,
@@ -112,6 +113,10 @@ describe('the contract versions are the ones docs/contracts/ states', () => {
     expect(versionLine('system-caller.md')).toBe(SYSTEM_CALLER_VERSION);
     expect(versionLine('story-analysis.md')).toBe(STORY_ANALYSIS_VERSION);
     expect(versionLine('run-trace.md')).toBe(RUN_TRACE_VERSION);
+  });
+
+  it('module-lock.md states MODULE_LOCK_VERSION', () => {
+    expect(versionLine('module-lock.md')).toBe(MODULE_LOCK_VERSION);
   });
 
   it('the index is the CONTRACTS table, contract by contract', () => {

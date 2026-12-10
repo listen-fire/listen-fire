@@ -1,0 +1,386 @@
+// What Node lends a WebAssembly component, all of it on the embedder's main
+// thread, as `listen-fire`'s wasmtime host lends it, so one component answers
+// the same in both. Its outbound HTTP passes the allowed hosts and then goes
+// out through the `ctx.fetch` of the module whose call sent it, so the
+// embedder's limits and logging apply. WASI 0.3's monotonic clock, and the
+// WASI 0.2 pieces the JavaScript runtime inside the component is built
+// against: clocks, random, stdio that is empty or discarded, no files and no
+// environment. No worker thread: preview2-shim's I/O and preview3-shim's HTTP
+// client each send everything through one, so of the shims only preview3-shim's
+// HTTP resource types are used (they keep no thread).
+//
+// One instance serves every tenant and call, and once a call has waited, the
+// component's runtime resumes every call from one shared loop, so nothing in
+// Node's async context says whose request is being sent. A request names its
+// call instead (`component/call.ts`), and goes out through that call's fetch;
+// one that names no running call is refused. What cannot name a call is the
+// instance's: its log lines, and the hosts it may reach (the package's, and
+// every user base URL it has served), as listen-fire's host keeps them.
+
+import { randomBytes } from 'node:crypto';
+
+import { CALL_HEADER } from './component/call';
+import type { ModuleLog } from './define';
+
+/** What one call of `handle` lends the component, found by the id its requests name. */
+export interface ComponentCall {
+  fetch: typeof fetch;
+}
+
+/** One instance's running calls, by id, and the user hosts it has served:
+ *  the hosts of every base URL a call's user gave (an override, a
+ *  credential's `baseUrl`), reachable on any scheme and port. */
+export interface InstanceCalls {
+  running: Map<string, ComponentCall>;
+  userHosts: Set<string>;
+}
+
+/** preview3-shim's parts the imports are made of: its HTTP resource types,
+ *  handed to the component as they are, and what `send` builds with. */
+export interface HttpShim {
+  types: { Fields: unknown; Request: unknown; RequestOptions: unknown; Response: unknown };
+  /** `new HttpError(tag, message, val)`: a WASI `error-code` the component
+   *  reads, `message` its payload. An error of Node's own realm, which is not
+   *  this one's under a test runner's module system, so it is only ever
+   *  thrown, never inspected. */
+  httpError(tag: string, message?: string): unknown;
+  /** The WASI `error-code` a failed fetch is. */
+  httpErrorFrom(error: unknown): unknown;
+  /** A response for the component: its status, headers and body. */
+  response(input: { status: number; headers: Array<[string, Uint8Array]>; body: ReadableStream<Uint8Array> | null }): unknown;
+  schemeToString(scheme: unknown): unknown;
+  /** The request's body, consumed, and a way to settle its transmission. */
+  consumeBody(request: unknown): unknown;
+}
+
+/** The host of a base URL as WHATWG parses it; none when it does not parse. */
+export function hostsOfBaseUrl(url: string | undefined): string[] {
+  if (url === undefined || url === '') return [];
+  try {
+    return [new URL(url).hostname];
+  } catch {
+    return [];
+  }
+}
+
+/** The hosts a module may reach: its package's, and its users'. */
+export interface ReachableHosts {
+  declared: readonly string[];
+  user: readonly string[];
+}
+
+/**
+ * Whether a module may reach `url`: a host its package declares, over HTTPS on
+ * the default port only; or the host of a base URL its user gave, on any
+ * scheme and port. The rule of `listen-fire`'s host (module-component's
+ * `Reaches`), so both refuse the same requests.
+ */
+export function mayReach(url: Pick<URL, 'protocol' | 'hostname' | 'port'>, hosts: ReachableHosts): boolean {
+  const named = (list: readonly string[]) => list.some((allowed) => allowed.toLowerCase() === url.hostname);
+  const httpsDefault = url.protocol === 'https:' && url.port === '';
+  return named(hosts.user) || (httpsDefault && named(hosts.declared));
+}
+
+/** What a module's request came to: its answer, or why it was refused. */
+export type ModuleFetched =
+  | { kind: 'answered'; response: Response }
+  /** Never sent: `what` is the host the module may not reach. */
+  | { kind: 'denied'; what: string }
+  /** Sent, but the embedder's fetch followed a redirect anyway. */
+  | { kind: 'followed'; message: string };
+
+function hostOf(url: string): URL | undefined {
+  try {
+    return new URL(url);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One request a module sends, or a URL it hands its host to fetch (a file's),
+ * fetched as the module itself could fetch it: over http or https to a host
+ * it may reach, checked as `fetch` will connect (the URL's own host) and as
+ * `authority` names it, then sent through `fetch` with any redirect handed
+ * back. `fetch` is an embedder's, so what it answers is checked too: one that
+ * followed a redirect, or answers from a host the module may not reach, is
+ * refused by name. `init` is read only once the host is allowed.
+ */
+export async function fetchAsModule(input: {
+  url: URL;
+  authority?: string;
+  fetch: typeof fetch;
+  init?: () => Promise<RequestInit>;
+  hosts: ReachableHosts;
+}): Promise<ModuleFetched> {
+  const { url, hosts } = input;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return { kind: 'denied', what: `anything over ${url.protocol.slice(0, -1)}` };
+  const named = input.authority === undefined ? [url.hostname] : [url.hostname, input.authority];
+  const denied = named.find((hostname) => !mayReach({ protocol: url.protocol, port: url.port, hostname }, hosts));
+  if (denied !== undefined) return { kind: 'denied', what: denied };
+  const response = await input.fetch(url.href, { ...(await input.init?.()), redirect: 'manual' });
+  // An empty `url` is an answer the embedder made itself, which reached nothing.
+  const answeredFrom = response.url === '' ? url : hostOf(response.url);
+  if (response.redirected || answeredFrom === undefined || !mayReach(answeredFrom, hosts)) {
+    await response.body?.cancel().catch(() => {});
+    const from = answeredFrom?.hostname ?? 'an address that does not parse';
+    return {
+      kind: 'followed',
+      message: `the embedder's ctx.fetch followed a redirect (it answered from ${from}): a WebAssembly module's request must be sent with redirect: 'manual', so its redirects come back to it`,
+    };
+  }
+  return { kind: 'answered', response };
+}
+
+/** `value[name](...args)`; a component's resource without the method is refused by name. */
+function invoke(value: unknown, name: string, args: unknown[] = []): unknown {
+  const method: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined;
+  if (typeof method !== 'function') throw new Error(`the component's HTTP request has no ${name}`);
+  return Reflect.apply(method, value, args);
+}
+
+function text(value: unknown, what: string): string {
+  if (typeof value !== 'string') throw new Error(`the component's HTTP request has no ${what}`);
+  return value;
+}
+
+/** The request's method as `fetch` names it. */
+function methodOf(method: unknown): string {
+  const tag: unknown = typeof method === 'object' && method !== null ? Reflect.get(method, 'tag') : undefined;
+  const other: unknown = typeof method === 'object' && method !== null ? Reflect.get(method, 'val') : undefined;
+  if (tag === 'other' && typeof other === 'string') return other;
+  if (typeof tag === 'string') return tag;
+  throw new Error("the component's HTTP request has no method");
+}
+
+/** Header entries as `fetch` takes them: WASI's values are bytes. */
+function headersOf(entries: unknown): Array<[string, string]> {
+  if (!Array.isArray(entries)) throw new Error("the component's HTTP request has no headers");
+  return entries.map((entry: unknown) => {
+    const name: unknown = Array.isArray(entry) ? entry[0] : undefined;
+    const value: unknown = Array.isArray(entry) ? entry[1] : undefined;
+    if (typeof name !== 'string' || !(value instanceof Uint8Array)) throw new Error("the component's HTTP request has a malformed header");
+    return [name, Buffer.from(value).toString('latin1')];
+  });
+}
+
+function headerEntries(headers: Headers, encoder: TextEncoder): Array<[string, Uint8Array]> {
+  const entries: Array<[string, Uint8Array]> = [];
+  headers.forEach((value, name) => entries.push([name, encoder.encode(value)]));
+  return entries;
+}
+
+/** `wasi:http/client`'s `send`: the call it names, then that call's own fetch as the module may fetch (`fetchAsModule`). */
+function client(shim: HttpShim, declared: readonly string[], calls: InstanceCalls) {
+  return {
+    async send(request: unknown): Promise<unknown> {
+      const consumed = shim.consumeBody(request);
+      const settle = (result: unknown) => invoke(request, '_resolve', [result]);
+      const refuse = (error: unknown): never => {
+        settle({ tag: 'err', val: typeof error === 'object' && error !== null ? Reflect.get(error, 'payload') : undefined });
+        throw error;
+      };
+      const scheme = shim.schemeToString(invoke(request, 'getScheme')) ?? 'http';
+      const authority = text(invoke(request, 'getAuthority'), 'authority');
+      let url: URL;
+      let hostname: string;
+      try {
+        url = new URL(`${text(scheme, 'scheme')}://${authority}${text(invoke(request, 'getPathWithQuery'), 'path')}`);
+        // The host as the authority alone names it, whatever the scheme.
+        hostname = new URL(`http://${authority}`).hostname;
+      } catch {
+        return refuse(shim.httpError('HTTP-request-URI-invalid'));
+      }
+      const headers = headersOf(invoke(invoke(request, 'getHeaders'), 'copyAll'));
+      const named = headers.find(([name]) => name.toLowerCase() === CALL_HEADER)?.[1];
+      const call = named === undefined ? undefined : calls.running.get(named);
+      if (call === undefined) {
+        const why = named === undefined ? 'this one names no call' : 'the call it names has answered';
+        return refuse(shim.httpError('internal-error', `a WebAssembly module's request must go through its call's ctx.fetch: ${why}`));
+      }
+      let fetched: ModuleFetched;
+      try {
+        fetched = await fetchAsModule({
+          url,
+          authority: hostname,
+          fetch: call.fetch,
+          hosts: { declared, user: [...calls.userHosts] },
+          init: async () => {
+            const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
+            return {
+              method: methodOf(invoke(request, 'getMethod')),
+              headers: headers.filter(([name]) => name.toLowerCase() !== CALL_HEADER),
+              ...(body instanceof Uint8Array && body.length > 0 ? { body } : {}),
+            };
+          },
+        });
+      } catch (error) {
+        return refuse(shim.httpErrorFrom(error));
+      }
+      switch (fetched.kind) {
+        case 'answered':
+          break;
+        // WASI's refusal by policy: the module's fetch names the host and marks
+        // it so `retryingFetch` does not ask again.
+        case 'denied':
+          return refuse(shim.httpError('HTTP-request-denied'));
+        case 'followed':
+          return refuse(shim.httpError('internal-error', fetched.message));
+        default:
+          return fetched satisfies never;
+      }
+      const answer = fetched.response;
+      settle({ tag: 'ok' });
+      const encoder = new TextEncoder();
+      return shim.response({ status: answer.status, headers: headerEntries(answer.headers, encoder), body: answer.body });
+    },
+  };
+}
+
+/** A pollable: ready at once, or once the monotonic clock reaches `at`. */
+class Pollable {
+  constructor(readonly at?: bigint) {}
+  ready(): boolean {
+    return this.at === undefined || process.hrtime.bigint() >= this.at;
+  }
+  async block(): Promise<void> {
+    await waitUntil(this.at ?? 0n);
+  }
+}
+
+function waitUntil(at: bigint): Promise<void> | undefined {
+  const ns = at - process.hrtime.bigint();
+  if (ns <= 0n) return undefined;
+  return new Promise((done) => setTimeout(done, Number((ns + 999_999n) / 1_000_000n)));
+}
+
+/** stdout and stderr: what the module writes is discarded, as wasmtime's default discards it. */
+class OutputStream {
+  checkWrite(): bigint {
+    return 65_536n;
+  }
+  write(): void {}
+  blockingWriteAndFlush(): void {}
+  flush(): void {}
+  blockingFlush(): void {}
+  subscribe(): Pollable {
+    return new Pollable();
+  }
+}
+
+/** stdin: empty. */
+class InputStream {
+  read(): never {
+    throw { tag: 'closed' };
+  }
+  blockingRead(): never {
+    throw { tag: 'closed' };
+  }
+  subscribe(): Pollable {
+    return new Pollable();
+  }
+}
+
+class IoError {
+  toDebugString(): string {
+    return 'no I/O is lent to a WebAssembly module';
+  }
+}
+
+/** A resource this host never hands out (a file, a terminal). */
+class NoneLent {}
+
+function refuse(what: string): () => never {
+  return () => {
+    throw new Error(`a WebAssembly module may not ${what}`);
+  };
+}
+
+/** The instance's log: a line cannot name its call, so none goes to a call's
+ *  own log, as listen-fire's host keeps them per instance too. */
+const INSTANCE_LOG: ModuleLog = {
+  debug: () => {},
+  info: () => {},
+  warn: (message) => console.warn(message),
+  error: (message) => console.error(message),
+};
+
+function logAt(level: string, message: string): void {
+  const log = INSTANCE_LOG;
+  switch (level) {
+    case 'debug':
+    case 'info':
+    case 'warn':
+    case 'error':
+      log[level](message);
+      return;
+    default:
+      log.warn(`[${level}] ${message}`);
+  }
+}
+
+/** Every import a component built from module-kit's world has, by interface. */
+export function componentImports(input: { shim: HttpShim; reaches: readonly string[]; calls: InstanceCalls }): Record<string, Record<string, unknown>> {
+  const { shim, reaches, calls } = input;
+  const monotonicNow = () => process.hrtime.bigint();
+  return {
+    'lf:module/host': {
+      log: logAt,
+      // Which call asks cannot be told here: this host lends each call's base
+      // URL in its envelope (`component/call.ts`), which module-kit reads first.
+      baseUrlOverride: refuse("read the host's base URL by import: this host lends it in the call's envelope; rebuild the module against this module-kit"),
+    },
+    'wasi:cli/environment': { getEnvironment: () => [], getArguments: () => [], initialCwd: () => undefined },
+    'wasi:cli/exit': { exit: refuse('exit the process'), exitWithCode: refuse('exit the process') },
+    'wasi:cli/stdin': { getStdin: () => new InputStream() },
+    'wasi:cli/stdout': { getStdout: () => new OutputStream() },
+    'wasi:cli/stderr': { getStderr: () => new OutputStream() },
+    'wasi:cli/terminal-input': { TerminalInput: NoneLent },
+    'wasi:cli/terminal-output': { TerminalOutput: NoneLent },
+    'wasi:cli/terminal-stdin': { getTerminalStdin: () => undefined },
+    'wasi:cli/terminal-stdout': { getTerminalStdout: () => undefined },
+    'wasi:cli/terminal-stderr': { getTerminalStderr: () => undefined },
+    // jco keys an interface by name without its version, so WASI 0.2's
+    // monotonic clock and 0.3's arrive as one object.
+    'wasi:clocks/monotonic-clock': {
+      now: monotonicNow,
+      resolution: () => 1n,
+      getResolution: () => 1n,
+      subscribeDuration: (ns: bigint) => new Pollable(monotonicNow() + ns),
+      subscribeInstant: (at: bigint) => new Pollable(at),
+      waitFor: (ns: bigint) => waitUntil(monotonicNow() + ns),
+      waitUntil,
+    },
+    'wasi:clocks/wall-clock': {
+      now: () => {
+        const ms = Date.now();
+        return { seconds: BigInt(Math.floor(ms / 1000)), nanoseconds: (ms % 1000) * 1_000_000 };
+      },
+      resolution: () => ({ seconds: 0n, nanoseconds: 1_000_000 }),
+    },
+    'wasi:filesystem/preopens': { getDirectories: () => [] },
+    'wasi:filesystem/types': { Descriptor: NoneLent, filesystemErrorCode: () => undefined },
+    'wasi:http/client': client(shim, reaches, calls),
+    'wasi:http/types': shim.types,
+    'wasi:io/error': { Error: IoError },
+    'wasi:io/poll': {
+      Pollable,
+      poll: async (pollables: Pollable[]): Promise<Uint32Array> => {
+        if (pollables.length === 0) throw new Error('wasi:io/poll was asked to wait on no pollables');
+        for (;;) {
+          const ready = pollables.flatMap((pollable, index) => (pollable.ready() ? [index] : []));
+          if (ready.length > 0) return new Uint32Array(ready);
+          // None is ready, so each waits on the clock: one sleep, to the soonest.
+          const soonest = pollables.reduce<bigint>((first, { at }) => (at !== undefined && at < first ? at : first), pollables[0].at ?? 0n);
+          await waitUntil(soonest);
+        }
+      },
+    },
+    'wasi:io/streams': { InputStream, OutputStream },
+    'wasi:random/insecure-seed': { insecureSeed: () => [randomBytes(8).readBigUInt64LE(), randomBytes(8).readBigUInt64LE()] },
+  };
+}
+
+/** The imports that are `async` in the component's world beyond WASI 0.3's
+ *  own: jco suspends the component on them (JSPI) instead of blocking. */
+export const SUSPENDING_IMPORTS = ['wasi:io/poll#poll', 'wasi:io/poll#[method]pollable.block'];

@@ -14,9 +14,10 @@ use crate::externals::scan_externals;
 use crate::project::load_project;
 use crate::secrets::Secrets;
 
-const SUBCOMMANDS: &str = "init check example lsp upgrade run resume serve runs call cancel modules connect credential completion catalog";
+const SUBCOMMANDS: &str = "init check example lsp upgrade run resume serve runs call cancel modules connect credential completion catalog add install remove update";
 const CREDENTIAL_ACTIONS: &str = "add update delete list";
-const FLAGS: &str = "--dir --ephemeral --dry-run --text --event --poll --webhook --body --install --header --port --reason --module --credential --url --redirect-port --no-browser --headless --public --no-reauthorize --yes --setting --server-secret --webhook-secret --client-id --client-secret --help --version";
+const MODULES_ACTIONS: &str = "show test publish";
+const FLAGS: &str = "--dir --ephemeral --dry-run --text --event --poll --webhook --body --install --header --port --reason --module --credential --url --redirect-port --no-browser --headless --public --no-reauthorize --force --fired --frozen --yes --setting --server-secret --webhook-secret --client-id --client-secret --json --live --vendor-url --connect-with --to --help --version";
 const SHELLS: &str = "bash zsh fish";
 
 pub fn run(shell: Option<&str>, list: Option<&str>, dir: Option<&Path>) -> Result<i32, String> {
@@ -60,7 +61,7 @@ fn listed(list: &str, dir: &Path) -> Vec<String> {
             let installed = scan_externals(&project).unwrap_or_default();
             let mut names: Vec<String> = installed.iter().map(|e| e.manifest.name.clone()).collect();
             for package in module_packages(&project.root) {
-                if !installed.iter().any(|e| e.manifest.module.as_deref() == Some(package.as_str())) {
+                if !installed.iter().any(|e| e.manifest.module_name() == Some(package.as_str())) {
                     names.push(package);
                 }
             }
@@ -104,6 +105,12 @@ fn bash(program: &str) -> String {
       elif [ "$COMP_CWORD" -eq 3 ] && [[ "${{COMP_WORDS[2]}}" == update || "${{COMP_WORDS[2]}}" == delete ]]; then
         COMPREPLY=($(compgen -W "$("{program}" completion --list credentials 2>/dev/null)" -- "$cur"))
       fi ;;
+    modules)
+      if [ "$COMP_CWORD" -eq 2 ]; then
+        COMPREPLY=($(compgen -W "{MODULES_ACTIONS}" -- "$cur"))
+      elif [ "$COMP_CWORD" -eq 3 ]; then
+        COMPREPLY=($(compgen -W "$("{program}" completion --list modules 2>/dev/null)" -- "$cur"))
+      fi ;;
     completion)
       [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "{SHELLS}" -- "$cur")) ;;
     *) COMPREPLY=($(compgen -f -- "$cur")) ;;
@@ -143,6 +150,12 @@ fn zsh(program: &str) -> String {
       elif (( CURRENT == 4 )) && [[ ${{words[3]}} == (update|delete) ]]; then
         compadd -- ${{(f)"$("{program}" completion --list credentials 2>/dev/null)"}}
       fi ;;
+    modules)
+      if (( CURRENT == 3 )); then
+        compadd -- {MODULES_ACTIONS}
+      elif (( CURRENT == 4 )); then
+        compadd -- ${{(f)"$("{program}" completion --list modules 2>/dev/null)"}}
+      fi ;;
     completion)
       (( CURRENT == 3 )) && compadd -- {SHELLS} ;;
     *) _files ;;
@@ -161,6 +174,8 @@ complete -c {program} -n '__fish_use_subcommand' -a '{SUBCOMMANDS}'
 complete -c {program} -n '__fish_seen_subcommand_from connect' -a '({program} completion --list modules 2>/dev/null)'
 complete -c {program} -n '__fish_seen_subcommand_from credential; and not __fish_seen_subcommand_from {CREDENTIAL_ACTIONS}' -a '{CREDENTIAL_ACTIONS}'
 complete -c {program} -n '__fish_seen_subcommand_from credential; and __fish_seen_subcommand_from update delete' -a '({program} completion --list credentials 2>/dev/null)'
+complete -c {program} -n '__fish_seen_subcommand_from modules; and not __fish_seen_subcommand_from {MODULES_ACTIONS}' -a '{MODULES_ACTIONS}'
+complete -c {program} -n '__fish_seen_subcommand_from modules; and __fish_seen_subcommand_from {MODULES_ACTIONS}' -a '({program} completion --list modules 2>/dev/null)'
 complete -c {program} -n '__fish_seen_subcommand_from completion' -a '{SHELLS}'
 complete -c {program} -l module -r -a '({program} completion --list modules 2>/dev/null)'
 complete -c {program} -l dir -r -a '(__fish_complete_directories)'
@@ -198,6 +213,11 @@ mod tests {
         assert_eq!(bash_completes(&["listen-fire", "credential", "u"]).unwrap(), "update");
         assert_eq!(bash_completes(&["listen-fire", "credential", "delete", ""]).unwrap(), "alice_acme");
         assert_eq!(bash_completes(&["listen-fire", "completion", "f"]).unwrap(), "fish");
+        assert_eq!(bash_completes(&["listen-fire", "modules", "t"]).unwrap(), "test");
+        assert_eq!(bash_completes(&["listen-fire", "modules", "p"]).unwrap(), "publish");
+        assert_eq!(bash_completes(&["listen-fire", "modules", "test", ""]).unwrap(), "acme_crm @lf/dealroom");
+        assert_eq!(bash_completes(&["listen-fire", "modules", "test", "@lf/dealroom", "--l"]).unwrap(), "--live");
+        assert_eq!(bash_completes(&["listen-fire", "modules", "test", "@lf/dealroom", "--live", "--conn"]).unwrap(), "--connect-with");
     }
 
     #[test]

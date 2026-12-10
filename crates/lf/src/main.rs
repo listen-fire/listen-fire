@@ -22,6 +22,10 @@
 //!   listen-fire lsp [--dir <project>]            the language server, over stdio (src/lsp.rs)
 //!   listen-fire modules [show <module>]          the modules this listen-fire can install; one module's summary (src/modules.rs)
 //!   listen-fire connect [<module>]               set a module up (src/connect.rs)
+//!   listen-fire add <module>[@<version>] [--yes]  fetch a module from a registry into lf-modules/ and pin it in lf.lock (src/install_cmd.rs)
+//!   listen-fire install [--frozen]               fetch what lf.lock pins; --frozen changes neither lf.lock nor .gitignore
+//!   listen-fire update [<module>] [--dry-run]    move a module to the newest version in its range
+//!   listen-fire remove <module>                  take a module out of lf-modules/ and lf.lock
 //!   listen-fire credential add|update|delete|list   user credentials (src/credential_cmd.rs)
 //!   listen-fire completion <bash|zsh|fish>       the shell's tab completion
 //!   listen-fire --contract-store <state.db|postgres://…> [--team <uuid>]  the run host's backend served as a store module
@@ -91,6 +95,7 @@ mod http;
 mod http_out;
 mod inbound;
 mod init;
+mod installed;
 mod lfjson;
 mod log;
 #[cfg(feature = "anthropic")]
@@ -102,6 +107,25 @@ mod loop_breaker;
 mod records_door;
 #[cfg(feature = "anthropic")]
 mod llm_calls;
+#[cfg(feature = "kit")]
+mod kit;
+/// Without the `kit` feature there is no module test kit; `listen-fire modules test` refuses.
+#[cfg(not(feature = "kit"))]
+mod kit {
+    pub const NOT_BUILT: &str = "this listen-fire was built without the `kit` feature, so it has no module test kit (install the full listen-fire)";
+
+    pub struct KitOptions {
+        pub json: bool,
+        pub live: bool,
+        pub vendor_url: Option<String>,
+        pub connect_with: Option<String>,
+        pub settings: Vec<(String, String)>,
+    }
+
+    pub async fn command(_: &str, _: &KitOptions) -> Result<i32, String> {
+        Err(NOT_BUILT.to_string())
+    }
+}
 #[cfg(feature = "serve")]
 mod listener;
 /// Without the `serve` feature this process listens nowhere: a module that
@@ -116,10 +140,41 @@ mod listener {
 }
 mod plugin_answers;
 mod refinements;
+#[cfg(feature = "registry")]
+mod registry;
+#[cfg(feature = "registry")]
+mod install_cmd;
+#[cfg(all(feature = "registry", feature = "wasm"))]
+mod publish_cmd;
+/// Publishing needs the registry client to send the module and wasmtime to start it once; without
+/// either, `listen-fire modules publish` refuses.
+#[cfg(not(all(feature = "registry", feature = "wasm")))]
+mod publish_cmd {
+    pub const NOT_BUILT: &str = "this listen-fire was built without the `registry` and `wasm` features, so it cannot publish modules (install the full listen-fire)";
+
+    pub struct Publishing<'a> {
+        pub folder: &'a std::path::Path,
+        pub to: Option<&'a str>,
+        pub dry_run: bool,
+        pub json: bool,
+        pub out: &'a mut dyn std::io::Write,
+    }
+
+    pub async fn publish(_: Publishing<'_>) -> Result<i32, String> {
+        Err(NOT_BUILT.to_string())
+    }
+}
+/// Without the `registry` feature there is nothing to fetch a module with; `add`, `install` and `update` refuse.
+#[cfg(not(feature = "registry"))]
+mod install_cmd {
+    pub const NOT_BUILT: &str = "this listen-fire was built without the `registry` feature, so it cannot fetch modules (install the full listen-fire)";
+}
 mod schema_view;
 mod lsp;
 mod member_walk;
 mod modules;
+mod module_argument;
+mod module_source;
 mod models;
 mod module_hosts;
 mod module_transport;
@@ -179,7 +234,12 @@ use std::io::Write;
 pub(crate) use module_wire::{json, obj};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resume|runs|deliveries|drain|serve|cancel|upgrade|modules|connect|credential|completion> [--dir <project folder>] [--ephemeral] [--store <state.db|postgres://…>] [--team <uuid>]
+/// `add`, `install`, `update` and `remove` are read by a person; an agent reads lf.lock.
+fn no_json_form(command: &str) -> String {
+    format!("listen-fire {command} has no --json form yet. Leave out --json; an agent reads lf.lock.")
+}
+
+const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resume|runs|deliveries|drain|serve|cancel|upgrade|modules|connect|credential|completion|add|install|update|remove> [--dir <project folder>] [--ephemeral] [--store <state.db|postgres://…>] [--team <uuid>]
        listen-fire example [<words>…]
        listen-fire run <movement> [--text <text>] [--dry-run] [--record <none|places|values>]
        listen-fire run --event <file.json> [--record <none|places|values>]
@@ -189,6 +249,10 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire drain [--until-idle] [--max-seconds <n>] [--kinds <kind,…>]
        listen-fire serve [--port N] [--doors-only]
        listen-fire cancel <run-id> [--reason <text>] [--fired]
+       listen-fire add <module>[@<version>] [--yes]
+       listen-fire install [--frozen]
+       listen-fire update [<module>] [--dry-run]
+       listen-fire remove <module>
        listen-fire runs [show <run-id>]
        listen-fire runs rerun <run-id> [--force]
        listen-fire deliveries [show <id> [--request]] [--subscription <id>] [--since <ISO instant | <n>h | <n>d>]
@@ -214,9 +278,13 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   run       run <movement>: one manual invocation, to the `listen to manual-[:Invocations]-> fire <movement>` listens (--text: the Invocation's Text); --event: judge the event file's arrivals against the listens on their edges and run each; --poll <movement>: poll now, once, each polled edge a listen that fires it is on, once for every listen sharing the poll; --record: what the trace records of each step, `none` (today's kinds without their data), `places` (each step's file and line) or `values` (what each step set or saw, capped); its resumes and reruns record alike
   resume    step every parked leaf of one run now; with no run, drain the due work and what is due in every parked run (a timer not yet come stays parked)
   upgrade   rewrite the movement files by the fixes that keep their meaning, and move the pin once none is left to fix by hand and no warning says a rewrite may have changed what a program does (--all: every fix offered, and the pin moved past those warnings once you have checked them; --check: print the diff, write nothing); exits 1 while the pin is held
-  runs      the runs in the state file, most recent first (as `listen-fire runs`); `runs show <run-id>`: one run, its status, error, event, writes, trace, park and attempts (--json: the whole document); `runs rerun <run-id>`: run a failed run again as its next attempt, with its own event and the movement as the project holds it now (so a fix to the movement takes effect), from the start; refused unless the run's latest attempt failed, while another listen-fire holds the run, and when the failed attempt already committed writes (they are listed; --force reruns it anyway, making them again)
+  runs      the runs in the state file, most recent first (as `listen-fire runs`); `runs show <run-id>`: one run, its status, error, event, writes, trace, park and attempts (--json: the whole document); `runs rerun <run-id>`: run a failed run again as its next attempt, with its own event and the movement as the project holds it now (so a fix to the movement takes effect), from the start; refused unless the run's latest attempt failed, while another listen-fire holds the run, when the failed attempt already committed writes (they are listed), and when it failed on a write that may have been applied (--force reruns it anyway, making them again)
   listens   one line per listen on a traversal: how each hop's filter is honoured (on arrival, or resolved by listing), what it watches and when it last resolved, and whether it is ok, failing (LISTEN_SCOPE_LIMIT, LISTEN_RESOLVE_FAILED) or paused; `listens resume <file>:<movement>`: let a paused listen fire again; `listens replay <file>:<movement> --delivery <id>` (or `--event <id>`, an Arrival Not Judged event's Event Id): read the kept delivery's request again (its module's lookups made afresh, its signature not checked again: it is listen-fire's own capture; a polled delivery's kept page is judged again, the module asked nothing) and put the arrivals the delivery brought through that listen alone, its other listens left as they are; one that ran it before runs nothing unless --force; one that still cannot judge it is reported again, as the next attempt, and exits 1
   deliveries  the deliveries the doors kept, most recent first, at most 50 (--subscription: one subscription's; --since: received at or after an instant, or <n>h or <n>d ago); `deliveries show <id>`: one, its events and runs, and whether it keeps the request it was received as (--request prints that request, which may hold personal data; kept deliveries.retainDays days); put one through a listen again: `listens replay <file>:<movement> --delivery <id>` (a failed run: listen-fire runs rerun <run-id>)
+  add       fetch a module from a registry into lf-modules/ and pin it in lf.lock; it shows what the module may reach and, on a terminal, asks first (--yes: do not ask)
+  install   fetch every module lf.lock pins into lf-modules/ and remove the others (--frozen: change nothing, and fail when lf.lock is not in the form this listen-fire writes)
+  update    move each module, or the one named, to the newest version in its range; it stops at a version that may reach a new host (--dry-run: only say what would change)
+  remove    take a module out of lf-modules/ and lf.lock
   --json    check, catalog, run, resume, runs, deliveries, cancel, modules, connect, credential list: one JSON document (docs/lf-json.md); a failure is {\"error\": …}
   drain     claim due work rows one at a time and run them (a polled edge's row is its next poll, due every interval its module declares; a cron listen's ticks are its poll, fired once however many workers drain); with --until-idle exit once none is due, with --max-seconds stop claiming after n seconds, with --kinds only rows of those kinds (resume_timer, wake_await, fire_event, poll_edge, resolve_listen, refresh_subscription, settle_race, judge_waiting, fired_run)
   serve     the inbound doors and the work queue's drain (as `listen-fire serve`)
@@ -261,8 +329,12 @@ struct Args {
     headers: Vec<String>,
     port: Option<String>,
     reason: Option<String>,
-    /// `listen-fire runs rerun --force`: rerun a failed attempt that committed writes.
+    /// `listen-fire runs rerun --force`: rerun a failed attempt that committed writes, or failed on a write that may have been applied.
     force: bool,
+    /// `listen-fire install --frozen`: change nothing, and fail when lf.lock would change.
+    frozen: bool,
+    /// `listen-fire add --yes`: do not ask before adding.
+    yes: bool,
     /// `listen-fire cancel --fired`: the runs it fired, and theirs, too.
     fired: bool,
     subscription: Option<String>,
@@ -317,6 +389,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         port: None,
         reason: None,
         force: false,
+        frozen: false,
+        yes: false,
         fired: false,
         subscription: None,
         since: None,
@@ -364,6 +438,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--port" => args.port = Some(value("--port")?),
             "--reason" => args.reason = Some(value("--reason")?),
             "--force" => args.force = true,
+            "--frozen" => args.frozen = true,
+            "--yes" => args.yes = true,
             "--fired" => args.fired = true,
             "--subscription" => args.subscription = Some(value("--subscription")?),
             "--since" => args.since = Some(value("--since")?),
@@ -416,6 +492,16 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             positional if args.command.is_none() => args.command = Some(positional.to_string()),
             positional => args.rest.push(positional.to_string()),
         }
+    }
+    // Each of these belongs to one command; to any other it is as unknown as it was before.
+    for (flag, given, owner) in [("--frozen", args.frozen, "install"), ("--yes", args.yes, "add")] {
+        if given && args.command.as_deref() != Some(owner) {
+            return Err(format!("unknown option \"{flag}\""));
+        }
+    }
+    // Only `update` and the commands that fire a program have a dry run; `remove` must not delete when asked for one.
+    if args.dry_run && matches!(args.command.as_deref(), Some("add" | "install" | "remove")) {
+        return Err("unknown option \"--dry-run\"".to_string());
     }
     Ok(args)
 }
@@ -662,6 +748,59 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             session.pool = pool;
             drain::drain(&session, &drain::DrainOptions { until_idle: args.until_idle, max_seconds: args.max_seconds }, &mut out).await
         }
+        #[cfg(not(feature = "registry"))]
+        "add" | "install" | "update" => Err(install_cmd::NOT_BUILT.to_string()),
+        #[cfg(feature = "registry")]
+        "add" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("add")),
+            [asked] => {
+                let mut prompter = prompt::Prompter::terminal();
+                let project = load()?;
+                install_cmd::add(&project, install_cmd::Adding { asked, yes: args.yes, prompter: &mut prompter, out: &mut out }).await
+            }
+            _ => {
+                eprintln!("usage: listen-fire add <module>[@<version>] [--yes]");
+                Ok(2)
+            }
+        },
+        #[cfg(feature = "registry")]
+        "update" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("update")),
+            [] | [_] => {
+                let project = load()?;
+                let _modules = (!args.dry_run).then(|| installed::lock_modules(&project.root));
+                install_cmd::update(&project, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, out: &mut out }).await
+            }
+            _ => {
+                eprintln!("usage: listen-fire update [<module>] [--dry-run]");
+                Ok(2)
+            }
+        },
+        "remove" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("remove")),
+            [name] => {
+                let project = load()?;
+                let _modules = installed::lock_modules(&project.root);
+                installed::remove_command(&project, installed::Removing { name, out: &mut out })
+            }
+            _ => {
+                eprintln!("usage: listen-fire remove <module>");
+                Ok(2)
+            }
+        },
+        #[cfg(feature = "registry")]
+        "install" => match args.rest.as_slice() {
+            _ if args.json => Err(no_json_form("install")),
+            [] => {
+                let project = load()?;
+                let _modules = installed::lock_modules(&project.root);
+                install_cmd::install(&project, install_cmd::Installing { frozen: args.frozen, out: &mut out }).await
+            }
+            _ => {
+                eprintln!("usage: listen-fire install [--frozen]");
+                Ok(2)
+            }
+        },
         #[cfg(not(feature = "serve"))]
         "serve" => Err(listener::NOT_BUILT.to_string()),
         #[cfg(feature = "serve")]
@@ -818,4 +957,41 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         || args.contract_judge
         || args.contract_files;
     if asked { Err(listener::NOT_BUILT.to_string()) } else { Ok(None) }
+}
+
+#[cfg(test)]
+mod arg_tests {
+    use super::parse_args;
+
+    fn parse(words: &[&str]) -> Result<(), String> {
+        parse_args(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()).map(|_| ())
+    }
+
+    #[test]
+    fn frozen_and_yes_belong_to_one_command_each() {
+        assert!(parse(&["install", "--frozen"]).is_ok());
+        assert!(parse(&["--frozen", "install"]).is_ok());
+        assert!(parse(&["add", "@lf/airtable", "--yes"]).is_ok());
+        for words in [&["check", "--frozen"][..], &["add", "x", "--frozen"], &["install", "--yes"], &["run", "m", "--yes"], &["--yes"]] {
+            assert_eq!(parse(words).unwrap_err().split('"').nth(1), Some(if words.contains(&"--yes") { "--yes" } else { "--frozen" }), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn to_and_dry_run_belong_to_modules_publish_alone() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cases: [(&[&str], &str); 6] = [
+            (&["modules", "show", "@lf/airtable", "--dry-run"], "--dry-run"),
+            (&["modules", "test", "@lf/airtable", "--to", "ghcr.io/acme/crm"], "--to"),
+            (&["connect", "@lf/airtable", "--dry-run"], "--dry-run"),
+            (&["connect", "@lf/airtable", "--to", "ghcr.io/acme/crm"], "--to"),
+            (&["credential", "list", "--dry-run"], "--dry-run"),
+            (&["credential", "list", "--to", "ghcr.io/acme/crm"], "--to"),
+        ];
+        for (words, flag) in cases {
+            let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            let answered = runtime.block_on(crate::credential_cmd::dispatch(&argv));
+            assert_eq!(answered, Some(Err(format!("unknown option \"{flag}\""))), "{words:?}");
+        }
+    }
 }

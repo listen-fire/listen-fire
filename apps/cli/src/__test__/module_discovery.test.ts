@@ -195,8 +195,10 @@ test('listen-fire connect --yes that lacks an answer fails at once naming the fl
 
   const server = lfSync(dir, 'connect', '@acme/hubspot', '--yes');
   assert.equal(server.code, 1, server.out);
+  assert.match(server.out, /@acme\/hubspot is not installed here and is not one of this release's modules/);
+  assert.match(server.out, /listen-fire add <its registry address>/);
   assert.match(server.out, /needs `--url <server url>`/);
-  assert.doesNotMatch(server.out, /installed/);
+  assert.doesNotMatch(server.out, /^installed /m);
   assert.deepEqual(installed(dir), ['gmail']);
 });
 

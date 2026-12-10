@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.1 - 2026-12-08
+
+- `ModuleError::write_not_applied` and `ModuleError::write_may_have_applied` answer the protocol's two kinds of failed write, so a host can tell a person whether running again is safe.
+
 ## 0.15.0 - 2026-11-13
 
 - `Ctx::invalidate_plugin_answers(plugin, args)` tells the host that started the module (`LF_HOST_URL`) that a pure plugin's kept answers changed (adapter protocol 2.10, `plugins.invalidate`): the one for `args`, or every answer of `plugin` without them. A host before 2.10, or none, has nothing to forget.

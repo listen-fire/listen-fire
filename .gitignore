@@ -67,3 +67,5 @@ packages/*/dist/
 modules/*/dist/
 package.json.unpacked
 /site/
+test-modules/*/dist/
+kit-report.json

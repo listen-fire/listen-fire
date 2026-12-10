@@ -2,23 +2,56 @@
   "name": "@listen-fire/airtable",
   "license": "Apache-2.0",
   "version": "0.14.0",
-  "description": "Airtable (bases, tables, records, attachments) as a module: read, written, and MAC-signed webhooks that pull their payloads. Loaded in process by the platform, served by serve-module everywhere else.",
+  "description": "Airtable (bases, tables, records, attachments) as a module: read, written, and MAC-signed webhooks that pull their payloads. Loaded in process by the platform, run by listen-fire as the WebAssembly component it ships (dist/airtable.wasm, which an embedder's Node loads too), and served by serve-module for a project that names it as a module.",
   "engines": {
-    "node": ">=22.23.4 <23"
+    "node": ">=24.20.0 <25"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
     "test": "jest --config jest.config.cjs",
+    "build:component": "lf-build-component",
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore ."
   },
   "main": "index.ts",
   "types": "index.ts",
   "type": "commonjs",
+  "lf": {
+    "name": "@lf/airtable",
+    "component": "dist/airtable.wasm",
+    "reaches": [
+      "api.airtable.com"
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "",
+          ""
+        ],
+        "declared": "airtable"
+      },
+      "oauth": {
+        "authorizePath": "/oauth/authorize",
+        "tokenPath": "/oauth/token",
+        "clientId": "lf-airtable-app",
+        "clientSecret": "lf-airtable-secret"
+      },
+      "connectWith": "{ base: \"Pipeline Tracker\" }",
+      "slowDown": {
+        "status": 429,
+        "body": "{\"errors\":[{\"error\":\"RATE_LIMIT_REACHED\"}]}",
+        "waitSeconds": 30
+      }
+    }
+  },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
     "lru-cache": "10.4.3",
-    "zod": "4.1.12"
+    "zod": "4.6.7"
   },
   "peerDependencies": {
     "@listen-fire/engine": ">=0.13.0 <1.0.0",
@@ -28,13 +61,12 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/fake-channels": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
-    "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
-    "module-kit": "workspace:@listen-fire/module-kit@*",
-    "movement-engine": "workspace:@listen-fire/engine@*",
-    "movement-lang": "workspace:@listen-fire/movement-lang@*",
+    "componentize-qjs": "0.6.1",
+    "esbuild": "0.27.4",
     "typescript": "5.5.4"
   },
   "repository": {

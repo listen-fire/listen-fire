@@ -1,0 +1,470 @@
+//! What the kit found, as text for the author and as `kit-report.json`.
+
+use crate::json::Js;
+use crate::obj;
+
+use super::coverage::{Count, Coverage};
+use super::passes::Pass;
+
+pub struct Report {
+    pub module: String,
+    /// Where `kit-report.json` is written.
+    pub written_to: String,
+    pub rests_on: RestsOn,
+    pub coverage: Coverage,
+    /// `None` when there was nothing to check the messages against.
+    pub messages: Option<Messages>,
+    pub passes: Vec<PassReport>,
+}
+
+/// What vouches for the fake.
+pub enum RestsOn {
+    /// The vendor's description, and shapes recorded from the real system when there are any, which check that the description is itself true.
+    Description { url: String, file_name: String, sha256: String, shapes: Option<Recorded> },
+    /// The answers of the real system, recorded once by `--live`.
+    Shapes(Recorded),
+    Documentation,
+}
+
+/// The shapes `--live` recorded: their file and when.
+pub struct Recorded {
+    pub file: String,
+    pub recorded_at: String,
+}
+
+impl Recorded {
+    fn text(&self) -> String {
+        format!("shapes recorded from the real system ({}, recorded {})", self.file, self.recorded_at.get(..10).unwrap_or(&self.recorded_at))
+    }
+
+    fn to_json(&self) -> Js {
+        Js::Obj(obj! { "file" => Js::str(&self.file), "recordedAt" => Js::str(&self.recorded_at) })
+    }
+}
+
+pub struct Messages {
+    /// Each request and each answer held against the vendor's description.
+    pub checked: usize,
+    pub failures: Vec<MessageFailure>,
+    pub could_not_check: Vec<Unchecked>,
+    /// Why the vendor's description could not be loaded; the messages then went unchecked, which fails the kit.
+    pub error: Option<String>,
+}
+
+impl Messages {
+    /// These and the messages checked against something else, as one count.
+    pub fn and(mut self, other: Option<Messages>) -> Messages {
+        if let Some(other) = other {
+            self.checked += other.checked;
+            self.failures.extend(other.failures);
+            self.could_not_check.extend(other.could_not_check);
+            self.error = self.error.or(other.error);
+        }
+        self
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MessageFailure {
+    /// `GET /things answer`
+    pub message: String,
+    pub says: String,
+}
+
+pub struct Unchecked {
+    pub what: String,
+    pub at: String,
+}
+
+pub struct PassReport {
+    pub pass: Pass,
+    pub programs: Vec<ProgramReport>,
+}
+
+pub struct ProgramReport {
+    pub program: String,
+    /// `None` when there is no run to name: skipped, could not be read back (a failure), or stopped before it started.
+    pub run_id: Option<String>,
+    /// Not run in this pass, with a note that says why; not judged.
+    pub skipped: bool,
+    pub failures: Vec<String>,
+    pub note: Option<String>,
+}
+
+/// The longest label, "fails every time on writes", and two spaces.
+const LABEL_WIDTH: usize = 28;
+
+const NONE_RAN: &str = "none of its programs ran";
+
+impl PassReport {
+    /// Programs it had, none of which ran: nothing in it was judged, which the kit counts as a failure.
+    fn none_ran(&self) -> bool {
+        !self.programs.is_empty() && self.programs.iter().all(|p| p.skipped)
+    }
+
+    /// `pass (what the programs noted)`, `<k> of <n> programs pass`, or `not run` when every program was skipped.
+    fn summary(&self) -> String {
+        let ran: Vec<&ProgramReport> = self.programs.iter().filter(|p| !p.skipped).collect();
+        let passed = ran.iter().filter(|p| p.failures.is_empty()).count();
+        if self.programs.is_empty() {
+            return "not run: it has no program to run".into();
+        }
+        if ran.is_empty() {
+            return "not run".into();
+        }
+        if passed < ran.len() {
+            return format!("{passed} of {} programs pass", ran.len());
+        }
+        let mut notes: Vec<&str> = Vec::new();
+        for note in ran.iter().filter_map(|p| p.note.as_deref()) {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+        if notes.is_empty() { "pass".into() } else { format!("pass ({})", notes.join("; ")) }
+    }
+}
+
+fn count(count: &Count) -> Js {
+    Js::Obj(obj! { "done" => Js::Num(count.done.into()), "of" => Js::Num(count.of.into()) })
+}
+
+fn text_or_null(text: Option<&String>) -> Js {
+    text.map_or(Js::Null, Js::str)
+}
+
+impl Report {
+    pub fn failure_count(&self) -> usize {
+        let messages = self.messages.as_ref().map_or(0, |m| m.failures.len() + usize::from(m.error.is_some()));
+        let none_ran = self.passes.iter().filter(|p| p.none_ran()).count();
+        self.coverage.failures.len() + messages + none_ran + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
+    }
+
+    pub fn ok(&self) -> bool {
+        self.failure_count() == 0
+    }
+
+    pub fn to_text(&self) -> String {
+        let line = |label: &str, value: &str| format!("{label:<LABEL_WIDTH$}{value}\n");
+        let mut out = format!("{} tested by listen-fire {}\n\n", self.module, env!("CARGO_PKG_VERSION"));
+        let rests_on = match &self.rests_on {
+            RestsOn::Description { file_name, sha256, shapes, .. } => {
+                let description = format!("the vendor's description ({file_name}, sha256 {})", &sha256[..sha256.len().min(12)]);
+                match shapes {
+                    Some(shapes) => format!("{description}, and {}", shapes.text()),
+                    None => description,
+                }
+            }
+            RestsOn::Shapes(shapes) => shapes.text(),
+            RestsOn::Documentation => "documentation only: nothing a program can check, so the review must check each field against the vendor's pages".into(),
+        };
+        out.push_str(&line("the fake rests on", &rests_on));
+        let c = &self.coverage;
+        out.push_str(&line("covered", &format!("{} of {} collections, {} of {} links, {} of {} creates", c.collections.done, c.collections.of, c.links.done, c.links.of, c.writes.done, c.writes.of)));
+        for failure in &c.failures {
+            out.push_str(&format!("  FAIL  {failure}\n"));
+        }
+        match &self.messages {
+            None => out.push_str(&line("messages", "not checked: there is no description of the vendor to check them against")),
+            Some(messages) => {
+                let against = match &self.rests_on {
+                    RestsOn::Shapes(_) => "the shapes recorded from the real system",
+                    RestsOn::Description { shapes: Some(_), .. } => "the vendor's description and the shapes recorded from the real system",
+                    RestsOn::Description { shapes: None, .. } | RestsOn::Documentation => "the vendor's description",
+                };
+                match &messages.error {
+                    Some(error) => {
+                        out.push_str(&line("messages", "not checked"));
+                        out.push_str(&format!("  FAIL  {error}\n"));
+                    }
+                    None => out.push_str(&line("messages", &format!("{} checked against {against}", messages.checked))),
+                }
+                for failure in &messages.failures {
+                    out.push_str(&format!("  FAIL  {}: {}\n", failure.message, failure.says));
+                }
+                let mut places: Vec<(&str, usize)> = Vec::new();
+                for unchecked in &messages.could_not_check {
+                    match places.iter_mut().find(|(what, _)| *what == unchecked.what) {
+                        Some((_, n)) => *n += 1,
+                        None => places.push((&unchecked.what, 1)),
+                    }
+                }
+                for (what, n) in places {
+                    out.push_str(&format!("  could not check {what} ({n} {})\n", if n == 1 { "place" } else { "places" }));
+                }
+            }
+        }
+        for pass in &self.passes {
+            out.push_str(&line(pass.pass.label(), &pass.summary()));
+            if pass.none_ran() {
+                out.push_str(&format!("  FAIL  {NONE_RAN}\n"));
+            }
+            for program in &pass.programs {
+                for failure in &program.failures {
+                    out.push_str(&format!("  FAIL  {}: {failure}\n", program.program));
+                }
+            }
+            for program in pass.programs.iter().filter(|p| p.skipped) {
+                out.push_str(&format!("  {} {}\n", program.program, program.note.as_deref().unwrap_or("did not run")));
+            }
+        }
+        let failures = match self.failure_count() {
+            0 => "no failures".to_string(),
+            1 => "1 failure".to_string(),
+            n => format!("{n} failures"),
+        };
+        out.push_str(&format!("\n{failures}. Report written to {}\n", self.written_to));
+        out
+    }
+
+    pub fn to_json(&self) -> Js {
+        let c = &self.coverage;
+        let passes = self
+            .passes
+            .iter()
+            .map(|pass| {
+                let programs = pass
+                    .programs
+                    .iter()
+                    .map(|p| {
+                        Js::Obj(obj! {
+                            "program" => Js::str(&p.program),
+                            "runId" => text_or_null(p.run_id.as_ref()),
+                            "ok" => if p.skipped { Js::Null } else { Js::Bool(p.failures.is_empty()) },
+                            "failures" => Js::strings(&p.failures),
+                            "note" => text_or_null(p.note.as_ref()),
+                        })
+                    })
+                    .collect();
+                let failures: Vec<String> = if pass.none_ran() { vec![NONE_RAN.to_string()] } else { Vec::new() };
+                Js::Obj(obj! { "pass" => Js::str(pass.pass.json_name()), "programs" => Js::Arr(programs), "failures" => Js::strings(&failures) })
+            })
+            .collect();
+        Js::Obj(obj! {
+            "module" => Js::str(&self.module),
+            "listenFire" => Js::str(env!("CARGO_PKG_VERSION")),
+            "ok" => Js::Bool(self.ok()),
+            "failureCount" => Js::Num(self.failure_count().into()),
+            "restsOn" => match &self.rests_on {
+                RestsOn::Description { url, sha256, shapes, .. } => Js::Obj(obj! { "source" => Js::str("description"), "url" => Js::str(url), "sha256" => Js::str(sha256), "shapes" => shapes.as_ref().map_or(Js::Null, Recorded::to_json) }),
+                RestsOn::Shapes(shapes) => Js::Obj(obj! { "source" => Js::str("shapes"), "file" => Js::str(&shapes.file), "recordedAt" => Js::str(&shapes.recorded_at) }),
+                RestsOn::Documentation => Js::Obj(obj! { "source" => Js::str("documentation") }),
+            },
+            "coverage" => Js::Obj(obj! {
+                "collections" => count(&c.collections),
+                "links" => count(&c.links),
+                "writes" => count(&c.writes),
+                "secondPage" => Js::Bool(c.second_page),
+                "failures" => Js::strings(&c.failures),
+            }),
+            "messages" => self.messages.as_ref().map_or(Js::Null, |m| {
+                Js::Obj(obj! {
+                    "checked" => Js::Num(m.checked.into()),
+                    "failures" => Js::Arr(m.failures.iter().map(|f| Js::Obj(obj! { "message" => Js::str(&f.message), "says" => Js::str(&f.says) })).collect()),
+                    "couldNotCheck" => Js::Arr(m.could_not_check.iter().map(|u| Js::Obj(obj! { "what" => Js::str(&u.what), "where" => Js::str(&u.at) })).collect()),
+                    "error" => text_or_null(m.error.as_ref()),
+                })
+            }),
+            "passes" => Js::Arr(passes),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(coverage_failures: Vec<String>, program_failures: Vec<String>) -> Report {
+        Report {
+            module: "@lf/kit-fixture".into(),
+            written_to: "test-modules/kit-fixture/kit-report.json".into(),
+            rests_on: RestsOn::Description { url: "https://kit-fixture.invalid/openapi.yaml".into(), file_name: "openapi.yaml".into(), sha256: "6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f".into(), shapes: None },
+            messages: Some(Messages {
+                checked: 4,
+                failures: vec![],
+                could_not_check: vec![Unchecked { what: "pattern".into(), at: "#/components/schemas/A".into() }, Unchecked { what: "pattern".into(), at: "#/components/schemas/B".into() }],
+                error: None,
+            }),
+            coverage: Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: false, failures: coverage_failures },
+            passes: vec![PassReport {
+                pass: Pass::Clean,
+                programs: vec![
+                    ProgramReport { program: "kit_reads".into(), run_id: Some("r1".into()), skipped: false, failures: vec![], note: None },
+                    ProgramReport { program: "create_thing".into(), run_id: Some("r2".into()), skipped: false, failures: program_failures, note: None },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn the_text_has_one_line_per_section_and_the_failure_count() {
+        let text = report(vec!["no list needed a second page: seed more records than one page holds, or have the fake give small pages".into()], vec!["the run says it wrote, but no write reached the vendor".into()]).to_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[2..].to_vec(),
+            vec![
+                "the fake rests on           the vendor's description (openapi.yaml, sha256 6150b9751ebd)",
+                "covered                     2 of 2 collections, 1 of 1 links, 1 of 1 creates",
+                "  FAIL  no list needed a second page: seed more records than one page holds, or have the fake give small pages",
+                "messages                    4 checked against the vendor's description",
+                "  could not check pattern (2 places)",
+                "clean run                   1 of 2 programs pass",
+                "  FAIL  create_thing: the run says it wrote, but no write reached the vendor",
+                "",
+                "2 failures. Report written to test-modules/kit-fixture/kit-report.json",
+            ]
+        );
+        let clean = report(vec![], vec![]).to_text();
+        assert!(clean.contains("\nclean run                   pass\n"), "{clean}");
+        assert!(clean.ends_with("\nno failures. Report written to test-modules/kit-fixture/kit-report.json\n"), "{clean}");
+    }
+
+    #[test]
+    fn a_trouble_pass_shows_what_its_programs_noted_and_which_were_skipped() {
+        let program = |name: &str, run_id: Option<&str>, failures: Vec<String>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none() && failures.is_empty(), failures, note: note.map(str::to_string) };
+        let mut text = report(vec![], vec![]);
+        text.passes = vec![
+            PassReport { pass: Pass::SlowDown, programs: vec![program("kit_reads", Some("r1"), vec![], Some("waited 1.0 s, as asked")), program("create_thing", Some("r2"), vec![], Some("waited 1.0 s, as asked"))] },
+            PassReport { pass: Pass::FailsEveryTimeWrites, programs: vec![program("create_thing", None, vec![], Some("skipped: its clean run failed"))] },
+            PassReport { pass: Pass::NotSignedIn, programs: vec![program("kit_reads", None, vec!["listen-fire run kit_reads printed no JSON".into()], None), program("create_thing", Some("r3"), vec![], Some("1 try"))] },
+        ];
+        let text = text.to_text();
+        assert!(
+            text.contains(concat!(
+                "slow down                   pass (waited 1.0 s, as asked)\n",
+                "fails every time on writes  not run\n",
+                "  FAIL  none of its programs ran\n",
+                "  create_thing skipped: its clean run failed\n",
+                "not signed in               1 of 2 programs pass\n",
+                "  FAIL  kit_reads: listen-fire run kit_reads printed no JSON\n",
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn message_failures_count_and_a_description_that_did_not_load_fails() {
+        let mut failing = report(vec![], vec![]);
+        failing.messages = Some(Messages {
+            checked: 2,
+            failures: vec![MessageFailure { message: "GET /things answer".into(), says: "data.0.x is not in the vendor's description".into() }],
+            could_not_check: vec![],
+            error: None,
+        });
+        let text = failing.to_text();
+        assert!(text.contains("\n  FAIL  GET /things answer: data.0.x is not in the vendor's description\n"), "{text}");
+        assert_eq!(failing.failure_count(), 1);
+        assert_eq!(
+            failing.to_json().get("messages").map(Js::to_json).as_deref(),
+            Some(r#"{"checked":2,"failures":[{"message":"GET /things answer","says":"data.0.x is not in the vendor's description"}],"couldNotCheck":[],"error":null}"#)
+        );
+
+        let mut unloaded = report(vec![], vec![]);
+        unloaded.messages = Some(Messages { checked: 0, failures: vec![], could_not_check: vec![], error: Some("could not fetch the vendor's description from x: y".into()) });
+        let text = unloaded.to_text();
+        assert!(text.contains("\nmessages                    not checked\n  FAIL  could not fetch the vendor's description from x: y\n"), "{text}");
+        assert!(!unloaded.ok());
+
+        let mut documented = report(vec![], vec![]);
+        documented.rests_on = RestsOn::Documentation;
+        documented.messages = None;
+        let text = documented.to_text();
+        assert!(text.contains("the fake rests on           documentation only: nothing a program can check, so the review must check each field against the vendor's pages\n"), "{text}");
+        assert!(documented.ok());
+        assert_eq!(documented.to_json().get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"documentation"}"#));
+        assert_eq!(documented.to_json().get("messages"), Some(&Js::Null));
+    }
+
+    #[test]
+    fn a_fake_resting_on_recorded_shapes_says_so() {
+        let mut shaped = report(vec![], vec![]);
+        shaped.rests_on = RestsOn::Shapes(recorded());
+        shaped.messages = Some(Messages { checked: 3, failures: vec![], could_not_check: vec![Unchecked { what: "an answer no recorded shape covers".into(), at: "GET /x".into() }], error: None });
+        let text = shaped.to_text();
+        assert!(text.contains("the fake rests on           shapes recorded from the real system (kit-shapes.json, recorded 2026-12-09)\n"), "{text}");
+        assert!(text.contains("messages                    3 checked against the shapes recorded from the real system\n  could not check an answer no recorded shape covers (1 place)\n"), "{text}");
+        assert_eq!(shaped.to_json().get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"shapes","file":"kit-shapes.json","recordedAt":"2026-12-09T10:00:00Z"}"#));
+    }
+
+    fn recorded() -> Recorded {
+        Recorded { file: "kit-shapes.json".into(), recorded_at: "2026-12-09T10:00:00Z".into() }
+    }
+
+    #[test]
+    fn a_fake_resting_on_a_description_and_recorded_shapes_names_the_description_first() {
+        let mut both = report(vec![], vec![]);
+        let RestsOn::Description { shapes, .. } = &mut both.rests_on else { panic!("a description") };
+        *shapes = Some(recorded());
+        let text = both.to_text();
+        assert!(text.contains("the fake rests on           the vendor's description (openapi.yaml, sha256 6150b9751ebd), and shapes recorded from the real system (kit-shapes.json, recorded 2026-12-09)\n"), "{text}");
+        assert!(text.contains("messages                    4 checked against the vendor's description and the shapes recorded from the real system\n"), "{text}");
+        assert_eq!(
+            both.to_json().get("restsOn").and_then(|r| r.get("shapes")).map(Js::to_json).as_deref(),
+            Some(r#"{"file":"kit-shapes.json","recordedAt":"2026-12-09T10:00:00Z"}"#)
+        );
+    }
+
+    #[test]
+    fn shape_failures_show_beside_a_description_that_could_not_be_loaded() {
+        let unloaded = Messages { checked: 0, failures: vec![], could_not_check: vec![], error: Some("the vendor's description changed".into()) };
+        let shapes = Messages { checked: 2, failures: vec![MessageFailure { message: "GET /things answer".into(), says: "data.0.x is not in the answers recorded from the real system".into() }], could_not_check: vec![], error: None };
+        let mut both = report(vec![], vec![]);
+        both.messages = Some(unloaded.and(Some(shapes)));
+        let text = both.to_text();
+        assert!(text.contains("messages                    not checked\n  FAIL  the vendor's description changed\n  FAIL  GET /things answer: data.0.x is not in the answers recorded from the real system\n"), "{text}");
+        assert_eq!(both.failure_count(), 2);
+    }
+
+    #[test]
+    fn the_json_has_the_documented_members() {
+        let json = report(vec!["x".into()], vec![]).to_json();
+        let Js::Obj(members) = &json else { panic!("an object") };
+        assert_eq!(members.keys().map(String::as_str).collect::<Vec<_>>(), vec!["module", "listenFire", "ok", "failureCount", "restsOn", "coverage", "messages", "passes"]);
+        assert_eq!(json.get("listenFire").and_then(Js::as_str), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(json.get("ok"), Some(&Js::Bool(false)));
+        assert_eq!(json.get("failureCount").map(Js::to_json).as_deref(), Some("1"));
+        assert_eq!(json.get("restsOn").map(Js::to_json).as_deref(), Some(r#"{"source":"description","url":"https://kit-fixture.invalid/openapi.yaml","sha256":"6150b9751ebd3c4eb49cb9b416673edcac01bfa66f53afdeaf1e844831b72d2f","shapes":null}"#));
+        let coverage = json.get("coverage").unwrap();
+        assert_eq!(coverage.to_json(), r#"{"collections":{"done":2,"of":2},"links":{"done":1,"of":1},"writes":{"done":1,"of":1},"secondPage":false,"failures":["x"]}"#);
+        let program = &json.get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap()[1];
+        assert_eq!(program.to_json(), r#"{"program":"create_thing","runId":"r2","ok":true,"failures":[],"note":null}"#);
+    }
+
+    #[test]
+    fn a_pass_none_of_whose_programs_ran_is_a_failure_and_a_pass_with_no_programs_is_not() {
+        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()) };
+        let mut report = report(vec![], vec![]);
+        report.passes.push(PassReport { pass: Pass::ServerErrorWrites, programs: vec![skipped] });
+        report.passes.push(PassReport { pass: Pass::LostAnswerWrites, programs: vec![] });
+        assert_eq!(report.failure_count(), 1);
+        let text = report.to_text();
+        assert!(text.contains("server error on writes      not run\n  FAIL  none of its programs ran\n  create_thing skipped: its clean run failed\n"), "{text}");
+        assert!(text.contains("lost answer on writes       not run: it has no program to run\n"), "{text}");
+        assert!(text.ends_with("1 failure. Report written to test-modules/kit-fixture/kit-report.json\n"), "{text}");
+    }
+
+    #[test]
+    fn a_pass_none_of_whose_programs_ran_names_that_failure_in_the_json_too() {
+        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()) };
+        let mut report = report(vec![], vec![]);
+        report.passes.push(PassReport { pass: Pass::ServerErrorWrites, programs: vec![skipped] });
+        let json = report.to_json();
+        let passes = json.get("passes").and_then(Js::as_array).unwrap();
+        assert_eq!(passes[0].get("failures"), Some(&Js::Arr(vec![])));
+        assert_eq!(passes[1].get("failures"), Some(&Js::strings(&["none of its programs ran".to_string()])));
+        assert_eq!(json.get("failureCount"), Some(&Js::Num(1.into())));
+    }
+
+    #[test]
+    fn a_skipped_program_was_not_judged_so_its_ok_is_null_and_it_does_not_count_as_passing() {
+        let program = |name: &str, run_id: Option<&str>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none(), failures: vec![], note: note.map(str::to_string) };
+        let mut report = report(vec![], vec![]);
+        report.passes = vec![PassReport { pass: Pass::SlowDown, programs: vec![program("kit_reads", Some("r1"), None), program("create_thing", None, Some("skipped: its clean run failed"))] }];
+        let programs = report.to_json().get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap().to_vec();
+        assert_eq!(programs[0].get("ok"), Some(&Js::Bool(true)));
+        assert_eq!(programs[1].get("ok"), Some(&Js::Null));
+        let text = report.to_text();
+        assert!(text.contains("slow down                   pass\n  create_thing skipped: its clean run failed\n"), "{text}");
+        assert!(!text.contains("programs pass"), "{text}");
+    }
+}

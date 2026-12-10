@@ -90,6 +90,34 @@ export interface EarlierFileSource {
   handle: string;
 }
 
+/** How a document-store file is spelled where a source names an OWNER TYPE —
+ *  a module's wire, and runs parked before descriptors named their store
+ *  directly. Not an adapter. */
+export const DOCUMENT_STORE_OWNER = 'document-store';
+
+/**
+ * A file's source as a module's wire spells it: the owner TYPE and its
+ * handle (`DOCUMENT_STORE_OWNER` for the document store). This side's
+ * credential and construction args never cross. Undefined for a source that
+ * spells no owner.
+ */
+export function wireFileSource(source: FileSource | EarlierFileSource): EarlierFileSource | undefined {
+  if ('store' in source) return typeof source.objectUri === 'string' ? { ownerAdapterType: DOCUMENT_STORE_OWNER, handle: source.objectUri } : undefined;
+  if (typeof source.handle !== 'string') return undefined;
+  if ('ownerAdapterType' in source) {
+    return typeof source.ownerAdapterType === 'string' ? { ownerAdapterType: source.ownerAdapterType, handle: source.handle } : undefined;
+  }
+  return typeof source.adapterType === 'string' ? { ownerAdapterType: source.adapterType, handle: source.handle } : undefined;
+}
+
+/** A descriptor in a module's wire spelling: its metadata, its url, its
+ *  owner type and handle — no credential. */
+export function wireFileRef(ref: FileRef): FileRef {
+  const { source, ...rest } = ref;
+  const onWire = source !== undefined ? wireFileSource(source) : undefined;
+  return { ...rest, ...(onWire !== undefined ? { source: onWire } : {}) };
+}
+
 /**
  * A file the engine holds: a descriptor the engine itself marked at a typed
  * entry point. Only `fileValue` makes one; a copy (`{ ...file }`) is a plain

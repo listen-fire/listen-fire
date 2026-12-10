@@ -7,6 +7,7 @@ on:
     paths:
       - "packages/**"
       - "modules/**"
+      - "test-modules/**"
       - "apps/cli/**"
       - "crates/**"
       - "scripts/**"
@@ -19,6 +20,7 @@ on:
     paths:
       - "packages/**"
       - "modules/**"
+      - "test-modules/**"
       - "apps/cli/**"
       - "crates/**"
       - "scripts/**"
@@ -31,7 +33,7 @@ permissions:
 
 jobs:
   language:
-    timeout-minutes: 25
+    timeout-minutes: 40
     runs-on: ubuntu-latest
 
     steps:
@@ -41,7 +43,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.23.4
+          node-version: 24.23.0
           cache: "pnpm"
       - run: corepack pnpm install --frozen-lockfile
       - run: rustup show active-toolchain || rustup toolchain install
@@ -63,6 +65,24 @@ jobs:
         run: corepack pnpm --filter @listen-fire/engine test
       - name: Handbook tests
         run: corepack pnpm --filter @listen-fire/handbook test
+      # Building it is the proof that nothing Airtable loads needs Node; its
+      # bytes differ a little from build to build, so they are never compared.
+      - name: Airtable's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/airtable build:component
+      - name: Pipedrive's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/pipedrive build:component
+      # The module test kit, run on its own fixture: the real command, no network.
+      # The fixture's fake and the served module run from TypeScript sources (tsx),
+      # so the workspace install above is all they need. The description's cache is
+      # seeded with the fixture's file, which the command would otherwise fetch.
+      - name: Module test kit
+        run: |
+          cargo build --locked -p listen-fire
+          cache="$RUNNER_TEMP/lf-cache"; mkdir -p "$cache/descriptions"
+          spec=test-modules/kit-fixture/openapi.yaml
+          cp "$spec" "$cache/descriptions/$(sha256sum "$spec" | cut -d' ' -f1)"
+          LF_CACHE_DIR="$cache" LF_MODULES_DIR="$PWD/test-modules" LF_SERVE_MODULE="$PWD/packages/module-kit/bin/serve-module.cjs" \
+            target/debug/listen-fire modules test @lf/kit-fixture
       - name: module-kit tests
         run: corepack pnpm --filter @listen-fire/module-kit test
       - name: gmail tests

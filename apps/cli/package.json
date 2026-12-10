@@ -3,24 +3,26 @@
   "private": true,
   "license": "Apache-2.0",
   "version": "0.0.1",
-  "description": "Test harness for the `listen-fire` binary (crates/lf): drives the built binary against the example project. Contains no listen-fire runtime.",
+  "description": "Test harness for the `listen-fire` binary (crates/lf): drives the built binary against the example project, and drives the embedded host against what the binary installed. Contains no listen-fire runtime of its own.",
   "engines": {
-    "node": ">=22.23.4 <23"
+    "node": ">=24.20.0 <25"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "node --conditions=movement-engine-internals --test --require tsx/cjs --require ./src/__test__/fakes_no_keep_alive.ts src/__test__/*.test.ts",
+    "test:proof": "node --conditions=movement-engine-internals --test --test-concurrency=1 --require tsx/cjs --require ./src/__test__/fakes_no_keep_alive.ts src/__test__/proof/*.test.ts",
     "test:postgres": "node --conditions=movement-engine-internals --test --require tsx/cjs --require ./src/__test__/fakes_no_keep_alive.ts src/__test__/integration/*.test.ts"
   },
   "type": "commonjs",
   "dependencies": {
     "@listen-fire/fake-channels": "workspace:^",
+    "embed": "workspace:@listen-fire/embed@*",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "tsx": "4.21.0",
     "yaml": "2.5.0",
-    "zod": "4.1.12"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.19.15",

@@ -1,0 +1,803 @@
+//! The module test kit: `listen-fire modules test <module folder>` runs a module against
+//! its own fake vendor server and checks what it said and what it was told.
+
+pub mod compare;
+pub mod coverage;
+pub mod description;
+pub mod fake;
+pub mod facts;
+pub mod given;
+pub mod passes;
+pub mod paths;
+pub mod programs;
+pub mod proxy;
+pub mod report;
+pub mod schema;
+pub mod shapes;
+pub mod tool;
+
+use std::time::Duration;
+
+use compare::NoRun;
+use coverage::{CleanRun, Coverage, ProgramRun};
+use fake::start_fake;
+use facts::Facts;
+use programs::{ConnectLine, ReadPlan};
+use passes::{Observed, Pass, TROUBLE_PASSES};
+use proxy::{Classify, Proxy, Trouble, Upstream};
+use report::{Messages, PassReport, ProgramReport, Recorded, Report, RestsOn};
+use shapes::Shapes;
+use tool::{LiveSetup, Setup, Tool};
+
+use crate::json::Js;
+
+pub struct KitOptions {
+    pub json: bool,
+    pub live: bool,
+    pub vendor_url: Option<String>,
+    /// `--live`: what the person's own account connects with, in place of the fake's `lf.kit.connectWith`.
+    pub connect_with: Option<String>,
+    pub settings: Vec<(String, String)>,
+}
+
+const FAKE_STARTS_WITHIN: Duration = Duration::from_secs(30);
+
+/// Why the kit stopped before it could judge every pass.
+#[derive(Debug)]
+pub enum Stop {
+    /// The module, its fake or its facts failed: exit 1, as a judged failure does.
+    Module(String),
+    /// The kit's own trouble, or a wrong use of it: exit 2, which is no verdict on the module.
+    Kit(String),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Stop {
+        Stop::Module(why)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(why: &str) -> Stop {
+        Stop::Module(why.to_string())
+    }
+}
+
+/// The exit codes: 0 no failure; 1 the module, its fake or its facts failed; 2 the kit's own trouble or a wrong use.
+const KIT_TROUBLE: i32 = 2;
+
+/// What every run of a program needs: the module's facts, the proxy it reaches its vendor through, and the project it runs in.
+struct Bench<'a> {
+    facts: &'a Facts,
+    proxy: &'a Proxy,
+    tool: &'a Tool,
+}
+
+impl Bench<'_> {
+    /// On a freshly started fake, so record ids repeat between runs; the proxy forgets what it has broken, so each run is troubled afresh.
+    /// A module that signs in with OAuth signs in again first: the fresh fake knows none of the tokens an earlier one issued.
+    /// A sign in that fails is the kit's own error, not the module's behaviour, so it stops the kit instead of becoming a run.
+    async fn run(&self, program: &str, trouble: Option<Trouble>) -> Result<ProgramRun, Stop> {
+        let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
+        let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
+            Ok(fake) => fake,
+            Err(why) => return Ok(ran(Err(why.into()), Vec::new())),
+        };
+        self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new() });
+        if self.facts.oauth.is_some() {
+            self.proxy.trouble(None);
+            let signed_in = tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await;
+            self.proxy.take();
+            if let Err(stop) = signed_in {
+                fake.stop().await;
+                return Err(match stop {
+                    Stop::Module(why) => Stop::Module(format!("the kit could not sign in again on a fresh fake: {why}")),
+                    Stop::Kit(why) => Stop::Kit(why),
+                });
+            }
+        }
+        let side = if program == programs::READ_FUNCTION { proxy::Side::Reads } else { proxy::Side::Writes };
+        self.proxy.trouble_program(trouble, side);
+        let result = tool::run_program(self.tool, program).await;
+        let exchanges = self.proxy.take();
+        fake.stop().await;
+        if let Err(NoRun::Kit(why)) = result {
+            return Err(Stop::Kit(why));
+        }
+        Ok(ran(result, exchanges))
+    }
+}
+
+/// One program's run in one pass, and its clean run to compare it with.
+struct Judging<'r> {
+    pass: Pass,
+    clean: &'r ProgramRun,
+    run: &'r ProgramRun,
+}
+
+/// A run the kit could not read back is that program's failure in this pass; the kit goes on.
+/// (A program whose clean run could not be read back is skipped before any trouble pass runs it.)
+/// A run that stopped before it started is judged as a failed run where the pass expects one.
+fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
+    let Judging { pass, clean, run } = judging;
+    let failed = |why: &str| ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: vec![why.to_string()], note: None };
+    let refresh_path = facts.oauth.as_ref().map(|oauth| oauth.token_path.as_str());
+    let observed = |clean_result, result| Observed {
+        clean: clean_result,
+        clean_exchanges: &clean.exchanges,
+        run: result,
+        exchanges: &run.exchanges,
+        repeat_header: facts.repeat_header.as_deref(),
+        module: &facts.module,
+        refresh_path,
+    };
+    match (&clean.result, &run.result) {
+        (Err(no_run), _) => failed(no_run.why()),
+        (Ok(clean_result), Ok(result)) => {
+            let judged = passes::judge(pass, &observed(clean_result, result));
+            ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), skipped: false, failures: judged.failures, note: judged.note }
+        }
+        (Ok(clean_result), Err(NoRun::BeforeStart { error, took, .. })) if pass.expects_failure(refresh_path.is_some()) => {
+            let stopped = passes::stopped_before_start(error, *took);
+            let judged = passes::judge(pass, &observed(clean_result, &stopped));
+            let note = judged.note.map(|note| format!("{note}, before the run started"));
+            ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: judged.failures, note }
+        }
+        (Ok(_), Err(no_run)) => failed(no_run.why()),
+    }
+}
+
+async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, Stop> {
+    let module = connect.module;
+    let shown = tool.run(&["modules", "show", module, "--json"], &[], Duration::from_secs(120)).await?;
+    let show = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", shown.out, shown.err))))?;
+    if show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) != Some("account") {
+        return Ok(programs::read_plan_of_module(&show)?);
+    }
+    if connect.with.is_some() {
+        let stand_in = tool.dir().join("movements").join(format!("{}.mvt", programs::READ_FUNCTION));
+        std::fs::write(&stand_in, programs::connection_program(connect)).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", stand_in.display())))?;
+    }
+    let catalog = tool.run(&["catalog", "--json"], &[], Duration::from_secs(120)).await?;
+    let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", catalog.out, catalog.err))))?;
+    let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&format!("{}{}", catalog.out, catalog.err))).into()) };
+    let adapter = adapters.iter().find(|(_, entry)| entry.get("package").and_then(Js::as_str) == Some(module)).map(|(name, _)| name.clone()).ok_or_else(|| format!("the catalog has no connection of {module}"))?;
+    Ok(programs::read_plan_of_catalog(&snapshot, &adapter)?)
+}
+
+struct InPlace<'a> {
+    facts: &'a Facts,
+    plan: &'a ReadPlan,
+    /// What the read program connects with, after `using kit_test`.
+    connect_with: Option<&'a str>,
+    /// Leaves the author's write programs out.
+    only_reads: bool,
+}
+
+/// The read program, and unless `only_reads` the author's write programs, in the project, checked; the functions to run, reads first.
+async fn programs_in_place(tool: &Tool, in_place: &InPlace<'_>) -> Result<Vec<String>, Stop> {
+    let facts = in_place.facts;
+    let movements = tool.dir().join("movements");
+    let write = |name: &str, source: &str| std::fs::write(movements.join(format!("{name}.mvt")), source).map_err(|e| Stop::Kit(format!("cannot write the program {name}: {e}")));
+    write(programs::READ_FUNCTION, &programs::read_program(in_place.plan, &ConnectLine { module: &facts.module, with: in_place.connect_with }))?;
+    let mut functions = vec![programs::READ_FUNCTION.to_string()];
+    let writes = if in_place.only_reads { Vec::new() } else { programs::write_programs(&facts.writes)? };
+    for program in writes {
+        write(&program.function, &program.source)?;
+        functions.push(program.function);
+    }
+    let checked = tool.run(&["check"], &[], Duration::from_secs(120)).await?;
+    if checked.code != 0 {
+        let failing: Vec<&str> = functions.iter().map(String::as_str).filter(|f| checked.out.contains(&format!("{f}.mvt:")) || checked.err.contains(&format!("{f}.mvt:"))).collect();
+        // In live mode the read program is written from the account's own catalog, so what check printed can name its tables.
+        let said = tool.detail(&format!("{}{}", checked.out, checked.err));
+        return Err(Stop::Module(match failing.as_slice() {
+            [] => format!("listen-fire check failed in the kit's project:\n{said}"),
+            [one] => format!("the program {one} does not check ({}):\n{said}", whose(one, facts)),
+            many => format!("the programs {} do not check ({} is the kit's own; the others come from {}):\n{said}", many.join(", "), programs::READ_FUNCTION, facts.writes.display()),
+        }));
+    }
+    Ok(functions)
+}
+
+fn whose(program: &str, facts: &Facts) -> String {
+    if program == programs::READ_FUNCTION { "the kit wrote it from the module's description".into() } else { format!("from {}", facts.writes.display()) }
+}
+
+/// Flags that say something only about the real system.
+fn refused_without_live(options: &KitOptions) -> Result<(), String> {
+    match options {
+        KitOptions { live: true, .. } => Ok(()),
+        KitOptions { vendor_url: Some(_), .. } => Err("--vendor-url goes with --live: it says where the real system is".into()),
+        KitOptions { connect_with: Some(_), .. } => Err("--connect-with goes with --live: it is what your own account connects with".into()),
+        KitOptions { .. } => Ok(()),
+    }
+}
+
+/// The fake's own sign in paths, which no trouble touches.
+fn classify_of(facts: &Facts) -> Classify {
+    Classify { only_reads: facts.only_reads.clone(), exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default() }
+}
+
+/// A module's failure goes back as an error, which exits 1; the kit's own trouble is said here and exits 2.
+pub async fn command(argument: &str, options: &KitOptions) -> Result<i32, String> {
+    match stopped_or_done(argument, options).await {
+        Ok(code) => Ok(code),
+        Err(Stop::Module(why)) => Err(why),
+        Err(Stop::Kit(why)) => {
+            let said = format!("the kit's own error, not a verdict on the module: {why}");
+            if options.json {
+                println!("{}", Js::Obj(crate::obj! { "error" => Js::str(&said) }).to_json());
+            } else {
+                eprintln!("listen-fire: {said}");
+            }
+            Ok(KIT_TROUBLE)
+        }
+    }
+}
+
+async fn stopped_or_done(argument: &str, options: &KitOptions) -> Result<i32, Stop> {
+    refused_without_live(options).map_err(Stop::Kit)?;
+    let facts = given::facts_of_argument(argument)?;
+    let module = facts.module.clone();
+    if options.live {
+        return live(&module, facts, options).await;
+    }
+    // A fake leads its own process group, so Ctrl-C at the terminal never reaches it: the kit stops it as it stops itself.
+    tokio::select! {
+        tested = tested(&module, facts, options) => tested,
+        () = interrupted() => Err(Stop::Kit("stopped".into())),
+    }
+}
+
+/// Ctrl-C at the terminal, or SIGTERM, which a CI job's timeout sends. Either drops what the kit was doing, and with it the fake and the temporary project.
+async fn interrupted() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else { return ctrl_c.await };
+        tokio::select! {
+            () = ctrl_c => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await;
+}
+
+async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
+    // Recorded shapes are checked whenever they exist: on top of a declared description they check that the description is itself true.
+    let recorded = Shapes::read(&facts.folder)?;
+    let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
+    let classify = classify_of(&facts);
+    let exempt = classify.exempt.clone();
+    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
+    let tool = Tool::in_temp_project(&facts)?;
+    tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
+    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
+    let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
+    let fake_path = fake.path.clone();
+    fake.stop().await;
+    proxy.take();
+
+    let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool };
+    let mut runs = Vec::new();
+    for function in &functions {
+        runs.push(bench.run(function, None).await?);
+    }
+    let mut runs = runs.into_iter();
+    let reads = runs.next().ok_or("the read program did not run")?;
+    let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
+    let every_program = || std::iter::once(&clean.reads).chain(&clean.writes);
+    let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| program_report(&facts, Judging { pass: Pass::Clean, clean: run, run })).collect() }];
+    for pass in TROUBLE_PASSES {
+        let trouble = pass.trouble(facts.slow_down.as_ref());
+        let mut programs = Vec::new();
+        for clean_run in every_program().filter(|run| pass.runs_read_program() || run.program != programs::READ_FUNCTION) {
+            if !clean_run.result.as_ref().is_ok_and(|result| result.status == "completed") {
+                programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, skipped: true, failures: Vec::new(), note: Some("skipped: its clean run failed".into()) });
+                continue;
+            }
+            let run = bench.run(&clean_run.program, trouble.clone()).await?;
+            programs.push(program_report(&facts, Judging { pass, clean: clean_run, run: &run }));
+        }
+        passes.push(PassReport { pass, programs });
+    }
+
+    let recorded_as = |shapes: &Shapes| Recorded { file: shapes::FILE_NAME.into(), recorded_at: shapes.recorded_at.clone() };
+    // The sign in requests go to the vendor's sign in server, which neither its API description nor the recorded shapes cover.
+    let traffic = proxy::Traffic { exchanges: every_program().flat_map(|run| &run.exchanges).collect(), fake_path: &fake_path, sign_in: &exempt };
+    let shape_messages = recorded.as_ref().map(|shapes| shapes::messages_of(shapes, &traffic));
+    let (rests_on, messages) = match &facts.description {
+        Some(declared) => {
+            let shapes = recorded.as_ref().map(recorded_as);
+            match description::load_description(declared).await {
+                Ok(description) => {
+                    let messages = description::messages_of(&description, &traffic);
+                    (RestsOn::Description { url: declared.url.clone(), file_name: description.file_name, sha256: description.sha256, shapes }, Some(messages.and(shape_messages)))
+                }
+                Err(error) => (
+                    RestsOn::Description { url: declared.url.clone(), file_name: description::file_name_of(&declared.url), sha256: declared.sha256.clone(), shapes },
+                    Some(Messages { checked: 0, failures: Vec::new(), could_not_check: Vec::new(), error: Some(error) }.and(shape_messages)),
+                ),
+            }
+        }
+        None => match &recorded {
+            Some(shapes) => (RestsOn::Shapes(recorded_as(shapes)), shape_messages),
+            None => (RestsOn::Documentation, None),
+        },
+    };
+
+    let written_to = facts.folder.join("kit-report.json");
+    let report = Report {
+        module: module.to_string(),
+        written_to: written_to.display().to_string(),
+        rests_on,
+        coverage: Coverage::of(&plan, &clean),
+        messages,
+        passes,
+    };
+    std::fs::write(&written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", written_to.display())))?;
+    if options.json {
+        println!("{}", report.to_json().to_json());
+    } else {
+        print!("{}", report.to_text());
+    }
+    Ok(if report.ok() { 0 } else { 1 })
+}
+
+/// Where the real system is: `--vendor-url` (it may carry a path the vendor's root lives under), else the first host the module says it reaches.
+fn vendor_origin(facts: &Facts, options: &KitOptions) -> Result<String, String> {
+    if let Some(url) = &options.vendor_url {
+        return url::Url::parse(url).map(|_| url.trim_end_matches('/').to_string()).map_err(|e| format!("--vendor-url is not an address the kit can reach ({e})"));
+    }
+    match facts.reaches.first() {
+        Some(host) if !host.contains('*') => Ok(format!("https://{host}")),
+        _ => Err(format!("{} does not name one host it reaches; say where the real system is with --vendor-url", facts.module)),
+    }
+}
+
+/// An address as a message shows it: without the user and password it may carry.
+fn shown_address(url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else { return "the --vendor-url address".into() };
+    // Both fail only for an address that cannot carry a user, which then has none to hide.
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    let shown = parsed.to_string();
+    if url.ends_with('/') { shown } else { shown.trim_end_matches('/').to_string() }
+}
+
+/// What the live read program connects with: the fake's declared argument names something only the fake has, so a module that declares one needs the person's own.
+fn connect_argument(declared: Option<&str>, options: &KitOptions) -> Result<Option<String>, String> {
+    match (declared, &options.connect_with) {
+        (_, Some(given)) => Ok(Some(given.clone())),
+        (Some(declared), None) => Err(format!("this module connects with an argument; pass yours with --connect-with, for example --connect-with '{declared}'")),
+        (None, None) => Ok(None),
+    }
+}
+
+/// What the module's own fake answers to the read program: the only path words and field names a live recording keeps.
+/// It runs as a normal clean run does, with the module's declared answers and none of the person's.
+async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers, Stop> {
+    let fake = start_fake(facts, FAKE_STARTS_WITHIN).await?;
+    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await.map_err(Stop::Kit)?;
+    let tool = Tool::in_temp_project(facts)?;
+    tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
+    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
+    programs_in_place(&tool, &InPlace { facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: true }).await?;
+    let fake_path = fake.path.clone();
+    fake.stop().await;
+    proxy.take();
+    let run = Bench { facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await?;
+    if let Err(no_run) = &run.result {
+        return Err(Stop::Module(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why())));
+    }
+    Ok(shapes::fake_answers(&run.exchanges, &fake_path))
+}
+
+/// `--live`: one read of the person's real account, through a proxy that passes no write on. Only the shapes of the answers are kept.
+async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
+    let connect_with = connect_argument(facts.connect_with.as_deref(), options).map_err(Stop::Kit)?;
+    let origin = vendor_origin(&facts, options).map_err(Stop::Kit)?;
+    // A module's sign in addresses are absolute (`credentials.oauth2.tokenUrl`) and live mode does not move them, so the token exchange goes straight to the vendor, never through this proxy: no write is passed on.
+    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new() };
+    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
+    proxy.reads_only(true);
+    // The project holds the person's credential; it is removed when this ends, by an error, by Ctrl-C and by SIGTERM too.
+    let tool = Tool::in_temp_project(&facts)?.withholding_output();
+    let account = Account { module, facts: &facts, options, proxy: &proxy, origin: &origin, tool: &tool, connect_with: connect_with.as_deref() };
+    let recording = async {
+        let fake = fake_answers(module, &facts).await?;
+        record_shapes(&account, &fake).await
+    };
+    let shapes::Recording { answers, count, unrecorded_fields } = tokio::select! {
+        recorded = recording => recorded?,
+        () = interrupted() => return Err(Stop::Kit("stopped; the temporary project that held your credential was removed".into())),
+    };
+    drop(tool);
+    let written_to = facts.folder.join(shapes::FILE_NAME);
+    Shapes { recorded_at: jiff::Timestamp::now().to_string(), answers }.write(&facts.folder).map_err(Stop::Kit)?;
+    let reminder = "Read the file before you commit it: it holds only the field names and path words your fake already uses, with their types.";
+    let thin_fake = unrecorded_text(unrecorded_fields);
+    if options.json {
+        println!("{}", crate::json::Js::Obj(crate::obj! { "module" => Js::str(module), "answers" => Js::Num(count.into()), "unrecordedFields" => Js::Num(unrecorded_fields.into()), "writtenTo" => Js::str(&written_to.display().to_string()) }).to_json());
+        thin_fake.iter().for_each(|said| eprintln!("{said}"));
+        eprintln!("{reminder}");
+    } else {
+        println!("shapes of {count} {} written to {}", if count == 1 { "answer" } else { "answers" }, written_to.display());
+        thin_fake.iter().for_each(|said| println!("{said}"));
+        println!("{reminder}");
+    }
+    Ok(0)
+}
+
+/// A count and never a name: the names are the person's own, and a fake that lacks them is what the author needs to learn.
+fn unrecorded_text(fields: usize) -> Option<String> {
+    (fields > 0).then(|| format!("the real account answered {fields} {} your fake does not; they are not recorded", if fields == 1 { "field" } else { "fields" }))
+}
+
+/// The person's account, as live mode reaches it.
+struct Account<'a> {
+    module: &'a str,
+    facts: &'a Facts,
+    options: &'a KitOptions,
+    proxy: &'a Proxy,
+    origin: &'a str,
+    tool: &'a Tool,
+    connect_with: Option<&'a str>,
+}
+
+async fn record_shapes(account: &Account<'_>, fake: &shapes::FakeAnswers) -> Result<shapes::Recording, Stop> {
+    let Account { module, facts, options, proxy, origin, tool, connect_with } = *account;
+    tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
+    let plan = read_plan(tool, &ConnectLine { module, with: connect_with }).await?;
+    programs_in_place(tool, &InPlace { facts, plan: &plan, connect_with, only_reads: true }).await?;
+    proxy.take();
+    let ran = tool::run_program(tool, programs::READ_FUNCTION).await;
+    let exchanges = proxy.take();
+    let refused = proxy.refused();
+    if !refused.is_empty() {
+        return Err(Stop::Module(refusal_text(&refused)));
+    }
+    let result = ran.map_err(|no_run| match no_run {
+        NoRun::Kit(why) => Stop::Kit(why),
+        NoRun::BeforeStart { .. } | NoRun::Unreadable(_) => Stop::Module(no_run.why().to_string()),
+    })?;
+    let recording = shapes::recorded(&exchanges, fake);
+    let count = recording.count;
+    // An address the kit cannot reach is where the person pointed it, not the module's doing.
+    if count == 0 && exchanges.iter().any(|e| matches!(e.answer, proxy::Answered::Unreachable { .. })) {
+        return Err(Stop::Kit(format!("could not reach the vendor at {}", shown_address(origin))));
+    }
+    if count == 0 {
+        let seen = seen_text(&exchanges);
+        return Err(Stop::Module(format!("the real system gave no JSON answer to record ({seen}); the read program ended {}", result.status)));
+    }
+    completed_against_the_real_system(&result, tool)?;
+    Ok(recording)
+}
+
+/// Shapes are kept only from a read that completed: a failed one may hold answers the module could not read.
+fn completed_against_the_real_system(result: &compare::RunResult, tool: &Tool) -> Result<(), Stop> {
+    if result.status == "completed" {
+        return Ok(());
+    }
+    let error = tool.detail(result.error.as_deref().unwrap_or("no error was given"));
+    Err(Stop::Module(format!("the read program {} against the real system, so no shapes were written: {error}", result.status)))
+}
+
+/// A path can hold a name from the person's account, so live mode says how many requests, never where.
+fn refusal_text(refused: &[String]) -> String {
+    let methods = refused.iter().map(|request| request.split(' ').next().unwrap_or_default());
+    format!("refused to send {} to the real system: --live only reads", counted_requests(methods.map(str::to_string)))
+}
+
+fn seen_text(exchanges: &[proxy::Exchange]) -> String {
+    if exchanges.is_empty() {
+        return "the program sent no request".to_string();
+    }
+    let by_answer = exchanges.iter().fold(std::collections::BTreeMap::<(String, Option<u16>), usize>::new(), |mut seen, e| {
+        let status = match &e.answer {
+            proxy::Answered::Passed { status, .. } => Some(*status),
+            proxy::Answered::Troubled { .. } | proxy::Answered::Dropped { .. } | proxy::Answered::Unreachable { .. } | proxy::Answered::TooLong => None,
+        };
+        *seen.entry((e.method.clone(), status)).or_insert(0) += 1;
+        seen
+    });
+    by_answer
+        .into_iter()
+        .map(|((method, status), n)| {
+            let requests = counted_requests(std::iter::repeat_n(method, n));
+            match status {
+                Some(status) => format!("{requests} answered {status}"),
+                None => requests,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// `1 POST request`, `2 POST requests, 1 DELETE request`.
+fn counted_requests(methods: impl Iterator<Item = String>) -> String {
+    let by_method = methods.fold(std::collections::BTreeMap::<String, usize>::new(), |mut counts, method| {
+        *counts.entry(method).or_insert(0) += 1;
+        counts
+    });
+    by_method.into_iter().map(|(method, n)| format!("{n} {method} {}", if n == 1 { "request" } else { "requests" })).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::tool::Place;
+
+    #[test]
+    fn the_closing_text_counts_the_fields_the_fake_lacks_and_says_nothing_for_none() {
+        assert_eq!(unrecorded_text(14).as_deref(), Some("the real account answered 14 fields your fake does not; they are not recorded"));
+        assert_eq!(unrecorded_text(1).as_deref(), Some("the real account answered 1 field your fake does not; they are not recorded"));
+        assert_eq!(unrecorded_text(0), None);
+    }
+
+    #[test]
+    fn the_live_refusal_names_how_many_requests_and_never_a_path() {
+        let refused = vec!["POST /v1/customers/acme-corp".to_string(), "DELETE /v1/deals/7".to_string(), "POST /v1/customers/globex".to_string()];
+        let said = refusal_text(&refused);
+        assert_eq!(said, "refused to send 1 DELETE request, 2 POST requests to the real system: --live only reads");
+        assert!(!said.contains("acme") && !said.contains("v1"), "{said}");
+        assert_eq!(refusal_text(&refused[..1]), "refused to send 1 POST request to the real system: --live only reads");
+    }
+
+    #[test]
+    fn the_list_of_what_the_program_asked_holds_no_path() {
+        let at = std::time::Instant::now();
+        let got = |path: &str| passes::tests::exchange("GET", path, "", proxy::Answered::Passed { status: 404, headers: Vec::new(), body: Vec::new(), at });
+        let said = seen_text(&[got("/v1/customers/acme-corp"), got("/v1/customers/globex")]);
+        assert_eq!(said, "2 GET requests answered 404");
+        assert_eq!(seen_text(&[]), "the program sent no request");
+    }
+
+    fn options(live: bool, connect_with: Option<&str>) -> KitOptions {
+        KitOptions { json: false, live, vendor_url: None, connect_with: connect_with.map(str::to_string), settings: Vec::new() }
+    }
+
+    #[test]
+    fn a_live_run_takes_the_persons_own_connect_argument_and_never_the_fakes() {
+        let declared = Some("{ base: \"Pipeline Tracker\" }");
+        assert_eq!(
+            connect_argument(declared, &options(true, None)),
+            Err("this module connects with an argument; pass yours with --connect-with, for example --connect-with '{ base: \"Pipeline Tracker\" }'".to_string())
+        );
+        assert_eq!(connect_argument(declared, &options(true, Some("{ base: \"Mine\" }"))), Ok(Some("{ base: \"Mine\" }".to_string())));
+        assert_eq!(connect_argument(None, &options(true, None)), Ok(None));
+    }
+
+    #[test]
+    fn connect_with_and_vendor_url_are_refused_by_name_without_live() {
+        assert_eq!(refused_without_live(&options(false, Some("x"))), Err("--connect-with goes with --live: it is what your own account connects with".to_string()));
+        let with_vendor = KitOptions { vendor_url: Some("http://x".into()), ..options(false, None) };
+        assert_eq!(refused_without_live(&with_vendor), Err("--vendor-url goes with --live: it says where the real system is".to_string()));
+        assert_eq!(refused_without_live(&options(true, Some("x"))), Ok(()));
+        assert_eq!(refused_without_live(&options(false, None)), Ok(()));
+    }
+
+    #[test]
+    fn a_vendor_address_is_shown_without_its_user_and_password() {
+        assert_eq!(shown_address("https://me:pa55@api.example.com/v1"), "https://api.example.com/v1");
+        assert_eq!(shown_address("https://me@api.example.com"), "https://api.example.com");
+        assert_eq!(shown_address("http://127.0.0.1:9/v1"), "http://127.0.0.1:9/v1");
+    }
+
+    fn facts_with(kit: &str) -> (Facts, std::path::PathBuf) {
+        let module = std::env::temp_dir().join(format!("lf-kit-facts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("package.json"), format!(r#"{{ "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}{kit} }} }} }}"#)).unwrap();
+        (facts::facts_in("@lf/x", &module).unwrap(), module)
+    }
+
+    /// The account's types read `tries` times, answered with a server error each time, half a second apart.
+    fn types_read_failing(tries: u64) -> Vec<proxy::Exchange> {
+        let start = std::time::Instant::now();
+        (0..tries)
+            .map(|i| {
+                let at = start + Duration::from_millis(i * 500);
+                proxy::Exchange { sent_at: at, ..passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 500, asked_wait: None, at: at + Duration::from_millis(1) }) }
+            })
+            .collect()
+    }
+
+    fn stopped(error: &str, exchanges: Vec<proxy::Exchange>) -> ProgramRun {
+        ProgramRun { program: "kit_reads".into(), result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(3), said: format!("listen-fire run kit_reads: {error}") }), exchanges }
+    }
+
+    fn clean_reads() -> ProgramRun {
+        ProgramRun { program: "kit_reads".into(), result: Ok(compare::tests::run_returning(r#"{"Things":[]}"#)), exchanges: Vec::new() }
+    }
+
+    const GAVE_UP: &str = "Remote adapter error: Airtable GET /v0/meta/bases failed: HTTP 500 after 5 attempts (waited 2.0s)";
+
+    #[test]
+    fn a_run_that_stopped_before_it_started_passes_where_the_pass_expects_a_failure() {
+        let (facts, folder) = facts_with("");
+        let report = program_report(&facts, Judging { pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(5)) });
+        assert_eq!((report.failures, report.note.as_deref(), report.skipped), (Vec::<String>::new(), Some("gave up after 5 tries, 2.0 s, before the run started"), false));
+
+        let refused = stopped("credential \"kit_test\" was refused — module \"@lf/x\" says: refused (401)", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]);
+        let report = program_report(&facts, Judging { pass: Pass::NotSignedIn, clean: &clean_reads(), run: &refused });
+        assert_eq!((report.failures, report.note.as_deref()), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started")));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_write_program_that_stopped_before_it_started_under_not_signed_in_says_so() {
+        let (facts, folder) = facts_with("");
+        let clean = ProgramRun { program: "create_thing".into(), result: Ok(passes::tests::created_run()), exchanges: Vec::new() };
+        let refused = vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })];
+        let run = ProgramRun { program: "create_thing".into(), ..stopped("credential \"kit_test\" was refused", refused) };
+        let report = program_report(&facts, Judging { pass: Pass::NotSignedIn, clean: &clean, run: &run });
+        assert_eq!((report.failures, report.note.as_deref(), report.run_id), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started"), None));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_run_that_stopped_before_it_started_is_held_to_the_passes_limits() {
+        let (facts, folder) = facts_with("");
+        let report = program_report(&facts, Judging { pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(11)) });
+        assert_eq!(report.failures, vec!["kept trying: 11 attempts of GET /v0/meta/bases".to_string()]);
+        let report = program_report(&facts, Judging { pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("refused", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]) });
+        assert_eq!(report.failures, vec!["the error does not name the connection".to_string()]);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_run_that_stopped_before_it_started_fails_where_the_pass_expects_the_clean_result() {
+        let (facts, folder) = facts_with("");
+        let report = program_report(&facts, Judging { pass: Pass::ServerErrorReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(1)) });
+        assert_eq!(report.failures, vec![format!("listen-fire run kit_reads: {GAVE_UP}")]);
+        let (oauth, oauth_folder) = facts_with(r#", "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "i", "clientSecret": "s" }"#);
+        let report = program_report(&oauth, Judging { pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("refused by kit_test", types_read_failing(1)) });
+        assert_eq!(report.failures, vec!["listen-fire run kit_reads: refused by kit_test".to_string()]);
+        let unreadable = ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: types_read_failing(5) };
+        assert_eq!(program_report(&facts, Judging { pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &unreadable }).failures, vec!["listen-fire run kit_reads printed no JSON".to_string()]);
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(oauth_folder);
+    }
+
+    /// A vendor's authorize page: it sends the browser back with a code, as a fake's sign in does.
+    async fn authorize_page() -> String {
+        use http_body_util::Full;
+        use hyper::service::service_fn;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { continue };
+                tokio::spawn(async move {
+                    let service = service_fn(|_request: hyper::Request<hyper::body::Incoming>| async {
+                        hyper::Response::builder().status(302).header("location", "http://127.0.0.1:1/back?code=c1").body(Full::new(bytes::Bytes::new()))
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
+                });
+            }
+        });
+        origin
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_module_that_signs_in_with_oauth_signs_in_again_on_each_fresh_fake() {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let root = std::env::temp_dir().join(format!("lf-kit-oauth-{}", uuid::Uuid::new_v4()));
+                let (module, project) = (root.join("module"), root.join("project"));
+                std::fs::create_dir_all(&project).unwrap();
+                std::fs::create_dir_all(&module).unwrap();
+                let vendor = authorize_page().await;
+                let manifest = format!(
+                    r#"{{ "lf": {{ "kit": {{ "fake": ["sh", "-c", "echo listening {vendor}; sleep 30"], "credential": {{ "answers": [] }},
+                        "oauth": {{ "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" }} }} }} }}"#
+                );
+                std::fs::write(module.join("package.json"), manifest).unwrap();
+                let facts = facts::facts_in("@lf/x", &module).unwrap();
+                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new() }, classify_of(&facts)).await.unwrap();
+                let log = root.join("commands.log");
+                let exe = root.join("lf.sh");
+                let script = format!(
+                    "#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1 $2\" in\n  'credential add') echo '{proxy}/oauth/authorize?state=s'; read back; exit 0;;\n  'run '*) echo '{{\"error\":\"the run stopped\"}}'; exit 1;;\nesac\nexit 0\n",
+                    log = log.display(),
+                    proxy = proxy.url,
+                );
+                std::fs::write(&exe, script).unwrap();
+                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let tool = Tool::at(Place { exe, dir: project }, &facts);
+
+                let run = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await.unwrap();
+                assert_eq!(run.result.err().as_ref().map(NoRun::why), Some("listen-fire run kit_reads: the run stopped"));
+                let commands: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|line| line.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
+                assert_eq!(commands, vec!["credential delete kit_test", "credential add --module", "run kit_reads --record"]);
+                assert!(run.exchanges.is_empty(), "the sign in's own requests are not the program's");
+                drop(tool);
+                let _ = std::fs::remove_dir_all(&root);
+            })
+            .await;
+    }
+
+    #[test]
+    fn live_mode_writes_no_shapes_from_a_run_that_failed() {
+        let facts = facts::facts_of(facts::Declared { module: "@lf/x", folder: std::path::Path::new("/nonexistent/x"), package: &serde_json::json!({ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }) }).unwrap();
+        let place = Place { exe: std::path::PathBuf::from("/nonexistent/lf"), dir: std::env::temp_dir().join(format!("lf-kit-none-{}", uuid::Uuid::new_v4())) };
+        let tool = Tool::at(place, &facts).withholding_output();
+        let failed = compare::RunResult { status: "failed".into(), error: Some("Pipeline Tracker has no field Stage".into()), ..compare::tests::run_returning("null") };
+        let Err(Stop::Module(said)) = completed_against_the_real_system(&failed, &tool) else { panic!("a failed live run was kept") };
+        assert!(said.starts_with("the read program failed against the real system, so no shapes were written: "), "{said}");
+        assert!(!said.contains("Pipeline Tracker"), "{said}");
+        assert!(completed_against_the_real_system(&compare::tests::run_returning("null"), &tool).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_sign_in_that_fails_on_a_fresh_fake_stops_the_kit_as_the_modules_failure_and_no_program_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let root = std::env::temp_dir().join(format!("lf-kit-signin-{}", uuid::Uuid::new_v4()));
+                let (module, project) = (root.join("module"), root.join("project"));
+                std::fs::create_dir_all(&project).unwrap();
+                std::fs::create_dir_all(&module).unwrap();
+                let manifest = r#"{ "lf": { "kit": { "fake": ["sh", "-c", "echo listening http://127.0.0.1:1; sleep 30"], "credential": { "answers": [] },
+                        "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" } } } }"#;
+                std::fs::write(module.join("package.json"), manifest).unwrap();
+                let facts = facts::facts_in("@lf/x", &module).unwrap();
+                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new() }, classify_of(&facts)).await.unwrap();
+                let log = root.join("commands.log");
+                let exe = root.join("lf.sh");
+                let script = format!("#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1 $2\" in\n  'credential add') echo 'the token exchange was refused' >&2; exit 3;;\nesac\nexit 0\n", log = log.display());
+                std::fs::write(&exe, script).unwrap();
+                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let tool = Tool::at(Place { exe, dir: project }, &facts);
+
+                let Some(Stop::Module(said)) = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await.err() else { panic!("a sign in that fails stops the kit, as the module's failure") };
+                assert!(said.starts_with("the kit could not sign in again on a fresh fake: "), "{said}");
+                assert!(said.contains("the token exchange was refused"), "{said}");
+                assert!(!said.contains("FAIL") && !said.contains("kit_reads"), "{said}");
+                let commands = std::fs::read_to_string(&log).unwrap();
+                assert!(!commands.lines().any(|line| line.starts_with("run ")), "no program ran: {commands}");
+                drop(tool);
+                let _ = std::fs::remove_dir_all(&root);
+            })
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_live_program_that_does_not_check_does_not_repeat_what_check_printed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("lf-kit-check-{}", uuid::Uuid::new_v4()));
+        let (module, project) = (root.join("module"), root.join("project"));
+        std::fs::create_dir_all(project.join("movements")).unwrap();
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("package.json"), r#"{ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#).unwrap();
+        let exe = root.join("check.sh");
+        std::fs::write(&exe, "#!/bin/sh\necho 'movements/kit_reads.mvt:3: no type Pipeline Tracker' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let facts = facts::facts_in("@lf/x", &module).unwrap();
+        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new() };
+        let in_place = InPlace { facts: &facts, plan: &plan, connect_with: None, only_reads: true };
+
+        let live = Tool::at(Place { exe: exe.clone(), dir: project.clone() }, &facts).withholding_output();
+        let Err(Stop::Module(said)) = programs_in_place(&live, &in_place).await else { panic!("a program that does not check is the module's failure") };
+        assert!(said.starts_with("the program kit_reads does not check"), "{said}");
+        assert!(!said.contains("Pipeline Tracker"), "{said}");
+        drop(live);
+
+        std::fs::create_dir_all(project.join("movements")).unwrap();
+        let normal = Tool::at(Place { exe, dir: project }, &facts);
+        assert!(matches!(programs_in_place(&normal, &in_place).await, Err(Stop::Module(said)) if said.contains("Pipeline Tracker")));
+        drop(normal);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

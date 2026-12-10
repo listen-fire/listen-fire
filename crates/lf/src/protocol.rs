@@ -20,7 +20,7 @@ pub use module_wire::envelope::{ADAPTER_TEAM_HEADER, CREDENTIAL_REFUSED_CODE, PR
 
 /// The highest minor of adapter protocol 2 this listen-fire speaks: it reads a module
 /// stating 2.0 to 2.`SPEAKS_MINOR` (`PROTOCOL_MINOR`).
-pub const SPEAKS_MINOR: u64 = 10;
+pub const SPEAKS_MINOR: u64 = 11;
 
 /// The module a refusal names: an external, or a core module of a slot, with
 /// its package and version when listen-fire found its `package.json`.
@@ -108,6 +108,26 @@ pub fn method_with_minor(method: &str) -> String {
     }
 }
 
+/// The request header naming the module call a request was made for, as
+/// `<number> <method>` (`17 createRecord`): on the request to a served module,
+/// and on every request the module sends its vendor during that call.
+pub const KIT_CALL_HEADER: &str = "x-listen-fire-kit-call";
+
+/// Set to `1` by `listen-fire modules test` on the runs it starts, and by no
+/// one else. Without it no module call is labelled and no request carries
+/// `KIT_CALL_HEADER`, so every other run sends exactly what it always has.
+pub const KIT_CALL_LABELS_ENV: &str = "LF_KIT_CALL_LABELS";
+
+/// The label of a module call about to be made, under the kit only. The count
+/// is the process's, so two calls in flight at once never share a number.
+pub fn kit_call_label(method: &str) -> Option<String> {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if std::env::var(KIT_CALL_LABELS_ENV).ok().as_deref() != Some("1") {
+        return None;
+    }
+    Some(format!("{} {method}", CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1))
+}
+
 /// What a request carries beside its params: the one credential the
 /// connection names, the install's settings, and the limits door the
 /// module asks before each request to its provider (crate::limits_door).
@@ -162,6 +182,8 @@ pub struct Call<'a> {
     pub params: serde_json::Value,
     /// How the call proves itself to the platform in front of the module.
     pub auth: Option<OutgoingAuth>,
+    /// The call's label under the module test kit (`kit_call_label`), none otherwise.
+    pub kit_label: Option<&'a str>,
 }
 
 /// Why a protocol call failed, by the TypeScript error it stands for.
@@ -234,13 +256,71 @@ pub async fn post_rpc_carrying(call: Call<'_>, carried: Carried) -> Answered {
     let (method, base_url, limit) = (call.method.to_string(), call.base_url.to_string(), crate::module_hosts::call_timeout());
     // A call that outlasts the limit fails as an unreachable one does: the
     // run's own retry and failure path takes it from there.
-    let answer = tokio::time::timeout(limit, post(call, carried, &mut beside)).await.unwrap_or_else(|_| {
-        Err(RpcError::Unreachable(format!(
-            "Remote adapter at {base_url} did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)",
-            limit.as_secs()
-        )))
-    });
+    let answer = tokio::time::timeout(limit, post(call, carried, &mut beside))
+        .await
+        .unwrap_or_else(|_| Err(not_answered_within(&base_url, &method, limit)));
     Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
+}
+
+fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration) -> RpcError {
+    RpcError::Unreachable(format!(
+        "Remote adapter at {base_url} did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)",
+        limit.as_secs()
+    ))
+}
+
+/// A module run in this process, as its errors and its log lines name it.
+#[cfg(feature = "wasm")]
+pub struct Module<'a> {
+    /// Its external's name (`airtable`).
+    pub name: &'a str,
+    /// The package it runs (`@lf/airtable`), as serve-module's log lines name it.
+    pub package: &'a str,
+}
+
+/// The same call to a module run in this process as a WebAssembly
+/// component: the same envelope in, the same answer read. A trap, or a call
+/// past `callTimeout`, fails as an unreachable process does; after a trap the
+/// module starts afresh on the next call.
+#[cfg(feature = "wasm")]
+pub async fn call_component_carrying(component: &module_component::ComponentModule, module: Module<'_>, call: Call<'_>, carried: Carried) -> Answered {
+    let mut beside = Beside::default();
+    let body = request_body(&call, carried).to_string();
+    let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
+    let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header };
+    let answer = match component.call_with(calling).await {
+        Ok(bytes) => read_answer(&call, &bytes, &mut beside),
+        Err(error) => Err(component_fault(&module, call.method, error)),
+    };
+    for line in component.take_logs() {
+        log_line(&module, &line.level, &line.message);
+    }
+    Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
+}
+
+/// As serve-module writes a module's log: one JSON line each, on stderr.
+#[cfg(feature = "wasm")]
+fn log_line(module: &Module<'_>, level: &str, message: &str) {
+    eprintln!("{}", json!({ "level": level, "module": module.package, "message": message }));
+}
+
+/// A component's failure as the fault a module process that crashed, failed
+/// to start or did not answer gives: unreachable, so the run retries. A
+/// trap's backtrace goes to the log, not into the run's error.
+#[cfg(feature = "wasm")]
+fn component_fault(module: &Module<'_>, method: &str, error: module_component::ComponentError) -> RpcError {
+    use module_component::ComponentError;
+    let name = module.name;
+    RpcError::Unreachable(match error {
+        ComponentError::TimedOut(limit) => {
+            format!("module \"{name}\" did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)", limit.as_secs())
+        }
+        ComponentError::Crashed(trap) => {
+            log_line(module, "error", &format!("crashed during \"{method}\": {trap}"));
+            format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call")
+        }
+        ComponentError::Load(why) => format!("module \"{name}\" could not be loaded: {why}"),
+    })
 }
 
 #[derive(Default)]
@@ -263,10 +343,8 @@ pub async fn envelope_headers(team_id: &str, bearer: Option<&str>, auth: Option<
     Ok(headers)
 }
 
-async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<Js, RpcError> {
-    let unreachable = |e: &dyn std::fmt::Display| {
-        RpcError::Unreachable(format!("Remote adapter at {} could not be reached for method \"{}\": {e}", call.base_url, call.method))
-    };
+/// The request envelope a call sends.
+fn request_body(call: &Call<'_>, carried: Carried) -> serde_json::Value {
     let mut body = json!({
         "protocolVersion": PROTOCOL_VERSION,
         "method": call.method,
@@ -278,13 +356,29 @@ async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<J
             body[key] = value;
         }
     }
-    let headers = envelope_headers(call.team_id, call.bearer, call.auth.as_ref()).await.map_err(|e| unreachable(&e))?;
+    body
+}
+
+async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<Js, RpcError> {
+    let unreachable = |e: &dyn std::fmt::Display| {
+        RpcError::Unreachable(format!("Remote adapter at {} could not be reached for method \"{}\": {e}", call.base_url, call.method))
+    };
+    let body = request_body(&call, carried);
+    let mut headers = envelope_headers(call.team_id, call.bearer, call.auth.as_ref()).await.map_err(|e| unreachable(&e))?;
+    if let Some(label) = call.kit_label {
+        headers.push((KIT_CALL_HEADER.to_string(), label.to_string()));
+    }
     let answer = crate::module_transport::post(call.base_url, &headers, body.to_string().into_bytes()).await.map_err(|e| unreachable(&e))?;
     if !(200..300).contains(&answer.status) {
         return Err(RpcError::Transport { status: answer.status, method: call.method.to_string() });
     }
-    let bytes = answer.body;
-    let envelope = Js::parse(&bytes).map_err(|e| {
+    read_answer(&call, &answer.body, beside)
+}
+
+/// The module's answer envelope: its result or its error, with what it
+/// says beside them (a credential update, a throttle, a cost) kept.
+fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js, RpcError> {
+    let envelope = Js::parse(bytes).map_err(|e| {
         RpcError::Shape(format!("Remote adapter \"{}\" answered \"{}\" with a body that is not JSON: {e}", call.base_url, call.method))
     })?;
     beside.update = envelope.get("credentialUpdate").cloned();
@@ -326,6 +420,30 @@ mod tests {
         assert_eq!(wire.keys().collect::<Vec<_>>(), parser.keys().collect::<Vec<_>>());
     }
 
+    /// A component's crash and timeout are the fault a crashed module
+    /// process gives: unreachable, so the run retries them alike.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_crash_and_timeout_are_a_crashed_processs_fault() {
+        use crate::credential_calls::SendError;
+        use crate::externals::Unanswered;
+        use module_component::ComponentError;
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let process_crashed = RpcError::Unreachable("Remote adapter at http://127.0.0.1:1 could not be reached for method \"describe\": connection refused".into());
+        let unanswered = |fault: RpcError| Unanswered::of(SendError::Rpc(fault));
+        assert!(matches!(unanswered(process_crashed), Unanswered::Unreachable(_)));
+        let crashed = component_fault(&airtable, "describe", ComponentError::Crashed("wasm trap: unreachable\nwasm backtrace:\n    0: 0x1234 - <unknown>!abort".into()));
+        assert_eq!(
+            unanswered(crashed),
+            Unanswered::Unreachable("module \"airtable\" crashed during \"describe\" (its log has the trace); it starts afresh on the next call".into())
+        );
+        let timed_out = component_fault(&airtable, "describe", ComponentError::TimedOut(std::time::Duration::from_secs(30)));
+        assert_eq!(
+            unanswered(timed_out),
+            Unanswered::Unreachable("module \"airtable\" did not answer \"describe\" within 30s (lf.yaml's `callTimeout` allows longer)".into())
+        );
+    }
+
     const LF: &str = env!("CARGO_PKG_VERSION");
 
     fn manifest(json: &str) -> Js {
@@ -342,7 +460,7 @@ mod tests {
 
     #[test]
     fn an_unstated_minor_and_every_minor_up_to_this_lfs_pass() {
-        for raw in [r#"{"protocolVersion":2}"#, r#"{"protocolVersion":2,"protocolMinor":0}"#, r#"{"protocolVersion":2,"protocolMinor":1}"#, r#"{"protocolVersion":2,"protocolMinor":2}"#, r#"{"protocolVersion":2,"protocolMinor":3}"#, r#"{"protocolVersion":2,"protocolMinor":4}"#, r#"{"protocolVersion":2,"protocolMinor":5}"#, r#"{"protocolVersion":2,"protocolMinor":6}"#, r#"{"protocolVersion":2,"protocolMinor":7}"#, r#"{"protocolVersion":2,"protocolMinor":8}"#, r#"{"protocolVersion":2,"protocolMinor":9}"#, r#"{"protocolVersion":2,"protocolMinor":10}"#] {
+        for raw in [r#"{"protocolVersion":2}"#, r#"{"protocolVersion":2,"protocolMinor":0}"#, r#"{"protocolVersion":2,"protocolMinor":1}"#, r#"{"protocolVersion":2,"protocolMinor":2}"#, r#"{"protocolVersion":2,"protocolMinor":3}"#, r#"{"protocolVersion":2,"protocolMinor":4}"#, r#"{"protocolVersion":2,"protocolMinor":5}"#, r#"{"protocolVersion":2,"protocolMinor":6}"#, r#"{"protocolVersion":2,"protocolMinor":7}"#, r#"{"protocolVersion":2,"protocolMinor":8}"#, r#"{"protocolVersion":2,"protocolMinor":9}"#, r#"{"protocolVersion":2,"protocolMinor":10}"#, r#"{"protocolVersion":2,"protocolMinor":11}"#] {
             assert_eq!(protocol_standing(&manifest(raw), &slack(true)), Ok(()), "{raw}");
         }
     }
@@ -350,15 +468,15 @@ mod tests {
     #[test]
     fn a_newer_minor_is_refused_naming_the_package_and_the_range() {
         assert_eq!(
-            protocol_standing(&manifest(r#"{"protocolVersion":2,"protocolMinor":11}"#), &slack(true)).unwrap_err(),
+            protocol_standing(&manifest(r#"{"protocolVersion":2,"protocolMinor":12}"#), &slack(true)).unwrap_err(),
             format!(
-                "external \"slack\" (@listen-fire/slack 0.13.1) speaks adapter protocol 2.11; this listen-fire ({LF}) speaks 2.0–2.10. Upgrade listen-fire to a release that speaks 2.11 (the protocol's Changes list names it), or use a @listen-fire/slack that speaks 2.10 or lower."
+                "external \"slack\" (@listen-fire/slack 0.13.1) speaks adapter protocol 2.12; this listen-fire ({LF}) speaks 2.0–2.11. Upgrade listen-fire to a release that speaks 2.12 (the protocol's Changes list names it), or use a @listen-fire/slack that speaks 2.11 or lower."
             )
         );
         assert_eq!(
-            protocol_standing(&manifest(r#"{"protocolVersion":2,"protocolMinor":11}"#), &slack(false)).unwrap_err(),
+            protocol_standing(&manifest(r#"{"protocolVersion":2,"protocolMinor":12}"#), &slack(false)).unwrap_err(),
             format!(
-                "external \"slack\" speaks adapter protocol 2.11; this listen-fire ({LF}) speaks 2.0–2.10. Upgrade listen-fire to a release that speaks 2.11 (the protocol's Changes list names it), or use a version of it that speaks 2.10 or lower."
+                "external \"slack\" speaks adapter protocol 2.12; this listen-fire ({LF}) speaks 2.0–2.11. Upgrade listen-fire to a release that speaks 2.12 (the protocol's Changes list names it), or use a version of it that speaks 2.11 or lower."
             )
         );
     }
@@ -367,7 +485,7 @@ mod tests {
     fn a_newer_major_is_refused() {
         assert_eq!(
             protocol_standing(&manifest(r#"{"protocolVersion":3}"#), &slack(false)).unwrap_err(),
-            format!("external \"slack\": speaks adapter protocol 3; this listen-fire ({LF}) speaks 2.0–2.10. Upgrade listen-fire.")
+            format!("external \"slack\": speaks adapter protocol 3; this listen-fire ({LF}) speaks 2.0–2.11. Upgrade listen-fire.")
         );
     }
 
@@ -392,13 +510,13 @@ mod tests {
     fn a_slot_modules_refusal_names_its_slot() {
         let acme = Speaker { name: "acme_store", slot: Some("store"), package: None };
         assert!(
-            protocol_standing(&manifest(r#"{"protocolVersion":2,"protocolMinor":11}"#), &acme)
+            protocol_standing(&manifest(r#"{"protocolVersion":2,"protocolMinor":12}"#), &acme)
                 .unwrap_err()
-                .starts_with(&format!("core module \"acme_store\" (store slot) speaks adapter protocol 2.11; this listen-fire ({LF}) speaks 2.0–2.10."))
+                .starts_with(&format!("core module \"acme_store\" (store slot) speaks adapter protocol 2.12; this listen-fire ({LF}) speaks 2.0–2.11."))
         );
         assert_eq!(
             protocol_standing(&manifest(r#"{"protocolVersion":3}"#), &acme).unwrap_err(),
-            format!("core module \"acme_store\" (store slot): speaks adapter protocol 3; this listen-fire ({LF}) speaks 2.0–2.10. Upgrade listen-fire.")
+            format!("core module \"acme_store\" (store slot): speaks adapter protocol 3; this listen-fire ({LF}) speaks 2.0–2.11. Upgrade listen-fire.")
         );
         assert_eq!(
             protocol_standing(&manifest(r#"{"protocolVersion":1}"#), &acme).unwrap_err(),

@@ -46,7 +46,7 @@ pub fn process_env() -> Vec<(String, String)> {
 /// An installed external named by its name, its folder, or the module it serves.
 pub fn find_external(project: &Project, reference: &str) -> Result<Option<External>, String> {
     let folder = project.externals_dir.join(reference);
-    Ok(scan_externals(project)?.into_iter().find(|e| e.manifest.name == reference || e.manifest.module.as_deref() == Some(reference) || e.dir == folder))
+    Ok(scan_externals(project)?.into_iter().find(|e| e.manifest.name == reference || e.manifest.module_name() == Some(reference) || e.dir == folder))
 }
 
 /// What one external's manifest answer says that these commands read.
@@ -79,11 +79,7 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
     let mut modules = Vec::new();
     for external in &installed {
         let name = &external.manifest.name;
-        let how = match (&external.manifest.module, &external.manifest.url) {
-            (Some(module), _) => format!("module {module}"),
-            (None, Some(url)) => format!("at {url}"),
-            (None, None) => "command".to_string(),
-        };
+        let how = external.how();
         let install = install_of(&credentials, name);
         let install_text = match install {
             Some(install) => format!("install set up ({})", install.name),
@@ -91,7 +87,7 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
         };
         let users: Vec<&str> = credentials.iter().filter(|c| c.external == *name && c.binding != Binding::Install).map(|c| c.name.as_str()).collect();
         let users_text = if users.is_empty() { "none".to_string() } else { users.join(", ") };
-        let description = external.manifest.module.as_deref().and_then(described);
+        let description = external.manifest.module_name().and_then(described);
         let mut facts = obj! {
             "name" => Js::str(name),
             "kind" => Js::str("external"),
@@ -128,7 +124,7 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
             },
         });
     }
-    let installed_modules: BTreeSet<&str> = installed.iter().filter_map(|e| e.manifest.module.as_deref()).collect();
+    let installed_modules: BTreeSet<&str> = installed.iter().filter_map(|e| e.manifest.module_name()).collect();
     for name in module_packages(&project.root) {
         if !installed_modules.contains(name.as_str()) {
             let description = described(&name);
@@ -726,11 +722,13 @@ pub fn core_entry_name(module: &str) -> String {
 /// Install `reference`: a module package the project has, else a module run
 /// separately at a server URL.
 async fn install_external(project: &Project, reference: &str, interview: &mut Interview<'_>, url: Option<&str>) -> Result<External, String> {
-    let as_package = url.is_none() && (resolves_from(&project.root, reference) || crate::externals::bundled_module(reference).is_some());
+    let as_package = url.is_none() && (resolves_from(&project.root, reference) || crate::externals::bundled_module(&project.root, reference).is_some());
     let url = match (as_package, url) {
         (true, _) => None,
         (false, Some(url)) => Some(url.to_string()),
         (false, None) => {
+            let address = if reference.starts_with("@lf/") { reference } else { "<its registry address>" };
+            interview.prompter.print(&format!("{reference} is not installed here and is not one of this release's modules. To fetch it from a registry: listen-fire add {address}"));
             let question = Question {
                 text: format!("\"{reference}\" is not installed or a package here; the server URL of the separately-run module"),
                 flag: "--url <server url>".into(),
@@ -755,6 +753,7 @@ async fn install_external(project: &Project, reference: &str, interview: &mut In
     // A path is kept absolute: the manifest is read from the external's folder.
     let module = if reference.starts_with('.') { project.root.join(reference).display().to_string() } else { reference.to_string() };
     let body = match &url {
+        None if crate::externals::ships_component(&project.root, &module) => format!("name: {}\ncomponent: {}\n", yaml_scalar(&name), yaml_scalar(&module)),
         None => format!("name: {}\nmodule: {}\n", yaml_scalar(&name), yaml_scalar(&module)),
         Some(url) => format!("name: {}\nurl: {}\nauth:\n  kind: bearer\n  field: {SERVER_SECRET_FIELD}\n", yaml_scalar(&name), yaml_scalar(url)),
     };
@@ -763,7 +762,7 @@ async fn install_external(project: &Project, reference: &str, interview: &mut In
     let path = dir.join(EXTERNAL_MANIFEST);
     std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     let manifest: ExternalManifest = serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(External { dir, manifest })
+    Ok(External { dir, manifest, installed: None })
 }
 
 fn yaml_scalar(text: &str) -> String {
@@ -774,7 +773,7 @@ fn yaml_scalar(text: &str) -> String {
 
 /// The external's name for a module reference: the package's own name
 /// without its scope (`@acme/hubspot` → `hubspot`), or a URL's last part.
-fn external_name_of(reference: &str) -> String {
+pub(crate) fn external_name_of(reference: &str) -> String {
     let last = reference.split('/').rfind(|part| !part.is_empty()).unwrap_or(reference);
     last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }
@@ -797,6 +796,31 @@ mod tests {
         assert_eq!(external_name_of("@acme/hubspot"), "hubspot");
         assert_eq!(external_name_of("@lf/google-sheets"), "google_sheets");
         assert_eq!(external_name_of("./mods/crm/"), "crm");
+    }
+
+    #[test]
+    fn find_external_finds_an_installed_module_by_its_name() {
+        let root = std::env::temp_dir().join(format!("lf-connect-installed-{}", uuid::Uuid::new_v4()));
+        crate::init::run(&root, &mut Vec::new()).unwrap();
+        let manifest = serde_json::json!({"name": "@lf/airtable", "version": "0.14.0", "protocol": 2, "runs": "component"});
+        let mut lock = crate::installed::Lock::default();
+        let locked = crate::installed::Locked {
+            version: "0.14.0".into(),
+            range: crate::module_source::Range::parse("0.14").unwrap(),
+            source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            checksum: Some(format!("sha256:{}", "b".repeat(64))),
+            manifest,
+        };
+        lock.modules.insert("@lf/airtable".into(), locked);
+        lock.write(&root).unwrap();
+        let project = crate::project::load_project(&root).unwrap();
+        let externals_before = std::fs::read_dir(&project.externals_dir).map(|d| d.count()).unwrap_or(0);
+        let found = find_external(&project, "@lf/airtable").unwrap().expect("the installed module");
+        assert_eq!(found.manifest.name, "airtable");
+        assert_eq!(found.installed.map(|i| i.name), Some("@lf/airtable".to_string()));
+        assert_eq!(std::fs::read_dir(&project.externals_dir).map(|d| d.count()).unwrap_or(0), externals_before, "nothing is written under externals/");
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

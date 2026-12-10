@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::http_out::{base64url, hex, random_bytes};
 use crate::oauth2::{ClientApp, OAuth2Declaration};
-use crate::oauth2_flow::{begin, exchange_code};
+use crate::oauth2_flow::{Attempt, begin, exchange_code};
 use crate::oauth_redirect::{LOOPBACK_CALLBACK_PATH, RedirectMode, loopback_redirect_uri};
 use crate::prompt::{Ask, Prompter};
 use crate::secrets_family::Fields;
@@ -36,6 +36,42 @@ impl Redirect {
     }
 }
 
+/// A sign in as far as it can be before its address is shown.
+struct Started {
+    state: String,
+    url: String,
+    attempt: Attempt,
+    comes_back: ComesBack,
+}
+
+/// How the browser comes back to this command, as its mode says.
+enum ComesBack {
+    Loopback { open_browser: bool },
+    Headless,
+    /// The marker `listen-fire serve` looks for. A browser sent back through serve may arrive the moment the address is
+    /// shown, so the marker is in place before the address exists to be shown.
+    Public(Waiting),
+}
+
+struct Signing<'a> {
+    oauth2: &'a OAuth2Declaration,
+    client_id: &'a str,
+    redirect_uri: &'a str,
+    mode: &'a RedirectMode,
+}
+
+fn start_signin(signing: Signing<'_>) -> Result<Started, String> {
+    let Signing { oauth2, client_id, redirect_uri, mode } = signing;
+    let state = base64url(&random_bytes(STATE_BYTES)?);
+    let comes_back = match mode {
+        RedirectMode::Public { lf_dir, .. } => ComesBack::Public(Waiting::begin(lf_dir, &state)?),
+        RedirectMode::Loopback { open_browser, .. } => ComesBack::Loopback { open_browser: *open_browser },
+        RedirectMode::Headless { .. } => ComesBack::Headless,
+    };
+    let (url, attempt) = begin(oauth2, client_id, redirect_uri, &state)?;
+    Ok(Started { state, url, attempt, comes_back })
+}
+
 /// Sign the person in at the provider and exchange the code: the token fields.
 pub async fn authorize_at_provider(
     oauth2: &OAuth2Declaration,
@@ -55,25 +91,24 @@ pub async fn authorize_at_provider(
         (RedirectMode::Loopback { port, .. } | RedirectMode::Headless { port }, _) => loopback_redirect_uri(*port),
         (RedirectMode::Public { redirect_uri, .. }, _) => redirect_uri.clone(),
     };
-    let state = base64url(&random_bytes(STATE_BYTES)?);
-    let (url, attempt) = begin(oauth2, &client.client_id, &redirect_uri, &state)?;
+    let Started { state, url, attempt, comes_back } = start_signin(Signing { oauth2, client_id: &client.client_id, redirect_uri: &redirect_uri, mode })?;
     prompter.print(&format!("open this URL to sign in for {label}:\n  {url}"));
-    let mut back = match mode {
-        RedirectMode::Loopback { open_browser, .. } => {
-            if *open_browser {
+    let mut back = match comes_back {
+        ComesBack::Loopback { open_browser } => {
+            if open_browser {
                 open_in_browser(&url);
             }
             let listener = listener.as_ref().ok_or("the loopback listener did not start")?;
             next_redirect(listener, DEFAULT_TIMEOUT).await?
         }
-        RedirectMode::Headless { .. } => {
+        ComesBack::Headless => {
             let pasted = prompter.ask("paste the URL your browser was sent back to (it will not load; copy it from the address bar)", Ask::default()).await?;
             let url = url::Url::parse(&pasted).map_err(|_| "that is not a URL; paste the whole address the browser was sent to".to_string())?;
             redirect_of(&url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect::<Vec<_>>(), None).await?
         }
-        RedirectMode::Public { lf_dir, .. } => {
+        ComesBack::Public(waiting) => {
             prompter.print(&format!("waiting for the provider to send you back to {redirect_uri} (listen-fire serve must be running there)"));
-            pick_up(lf_dir, &state, DEFAULT_TIMEOUT).await?
+            waiting.pick_up(DEFAULT_TIMEOUT).await?
         }
     };
     if back.state != state {
@@ -191,23 +226,34 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
     std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-async fn pick_up(lf_dir: &Path, state: &str, timeout: Duration) -> Result<Redirect, String> {
-    let dir = lf_dir.join("oauth");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    #[cfg(unix)]
-    let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let base = pickup_base(lf_dir, state);
-    let (waiting, json) = (with_extension(&base, ".waiting"), with_extension(&base, ".json"));
-    write_private(&waiting, "")?;
-    let started = Instant::now();
-    let picked = async {
+/// A command's marker, left where `listen-fire serve` looks for it. It is removed when this is dropped,
+/// so a sign-in that fails or times out leaves nothing for a late redirect to be written against.
+struct Waiting {
+    waiting: PathBuf,
+    json: PathBuf,
+}
+
+impl Waiting {
+    fn begin(lf_dir: &Path, state: &str) -> Result<Self, String> {
+        let dir = lf_dir.join("oauth");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let base = pickup_base(lf_dir, state);
+        let waiting = Waiting { waiting: with_extension(&base, ".waiting"), json: with_extension(&base, ".json") };
+        write_private(&waiting.waiting, "")?;
+        Ok(waiting)
+    }
+
+    async fn pick_up(&self, timeout: Duration) -> Result<Redirect, String> {
+        let started = Instant::now();
         loop {
-            if json.exists() {
-                let text = std::fs::read_to_string(&json).map_err(|e| format!("{}: {e}", json.display()))?;
+            if self.json.exists() {
+                let text = std::fs::read_to_string(&self.json).map_err(|e| format!("{}: {e}", self.json.display()))?;
                 let query = serde_json::from_str::<serde_json::Value>(&text)
                     .ok()
                     .and_then(|v| v.get("query").and_then(|q| q.as_str()).map(str::to_string))
-                    .ok_or_else(|| format!("{}: expected {{ query }}", json.display()))?;
+                    .ok_or_else(|| format!("{}: expected {{ query }}", self.json.display()))?;
                 let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
                 return redirect_of(&pairs, None).await;
             }
@@ -216,11 +262,14 @@ async fn pick_up(lf_dir: &Path, state: &str, timeout: Duration) -> Result<Redire
             }
             tokio::time::sleep(PICKUP_POLL).await;
         }
-    };
-    let outcome = picked.await;
-    let _ = std::fs::remove_file(&waiting);
-    let _ = std::fs::remove_file(&json);
-    outcome
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.waiting);
+        let _ = std::fs::remove_file(&self.json);
+    }
 }
 
 /// `listen-fire serve`'s answer to GET /oauth/callback?<query>: hand the redirect to
@@ -259,6 +308,26 @@ fn open_in_browser(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_address_of_a_public_sign_in_exists_only_once_serve_can_answer_it() {
+        let dir = std::env::temp_dir().join(format!("lf-oauth-{}", uuid::Uuid::new_v4()));
+        let oauth2 = OAuth2Declaration {
+            authorize_url: "https://provider.example/authorize".into(),
+            token_url: "https://provider.example/token".into(),
+            scopes: Vec::new(),
+            client_auth: None,
+            pkce: false,
+            authorize_params: Vec::new(),
+        };
+        let mode = RedirectMode::Public { redirect_uri: "https://lf.example/oauth/callback".into(), lf_dir: dir.clone() };
+        let started = start_signin(Signing { oauth2: &oauth2, client_id: "client", redirect_uri: "https://lf.example/oauth/callback", mode: &mode }).unwrap();
+        // Nothing has been shown yet, and a redirect arriving now is already taken.
+        assert_eq!(deliver_public_redirect(&dir, &format!("code=c&state={}", started.state)).0, 200);
+        drop(started);
+        assert!(std::fs::read_dir(dir.join("oauth")).unwrap().next().is_none(), "the marker and what was written for it are removed with the sign in");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_public_redirect_is_written_only_where_a_command_waits() {

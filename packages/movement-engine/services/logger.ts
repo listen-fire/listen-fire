@@ -21,8 +21,12 @@ export interface EngineLogLine {
 
 export type EngineLogHook = (line: EngineLogLine) => void;
 
-const isDev = process.env.NODE_ENV === 'development';
-const jsonLogsEnabled = logFormatFromEnv(process.env) === 'json';
+// A module built as a WebAssembly component loads this logger too, and a
+// component has no `process`: it has no environment to read, and its host
+// takes the lines (`routeEngineLogsTo`).
+const environment: Record<string, string | undefined> = typeof process === 'undefined' ? {} : process.env;
+const isDev = environment.NODE_ENV === 'development';
+const jsonLogsEnabled = logFormatFromEnv(environment) === 'json';
 
 const PRIORITY: Record<EngineLogLevel, number> = { error: 0, warn: 1, info: 2, debug: 3 };
 const threshold: EngineLogLevel = isDev ? 'debug' : 'info';

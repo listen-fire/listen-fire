@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { PROTOCOL_MINOR } from 'engine-contracts';
 import { companies, externalPort, lf, lfCommand, project, served } from './example';
 
 const STATE = '.lf/externals/acme_crm/state.json';
@@ -94,7 +95,7 @@ test('listen-fire check refuses an external stating a newer protocol minor, nami
   assert.equal(check.code, 1, check.out);
   assert.match(
     check.out,
-    /external "acme_crm" \(@acme\/crm 9\.9\.9\) speaks adapter protocol 2\.99; this listen-fire \(\d+\.\d+\.\d+[^)]*\) speaks 2\.0–2\.10\. Upgrade listen-fire to a release that speaks 2\.99 \(the protocol's Changes list names it\), or use a @acme\/crm that speaks 2\.10 or lower\./,
+    new RegExp(String.raw`external "acme_crm" \(@acme\/crm 9\.9\.9\) speaks adapter protocol 2\.99; this listen-fire \(\d+\.\d+\.\d+[^)]*\) speaks 2\.0–2\.${PROTOCOL_MINOR}\. Upgrade listen-fire to a release that speaks 2\.99 \(the protocol's Changes list names it\), or use a @acme\/crm that speaks 2\.${PROTOCOL_MINOR} or lower\.`),
   );
 });
 

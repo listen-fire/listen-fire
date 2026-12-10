@@ -16,7 +16,7 @@
 
 import { z } from 'zod';
 
-import type { Arrival, AwaitLanding } from 'engine-contracts';
+import type { Arrival, AwaitLanding } from '@listen-fire/engine-contracts';
 import type { AirtableWebhookPayload } from './api_client';
 import { BASE_META_TYPE, TABLE_META_TYPE, withEmptyCells } from './types';
 

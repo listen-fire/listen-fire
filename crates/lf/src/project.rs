@@ -323,14 +323,19 @@ pub fn load_project_to_upgrade(from: &Path) -> Result<Project, String> {
     load_pinned(from, true)
 }
 
+/// The folder that holds the `lf.yaml` for `from`: `from` itself or the nearest folder above it; None when there is none.
+pub fn project_root_above(from: &Path) -> Result<Option<PathBuf>, String> {
+    let whole = std::path::absolute(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    Ok(whole.ancestors().find(|folder| folder.join(PROJECT_FILE).exists()).map(Path::to_path_buf))
+}
+
+/// What a command that needs a project says when there is none.
+pub fn no_project() -> String {
+    format!("no {PROJECT_FILE} here or in any folder above (run `listen-fire init`)")
+}
+
 fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
-    let mut dir = std::path::absolute(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    while !dir.join(PROJECT_FILE).exists() {
-        match dir.parent() {
-            Some(parent) => dir = parent.to_path_buf(),
-            None => return Err(format!("no {PROJECT_FILE} here or in any folder above (run `listen-fire init`)")),
-        }
-    }
+    let dir = project_root_above(from)?.ok_or_else(no_project)?;
     let path = dir.join(PROJECT_FILE);
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     // An empty file reads as an empty mapping: every key at its default.

@@ -10,7 +10,9 @@ import {
   KNOWN_ATTIO_ATTRIBUTE_TYPES,
 } from './attributes';
 import { reportAttioFieldRejected } from './field_rejections';
-import { RetriesExhaustedError, retryingFetch, type RetryFetchOptions } from 'module-kit';
+import { RetriesExhaustedError, WriteMayHaveAppliedError, WriteNotAppliedError, declaredRequests, retryingFetch, type RetryFetchOptions } from 'module-kit';
+
+import packageJson from './package.json';
 
 /** Attio's own page cap for attribute listings is generous; this is well under
  *  it and keeps a wide object to a couple of round trips. */
@@ -532,7 +534,7 @@ class AttioAPIClient implements AttioConfigurer {
   private readonly transportFetch: typeof fetch;
 
   constructor(creds: z.infer<typeof attioCredsParser>, options: { retry?: RetryFetchOptions } = {}) {
-    this.transportFetch = retryingFetch((input, init) => fetch(input, init), options.retry);
+    this.transportFetch = retryingFetch((input, init) => fetch(input, init), { declared: declaredRequests(packageJson), ...options.retry });
     this.accessToken = creds.accessToken;
     this.baseUrl = creds.baseUrl ?? 'https://api.attio.com';
   }
@@ -638,8 +640,9 @@ class AttioAPIClient implements AttioConfigurer {
           startingDelay: INITIAL_DELAY,
           timeMultiple: TIME_MULTIPLE, // 0s, 1s, 4s, 16s, 64s
           retry: async (e, attempt) => {
-            if (e instanceof RetriesExhaustedError) {
-              // The transport already retried and waited as Attio asked.
+            if (e instanceof RetriesExhaustedError || e instanceof WriteNotAppliedError || e instanceof WriteMayHaveAppliedError) {
+              // The transport already retried and waited as Attio asked, or
+              // stopped a write it could not safely send again.
               return false;
             } else if (e instanceof Error && e.message.includes('401')) {
               // invalid api key

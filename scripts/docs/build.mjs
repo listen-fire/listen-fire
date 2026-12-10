@@ -80,6 +80,7 @@ for (const name of HANDBOOK_CHAPTERS) {
   pages.push({ page, group: 'Language handbook', source: LANGUAGE_SIDE[name] ?? `${HANDBOOK_DIR}/${name}.ts`, markdown: content, title });
 }
 addFile('Guides', 'getting-started-lf', 'docs/getting-started-lf.md');
+addFile('Guides', 'writing-a-module', 'docs/writing-a-module.md');
 addFile('Guides', 'core-slots', 'docs/core-slots.md');
 addFile('Guides', 'lf-json', 'docs/lf-json.md');
 addFile('Guides', 'embedding', 'docs/embedding.md');

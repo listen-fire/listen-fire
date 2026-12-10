@@ -5,8 +5,8 @@
 // The host supplies the client (from the install's credential) and the files
 // an attachment write exposes.
 
-import type { EnsureEdgeSubscriptionInput, ModuleFiles, RefreshEdgeSubscriptionInput, RemoveEdgeSubscriptionInput } from 'module-kit';
-import type { ArrivalsCapability, AwaitHead, AwaitKey } from 'engine-contracts';
+import type { EnsureEdgeSubscriptionInput, ModuleFiles, RefreshEdgeSubscriptionInput, RemoveEdgeSubscriptionInput } from '@listen-fire/module-kit';
+import type { ArrivalsCapability, AwaitHead, AwaitKey } from '@listen-fire/engine-contracts';
 import type {
   AdapterManifest,
   DeleteInput,
@@ -25,27 +25,27 @@ import type {
   UpdateResult,
   WriteInput,
   WriteResult,
-} from 'movement-engine/public/adapter';
-import type { TriggerType } from 'movement-engine/public/inbound';
+} from '@listen-fire/engine/public/adapter';
+import type { TriggerType } from '@listen-fire/engine/public/inbound';
 import type {
   SchemaEntryPoint,
   SchemaTypeDescriptor,
   SourcePosition,
-} from 'movement-engine/public/catalog';
+} from '@listen-fire/engine/public/catalog';
 
-import { logger } from 'movement-engine/public/log';
+import { logger } from '@listen-fire/engine/public/log';
 import { AirtableAPIClient, asksForWebhookIncludes } from './api_client';
 import { AIRTABLE_MANIFEST } from './manifest';
 import {
   META_RECORD_TYPE,
   makeStablePosition,
   positionData,
-} from 'movement-engine/public/catalog';
-import { BaseAdapter } from 'module-kit/adapter/base';
-import { hydrateTargets, targetStubs } from 'module-kit/adapter/hop';
-import { isHttp404 } from 'module-kit/adapter/not_found';
-import { stubTargetOf } from 'movement-engine/public/adapter';
-import { memoizedResolver, naturalName, type ScopedResolver } from 'module-kit/adapter/name_resolution';
+} from '@listen-fire/engine/public/catalog';
+import { BaseAdapter } from '@listen-fire/module-kit/adapter/base';
+import { hydrateTargets, targetStubs } from '@listen-fire/module-kit/adapter/hop';
+import { isHttp404 } from '@listen-fire/module-kit/adapter/not_found';
+import { stubTargetOf } from '@listen-fire/engine-contracts';
+import { memoizedResolver, naturalName, type ScopedResolver } from '@listen-fire/module-kit/adapter/name_resolution';
 import {
   AIRTABLE_ADAPTER_TYPE,
   withEmptyCells,

@@ -10,7 +10,9 @@ publish = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-rust-version.workspace = true
+# The default build runs WebAssembly components (the `wasm` feature), on
+# wasmtime, which needs 1.97; the light build would build on the workspace's 1.85.
+rust-version = "1.97"
 description = "listen-fire: the movement language's parser, checker and engine, and the `listen-fire` command that runs movements locally"
 readme = "README.md"
 keywords = ["movement", "automation", "dsl", "workflow", "listen-fire"]
@@ -38,8 +40,8 @@ required-features = ["cli"]
 # client, no sign-in flow, no inbound doors), the host to embed or to run
 # `listen-fire check` and a manual run with. Each omitted piece refuses by name when a
 # project asks for it.
-default = ["cli", "anthropic", "oauth", "postgres", "serve", "pdf"]
-cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify"]
+default = ["cli", "anthropic", "oauth", "postgres", "serve", "pdf", "wasm", "kit", "registry"]
+cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify", "dep:semver"]
 # HTTPS out, pure-Rust TLS: the pieces below that speak to a provider, a token
 # endpoint or a database over TLS need it; nothing else does.
 tls = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots"]
@@ -51,8 +53,18 @@ oauth = ["cli", "tls"]
 postgres = ["cli", "tls", "dep:tokio-postgres"]
 # The hyper server bits: `listen-fire serve`, the inbound doors and their signature checks.
 serve = ["cli", "hyper/server"]
+# `listen-fire modules test`: a module run against its own fake vendor server (src/kit).
+# It reads a module's folder by `modules publish`'s rules and runs the WebAssembly file the folder holds.
+kit = ["cli", "tls", "hyper/server", "dep:libc", "wasm", "registry"]
 # A PDF's own text layer (src/pdf_text.rs), read before the ocr slot is asked.
 pdf = ["cli", "dep:lopdf", "dep:libc"]
+# A module built as a WebAssembly component (`component:`), run in process on
+# wasmtime (crates/module-component). It raises the build's Rust floor to
+# that crate's.
+wasm = ["cli", "tls", "dep:module-component"]
+# `listen-fire add`, `install` and `update`: a module fetched from a container registry into lf-modules/ (src/registry.rs). The light build refuses them by name.
+# libc: `modules publish` opens the module file without following a link.
+registry = ["cli", "tls", "dep:libc"]
 
 # `cargo binstall listen-fire` fetches the release tarball (lf-release.yml's
 # Archive step) instead of compiling; the tarball nests everything in one directory.
@@ -74,7 +86,9 @@ movement-language = { package = "listen-fire-language", version = "0.16.5", path
 movement-engine = { package = "listen-fire-engine", version = "0.16.5", path = "../movement-engine" }
 # Adapter protocol 2's envelope, JSON in JavaScript's key order and the
 # result checks: shared with the module kit (crates/module-kit).
-module-wire = { package = "listen-fire-module-wire", version = "0.13.0", path = "../module-wire", optional = true }
+module-wire = { package = "listen-fire-module-wire", version = "0.13.1", path = "../module-wire", optional = true }
+# A module built as a WebAssembly component, run in process.
+module-component = { package = "listen-fire-module-component", version = "0.1.0", path = "../module-component", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 # As the parser's. `preserve_order` must stay off: features unify across the
 # workspace, and a `Value`'s JSON is sorted only while it is off.
@@ -122,6 +136,8 @@ url = { version = "2", optional = true }
 lopdf = { version = "0.42", default-features = false, optional = true }
 # The PDF reader child's address-space limit (setrlimit before exec).
 libc = { version = "0.2", optional = true }
+# Versions of a registry module: which tag a range picks (src/registry.rs).
+semver = { version = "1", optional = true }
 
 [dev-dependencies]
 # Paused time: a test of the wall clock's grace runs in no time.

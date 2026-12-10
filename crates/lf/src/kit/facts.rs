@@ -1,0 +1,375 @@
+//! What a module declares for its test kit: `lf.kit` in its package.json.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+pub struct Facts {
+    pub module: String,
+    pub folder: PathBuf,
+    pub reaches: Vec<String>,
+    /// A command line, run in `folder`.
+    pub fake: Vec<String>,
+    pub credential: CredentialFacts,
+    pub oauth: Option<OauthFacts>,
+    pub writes: PathBuf,
+    pub description: Option<DescriptionFacts>,
+    pub repeat_header: Option<String>,
+    pub only_reads: Vec<RequestPattern>,
+    pub slow_down: Option<SlowDownAnswer>,
+    /// Written after `using kit_test` in the generated program.
+    pub connect_with: Option<String>,
+    pub settings: Vec<(String, String)>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CredentialFacts {
+    pub answers: Vec<String>,
+    pub declared: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct OauthFacts {
+    pub authorize_path: String,
+    pub token_path: String,
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DescriptionFacts {
+    pub url: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestPattern {
+    pub method: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlowDownAnswer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    pub wait_seconds: Option<f64>,
+}
+
+impl RequestPattern {
+    /// Same method (any case), and a path that ends with the pattern's segments, `{name}` standing for any one segment.
+    /// The ending is what lets one pattern serve both the kit, which sees the fake's path prefix, and the retry helper, which sees the vendor's whole URL.
+    pub fn matches(&self, method: &str, path: &str) -> bool {
+        if !self.method.eq_ignore_ascii_case(method) {
+            return false;
+        }
+        let wanted: Vec<&str> = self.path.split('/').filter(|s| !s.is_empty()).collect();
+        let actual: Vec<&str> = path.split('?').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect();
+        if actual.len() < wanted.len() {
+            return false;
+        }
+        let tail = &actual[actual.len() - wanted.len()..];
+        wanted.iter().zip(tail).all(|(want, got)| (want.starts_with('{') && want.ends_with('}')) || want == got)
+    }
+}
+
+/// The longest wait a slow down answer may name: a run waits it out in every pass.
+const MOST_WAIT_SECONDS: f64 = 300.0;
+
+/// The kit reads the write programs from this folder and copies them into a project, so it must be the module's own.
+fn inside_the_module(folder: String) -> Result<String, String> {
+    let path = std::path::Path::new(&folder);
+    if path.is_absolute() || path.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::Prefix(_))) {
+        return Err(format!("lf.kit.writes is \"{folder}\"; name a folder inside the module's own, with no \"..\""));
+    }
+    Ok(folder)
+}
+
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings"];
+
+pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
+    let manifest_path = folder.join("package.json");
+    let text = std::fs::read_to_string(&manifest_path).map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
+    let package: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", manifest_path.display()))?;
+    facts_of(Declared { module, folder, package: &package })
+}
+
+/// A module's `package.json`, already read, and the folder it is in.
+pub struct Declared<'a> {
+    pub module: &'a str,
+    pub folder: &'a Path,
+    pub package: &'a Value,
+}
+
+pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
+    let Declared { module, folder, package: manifest } = declared;
+    let manifest_path = folder.join("package.json");
+    let lf = manifest.get("lf").and_then(Value::as_object);
+    let kit = lf.and_then(|lf| lf.get("kit")).ok_or_else(|| format!("{module} declares no test kit facts (lf.kit in {})", manifest_path.display()))?;
+    let kit = kit.as_object().ok_or("lf.kit must be an object")?;
+    if let Some(unknown) = kit.keys().find(|key| !KIT_KEYS.contains(&key.as_str())) {
+        return Err(format!("lf.kit has \"{unknown}\", which the kit does not read (it reads: {})", KIT_KEYS.join(", ")));
+    }
+
+    let fake = strings(kit.get("fake"), "lf.kit.fake")?.filter(|command| !command.is_empty()).ok_or("lf.kit.fake is required: the command line that starts the module's fake vendor server")?;
+    let credential = object(kit.get("credential"), "lf.kit.credential")?.ok_or("lf.kit.credential is required: { \"answers\": [...] }")?;
+    let credential = CredentialFacts {
+        answers: strings(credential.get("answers"), "lf.kit.credential.answers")?.ok_or("lf.kit.credential.answers is required")?,
+        declared: text_of(credential.get("declared"), "lf.kit.credential.declared")?,
+    };
+    let oauth = object(kit.get("oauth"), "lf.kit.oauth")?
+        .map(|o| -> Result<OauthFacts, String> {
+            Ok(OauthFacts {
+                authorize_path: required_text(o, "authorizePath", "lf.kit.oauth")?,
+                token_path: required_text(o, "tokenPath", "lf.kit.oauth")?,
+                client_id: required_text(o, "clientId", "lf.kit.oauth")?,
+                client_secret: required_text(o, "clientSecret", "lf.kit.oauth")?,
+            })
+        })
+        .transpose()?;
+    let description = object(kit.get("description"), "lf.kit.description")?
+        .map(|d| -> Result<DescriptionFacts, String> {
+            let sha256 = required_text(d, "sha256", "lf.kit.description")?;
+            if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(format!("lf.kit.description.sha256 must be 64 hex characters, not \"{sha256}\""));
+            }
+            Ok(DescriptionFacts { url: required_text(d, "url", "lf.kit.description")?, sha256 })
+        })
+        .transpose()?;
+    let only_reads = match kit.get("onlyReads") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                let item = item.as_object().ok_or("lf.kit.onlyReads must list { method, path } objects")?;
+                let pattern = RequestPattern { method: required_text(item, "method", "lf.kit.onlyReads")?, path: required_text(item, "path", "lf.kit.onlyReads")? };
+                // A pattern matches by the path's ending, so one with no fixed word would match every request of its method and switch off every rule on writes.
+                if !pattern.path.split('/').any(|segment| !segment.is_empty() && !(segment.starts_with('{') && segment.ends_with('}'))) {
+                    return Err(format!("lf.kit.onlyReads has the path \"{}\", which names no fixed word, so it would match every {} request; name at least one word of the path", pattern.path, pattern.method.to_uppercase()));
+                }
+                Ok(pattern)
+            })
+            .collect::<Result<_, String>>()?,
+        Some(_) => return Err("lf.kit.onlyReads must be a list".into()),
+    };
+    let slow_down = object(kit.get("slowDown"), "lf.kit.slowDown")?
+        .map(|s| -> Result<SlowDownAnswer, String> {
+            let status = s.get("status").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("lf.kit.slowDown.status must be an HTTP status number")?;
+            let headers = match s.get("headers") {
+                None => Vec::new(),
+                Some(Value::Object(map)) => map.iter().map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_string())).ok_or_else(|| format!("lf.kit.slowDown.headers.{name} must be text"))).collect::<Result<_, String>>()?,
+                Some(_) => return Err("lf.kit.slowDown.headers must be an object".into()),
+            };
+            if !(400..=599).contains(&status) {
+                return Err(format!("lf.kit.slowDown.status is {status}; a slow down answer is a refusal, 400 to 599"));
+            }
+            // The proxy sends the answer with a number in place of {seconds}, so that is the value to check.
+            for (name, value) in &headers {
+                let sent = value.replace("{seconds}", "1");
+                if hyper::header::HeaderName::from_bytes(name.as_bytes()).is_err() || hyper::header::HeaderValue::from_str(&sent).is_err() {
+                    return Err(format!("lf.kit.slowDown.headers.{name} is not a valid HTTP header (name \"{name}\", value \"{value}\")"));
+                }
+            }
+            let wait_seconds = s.get("waitSeconds").map(|w| w.as_f64().ok_or("lf.kit.slowDown.waitSeconds must be a number")).transpose()?;
+            if let Some(wait) = wait_seconds.filter(|wait| !(0.0..=MOST_WAIT_SECONDS).contains(wait)) {
+                return Err(format!("lf.kit.slowDown.waitSeconds is {wait}; it must be a number of seconds from 0 to {MOST_WAIT_SECONDS}"));
+            }
+            Ok(SlowDownAnswer { status, headers, body: text_of(s.get("body"), "lf.kit.slowDown.body")?.unwrap_or_default(), wait_seconds })
+        })
+        .transpose()?;
+    let settings = match kit.get("settings") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => map.iter().map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_string())).ok_or_else(|| format!("lf.kit.settings.{name} must be text"))).collect::<Result<_, String>>()?,
+        Some(_) => return Err("lf.kit.settings must be an object".into()),
+    };
+
+    Ok(Facts {
+        module: module.to_string(),
+        folder: folder.to_path_buf(),
+        reaches: strings(lf.and_then(|lf| lf.get("reaches")), "lf.reaches")?.unwrap_or_default(),
+        fake,
+        credential,
+        oauth,
+        writes: folder.join(inside_the_module(text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?),
+        description,
+        repeat_header: text_of(kit.get("repeatHeader"), "lf.kit.repeatHeader")?,
+        only_reads,
+        slow_down,
+        connect_with: text_of(kit.get("connectWith"), "lf.kit.connectWith")?,
+        settings,
+    })
+}
+
+fn text_of(value: Option<&Value>, at: &str) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("{at} must be text")),
+    }
+}
+
+fn required_text(object: &Map<String, Value>, key: &str, at: &str) -> Result<String, String> {
+    text_of(object.get(key), &format!("{at}.{key}"))?.ok_or_else(|| format!("{at}.{key} is required"))
+}
+
+fn object<'a>(value: Option<&'a Value>, at: &str) -> Result<Option<&'a Map<String, Value>>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(_) => Err(format!("{at} must be an object")),
+    }
+}
+
+fn strings(value: Option<&Value>, at: &str) -> Result<Option<Vec<String>>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| format!("{at} must be a list of text"))).collect::<Result<_, _>>().map(Some),
+        Some(_) => Err(format!("{at} must be a list of text")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module folder that is removed when the test is done with it.
+    struct Folder(PathBuf);
+
+    impl std::ops::Deref for Folder {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder_with(manifest: &str) -> Folder {
+        let dir = std::env::temp_dir().join(format!("lf-kit-facts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), manifest).unwrap();
+        Folder(dir)
+    }
+
+    const FULL: &str = r#"{ "name": "@lf/kit-fixture", "lf": {
+      "component": "dist/x.wasm", "reaches": ["api.example.com"],
+      "kit": {
+        "fake": ["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"],
+        "credential": { "answers": ["test-token"], "declared": "oauth_name" },
+        "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" },
+        "writes": "kit-writes",
+        "description": { "url": "https://example.com/openapi.yaml", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+        "repeatHeader": "Idempotency-Key",
+        "onlyReads": [{ "method": "POST", "path": "/v2/objects/{object}/records/query" }],
+        "slowDown": { "status": 429, "headers": { "Retry-After": "{seconds}" }, "body": "", "waitSeconds": 30 },
+        "connectWith": "{ base: \"Pipeline Tracker\" }",
+        "settings": { "name": "value" }
+      } } }"#;
+
+    #[test]
+    fn facts_are_read_from_lf_kit() {
+        let dir = folder_with(FULL);
+        let facts = facts_in("@lf/kit-fixture", &dir).unwrap();
+        assert_eq!(facts.module, "@lf/kit-fixture");
+        assert_eq!(facts.folder, *dir);
+        assert_eq!(facts.reaches, vec!["api.example.com"]);
+        assert_eq!(facts.fake, vec!["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"]);
+        assert_eq!(facts.credential, CredentialFacts { answers: vec!["test-token".into()], declared: Some("oauth_name".into()) });
+        assert_eq!(facts.oauth, Some(OauthFacts { authorize_path: "/oauth/authorize".into(), token_path: "/oauth/token".into(), client_id: "id".into(), client_secret: "secret".into() }));
+        assert_eq!(facts.writes, dir.join("kit-writes"));
+        assert_eq!(facts.description, Some(DescriptionFacts { url: "https://example.com/openapi.yaml".into(), sha256: "0".repeat(64) }));
+        assert_eq!(facts.repeat_header.as_deref(), Some("Idempotency-Key"));
+        assert_eq!(facts.only_reads, vec![RequestPattern { method: "POST".into(), path: "/v2/objects/{object}/records/query".into() }]);
+        assert_eq!(facts.slow_down, Some(SlowDownAnswer { status: 429, headers: vec![("Retry-After".into(), "{seconds}".into())], body: String::new(), wait_seconds: Some(30.0) }));
+        assert_eq!(facts.connect_with.as_deref(), Some("{ base: \"Pipeline Tracker\" }"));
+        assert_eq!(facts.settings, vec![("name".to_string(), "value".to_string())]);
+    }
+
+    #[test]
+    fn a_module_with_no_kit_facts_is_refused_by_name() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "component": "x.wasm" } }"#);
+        let error = facts_in("@lf/x", &dir).err().unwrap();
+        assert!(error.contains("declares no test kit facts (lf.kit in"), "{error}");
+        assert!(error.contains(&dir.join("package.json").display().to_string()), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_kit_key_is_refused_by_name() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fakes": [] } } }"#);
+        let error = facts_in("@lf/x", &dir).err().unwrap();
+        assert!(error.contains("lf.kit has \"fakes\", which the kit does not read"), "{error}");
+    }
+
+    #[test]
+    fn a_checksum_that_is_not_64_hex_is_refused() {
+        let dir = folder_with(&FULL.replace(&"0".repeat(64), "abc"));
+        let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+        assert!(error.contains("description.sha256"), "{error}");
+    }
+
+    #[test]
+    fn a_pattern_matches_by_method_and_path_ending() {
+        let pattern = RequestPattern { method: "POST".into(), path: "/records/{id}/query".into() };
+        assert!(pattern.matches("post", "/v2/records/7/query"));
+        assert!(!pattern.matches("GET", "/v2/records/7/query"));
+        assert!(!pattern.matches("POST", "/v2/records/7/query/more"));
+    }
+
+    #[test]
+    fn an_only_reads_pattern_with_no_fixed_word_is_refused_by_name() {
+        for path in ["/", "", "{x}", "/{a}/{b}/"] {
+            let dir = folder_with(&FULL.replace("/v2/objects/{object}/records/query", path));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap_or_else(|| panic!("the path {path:?} was taken"));
+            assert!(error.contains(&format!("lf.kit.onlyReads has the path \"{path}\", which names no fixed word, so it would match every POST request")), "{error}");
+        }
+        let dir = folder_with(&FULL.replace("/v2/objects/{object}/records/query", "{object}/query"));
+        assert!(facts_in("@lf/kit-fixture", &dir).is_ok());
+    }
+
+    #[test]
+    fn a_slow_down_status_the_proxy_could_not_send_is_refused_by_name() {
+        for status in ["99", "200", "399", "600", "1000"] {
+            let dir = folder_with(&FULL.replace(r#""status": 429"#, &format!(r#""status": {status}"#)));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+            assert!(error.contains("lf.kit.slowDown.status"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_writes_folder_outside_the_module_is_refused_by_name() {
+        for folder in ["/etc", "../other-module/kit-writes", "kit/../../x"] {
+            let dir = folder_with(&FULL.replace(r#""writes": "kit-writes""#, &format!(r#""writes": "{folder}""#)));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap_or_else(|| panic!("{folder} was taken"));
+            assert!(error.contains(&format!("lf.kit.writes is \"{folder}\"")), "{error}");
+        }
+        let dir = folder_with(&FULL.replace(r#""writes": "kit-writes""#, r#""writes": "kit/writes""#));
+        assert_eq!(facts_in("@lf/kit-fixture", &dir).unwrap().writes, dir.join("kit/writes"));
+    }
+
+    #[test]
+    fn a_slow_down_wait_the_proxy_could_not_keep_is_refused_by_name() {
+        for wait in ["-1", "1e30", "300.5"] {
+            let dir = folder_with(&FULL.replace(r#""waitSeconds": 30"#, &format!(r#""waitSeconds": {wait}"#)));
+            let error = facts_in("@lf/kit-fixture", &dir).err().unwrap_or_else(|| panic!("the wait {wait} was taken"));
+            assert!(error.contains("lf.kit.slowDown.waitSeconds is") && error.contains("from 0 to 300"), "{error}");
+        }
+        for wait in ["0", "300", "0.5"] {
+            let dir = folder_with(&FULL.replace(r#""waitSeconds": 30"#, &format!(r#""waitSeconds": {wait}"#)));
+            assert!(facts_in("@lf/kit-fixture", &dir).is_ok(), "the wait {wait} was refused");
+        }
+    }
+
+    #[test]
+    fn a_slow_down_header_that_is_not_valid_http_is_refused_by_name() {
+        let dir = folder_with(&FULL.replace(r#""Retry-After": "{seconds}""#, r#""Bad Header": "1""#));
+        let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+        assert!(error.contains("lf.kit.slowDown.headers") && error.contains("Bad Header"), "{error}");
+        let dir = folder_with(&FULL.replace(r#""Retry-After": "{seconds}""#, r#""Retry-After": "a\nb""#));
+        let error = facts_in("@lf/kit-fixture", &dir).err().unwrap();
+        assert!(error.contains("lf.kit.slowDown.headers") && error.contains("Retry-After"), "{error}");
+    }
+}

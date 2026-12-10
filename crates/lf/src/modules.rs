@@ -42,7 +42,7 @@ pub async fn run(project: &Project, rest: &[String], json: bool) -> Result<i32, 
             Ok(0)
         }
         _ => {
-            eprintln!("usage: listen-fire modules [--json]\n       listen-fire modules show <module> [--json]");
+            eprintln!("usage: listen-fire modules [--json]\n       listen-fire modules show <module or module folder> [--json]\n       listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
             Ok(2)
         }
     }
@@ -66,12 +66,42 @@ struct Plugin {
     description: Option<String>,
 }
 
+/// Where a module that `modules show` read comes from.
+enum Origin {
+    /// Installed in this project, under the name the project calls it.
+    Installed(String),
+    /// Comes with this listen-fire, and is not installed here.
+    NotInstalled,
+    /// A module's folder the person gave (crate::module_argument).
+    Folder { folder: std::path::PathBuf, runs: Runs },
+}
+
+/// What of a folder's module runs.
+enum Runs {
+    /// The built file its `lf.component` names, as publish would send it.
+    File(String),
+    /// Its source, served by Node.
+    Source,
+}
+
+impl Origin {
+    /// A folder the kit's project was told of. The kit read its `package.json` before it started, but a folder that
+    /// cannot be read now is said so, not shown as a module run from its source.
+    fn of_kit_folder(folder: &str) -> Result<Origin, String> {
+        let file = std::path::Path::new(folder).join("package.json");
+        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let package = Js::parse(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        let component = package.get("lf").and_then(|lf| lf.get("component")).and_then(Js::as_str).map(str::to_string);
+        Ok(Origin::Folder { folder: folder.into(), runs: component.map_or(Runs::Source, Runs::File) })
+    }
+}
+
 struct Summary {
     reference: String,
     /// How a program's `connect` names it (crate::externals::External::connect_name).
     connect_name: String,
-    /// What the project calls it, when it is installed here.
-    installed_as: Option<String>,
+    /// Where the module was read from.
+    origin: Origin,
     description: Option<String>,
     /// `adapter`, `plugin`, or the slot a core module fills.
     kind: String,
@@ -88,16 +118,32 @@ struct Summary {
     protocol_minor: Option<u64>,
 }
 
-async fn summarize(project: &Project, reference: &str) -> Result<Summary, String> {
+/// What a project holds by a module's name.
+enum Held {
+    /// A module that fills a slot of listen-fire itself.
+    Core(crate::core::CoreModule),
+    /// A module installed in the project's `externals/`.
+    External(External),
+}
+
+fn held(project: &Project, reference: &str) -> Result<Option<Held>, String> {
     let core = crate::core::builtin(reference).cloned().or_else(|| crate::externals::core_modules_in(&project.externals_dir).ok()?.into_iter().find(|m| m.name == reference));
-    if let Some(module) = core {
-        return Ok(core_summary(reference, &module));
+    match core {
+        Some(module) => Ok(Some(Held::Core(module))),
+        None => Ok(find_external(project, reference)?.map(Held::External)),
     }
-    let installed = find_external(project, reference)?;
+}
+
+async fn summarize(project: &Project, reference: &str) -> Result<Summary, String> {
+    let installed = match held(project, reference)? {
+        Some(Held::Core(module)) => return Ok(core_summary(reference, &module)),
+        Some(Held::External(external)) => Some(external),
+        None => None,
+    };
     let (external, scratch) = match &installed {
         Some(external) => (external.clone(), None),
         None => {
-            if crate::externals::bundled_module(reference).is_none() {
+            if crate::externals::bundled_module(&project.root, reference).is_none() {
                 return Err(format!("no module \"{reference}\" is installed here or bundled with this listen-fire; listen-fire modules lists them"));
             }
             let (external, scratch) = scratch_external(reference)?;
@@ -110,7 +156,14 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
         Some(_) => Secrets::open(project, &process_env())?.into_credentials().into_iter().filter(|c| c.external == external.manifest.name && c.binding == Binding::Install).collect(),
         None => Vec::new(),
     };
-    let summary = read_module(project, reference, &external, &credentials, installed.is_some()).await;
+    let origin = match &installed {
+        Some(external) => Ok(Origin::Installed(external.manifest.name.clone())),
+        None => crate::externals::kit_module_folder(&project.root, reference).map_or(Ok(Origin::NotInstalled), |folder| Origin::of_kit_folder(&folder)),
+    };
+    let summary = match origin {
+        Ok(origin) => read_module(project, Reading { reference, external: &external, credentials: &credentials, origin }).await,
+        Err(why) => Err(why),
+    };
     if let Some(scratch) = scratch {
         let _ = std::fs::remove_dir_all(scratch);
         if !state_existed {
@@ -126,18 +179,39 @@ fn scratch_external(reference: &str) -> Result<(External, std::path::PathBuf), S
     let dir = std::env::temp_dir().join(format!("lf-modules-show-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let manifest: ExternalManifest = serde_yaml::from_str(&format!("name: {name}\nmodule: {}\n", serde_json::Value::String(reference.into()))).map_err(|e| e.to_string())?;
-    Ok((External { dir: dir.clone(), manifest }, dir))
+    Ok((External { dir: dir.clone(), manifest, installed: None }, dir))
 }
 
-async fn read_module(project: &Project, reference: &str, external: &External, credentials: &Credentials, installed: bool) -> Result<Summary, String> {
+/// A module to start in a project and read.
+struct Reading<'a> {
+    reference: &'a str,
+    external: &'a External,
+    credentials: &'a Credentials,
+    origin: Origin,
+}
+
+async fn read_module(project: &Project, reading: Reading<'_>) -> Result<Summary, String> {
+    let Reading { reference, external, credentials, origin } = reading;
     let running = start_externals(project, std::slice::from_ref(external), credentials, LOCAL_TENANT).await?;
     let running = running.first().ok_or_else(|| format!("module \"{reference}\" did not answer its manifest"))?;
+    summary_of(running, Shown { reference, origin }).await
+}
+
+/// What a started module is shown as.
+struct Shown<'a> {
+    reference: &'a str,
+    origin: Origin,
+}
+
+async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summary, String> {
+    let Shown { reference, origin } = shown;
+    let external = &running.external;
     let answer = &running.manifest_answer;
     let live = Js::is_true(answer.get("introspectedSchema"));
     let mut summary = Summary {
-        reference: reference.to_string(),
+        reference: name_shown(reference, external, &origin),
         connect_name: external.connect_name(),
-        installed_as: installed.then(|| external.manifest.name.clone()),
+        origin,
         description: answer.get("description").and_then(Js::as_str).map(str::to_string),
         kind: if running.is_plugin() || answer.get("plugins").is_some() { "plugin".into() } else { "adapter".into() },
         schema: Schema::Unread("it declares no schema".into()),
@@ -166,6 +240,15 @@ async fn read_module(project: &Project, reference: &str, external: &External, cr
     Ok(summary)
 }
 
+/// The module's own name, whatever word asked for it: a bare word names an installed module by what the project calls it.
+fn name_shown(reference: &str, external: &External, origin: &Origin) -> String {
+    match (external.package(), origin) {
+        (Some(package), _) => package.to_string(),
+        (None, Origin::Installed(name)) => name.clone(),
+        (None, Origin::NotInstalled | Origin::Folder { .. }) => reference.to_string(),
+    }
+}
+
 fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
     let settings = module
         .settings
@@ -187,7 +270,7 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
     Summary {
         reference: reference.to_string(),
         connect_name: format!("#{}", external_name(reference)),
-        installed_as: None,
+        origin: Origin::NotInstalled,
         description: None,
         kind: format!("{} slot", module.slot.name()),
         schema: Schema::Unread("a slot module has no records".into()),
@@ -289,12 +372,108 @@ fn needs_of(running: &RunningExternal) -> Vec<String> {
     needs
 }
 
+// ── A module's folder ────────────────────────────────────────────────────────
+
+/// What `modules show <argument>` was given.
+#[derive(Debug, PartialEq)]
+pub enum Showing<'a> {
+    /// Starts with `@`: a module's name.
+    Name(&'a str),
+    /// Holds a path separator, is `.` or `..`, or is absolute: a module's folder, whatever a project holds.
+    Path(&'a std::path::Path),
+    /// Anything else: a module of the project here if it has one by that word (so `modules show airtable`
+    /// works as it did before a folder could be shown), else a folder of that name in the current folder.
+    Word(&'a str),
+}
+
+pub fn showing(argument: &str) -> Showing<'_> {
+    let path = std::path::Path::new(argument);
+    if argument.starts_with('@') {
+        Showing::Name(argument)
+    } else if path.is_absolute() || argument.contains(std::path::is_separator) || argument == "." || argument == ".." {
+        Showing::Path(path)
+    } else {
+        Showing::Word(argument)
+    }
+}
+
+/// Whether `reference` names a module this project has, as `summarize` finds one.
+pub fn known_here(project: &Project, reference: &str) -> Result<bool, String> {
+    Ok(held(project, reference)?.is_some())
+}
+
+/// A bare word that is no module of the project (when there is one) and no folder here.
+pub fn unknown_word(word: &str, in_project: bool) -> String {
+    let path = format!("A module's folder is given as a path, such as ./{word}.");
+    if in_project {
+        format!("{word} is not a module of this project and not a folder here. listen-fire modules lists the project's modules. {path}")
+    } else {
+        format!("there is no folder named {word} here. {path}")
+    }
+}
+
+/// `modules show <module folder>`, with no project. A built file is asked what it states as publish asks it,
+/// with no host to reach. A module served from its source cannot be asked without running it under Node, so
+/// it is read in a project of the kit's, by the one way a project finds a module in a folder (crate::kit::tool).
+#[cfg(feature = "kit")]
+pub async fn show_folder(folder: &std::path::Path, json: bool) -> Result<i32, String> {
+    let module = crate::module_argument::module_in_folder(folder)?;
+    let Some(file) = &module.component else { return shown_by_the_kit(&module, json).await };
+    let summary = folder_summary(&module, file).await?;
+    println!("{}", if json { summary.to_json() } else { summary.to_text() });
+    Ok(0)
+}
+
+#[cfg(not(feature = "kit"))]
+pub async fn show_folder(_: &std::path::Path, _: bool) -> Result<i32, String> {
+    Err("this listen-fire was built without the `kit` feature, so it cannot read a module's folder (install the full listen-fire)".into())
+}
+
+#[cfg(feature = "kit")]
+async fn folder_summary(module: &crate::module_argument::FolderModule, file: &std::path::Path) -> Result<Summary, String> {
+    use crate::publish_cmd::{read_component_file, unreaching_component, ComponentAt};
+    let bytes = read_component_file(&ComponentAt { folder: &module.folder, wasm: file }).map_err(|refusal| refusal.message)?;
+    let component = std::rc::Rc::new(unreaching_component(&bytes)?);
+    let name = crate::connect::external_name_of(&module.name);
+    let manifest: ExternalManifest = serde_yaml::from_str(&format!("name: {name}\ncomponent: {}\n", serde_json::Value::String(module.name.clone()))).map_err(|e| e.to_string())?;
+    let external = External { dir: module.folder.clone(), manifest, installed: None };
+    let running = crate::externals::start_component_alone(&external, component).await?;
+    let file = file.strip_prefix(&module.folder).unwrap_or(file).display().to_string();
+    summary_of(&running, Shown { reference: &module.name, origin: Origin::Folder { folder: module.folder.clone(), runs: Runs::File(file) } }).await
+}
+
+/// How long a module served from its source has to start and describe itself.
+#[cfg(feature = "kit")]
+const SHOWN_BY_THE_KIT_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The name form, run in the kit's own project, which alone finds the module in its folder; what it prints is passed on as it is.
+#[cfg(feature = "kit")]
+async fn shown_by_the_kit(module: &crate::module_argument::FolderModule, json: bool) -> Result<i32, String> {
+    use crate::kit::tool::{Tool, UnderTest};
+    let said = |stop: crate::kit::Stop| match stop {
+        crate::kit::Stop::Module(why) | crate::kit::Stop::Kit(why) => why,
+    };
+    let tool = Tool::in_temp_project_for(UnderTest { module: &module.name, folder: &module.folder }).map_err(said)?;
+    tool.init().await.map_err(said)?;
+    let mut args = vec!["modules", "show", module.name.as_str()];
+    if json {
+        args.push("--json");
+    }
+    let ran = tool.run(&args, &[], SHOWN_BY_THE_KIT_WITHIN).await.map_err(said)?;
+    print!("{}", ran.out);
+    eprint!("{}", ran.err);
+    Ok(ran.code)
+}
+
 // ── Output ───────────────────────────────────────────────────────────────────
 
 impl Summary {
     /// What a program and the commands call the module here.
     fn module_name(&self) -> String {
-        self.installed_as.clone().unwrap_or_else(|| external_name(&self.reference))
+        match &self.origin {
+            Origin::Installed(name) => name.clone(),
+            Origin::NotInstalled | Origin::Folder { .. } => external_name(&self.reference),
+        }
     }
 
     fn is_slot(&self) -> bool {
@@ -318,9 +497,11 @@ impl Summary {
         if self.is_slot() {
             line("fills a slot of listen-fire itself; lf.yaml's core: names it".into());
         } else {
-            line(match &self.installed_as {
-                Some(name) => format!("installed here as {name}"),
-                None => format!("not installed here: listen-fire connect {}", self.reference),
+            line(match &self.origin {
+                Origin::Installed(name) => format!("installed here as {name}"),
+                Origin::NotInstalled => format!("not installed here: listen-fire connect {}", self.reference),
+                Origin::Folder { folder, runs: Runs::File(file) } => format!("from the folder {}, as its WebAssembly file {file}", folder.display()),
+                Origin::Folder { folder, runs: Runs::Source } => format!("from the folder {}, run from its source with Node", folder.display()),
             });
         }
 
@@ -386,10 +567,16 @@ impl Summary {
         }
 
         line(String::new());
-        let needs = if self.needs.is_empty() { String::new() } else { format!(" {}", self.needs.join(" ")) };
-        line(format!("set up: listen-fire connect {} --yes{needs}", self.reference));
-        if !self.credentials.is_empty() {
-            line(format!("then: listen-fire credential add --module {} <name>", self.module_name()));
+        match &self.origin {
+            // `connect` cannot set up a module that no project holds, and a project that lacks it cannot connect it.
+            Origin::Folder { .. } => line("to get it into a project: listen-fire modules publish its folder, then listen-fire add <the address it was published to>".into()),
+            Origin::Installed(_) | Origin::NotInstalled => {
+                let needs = if self.needs.is_empty() { String::new() } else { format!(" {}", self.needs.join(" ")) };
+                line(format!("set up: listen-fire connect {} --yes{needs}", self.reference));
+                if !self.credentials.is_empty() {
+                    line(format!("then: listen-fire credential add --module {} <name>", self.module_name()));
+                }
+            }
         }
         let name = self.module_name();
         match (self.kind.as_str(), self.credentials.is_empty()) {
@@ -411,7 +598,14 @@ impl Summary {
             "module" => Js::str(&self.reference),
             "kind" => Js::str(&self.kind),
             "description" => self.description.as_deref().map_or(Js::Null, Js::str),
-            "installedAs" => self.installed_as.as_deref().map_or(Js::Null, Js::str),
+            "installedAs" => match &self.origin {
+                Origin::Installed(name) => Js::str(name),
+                Origin::NotInstalled | Origin::Folder { .. } => Js::Null,
+            },
+            "folder" => match &self.origin {
+                Origin::Folder { folder, .. } => Js::str(folder.display().to_string()),
+                Origin::Installed(_) | Origin::NotInstalled => Js::Null,
+            },
             "readOnly" => Js::Bool(self.read_only()),
             "schema" => Js::Obj(schema),
         };
@@ -442,4 +636,141 @@ pub(crate) fn first_sentence(text: &str) -> String {
 /// What an uninstalled `@lf/<folder>` would be called as an external.
 fn external_name(reference: &str) -> String {
     reference.rsplit('/').next().unwrap_or(reference).chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
+}
+
+#[cfg(all(test, feature = "kit"))]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl std::ops::Deref for Folder {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder_with(package: Option<&str>) -> Folder {
+        let dir = Folder(std::env::temp_dir().join(format!("lf-modules-show-test-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir_all(&*dir).unwrap();
+        if let Some(package) = package {
+            std::fs::write(dir.join("package.json"), package).unwrap();
+        }
+        dir
+    }
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, future)
+    }
+
+    #[test]
+    fn show_reads_an_at_name_as_a_name_a_path_as_a_folder_and_a_bare_word_as_either() {
+        for name in ["@acme/weather", "@lf/airtable", "@a"] {
+            assert_eq!(showing(name), Showing::Name(name));
+        }
+        for path in ["./weather", "../weather", "modules/weather", "weather/", "/work/weather", "/work/@acme/weather", ".", ".."] {
+            assert_eq!(showing(path), Showing::Path(Path::new(path)));
+        }
+        for word in ["weather", "airtable", "kit-fixture", ".hidden"] {
+            assert_eq!(showing(word), Showing::Word(word));
+        }
+    }
+
+    #[test]
+    fn a_module_is_shown_by_its_own_name_however_it_was_asked_for() {
+        let external = |yaml: &str| External { dir: PathBuf::new(), manifest: serde_yaml::from_str(yaml).unwrap(), installed: None };
+        let installed = Origin::Installed("stripe".into());
+        let package = external("name: stripe\ncomponent: '@lf/stripe'\n");
+        assert_eq!(name_shown("stripe", &package, &installed), "@lf/stripe");
+        assert_eq!(name_shown("@lf/stripe", &package, &installed), "@lf/stripe");
+        let own = external("name: acme_crm\ncommand: [crm]\n");
+        assert_eq!(name_shown("acme_crm", &own, &Origin::Installed("acme_crm".into())), "acme_crm");
+        assert_eq!(name_shown("@lf/airtable", &external("name: airtable\nmodule: '@lf/airtable'\n"), &Origin::NotInstalled), "@lf/airtable");
+    }
+
+    #[test]
+    fn an_unknown_word_says_what_was_looked_for_in_a_project_and_outside_one() {
+        assert_eq!(
+            unknown_word("nothing", true),
+            "nothing is not a module of this project and not a folder here. listen-fire modules lists the project's modules. A module's folder is given as a path, such as ./nothing."
+        );
+        assert_eq!(unknown_word("nothing", false), "there is no folder named nothing here. A module's folder is given as a path, such as ./nothing.");
+    }
+
+    #[test]
+    fn a_folder_show_refuses_is_refused_in_the_words_modules_test_uses() {
+        let unnamed = folder_with(Some(r#"{ "lf": {} }"#));
+        let misnamed = folder_with(Some(r#"{ "lf": { "name": "Weather" } }"#));
+        let unbuilt = folder_with(Some(r#"{ "lf": { "name": "@acme/weather", "component": "dist/weather.wasm" } }"#));
+        let outside = folder_with(Some(r#"{ "lf": { "name": "@acme/weather", "component": "../weather.wasm" } }"#));
+        let empty = folder_with(None);
+        let linked = folder_with(None);
+        std::os::unix::fs::symlink(unnamed.join("package.json"), linked.join("package.json")).unwrap();
+        let arguments = [
+            empty.join("nowhere").display().to_string(),
+            unnamed.join("package.json").display().to_string(),
+            empty.display().to_string(),
+            unnamed.display().to_string(),
+            misnamed.display().to_string(),
+            unbuilt.display().to_string(),
+            outside.display().to_string(),
+            linked.display().to_string(),
+        ];
+        for argument in arguments {
+            let kit = match crate::kit::given::facts_of_argument(&argument) {
+                Err(crate::kit::Stop::Kit(why)) => why,
+                Err(crate::kit::Stop::Module(why)) => panic!("the module's failure: {why}"),
+                Ok(_) => panic!("the kit took {argument}"),
+            };
+            assert_eq!(block_on(show_folder(Path::new(&argument), true)), Err(kit), "{argument}");
+        }
+    }
+
+    #[test]
+    fn a_kit_folder_that_cannot_be_read_fails_with_its_error_and_is_not_shown_as_run_from_source() {
+        let empty = folder_with(None);
+        let why = Origin::of_kit_folder(&empty.display().to_string()).err().expect("no package.json is an error");
+        assert!(why.starts_with(&format!("{}/package.json: ", empty.display())), "{why}");
+        let unparsed = folder_with(Some("{ not json"));
+        assert!(Origin::of_kit_folder(&unparsed.display().to_string()).is_err());
+    }
+
+    #[test]
+    fn the_component_show_loads_may_reach_no_host_not_even_the_one_it_declares() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/weather/dist/weather.wasm");
+        let component = crate::publish_cmd::unreaching_component(&std::fs::read(&file).expect("test-modules/weather is built")).unwrap();
+        let declared: hyper::http::Uri = "https://api.weather.example/cities".parse().unwrap();
+        assert!(!component.may_reach(&declared));
+    }
+
+    #[test]
+    fn a_built_module_s_folder_is_shown_from_its_file_with_no_project() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/weather");
+        assert!(folder.join("dist/weather.wasm").is_file(), "test-modules/weather is not built. Build it: cd test-modules/weather && corepack pnpm build:component");
+        let module = crate::module_argument::module_in_folder(&folder).unwrap();
+        let file = module.component.clone().unwrap();
+        let summary = block_on(folder_summary(&module, &file)).unwrap();
+        let shown = Js::parse(summary.to_json().as_bytes()).unwrap();
+        assert_eq!(shown.get("module").and_then(Js::as_str), Some("@acme/weather"));
+        assert_eq!(shown.get("kind").and_then(Js::as_str), Some("adapter"));
+        assert_eq!(shown.get("installedAs"), Some(&Js::Null));
+        let whole = folder.canonicalize().unwrap().display().to_string();
+        assert_eq!(shown.get("folder").and_then(Js::as_str), Some(whole.as_str()));
+        assert!(matches!(shown.get("protocolMinor"), Some(Js::Num(_))), "{}", summary.to_json());
+        assert_eq!(shown.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str), Some("module"), "{}", summary.to_json());
+        let text = summary.to_text();
+        assert!(text.contains(&format!("from the folder {whole}, as its WebAssembly file dist/weather.wasm")), "{text}");
+        assert!(!text.contains("listen-fire connect") && !text.contains("then:"), "{text}");
+        assert!(text.contains("to get it into a project: listen-fire modules publish its folder, then listen-fire add <the address it was published to>"), "{text}");
+    }
 }

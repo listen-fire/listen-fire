@@ -11,7 +11,7 @@ import type {
   SchemaFieldKind,
   SchemaReferenceDescriptor,
   SchemaTypeDescriptor,
-} from 'movement-engine/public/catalog';
+} from '@listen-fire/engine/public/catalog';
 import type { AirtableAPIClient } from './api_client';
 
 import {

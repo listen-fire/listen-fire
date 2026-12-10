@@ -11,25 +11,14 @@ import { ADAPTER_TEAM_HEADER } from 'engine-contracts';
 import type { BrowserSlot } from 'module-runtime/browser';
 
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
-import { METHODS, type MethodName, type RpcResponseShape, type WireCostLineShape, type WireCredentialShape } from 'engine-contracts';
 
-import type { CredentialFields, ModuleCredential, ModuleDefinition, ModuleFiles, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
+import type { ModuleDefinition, ModuleFiles, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
-import { limitedFetch } from './host_limits';
+import { answerCheckedRequest } from './answer_envelope';
+import { kitCallLabel, labelledFetch, underKitCall } from './kit_call';
 import { runScopes, type RunScopes } from './run_scopes';
-import { moduleContext, noCredential } from './in_process';
 import { servedFiles, type ServedFile, type ServedFiles } from './served_files';
-import { loadedModule, moduleManifest, type LoadedModule } from './manifest';
-import {
-  UNAUTHORIZED,
-  answerAdapterRequest,
-  errorAnswer,
-  errorEnvelope,
-  readProtocolRequest,
-  sendAnswer,
-  type CheckedRequest,
-  type ProtocolAnswer,
-} from './server';
+import { UNAUTHORIZED, readProtocolRequest, sendAnswer, type CheckedRequest, type ProtocolAnswer } from './server';
 
 export interface ModuleServerOptions {
   definition: ModuleDefinition;
@@ -72,82 +61,6 @@ function headerValue(headers: IncomingHttpHeaders, name: string): string | undef
   return Array.isArray(value) ? value[0] : value;
 }
 
-/** The request's one credential as the module reads it; an update is
- *  collected for the answer. The name it carries is the declared alternative
- *  it fills. */
-function requestCredential(
-  definition: ModuleDefinition,
-  request: CheckedRequest,
-  updates: Map<string, Record<string, string>>,
-): ModuleCredential {
-  const carried = request.credential;
-  if (carried === undefined) {
-    return noCredential(
-      definition.credentials.length === 0 ? `module ${definition.name} declares no credential` : `module ${definition.name}: the request carried no credential`,
-    );
-  }
-  if (!definition.credentials.some((declared) => declared.name === carried.name)) {
-    return noCredential(`module ${definition.name} declares no credential "${carried.name}"`);
-  }
-  let fields: CredentialFields = { ...carried.fields };
-  return {
-    name: carried.name,
-    fields: async () => fields,
-    update: async (changed) => {
-      fields = { ...fields, ...changed };
-      updates.set(carried.name, { ...(updates.get(carried.name) ?? {}), ...changed });
-    },
-  };
-}
-
-/** The module's own methods (beyond an adapter's), answered from its instance. */
-async function answerModuleMethod(loaded: LoadedModule, request: CheckedRequest): Promise<ProtocolAnswer | null> {
-  const { method, params } = request;
-  const run = async (call: () => Promise<unknown>): Promise<ProtocolAnswer> => {
-    try {
-      const result = await call();
-      return { status: 200, body: { ok: true, result: result ?? null } };
-    } catch (err) {
-      return { status: 200, body: errorAnswer(method, err) };
-    }
-  };
-  const missing = (): ProtocolAnswer => ({
-    status: 200,
-    body: errorEnvelope('method_not_implemented', `Module ${loaded.definition.name} does not implement "${method}".`, false),
-  });
-  const { instance } = loaded;
-  switch (method) {
-    case 'refreshCredential': {
-      const refresh = instance.refreshCredential;
-      return refresh === undefined ? missing() : run(() => Reflect.apply(refresh, instance, []));
-    }
-    case 'invokePlugin': {
-      if (loaded.kind !== 'plugin') return missing();
-      const invocation = METHODS.invokePlugin.params.parse(params);
-      return run(() => loaded.instance.invokePlugin(invocation));
-    }
-    case 'poll': {
-      if (loaded.kind !== 'adapter' || loaded.instance.poll === undefined) return missing();
-      const poll = loaded.instance.poll;
-      const input = METHODS.poll.params.parse(params);
-      return run(() => Reflect.apply(poll, loaded.instance, [input]));
-    }
-    case 'runPeriodic': {
-      if (loaded.kind !== 'adapter' || loaded.instance.runPeriodic === undefined) return missing();
-      const runPeriodic = loaded.instance.runPeriodic;
-      const input = METHODS.runPeriodic.params.parse(params);
-      return run(async () => {
-        await Reflect.apply(runPeriodic, loaded.instance, [input]);
-        return null;
-      });
-    }
-    default:
-      return null;
-  }
-}
-
-const MODULE_METHODS: ReadonlySet<MethodName> = new Set<MethodName>(['refreshCredential', 'invokePlugin', 'poll', 'runPeriodic']);
-
 /** One request, answered by the module built for it. */
 async function answer(
   options: ModuleServerOptions,
@@ -155,65 +68,28 @@ async function answer(
   request: CheckedRequest,
   files: ServedFiles,
 ): Promise<ProtocolAnswer> {
-  const { definition, publicUrl } = options;
-  const updates = new Map<string, Record<string, string>>();
-  const credential = requestCredential(definition, request, updates);
-  const costs: WireCostLineShape[] = [];
-  const spend: ModuleSpend = { charge: (line) => void costs.push(line) };
-  const models = typeof options.models === 'function' ? options.models(spend) : options.models;
-  const ocr = typeof options.ocr === 'function' ? options.ocr(spend) : options.ocr;
-  const constructionArgs = { ...(options.constructionArgs ?? {}), ...(request.settings ?? {}) };
+  const { publicUrl } = options;
   const tenant = headerValue(req.headers, ADAPTER_TEAM_HEADER) ?? '';
-  let loaded: LoadedModule;
-  try {
-    loaded = loadedModule(
-      definition,
-      moduleContext({
-        tenant,
-        credential,
-        spend,
-        fetch: limitedFetch(options.fetch ?? fetch, request.hostLimits),
-        log: options.log,
-        files: options.files,
-        kv: options.kvFor(tenant),
-        ...(models !== undefined ? { models } : {}),
-        ...(options.browser !== undefined ? { browser: options.browser } : {}),
-        ...(ocr !== undefined ? { ocr } : {}),
-        ...(options.records !== undefined ? { records: options.records } : {}),
-        ...(options.pluginAnswers !== undefined ? { pluginAnswers: options.pluginAnswers } : {}),
-        ...(options.baseUrlOverride !== undefined ? { baseUrlOverride: options.baseUrlOverride } : {}),
-        constructionArgs,
-        ...(request.inbound !== undefined ? { inboundUrl: request.inbound.url } : {}),
-        validateResults: false,
-      }),
-    );
-  } catch (err) {
-    return { status: 200, body: errorAnswer(request.method, err) };
-  }
-
-  const answered =
-    request.method === 'manifest'
-      ? { status: 200, body: { ok: true as const, result: moduleManifest(loaded) } }
-      : MODULE_METHODS.has(request.method)
-        ? await answerModuleMethod(loaded, request)
-        : loaded.kind === 'adapter'
-          ? await answerAdapterRequest(
-              {
-                adapter: loaded.instance,
-                warn: (message) => options.log.warn(message),
-                manifest: () => moduleManifest(loaded),
-                ...(publicUrl !== undefined ? { exposeFile: (file: ServedFile) => files.expose(file, publicUrl) } : {}),
-              },
-              request,
-            )
-          : null;
-  const body: RpcResponseShape =
-    answered?.body ?? errorEnvelope('method_not_implemented', `Module ${definition.name} does not implement "${request.method}".`, false);
-  const status = answered?.status ?? 200;
-  const withCost: RpcResponseShape = costs.length === 0 ? body : { ...body, cost: costs };
-  const changed = updates.get(credential.name);
-  if (changed === undefined) return { status, body: withCost };
-  return { status, body: { ...withCost, credentialUpdate: { name: credential.name, fields: changed } } };
+  const label = kitCallLabel(req.headers);
+  const ownFetch = options.fetch ?? fetch;
+  return answerCheckedRequest(
+    options.definition,
+    { tenant, request },
+    {
+      fetch: label === undefined ? ownFetch : labelledFetch(ownFetch),
+      log: options.log,
+      files: options.files,
+      kv: options.kvFor(tenant),
+      ...(options.models !== undefined ? { models: options.models } : {}),
+      ...(options.browser !== undefined ? { browser: options.browser } : {}),
+      ...(options.ocr !== undefined ? { ocr: options.ocr } : {}),
+      ...(options.records !== undefined ? { records: options.records } : {}),
+      ...(options.pluginAnswers !== undefined ? { pluginAnswers: options.pluginAnswers } : {}),
+      ...(options.baseUrlOverride !== undefined ? { baseUrlOverride: options.baseUrlOverride } : {}),
+      ...(options.constructionArgs !== undefined ? { constructionArgs: options.constructionArgs } : {}),
+      ...(publicUrl !== undefined ? { exposeFile: (file: ServedFile) => files.expose(file, publicUrl) } : {}),
+    },
+  );
 }
 
 /** The HTTP handler that serves one module over adapter protocol 2. */
@@ -232,6 +108,6 @@ export function createModuleProtocolHandler(options: ModuleServerOptions): (req:
       return;
     }
     const request = read.request;
-    sendAnswer(res, await scopes.around(request.cacheScopeId, () => answer(options, req, request, files)));
+    sendAnswer(res, await underKitCall(kitCallLabel(req.headers), () => scopes.around(request.cacheScopeId, () => answer(options, req, request, files))));
   };
 }

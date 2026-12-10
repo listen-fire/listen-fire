@@ -2,7 +2,7 @@
 // read about the adapter, construction-free. Data only, so a host can list
 // Airtable without loading the adapter.
 
-import type { AdapterManifest } from 'movement-engine/public/adapter';
+import type { AdapterManifest } from '@listen-fire/engine/public/adapter';
 
 import { AIRTABLE_HANDBOOK_SECTION } from './handbook_section';
 import { AIRTABLE_BASES_EDGE } from './schema_catalog';

@@ -2,4 +2,5 @@ packages:
   - "apps/cli"
   - "packages/*"
   - "modules/*"
+  - "test-modules/*"
   - "examples/embed-saas"
