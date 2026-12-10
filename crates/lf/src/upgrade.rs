@@ -901,8 +901,10 @@ mod tests {
     #[test]
     fn a_date_shift_of_text_is_rewritten_unasked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, usize); 10] = [
+        let cases: [(&str, &str, usize); 11] = [
             ("Date.addDays(t, 7)", "Date.addDays(Date.parse(t), 7)", 1),
+            // A text literal is text: read too (engine embed::date_params holds the answers).
+            ("Date.daysBetween(t, \"2026-04-01\")", "Date.daysBetween(Date.parse(t), Date.parse(\"2026-04-01\"))", 1),
             ("Date.daysBetween(t, d)", "Date.daysBetween(Date.parse(t), d)", 1),
             ("Date.daysBetween(d, t)", "Date.daysBetween(d, Date.parse(t))", 1),
             ("Date.daysBetween(t, t)", "Date.daysBetween(Date.parse(t), Date.parse(t))", 1),

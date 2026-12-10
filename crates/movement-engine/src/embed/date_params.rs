@@ -54,8 +54,10 @@ fn a_text_read_first_answers_what_the_text_answered() {
     for x in held() {
         for (old, new) in [
             ("Date.addDays(x, 7)", "Date.addDays(Date.parse(x), 7)"),
-            ("Date.daysBetween(x, \"2026-04-01\")", "Date.daysBetween(Date.parse(x), \"2026-04-01\")"),
-            ("Date.daysBetween(\"2026-04-01\", x)", "Date.daysBetween(\"2026-04-01\", Date.parse(x))"),
+            // A text literal is text too: the upgrade reads both
+            // (crates/lf upgrade's a_date_shift_of_text_is_rewritten_unasked).
+            ("Date.daysBetween(x, \"2026-04-01\")", "Date.daysBetween(Date.parse(x), Date.parse(\"2026-04-01\"))"),
+            ("Date.daysBetween(\"2026-04-01\", x)", "Date.daysBetween(Date.parse(\"2026-04-01\"), Date.parse(x))"),
             ("Date.daysBetween(x, y)", "Date.daysBetween(Date.parse(x), Date.parse(y))"),
             ("Date.format(x, \"YYYY-MM-DD HH:mm\")", "DateTime.format(DateTime.parse(x), \"YYYY-MM-DD HH:mm\")"),
             ("Date.format(x, \"MMMM D, YYYY\")", "DateTime.format(DateTime.parse(x), \"MMMM D, YYYY\")"),
@@ -87,9 +89,14 @@ fn a_date_written_in_utc_is_midnight() {
     for x in ["2026-03-12", "2026-12-31", "12 March 2026"].into_iter().map(Json::from).chain([Json::Null]) {
         assert!(same(&outcome("DateTime.toIso(x)", &x), &outcome("DateTime.toIso(DateTime.at(x, \"00:00\", \"UTC\"))", &x)), "{x}");
     }
-    let held = json!("2026-03-12T23:30:00-05:00");
-    assert_eq!(answered("DateTime.toIso(x)", &held), answered("DateTime.parse(x)", &held));
-    assert_eq!(answered("DateTime.toIso(DateTime.at(x, \"00:00\", \"UTC\"))", &held), "String(JsString(\"2026-03-12T00:00:00.000Z\"))");
+    // With a `T` and with a space, which this release reads as the same
+    // instant: the old call wrote the UTC instant, the day is midnight of
+    // the written day.
+    for held in ["2026-03-12T23:30:00-05:00", "2026-03-12 23:30:00-05:00"].map(Json::from) {
+        assert_eq!(answered("DateTime.toIso(x)", &held), "String(JsString(\"2026-03-13T04:30:00.000Z\"))", "{held}");
+        assert_eq!(answered("DateTime.toIso(x)", &held), answered("DateTime.parse(x)", &held), "{held}");
+        assert_eq!(answered("DateTime.toIso(DateTime.at(x, \"00:00\", \"UTC\"))", &held), "String(JsString(\"2026-03-12T00:00:00.000Z\"))", "{held}");
+    }
     // Reads as no date: the old call answered absent, the day fails the run.
     for x in [json!("soon"), json!("")] {
         assert!(matches!(outcome("DateTime.toIso(x)", &x), Ok(Js::Null)), "{x}");
