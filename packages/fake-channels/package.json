@@ -36,8 +36,6 @@
     "@types/better-sqlite3": "^7.6.12",
     "@types/express": "^4.17.21",
     "@types/node": "22.19.15",
-    "module-kit": "workspace:@listen-fire/module-kit@*",
-    "movement-engine": "workspace:@listen-fire/engine@*",
     "typescript": "5.5.4"
   },
   "repository": {

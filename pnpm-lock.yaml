@@ -1495,12 +1495,6 @@ importers:
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
-      module-kit:
-        specifier: workspace:@listen-fire/module-kit@*
-        version: link:../module-kit
-      movement-engine:
-        specifier: workspace:@listen-fire/engine@*
-        version: link:../movement-engine
       typescript:
         specifier: 5.5.4
         version: 5.5.4
