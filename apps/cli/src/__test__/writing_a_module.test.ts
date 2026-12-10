@@ -169,6 +169,8 @@ test('publish, then add it to a project, connect it to its fake, and run a progr
       `Its file is ${megabytes} MB, checksum ${checksum.slice(0, 'sha256:'.length + 12)}.`,
       `published @acme/weather 0.1.0 to ${address}`,
       `checksum ${checksum}`,
+      `To list this release, add the next line to "versions" in the module's entry in the modules list. It is the checksum of the release, which covers the module's file and its manifest.`,
+      `"0.1.0": "${registry.tagged('acme/weather').get('0.1.0')}"`,
       `next: listen-fire add ${address}@0.1.0`,
       '',
     ].join('\n'),
