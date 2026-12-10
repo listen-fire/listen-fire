@@ -229,3 +229,31 @@ fn an_optional_read_after_a_walk_runs() {
     let [none, one, _] = over("", "\"${monster-[:Home]->?.Title}\"");
     assert_eq!((none, one), (text(""), text("A")));
 }
+
+/// A walk read in the WHERE of an outer walk, for no record, one and two (the
+/// lair's titles; every edge of this world answers them). Over an edge that
+/// holds many the comparison is refused by the run's check (a list against
+/// one text). Over an edge that holds one or none, read with `?.`, the run
+/// holds what the read is: a hop's filter that matches the one record, or
+/// none where the read is absent or there are two titles to match
+/// ("A, B" equals neither). This is what a run holds today; the engine still
+/// runs a walk read the old way, and task E3 changes the read over many.
+#[test]
+fn a_walk_read_in_the_where_of_an_outer_walk() {
+    refused_by_the_check("  hits = monster-[n:Lair WHERE n.Title == monster-[:Lair]->.Title]->\n", "\"${count(hits)}\"", "MOV_COMPARE_TYPE_MISMATCH");
+    assert_eq!(over("  hits = monster-[n:Lair WHERE n.Title == monster-[:Home]->?.Title]->\n", "\"${count(hits)}\""), texts(["0", "1", "0"]));
+}
+
+/// A walk read as a condition's arm bound to a name (`c = flag ? walk.F :
+/// "-"`): typed as text or a list of text, so the name cannot be written as
+/// one text or into text (the run's check refuses both). What the run holds
+/// is the same as for the read in place: absent for none, so a test against
+/// `null` says none; joined by a comma it is "", "A" and "A,B".
+#[test]
+fn a_walk_read_as_a_condition_s_arm_bound_to_a_name() {
+    let lines = "  c = monster.Flag ? monster-[:Lair]->.Title : \"-\"\n";
+    refused_by_the_check(lines, "c", "MOV_WRITE_FIELD_TYPE");
+    refused_by_the_check(lines, "\"${c}\"", "MOV_TEXT_PART_LIST");
+    assert_eq!(over(lines, "c == null ? \"none\" : \"some\""), texts(["none", "some", "some"]));
+    assert_eq!(over(lines, "Text.join(c, \",\")"), texts(["", "A", "A,B"]));
+}
