@@ -18,10 +18,10 @@ const GMAIL_HANDBOOK_CONTENT = `Gmail is ONE connected mailbox — a real Google
 ### running when mail arrives
 
 \`\`\`
-listen to gmail-[m:Messages WHERE m.Labels CONTAINS "INBOX" AND m.Query == "from:@acme.com"]-> fire triage
+listen to gmail-[m:Messages WHERE List.includes(m.Labels, "INBOX") AND m.Query == "from:@acme.com"]-> fire triage
 \`\`\`
 
-A listen on \`Messages\` fires once per message added to the mailbox since the last look, a minute or so behind (\`pollEvery\` in lf.yaml changes the minute for the connection). Every message counts, the mail this mailbox sends and its drafts too, so say which: \`m.Labels CONTAINS "INBOX"\` is mail that arrived in the inbox, and \`m.Labels CONTAINS "INBOX" OR m.Labels CONTAINS "SPAM"\` takes Spam too, for mail you must not miss such as cold inbound. \`Query\` is a Gmail search written exactly as you would type it into Gmail's own search box; it is compared with \`==\` only. Any other field narrows too (\`m.Subject CONTAINS "invoice"\`). Listens on one connection with the same WHERE share one poll. The FIRST look sets the mark and delivers nothing, so going live never replays the back catalogue — walk \`Messages\` when you want history.
+A listen on \`Messages\` fires once per message added to the mailbox since the last look, a minute or so behind (\`pollEvery\` in lf.yaml changes the minute for the connection). Every message counts, the mail this mailbox sends and its drafts too, so say which: \`List.includes(m.Labels, "INBOX")\` is mail that arrived in the inbox, and \`List.includes(m.Labels, "INBOX") OR List.includes(m.Labels, "SPAM")\` takes Spam too, for mail you must not miss such as cold inbound. \`Query\` is a Gmail search written exactly as you would type it into Gmail's own search box; it is compared with \`==\` only. Any other field narrows too (\`Text.includes(m.Subject, "invoice")\`). Listens on one connection with the same WHERE share one poll. The FIRST look sets the mark and delivers nothing, so going live never replays the back catalogue — walk \`Messages\` when you want history.
 
 ### running when a message is labelled
 
@@ -45,12 +45,12 @@ function triage(msg: <gmail-[:Message]->>) {
 }
 \`\`\`
 
-\`Body\` is the one to reach for: it is the plain text, derived from the HTML when the message carried only HTML. \`Plain Body\` and \`HTML Body\` are there when you need the alternative that actually arrived. \`From\` is the whole header, display name included; \`To\` and \`Cc\` are lists of addresses. \`Labels\` are label names, in a walk and in a listen alike: a user label as the mailbox calls it (\`Deals\`), Gmail's own in capitals (\`INBOX\`, \`UNREAD\`), so \`m.Labels CONTAINS "Deals"\` means the same wherever it is written.
+\`Body\` is the one to reach for: it is the plain text, derived from the HTML when the message carried only HTML. \`Plain Body\` and \`HTML Body\` are there when you need the alternative that actually arrived. \`From\` is the whole header, display name included; \`To\` and \`Cc\` are lists of addresses. \`Labels\` are label names, in a walk and in a listen alike: a user label as the mailbox calls it (\`Deals\`), Gmail's own in capitals (\`INBOX\`, \`UNREAD\`), so \`List.includes(m.Labels, "Deals")\` means the same wherever it is written.
 
 ### searching the mailbox
 
 \`\`\`
-recent = gmail-[m:Messages WHERE m.From CONTAINS "acme.com" AND m.Date WITHIN 7d]->
+recent = gmail-[m:Messages WHERE Text.includes(m.From, "acme.com") AND m.Date WITHIN 7d]->
 \`\`\`
 
 \`Subject\`, \`From\`, \`To\`, \`Cc\`, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search; everything else is applied after the fetch, so the result is the same either way and only the amount fetched changes. A walk stops at ${GMAIL_SEARCH_CEILING} messages, because every message costs its own request — narrow it or give it a \`LIMIT\` rather than expecting the whole mailbox. Gmail answers newest first, so \`ORDER BY Date DESC LIMIT n\` costs n requests; any other \`ORDER BY\` fetches up to ${GMAIL_SEARCH_CEILING} and sorts them here.
@@ -139,8 +139,8 @@ export const GMAIL_MANIFEST: AdapterManifest = {
     'Body reach Gmail’s own search; a walk with no WHERE stops at ' +
     `${GMAIL_SEARCH_CEILING} messages, since each one costs a request. Listen ` +
     'on `Messages` for mail added to the mailbox, narrowed by ' +
-    '`m.Labels CONTAINS "INBOX"` (sent mail and drafts are added too; add ' +
-    '`OR m.Labels CONTAINS "SPAM"` when mail that must not be missed can land ' +
+    '`List.includes(m.Labels, "INBOX")` (sent mail and drafts are added too; add ' +
+    '`OR List.includes(m.Labels, "SPAM")` when mail that must not be missed can land ' +
     'in Spam) and by `m.Query == "…"`, a Gmail search string written exactly as ' +
     'in Gmail’s search box. Listen on `Labelings` when a label is added to a ' +
     'message already there: `l.Label == "Deals"` (a label by name) or ' +
@@ -153,7 +153,7 @@ export const GMAIL_MANIFEST: AdapterManifest = {
   triggerExpectation:
     'Two edges, polled every minute. `Messages` fires once per message added ' +
     'to the mailbox since the last poll (sent mail and drafts too, so narrow ' +
-    'by `Labels CONTAINS "INBOX"`), narrowed by `Query` (a Gmail search ' +
+    'by `List.includes(m.Labels, "INBOX")`), narrowed by `Query` (a Gmail search ' +
     'string) and any field. `Labelings` fires once each time a label is added ' +
     'to a message already in the mailbox, with the label in `Label` and the ' +
     'message’s fields; `Label Type == "user"` keeps the mailbox’s own labels. ' +
@@ -168,7 +168,7 @@ export const GMAIL_MANIFEST: AdapterManifest = {
   ],
   requiredCredentialType: 'GOOGLE_GMAIL',
   // A 0.12 `listen to mail { query, labels }` is
-  // `listen to mail-[m:Messages WHERE m.Query == … AND m.Labels CONTAINS …]->`,
+  // `listen to mail-[m:Messages WHERE m.Query == … AND List.includes(m.Labels, …)]->`,
   // the inbox when it named no labels; one naming `events: ["label_added"]`
   // is a listen on `Labelings`, the mailbox's own labels when it named none
   // (`listen-fire upgrade`).

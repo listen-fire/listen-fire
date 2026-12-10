@@ -23,14 +23,14 @@ export const GRANOLA_MANIFEST: AdapterManifest = {
     'poll (every five minutes; lf.yaml `pollEvery` changes it), for notes the ' +
     'connected Granola account can see: `listen to granola-[n:Meetings]-> fire f`. ' +
     'Notes with neither a summary nor a transcript are skipped. ' +
-    '`n.Folders CONTAINS "deals"` narrows it to notes in a folder (lowercased).',
+    '`List.includes(n.Folders, "deals")` narrows it to notes in a folder (lowercased).',
   supportedTriggers: ['poll'],
   methods: [
     'listEntryPoints', 'describe', 'getFieldValue', 'getRelated',
   ],
   requiredCredentialType: 'GRANOLA',
   // A 0.12 `listen to granola { folder: "Deals" }` is
-  // `listen to granola-[n:Meetings WHERE n.Folders CONTAINS "deals"]->`
+  // `listen to granola-[n:Meetings WHERE List.includes(n.Folders, "deals")]->`
   // (`listen-fire upgrade`); 0.12 compared a folder without case.
   listenSettingsBecome: {
     path: [GRANOLA_MEETINGS_COLLECTION],
