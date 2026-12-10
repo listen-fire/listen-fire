@@ -211,3 +211,28 @@ fn a_fold_reads_the_order_a_name_bound_to_a_walk_carries() {
         assert_eq!(codes(&format!("  lair = monster-[n:Lair ORDER BY n.Title]->\n  v = {fold}")), Vec::<String>::new(), "{fold}");
     }
 }
+
+/// `listen-fire upgrade` inserts the `?` unasked (`safe`) for a read off a
+/// walk that may hold none, in place, in text and off a name: the run writes
+/// what the 0.16 read wrote for none and one (movement-engine
+/// embed::walk_parts `an_optional_read_after_a_walk_runs`), and the fixed
+/// program checks clean.
+#[test]
+fn the_absent_read_off_a_walk_is_fixed_unasked_with_a_question_mark() {
+    for (body, fixed) in [
+        ("  v = monster-[:Home]->.Title", "  v = monster-[:Home]->?.Title"),
+        ("  v = \"${monster-[:Home]->.Title}\"", "  v = \"${monster-[:Home]->?.Title}\""),
+        ("  s = monster-[:Home]->\n  v = s.Title", "  s = monster-[:Home]->\n  v = s?.Title"),
+    ] {
+        let found = told_of(&src(body));
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        let fix = found[0].fix.as_ref().unwrap_or_else(|| panic!("{body}: no fix"));
+        assert_eq!((fix["safe"].as_bool(), fix["edits"].as_array().map(Vec::len), fix["edits"][0]["text"].as_str()), (Some(true), Some(1), Some("?")), "{body}");
+        let at = &fix["edits"][0]["span"]["start"];
+        let line = src(body).lines().nth(at["line"].as_u64().unwrap() as usize - 1).unwrap().to_string();
+        let col = at["col"].as_u64().unwrap() as usize - 1;
+        let after = src(body).replace(&line, &format!("{}?{}", &line[..col], &line[col..]));
+        assert_eq!(after, src(fixed), "{body}");
+        assert_eq!(said(fixed), Vec::<String>::new(), "{fixed}");
+    }
+}
