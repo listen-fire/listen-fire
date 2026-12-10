@@ -270,6 +270,7 @@ impl Checker<'_> {
         let mut omittable = 0;
         for field in &fields {
             let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(Ty::from_schema);
+            let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(one_record_held);
             if let Some(root) = &root
                 && target_type.is_none()
             {
@@ -370,7 +371,7 @@ impl Checker<'_> {
                 target_type.as_ref(),
                 value_type.as_ref(),
                 (&field.value, scope),
-                FieldFit { relationship, declared: declared_target, held: held.as_ref(), fill: field.semantics == Some(FieldWriteMode::Fill), append: matches!(field.semantics, Some(FieldWriteMode::Append | FieldWriteMode::AppendMissing)) },
+                FieldFit { relationship, declared: declared_target, held: held.as_ref(), fill: field.semantics == Some(FieldWriteMode::Fill), append: matches!(field.semantics, Some(FieldWriteMode::Append | FieldWriteMode::AppendMissing)), one_record: one_record.as_deref() },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));
         }
@@ -1297,6 +1298,14 @@ impl Checker<'_> {
             return;
         }
         let Some(value) = value else { return };
+        if let Some(record) = fit.one_record
+            && !fit.append
+            && may_be_list(value)
+        {
+            let said = format!("'{field_name}' on {subject} is {record}, but this expression produces {}", spell_type(value));
+            self.report(codes::WRITE_FIELD_TYPE, format!("{said}: {}", crate::families::list_for_one::remedy(crate::families::list_for_one::Join::No)), span);
+            return;
+        }
         let is_record = matches!(strip_absent(value), Ty::Record(_));
         if is_record && fit.relationship {
             return;
@@ -1406,6 +1415,7 @@ impl Checker<'_> {
         self.check_identity(unique_by, root.as_ref(), &root_description, scope, local);
         for field in &fields {
             let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(Ty::from_schema);
+            let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(one_record_held);
             if let Some(root) = &root
                 && target_type.is_none()
             {
@@ -1424,7 +1434,7 @@ impl Checker<'_> {
                 target_type.as_ref(),
                 value_type.as_ref(),
                 (&field.value, scope),
-                FieldFit { relationship: false, declared: false, held: held.as_ref(), fill: false, append: false },
+                FieldFit { relationship: false, declared: false, held: held.as_ref(), fill: false, append: false, one_record: one_record.as_deref() },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));
         }
@@ -1518,6 +1528,22 @@ struct FieldFit<'h> {
     /// (`field_kinds_compatible`), as the append rule refuses a field that
     /// holds one value (MOV_WRITE_APPEND_NOT_MULTI).
     append: bool,
+    /// The field holds one record (the catalog's `record`, spelled as the
+    /// program writes it). The write types it as data, so no list is refused
+    /// by the type: it is refused here.
+    one_record: Option<&'h str>,
+}
+
+/// The record a field of a writable root holds, where the catalog says it
+/// holds one: a `record` field, absent or not. A list of records is a `list`
+/// of it, which this is not.
+fn one_record_held(field: &SchemaFieldType) -> Option<String> {
+    use movement_parser::catalog::types::Composite;
+    match field {
+        SchemaFieldType::Composite(Composite::Record { .. }) => Some(movement_parser::catalog::written_type::spell_field_type(field)),
+        SchemaFieldType::Composite(Composite::MaybeAbsent { of }) => one_record_held(of),
+        _ => None,
+    }
 }
 
 /// `recordOfName` over what a symbol is typed as.

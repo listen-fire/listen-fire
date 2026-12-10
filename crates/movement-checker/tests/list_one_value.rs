@@ -517,8 +517,8 @@ fn a_walk_read_inside_walk_brackets_is_read_off_its_one_record_under_all() {
 }
 
 /// What each other place a list can be written into draws: an option field,
-/// a field that holds a record (typed as data, so it takes a list: a limit
-/// of what a catalog says of it), `+?:`, a list of numbers into text (the
+/// a field that holds one record (the catalog's `record`, written as data,
+/// so the list is refused by the field's kind and not by its type), `+?:`, a list of numbers into text (the
 /// join the remedy names must be one that checks clean), one list into two
 /// fields, a refused comparison inside a WHERE inside a refused write.
 #[test]
@@ -528,8 +528,12 @@ fn what_a_list_draws_in_the_other_places_it_is_written() {
         let found = errors(&format!("  write game-[:notes]-> {{ Title: \"t\", Status: {l} }}"));
         assert_eq!(found.len(), 1, "{found:#?}");
         assert_eq!(found[0].message, "'Status' on Note is \"open\" | \"done\", but this expression produces text[]: a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order");
-        // A record field is typed as data by the catalog, which takes a list.
-        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner: {l} }}")), Vec::<String>::new());
+        // A field the catalog says holds one record takes no list; the
+        // remedy has no join (a record is no text).
+        let found = errors(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner: {l} }}"));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].code, "MOV_WRITE_FIELD_TYPE");
+        assert_eq!(found[0].message, "'Owner' on Note is Monster, but this expression produces text[]: a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order");
         // `+?:` is judged as `+:` is.
         assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Tags +?: {l} }}")), Vec::<String>::new());
         assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Kind +?: {l} }}")), ["MOV_WRITE_APPEND_NOT_MULTI"]);
@@ -620,4 +624,30 @@ fn a_list_of_options_compared_with_a_text_that_is_no_option_draws_the_unknown_op
         assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"], "{body}");
         assert!(told_of(&applied(&src(body), &found[0])).into_iter().all(|d| d.severity.is_some()), "{body}");
     }
+}
+
+/// A field the catalog says holds one record (`kind: record`) is written as
+/// data: anything but a record handle goes in, as before (an id, a number, a
+/// map), and no list does, whatever wrote it. The catalog says it is one
+/// record and which; it does not say whether a write takes an id or the
+/// record's fields, so only the list is refused.
+#[test]
+fn a_field_that_holds_one_record_takes_no_list() {
+    for value in ["\"id1\"", "1", "true", "{ a: 1 }", "coalesce(monster-[:Home]->?.Title, \"x\")"] {
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner: {value} }}")), Vec::<String>::new(), "{value}");
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner ?: {value} }}")), Vec::<String>::new(), "{value}");
+    }
+    for value in ["ys", "[]", "[\"a\"]", "coalesce(ys, \"x\")", "flag ? ys : \"x\"", "monster-[:Lair]->.Title", "Text.split(\"a\", \",\")"] {
+        for op in [":", "?:"] {
+            assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner {op} {value} }}")), ["MOV_WRITE_FIELD_TYPE"], "{op} {value}");
+        }
+    }
+    // One reference to a note, the same.
+    assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Team: ys }"), ["MOV_WRITE_FIELD_TYPE"]);
+    // A record handle stays refused as it was, by its own rule.
+    assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner: monster }"), ["MOV_WRITE_FIELD_TYPE"]);
+    // A list read through `only` is one member: it fits (a field that needs a value is the absence rule's).
+    assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner: only(ys) ?? \"x\" }"), Vec::<String>::new());
+    // An append to a field that holds one record stays refused as it was.
+    assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner +: ys }"), ["MOV_WRITE_APPEND_NOT_MULTI"]);
 }
