@@ -688,6 +688,41 @@ describe('EvertraceAdapter.getRelated — edges below the root', () => {
     expect(toList[0].position.recordType).toBe('List');
   });
 
+  // `Signal` and `List` on an entry declare exactly one. A signal or list
+  // removed since answers none, so the engine fails the run with its own
+  // message naming the edge; a real failure still throws.
+  it('an entry whose signal or list Evertrace no longer has answers none, not an error', async () => {
+    const adapter = adapterWith(
+      fakeClient({
+        getSignal: async () => {
+          throw new EvertraceApiError(404, 'GET', '/signals/sig-1', '{"_tag":"SignalNotFoundError"}');
+        },
+        getList: async () => {
+          throw new EvertraceApiError(404, 'GET', '/lists/lst-1', '{"_tag":"ListNotFoundError"}');
+        },
+      }),
+    );
+    const position = at('List Entry', 'lst-1:ent-1', listEntry());
+    expect(await adapter.getRelated({ position, fieldId: 'Signal', direction: 'outgoing' })).toEqual([]);
+    expect(await adapter.getRelated({ position, fieldId: 'List', direction: 'outgoing' })).toEqual([]);
+  });
+
+  it("a server failure reading an entry's signal or list still throws", async () => {
+    const adapter = adapterWith(
+      fakeClient({
+        getSignal: async () => {
+          throw new EvertraceApiError(502, 'GET', '/signals/sig-1', '');
+        },
+        getList: async () => {
+          throw new EvertraceApiError(500, 'GET', '/lists/lst-1', '');
+        },
+      }),
+    );
+    const position = at('List Entry', 'lst-1:ent-1', listEntry());
+    await expect(adapter.getRelated({ position, fieldId: 'Signal', direction: 'outgoing' })).rejects.toThrow(/502/);
+    await expect(adapter.getRelated({ position, fieldId: 'List', direction: 'outgoing' })).rejects.toThrow(/500/);
+  });
+
   it('reads the expanded signal off an entry rather than fetching it again', async () => {
     const getSignal = jest.fn(async () => signal());
     const adapter = adapterWith(fakeClient({ getSignal }));

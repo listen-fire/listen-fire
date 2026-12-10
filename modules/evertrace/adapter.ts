@@ -349,13 +349,15 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
         if (entry.signal) return [signalPosition(entry.signal)];
         if (typeof entry.signalId !== 'string') return [];
         const client = await this.client();
-        return [signalPosition(await client.getSignal(entry.signalId))];
+        const signal = await unlessRemoved(client.getSignal(entry.signalId));
+        return signal === null ? [] : [signalPosition(signal)];
       }
       case EVERTRACE_ENTRY_LIST_EDGE: {
         const entry = data as unknown as EvertraceListEntry;
         if (typeof entry.listId !== 'string') return [];
         const client = await this.client();
-        return [listPosition(await client.getList(entry.listId))];
+        const list = await unlessRemoved(client.getList(entry.listId));
+        return list === null ? [] : [listPosition(list)];
       }
       default:
         return [];
@@ -492,6 +494,19 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
       if (error instanceof EvertraceApiError && error.status === 404) return null;
       throw error;
     }
+  }
+}
+
+/** A record an entry names, or null when Evertrace no longer has it (404).
+ *  An entry's `Signal` and `List` declare exactly one: answering none lets
+ *  the engine fail the run with its own message, naming the edge, where a
+ *  thrown 404 would read as the connection failing. Any other failure throws. */
+async function unlessRemoved<T>(read: Promise<T>): Promise<T | null> {
+  try {
+    return await read;
+  } catch (error) {
+    if (error instanceof EvertraceApiError && error.status === 404) return null;
+    throw error;
   }
 }
 
