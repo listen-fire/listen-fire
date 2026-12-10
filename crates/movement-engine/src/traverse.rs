@@ -210,7 +210,7 @@ fn read_surface(landed: &Landed) -> Js {
 /// kept. None where the schema declares no fields of its type.
 pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
     let schema = landed.read.graph.schema.as_ref()?;
-    let declared = schema.positions.get(&record_type(&read_surface(landed))?)?;
+    let declared = schema.positions.get(&landed.declared().or_else(|| record_type(&read_surface(landed)))?)?;
     if declared.undescribed == Some(true) || declared.pending == Some(true) {
         return None;
     }
@@ -1435,12 +1435,18 @@ impl Run<'_> {
         // (the host makes it); the adapter itself, read raw, answers data.
         let typed = crate::file::declared_field_type(read.graph.schema.as_ref(), record_type(position).as_deref(), field);
         let declared = if read.raw { None } else { typed };
+        // What the field's type promises is the type the program reads the
+        // record as (a walk's landing, which its module may stamp otherwise).
+        let promised = match landed.declared() {
+            Some(read_as) => crate::file::declared_field_type(read.graph.schema.as_ref(), Some(&read_as), field),
+            None => typed,
+        };
         let value = self.field_value_at(&read.instance, position, field, declared).await?;
         let stable = is_stable(&landed.position());
         if value.is_nullish() && !stable {
             self.trace_miss_in(&read.graph.name, &position_data(&landed.position()), field);
         }
-        let value = if landed.could_not_read(field) { value } else { as_declared(typed, value) };
+        let value = if landed.could_not_read(field) { value } else { as_declared(promised, value) };
         let mut entries = vec![
             ("kind", Js::str("source_field")),
             ("instance", Js::str(read.graph.name.clone())),

@@ -988,3 +988,23 @@ fn a_run_parked_under_an_older_compatibility_key_is_refused_at_the_resume_before
     assert!(at_017.contains("0.16.5") && at_017.contains("0.17"), "{at_017}");
 }
 
+
+/// A list field a module leaves out is filled by the type the checker read
+/// the record as: its edge's landing (`Den` lands on a `Note`, whose
+/// `Counts` is a list never absent), not the type the module stamped it
+/// (a `Monster`, which declares no `Counts`). The stamp still decides where
+/// a write of the record goes.
+#[test]
+fn a_list_field_left_out_is_filled_by_the_landing_type_not_the_stamp() {
+    let stamped = |gaps: Vec<(&'static str, &'static str)>| World { answered_as: Some("Monster"), gaps, ..World::new(Answers::all(1)) };
+    for lines in ["  d = monster-[:Den]->\n  v = d.Counts\n", "  v = monster-[:Den]->.Counts\n"] {
+        assert_eq!(typed(lines).as_deref(), Some("number[]"), "{lines}");
+        assert_eq!(written_by(&source(lines), stamped(vec![("A", "Counts")]), true).map(|f| f["Data"].clone()), ok(json!([])), "{lines}");
+        assert_eq!(written_by(&source(lines), stamped(Vec::new()), true).map(|f| f["Data"].clone()), ok(json!([1.0, 10.0])), "{lines}");
+    }
+    let source = "import { world } from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>) {\n  d = monster-[:Den]->\n  write d { Title: \"t\" }\n}\nlisten to game-[:Monster]-> fire m\n";
+    let mut world = stamped(Vec::new());
+    assert!(matches!(block_on(run(&mut Hosts::new().adapters(&mut world), &input(source, true))).unwrap(), Outcome::Finished(_)));
+    let (_, update) = world.calls.iter().find(|(method, _)| method == "updateRecord").unwrap_or_else(|| panic!("{:?}", world.calls));
+    assert_eq!(update.get("recordType").and_then(Data::as_text), Some("Monster"), "{update:?}");
+}
