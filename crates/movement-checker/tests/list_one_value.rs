@@ -18,7 +18,7 @@ use places::{Diagnostic, applied, check_source, options};
 const WORLD: &str = r#"{"adapters":{"world":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
   "Monster":{"properties":{"Name":"text","Flag":"boolean"},"edges":{
     "Lair":{"target":"Note"},"Home":{"target":"Note","holds":"oneOrZero"}}},
-  "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Size":"number","Kind":"text","Data":"json"},"edges":{
+  "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Cats":{"kind":"list","of":{"kind":"enum","options":["Lead","Cold"]}},"Lead Tags":{"kind":"list","of":"text"},"Size":"number","Kind":"text","Data":"json"},"edges":{
     "Team":{"target":"Note"}}}},
   "collections":{"notes":{"target":"Note"},"Monster":{"target":"Monster","readable":false,"listenable":true,"delivery":"connection"}},
   "writableRoots":{"Note":{"fields":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Size":"number","Kind":"text","Data":"json"},"requiredFields":["Title"],"resultShape":{"externalId":"text"}}}}}}
@@ -159,22 +159,26 @@ fn a_field_that_holds_a_list_takes_one() {
 #[test]
 fn a_list_compared_with_one_value_is_refused() {
     for l in LISTS {
-        for (body, said) in [
-            (format!("  v = {l} == \"x\""), "Can't compare a text[] to a text"),
-            (format!("  v = \"x\" == {l}"), "Can't compare a text to a text[]"),
-            (format!("  v = {l} != \"x\""), "Can't compare a text[] to a text"),
-            (format!("  v = {l} > \"x\""), "Can't compare a text[] to a text"),
-            (format!("  v = coalesce({l}, \"x\") == \"x\""), "Can't compare a text[] to a text"),
-            (format!("  v = ({l} ?? \"x\") == \"x\""), "Can't compare a text[] to a text"),
-            (format!("  v = (flag ? {l} : \"x\") == \"x\""), "Can't compare a text | text[] to a text"),
-            (format!("  if ({l} == \"x\") {{\n    w = 1\n  }}"), "Can't compare a text[] to a text"),
-            (format!("  v = {l} == \"x\" ? 1 : 2"), "Can't compare a text[] to a text"),
-            (format!("  v = only(game-[n:notes WHERE n.Title == {l}]->)"), "Can't compare a text to a text[]"),
+        for (body, said, asks) in [
+            (format!("  v = {l} == \"x\""), "Can't compare a text[] to a text", true),
+            (format!("  v = \"x\" == {l}"), "Can't compare a text to a text[]", true),
+            (format!("  v = {l} != \"x\""), "Can't compare a text[] to a text", true),
+            (format!("  v = {l} > \"x\""), "Can't compare a text[] to a text", false),
+            (format!("  v = coalesce({l}, \"x\") == \"x\""), "Can't compare a text[] to a text", true),
+            (format!("  v = ({l} ?? \"x\") == \"x\""), "Can't compare a text[] to a text", true),
+            (format!("  v = (flag ? {l} : \"x\") == \"x\""), "Can't compare a text | text[] to a text", false),
+            (format!("  if ({l} == \"x\") {{\n    w = 1\n  }}"), "Can't compare a text[] to a text", true),
+            (format!("  v = {l} == \"x\" ? 1 : 2"), "Can't compare a text[] to a text", true),
+            (format!("  v = only(game-[n:notes WHERE n.Title == {l}]->)"), "Can't compare a text to a text[]", true),
         ] {
             let found = errors(&body);
             assert_eq!(found.len(), 1, "{body}: {found:#?}");
             assert_eq!(found[0].code, "MOV_COMPARE_TYPE_MISMATCH", "{body}");
-            assert!(found[0].message.starts_with(&format!("{said}: {REMEDY}")), "{body}: {}", found[0].message);
+            let said = format!("{said}: a list is not one value: {}", if asks { "ask whether it holds the value with `" } else { "read one of its members" });
+            assert!(found[0].message.starts_with(&said), "{body}: {}", found[0].message);
+            if !asks {
+                assert!(found[0].message.starts_with(&format!("{said}")) && found[0].message.contains(&REMEDY[REMEDY.find(':').unwrap() + 2..]), "{body}: {}", found[0].message);
+            }
         }
         assert_eq!(
             errors(&format!("  v = {l} == 3")).iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
@@ -216,24 +220,21 @@ fn each_place_says_it_once() {
     assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Size: 3 > \"a\" ? \"t\" : 1 }"), ["MOV_COMPARE_TYPE_MISMATCH", "MOV_WRITE_FIELD_TYPE"]);
 }
 
-/// The fix of a field read off a walk written in place, where one value is
-/// taken: read off the walk's one record, `only(walk)?.Field`, never
-/// unasked. Offered only where that read fits the place: an equality (an
-/// ordering refuses the absent value the read may be), a field that takes
-/// an absent value or is written set-if-empty. Each applied text checks
-/// clean.
+/// The fix of a field read off a walk written in place into a field that
+/// holds one value: read off the walk's one record, `only(walk)?.Field`,
+/// never unasked. Offered only where that read fits the place: a field that
+/// takes an absent value or is written set-if-empty. A comparison carries
+/// the membership test instead (it does not fail the run where the walk
+/// holds more). Each applied text checks clean.
 #[test]
 fn a_walk_read_in_place_is_read_off_its_one_record_under_all() {
     let w = "monster-[:Lair]->.Title";
     let one = "only(monster-[:Lair]->)?.Title";
     for body in [
-        format!("  v = {w} == \"x\""),
-        format!("  v = \"x\" != {w}"),
-        format!("  if ({w} == \"x\") {{\n    w = 1\n  }}"),
         format!("  write game-[:notes]-> {{ Title: \"t\", Body: {w} }}"),
         format!("  write game-[:notes]-> {{ Title: \"t\", Kind ?: {w} }}"),
         format!("  write deck-[:cards]-> {{ title: \"t\", note: {w} }}"),
-        "  v = monster-[:Lair]->-[:Team]->.Title == \"x\"".to_string(),
+        "  write game-[:notes]-> { Title: \"t\", Body: monster-[:Lair]->-[:Team]->.Title }".to_string(),
     ] {
         let source = src(&body);
         let found = errors(&body);
@@ -247,8 +248,8 @@ fn a_walk_read_in_place_is_read_off_its_one_record_under_all() {
         assert!(again.is_empty(), "{after}: {again:#?}");
     }
     assert_eq!(
-        errors(&format!("  v = {w} == \"x\""))[0].message,
-        format!("Can't compare a text[] to a text: {REMEDY}; where it holds one record, read the field off that one — `{one}`, so `listen-fire upgrade --all` applies it")
+        errors(&format!("  write game-[:notes]-> {{ Title: \"t\", Body: {w} }}"))[0].message,
+        format!("'Body' on Note is text | null, but this expression produces text[]: {REMEDY}; where it holds one record, read the field off that one — `{one}`, so `listen-fire upgrade --all` applies it")
     );
     // No fix where the read would not fit: a required field, a field that
     // takes no absent value, an ordering, a member of another type; nor
@@ -261,12 +262,145 @@ fn a_walk_read_in_place_is_read_off_its_one_record_under_all() {
         format!("  v = {w} > \"x\""),
         format!("  v = {w} == 3"),
         "  v = monster-[:Lair]->.Tags == \"x\"".to_string(),
-        "  v = ys == \"x\"".to_string(),
-        "  lair = monster-[:Lair]->\n  v = lair.Title == \"x\"".to_string(),
-        format!("  v = coalesce({w}, \"x\") == \"x\""),
         format!("  write game-[:notes]-> {{ Title: coalesce({w}, \"x\") }}"),
     ] {
         let found = errors(&body);
+        assert!(!found.is_empty(), "{body}");
+        assert!(found.iter().all(|d| d.fix.is_none()), "{body}: {found:#?}");
+    }
+}
+
+/// What a refusal of a list compared with a value of its member type says
+/// first: the membership test, printed over the program's own two operands,
+/// then the way to read one member.
+fn membership_remedy(form: &str) -> String {
+    let join = ", or join them into one text with `Text.join`";
+    format!("a list is not one value: ask whether it holds the value with `{form}`, or read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order{join}")
+}
+
+/// Which spellings of "this list holds this value" check clean today, in a
+/// statement and inside a walk's brackets, and the negated form of each.
+/// (Facts, pinned. `CONTAINS` on a list field is membership: the engine
+/// answers a list `CONTAINS` v as "some member equals v", and text
+/// `CONTAINS` as a substring.)
+#[test]
+fn the_spellings_of_membership_that_check_clean() {
+    for body in [
+        "  v = List.includes(ys, \"a\")",
+        "  v = !List.includes(ys, \"a\")",
+        "  v = List.includes(monster-[:Lair]->.Title, \"a\")",
+        "  v = [\"a\", \"b\"]\n  w = List.includes(v, \"a\")",
+        "  v = only(game-[n:notes WHERE \"a\" IN n.Tags]->)",
+        "  v = only(game-[n:notes WHERE NOT (\"a\" IN n.Tags)]->)",
+        "  v = only(game-[n:notes WHERE !(\"a\" IN n.Tags)]->)",
+        "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats]->)",
+        "  v = only(game-[n:notes WHERE NOT (\"Lead\" IN n.Cats)]->)",
+        "  v = only(game-[n:notes WHERE n.Tags CONTAINS \"a\"]->)",
+        "  v = only(game-[n:notes WHERE n.Cats CONTAINS \"Lead\"]->)",
+        "  v = only(game-[n:notes WHERE \"a\" IN ys]->)",
+    ] {
+        assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    }
+    // The retired spellings outside brackets.
+    assert_eq!(codes("  v = \"a\" IN ys"), ["MOV_V5_SPELLING"]);
+    assert_eq!(codes("  v = NOT (List.includes(ys, \"a\"))"), ["MOV_V5_SPELLING"]);
+}
+
+/// A list compared by `==` or `!=` with a value of its member type: the
+/// message names membership first, printed over the program's own operands
+/// (a call outside walk brackets, `IN` inside them), and every form it
+/// prints checks clean in place of the comparison.
+#[test]
+fn a_list_compared_with_one_of_its_members_is_told_to_ask_whether_it_holds_it() {
+    for (body, compared, form, said) in [
+        ("  v = ys == \"x\"", "ys == \"x\"", "List.includes(ys, \"x\")", "Can't compare a text[] to a text"),
+        ("  v = ys != \"x\"", "ys != \"x\"", "!List.includes(ys, \"x\")", "Can't compare a text[] to a text"),
+        ("  v = \"x\" == ys", "\"x\" == ys", "List.includes(ys, \"x\")", "Can't compare a text to a text[]"),
+        ("  v = \"x\" != ys", "\"x\" != ys", "!List.includes(ys, \"x\")", "Can't compare a text to a text[]"),
+        ("  v = monster-[:Lair]->.Title == \"x\"", "monster-[:Lair]->.Title == \"x\"", "List.includes(monster-[:Lair]->.Title, \"x\")", "Can't compare a text[] to a text"),
+        ("  v = coalesce(ys, \"x\") == \"x\"", "coalesce(ys, \"x\") == \"x\"", "List.includes(coalesce(ys, \"x\"), \"x\")", "Can't compare a text[] to a text"),
+        ("  v = [\"a\", \"b\"] == \"a\"", "[\"a\", \"b\"] == \"a\"", "List.includes([\"a\", \"b\"], \"a\")", "Can't compare a text[] to a text"),
+        ("  v = ys == monster-[:Home]->?.Title", "ys == monster-[:Home]->?.Title", "List.includes(ys, monster-[:Home]->?.Title)", "Can't compare a text[] to a text | null"),
+        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\"]->)", "n.Cats == \"Lead\"", "\"Lead\" IN n.Cats", "Can't compare a (\"Lead\" | \"Cold\")[] to a text"),
+        ("  v = only(game-[n:notes WHERE n.Cats != \"Lead\"]->)", "n.Cats != \"Lead\"", "NOT (\"Lead\" IN n.Cats)", "Can't compare a (\"Lead\" | \"Cold\")[] to a text"),
+        ("  v = only(game-[n:notes WHERE \"Lead\" == n.Cats]->)", "\"Lead\" == n.Cats", "\"Lead\" IN n.Cats", "Can't compare a text to a (\"Lead\" | \"Cold\")[]"),
+        ("  v = only(game-[n:notes WHERE n.Title == ys]->)", "n.Title == ys", "n.Title IN ys", "Can't compare a text to a text[]"),
+        ("  v = only(game-[n:notes WHERE n.`Lead Tags` == \"x\"]->)", "n.`Lead Tags` == \"x\"", "\"x\" IN n.`Lead Tags`", "Can't compare a text[] to a text"),
+    ] {
+        let found = errors(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(found[0].code, "MOV_COMPARE_TYPE_MISMATCH", "{body}");
+        let expected = format!("{said}: {}", membership_remedy(form));
+        assert!(found[0].message.starts_with(&expected), "{body}:\n{}\n{expected}", found[0].message);
+        let printed = src(body).replace(compared, form);
+        let again: Vec<_> = told_of(&printed).into_iter().filter(|d| d.severity.is_none()).collect();
+        assert!(again.is_empty(), "{printed}: {again:#?}");
+    }
+    // Not a member of the list: the remedy is the one value's.
+    for (body, said) in [
+        ("  v = ys == 3", "Can't compare a text[] to a number"),
+        ("  v = ys > \"x\"", "Can't compare a text[] to a text"),
+        ("  v = (flag ? ys : \"x\") == \"x\"", "Can't compare a text | text[] to a text"),
+        ("  v = monster-[:Home]->?.Tags == \"x\"", "Can't compare a text[] | null to a text"),
+    ] {
+        let found = errors(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert!(!found[0].message.contains("ask whether it holds"), "{body}: {}", found[0].message);
+        assert!(found[0].message.starts_with(said), "{body}: {}", found[0].message);
+        assert!(found[0].fix.is_none(), "{body}");
+    }
+}
+
+/// The fix of a list compared with one of its members, under `--all` only
+/// (where no module took the filter, the old answer was always false): the
+/// membership test, over the operands' own text. One fix for a diagnostic:
+/// a walk read compared carries this one and not the read off its one
+/// record, which fails the run where the walk holds more. Each applied text
+/// checks clean.
+#[test]
+fn a_list_compared_with_one_of_its_members_is_asked_whether_it_holds_it_under_all() {
+    for (body, expected) in [
+        ("  v = ys == \"x\"", "  v = List.includes(ys, \"x\")"),
+        ("  v = ys != \"x\"", "  v = !List.includes(ys, \"x\")"),
+        ("  v = \"x\" == ys", "  v = List.includes(ys, \"x\")"),
+        ("  v = monster-[:Lair]->.Title == \"x\"", "  v = List.includes(monster-[:Lair]->.Title, \"x\")"),
+        ("  v = monster-[:Lair]->.Title != \"x\"", "  v = !List.includes(monster-[:Lair]->.Title, \"x\")"),
+        ("  if (ys == \"x\") {\n    w = 1\n  }", "  if (List.includes(ys, \"x\")) {\n    w = 1\n  }"),
+        ("  v = flag && ys != \"x\"", "  v = flag && !List.includes(ys, \"x\")"),
+        ("  v = !(ys == \"x\")", "  v = !(List.includes(ys, \"x\"))"),
+        ("  v = flag ? [\"é→\"] == \"é\" : false", "  v = flag ? List.includes([\"é→\"], \"é\") : false"),
+        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\"]->)", "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats]->)"),
+        ("  v = only(game-[n:notes WHERE n.Cats != \"Lead\"]->)", "  v = only(game-[n:notes WHERE NOT (\"Lead\" IN n.Cats)]->)"),
+        ("  v = only(game-[n:notes WHERE \"Lead\" == n.Cats]->)", "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats]->)"),
+        ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\" AND n.Size == 1]->)", "  v = only(game-[n:notes WHERE \"Lead\" IN n.Cats AND n.Size == 1]->)"),
+        ("  v = only(game-[n:notes WHERE n.Size == 1 OR n.Cats != \"Lead\"]->)", "  v = only(game-[n:notes WHERE n.Size == 1 OR NOT (\"Lead\" IN n.Cats)]->)"),
+        ("  v = only(game-[n:notes WHERE n.`Lead Tags` == \"é\"]->)", "  v = only(game-[n:notes WHERE \"é\" IN n.`Lead Tags`]->)"),
+    ] {
+        let source = src(body);
+        let found = errors(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        let fix = found[0].fix.as_ref().unwrap_or_else(|| panic!("{body}: no fix"));
+        assert_eq!(fix.get("safe"), None, "{body}");
+        let after = applied(&source, &found[0]);
+        assert_eq!(after, src(expected), "{body}");
+        let again: Vec<_> = told_of(&after).into_iter().filter(|d| d.severity.is_none()).collect();
+        assert!(again.is_empty(), "{after}: {again:#?}");
+    }
+    // Two comparisons in one statement each carry their own fix.
+    let found = errors("  v = ys == \"a\" && ys != \"b\"");
+    assert_eq!(found.len(), 2);
+    assert_eq!(applied(&src("  v = ys == \"a\" && ys != \"b\""), &found[0]), src("  v = List.includes(ys, \"a\") && ys != \"b\""));
+    assert_eq!(applied(&src("  v = ys == \"a\" && ys != \"b\""), &found[1]), src("  v = ys == \"a\" && !List.includes(ys, \"b\")"));
+    // No fix: an ordering, a list against a number, a union, an operand over
+    // two lines.
+    for body in [
+        "  v = ys > \"x\"",
+        "  v = ys == 3",
+        "  v = (flag ? ys : \"x\") == \"x\"",
+        "  v = (ys ==\n    \"x\")",
+        "  v = only(game-[n:notes WHERE n.Cats == 3]->)",
+    ] {
+        let found = errors(body);
         assert!(!found.is_empty(), "{body}");
         assert!(found.iter().all(|d| d.fix.is_none()), "{body}: {found:#?}");
     }

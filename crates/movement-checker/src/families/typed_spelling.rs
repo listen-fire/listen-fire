@@ -559,6 +559,11 @@ fn quotable(arg: &MExpr, src: &Utf16) -> Option<String> {
     list_as_written(arg, src).filter(|_| !calls_retired(arg))
 }
 
+/// `quotable`, for a fix of another family that copies an operand.
+pub(crate) fn quotable_operand(operand: &MExpr, src: &Utf16) -> Option<String> {
+    quotable(operand, src)
+}
+
 /// A name or a field read: what `"${…}"` can be written around in a remedy
 /// that prints the call. Never a call or an index (a text literal in the
 /// part), whose remedy names the form and leaves the call out.

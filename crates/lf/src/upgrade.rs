@@ -1308,7 +1308,7 @@ mod tests {
 
     const LAIRS: &str = r#"{"adapters":{
       "world":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
-        "Monster":{"properties":{"Name":"text"},"edges":{"Lair":{"target":"Note"}}},
+        "Monster":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"}},"edges":{"Lair":{"target":"Note"}}},
         "Note":{"properties":{"Title":"text"},"edges":{}}},
         "collections":{"Monsters":{"target":"Monster"}},"writableRoots":{}}}}
     },"credentials":{},"plugins":{}}"#;
@@ -1335,20 +1335,42 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
-    /// A walk read over many compared with one value: unasked, the source
-    /// and the pin are held; `--all` reads the field off the one record
-    /// (which fails the run where the walk lands on more), and the pin moves.
+    /// A list compared with one value (a walk read over many, a field that
+    /// holds many options, in a statement and in a walk's WHERE), under a
+    /// plain `upgrade`: the source and the pin are held (where no module took
+    /// the filter the comparison was never true, so the membership test
+    /// answers differently). `--all` writes the membership test over the
+    /// operands' own text, nothing is left, and the pin moves.
     #[test]
-    fn a_walk_read_compared_with_one_value_waits_for_all() {
+    fn a_list_compared_with_one_of_its_members_waits_for_all() {
         let catalog = CatalogSnapshot::load(LAIRS).unwrap();
-        let source = lairs("  v = monster-[:Lair]->.Title == \"x\"");
-        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        for (body, written) in [
+            ("  v = monster-[:Lair]->.Title == \"x\"", "  v = List.includes(monster-[:Lair]->.Title, \"x\")"),
+            ("  v = \"x\" != monster-[:Lair]->.Title", "  v = !List.includes(monster-[:Lair]->.Title, \"x\")"),
+            ("  v = only(game-[m:Monsters WHERE m.Tags == \"x\"]->)", "  v = only(game-[m:Monsters WHERE \"x\" IN m.Tags]->)"),
+            ("  v = only(game-[m:Monsters WHERE m.Tags != \"é\"]->)", "  v = only(game-[m:Monsters WHERE NOT (\"é\" IN m.Tags)]->)"),
+        ] {
+            let source = lairs(body);
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, source, "{body}");
+            assert_eq!(upgraded.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"], "{body}");
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{body}");
+            let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+            assert_eq!(upgraded.source, lairs(written), "{body}");
+            assert!(upgraded.remaining.is_empty(), "{body}: {:?}", upgraded.remaining);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{body}");
+        }
+    }
+
+    /// A walk read compared with a value of another type has no fix: it
+    /// stays refused under `--all`.
+    #[test]
+    fn a_walk_read_compared_with_a_number_stays_refused_under_all() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let source = lairs("  v = monster-[:Lair]->.Title == 3");
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(upgraded.source, source);
         assert_eq!(upgraded.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"]);
-        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
-        assert_eq!(upgraded.source, lairs("  v = only(monster-[:Lair]->)?.Title == \"x\""));
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
-        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
     /// `Home` holds one note or none (`holds` in the catalog the host hands

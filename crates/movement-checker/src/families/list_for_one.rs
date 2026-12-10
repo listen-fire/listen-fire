@@ -27,6 +27,38 @@ pub fn remedy(joins: bool) -> String {
     format!("a list is not one value: read one of its members, with `{only}(…)` where it holds one (the run fails where it holds more) or `{first}(…)` once it is in order{join}")
 }
 
+/// What a refusal says after the place's own words where a list is compared
+/// with a value of its member type: the membership test first (`form`, as
+/// the program's own operands print it, `generic_membership` where they
+/// cannot be printed), then the way to read one member.
+pub fn membership_remedy(form: &str) -> String {
+    let (only, first, join) = (spell("ONLY"), spell("FIRST"), spell("JOIN"));
+    format!("a list is not one value: ask whether it holds the value with `{form}`, or read one of its members, with `{only}(…)` where it holds one (the run fails where it holds more) or `{first}(…)` once it is in order, or join them into one text with `{join}`")
+}
+
+/// The membership test with its operands left as `…`, for a message whose
+/// operands cannot be printed (`membership_form`).
+pub fn generic_membership(in_walk: bool, negated: bool) -> String {
+    membership_form(in_walk, negated, "…", "…")
+}
+
+/// `list` holds `one`, as a program writes it: `v IN xs` inside a walk's
+/// brackets, `List.includes(xs, v)` outside them, and the negation of each.
+pub fn membership_form(in_walk: bool, negated: bool, list: &str, one: &str) -> String {
+    match (in_walk, negated) {
+        (true, false) => format!("{one} IN {list}"),
+        (true, true) => format!("NOT ({one} IN {list})"),
+        (false, false) => format!("{}({list}, {one})", list_includes()),
+        (false, true) => format!("!{}({list}, {one})", list_includes()),
+    }
+}
+
+/// The call that asks whether a list holds a value, as this release spells it.
+fn list_includes() -> &'static str {
+    use movement_parser::surface::table::{SPELLINGS, Shape};
+    SPELLINGS.iter().find(|row| row.shape == Shape::ListIncludes && !row.old_only).map_or("List.includes", |row| row.current)
+}
+
 /// The one member of a list read where `fits` takes it: the list's member,
 /// where the list is no union and its member is no list. What
 /// `only(walk)?.Field` reads, absence aside.
@@ -41,6 +73,11 @@ pub fn mark(diagnostic: &mut Diagnostic, list: &Expression) {
     diagnostic.list_read = Some(list.clone());
 }
 
+/// Marks `diagnostic` for the membership fix its slot places.
+pub fn mark_compared(diagnostic: &mut Diagnostic, compared: crate::diagnostic::ListCompared) {
+    diagnostic.list_compared = Some(compared);
+}
+
 const APPLIES: &str = "; where it holds one record, read the field off that one — `{read}`, so `listen-fire upgrade --all` applies it";
 
 /// The fix of each diagnostic raised in `slot` marked by `mark`: where the
@@ -49,6 +86,7 @@ const APPLIES: &str = "; where it holds one record, read the field off that one 
 /// where every occurrence was refused, as the diagnostics do not say which
 /// occurrence they are about (`value_itself::place_fixes`'s rule).
 pub fn place_fixes(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
+    place_membership(slot, diagnostics);
     if !diagnostics.iter().any(|d| d.list_read.is_some()) {
         return;
     }
@@ -90,5 +128,78 @@ fn walk_reads<'t>(e: &'t MExpr, into: &mut Vec<&'t MExpr>) {
     }
     for child in crate::families::calls::expression_children(e) {
         walk_reads(child, into);
+    }
+}
+
+/// The fix of each diagnostic marked by `mark_compared`: the comparison as
+/// written, replaced by the membership test over its two operands' own text
+/// (never edited), and the message's generic form printed over them. Placed
+/// only where both operands are on one line, and where the comparison is
+/// written once or every occurrence was refused (the diagnostics do not say
+/// which occurrence they are about). A test that is an operand of another
+/// operator is parenthesised.
+fn place_membership(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
+    if !diagnostics.iter().any(|d| d.list_compared.is_some()) {
+        return;
+    }
+    let marks: Vec<Option<crate::diagnostic::ListCompared>> = diagnostics.iter_mut().map(|d| d.list_compared.take()).collect();
+    let plain = |e: &Expression| crate::families::value_itself::plain(e);
+    let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
+    let src = Utf16::new(&slot.raw);
+    let mut found = Vec::new();
+    comparisons(&tree, None, &mut found);
+    let lowered: Vec<Option<serde_json::Value>> =
+        found.iter().map(|(node, _)| movement_parser::lowering::lower_expression(node, &slot.raw).ok().map(|e| plain(&e))).collect();
+    let mut taken = vec![false; found.len()];
+    for (diagnostic, mark) in diagnostics.iter_mut().zip(&marks) {
+        let Some(mark) = mark else { continue };
+        let whole = plain(&mark.whole);
+        let same = |i: usize| lowered[i].as_ref() == Some(&whole);
+        if (0..found.len()).filter(|&i| same(i)).count() != marks.iter().flatten().filter(|m| plain(&m.whole) == whole).count() {
+            continue;
+        }
+        let Some(i) = (0..found.len()).find(|&i| !taken[i] && same(i)) else { continue };
+        taken[i] = true;
+        let (node, wrap) = found[i];
+        let MExpr::Binary { left, right, at, .. } = node else { continue };
+        if src.text(at.start, at.end).contains(['\n', '\r']) {
+            continue;
+        }
+        let (list, one) = if mark.list_on_right { (right, left) } else { (left, right) };
+        let (Some(list), Some(one)) = (printable(list, &src), printable(one, &src)) else { continue };
+        let form = membership_form(mark.in_walk, mark.negated, &list, &one);
+        let generic = generic_membership(mark.in_walk, mark.negated);
+        diagnostic.message = diagnostic.message.replacen(&format!("`{generic}`"), &format!("`{form}`"), 1);
+        let text = if wrap { format!("({form})") } else { form };
+        diagnostic.fix = Some(serde_json::json!({ "edits": [{ "span": crate::families::calls::span_of_extent(slot, *at), "text": text }] }));
+        diagnostic.message.push_str(MEMBERSHIP_APPLIES);
+    }
+}
+
+const MEMBERSHIP_APPLIES: &str = "; `listen-fire upgrade --all` applies it, and that test reads the list's members, which a comparison with one value does not";
+
+/// An operand as written, where it can be copied into a message and a fix:
+/// on one line, and not a nested call whose place holds its name.
+fn printable(operand: &MExpr, src: &Utf16) -> Option<String> {
+    let at = operand.at();
+    let text = src.text(at.start, at.end);
+    (!text.contains(['\n', '\r']) && crate::families::typed_spelling::quotable_operand(operand, src).is_some()).then_some(text)
+}
+
+/// Each `==` and `!=` written in `e`, and whether a test written in its
+/// place needs parentheses: where an operator or a read takes it as an
+/// operand.
+fn comparisons<'t>(e: &'t MExpr, parent: Option<&MExpr>, into: &mut Vec<(&'t MExpr, bool)>) {
+    use movement_parser::tree::BinaryOp;
+    if matches!(e, MExpr::Binary { op: BinaryOp::Eq | BinaryOp::Ne, .. }) {
+        let operand = match parent {
+            Some(MExpr::Binary { op, .. }) => !matches!(op, BinaryOp::And | BinaryOp::Or),
+            Some(MExpr::Unary { .. } | MExpr::Member { .. } | MExpr::Index { .. } | MExpr::Within { .. } | MExpr::Is { .. }) => true,
+            _ => false,
+        };
+        into.push((e, operand));
+    }
+    for child in crate::families::calls::expression_children(e) {
+        comparisons(child, Some(e), into);
     }
 }

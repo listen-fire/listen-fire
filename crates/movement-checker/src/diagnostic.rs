@@ -61,6 +61,22 @@ pub struct Diagnostic {
     /// as lowered, until the slot it was raised in places its fix.
     #[serde(skip)]
     pub list_read: Option<movement_parser::lowering::expression::Expression>,
+    /// A list compared with a value of its member type by `==` or `!=`
+    /// (`families::list_for_one`), until the slot it was raised in places
+    /// its fix, the membership test.
+    #[serde(skip)]
+    pub list_compared: Option<ListCompared>,
+}
+
+/// The comparison a membership test is the remedy of: the comparison as
+/// lowered, which side holds the list, and whether it was written inside a
+/// walk's brackets (where membership is `v IN xs`, not a call).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListCompared {
+    pub whole: movement_parser::lowering::expression::Expression,
+    pub list_on_right: bool,
+    pub in_walk: bool,
+    pub negated: bool,
 }
 
 /// What `MOV_ABSENT_REQUIRED` refused a read through: the binding its root
@@ -75,7 +91,7 @@ pub struct AbsentRead {
 
 impl Diagnostic {
     pub fn error(code: &str, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None, list_read: None }
+        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None, list_read: None, list_compared: None }
     }
 
     pub fn is_error(&self) -> bool {

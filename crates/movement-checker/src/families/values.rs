@@ -546,9 +546,9 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
 }
 
 /// A list compared with one value (`==`, `!=`, an ordering): refused by the
-/// mismatch rule, with families::list_for_one's remedy, and its fix where
-/// the one member read compares (never in an ordering, which refuses the
-/// absent value the read may be). A list on both sides is the rules' below,
+/// mismatch rule, with families::list_for_one's remedy: where the other side
+/// is the list's member type and the comparison `==` or `!=`, the membership
+/// test first, and its fix (an ordering has none). A list on both sides is the rules' below,
 /// and so is a side they refuse for what it is: a record, a JSON value.
 /// True when it was refused.
 fn refuse_list_compared(typing: &mut Typing, op: FilterOperator, (left, l): (&Expression, Option<&Ty>), (right, r): (&Expression, Option<&Ty>)) -> bool {
@@ -567,10 +567,19 @@ fn refuse_list_compared(typing: &mut Typing, op: FilterOperator, (left, l): (&Ex
         return false;
     }
     let joins = matches!(strip_absent(one), Ty::Text);
-    let message = format!("Can't compare a {} to a {}: {}", spell_type(l), spell_type(r), crate::families::list_for_one::remedy(joins));
+    let membership = (!ordered
+        && matches!(list, Ty::List { .. } | Ty::Tuple { .. })
+        && collection_element_of(list).is_some_and(|member| !may_be_list(&member) && members_comparable(&member, strip_absent(one))))
+    .then(|| (typing.hop_where.is_some(), matches!(op, FilterOperator::Neq)));
+    let said = match membership {
+        Some((in_walk, negated)) => crate::families::list_for_one::membership_remedy(&crate::families::list_for_one::generic_membership(in_walk, negated)),
+        None => crate::families::list_for_one::remedy(joins),
+    };
+    let message = format!("Can't compare a {} to a {}: {said}", spell_type(l), spell_type(r));
     let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::COMPARE_TYPE_MISMATCH, message, typing.span);
-    if !ordered && crate::families::list_for_one::member_read(list, &|member| members_comparable(member, strip_absent(one))) {
-        crate::families::list_for_one::mark(&mut diagnostic, written);
+    if let Some((in_walk, negated)) = membership {
+        let whole = Expression::Compare { op, left: Box::new(left.clone()), right: Box::new(right.clone()) };
+        crate::families::list_for_one::mark_compared(&mut diagnostic, crate::diagnostic::ListCompared { whole, list_on_right: std::ptr::eq(written, right), in_walk, negated });
     }
     typing.diagnostics.push(diagnostic);
     true
