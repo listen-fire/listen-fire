@@ -973,6 +973,26 @@ fn a_hop_off_a_walked_record_is_counted_by_its_landing_type_not_its_stamp() {
     assert_eq!(ran(counted, stamped("Lair", 2)), failed_off("Note", "note-A", "Lair", 2));
 }
 
+/// A walk off a connection (`game-[:notes]->`, a collection root) reaches
+/// records the checker types by the collection's target (a Note), whatever
+/// type the module stamps them (here a Monster): a list the target declares
+/// and the module leaves out is the empty list, and a hop off one of them is
+/// held to the count of the edge the target declares. Before, the records
+/// were read by their stamp: the list was absent and the hop uncounted.
+#[test]
+fn a_walk_off_a_collection_root_reads_its_records_as_the_collections_target() {
+    let stamped = |answers: Answers, gaps: Vec<(&'static str, &'static str)>| World { answered_as: Some("Monster"), gaps, ..World::new(answers) };
+    let ran = |lines: &str, world: World| written_by(&source(lines), world, true).map(|f| f.get("Data").cloned().unwrap_or(Json::Null));
+    let counts = "  v = map(game-[:notes]->, (n) => n.Counts)\n";
+    assert_eq!(typed(counts).as_deref(), Some("number[][]"));
+    assert_eq!(ran(counts, stamped(Answers::all(1), vec![("A", "Counts")])), ok(json!([[]])));
+    assert_eq!(ran(counts, stamped(Answers::all(1), Vec::new())), ok(json!([[1.0, 10.0]])));
+    let site = "  v = map(game-[:notes]->, (n) => n-[:Site]->.Title)\n";
+    assert_eq!(typed(site).as_deref(), Some("text[]"));
+    let off = |n: usize| failed_off("Note", "note-A", "Site", n);
+    assert_eq!([0, 1, 2].map(|n| ran(site, stamped(Answers::each(&[("Site", n)]), Vec::new()))), [off(0), ok(json!(["A"])), off(2)]);
+}
+
 /// A run parked under a pin of an older compatibility key is refused at the
 /// resume, by name and with the remedy, before any statement runs: no walk
 /// is read under rules the pin did not run under. The pin check runs for a

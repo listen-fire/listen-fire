@@ -67,6 +67,8 @@ fn book(cell: Cell) -> Data {
 }
 
 struct Shelf {
+    /// The type a walked book is stamped with (`Book` where None).
+    stamp: Option<&'static str>,
     cell: Cell,
     calls: Vec<(String, Data)>,
 }
@@ -81,7 +83,7 @@ impl Adapters for Shelf {
         ready(Ok(match call.method.as_str() {
             "getRelated" => AdapterReply::ok(Data::List(vec![Data::map([(
                 "position",
-                Data::map([("recordType", Data::text("Book")), ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text("b1")), ("data", book(self.cell))]))]),
+                Data::map([("recordType", Data::text(self.stamp.unwrap_or("Book"))), ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text("b1")), ("data", book(self.cell))]))]),
             )])])),
             "getFieldValue" => {
                 let field = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
@@ -140,7 +142,7 @@ fn noted(path: Path, expr: &str, cell: Cell) -> Result<Json, String> {
         _ => Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1"),
     };
     let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog);
-    let mut shelf = Shelf { cell, calls: Vec::new() };
+    let mut shelf = Shelf { stamp: None, cell, calls: Vec::new() };
     match block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap() {
         Outcome::Finished(_) => {}
         Outcome::Failed(failure) => return Err(failure.message),
@@ -240,7 +242,7 @@ fn recorded(cell: Cell) -> Json {
     let source = source(Path::Walk, "1");
     let event = Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1");
     let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
-    let (mut shelf, mut traced) = (Shelf { cell, calls: Vec::new() }, Traced::default());
+    let (mut shelf, mut traced) = (Shelf { stamp: None, cell, calls: Vec::new() }, Traced::default());
     let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     let assigned = traced.0.iter().find(|e| e["kind"] == "assign" && e["name"] == "x").unwrap_or_else(|| panic!("{:#?}", traced.0));
@@ -274,7 +276,7 @@ fn arrived(body: &str, arrival: Arrival) -> Result<Vec<(String, Json)>, String> 
         return Err(format!("refused {}", problem.code));
     }
     let input = RunInput::new(&source, arrival, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog);
-    let mut shelf = Shelf { cell: Cell::Missing, calls: Vec::new() };
+    let mut shelf = Shelf { stamp: None, cell: Cell::Missing, calls: Vec::new() };
     let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap();
     let written = shelf.calls.iter().filter(|(method, _)| method == "createRecord").map(|(_, args)| (args.get("recordType").and_then(Data::as_text).unwrap_or_default().to_string(), args.get("fields").map_or(Json::Null, Data::to_json))).collect();
     match outcome {
@@ -318,7 +320,7 @@ fn a_whole_record_written_out_leaves_a_field_the_module_could_not_read_as_answer
     let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  y = x\n}\nlisten to store-[:Book]-> fire m\n";
     let whole = |unknown: &[&str]| {
         let input = RunInput::new(source, book_arrival(Cell::Missing, true, unknown), "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
-        let (mut shelf, mut traced) = (Shelf { cell: Cell::Missing, calls: Vec::new() }, Traced::default());
+        let (mut shelf, mut traced) = (Shelf { stamp: None, cell: Cell::Missing, calls: Vec::new() }, Traced::default());
         let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
         assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
         let assigned = traced.0.iter().find(|e| e["kind"] == "assign" && e["name"] == "y").unwrap_or_else(|| panic!("{:#?}", traced.0));
@@ -335,7 +337,7 @@ fn a_field_the_module_could_not_read_stays_unfilled_across_a_park() {
     let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  await sleep(1h)\n  write store-[:Books]-> { Title: \"T\", Tags: [...x.Tags, \"n\"] }\n}\nlisten to store-[:Book]-> fire m\n";
     let resumed = |unknown: &[&str]| {
         let input = RunInput::new(source, book_arrival(Cell::Missing, true, unknown), "2026-12-10T12:00:00.000Z").function("m").catalog(catalog());
-        let (mut shelf, mut parks) = (Shelf { cell: Cell::Missing, calls: Vec::new() }, super::end_to_end::Parks::default());
+        let (mut shelf, mut parks) = (Shelf { stamp: None, cell: Cell::Missing, calls: Vec::new() }, super::end_to_end::Parks::default());
         let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).store(&mut parks), &input)).unwrap();
         assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
         let timer = parks.timers.remove(0);
@@ -397,7 +399,7 @@ fn recorded_reads(cell: Cell) -> Vec<Json> {
     let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(o: <store-[:Owner]->>) {\n  x = o-[:Pick]->\n  y = x.Tags\n  z = x\n}\nlisten to store-[:Owner]-> fire m\n";
     let event = Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1");
     let input = RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog()).recording(Recording::values());
-    let (mut shelf, mut traced) = (Shelf { cell, calls: Vec::new() }, Traced::default());
+    let (mut shelf, mut traced) = (Shelf { stamp: None, cell, calls: Vec::new() }, Traced::default());
     let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf).trace(&mut traced), &input)).unwrap();
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     traced.0.into_iter().filter(|e| e["kind"] == "assign" && (e["name"] == "y" || e["name"] == "z")).collect()
@@ -412,4 +414,27 @@ fn a_recording_of_a_filled_list_equals_one_of_a_list_answered_empty() {
     assert_eq!(filled.len(), 2, "{filled:#?}");
     assert_eq!(filled, recorded_reads(Cell::Empty));
     assert_eq!(filled[0]["value"]["value"], json!([]), "{filled:#?}");
+}
+
+/// A walk off the connection (`store-[:Books]->`, a collection root) reads
+/// its records as the collection's target, a Book, as the checker types
+/// them, whatever the module stamps them (here an Owner, which declares no
+/// `Tags`): a list left out is the empty list.
+#[test]
+fn a_list_left_out_on_a_record_walked_off_the_connection_is_the_empty_list() {
+    let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(o: <store-[:Owner]->>) {\n  write store-[:Notes]-> { Data: map(store-[:Books]->, (b) => b.Tags) }\n}\nlisten to store-[:Owner]-> fire m\n";
+    assert!(check(source, &catalog(), LANGUAGE_VERSION).iter().all(|p| p.severity != Severity::Error), "{:?}", check(source, &catalog(), LANGUAGE_VERSION));
+    let noted = |stamp: Option<&'static str>, cell: Cell| {
+        let event = Event::new("shelf", Data::map([("Name", Data::text("Ada"))])).of_type("owner").about("Owner", "o1");
+        let input = RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog());
+        let mut shelf = Shelf { stamp, cell, calls: Vec::new() };
+        let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap();
+        assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        let (_, args) = shelf.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("{:?}", shelf.calls));
+        args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json)
+    };
+    for stamp in [None, Some("Owner")] {
+        assert_eq!(noted(stamp, Cell::Missing), json!([[]]), "{stamp:?}");
+        assert_eq!(noted(stamp, Cell::Present), json!([["x"]]), "{stamp:?}");
+    }
 }

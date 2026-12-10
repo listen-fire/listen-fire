@@ -58,19 +58,29 @@ pub(crate) fn walk_holds(schema: Option<&InstanceSchema>, from: Option<&str>, st
 }
 
 /// The type one hop `step` lands on off a record of type `from`, as the
-/// catalog declares its edge: what every record the hop reaches is read as.
-/// `None` where the hop lands on several types, is backwards, or is not
-/// described (its records are read by their stamps).
+/// catalog declares its edge (off the connection itself, `meta`, its
+/// collection's target, as the checker types a walk off a connection): what
+/// every record the hop reaches is read as. `None` where the hop lands on
+/// several types, is backwards, or is not described (its records are read
+/// by their stamps).
 pub(crate) fn landing_of(schema: Option<&InstanceSchema>, from: Option<&str>, step: &EdgeStep) -> Option<String> {
     let schema = schema?;
     if step.direction != EdgeDirection::Outgoing {
         return None;
     }
-    let edge = schema.positions.get(from?)?.edges.get(&step.edge_type_id)?;
-    if edge.polymorphic == Some(true) || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(&edge.target)) {
+    let (target, polymorphic) = match from? {
+        // A collection whose type has no position (one known only by what
+        // is written to it) declares nothing to read its records by.
+        "meta" => (schema.collections.get(&step.edge_type_id).map(|c| &c.target).filter(|target| schema.positions.contains_key(*target))?, false),
+        from => {
+            let edge = schema.positions.get(from)?.edges.get(&step.edge_type_id)?;
+            (&edge.target, edge.polymorphic == Some(true))
+        }
+    };
+    if polymorphic || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(target)) {
         return None;
     }
-    Some(edge.target.clone())
+    Some(target.clone())
 }
 
 /// A hop's fetch off `start` answered `answered` records (before the hop's
