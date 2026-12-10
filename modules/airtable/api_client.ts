@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
-import { RetriesExhaustedError, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, isPolicyRefusal, isRead, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { logger } from 'movement-engine/public/log';
@@ -337,6 +337,7 @@ class AirtableAPIClient {
     if (body && (method === 'POST' || method === 'PATCH')) {
       logger.info(`[Airtable] ${method} ${url.pathname} body: ${serializedBody}`);
     }
+    const write = !isRead(method, url.href, {});
     const send = async (token: string): Promise<Response> => {
       const headers: Record<string, string> = { Authorization: 'Bearer ' + token };
       if (body) {
@@ -348,6 +349,10 @@ class AirtableAPIClient {
         // The cause keeps a write error's code: the protocol looks for it down the cause chain.
         if (e instanceof RetriesExhaustedError || e instanceof WriteNotAppliedError || e instanceof WriteMayHaveAppliedError) {
           throw new Error(`Airtable ${method} ${url.pathname} failed: ${e.message}`, { cause: e });
+        }
+        // The host refused to send it, so Airtable never saw it.
+        if (write && isPolicyRefusal(e)) {
+          throw new WriteNotAppliedError(`Airtable ${method} ${url.pathname} was not sent: ${e instanceof Error ? e.message : String(e)}; the write was not applied`, { cause: e });
         }
         throw e;
       }
@@ -371,18 +376,26 @@ class AirtableAPIClient {
       }
       if (response.status >= 400) {
         logger.info({ status: response.status, refreshedAt: this.refreshedAt });
-        throw new AirtableRequestError(
-          response.status,
-          `Airtable answered HTTP ${response.status} (${response.statusText}) to ${method} ${url.pathname}: ${await bodyText(response)}`,
-        );
+        const message = `Airtable answered HTTP ${response.status} (${response.statusText}) to ${method} ${url.pathname}: ${await bodyText(response)}`;
+        if (!write) throw new AirtableRequestError(response.status, message);
+        // Airtable checks a write whole before it changes anything, so a refusal (4xx) applied none of it; the
+        // retry helper has already stopped any transient answer, which leaves only a status that does not say.
+        if (response.status < 500) throw new WriteNotAppliedError(`${message}; the write was not applied`, { status: response.status });
+        throw new WriteMayHaveAppliedError(`${message}; the write may have been applied`, { status: response.status });
       }
 
       if (responseValidator) {
-        const json = await parseJsonResponse(response, 'Airtable');
         try {
-          return responseValidator.parse(json);
+          const json = await parseJsonResponse(response, 'Airtable');
+          try {
+            return responseValidator.parse(json);
+          } catch (e) {
+            logger.error(json);
+            throw e;
+          }
         } catch (e) {
-          logger.error(json);
+          // Airtable answered below 400, so it took the write: only its answer is unknown.
+          if (write) throw new WriteMayHaveAppliedError(`Airtable took ${method} ${url.pathname}, but its answer could not be read: ${e instanceof Error ? e.message : String(e)}; the write may have been applied`, { cause: e });
           throw e;
         }
       }

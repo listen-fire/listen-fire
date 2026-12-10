@@ -191,10 +191,11 @@ const ANSWER_DEADLINE_MS = 2000;
 /** Up to 300 characters of a failed answer's body, or nothing if it is not read within 2 seconds; the body is let go after. */
 async function answerText(response: Response | undefined): Promise<string> {
   if (response === undefined) return '';
-  const body = response.body;
+  // A component's response has no body stream at all, so its `body` is undefined rather than null.
+  const body: ReadableStream<Uint8Array> | null | undefined = response.body;
   // A module built as a WebAssembly component may run where a body has no reader, or there is no TextDecoder:
   // there only the deadline bounds the read.
-  const reader = body !== null && typeof Reflect.get(body, 'getReader') === 'function' && typeof TextDecoder === 'function' ? body.getReader() : undefined;
+  const reader = body !== null && body !== undefined && typeof Reflect.get(body, 'getReader') === 'function' && typeof TextDecoder === 'function' ? body.getReader() : undefined;
   const reading = reader === undefined ? response.text().then((text) => text.slice(0, ANSWER_CHARACTERS)) : firstCharacters(reader);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const gaveUp = new Promise<string>((done) => {

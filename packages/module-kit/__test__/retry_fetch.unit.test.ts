@@ -6,6 +6,7 @@
 
 import { POLICY_REFUSAL_CODE, RetriesExhaustedError, declaredRequests, isRead, neverConnected, retryingFetch, networkErrorCode } from '../retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
+import { ComponentHeaders, ComponentResponse } from '../component/web';
 
 const URL_ = 'https://api.example.com/x';
 
@@ -327,6 +328,15 @@ test('a write stopped after a server error keeps the vendor’s answer in its me
   const long = script([{ status: 502, body: 'x'.repeat(1000) }]);
   const cut = await retryingFetch(long.impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
   expect(cut).toMatchObject({ status: 502, message: `POST /x: HTTP 502: ${'x'.repeat(300)}; the write may have been applied, so it was not sent again` });
+});
+
+test('a write stopped after a server error keeps the vendor’s answer when the response has no body stream, as a component’s does', async () => {
+  const componentFetch = async () => new ComponentResponse(URL_, 500, new ComponentHeaders([]), new TextEncoder().encode('{"message":"Server Error"}'));
+  // The component installs its fetch on the global by Reflect too: its response is the subset of Response it builds.
+  const impl: typeof fetch = (...args) => Reflect.apply(componentFetch, undefined, args);
+  const error = await retryingFetch(impl, { ...clock() })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  expect(error).toMatchObject({ status: 500, message: 'POST /x: HTTP 500: {"message":"Server Error"}; the write may have been applied, so it was not sent again' });
 });
 
 test('a write stopped after a server error gives up on an answer body that never ends after 2 seconds, and says nothing of it', async () => {

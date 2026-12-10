@@ -75,6 +75,7 @@ A release of the 0.16 key: it adds the `fire` statement, installing modules from
   - GitHub: the same resend decisions as before. The error's code and text change: it says whether the write may have been applied, and keeps GitHub's own answer.
   - Attio: a server error or a lost connection stops a write at once. Queries sent as POST are still sent again. A create or update that fails after one of its requests was applied says the write may have been applied.
   - Airtable: a server error or a lost connection stops a write at once. Its write errors name Airtable again.
+  - Airtable, run as a WebAssembly component: a write answered with a server error now says it may have been applied, and a rerun is refused unless forced. It used to fail with `not an object`, saying nothing about the record. A write Airtable turned down (such as a 422) says it was not applied.
 - An OAuth token endpoint's answer longer than 1 MiB fails the sign in or the refresh, and the error names the limit. A token answer is a few kilobytes; the limit only stops a runaway endpoint.
 - Airtable runs as a WebAssembly component: `listen-fire` loads it in process, with no Node on the box and no process to start ([the contract](docs/contracts/adapter-protocol.md#a-module-as-a-webassembly-component)).
 - An embedder's Node 24.20 or later loads the same file; it needs module-kit's two optional peers, and older Node is refused by name.
