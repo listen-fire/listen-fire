@@ -1694,7 +1694,7 @@ impl Run<'_> {
             true => Some(handle.target_type.as_str()),
             false => s.collections.get(&handle.target_type).map(|c| c.target.as_str()),
         });
-        let value = crate::traverse::as_declared(crate::file::declared_field_type(schema, position, field), handle.record().field(field)?);
+        let value = crate::traverse::as_declared(schema, crate::file::declared_field_type(schema, position, field), handle.record().field(field)?);
         let trail = match handle.record().get("origin") {
             Js::Object(origin) => {
                 let mut read = JsObject::clone_of(&origin);

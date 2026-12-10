@@ -31,11 +31,11 @@ fn catalog_json(holds: bool) -> String {
                     "edges": { "Team": { "target": "Note" }, "Spot": counted("oneOrZero"), "Site": counted("one"), "Any": { "target": "Note", "polymorphic": true, "holds": "one" } }
                 },
                 "Keeper": { "properties": {
-                    "Owner": "text", "Pet": { "kind": "maybeAbsent", "of": "text" },
+                    "Owner": "text", "Pet": { "kind": "maybeAbsent", "of": "text" }, "Items": { "kind": "list", "of": "text" },
                     "Inner": { "kind": "record", "position": { "kind": "position", "position": "Depth" } },
                     "Hollow": { "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "Depth" } } }
                 }, "edges": {} },
-                "Depth": { "properties": { "Name": "text", "Tag": { "kind": "maybeAbsent", "of": "text" } }, "edges": {} }
+                "Depth": { "properties": { "Name": "text", "Tag": { "kind": "maybeAbsent", "of": "text" }, "Marks": { "kind": "list", "of": "text" } }, "edges": {} }
             },
             "collections": { "notes": { "target": "Note" }, "Monster": { "target": "Monster", "readable": false, "listenable": true, "delivery": "connection" } },
             "supportsInPlaceUpdate": true,
@@ -1007,4 +1007,30 @@ fn a_list_field_left_out_is_filled_by_the_landing_type_not_the_stamp() {
     assert!(matches!(block_on(run(&mut Hosts::new().adapters(&mut world), &input(source, true))).unwrap(), Outcome::Finished(_)));
     let (_, update) = world.calls.iter().find(|(method, _)| method == "updateRecord").unwrap_or_else(|| panic!("{:?}", world.calls));
     assert_eq!(update.get("recordType").and_then(Data::as_text), Some("Monster"), "{update:?}");
+}
+
+/// A list field never absent inside a held record (`Extra.Items`, and a
+/// level deeper `Extra.Inner.Marks`), left out by the module: the checker
+/// types it a list, never absent, so the run reads it as the empty list, at
+/// each depth, read off the record or the held record taken whole. The
+/// held record itself left out is its own absence, not filled.
+#[test]
+fn a_list_field_left_out_inside_a_held_record_is_the_empty_list_at_each_depth() {
+    let world = |stamp: Option<&'static str>| World { answered_as: stamp, ..World::new(Answers::all(1)) };
+    let rows = [
+        ("  d = monster-[:Den]->\n  v = d.Extra.Items\n", "text[]", json!([])),
+        ("  d = monster-[:Den]->\n  v = d.Extra.Inner.Marks\n", "text[]", json!([])),
+        ("  v = monster-[:Den]->.Extra.Inner.Marks\n", "text[]", json!([])),
+        ("  d = monster-[:Den]->\n  v = count(d.Extra.Items) + count(d.Extra.Inner.Marks)\n", "number", json!(0.0)),
+        ("  d = monster-[:Den]->\n  v = d.Extra.Inner\n", "Depth", json!({ "Name": "na", "Tag": "ta", "Marks": [] })),
+    ];
+    for (lines, ty, want) in rows {
+        assert_eq!(typed(lines).as_deref(), Some(ty), "{lines}");
+        for stamp in [None, Some("Monster")] {
+            assert_eq!(written_by(&source(lines), world(stamp), true).map(|f| f["Data"].clone()), ok(want.clone()), "{lines} stamped {stamp:?}");
+        }
+    }
+    // The held record left out: absent, not a record of empty lists.
+    let gone = "  d = monster-[:Den]->\n  v = d.Spare?.Owner\n";
+    assert_eq!(written_by(&source(gone), World { gaps: vec![("A", "Spare")], ..world(None) }, true).map(|f| f["Data"].clone()), ok(Json::Null));
 }

@@ -16,7 +16,12 @@ fn catalog() -> Catalog {
     let json = json!({
         "adapters": { "shelf": { "constructionArgs": [], "canFire": true, "schemas": { "": {
             "positions": {
-                "Book": { "properties": { "Title": "text", "Tags": tags, "Maybe": { "kind": "maybeAbsent", "of": tags }, "Blurb": "text" }, "edges": {} },
+                "Book": { "properties": {
+                    "Title": "text", "Tags": tags, "Maybe": { "kind": "maybeAbsent", "of": tags }, "Blurb": "text",
+                    "Mark": { "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "Mark" } } }
+                }, "edges": {} },
+                "Mark": { "properties": { "Items": tags, "Inner": { "kind": "record", "position": { "kind": "position", "position": "Depth" } } }, "edges": {} },
+                "Depth": { "properties": { "Marks": tags }, "edges": {} },
                 "Owner": { "properties": { "Name": "text" }, "edges": { "Pick": { "target": "Book", "holds": "one" } } },
                 "Note": { "properties": { "Data": { "kind": "maybeAbsent", "of": "json" } }, "edges": {} }
             },
@@ -359,4 +364,26 @@ fn a_listen_on_a_list_field_the_module_could_not_read_is_undecided() {
     let none = PluginAnswers::default();
     assert_eq!(found[0].judge(&arrival(Vec::new()), Judging { now_ms: 0.0, answers: &none }), ListenVerdict::Fires);
     assert!(matches!(found[0].judge(&arrival(vec!["Tags".into()]), Judging { now_ms: 0.0, answers: &none }), ListenVerdict::Undecided { .. }), "a field it could not read is judged");
+}
+
+/// A list field never absent inside a held record the arrival carries
+/// (`x.Mark?.Items`, and a level deeper `x.Mark?.Inner.Marks`), left out by
+/// the module: the empty list at each depth, as on a walk's record. The
+/// held record left out is its own absence.
+#[test]
+fn a_list_field_left_out_inside_a_held_record_of_an_arrival_is_the_empty_list() {
+    let mark = |mark: Option<Data>| {
+        let mut fields = vec![("Title", Data::text("T")), ("Tags", Data::List(Vec::new()))];
+        fields.extend(mark.map(|mark| ("Mark", mark)));
+        Arrival::new("shelf", "Book", Landing::new("Book", Data::map(fields)).id("b1"))
+    };
+    let value = |expr: &str, arrival: Arrival| arrived(&format!("  write store-[:Notes]-> {{ Data: {expr} }}\n"), arrival).map(|written| written[0].1["Data"].clone());
+    let held = || Some(Data::map([("Inner", Data::map(Vec::<(&str, Data)>::new()))]));
+    assert_eq!(value("x.Mark?.Items", mark(held())), Ok(json!([])));
+    assert_eq!(value("x.Mark?.Inner.Marks", mark(held())), Ok(json!([])));
+    assert_eq!(value("x.Mark", mark(held())), Ok(json!({ "Inner": { "Marks": [] }, "Items": [] })));
+    assert_eq!(value("x.Mark?.Items", mark(None)), Ok(Json::Null));
+    // A held record its module could not read is left as answered, inside too.
+    let unread = Arrival::new("shelf", "Book", Landing::new("Book", Data::map([("Title", Data::text("T")), ("Mark", Data::map([("Inner", Data::map(Vec::<(&str, Data)>::new()))]))])).id("b1").unknown(["Mark"]));
+    assert_eq!(value("x.Mark?.Items", unread), Ok(Json::Null));
 }

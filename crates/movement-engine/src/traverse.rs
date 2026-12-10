@@ -219,7 +219,7 @@ pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
     for (name, ty) in declared.properties.iter() {
         let id = declared.field_ids.as_ref().and_then(|ids| ids.get(name)).filter(|id| !matches!(get(&data, id), Js::Undefined));
         let value = get(&data, id.unwrap_or(name));
-        let value = if landed.could_not_read(name) { value } else { as_declared(Some(ty), value) };
+        let value = if landed.could_not_read(name) { value } else { as_declared(Some(schema), Some(ty), value) };
         if !matches!(value, Js::Undefined) {
             fields.set(name.clone(), value);
         }
@@ -231,20 +231,55 @@ pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
 /// possibly absent is never absent to the checker (which refuses a null
 /// test on it), so a cell its module left out or answered null is the empty
 /// list. A module may well leave one out (Airtable leaves out an empty cell,
-/// and fills it from a schema it may hold stale). Every other value is
-/// as answered.
-pub(crate) fn as_declared(declared: Option<&FieldType>, value: Js) -> Js {
-    fn never_absent_list(ty: &FieldType) -> bool {
-        use movement_parser::catalog::types::Composite;
-        match ty {
-            FieldType::Composite(Composite::List { .. }) => true,
-            FieldType::Composite(Composite::Branded { of, .. }) => never_absent_list(of),
-            _ => false,
-        }
-    }
+/// and fills it from a schema it may hold stale). So is such a list at any
+/// depth the checker reads on with `.`: a field of a held record
+/// (`x.Extra.Items`), of a held record in a list's members, of one that may
+/// be absent where it is there. Every other value is as answered.
+pub(crate) fn as_declared(schema: Option<&InstanceSchema>, declared: Option<&FieldType>, value: Js) -> Js {
     match declared {
-        Some(ty) if value.is_nullish() && never_absent_list(ty) => Js::array(Vec::new()),
-        _ => value,
+        Some(ty) => filled(schema, ty, &value).unwrap_or(value),
+        None => value,
+    }
+}
+
+/// Whether `ty` is a list a value of which is never absent (through a brand).
+pub(crate) fn never_absent_list(ty: &FieldType) -> bool {
+    use movement_parser::catalog::types::Composite;
+    match ty {
+        FieldType::Composite(Composite::List { .. }) => true,
+        FieldType::Composite(Composite::Branded { of, .. }) => never_absent_list(of),
+        _ => false,
+    }
+}
+
+/// `value` with what `ty` promises filled in; None where nothing is.
+fn filled(schema: Option<&InstanceSchema>, ty: &FieldType, value: &Js) -> Option<Js> {
+    use movement_parser::catalog::types::{Composite, PositionRef};
+    let FieldType::Composite(composite) = ty else { return None };
+    match composite {
+        Composite::Branded { of, .. } => filled(schema, of, value),
+        Composite::MaybeAbsent { of } if !value.is_nullish() => filled(schema, of, value),
+        Composite::List { of, .. } => match value {
+            _ if value.is_nullish() => Some(Js::array(Vec::new())),
+            Js::Array(items) => {
+                let items = items.items();
+                let members: Vec<Option<Js>> = items.iter().map(|item| filled(schema, of, item)).collect();
+                members.iter().any(Option::is_some).then(|| Js::array(members.into_iter().zip(items.iter()).map(|(member, item)| member.unwrap_or_else(|| item.clone())).collect()))
+            }
+            _ => None,
+        },
+        Composite::Record { position: Some(PositionRef::Position { position }) } => {
+            let (Js::Object(record), Some(declared)) = (value, schema?.positions.get(position)) else { return None };
+            let mut out: Option<js::JsObject> = None;
+            for (name, field) in declared.properties.iter() {
+                let current = record.get(name).cloned().unwrap_or(Js::Undefined);
+                if let Some(value) = filled(schema, field, &current) {
+                    out.get_or_insert_with(|| js::JsObject::clone_of(record)).set(name.clone(), value);
+                }
+            }
+            out.map(Js::object)
+        }
+        _ => None,
     }
 }
 
@@ -1446,7 +1481,7 @@ impl Run<'_> {
         if value.is_nullish() && !stable {
             self.trace_miss_in(&read.graph.name, &position_data(&landed.position()), field);
         }
-        let value = if landed.could_not_read(field) { value } else { as_declared(promised, value) };
+        let value = if landed.could_not_read(field) { value } else { as_declared(read.graph.schema.as_ref(), promised, value) };
         let mut entries = vec![
             ("kind", Js::str("source_field")),
             ("instance", Js::str(read.graph.name.clone())),

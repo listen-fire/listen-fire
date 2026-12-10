@@ -277,7 +277,7 @@ pub fn named_fields(fields: &Json, field_ids: &serde_json::Map<String, Json>) ->
 /// the checker types each never absent, so a run reads one its module left
 /// out as the empty list (crate::traverse::as_declared), and a judge must too.
 pub fn never_absent_lists(position: &movement_parser::catalog::types::PositionSchema) -> Vec<String> {
-    position.properties.iter().filter(|(_, ty)| matches!(crate::traverse::as_declared(Some(ty), Js::Undefined), Js::Array(_))).map(|(field, _)| field.clone()).collect()
+    position.properties.iter().filter(|(_, ty)| crate::traverse::never_absent_list(ty)).map(|(field, _)| field.clone()).collect()
 }
 
 /// A named record's `fields` (`named_fields`) with each of `lists` it leaves

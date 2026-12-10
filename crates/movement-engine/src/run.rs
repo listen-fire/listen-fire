@@ -2334,7 +2334,7 @@ impl Run<'_> {
         if value.is_nullish() && !seed.is_stable() {
             self.trace_miss_in(&source.instance_name, &seed.data, field);
         }
-        let value = crate::traverse::as_declared(declared, value);
+        let value = crate::traverse::as_declared(source.read.graph.schema.as_ref(), declared, value);
         // In the TypeScript's key order (`readSourcePositionField`).
         let mut entries = vec![
             ("kind", Js::str("source_field")),
