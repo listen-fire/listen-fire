@@ -598,7 +598,10 @@ fn widen_tuple_in(
     // What the members share comes first, so a tuple that widened before
     // still widens to exactly that.
     if let Some(shared) = unify_value_types_under(&members, joins) {
-        return Some(Ty::list(shared));
+        // What the members share is compared without absence: a member that
+        // may be absent makes the shared member one that may be.
+        let absent = members.iter().flatten().any(|m| matches!(m, Ty::MaybeAbsent(_) | Ty::Absent));
+        return Some(Ty::list(if absent { maybe_absent(shared) } else { shared }));
     }
     if widening == Widening::Shared {
         return None;

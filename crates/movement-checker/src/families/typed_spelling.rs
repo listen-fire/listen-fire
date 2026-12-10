@@ -1696,18 +1696,7 @@ impl Checker<'_> {
                 let members = |walk_values| crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values).map(ValueKind::List);
                 // Inside walk brackets a field is one record's, whatever
                 // order the walk comes back in.
-                // A list written in place types as what its members share,
-                // which leaves out that one may be absent
-                // (`[t, Text.regexExtract(t, "a")]`): each is read here.
-                let written_absent = match &lowered {
-                    movement_parser::lowering::expression::Expression::List { elements } => elements.iter().any(|element| match element {
-                        movement_parser::lowering::expression::ListElement::Expression(e) => crate::types::field::is_maybe_absent(Typing::new(&env, place.span_of(tree.at())).infer(e).as_ref()),
-                        movement_parser::lowering::expression::ListElement::Spread(_) => false,
-                    }),
-                    _ => false,
-                };
-                let joined = |walk_values, mut members: crate::families::members::Members| {
-                    members.may_be_absent |= written_absent;
+                let joined = |walk_values, members: crate::families::members::Members| {
                     let member = if members.walk_read { ty.clone() } else { ty.as_ref().and_then(crate::types::field::collection_element_of) };
                     let each_interpolated = member.as_ref().is_none_or(|m| !crate::families::values::refused_in_text(Some(m)) && !crate::families::values::may_be_list(m));
                     let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref()) && !members.walk_read;

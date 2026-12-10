@@ -73,3 +73,4 @@ fn what_the_checker_types_each_form_of_a_walk_read_as() {
         assert_eq!(&type_of(&format!("{lines}  v = {expr}"), "v"), typed, "{expr}");
     }
 }
+

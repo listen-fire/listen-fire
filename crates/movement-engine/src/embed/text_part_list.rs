@@ -51,6 +51,21 @@ fn a_list_written_into_text_is_its_members_joined_by_a_comma() {
     assert_eq!((nan, evaluated("Text.join([1, 0 / 0, 2], \",\")", json!({}))), (json!("1,,2"), json!("1,2")));
     let booleans = json!([true, false]);
     assert_eq!((written("\"${xs}\"", &booleans), written("Text.join(xs, \",\")", &booleans)), (json!("true,false"), json!("true,false")));
+    // A list literal whose member may be absent, through a name bound to it
+    // as in place: the part wrote the absent member as empty text, the join
+    // skips it. So it gets no fix.
+    assert_eq!(evaluated("Text.regexExtract(t, \"a\")", json!({ "t": "b" })), Json::Null);
+    let bound = json!({ "zs": ["b", null] });
+    assert_eq!(evaluated("\"${[t, Text.regexExtract(t, \"a\")]}\"", json!({ "t": "b" })), json!("b,"));
+    assert_eq!((evaluated("\"${zs}\"", bound.clone()), evaluated("Text.join(zs, \",\")", bound)), (json!("b,"), json!("b")));
+    // Dates and dates and times: no fix is offered (the checker refuses
+    // `Text.join` of them); the two write the same text, a date and time in
+    // UTC.
+    let days = "[Date.parse(\"2026-03-12\"), Date.parse(\"2026-03-13\")]";
+    assert_eq!((evaluated(&format!("\"${{{days}}}\""), json!({})), evaluated(&format!("Text.join({days}, \",\")"), json!({}))), (json!("2026-03-12,2026-03-13"), json!("2026-03-12,2026-03-13")));
+    let stamps = "[DateTime.parse(\"2026-03-12T10:00:00Z\"), DateTime.parse(\"2026-03-13T23:30:00-05:00\")]";
+    let utc = json!("2026-03-12T10:00:00.000Z,2026-03-14T04:30:00.000Z");
+    assert_eq!((evaluated(&format!("\"${{{stamps}}}\""), json!({})), evaluated(&format!("Text.join({stamps}, \",\")"), json!({}))), (utc.clone(), utc));
     // `Text.concat` given the list writes what the part writes.
     assert_eq!(written("Text.concat(\"Tags: \", xs)", &gap), json!("Tags: a,,c"));
 }

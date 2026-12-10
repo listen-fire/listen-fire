@@ -109,6 +109,10 @@ fn each_kind_of_list_is_refused_by_what_its_members_are() {
         // Members that may be absent: the text wrote one as empty text.
         ("  zs = [t, null]\n  s = \"${zs}\"", format!("{LEAD}: join it first — `Text.join(zs, \",\")`; the text wrote an absent member as empty text, where `Text.join` skips it"), None),
         ("  s = \"${[t, Text.regexExtract(t, \"a\")]}\"", format!("{LEAD}: join it first — `Text.join([t, Text.regexExtract(t, \"a\")], \",\")`; the text wrote an absent member as empty text, where `Text.join` skips it"), None),
+        // Through a name bound to the literal, the member that may be absent
+        // is still read.
+        ("  zs = [t, Text.regexExtract(t, \"a\")]\n  s = \"${zs}\"", format!("{LEAD}: join it first — `Text.join(zs, \",\")`; the text wrote an absent member as empty text, where `Text.join` skips it"), None),
+        ("  zs = [Text.regexExtract(t, \"a\"), ...ys]\n  s = \"${zs}\"", format!("{LEAD}: join it first — `Text.join(zs, \",\")`; the text wrote an absent member as empty text, where `Text.join` skips it"), None),
         // Members of another type: each written as text first, no fix.
         ("  s = \"${xs}\"", format!("{LEAD}: join it first — `Text.join(map(xs, (x) => Number.toText(x)), \",\")`"), None),
         ("  s = \"${bs}\"", format!("{LEAD}: join it first — `Text.join(map(bs, (x) => Boolean.toText(x)), \",\")`"), None),
