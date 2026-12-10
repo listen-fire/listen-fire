@@ -209,7 +209,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
     let answer = &running.manifest_answer;
     let live = Js::is_true(answer.get("introspectedSchema"));
     let mut summary = Summary {
-        reference: reference.to_string(),
+        reference: name_shown(reference, external, &origin),
         connect_name: external.connect_name(),
         origin,
         description: answer.get("description").and_then(Js::as_str).map(str::to_string),
@@ -238,6 +238,15 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
         }
     };
     Ok(summary)
+}
+
+/// The module's own name, whatever word asked for it: a bare word names an installed module by what the project calls it.
+fn name_shown(reference: &str, external: &External, origin: &Origin) -> String {
+    match (external.package(), origin) {
+        (Some(package), _) => package.to_string(),
+        (None, Origin::Installed(name)) => name.clone(),
+        (None, Origin::NotInstalled | Origin::Folder { .. }) => reference.to_string(),
+    }
 }
 
 fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
@@ -675,6 +684,18 @@ mod tests {
         for word in ["weather", "airtable", "kit-fixture", ".hidden"] {
             assert_eq!(showing(word), Showing::Word(word));
         }
+    }
+
+    #[test]
+    fn a_module_is_shown_by_its_own_name_however_it_was_asked_for() {
+        let external = |yaml: &str| External { dir: PathBuf::new(), manifest: serde_yaml::from_str(yaml).unwrap(), installed: None };
+        let installed = Origin::Installed("stripe".into());
+        let package = external("name: stripe\ncomponent: '@lf/stripe'\n");
+        assert_eq!(name_shown("stripe", &package, &installed), "@lf/stripe");
+        assert_eq!(name_shown("@lf/stripe", &package, &installed), "@lf/stripe");
+        let own = external("name: acme_crm\ncommand: [crm]\n");
+        assert_eq!(name_shown("acme_crm", &own, &Origin::Installed("acme_crm".into())), "acme_crm");
+        assert_eq!(name_shown("@lf/airtable", &external("name: airtable\nmodule: '@lf/airtable'\n"), &Origin::NotInstalled), "@lf/airtable");
     }
 
     #[test]
