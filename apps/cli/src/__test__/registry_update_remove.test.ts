@@ -51,7 +51,7 @@ function project(fake: FakeRegistry): Project {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-update-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
   for (const name of ['@lf/airtable', '@lf/other', '@lf/nonesuch']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
-  return { dir: join(parent, 'proj'), fake, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
+  return { dir: join(parent, 'proj'), fake, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
 }
 
 async function add(at: Project, asked: string): Promise<void> {
@@ -218,26 +218,6 @@ test('update of a module not in lf.lock is refused', async () => {
   assert.equal(run.code, 1, run.out);
   assert.ok(run.out.includes('@acme/crm is not in lf.lock. (MODULE_NOT_IN_LOCK)'), run.out);
   assert.equal(lockText(at.dir), before);
-});
-
-test('update of a lock whose @lf/ entry names another source is refused before any request', async () => {
-  const fake = await registry();
-  const at = await added(fake);
-  const lock = lockOf(at.dir);
-  const entry = lock.modules['@lf/airtable'];
-  assert.ok(entry !== undefined);
-  entry.source = `${fake.address}/acme/airtable`;
-  writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify(lock, null, 2)}\n`);
-  const requests = fake.requests.length;
-  const run = await update(at);
-  assert.equal(run.code, 1, run.out);
-  assert.ok(
-    run.out.includes(
-      `lf.lock names ${fake.address}/acme/airtable for @lf/airtable, but names under @lf/ come only from ${fake.address}/${REPOSITORY}. If ${fake.address}/acme/airtable is your mirror, set LF_REGISTRY_BASE to the mirror's address. (MODULE_NAME_RESERVED)`,
-    ),
-    run.out,
-  );
-  assert.equal(fake.requests.length, requests);
 });
 
 test('update of two modules where one stops moves the other and exits 1', async () => {

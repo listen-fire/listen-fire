@@ -5,14 +5,13 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::Path;
 
 use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
-use crate::module_source::{lf_address, pick, range_of, registry_base, Address, Range};
+use crate::module_source::{pick, range_of, Address, Range};
 use crate::modules_list::{list_base, listing, unlisted, Listing};
 use crate::project::Project;
 use crate::prompt::Prompter;
@@ -221,7 +220,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         }
         .into());
     }
-    let pinned = pinned_modules(&lock, &project.root)?;
+    let pinned = lock.installed(&project.root);
     // A lock this host cannot run is refused whole, before any request, whatever is on disk.
     for module in &pinned {
         module.check_protocol()?;
@@ -286,8 +285,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     if let Some(name) = only.filter(|name| !lock.modules.contains_key(*name)) {
         return Err(not_in_lock(name).into());
     }
-    // Each entry is checked before the first request.
-    let pinned: Vec<Installed> = pinned_modules(&lock, &project.root)?.into_iter().filter(|module| only.is_none_or(|name| module.name == name)).collect();
+    let pinned: Vec<Installed> = lock.installed(&project.root).into_iter().filter(|module| only.is_none_or(|name| module.name == name)).collect();
     let mut client = Client::new();
     let mut moved = false;
     let mut stopped = false;
@@ -426,26 +424,6 @@ fn locked_from(entry: &Entry, pinning: Pinning<'_>) -> Result<Locked, Refusal> {
     Ok(Locked { version: version.clone(), range, source: at.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), manifest })
 }
 
-/// Every lock entry, refused before the first request when an `@lf/` name comes from elsewhere than the
-/// address `@lf/` maps to here. `Lock::read` has proved the rest.
-fn pinned_modules(lock: &Lock, root: &Path) -> Result<Vec<Installed>, Refusal> {
-    let base = registry_base();
-    lock.installed(root)
-        .into_iter()
-        .map(|module| match mapped_elsewhere(NamedFrom { name: &module.name, at: &module.locked.source, base: base.as_deref() })? {
-            Some(mapped) => Err(Refusal {
-                code: "MODULE_NAME_RESERVED",
-                message: format!(
-                    "{LOCK_FILE} names {source} for {name}, but names under @lf/ come only from {mapped}. If {source} is your mirror, set LF_REGISTRY_BASE to the mirror's address.",
-                    source = module.locked.source,
-                    name = module.name
-                ),
-            }),
-            None => Ok(module),
-        })
-        .collect()
-}
-
 /// The entry the lock's digest names must be the module the lock records, down to its file.
 fn entry_matches_lock(module: &Installed, entry: &Entry) -> Result<(), Refusal> {
     let Installed { name, locked, .. } = module;
@@ -498,24 +476,6 @@ fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
         hosts,
         "It may also send requests to any address you give it when you connect it.".to_string(),
     ]
-}
-
-/// A module's name and the address it was read from; `base` is `LF_REGISTRY_BASE`.
-struct NamedFrom<'a> {
-    name: &'a str,
-    at: &'a Address,
-    base: Option<&'a str>,
-}
-
-/// The address `@lf/<name>` maps to, when `name` is under `@lf/` and `at` is not that address: a module may not call
-/// itself `@lf/<name>` from elsewhere, or a settings file naming `@lf/<name>` would run whatever a stranger's registry sent.
-fn mapped_elsewhere(named: NamedFrom<'_>) -> Result<Option<Address>, Refusal> {
-    let NamedFrom { name, at, base } = named;
-    if !name.starts_with("@lf/") {
-        return Ok(None);
-    }
-    let mapped = lf_address(name, base)?;
-    Ok((mapped != *at).then_some(mapped))
 }
 
 struct Searched<'a> {
@@ -656,15 +616,6 @@ mod tests {
         assert_eq!(said(None, &[]), "ghcr.io/acme/crm has no versions.");
         assert_eq!(said(Some("2"), &["1.0.0"]), "ghcr.io/acme/crm has no version matching 2 (its newest is 1.0.0).");
         assert_eq!(said(Some("2"), &[]), "ghcr.io/acme/crm has no version matching 2 (it has no versions).");
-    }
-
-    #[test]
-    fn a_name_under_lf_comes_only_from_where_lf_names_map_to() {
-        let base = Some("ghcr.io/listen-fire/modules");
-        let mapped = lf_address("@lf/airtable", base).unwrap();
-        assert_eq!(mapped_elsewhere(NamedFrom { name: "@lf/airtable", at: &mapped, base }).unwrap(), None);
-        assert_eq!(mapped_elsewhere(NamedFrom { name: "@acme/crm", at: &address(), base: None }).unwrap(), None);
-        assert_eq!(mapped_elsewhere(NamedFrom { name: "@lf/airtable", at: &address(), base }).unwrap(), Some(mapped));
     }
 
     fn entry_refusal(protocol: u64, minor: u64) -> Option<Refusal> {

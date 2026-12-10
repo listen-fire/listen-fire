@@ -57,7 +57,7 @@ function setup(fake: FakeRegistry, env: Record<string, string> = {}): Setup {
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
   const cache = join(parent, 'cache');
   for (const name of ['@lf/airtable', '@lf/affinity', '@lf/nothing']) list.put(name, entryFor(fake, name, ['api.airtable.com']));
-  return { dir: join(parent, 'proj'), cache, env: { LF_REGISTRY_BASE: `${fake.address}/listen-fire/modules`, LF_MODULES_LIST: list.base, LF_CACHE_DIR: cache, ...env } };
+  return { dir: join(parent, 'proj'), cache, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: cache, ...env } };
 }
 
 /** Far longer than any add here takes, so an add that waits forever on another command fails its test instead of hanging it. */
