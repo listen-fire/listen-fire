@@ -7,7 +7,7 @@
 // hears by name, and keeps walking there: a table renamed into the filter is
 // heard from then on.
 
-import type { AdapterManifest } from 'movement-engine/public/adapter';
+import type { AdapterManifest } from '@listen-fire/engine/public/adapter';
 
 type HandbookSection = NonNullable<AdapterManifest['handbookSection']>;
 

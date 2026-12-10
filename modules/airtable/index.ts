@@ -8,7 +8,7 @@
 // Airtable's MAC, keyed with the secret the webhook was created with; the host
 // refuses one with no secret or a bad MAC.
 
-import { defineModule, type CredentialFields, type ModuleContext } from 'module-kit/define';
+import { defineModule, type CredentialFields, type ModuleContext } from '@listen-fire/module-kit/define';
 
 import { AirtableAdapter } from './adapter';
 import { AirtableAPIClient } from './api_client';

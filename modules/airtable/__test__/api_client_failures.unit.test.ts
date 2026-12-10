@@ -7,8 +7,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { CredentialRefusedError } from 'module-kit';
-import { errorAnswer } from 'module-kit/adapter_protocol';
+import { CredentialRefusedError } from '@listen-fire/module-kit';
+import { errorAnswer } from '@listen-fire/module-kit/adapter_protocol';
 
 import { AirtableAPIClient, AirtableRequestError } from '../api_client';
 

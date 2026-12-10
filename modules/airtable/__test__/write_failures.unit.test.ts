@@ -5,9 +5,9 @@
 // and the run says so; a write it refused, or that never left, says it was not
 // applied.
 
-import { errorAnswer } from 'module-kit/adapter_protocol';
-import { ComponentHeaders, ComponentResponse } from 'module-kit/component/web';
-import { POLICY_REFUSAL_CODE } from 'module-kit/retry_fetch';
+import { errorAnswer } from '@listen-fire/module-kit/adapter_protocol';
+import { ComponentHeaders, ComponentResponse } from '@listen-fire/module-kit/component/web';
+import { POLICY_REFUSAL_CODE } from '@listen-fire/module-kit/retry_fetch';
 
 import { AirtableAPIClient } from '../api_client';
 

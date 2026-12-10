@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { CredentialRefusedError } from 'module-kit/adapter_protocol';
-import { RetriesExhaustedError, isPolicyRefusal, isRead, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
-import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+import { CredentialRefusedError } from '@listen-fire/module-kit/adapter_protocol';
+import { RetriesExhaustedError, isPolicyRefusal, isRead, retryingFetch, type RetryFetchOptions } from '@listen-fire/module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from '@listen-fire/module-kit/write_outcome';
 
-import { logger } from 'movement-engine/public/log';
-import { Queue } from 'movement-engine/public/queue';
+import { logger } from '@listen-fire/engine/public/log';
+import { Queue } from '@listen-fire/engine/public/queue';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;

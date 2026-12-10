@@ -2,7 +2,7 @@
 // the scopes, the client in an HTTP Basic header, PKCE required. The module's
 // manifest declares it, and the platform's connect flow uses the same one.
 
-import type { OAuth2Declaration } from 'movement-engine/public/secrets';
+import type { OAuth2Declaration } from '@listen-fire/engine/public/secrets';
 
 export const airtableOAuth2: OAuth2Declaration = {
   authorizeUrl: 'https://airtable.com/oauth2/v1/authorize',
