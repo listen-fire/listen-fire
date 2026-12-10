@@ -19,8 +19,8 @@ chat = connect `@lf/slack` using my_slack
 
 function triage(t: <cron-[:Ticks]->>) {
   lines = gh-[n:Notifications WHERE n.Reason IN ["review_requested", "mention"] ORDER BY n.`Updated At` DESC]-> {
-    url = coalesce(n-[:`Pull Request`]->.`HTML URL`, n-[:Issue]->.`HTML URL`, "")
-    return "• ${only(n-[:Repository]->)?.`Full Name`}: ${n.Title} (${n.Reason}) ${url}"
+    url = coalesce(n-[:`Pull Request`]->?.`HTML URL`, n-[:Issue]->?.`HTML URL`, "")
+    return "• ${n-[:Repository]->.`Full Name`}: ${n.Title} (${n.Reason}) ${url}"
   }
   if (count(lines) == 0) { return "nothing needs you" }
   channel = only(chat-[ch:Channels WHERE ch.Name == "general"]->)
@@ -44,7 +44,7 @@ The agent gets it right because it sees the real fields of your systems before i
 
 ```
 $ listen-fire check
-movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Pull Request has no field 'html_url' — it has: Number, Title, … HTML URL, …
+movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY `Pull Request` has no field 'html_url' — it has: Number, Title, … HTML URL, …
 ```
 
 You can read off the program exactly what it can reach: your GitHub notifications and the issues and pull requests they're about, and one Slack channel. Your keys are kept outside the program, so it has nothing to leak. Nothing in a notification can add a step or reach anything else.
@@ -75,7 +75,7 @@ flowchart LR
 ```
 
 1. **An agent writes a program**: a short text file (`.mvt`) in a language made for moving data between systems. A person can write or review one too.
-2. **The engine runs it whenever that happens**, the same way each time. No model is needed to run a program; a program may call one for a single step (`ai(…)` to draft text, `extract(…)` to produce structured data from text).
+2. **The engine runs it whenever that happens**, the same way each time. No model is needed to run a program; a program may call one for a single step (`extract(…)` to produce structured data from text).
 3. **Every run is recorded**: the event it started from, what it read, and what it wrote.
 
 ## Fastest path to a first run
@@ -179,7 +179,7 @@ The ready-made modules in this repository today, each a starting point rather th
 
 To connect any other system, write a module. A module is an HTTP server speaking a [versioned protocol](docs/contracts/adapter-protocol.md), in whatever language you like: [`examples/lf-acme`](examples/lf-acme) is a CRM adapter in one JavaScript file, and [`examples/rust-module`](examples/rust-module) serves an adapter and a plugin from Rust. A project reaches a module through a folder in `externals/` that says how: a command the host starts, a URL already serving, or a package.
 
-Everything else the engine needs plugs in the same way: where runs are stored, which models answer `ai(…)`, where files go, how two records are judged the same, and how workers are woken. Each is a [slot](docs/core-slots.md) with a default that needs no setup and an alternative you can swap in or write. Plugins add functions a program can call: `@lf/pdf` renders one, and [`examples/lf-custom-plugin`](examples/lf-custom-plugin) adds your own.
+Everything else the engine needs plugs in the same way: where runs are stored, which models answer `extract(…)`, where files go, how two records are judged the same, and how workers are woken. Each is a [slot](docs/core-slots.md) with a default that needs no setup and an alternative you can swap in or write. Plugins add functions a program can call: `@lf/pdf` renders one, and [`examples/lf-custom-plugin`](examples/lf-custom-plugin) adds your own.
 
 ## Why a graph
 

@@ -18,8 +18,8 @@ chat = connect `@lf/slack` using my_slack
 
 function triage(t: <cron-[:Ticks]->>) {
   lines = gh-[n:Notifications WHERE n.Reason IN ["review_requested", "mention"] ORDER BY n.`Updated At` DESC]-> {
-    url = coalesce(n-[:`Pull Request`]->.`HTML URL`, n-[:Issue]->.`HTML URL`, "")
-    return "• ${only(n-[:Repository]->)?.`Full Name`}: ${n.Title} (${n.Reason}) ${url}"
+    url = coalesce(n-[:`Pull Request`]->?.`HTML URL`, n-[:Issue]->?.`HTML URL`, "")
+    return "• ${n-[:Repository]->.`Full Name`}: ${n.Title} (${n.Reason}) ${url}"
   }
   if (count(lines) == 0) { return "nothing needs you" }
   channel = only(chat-[ch:Channels WHERE ch.Name == "general"]->)
@@ -91,15 +91,15 @@ listen-fire serve
 The agent sees GitHub's real fields before it writes: `listen-fire catalog` lists them. Suppose it used GitHub's JSON name for the link anyway, `html_url` (`mistakes/triage_wrong_field.mvt`):
 
 ```
-    url = coalesce(n-[:`Pull Request`]->.html_url, n-[:Issue]->.html_url, "")
+    url = coalesce(n-[:`Pull Request`]->?.html_url, n-[:Issue]->?.html_url, "")
 ```
 
 `listen-fire check` refuses it, and lists the fields a pull request and an issue really have:
 
 ```
 $ listen-fire check
-…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Pull Request has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, Draft, Merged, Merged At, Requested Reviewers, Head Ref, Base Ref
-…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY gh.Issue has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, State Reason, Comment Count
+…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY `Pull Request` has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, Draft, Merged, Merged At, Requested Reviewers, Head Ref, Base Ref; and edges, walked (`-[:…]->`) rather than read: Comments, Labels, Repository
+…/github-triage/movements/triage.mvt:6:11 error MOV_UNKNOWN_PROPERTY Issue has no field 'html_url' — it has: Number, Title, Body, State, Author, HTML URL, Created At, Updated At, Closed At, Assignees, Label Names, Id, State Reason, Comment Count; and edges, walked (`-[:…]->`) rather than read: Comments, Labels, Repository
 1 file(s), 2 error(s)
 ```
 
