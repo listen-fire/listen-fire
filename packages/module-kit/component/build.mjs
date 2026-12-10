@@ -83,8 +83,11 @@ const hostInterfaces = {
 /** `entry` and everything it imports, as one ES module's text. */
 export async function bundleComponent({ entry }) {
   const { esbuild } = loadTools();
+  // esbuild resolves a relative entry against its working directory, so the
+  // entry is made absolute once and both come from it.
+  const absolute = path.resolve(entry);
   const bundle = await esbuild.build({
-    entryPoints: [entry],
+    entryPoints: [absolute],
     bundle: true,
     format: 'esm',
     platform: 'neutral',
@@ -92,7 +95,7 @@ export async function bundleComponent({ entry }) {
     plugins: [hostInterfaces, refuseNode],
     // esbuild writes each file's path, relative to its working directory, into the
     // bundle, and the bundle ends up in the component an author publishes.
-    absWorkingDir: path.dirname(path.resolve(entry)),
+    absWorkingDir: path.dirname(absolute),
     write: false,
     logLevel: 'silent',
   });

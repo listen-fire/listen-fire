@@ -138,3 +138,41 @@ test("a module's bundle is the same text wherever the build was started, and nam
     rmSync(elsewhere, { recursive: true, force: true });
   }
 });
+
+// The release pipeline builds each bundled module from the repository root,
+// naming its folder relative to where the build started.
+describe('a relative path builds from any starting folder', () => {
+  const builder = join(__dirname, '../component/build.mjs');
+  const withModule = (run: (parent: string) => void): void => {
+    const parent = mkdtempSync(join(tmpdir(), 'lf-relative-'));
+    try {
+      mkdirSync(join(parent, 'modules/relative'), { recursive: true });
+      writeFileSync(join(parent, 'modules/relative/package.json'), JSON.stringify({ name: 'relative', lf: { component: 'dist/relative.wasm' } }));
+      writeFileSync(
+        join(parent, 'modules/relative/component.ts'),
+        'export const adapter = { async handle(_tenant: string, envelope: string): Promise<string> { return envelope; } };\n',
+      );
+      run(parent);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  };
+
+  test('a relative entry bundles', () => {
+    withModule((parent) => {
+      const script = `import { bundleComponent } from ${JSON.stringify(builder)}; process.stdout.write(await bundleComponent({ entry: 'modules/relative/component.ts' }));`;
+      const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: parent, encoding: 'utf8' });
+      expect(run.stderr).toBe('');
+      expect(run.stdout).toContain('// component.ts');
+    });
+  });
+
+  test('a relative module folder builds its component', () => {
+    withModule((parent) => {
+      const script = `import { buildModuleComponent } from ${JSON.stringify(builder)}; const built = await buildModuleComponent('modules/relative'); process.stdout.write(String(built.bytes));`;
+      const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: parent, encoding: 'utf8' });
+      expect(run.stderr).toBe('');
+      expect(statSync(join(parent, 'modules/relative/dist/relative.wasm')).size).toBeGreaterThan(0);
+    });
+  });
+});
