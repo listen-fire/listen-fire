@@ -2586,3 +2586,64 @@ describe('AttioAdapter `Lists` narrowing', () => {
     expect(narrowed!.descriptor).toEqual(named!.descriptor);
   });
 });
+
+// ---------------------------------------------------------------------------
+// A reference attribute that holds one record answers the record it holds NOW.
+// The engine fails a run when an edge declared `'one'` answers two, so the
+// handler answers every ACTIVE entry (Attio stamps a value that no longer
+// holds with `active_until`) and never cuts to "the first".
+// ---------------------------------------------------------------------------
+
+describe('AttioAdapter — a single valued record reference answers its active entries', () => {
+  function makeReferenceAdapter(teamId: string): AttioAdapter {
+    const adapter = new AttioAdapter(testHost(teamId));
+    const fakeClient = {
+      listObjects: async () => [
+        { id: 'obj-people', name: 'People', singular: 'Person', slug: 'people' },
+        { id: 'obj-companies', name: 'Companies', singular: 'Company', slug: 'companies' },
+      ],
+      listLists: async () => [],
+      listAttributes: async () => [refAttr('company', 'obj-companies', false)],
+      getRecord: async (args: { recordId: string }) => ({ id: { record_id: args.recordId }, values: {} }),
+    } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
+    (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
+    return adapter;
+  }
+
+  const entry = (id: string, until: string | null) => ({
+    target_object: 'companies',
+    target_record_id: id,
+    active_from: '2026-01-01T00:00:00.000Z',
+    active_until: until,
+  });
+
+  async function answered(teamId: string, value: unknown): Promise<string[]> {
+    const adapter = makeReferenceAdapter(teamId);
+    const person = makeStablePosition({ adapterType: 'attio', recordType: 'People', recordId: 'person-1', data: { company: value } });
+    const results = await (adapter as unknown as {
+      getRecordReferenceTargets(input: { position: SourcePosition; edgeId: string }): Promise<{ position: SourcePosition }[] | undefined>;
+    }).getRecordReferenceTargets({ position: person, edgeId: 'company' });
+    return (results ?? []).map((r) => positionRecordId(r.position));
+  }
+
+  it('one active entry answers that record', async () => {
+    expect(await answered('team-ref-one', [entry('comp-1', null)])).toEqual(['comp-1']);
+  });
+
+  it('one active and one historic entry answers the active one', async () => {
+    expect(await answered('team-ref-hist', [entry('comp-old', '2026-06-01T00:00:00.000Z'), entry('comp-now', null)])).toEqual(['comp-now']);
+  });
+
+  it('no entry answers none', async () => {
+    expect(await answered('team-ref-none', [])).toEqual([]);
+    expect(await answered('team-ref-null', null)).toEqual([]);
+  });
+
+  it('only historic entries answer none', async () => {
+    expect(await answered('team-ref-allold', [entry('comp-old', '2026-06-01T00:00:00.000Z')])).toEqual([]);
+  });
+
+  it('two active entries answer both, so the engine fails the run by name', async () => {
+    expect(await answered('team-ref-two', [entry('comp-1', null), entry('comp-2', null)])).toEqual(['comp-1', 'comp-2']);
+  });
+});
