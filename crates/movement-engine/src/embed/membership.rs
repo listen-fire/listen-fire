@@ -95,7 +95,10 @@ impl Adapters for Mail {
 
 /// The run of the walk filtered by `where_`, checked clean first.
 fn ran(where_: &str) -> Mail {
-    let source = movement(where_);
+    ran_source(movement(where_))
+}
+
+fn ran_source(source: String) -> Mail {
     let catalog = Catalog::from_json(CATALOG).unwrap();
     let problems: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
     assert_eq!(problems, vec![], "{source}");
@@ -132,4 +135,20 @@ fn list_includes_in_a_walk_asks_contains_and_keeps_what_the_operator_kept() {
     // Negated: every message but the one that holds it.
     let negated = ran("NOT List.includes(x.Labels, \"u\")");
     assert_eq!(negated.logs, vec!["others", "empty", "absent", "absent-member"]);
+}
+
+/// A list that is not a field of the walked record (one the movement holds,
+/// one it writes) is the engine's to test: the WHERE is not sent, so no
+/// module is handed a `contains` whose left side it cannot read, and the
+/// engine's own test keeps the records.
+#[test]
+fn a_list_that_is_no_field_of_the_record_keeps_the_where_from_the_module() {
+    for (lists, test) in [("labels = [\"u\"]\n  ", "List.includes(labels, \"u\")"), ("", "List.includes([\"a\", \"u\"], \"u\")")] {
+        let source = movement(&format!("{test} AND List.includes(x.Labels, \"u\")")).replace("{\n  s-[x:", &format!("{{\n  {lists}s-[x:"));
+        let call = ran_source(source);
+        assert_eq!(call.wheres, vec![Json::Null], "{test}");
+        assert_eq!(call.logs, vec!["holds"], "{test}");
+    }
+    // The field on the left is sent as before.
+    assert_ne!(ran("List.includes(x.Labels, \"u\")").wheres, vec![Json::Null]);
 }

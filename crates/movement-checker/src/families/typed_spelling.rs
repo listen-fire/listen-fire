@@ -177,6 +177,8 @@ type WalkTo = MExpr;
 struct WalkScope {
     aliases: Vec<(String, WalkTo)>,
     hop: Option<WalkTo>,
+    /// The alias of the hop whose brackets these are.
+    own: Option<String>,
     /// The WHERE these brackets hold, as written.
     where_: Option<At>,
     /// How the host judges that WHERE on each arrival: every hop's of a
@@ -232,6 +234,7 @@ fn visit(e: &MExpr, walk: Option<&WalkScope>, read: Reader<'_>, kind_of: &mut Ki
                     scope.aliases.push((alias.text.clone(), to_here.clone()));
                 }
                 scope.hop = Some(to_here);
+                scope.own = hop.alias.as_ref().map(|a| a.text.clone());
                 if let Some(w) = &hop.where_ {
                     scope.where_ = Some(w.at());
                     visit(w, Some(&scope), read, kind_of, out);
@@ -297,7 +300,7 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut
             let typed = read_off_hop(operand, scope);
             kind_of(typed.as_ref().unwrap_or(operand), Reading::Value, typed.is_some())
         };
-        return membership(e, Place::InBrackets, (src, names), &mut kind_of_operand);
+        return membership(e, (Place::InBrackets, scope.own.as_deref()), (src, names), &mut kind_of_operand);
     }
     let builtin = names.builtin;
     let MExpr::Call { callee, args, at } = e else { return None };
@@ -515,7 +518,7 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
             }
             None
         }
-        MExpr::Binary { .. } => membership(e, Place::Outside, (src, names), &mut |operand| kind_of(operand, Reading::Value, false)),
+        MExpr::Binary { .. } => membership(e, (Place::Outside, None), (src, names), &mut |operand| kind_of(operand, Reading::Value, false)),
         _ => None,
     }
 }
@@ -544,14 +547,7 @@ fn membership(e: &MExpr, place: Place, (src, names): Reader<'_>, kind_of: &mut d
     let call = |callee: &str, safe: bool| Some(TypedFix { at: *at, text: format!("{callee}({}, {})", operand(held_by)?, operand(value)?), also: Vec::new(), safe });
     let kind = kind_of(held_by);
     let (is_list, is_text) = (is_list(kind.clone()), kind == Some(ValueKind::Text));
-    let own_field = {
-        let mut held = held_by.as_ref();
-        while let MExpr::Paren { expr, .. } = held {
-            held = expr;
-        }
-        matches!(held, MExpr::Name { field: true, .. })
-    };
-    let same_tree = place == Place::InBrackets && own_field && !movement_parser::lowering::reads_own_record(value);
+    let same_tree = place == Place::InBrackets && !movement_parser::lowering::may_read_own_record(value, own);
     let said = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Respell, at: *at, message: message.into(), fix, replaces_arity_of: None });
     let misuse = |message: &str, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::Misuse, at: *at, message: message.into(), fix, replaces_arity_of: None });
     match (spelled, op) {

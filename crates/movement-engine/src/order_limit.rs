@@ -62,7 +62,11 @@ pub struct Pushdown<'s> {
 }
 
 pub fn hop_pushdown(step: &EdgeStep) -> Pushdown<'_> {
-    let where_ = step.expression_filter.as_deref().filter(|filter| crate::filter::pure_leaf_reads(filter).is_some());
+    let read_bare = |list: &Expression| matches!(list, Expression::Property { .. } | Expression::EdgeProperty { .. });
+    let where_ = step
+        .expression_filter
+        .as_deref()
+        .filter(|filter| crate::filter::pure_leaf_reads(filter).is_some() && membership_on_fields(filter, &read_bare));
     let cardinality = step.cardinality.as_ref();
     let key = cardinality.and_then(|c| c.order_by.as_deref());
     let property = order_key_property(key);
@@ -71,6 +75,30 @@ pub fn hop_pushdown(step: &EdgeStep) -> Pushdown<'_> {
         where_,
         order_by: property.map(|p| (p, direction_text(cardinality.and_then(|c| c.order_direction)))),
         limit: cardinality.and_then(|c| c.limit).filter(|_| pushes_order).map(|n| n.0),
+    }
+}
+
+/// Whether a module can read every list membership in `where_`: each
+/// `contains` tests a field of the landed record, its left side a read
+/// `field` accepts. A list read on through a field (`d.Meta.Labels`), off an
+/// earlier hop's record, or one the program holds or writes is the engine's
+/// to test, as an impure WHERE is: the WHERE is not sent. The checker's
+/// gate holds the same rule (families/walks.rs `membership_on_fields`).
+pub fn membership_on_fields(where_: &Expression, field: &dyn Fn(&Expression) -> bool) -> bool {
+    let each = |e: &Expression| membership_on_fields(e, field);
+    match where_ {
+        Expression::Compare { op: movement_parser::lowering::expression::FilterOperator::Contains, left, right } => field(left) && each(right),
+        Expression::Compare { left, right, .. } | Expression::Arithmetic { left, right, .. } => each(left) && each(right),
+        Expression::Logical { operands, .. } => operands.iter().all(each),
+        Expression::Not { expression } | Expression::Negate { expression } => each(expression),
+        Expression::Conditional { condition, then, else_ } => each(condition) && each(then) && each(else_),
+        Expression::At { expression, index } => each(expression) && each(index),
+        Expression::Concat { parts } => parts.iter().all(each),
+        Expression::List { elements } => elements.iter().all(|e| match e {
+            ListElement::Expression(e) => each(e),
+            ListElement::Spread(spread) => each(&spread.expression),
+        }),
+        _ => true,
     }
 }
 

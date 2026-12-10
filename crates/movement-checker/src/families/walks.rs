@@ -1015,7 +1015,8 @@ fn check_pins(typing: &mut Typing, step: &EdgeStep, target: Option<&Position>) {
     let Some(schema) = target.and_then(position_schema_of_ref) else { return };
     let Some(pinned) = schema.pinned_properties.as_ref().filter(|p| !p.is_empty()) else { return };
     let filter = step.expression_filter.as_deref();
-    let sent = filter.is_none_or(is_pure_predicate);
+    let pure = filter.is_none_or(is_pure_predicate);
+    let sent = pure && filter.is_none_or(|f| membership_on_fields(typing, f));
     let stated: Vec<String> = match filter {
         Some(filter) if sent => conjuncts(filter).into_iter().filter_map(|c| pin_stated(typing, step, c)).collect(),
         _ => Vec::new(),
@@ -1030,7 +1031,11 @@ fn check_pins(typing: &mut Typing, step: &EdgeStep, target: Option<&Position>) {
     let pins: Vec<String> = pinned.iter().map(|f| format!("{} == …", reads(f))).collect();
     let form = typing.code(&format!("-[{}:{edge} WHERE {}]->", step.alias.as_deref().unwrap_or(""), pins.join(" AND ")));
     let (arguments, each) = if missing.len() == 1 { ("an argument", "it") } else { ("arguments", "each") };
-    let why = if sent {
+    let why = if !sent && pure {
+        format!(
+            "the WHERE on '{edge}' tests whether a list that is not a field of the record holds a value, so it runs in the app and is not sent to the source, which takes {named} from it as {arguments} of the read"
+        )
+    } else if sent {
         format!(
             "'{edge}' takes {named} as {arguments} of the read, so its WHERE must pin {each} with == (to a literal or a name in scope, joined to the rest by AND; an OR, a NOT or another comparison pins nothing)"
         )
@@ -1171,6 +1176,12 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, e
                 "This filter has to run in the app (it uses EXISTS or a call), which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
             ),
         ),
+        Some(PushMode::Native) if !membership_on_fields(typing, filter) => typing.report(
+            codes::HOP_FILTER_UNSUPPORTED,
+            format!(
+                "This filter tests whether a list holds a value where the list is not a field of the record (a read on through a field, another hop's record, or a list the movement holds), so it has to run in the app, which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
+            ),
+        ),
         Some(PushMode::Native) => {
             let Some(target) = target else { return };
             let Some(caps) = &target.property_capabilities else { return };
@@ -1303,6 +1314,39 @@ fn filter_op_name(op: &movement_parser::catalog::types::FilterOperator) -> &'sta
         Op::In => "in",
         Op::Within => "within",
         Op::ContainsAny => "containsAny",
+    }
+}
+
+/// Whether the source can read every list membership in a hop's WHERE:
+/// each `contains` tests a field of the landed record, the field on its left.
+/// A list read on through a field (`d.Meta.Labels`), off an earlier hop's
+/// record, or held or written by the movement (a name in scope is a
+/// variable) is the engine's to test, so the engine does not send the WHERE
+/// (movement-engine order_limit.rs `membership_on_fields`).
+fn membership_on_fields(typing: &Typing, filter: &Expression) -> bool {
+    let each = |e: &Expression| membership_on_fields(typing, e);
+    match filter {
+        Expression::Compare { op: FilterOperator::Contains, left, right } => {
+            let field = match left.as_ref() {
+                Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => true,
+                Expression::Property { property_type_id: name, .. } | Expression::EdgeProperty { property_type_id: name, .. } => {
+                    typing.scalar_type(name).is_none() && !typing.env.name_in_scope(name)
+                }
+                _ => false,
+            };
+            field && each(right)
+        }
+        Expression::Compare { left, right, .. } | Expression::Arithmetic { left, right, .. } => each(left) && each(right),
+        Expression::Logical { operands, .. } => operands.iter().all(each),
+        Expression::Not { expression } | Expression::Negate { expression } => each(expression),
+        Expression::Conditional { condition, then, else_ } => each(condition) && each(then) && each(else_),
+        Expression::At { expression, index } => each(expression) && each(index),
+        Expression::Concat { parts } => parts.iter().all(each),
+        Expression::List { elements } => elements.iter().all(|e| match e {
+            ListElement::Expression(e) => each(e),
+            ListElement::Spread(spread) => each(&spread.expression),
+        }),
+        _ => true,
     }
 }
 

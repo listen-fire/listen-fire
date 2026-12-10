@@ -820,3 +820,37 @@ fn a_field_against_written_values_and_a_value_read_off_the_record_keep_in() {
     assert_eq!(outside["op"], "in", "{outside}");
     assert_eq!(outside["left"], stat(json!("u")), "{outside}");
 }
+
+/// A value that reads nothing off the hop's record, held by any list, is
+/// `contains` with the list on the left: a field read on through
+/// (`x.Meta.Labels`), an earlier hop's field, a list the movement holds, a
+/// list written. A field of the record on the left keeps `in`, read bare or
+/// on through a field.
+#[test]
+fn a_value_that_reads_nothing_off_the_record_is_contains_whatever_the_list() {
+    let later = |where_: &str| hop_where(&format!("crm-[y:Companies]->-[x:People WHERE {where_}]->"));
+    for (old, list_kind) in [
+        ("\"u\" IN x.Meta.Labels", "traverse"),
+        ("\"u\" IN outer", "edge_property"),
+        ("msg.kind IN [\"a\", \"b\"]", "list"),
+    ] {
+        let tree = hop_where(&walk(old));
+        assert_eq!(tree["op"], "contains", "{old}: {tree}");
+        assert_eq!(tree["left"]["type"], list_kind, "{old}: {tree}");
+        let (value, list) = old.split_once(" IN ").unwrap();
+        assert_eq!(hop_where(&walk(&format!("List.includes({list}, {value})"))), tree, "{old}");
+    }
+    let earlier = later("\"u\" IN y.Labels");
+    assert_eq!(earlier["op"], "contains", "{earlier}");
+    assert_eq!(earlier["left"]["aliasRoot"], "y", "{earlier}");
+    assert_eq!(later("List.includes(y.Labels, \"u\")"), earlier);
+    // A field of the record on the left, bare or read on through: `in`. So
+    // is a name written bare, which the engine reads as the record's field
+    // where no variable of that name is bound.
+    for kept in ["x.Stage IN [\"a\", \"b\"]", "x.Meta.Stage IN [\"a\", \"b\"]", "x.Stage IN outer", "x.Stage IN y.Stages", "Stage IN [\"a\", \"b\"]", "s IN x.Labels"] {
+        let tree = later(kept);
+        assert_eq!(tree["op"], "in", "{kept}: {tree}");
+    }
+    // Outside brackets nothing changes.
+    assert_eq!(value("msg.kind IN [\"a\", \"b\"]")["op"], "in");
+}

@@ -203,12 +203,14 @@ fn lower_value(tree: &Value, source: &str, mode: Mode) -> Result<Value, Value> {
 /// Where a name is read. Inside a hop's WHERE a bare name is a property of
 /// the EDGE's landing (`edge_property`) — the formula grammar's
 /// edge-property mode, which everything nested in that WHERE inherits.
+/// `own`: that hop's alias, which names the record its brackets filter.
 #[derive(Debug, Clone, Copy)]
-struct Ctx {
+struct Ctx<'a> {
     edge_props: bool,
+    own: Option<&'a str>,
 }
 
-const TOP: Ctx = Ctx { edge_props: false };
+const TOP: Ctx<'static> = Ctx { edge_props: false, own: None };
 
 /// The name a field read or a literal index read starts at (`x.F`,
 /// `c.Current.Stage`, `l[1]`, `d["a"].Stage`).
@@ -230,8 +232,8 @@ fn present(read: Expression) -> Expression {
 /// How a name read alone lowers: where it is, and whether it is a hop's
 /// alias read (`MExpr::Name::field`), which is only ever the field.
 #[derive(Clone, Copy)]
-struct Leaf {
-    ctx: Ctx,
+struct Leaf<'a> {
+    ctx: Ctx<'a>,
     field_only: bool,
 }
 
@@ -401,34 +403,65 @@ fn combine(op: BinaryOp, left: Expression, right: Expression) -> Expression {
     }
 }
 
-/// A hop's list field holding a value (`v IN x.Labels`, read from
-/// `List.includes(x.Labels, v)`) is built as `x.Labels CONTAINS v`: the field
-/// on the left, so a module and every reader of a WHERE meet list membership
-/// in one form however it was spelled. `x.Stage IN ["a", "b"]` has the field
-/// on the left and stays `in`.
-fn membership(field: Expression, value: Expression) -> Expression {
-    Expression::Compare { op: FilterOperator::Contains, left: Box::new(field), right: Box::new(value) }
+/// Inside a hop's brackets, a value that reads nothing off the hop's record
+/// held by a list (`v IN xs`, read from `List.includes(xs, v)`) is built as
+/// `xs CONTAINS v`, whatever the list is: list membership reaches a module
+/// and every reader of a WHERE in one form however it was spelled. A value
+/// that reads the record keeps `in` with it on the left
+/// (`x.Stage IN ["a", "b"]`, `x.Name IN x.Tags`).
+fn membership(list: Expression, value: Expression) -> Expression {
+    Expression::Compare { op: FilterOperator::Contains, left: Box::new(list), right: Box::new(value) }
 }
 
-/// A field read off the record whose brackets these are (an alias read,
-/// `MExpr::Name::field`).
-fn is_own_field(e: &Expression) -> bool {
-    matches!(e, Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. })
-}
-
-/// Whether `e` reads a field of the record whose brackets it is in. A walk
-/// nested in it reads its own records past its root.
-pub fn reads_own_record(e: &MExpr) -> bool {
+/// Whether `e` reads the record whose brackets it is in, `own` being the
+/// hop's alias: a field read through it (the bare field the surface pass
+/// leaves, `MExpr::Name::field`, or a read on through one, `d.Meta.Stage`,
+/// which keeps the alias), or a walk from it. A walk nested in it reads its
+/// own records past its root.
+pub fn reads_own_record(e: &MExpr, own: Option<&str>) -> bool {
     match e {
-        MExpr::Name { field, .. } => *field,
-        MExpr::Path { root, .. } => root.as_deref().is_some_and(reads_own_record),
-        MExpr::Where { source, .. } => reads_own_record(source),
+        MExpr::Name { name, field, .. } => *field || is_alias(name, own),
+        MExpr::Path { root, .. } => root.as_deref().is_some_and(|root| reads_own_record(root, own)),
+        MExpr::Where { source, .. } => reads_own_record(source, own),
         other => {
             let mut found = false;
-            crate::tree::shared::expr(other, &mut |child| found = found || reads_own_record(child));
+            crate::tree::shared::expr(other, &mut |child| found = found || reads_own_record(child, own));
             found
         }
     }
+}
+
+/// Whether the value of a membership test may read the record whose
+/// brackets it is in: it reads it (`reads_own_record`), or it is a name
+/// written bare, which lowers to an edge property the engine reads as the
+/// record's field where no variable of that name is bound (the spelling
+/// before alias reads, `name IN ["a", "b"]`). The lowering builds `contains`
+/// only where it may not (`membership`).
+pub fn may_read_own_record(value: &MExpr, own: Option<&str>) -> bool {
+    let mut bare = value;
+    while let MExpr::Paren { expr, .. } = bare {
+        bare = expr;
+    }
+    matches!(bare, MExpr::Name { field: false, .. }) || reads_own_record(value, own)
+}
+
+/// Whether `e` is a field of the record whose brackets it is in: `d.Stage`
+/// (read bare by the surface pass) or a read on through one,
+/// `d.Meta.Stage`.
+pub fn is_own_field(e: &MExpr, own: Option<&str>) -> bool {
+    match e {
+        MExpr::Paren { expr, .. } => is_own_field(expr, own),
+        MExpr::Name { field, .. } => *field,
+        MExpr::Member { object, .. } => match object.as_ref() {
+            MExpr::Name { name, field: false, .. } => is_alias(name, own),
+            object => is_own_field(object, own),
+        },
+        _ => false,
+    }
+}
+
+fn is_alias(name: &Name, own: Option<&str>) -> bool {
+    !name.quoted && own == Some(name.text.as_str())
 }
 
 fn is_arithmetic(op: BinaryOp) -> bool {
@@ -579,7 +612,7 @@ impl Lowering {
             MExpr::Binary { op, left: value, right: held, .. } => {
                 let left = self.lower(value, ctx)?;
                 let right = self.lower(held, ctx)?;
-                if *op == BinaryOp::In && is_own_field(&right) && !reads_own_record(value) {
+                if *op == BinaryOp::In && ctx.edge_props && !may_read_own_record(value, ctx.own) {
                     membership(right, left)
                 } else {
                     combine(*op, left, right)
@@ -841,7 +874,7 @@ impl Lowering {
             None
         };
         let expression_filter = match &hop.where_ {
-            Some(w) => Some(Box::new(self.lower(w, Ctx { edge_props: true })?)),
+            Some(w) => Some(Box::new(self.lower(w, Ctx { edge_props: true, own: hop.alias.as_ref().map(|a| a.text.as_str()) })?)),
             None => None,
         };
         // A config `{ … }` on a plain edge hop is dropped by the formula

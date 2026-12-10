@@ -1021,7 +1021,18 @@ impl Run<'_> {
     /// its WHERE closed over the scope, its ORDER BY and LIMIT where they go
     /// with it.
     async fn pushdown_args(&self, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
-        let pushdown = order_limit::hop_pushdown(step);
+        let mut pushdown = order_limit::hop_pushdown(step);
+        // A bare name the scope binds is a variable, not the record's field:
+        // a list it holds is the engine's to test (`membership_on_fields`).
+        let field = |list: &Expression| match list {
+            Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. } => true,
+            Expression::EdgeProperty { .. } if read.edge_properties => true,
+            Expression::Property { property_type_id: name, .. } | Expression::EdgeProperty { property_type_id: name, .. } => scope.resolve(name).is_none(),
+            _ => false,
+        };
+        if pushdown.where_.is_some_and(|w| !order_limit::membership_on_fields(w, &field)) {
+            pushdown.where_ = None;
+        }
         let substitutions = self.closed_over(&pushdown, step, read, scope, span).await?;
         Ok(pushdown.members(&substitutions))
     }
