@@ -28,6 +28,9 @@ fn text_from_inside_walk_brackets_is_respelled_in_every_place() {
         // A field alone may be filtered by the module itself: asked.
         ("Text.from(o.Note) == \"a\"", "o.Note == \"a\"", false),
         ("Text.from(o.Status) == \"open\"", "o.Status == \"open\"", false),
+        // A call elsewhere in the WHERE already stops it being handed to the
+        // module, so removing this one changes nothing there: unasked.
+        ("Text.from(o.Note) == Text.lower(\"a\")", "o.Note == Text.lower(\"a\")", true),
     ] {
         for (place, source) in places(&format!("co-[o:Orders WHERE {call}]->")) {
             let d = once(&format!("{call} in a {place}"), &source);

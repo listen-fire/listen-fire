@@ -155,6 +155,14 @@ fn date_from_is_respelled_by_what_it_is_given() {
     ]);
 }
 
+/// The message for text prints both calls, and each checks clean.
+#[test]
+fn date_from_of_text_prints_the_parse_that_reads_a_date_alone() {
+    let d = once("text", &slot("  d = Date.from(t)"));
+    assert!(d.message.ends_with(ONLY_A_DATE), "{}", d.message);
+    assert_eq!(printed_calls_check_clean(&d.message, "", "t"), 2);
+}
+
 #[test]
 fn date_time_from_is_respelled_by_what_it_is_given() {
     respelled(&[

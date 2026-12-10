@@ -939,7 +939,7 @@ fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (Member
             let fix = unwrapped(src, (call.callee, call.at), call.arg).map(|edits| {
                 let as_edits: Vec<(At, &str)> = edits.iter().map(|(at, text)| (*at, text.as_str())).collect();
                 if safe && changes_pushdown(src, call.where_, &as_edits) {
-                    message.push_str(&format!("; inside walk brackets {} alone may be filtered by the module itself, which may compare it otherwise, so `listen-fire upgrade --all` applies it", of.one().replacen("a ", "the ", 1)));
+                    message.push_str(&format!("; inside walk brackets {} alone may be filtered by the module itself, which may compare it otherwise, so `listen-fire upgrade --all` applies it", of.the()));
                     safe = false;
                 }
                 let mut edits = edits.into_iter();

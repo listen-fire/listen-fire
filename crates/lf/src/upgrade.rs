@@ -987,6 +987,66 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    /// One retired call inside another is rewritten in one round: each
+    /// call's edits are around its own argument, and the outer wraps the
+    /// inner's rewrite.
+    #[test]
+    fn a_retired_call_inside_a_retired_call_is_rewritten_in_one_round() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        for (written, rewritten) in [
+            ("Text.from(Date.from(t))", "Date.format(DateTime.toDate(DateTime.parse(t)), \"YYYY-MM-DD\")"),
+            ("Date.from(Text.from(t))", "DateTime.toDate(DateTime.parse(t))"),
+        ] {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}, all: {all}");
+                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+                assert_eq!(rounds(&source, &catalog, all), 1, "{written}, all: {all}");
+            }
+        }
+    }
+
+    /// The rewrite that wraps its argument (`Date.from(t)` is
+    /// `DateTime.toDate(DateTime.parse(t))`) over CRLF line endings, after a
+    /// character of two UTF-16 units, over lines (the inner call closes right after the argument, before a
+    /// comment that follows it) and twice on one line.
+    #[test]
+    fn a_wrapped_rewrite_is_made_across_crlf_and_wide_characters() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let crlf = |text: &str| as_text(text).replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let source = crlf("  label = \"é😀\"\n  s = [\"é😀\", Date.from(t), Date.from(t)]\n  u = Date.from(\n    t # the text\n  )\n  return [s, u]");
+        let want = crlf("  label = \"é😀\"\n  s = [\"é😀\", DateTime.toDate(DateTime.parse(t)), DateTime.toDate(DateTime.parse(t))]\n  u = DateTime.toDate(DateTime.parse(\n    t) # the text\n  )\n  return [s, u]");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, want);
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+    }
+
+    /// `TONUMBER` is `Number.parse` of text: a number is the value itself
+    /// (asked), and a boolean or a date never was a number.
+    #[test]
+    fn tonumber_of_another_type_is_the_number_parse_refusal() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = TONUMBER(n)\n  return s");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, as_text("  s = Number.parse(n)\n  return s"));
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, as_text("  s = n\n  return s"));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(rounds(&source, &catalog, true), 1);
+        for written in ["TONUMBER(b)", "TONUMBER(d)"] {
+            let source = as_text(&format!("  s = {written}\n  return s"));
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, as_text(&format!("  s = {}\n  return s", written.replace("TONUMBER", "Number.parse"))), "{written}, all: {all}");
+                assert_eq!(upgraded.remaining.len(), 1, "{written}, all: {all}");
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
+            }
+        }
+    }
+
     /// A number, a boolean, a list and a value the checker cannot type are
     /// the author's: nothing is rewritten, even with `--all`, and the
     /// refusal holds the pin; a value the checker cannot type is accepted.

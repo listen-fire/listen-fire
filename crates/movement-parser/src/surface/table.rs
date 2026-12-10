@@ -131,6 +131,17 @@ impl MemberType {
         }
     }
 
+    /// One member already named, as a message says it again: "the number".
+    pub fn the(self) -> &'static str {
+        match self {
+            MemberType::Number => "the number",
+            MemberType::Text => "text",
+            MemberType::Boolean => "the boolean",
+            MemberType::Date => "the date",
+            MemberType::Datetime => "the date and time",
+        }
+    }
+
     /// The list, as a message names it: "a list of numbers".
     pub fn list(self) -> String {
         format!("a list of {}", self.plural())
