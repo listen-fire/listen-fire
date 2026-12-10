@@ -210,6 +210,10 @@ fn a_fold_reads_the_order_a_name_bound_to_a_walk_carries() {
     for fold in ["first(lair.Title)", "Text.join(lair.Title, \",\")"] {
         assert_eq!(codes(&format!("  lair = monster-[:Lair]->\n  v = {fold}")), ["MOV_FOLD_NEEDS_ORDER"], "{fold}");
         assert_eq!(codes(&format!("  lair = monster-[n:Lair ORDER BY n.Title]->\n  v = {fold}")), Vec::<String>::new(), "{fold}");
+        // The same read in place: the same verdicts.
+        let in_place = |walk: &str| fold.replace("lair.Title", &format!("{walk}.Title"));
+        assert_eq!(codes(&format!("  v = {}", in_place("monster-[:Lair]->"))), ["MOV_FOLD_NEEDS_ORDER"], "{fold}");
+        assert_eq!(codes(&format!("  v = {}", in_place("monster-[n:Lair ORDER BY n.Title]->"))), Vec::<String>::new(), "{fold}");
     }
 }
 
