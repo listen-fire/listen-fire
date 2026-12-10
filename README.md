@@ -20,7 +20,7 @@ chat = connect `@lf/slack` using my_slack
 function triage(t: <cron-[:Ticks]->>) {
   lines = gh-[n:Notifications WHERE n.Reason IN ["review_requested", "mention"] ORDER BY n.`Updated At` DESC]-> {
     url = coalesce(n-[:`Pull Request`]->.`HTML URL`, n-[:Issue]->.`HTML URL`, "")
-    return "• ${n-[:Repository]->.`Full Name`}: ${n.Title} (${n.Reason}) ${url}"
+    return "• ${only(n-[:Repository]->)?.`Full Name`}: ${n.Title} (${n.Reason}) ${url}"
   }
   if (count(lines) == 0) { return "nothing needs you" }
   channel = only(chat-[ch:Channels WHERE ch.Name == "general"]->)
