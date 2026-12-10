@@ -87,3 +87,16 @@ pub fn replaced(source: &str, d: &Diagnostic) -> Vec<String> {
         .collect()
 }
 
+
+/// Each call `message` prints between backticks, `…` written as `value`,
+/// substituted into a slot after `before`: each checks clean. The number
+/// printed. A message names a call it prints only where it checks clean.
+pub fn printed_calls_check_clean(message: &str, before: &str, value: &str) -> usize {
+    let calls: Vec<String> = message.split('`').skip(1).step_by(2).filter(|c| c.contains('(') || c.contains('?')).map(|c| c.replace('…', value)).collect();
+    for call in &calls {
+        let body = format!("{before}  s = {call}");
+        let errors: Vec<Diagnostic> = told(&slot(&body)).into_iter().filter(|d| d.severity.is_none()).collect();
+        assert_eq!(errors, vec![], "{message}\n{body}");
+    }
+    calls.len()
+}

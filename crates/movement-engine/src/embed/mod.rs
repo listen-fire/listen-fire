@@ -42,6 +42,8 @@ mod test_time;
 mod text_joined;
 #[cfg(test)]
 mod to_iso_value;
+#[cfg(test)]
+mod parsed_answers;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;

@@ -305,7 +305,7 @@ batches = Number.ceil(count(rows) / 50)
 
 ### Number.parse
 
-`Number.parse(value)` → `number | absent` — coerces text to a number, and is absent when the text is no number. Guard it (`n != null`) or give it a fallback (`??`, `?:`) where a value is required.
+`Number.parse(text)` → `number | absent` — the number a text holds, its spaces trimmed (`Number.parse(" 12 ")` is `12`), and absent when the text holds no number (`Number.parse("12 kg")`). It takes text, or a value the checker cannot type (a model's answer); a number is already a number, so write it alone. Guard it (`n != null`) or give it a fallback (`??`, `?:`) where a value is required.
 
 ```
 n = Number.parse(msg.Subject) ?: 0

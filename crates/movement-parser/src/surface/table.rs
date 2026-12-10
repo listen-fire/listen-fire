@@ -195,6 +195,9 @@ pub enum Now {
     /// The function of this canonical name, with these arguments written
     /// after the one given: `Date.format(d, "YYYY-MM-DD")`.
     FunctionThen(&'static str, &'static str),
+    /// The first function over the second over the value:
+    /// `DateTime.toDate(DateTime.parse(x))`.
+    FunctionOf(&'static str, &'static str),
     /// The argument itself, the call dropped: text is its own text.
     Itself,
 }
@@ -203,7 +206,7 @@ impl Now {
     /// The function it calls, by its canonical name.
     pub fn function(self) -> Option<&'static str> {
         match self {
-            Now::Function(f) | Now::FunctionThen(f, _) => Some(f),
+            Now::Function(f) | Now::FunctionThen(f, _) | Now::FunctionOf(f, _) => Some(f),
             Now::Itself => None,
         }
     }
@@ -215,6 +218,7 @@ impl Now {
         match self {
             Now::Function(f) => (format!("{}(", spell(f)), ")".into()),
             Now::FunctionThen(f, then) => (format!("{}(", spell(f)), format!(", {then})")),
+            Now::FunctionOf(outer, inner) => (format!("{}({}(", spell(outer), spell(inner)), "))".into()),
             Now::Itself => (String::new(), String::new()),
         }
     }
@@ -232,7 +236,7 @@ impl Now {
         match self {
             Now::Itself => "the value itself".into(),
             Now::Function(f) => format!("`{}`", spell(f)),
-            Now::FunctionThen(..) => format!("`{}`", self.over("…")),
+            Now::FunctionThen(..) | Now::FunctionOf(..) => format!("`{}`", self.over("…")),
         }
     }
 }
@@ -252,13 +256,32 @@ pub enum Reads {
     Value,
 }
 
+/// What the call a row names did with one value of a type no successor
+/// takes, as a clause after it (`Reads::Value`): "always answered absent".
+#[derive(Debug)]
+pub struct Unread {
+    pub of: MemberType,
+    pub did: &'static str,
+}
+
+/// The successor a value the checker cannot type is given (that of `as_`),
+/// made only when asked, and what the old call did that it does not.
+#[derive(Debug)]
+pub struct Untyped {
+    pub as_: MemberType,
+    pub did: &'static str,
+}
+
 #[derive(Debug)]
 pub struct Retirement {
-    /// The retired row's canonical name (`SUM`).
+    /// The retired row's canonical name (`SUM`); for `NUMBER_PARSE`, the
+    /// current row whose reading of another type it says.
     pub canonical: &'static str,
     pub reads: Reads,
     pub successors: &'static [Successor],
     pub over_text: OverText,
+    pub unread: &'static [Unread],
+    pub untyped: Option<Untyped>,
 }
 
 impl Retirement {
@@ -266,6 +289,11 @@ impl Retirement {
     /// value of that type.
     pub fn successor(&self, members: MemberType) -> Option<&'static Successor> {
         self.successors.iter().find(|s| s.members == members)
+    }
+
+    /// What the call did with one value of `of`, where no successor takes it.
+    pub fn unread(&self, of: MemberType) -> Option<&'static str> {
+        self.unread.iter().find(|u| u.of == of).map(|u| u.did)
     }
 
     /// What it reads of `members`: "a list of numbers", or "a number".
@@ -321,12 +349,16 @@ pub const RETIREMENTS: &[Retirement] = &[
         reads: Reads::Members,
         successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.SUM"), keeps: Keeps::Always }],
         over_text: OverText::Converted,
+        unread: &[],
+        untyped: None,
     },
     Retirement {
         canonical: "AVG",
         reads: Reads::Members,
         successors: &[Successor { members: MemberType::Number, now: Now::Function("NUMBER.AVERAGE"), keeps: Keeps::UnlessAbsent { did: "counted it as 0, and in the divisor" } }],
         over_text: OverText::Converted,
+        unread: &[],
+        untyped: None,
     },
     Retirement {
         canonical: "MIN",
@@ -337,6 +369,8 @@ pub const RETIREMENTS: &[Retirement] = &[
             Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.EARLIEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
         over_text: OverText::Ordered { descending: false },
+        unread: &[],
+        untyped: None,
     },
     Retirement {
         canonical: "MAX",
@@ -347,6 +381,8 @@ pub const RETIREMENTS: &[Retirement] = &[
             Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.LATEST"), keeps: Keeps::Never { did: NEVER_A_DATE } },
         ],
         over_text: OverText::Ordered { descending: true },
+        unread: &[],
+        untyped: None,
     },
     Retirement {
         canonical: "SORT",
@@ -359,6 +395,8 @@ pub const RETIREMENTS: &[Retirement] = &[
         ],
         // Text has a successor of its own.
         over_text: OverText::Converted,
+        unread: &[],
+        untyped: None,
     },
     TEXT_FROM,
 ];
@@ -380,7 +418,40 @@ const TEXT_FROM: Retirement = Retirement {
         },
     ],
     over_text: OverText::Converted,
+    unread: &[],
+    untyped: None,
 };
+
+/// `Number.parse` given one value of a type other than text: a number is
+/// its own number, except an infinite one (`big * 10`), which the call
+/// answered absent; it read every boolean and date as no number.
+const NUMBER_PARSE: Retirement = Retirement {
+    canonical: "NUMBER",
+    reads: Reads::Value,
+    successors: &[Successor {
+        members: MemberType::Number,
+        now: Now::Itself,
+        keeps: Keeps::Never { did: "answered absent for an infinite number (one past the largest a number holds), where the value itself is kept" },
+    }],
+    over_text: OverText::Converted,
+    unread: &[
+        Unread { of: MemberType::Boolean, did: "always answered absent: write `… ? 1 : 0` if a number was meant" },
+        Unread { of: MemberType::Date, did: "always answered absent" },
+        Unread { of: MemberType::Datetime, did: "always answered absent" },
+    ],
+    untyped: None,
+};
+
+/// What one value of each type is as `of`: the row that says it, read by
+/// the type (a function that reads a value as `of` and is given one of
+/// another type names its successor). Text is `Text.from`'s row.
+pub fn as_type(of: MemberType) -> Option<&'static Retirement> {
+    match of {
+        MemberType::Text => Some(&TEXT_FROM),
+        MemberType::Number => Some(&NUMBER_PARSE),
+        MemberType::Date | MemberType::Datetime | MemberType::Boolean => None,
+    }
+}
 
 /// How one value of `of` is written as text: what the retired `Text.from`
 /// of it is now. The one place that says it (`Text.from`'s rewrite, and the

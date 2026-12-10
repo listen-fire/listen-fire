@@ -138,7 +138,7 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
         // The typed rewrite's refusal names the call that takes a list and
         // has the fix: one diagnostic, not two (nor the record or opaque
         // value rule's over what the list holds).
-        if exprs.get(index).is_some_and(|expr| left_to_the_rewrite(typing, param.respelled, expr, ty.as_ref())) {
+        if exprs.get(index).is_some_and(|expr| left_to_the_rewrite(typing, (builtin, index), expr, ty.as_ref())) {
             continue;
         }
         // A dict is read for its keys and values, whose shapes it carries: it
@@ -187,9 +187,11 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
 
 /// Whether the typed rewrite refuses `arg` handed to a parameter that
 /// leaves it `respelled`: the test it reads too (families::members).
-fn left_to_the_rewrite(typing: &Typing, respelled: crate::types::stdlib::Respelled, arg: &Expression, ty: Option<&Ty>) -> bool {
+fn left_to_the_rewrite(typing: &Typing, (builtin, index): (&Builtin, usize), arg: &Expression, ty: Option<&Ty>) -> bool {
     use crate::types::stdlib::Respelled;
-    match respelled {
+    let Some(param) = builtin.param_at(index) else { return false };
+    match param.respelled {
+        Respelled::Converted => crate::families::typed_spelling::converted(builtin, index, &crate::families::members::one_value(typing.env, arg, ty)).is_some(),
         Respelled::No => false,
         Respelled::List => crate::families::members::is_list_value(arg, ty),
         Respelled::NotText { .. } | Respelled::TextPart { .. } => crate::families::members::is_written_as_text(&crate::families::members::one_value(typing.env, arg, ty)),

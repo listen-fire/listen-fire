@@ -108,6 +108,11 @@ pub enum Respelled {
     /// (`map(xs, (x) => Number.toText(x))`), short of what the join rule
     /// refuses in a member.
     TextMembers,
+    /// A value of another type than the function reads, where the row of
+    /// what it reads a value as (`Builtin::converts_to`,
+    /// `table::as_type`) says what that value is: the rewrite names it
+    /// (`Number.parse(n)` is `n`).
+    Converted,
 }
 
 /// What a built-in returns: a fixed type, or one derived from its arguments.
@@ -171,6 +176,10 @@ pub struct Builtin {
     /// (`DateTime.toIso`'s): where that value's own type is wanted, the value
     /// itself is the remedy (families::value_itself).
     pub text_of: Option<usize>,
+    /// What it reads its one value as (`Number.parse` a number): given a
+    /// value of a type it does not take, the row of that type
+    /// (`table::as_type`) says what the value is (`Respelled::Converted`).
+    pub converts_to: Option<movement_parser::surface::table::MemberType>,
 }
 
 /// A built-in's declared effects (`DeclaredEffectRow`): the sources it reads,
@@ -224,6 +233,11 @@ const fn rest(name: &'static str, ty: ParamType) -> Param {
 const fn text_not_list(name: &'static str) -> Param {
     Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::List }
 }
+/// A value read as one type, another type's value respelled
+/// (`Respelled::Converted`).
+const fn converted(name: &'static str, ty: ParamType) -> Param {
+    Param { name, ty, arity: Arity::One, respelled: Respelled::Converted }
+}
 /// Text, any other value respelled as text (`Respelled::NotText`).
 const fn text_only(name: &'static str, joined_by: &'static str) -> Param {
     Param { name, ty: ParamType::Text, arity: Arity::One, respelled: Respelled::NotText { joined_by } }
@@ -240,13 +254,19 @@ macro_rules! b {
         b!($name, [$($param),*], $returns, $summary, family, effects: PURE)
     };
     ($name:literal, [$($param:expr),*], $returns:expr, $summary:literal, effects: $effects:expr) => {
-        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: false, effects: $effects, text_of: None }
+        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: false, effects: $effects, text_of: None, converts_to: None }
     };
     ($name:literal, [$($param:expr),*], $returns:expr, $summary:literal, family, effects: $effects:expr) => {
-        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: true, effects: $effects, text_of: None }
+        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: true, effects: $effects, text_of: None, converts_to: None }
     };
     ($name:literal, [$($param:expr),*], $returns:expr, $summary:literal, family, text_of: $at:expr) => {
-        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: true, effects: PURE, text_of: Some($at) }
+        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: true, effects: PURE, text_of: Some($at), converts_to: None }
+    };
+    ($name:literal, [$($param:expr),*], $returns:expr, $summary:literal, converts_to: $to:ident) => {
+        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: false, effects: PURE, text_of: None, converts_to: Some(movement_parser::surface::table::MemberType::$to) }
+    };
+    ($name:literal, [$($param:expr),*], $returns:expr, $summary:literal, family, converts_to: $to:ident) => {
+        Builtin { name: $name, params: &[$($param),*], returns: $returns, summary: $summary, family: true, effects: PURE, text_of: None, converts_to: Some(movement_parser::surface::table::MemberType::$to) }
     };
 }
 
@@ -269,7 +289,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("SPLIT", [p("text", T::Text), opt("separator", T::Text)], R::ListOfText, "text cut into its trimmed, non-empty parts"),
     b!("DATE", [p("value", T::Scalar)], R::Date, "any readable date or timestamp, as a date"),
     b!("DATETIME", [p("value", T::Scalar)], R::Datetime, "any readable date or timestamp, as an instant"),
-    b!("NUMBER", [p("value", T::Scalar)], R::Number, "a value read as a number"),
+    b!("NUMBER", [converted("text", T::Text)], R::Number, "the number a text holds — of \" 12 \" it is 12; text that holds no number is absent", converts_to: Number),
     b!("FIRST", [p("collection", T::Any)], R::Derived, "the first member, absent when there is none"),
     b!("LAST", [p("collection", T::Any)], R::Derived, "the last member, absent when there is none"),
     b!("ONLY", [p("collection", T::Any)], R::Derived, "the one member, absent when there is none; more than one fails the run"),
@@ -419,6 +439,19 @@ pub fn stdlib_function_by_id(id: &str) -> Option<&'static Builtin> {
 
 /// `readsAsValue`: whether a parameter reads its argument as a value.
 impl ParamType {
+    /// The one type of the one value it takes, as the table names it.
+    pub fn one(self) -> Option<movement_parser::surface::table::MemberType> {
+        use movement_parser::surface::table::MemberType;
+        match self {
+            T::Text => Some(MemberType::Text),
+            T::Number => Some(MemberType::Number),
+            T::Boolean => Some(MemberType::Boolean),
+            T::Date => Some(MemberType::Date),
+            T::Datetime => Some(MemberType::Datetime),
+            _ => None,
+        }
+    }
+
     /// The one type each member of the list it takes must be (the member
     /// rule, families::members), where it takes a list of one type.
     pub fn members(self) -> Option<movement_parser::surface::table::MemberType> {

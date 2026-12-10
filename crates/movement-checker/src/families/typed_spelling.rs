@@ -551,6 +551,13 @@ fn pushed_down(text: &str) -> bool {
         .is_some_and(|lowered| crate::families::walks::is_pure_predicate(&lowered))
 }
 
+/// Whether making `edits` changes whether the WHERE at `where_` (`None`
+/// outside walk brackets) is handed to the module, either way: a fix that
+/// does is asked, as the module may compare otherwise than the run.
+fn changes_pushdown(src: &Utf16, where_: Option<At>, edits: &[(At, &str)]) -> bool {
+    where_.is_some_and(|w| pushed_down(&src.text(w.start, w.end)) != pushed_down(&edited(src, w, edits)))
+}
+
 /// An expression a call can be dropped from around and still read as it
 /// did: one that binds tighter than any operator.
 fn is_primary(e: &MExpr) -> bool {
@@ -595,6 +602,14 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
         let arg = &arg.value;
         let (one, taken) = match p.respelled {
             Respelled::No | Respelled::List => continue,
+            Respelled::Converted => {
+                let one = one_of(arg, kind_of);
+                if let Some(conversion) = converted(function, index, &one) {
+                    let call = AsWritten { src, at: *at, callee: callee.at(), arg, in_brackets: walk.is_some() };
+                    found.push(converted_value(function, conversion, &one, &call, walk.and_then(|scope| scope.where_)));
+                }
+                continue;
+            }
             Respelled::TextMembers => {
                 if let Some(ValueKind::Joined { members, may_be_absent }) = read(arg, Reading::JoinedMembers { walk_values: walk.is_none() }, kind_of) {
                     let call = JoinCall { src, at: *at, callee: callee.at(), list: arg, start: argument_start(src, (callee.at(), *at), args, index), may_be_absent, in_brackets: walk.map(|scope| scope.judged), param, quoted };
@@ -627,10 +642,7 @@ fn as_text_calls(e: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, 
             // A part of a text is the one argument a module can be handed
             // inside walk brackets, where it builds the text: asked where
             // the fix stops the WHERE being handed to it.
-            let stops_pushdown = walk.and_then(|scope| scope.where_).is_some_and(|w| {
-                let edits = [(b.0, b.1.as_str()), (a.0, a.1.as_str())];
-                pushed_down(&src.text(w.start, w.end)) && !pushed_down(&edited(src, w, &edits))
-            });
+            let stops_pushdown = changes_pushdown(src, walk.and_then(|scope| scope.where_), &[(b.0, b.1.as_str()), (a.0, a.1.as_str())]);
             if stops_pushdown && safe {
                 message.push_str("; inside walk brackets the old text could be built by the module itself, which may write it otherwise, so `listen-fire upgrade --all` applies it");
                 safe = false;
@@ -758,6 +770,91 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
     refuse(message, Some(TypedFix { at: At { start, end: start }, text: before, also: vec![movement_parser::surface::Edit { at: At { start: end, end }, text: after }], safe }))
 }
 
+/// What a function that reads its one value as one type
+/// (`Builtin::converts_to`) says of a value of another type: its successor
+/// in the row of what it reads (`table::as_type`), or what the call did
+/// with it (`Retirement::unread`, said of the row's own call alone).
+#[derive(Clone, Copy)]
+pub enum Converted {
+    Now(&'static Successor),
+    Unread(&'static str),
+}
+
+/// `one` handed to `function`'s argument at `index`, where the function
+/// reads it as another type and the row of that type says what it is:
+/// the one test the argument check and the typed rewrite read
+/// (`Respelled::Converted`), so the call draws one diagnostic. `None`
+/// where it takes the value, or nothing more is said than the ordinary
+/// mismatch.
+pub fn converted(function: &crate::types::stdlib::Builtin, index: usize, one: &OneValue) -> Option<(MemberType, Converted)> {
+    let to = function.converts_to?;
+    let param = function.param_at(index)?;
+    let OneValue::Of { of, .. } = *one else { return None };
+    if param.ty.one() == Some(of) {
+        return None;
+    }
+    let row = movement_parser::surface::table::as_type(to)?;
+    let said = match row.successor(of) {
+        Some(successor) => Converted::Now(successor),
+        None => Converted::Unread(row.unread(of).filter(|_| row.canonical.eq_ignore_ascii_case(function.name))?),
+    };
+    Some((to, said))
+}
+
+/// What a function that reads a value as `to` says of one of another type
+/// (`converted`): the value itself where it is already `to`, its fix the
+/// call removed; the call of its type's successor; or what the call did
+/// with it. An older spelling of the function is the parser's finding at
+/// its name, which this says in its place.
+fn converted_value(function: &crate::types::stdlib::Builtin, (to, said): (MemberType, Converted), one: &OneValue, call: &AsWritten<'_>, where_: Option<At>) -> TypedSpelling {
+    let src = call.src;
+    let OneValue::Of { of, may_be_absent, .. } = *one else { unreachable!("converted reads one value of a type") };
+    let callee = movement_parser::surface::table::spell(function.name);
+    let reads = match function.params.first().map(|p| p.ty) {
+        Some(crate::types::stdlib::ParamType::Text) => format!("reads {} out of text", to.one()),
+        Some(param) => format!("takes {}", crate::types::stdlib::describe_param_type(param)),
+        None => String::new(),
+    };
+    let written = src.text(call.callee.start, call.callee.end);
+    let (found, at, lead) = if written == callee {
+        (Found::Misuse, call.at, format!("{callee} {reads}"))
+    } else {
+        // Inside walk brackets the walk word's finding is at its name
+        // alone; outside them, at the whole call.
+        let found_at = if call.in_brackets { call.callee } else { call.at };
+        (Found::Respell, found_at, format!("the retired spelling `{written}` is written `{callee}`, which {reads}"))
+    };
+    let quoted = quotable(call.arg, src);
+    let (message, fix) = match said {
+        Converted::Unread(did) => (format!("{lead}, and this is {}, which it {did}", of.one()), None),
+        Converted::Now(successor) if successor.now == Now::Itself => {
+            let write = quoted.as_deref().map_or_else(|| "write the value alone".to_string(), |x| format!("write `{x}`"));
+            let mut message = format!("{lead}, and this is already {}: {write}", of.one());
+            let mut safe = true;
+            if let Some(change) = successor.keeps.change(&callee, may_be_absent) {
+                message.push_str(&format!("; {change}"));
+                safe = false;
+            }
+            let fix = unwrapped(src, (call.callee, call.at), call.arg).map(|edits| {
+                let as_edits: Vec<(At, &str)> = edits.iter().map(|(at, text)| (*at, text.as_str())).collect();
+                if safe && changes_pushdown(src, where_, &as_edits) {
+                    message.push_str(&format!("; inside walk brackets {} alone may be filtered by the module itself, which may compare it otherwise, so `listen-fire upgrade --all` applies it", of.one().replacen("a ", "the ", 1)));
+                    safe = false;
+                }
+                let mut edits = edits.into_iter();
+                let (at, text) = edits.next().expect("an edit");
+                TypedFix { at, text, also: edits.map(|(at, text)| movement_parser::surface::Edit { at, text }).collect(), safe }
+            });
+            (message, fix)
+        }
+        Converted::Now(successor) => {
+            let write = quoted.as_deref().map_or_else(|| format!("write it with {}", successor.now.named()), |x| format!("write `{}`", successor.now.over(x)));
+            (format!("{lead}, and this is {}: {write}", of.one()), None)
+        }
+    };
+    TypedSpelling { found, at, message, fix, replaces_arity_of: None }
+}
+
 /// A call as written, and its one argument.
 struct AsWritten<'a> {
     src: &'a Utf16,
@@ -795,6 +892,12 @@ fn retired_value(retirement: &Retirement, one: &OneValue, call: &AsWritten<'_>) 
         // After the argument (its end is the call's even where the check
         // hoisted it), so a call over lines closes as it was written.
         Now::FunctionThen(f, then) => vec![(call.callee, movement_parser::surface::table::spell(f)), (At { start: call.arg.at().end, end: call.arg.at().end }, format!(", {then}"))],
+        // The inner call opens where the callee was and closes after the
+        // argument, inside the call's own parentheses.
+        Now::FunctionOf(outer, inner) => {
+            let (spell, end) = (movement_parser::surface::table::spell, call.arg.at().end);
+            vec![(call.callee, format!("{}({}", spell(outer), spell(inner))), (At { start: end, end }, ")".to_string())]
+        }
         Now::Itself => unwrapped(src, (call.callee, call.at), call.arg)?,
     };
     let printed = quoted.as_ref().map(|_| edited(src, call.at, &edits.iter().map(|(at, text)| (*at, text.as_str())).collect::<Vec<_>>()));
