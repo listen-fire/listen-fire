@@ -1005,6 +1005,14 @@ describe('signalFilterFromWhere', () => {
     expect(signalFilterFromWhere(undefined)).toEqual({});
   });
 
+  // 0.17 tests a list field by membership where 0.16 wrote `Tags == "x"`.
+  it('pushes `"YC Alumni" IN Tags` as it pushes `Tags == "YC Alumni"`', () => {
+    const written = signalFilterFromWhere(compare('eq', property('Tags'), value('YC Alumni')));
+    expect(written).toEqual<EvertraceSignalFilter>({ profile_tags: ['YC Alumni'] });
+    expect(signalFilterFromWhere(compare('in', value('YC Alumni'), property('Tags')))).toEqual(written);
+    expect(signalFilterFromWhere(compare('in', value('YC Alumni'), edgeProperty('Tags')))).toEqual(written);
+  });
+
   it('maps each named field onto its Evertrace filter key', () => {
     const filter = signalFilterFromWhere(
       and(
