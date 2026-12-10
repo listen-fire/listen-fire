@@ -486,7 +486,8 @@ test('a bare word is the project\'s module when it has one, and ./word is always
   const bundle = process.env.LF_MODULES_DIR;
   process.env.LF_MODULES_DIR = join(REPO, 'modules');
   t.after(() => {
-    process.env.LF_MODULES_DIR = bundle;
+    if (bundle === undefined) delete process.env.LF_MODULES_DIR;
+    else process.env.LF_MODULES_DIR = bundle;
   });
   const connected = lfSync(project, 'connect', '@lf/stripe', '--yes');
   assert.equal(connected.code, 0, connected.out);
@@ -494,6 +495,7 @@ test('a bare word is the project\'s module when it has one, and ./word is always
 
   const word = show(project, 'stripe', ['--json']);
   assert.equal(word.code, 0, `${word.out}${word.err}`);
+  assert.equal(JSON.parse(word.out).module, '@lf/stripe', word.out);
   assert.equal(JSON.parse(word.out).installedAs, 'stripe', word.out);
   const path = show(project, './stripe', ['--json']);
   assert.equal(path.code, 0, `${path.out}${path.err}`);
