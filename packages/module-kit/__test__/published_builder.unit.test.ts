@@ -67,3 +67,41 @@ test('the builder names a missing tool and the command that adds it, before any 
     rmSync(kit, { recursive: true, force: true });
   }
 });
+
+// The published kit is CommonJS, so its files require the host's interfaces;
+// a module's own CommonJS helper may too. Each shape must reach the same
+// function: the component's top level checks it as it builds.
+test('a module whose CommonJS file requires a host interface builds, and the interface stays an import', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lf-requires-host-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'requires-host', lf: { component: 'dist/requires-host.wasm' } }));
+    writeFileSync(join(dir, 'helper.cjs'), "const host = require('lf:module/host@0.1.0');\nexports.hostLog = host.log;\n");
+    writeFileSync(join(dir, 'unused.cjs'), "exports.clock = require('wasi:clocks/wall-clock@0.2.12');\n");
+    writeFileSync(
+      join(dir, 'component.ts'),
+      [
+        "import { log } from 'lf:module/host@0.1.0';",
+        "import * as host from 'lf:module/host@0.1.0';",
+        "import { hostLog } from './helper.cjs';",
+        "if (typeof log !== 'function' || hostLog !== log || host.log !== log) throw new Error('the three ways to the host log differ');",
+        'export const adapter = { async handle(_tenant: string, envelope: string): Promise<string> { return envelope; } };',
+        '',
+      ].join('\n'),
+    );
+    const builder = join(__dirname, '../component/build.mjs');
+    const built = spawnSync(process.execPath, [builder, dir], { encoding: 'utf8' });
+    expect(built.stderr).toBe('');
+    expect(statSync(join(dir, 'dist/requires-host.wasm')).size).toBeGreaterThan(0);
+    const bundled = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', `import { bundleComponent } from ${JSON.stringify(builder)}; process.stdout.write(await bundleComponent({ entry: ${JSON.stringify(join(dir, 'component.ts'))} }));`],
+      { encoding: 'utf8' },
+    );
+    expect(bundled.stderr).toBe('');
+    expect(bundled.stdout).not.toContain('Dynamic require');
+    expect(bundled.stdout).toMatch(/^import .* from "lf:module\/host@0\.1\.0";$/m);
+    expect(bundled.stdout).not.toContain('wasi:clocks/wall-clock');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
