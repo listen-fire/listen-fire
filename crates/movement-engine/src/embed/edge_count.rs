@@ -304,6 +304,15 @@ fn rows() -> Vec<Row> {
         row("  v = monster-[:Lair]->.Title ?? \"x\"\n", None, refused("MOV_LIST_NEVER_ABSENT")),
         row("  v = coalesce(monster-[:Home]->?.Title, \"unknown\")\n", Some("text"), [ok(json!("unknown")), ok(json!("A")), failed("Home", 2)]),
         row("  v = monster-[:Home]->?.Title ?? \"x\"\n", Some("text"), [ok(json!("x")), ok(json!("A")), failed("Home", 2)]),
+        // A value that may be absent or a list (`flag ? walk : null`, the flag
+        // true): the check keeps its fallback and its null test, and the
+        // run's list arm is the list, even empty: the fallback is never taken
+        // and the test is false, for no record too (under 0.16 the read was
+        // absent for none: the fallback, and true).
+        row("  c = monster.Name != \"\" ? monster-[:Lair]->.Title : null\n  v = coalesce(c, [\"none\"])\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  c = monster.Name != \"\" ? monster-[:Lair]->.Title : null\n  v = c ?? [\"none\"]\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]),
+        row("  c = monster.Name != \"\" ? monster-[:Lair]->.Title : null\n  v = c == null\n", Some("boolean"), [ok(json!(false)), ok(json!(false)), ok(json!(false))]),
+        row("  c = monster.Name != \"\" ? monster-[:Lair]->.Title : null\n  v = c != null\n", Some("boolean"), [ok(json!(true)), ok(json!(true)), ok(json!(true))]),
         // A condition's arm.
         row("  v = monster-[:Den]->.Title == \"A\" ? \"yes\" : \"no\"\n", Some("text"), [failed("Den", 0), ok(json!("yes")), failed("Den", 2)]),
         // A block's head, bound: once per record.
