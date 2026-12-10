@@ -147,20 +147,26 @@ fn fix_safe(source: &str) -> bool {
     finding.fix.as_ref().unwrap_or_else(|| panic!("{}", finding.message))["safe"] == serde_json::Value::Bool(true)
 }
 
-/// The old field key (`SORT(rows, `score`, DESC)`) upgrades, as in 0.16, to
+/// The old field key (``SORT(rows, `name`, DESC)``) upgrades, as in 0.16, to
 /// a function reading the field, now by the typed sort of what the field
-/// holds, in one fix; unasked only where no variable hides the field.
+/// holds, in one fix; unasked only where no variable hides the field, and
+/// only for text (a sort of numbers is asked for: a number that is not one
+/// sat among the others, where it now goes last).
 #[test]
 fn the_old_field_key_upgrades_to_a_function_safe_only_where_no_variable_hides_the_field() {
-    let old = old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)");
+    let old = old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `name`, DESC)");
     let fixed = upgraded(&old);
-    assert!(fixed.contains("x = Number.sort(rows, (r) => r.score, { order: \"desc\" })"), "{fixed}");
+    assert!(fixed.contains("x = Text.sort(rows, (r) => r.name, { order: \"desc\" })"), "{fixed}");
     assert_eq!(codes(&fixed), Vec::<String>::new(), "{fixed}");
     assert!(fix_safe(&old));
-    // An outer `score` was what the old key read: the rewrite reads the field.
-    assert!(!fix_safe(&old_form("  score = 3\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)")));
+    // An outer `name` was what the old key read: the rewrite reads the field.
+    assert!(!fix_safe(&old_form("  name = \"a\"\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `name`, DESC)")));
     // So was an outer `r`, which the rewrite's parameter would hide.
-    assert!(!fix_safe(&old_form("  r = 3\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`)")));
+    assert!(!fix_safe(&old_form("  r = 3\n  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `name`)")));
     // A name bound elsewhere, out of scope at the sort, changes nothing.
-    assert!(fix_safe(&old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`)\n  if t == \"a\" {\n    score = 1\n  }")));
+    assert!(fix_safe(&old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `name`)\n  if t == \"a\" {\n    name = \"b\"\n  }")));
+    // A key that answers numbers is the sort of numbers, asked for.
+    let numbers = old_form("  rows = COLLECT(crm-[:companies]->)\n  x = SORT(rows, `score`, DESC)");
+    assert!(upgraded(&numbers).contains("x = Number.sort(rows, (r) => r.score, { order: \"desc\" })"));
+    assert!(!fix_safe(&numbers));
 }

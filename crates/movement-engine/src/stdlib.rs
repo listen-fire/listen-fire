@@ -1868,8 +1868,9 @@ mod tests {
 
     /// The retired `Text.from` (`tostring`) is rewritten by what it is
     /// given (0.17). Each rewrite the upgrade makes unasked answers what the
-    /// old call answered, present or absent; the date and time's does not,
-    /// so it waits for `--all`.
+    /// old call answered, present or absent; the date's (for a date field
+    /// holding the empty text) and the date and time's (in UTC) do not, so
+    /// they wait for `--all`.
     #[test]
     fn text_from_and_each_rewrite_answer_alike() {
         let old = |v: Js| call("tostring", vec![v]);
@@ -1903,11 +1904,31 @@ mod tests {
         same(call("date.format", vec![s("2026-03-12T23:30:00-05:00"), s("YYYY-MM-DD")]), s("2026-03-13"));
         // A date field holding the empty text (embed::empty_date: a module
         // that hands it on is read as held): the old call wrote it as the
-        // empty text, the unasked rewrite answers absent. Kept unasked by
-        // ruling (no bundled module hands it back); the migration guide
-        // names the difference.
+        // empty text, the rewrite answers absent. So the rewrite of a date
+        // as text, the join of dates and the typed date sort are made only
+        // with `--all`.
         same(old(s("")), s(""));
         same(call("date.format", vec![s(""), s("YYYY-MM-DD")]), Js::Null);
+        // The join of dates: the text wrote the empty member as empty text
+        // (the comma stays), the join of the dates as text skips the absent
+        // answer.
+        let held = || Js::array(vec![s("2026-03-12"), s("")]);
+        let as_text = Js::array(match held() {
+            Js::Array(items) => items.items().iter().map(|d| call("date.format", vec![d.clone(), s("YYYY-MM-DD")])).collect(),
+            other => panic!("not a list: {other:?}"),
+        });
+        same(call("tostring", vec![held()]), s("2026-03-12,"));
+        // `Text.join` skips an absent member (eval's join: the non nullish
+        // members, joined).
+        let joined = match as_text {
+            Js::Array(items) => items.items().iter().filter(|m| !m.is_nullish()).map(|m| m.to_js_string()).collect::<Vec<_>>().join(","),
+            other => panic!("not a list: {other:?}"),
+        };
+        assert_eq!(joined, "2026-03-12");
+        // The sorts: the empty text sat first ascending, and goes after every
+        // date (pinned in the_old_sort_and_the_typed_sort_differ_on_these).
+        let (old_order, new_order) = both_ways(SortCompare::Date, vec![s("2026-03-01"), s(""), s("2026-01-02")])[0].clone();
+        assert_eq!((old_order, new_order), (vec!["".to_string(), "2026-01-02".into(), "2026-03-01".into()], vec!["2026-01-02".to_string(), "2026-03-01".into(), "".into()]));
     }
 
     /// `fail`'s message and `File.from`'s content are written as the old

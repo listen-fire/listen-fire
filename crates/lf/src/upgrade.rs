@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn text_from_of_a_number_is_rewritten_unasked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, usize); 9] = [
+        let cases: [(&str, &str, usize); 8] = [
             ("Text.from(n)", "Number.toText(n)", 1),
             ("TOSTRING(n)", "Number.toText(n)", 1),
             ("tostring(n)", "Number.toText(n)", 1),
@@ -809,7 +809,6 @@ mod tests {
             ("text.from(n)", "Number.toText(n)", 1),
             ("TEXT.FROM(n)", "Number.toText(n)", 1),
             ("Text.from(b)", "Boolean.toText(b)", 1),
-            ("Text.from(d)", "Date.format(d, \"YYYY-MM-DD\")", 1),
             ("Text.from(t)", "t", 1),
         ];
         for (written, rewritten, passes) in cases {
@@ -822,6 +821,26 @@ mod tests {
                 assert_eq!(rounds(&source, &catalog, all), passes, "{written}");
             }
         }
+    }
+
+    /// The retired `Text.from` of a date is rewritten only with `--all`: a date
+    /// field a module hands back as empty text was written as that text, and
+    /// `Date.format` answers absent for it.
+    #[test]
+    fn text_from_of_a_date_waits_for_all() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = Text.from(d)\n  return s");
+        let unasked = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(unasked.source, source);
+        let left: Vec<&str> = unasked.remaining.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            left,
+            ["the retired spelling `Text.from` of a date is written `Date.format(d, \"YYYY-MM-DD\")`; the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it"]
+        );
+        assert!(matches!(pin_step("engine: 0.15.0\n", unasked.remaining.len(), unasked.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, as_text("  s = Date.format(d, \"YYYY-MM-DD\")\n  return s"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
     /// The retired `Date.from` and `DateTime.from`, and `Number.parse`, of a
@@ -995,16 +1014,17 @@ mod tests {
     #[test]
     fn a_retired_call_inside_a_retired_call_is_rewritten_in_one_round() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        for (written, rewritten) in [
-            ("Text.from(Date.from(t))", "Date.format(DateTime.toDate(DateTime.parse(t)), \"YYYY-MM-DD\")"),
-            ("Date.from(Text.from(t))", "DateTime.toDate(DateTime.parse(t))"),
+        // The outer `Text.from` of a date waits for `--all`; the inner call
+        // is rewritten either way.
+        for (written, unasked, asked) in [
+            ("Text.from(Date.from(t))", "Text.from(DateTime.toDate(DateTime.parse(t)))", "Date.format(DateTime.toDate(DateTime.parse(t)), \"YYYY-MM-DD\")"),
+            ("Date.from(Text.from(t))", "DateTime.toDate(DateTime.parse(t))", "DateTime.toDate(DateTime.parse(t))"),
         ] {
             let source = as_text(&format!("  s = {written}\n  return s"));
-            for all in [false, true] {
+            for (all, rewritten) in [(false, unasked), (true, asked)] {
                 let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
                 assert_eq!(upgraded.source, as_text(&format!("  s = {rewritten}\n  return s")), "{written}, all: {all}");
-                assert!(upgraded.remaining.is_empty(), "{written}, all: {all}: {:?}", upgraded.remaining);
-                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
+                assert_eq!(upgraded.remaining.is_empty(), unasked == asked || all, "{written}, all: {all}: {:?}", upgraded.remaining);
                 assert_eq!(rounds(&source, &catalog, all), 1, "{written}, all: {all}");
             }
         }
@@ -1198,9 +1218,15 @@ mod tests {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Text.from(n), Text.from(Text.from(b))]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  v = Text.from(\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        let want = as_text("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Date.format(\r\n    d, \"YYYY-MM-DD\"\r\n  )\r\n  v = (\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let crlf = |text: &str| as_text(text).replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        // The date waits for `--all`; every other call is rewritten.
+        let want = crlf("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Text.from(\r\n    d\r\n  )\r\n  v = (\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]");
         assert_eq!(upgraded.source, want);
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(upgraded.remaining.len(), 1, "{:?}", upgraded.remaining);
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        let want = crlf("  label = \"é😀\"\r\n  s = [\"é😀\", Number.toText(n), Boolean.toText(b)]\r\n  f = File.from(\"é😀\", \"text\")\r\n  u = Date.format(\r\n    d, \"YYYY-MM-DD\"\r\n  )\r\n  v = (\r\n    t # kept\r\n  ) == \"a\"\r\n  return [s, f, u, v]");
+        assert_eq!(asked.source, want);
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
         let fail = as_text("  if (n > 1) {\r\n    fail(\"é😀\" == t ? n : 2)\r\n  }\r\n  return 1").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         let fixed = upgrade_source(&fail, &catalog, false, "0.16.5");
         assert_eq!(fixed.source, fail.replace("fail(\"é😀\" == t ? n : 2)", "fail(Number.toText(\"é😀\" == t ? n : 2))"));
@@ -1500,12 +1526,15 @@ mod tests {
     fn a_join_of_numbers_is_rewritten_unasked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let source = as_text("  xs = [n, 2]\n  s = [Text.join(xs, \", \"), Text.join([b], \"-\"), Text.join([d])]\n  return s");
-        let want = as_text("  xs = [n, 2]\n  s = [Text.join(map(xs, (x) => Number.toText(x)), \", \"), Text.join(map([b], (x) => Boolean.toText(x)), \"-\"), Text.join(map([d], (x) => Date.format(x, \"YYYY-MM-DD\")))]\n  return s");
+        // The join of dates waits for `--all`: a date field holding empty text.
+        let want = as_text("  xs = [n, 2]\n  s = [Text.join(map(xs, (x) => Number.toText(x)), \", \"), Text.join(map([b], (x) => Boolean.toText(x)), \"-\"), Text.join([d])]\n  return s");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
         assert_eq!(upgraded.source, want);
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(upgraded.remaining.len(), 1, "{:?}", upgraded.remaining);
         assert_eq!(one_pass(&source, &catalog), want, "one round");
-        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, as_text("  xs = [n, 2]\n  s = [Text.join(map(xs, (x) => Number.toText(x)), \", \"), Text.join(map([b], (x) => Boolean.toText(x)), \"-\"), Text.join(map([d], (x) => Date.format(x, \"YYYY-MM-DD\")))]\n  return s"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
     /// Each argument of a concat that is not text is wrapped, all in one
@@ -1516,11 +1545,15 @@ mod tests {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let crlf = |s: String| s.replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         let source = crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", n, \" \", b, Text.concat(\"b\", d))\n  u = Text.concat(\n    \"a\",\n    Text.join([n])\n  )\n  return [s, u]"));
-        let want = crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", Number.toText(n), \" \", Boolean.toText(b), Text.concat(\"b\", Date.format(d, \"YYYY-MM-DD\")))\n  u = Text.concat(\n    \"a\",\n    Text.join(map([n], (x) => Number.toText(x)))\n  )\n  return [s, u]"));
+        // The date written as text waits for `--all`.
+        let want = crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", Number.toText(n), \" \", Boolean.toText(b), Text.concat(\"b\", d))\n  u = Text.concat(\n    \"a\",\n    Text.join(map([n], (x) => Number.toText(x)))\n  )\n  return [s, u]"));
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
         assert_eq!(upgraded.source, want);
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert_eq!(upgraded.remaining.len(), 1, "{:?}", upgraded.remaining);
         assert_eq!(one_pass(&source, &catalog), want, "one round");
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, crlf(as_text("  label = \"é😀\"\n  s = Text.concat(\"é😀\", Number.toText(n), \" \", Boolean.toText(b), Text.concat(\"b\", Date.format(d, \"YYYY-MM-DD\")))\n  u = Text.concat(\n    \"a\",\n    Text.join(map([n], (x) => Number.toText(x)))\n  )\n  return [s, u]")));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
     /// A date and time written in UTC is not the text it was held as: the
@@ -1657,21 +1690,31 @@ mod tests {
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
-    /// Numbers, text and dates rank alike under the old sort and the typed
-    /// one, so the upgrade renames them unasked, plain, ordered and keyed,
-    /// and moves the pin.
+    /// Text ranks alike under the old sort and the typed one, so the upgrade
+    /// renames it unasked, plain, ordered and keyed. Numbers (a number that is
+    /// not one sat among the others, and now goes last) and dates (a date
+    /// field holding empty text sat first, and now goes after every date)
+    /// wait for `--all`, and the pin with them.
     #[test]
-    fn a_number_sort_is_renamed_unasked() {
+    fn a_text_sort_is_renamed_unasked_and_a_number_and_date_sort_wait_for_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let sorts = |body: &str| format!("function go(xs: <number[]>, ys: <text[]>, ds: <date[]>) {{\n{body}\n}}\n");
         let source = sorts("  a = sort(xs, { order: \"desc\" })\n  b = sort(ys)\n  c = sort(ds)\n  d = sort(ys, (y) => Text.length(y))\n  return [a, b, c, d]");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, sorts("  a = sort(xs, { order: \"desc\" })\n  b = Text.sort(ys)\n  c = sort(ds)\n  d = sort(ys, (y) => Text.length(y))\n  return [a, b, c, d]"));
+        let left: Vec<&str> = upgraded.remaining.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(
-            upgraded.source,
-            sorts("  a = Number.sort(xs, { order: \"desc\" })\n  b = Text.sort(ys)\n  c = Date.sort(ds)\n  d = Number.sort(ys, (y) => Text.length(y))\n  return [a, b, c, d]")
+            left,
+            [
+                "the retired spelling `sort` of a list of numbers is written `Number.sort`; the old call left a number that is not one (`0 / 0`) among the others, where `Number.sort` puts it last, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `sort` of a list of dates is written `Date.sort`; the old call put a date field that holds an empty text first, where `Date.sort` puts it after every date, so `listen-fire upgrade --all` applies it",
+                "the retired spelling `sort` by a function that answers numbers is written `Number.sort`; the old call left a number that is not one (`0 / 0`) among the others, where `Number.sort` puts it last, so `listen-fire upgrade --all` applies it",
+            ]
         );
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
-        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 3, .. }));
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(asked.source, sorts("  a = Number.sort(xs, { order: \"desc\" })\n  b = Text.sort(ys)\n  c = Date.sort(ds)\n  d = Number.sort(ys, (y) => Text.length(y))\n  return [a, b, c, d]"));
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
     /// The old sort compared date and times as text, which can order them
@@ -1695,20 +1738,23 @@ mod tests {
         assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
-    /// The older sort forms upgrade unasked to the typed sort, their
+    /// The older sort forms upgrade to the typed sort (unasked for text, with `--all` for numbers), their
     /// arguments as it takes them: `SORT(xs, DESC)`, the field key and the
     /// tree's `SORTBY`, nested ones too, in passes to a fixed point.
     #[test]
-    fn the_older_sort_forms_upgrade_unasked() {
+    fn the_older_sort_forms_upgrade_to_the_typed_sort() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
         let sorts = |body: &str| format!("function go(xs: <number[]>, rows: <{{ score: number, Name: text }}[]>) {{\n{body}\n}}\n");
         let source = sorts("  a = SORT(xs, DESC)\n  b = SORT(rows, `score`, DESC)\n  c = SORTBY(rows, { order: \"desc\" }, (r) => r.Name)\n  d = SORT(map(SORT(xs), (x) => x * 2), ASC)\n  return [a, b, c, d]");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(upgraded.source, sorts("  a = SORT(xs, DESC)\n  b = SORT(rows, `score`, DESC)\n  c = Text.sort(rows, (r) => r.Name, { order: \"desc\" })\n  d = SORT(map(SORT(xs), (x) => x * 2), ASC)\n  return [a, b, c, d]"));
+        assert_eq!(upgraded.remaining.len(), 4, "{:?}", upgraded.remaining);
+        let asked = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(
-            upgraded.source,
+            asked.source,
             sorts("  a = Number.sort(xs, { order: \"desc\" })\n  b = Number.sort(rows, (r) => r.score, { order: \"desc\" })\n  c = Text.sort(rows, (r) => r.Name, { order: \"desc\" })\n  d = Number.sort(map(Number.sort(xs), (x) => x * 2), { order: \"asc\" })\n  return [a, b, c, d]")
         );
-        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(asked.remaining.is_empty(), "{:?}", asked.remaining);
     }
 
     /// Members the checker does not know: what replaces the old sort is the

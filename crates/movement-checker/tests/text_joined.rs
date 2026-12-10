@@ -83,6 +83,8 @@ fn printed_calls_check_clean(message: &str, before: &str) -> usize {
     calls.len()
 }
 
+/// Why a date written as text is asked for: a date field holding empty text.
+const EMPTY_DATE_WRITTEN: &str = "; the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it";
 const UTC: &str = "; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it";
 
 #[test]
@@ -120,7 +122,7 @@ fn a_concat_argument_is_written_as_text_by_its_type() {
     for (before, after, message, safe) in [
         ("  s = Text.concat(\"a\", n)", "  s = Text.concat(\"a\", Number.toText(n))", "Text.concat takes text in every argument, and argument 2 is a number: write it as text first — `Text.concat(\"a\", Number.toText(n))`".to_string(), true),
         ("  s = Text.concat(\"a\", flag)", "  s = Text.concat(\"a\", Boolean.toText(flag))", "Text.concat takes text in every argument, and argument 2 is a boolean: write it as text first — `Text.concat(\"a\", Boolean.toText(flag))`".into(), true),
-        ("  s = Text.concat(\"a\", day)", "  s = Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))", "Text.concat takes text in every argument, and argument 2 is a date: write it as text first — `Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))`".into(), true),
+        ("  s = Text.concat(\"a\", day)", "  s = Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))", format!("Text.concat takes text in every argument, and argument 2 is a date: write it as text first — `Text.concat(\"a\", Date.format(day, \"YYYY-MM-DD\"))`{EMPTY_DATE_WRITTEN}"), false),
         ("  s = Text.concat(\"a\", stamp)", "  s = Text.concat(\"a\", DateTime.toIso(stamp))", format!("Text.concat takes text in every argument, and argument 2 is a date and time: write it as text first — `Text.concat(\"a\", DateTime.toIso(stamp))`{UTC}"), false),
         ("  s = Text.concat(\"at \", @current_timestamp)", "  s = Text.concat(\"at \", DateTime.toIso(@current_timestamp))", format!("Text.concat takes text in every argument, and argument 2 is a date and time: write it as text first — `Text.concat(\"at \", DateTime.toIso(@current_timestamp))`{UTC}"), false),
         // A value that may be absent: absent adds nothing either way.
@@ -196,7 +198,9 @@ fn each_wrong_argument_of_a_concat_is_its_own_diagnostic() {
     let body = "  s = Text.concat(n, \" and \", flag, \" on \", day)";
     let found = said(body);
     assert_eq!(found.len(), 3, "{found:#?}");
-    assert!(found.iter().all(|d| d.code == "MOV_BUILTIN_ARG_TYPE" && is_safe(d)));
+    assert!(found.iter().all(|d| d.code == "MOV_BUILTIN_ARG_TYPE"));
+    // The number and the boolean are unasked; the date is asked for.
+    assert_eq!(found.iter().filter(|d| is_safe(d)).count(), 2);
     let after = fixed_all(body);
     assert_eq!(after, "  s = Text.concat(Number.toText(n), \" and \", Boolean.toText(flag), \" on \", Date.format(day, \"YYYY-MM-DD\"))");
     assert_eq!(errors(&after), vec![]);
@@ -253,7 +257,7 @@ fn text_join_takes_a_list_of_text() {
         ("  s = Text.join([1, 2], \", \")", "  s = Text.join(map([1, 2], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([1, 2], (x) => Number.toText(x)), \", \")`".into(), true),
         ("  s = Text.join(xs)", "  s = Text.join(map(xs, (x) => Number.toText(x)))", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(xs, (x) => Number.toText(x)))`".into(), true),
         ("  s = Text.join(bs, \"-\")", "  s = Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")", "Text.join takes a list of text, and this list's members are booleans: write them as text first — `Text.join(map(bs, (x) => Boolean.toText(x)), \"-\")`".into(), true),
-        ("  s = Text.join(ds, \", \")", "  s = Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")", "Text.join takes a list of text, and this list's members are dates: write them as text first — `Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")`".into(), true),
+        ("  s = Text.join(ds, \", \")", "  s = Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")", format!("Text.join takes a list of text, and this list's members are dates: write them as text first — `Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \", \")`{EMPTY_DATE_WRITTEN}"), false),
         ("  s = Text.join(dts, \", \")", "  s = Text.join(map(dts, (x) => DateTime.toIso(x)), \", \")", format!("Text.join takes a list of text, and this list's members are date and times: write them as text first — `Text.join(map(dts, (x) => DateTime.toIso(x)), \", \")`{UTC}"), false),
         ("  s = Text.join([n, null], \", \")", "  s = Text.join(map([n, null], (x) => Number.toText(x)), \", \")", "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map([n, null], (x) => Number.toText(x)), \", \")`".into(), true),
     ] {

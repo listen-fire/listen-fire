@@ -19,6 +19,12 @@ const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":false,"constructionArgs"
 
 const HEAD: &str = "import { shop } from adapters\nco = connect shop\nfunction go(t: <text>, n: <number>, j: <json>, xs: <number[]>, ys: <text[]>, bs: <boolean[]>, ds: <date[]>, dts: <datetime[]>, ls: <number[][]>, rs: <{ ys: number[] }[]>, jl: <json[]>, rows: <{ score: number, Name: text, Close: date, At: datetime, Done: boolean }[]>, flag: <boolean>, day: <date>, stamp: <datetime>, rec: <{ a: number }>) {\n";
 
+/// What the message adds where the old call answered otherwise for a value
+/// the type allows: the sort of numbers, of dates, and a date written as text.
+const NAN_SORTED: &str = "; the old call left a number that is not one (`0 / 0`) among the others, where `Number.sort` puts it last, so `listen-fire upgrade --all` applies it";
+const EMPTY_DATE_SORTED: &str = "; the old call put a date field that holds an empty text first, where `Date.sort` puts it after every date, so `listen-fire upgrade --all` applies it";
+const EMPTY_DATE_WRITTEN: &str = "; the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it";
+
 fn source(body: &str) -> String {
     format!("{HEAD}{body}\n  return 1\n}}\n")
 }
@@ -1161,8 +1167,8 @@ fn a_sort_inside_walk_brackets() {
     let told_in_brackets = |call: &str| told(&in_brackets(call)).into_iter().map(|d| (leak(d.code), d.message, (d.span.start.col, d.span.end.col))).collect::<Vec<_>>();
     for (call, renamed) in [("sort(o.Scores)", "Number.sort(o.Scores)"), ("sort(o.Scores, { order: \"desc\" })", "Number.sort(o.Scores, { order: \"desc\" })")] {
         let d = refused(&in_brackets(call));
-        assert_eq!(d.message, "the retired spelling `sort` of a list of numbers is written `Number.sort`", "{call}");
-        assert_eq!(d.fix.as_ref().unwrap()["safe"], true, "{call}");
+        assert_eq!(d.message, format!("the retired spelling `sort` of a list of numbers is written `Number.sort`{NAN_SORTED}"), "{call}");
+        assert_eq!(d.fix.as_ref().unwrap().get("safe"), None, "{call}");
         let fixed = applied(&in_brackets(call), &d);
         assert_eq!(fixed, in_brackets(renamed));
         assert_eq!(errors(&fixed), vec![], "{fixed}");
@@ -1223,8 +1229,13 @@ fn plain_sorts_are_respelled_by_their_members() {
         for settings in ["", ", { order: \"desc\" }"] {
             let body = format!("  s = sort({list}{settings})");
             let (fixed, safe, message) = respelled(&body);
-            assert_eq!(message, said(of, now), "{body}");
-            assert!(safe, "{body}");
+            let differs = match now {
+                "Number.sort" => NAN_SORTED,
+                "Date.sort" => EMPTY_DATE_SORTED,
+                _ => "",
+            };
+            assert_eq!(message, format!("{}{differs}", said(of, now)), "{body}");
+            assert_eq!(safe, differs.is_empty(), "{body}");
             let fixed = fixed.unwrap();
             assert_eq!(fixed, format!("  s = {now}({list}{settings})"));
             assert_eq!(errors(&fixed), vec![], "{fixed}");
@@ -1276,8 +1287,13 @@ fn a_keyed_sort_is_respelled_by_what_its_function_answers() {
                 "Text.sort" => "text",
                 _ => "dates",
             };
-            assert_eq!(message, format!("the retired spelling `sort` by a function that answers {answers} is written `{now}`"), "{body}");
-            assert!(safe, "{body}");
+            let differs = match now {
+                "Number.sort" => NAN_SORTED,
+                "Date.sort" => EMPTY_DATE_SORTED,
+                _ => "",
+            };
+            assert_eq!(message, format!("the retired spelling `sort` by a function that answers {answers} is written `{now}`{differs}"), "{body}");
+            assert_eq!(safe, differs.is_empty(), "{body}");
             let fixed = fixed.unwrap();
             assert_eq!(fixed, format!("  ranked = {now}(rows, {key}{settings})"));
             assert_eq!(errors(&fixed), vec![], "{fixed}");
@@ -1320,7 +1336,7 @@ fn a_keyed_sort_in_a_map_is_respelled_in_place() {
     let body = "  groups = [rows, rows]\n  lines = map(groups, (g) => sort(g, (r) => r.score))";
     let d = refused(body);
     assert_eq!(applied(body, &d), "  groups = [rows, rows]\n  lines = map(groups, (g) => Number.sort(g, (r) => r.score))");
-    assert_eq!(d.fix.as_ref().unwrap()["safe"], true);
+    assert_eq!(d.fix.as_ref().unwrap().get("safe"), None);
     assert_eq!(errors(&applied(body, &d)), vec![]);
 }
 
@@ -1400,19 +1416,20 @@ fn every_retired_sort_remedy_checks_clean() {
 /// upgraded as 0.16 upgraded them, now to the typed sort in one fix: the
 /// whole call, its arguments as the parser writes them, by the sort of the
 /// members' type (or of what the key answers). Safe where the plain rename
-/// is; the message names the whole call.
+/// is (text only: a sort of numbers or dates is asked for); the message names
+/// the whole call.
 #[test]
 fn the_older_sort_forms_are_written_whole_as_the_typed_sort() {
     for (old, now, safe) in [
-        ("SORT(xs, DESC)", "Number.sort(xs, { order: \"desc\" })", true),
+        ("SORT(xs, DESC)", "Number.sort(xs, { order: \"desc\" })", false),
         ("SORT(ys, asc)", "Text.sort(ys, { order: \"asc\" })", true),
-        ("SORT(ds, DESC)", "Date.sort(ds, { order: \"desc\" })", true),
+        ("SORT(ds, DESC)", "Date.sort(ds, { order: \"desc\" })", false),
         ("SORT(dts, DESC)", "DateTime.sort(dts, { order: \"desc\" })", false),
-        ("SORT(rows, `score`, DESC)", "Number.sort(rows, (r) => r.score, { order: \"desc\" })", true),
+        ("SORT(rows, `score`, DESC)", "Number.sort(rows, (r) => r.score, { order: \"desc\" })", false),
         ("SORT(rows, `Name`)", "Text.sort(rows, (r) => r.Name)", true),
-        ("SORT(rows, Close, ASC)", "Date.sort(rows, (r) => r.Close, { order: \"asc\" })", true),
+        ("SORT(rows, Close, ASC)", "Date.sort(rows, (r) => r.Close, { order: \"asc\" })", false),
         ("SORT(rows, `At`)", "DateTime.sort(rows, (r) => r.At)", false),
-        ("SORTBY(rows, { order: \"desc\" }, (r) => r.score)", "Number.sort(rows, (r) => r.score, { order: \"desc\" })", true),
+        ("SORTBY(rows, { order: \"desc\" }, (r) => r.score)", "Number.sort(rows, (r) => r.score, { order: \"desc\" })", false),
         ("SORTBY(rows, (r) => r.Name)", "Text.sort(rows, (r) => r.Name)", true),
     ] {
         let body = format!("  s = {old}");
@@ -1426,11 +1443,11 @@ fn the_older_sort_forms_are_written_whole_as_the_typed_sort() {
     }
     assert_eq!(
         respelled("  s = SORT(xs, DESC)").2,
-        "the retired spelling `SORT` of a list of numbers is written `Number.sort(xs, { order: \"desc\" })`"
+        format!("the retired spelling `SORT` of a list of numbers is written `Number.sort(xs, {{ order: \"desc\" }})`{NAN_SORTED}")
     );
     assert_eq!(
         respelled("  s = SORT(rows, `score`, DESC)").2,
-        "the retired spelling `SORT` by a key that answers numbers is written `Number.sort(rows, (r) => r.score, { order: \"desc\" })`"
+        format!("the retired spelling `SORT` by a key that answers numbers is written `Number.sort(rows, (r) => r.score, {{ order: \"desc\" }})`{NAN_SORTED}")
     );
 }
 
@@ -1439,10 +1456,12 @@ fn the_older_sort_forms_are_written_whole_as_the_typed_sort() {
 /// (or the parameter `r`) is in scope.
 #[test]
 fn the_old_field_key_is_upgraded_unasked_only_where_no_variable_hides_the_field() {
-    assert!(respelled("  s = SORT(rows, `score`, DESC)").1);
-    assert!(!respelled("  score = 3\n  s = SORT(rows, `score`, DESC)").1);
-    assert!(!respelled("  r = 3\n  s = SORT(rows, `score`)").1);
-    assert!(respelled("  s = SORT(rows, `score`)\n  if (t == \"a\") {\n    score = 1\n  }").1);
+    assert!(respelled("  s = SORT(rows, `Name`, DESC)").1);
+    assert!(!respelled("  Name = \"a\"\n  s = SORT(rows, `Name`, DESC)").1);
+    assert!(!respelled("  r = 3\n  s = SORT(rows, `Name`)").1);
+    assert!(respelled("  s = SORT(rows, `Name`)\n  if (t == \"a\") {\n    Name = \"b\"\n  }").1);
+    // A key that answers numbers is the sort of numbers, which is asked for.
+    assert!(!respelled("  s = SORT(rows, `score`, DESC)").1);
 }
 
 /// Where the checker cannot type the members or the key, an older form
@@ -1489,7 +1508,7 @@ fn an_older_sort_form_inside_walk_brackets_is_written_whole() {
     let d = refused(&body);
     let fixed = applied(&body, &d);
     assert_eq!(fixed, in_brackets("Number.sort(o.Scores, { order: \"desc\" })"));
-    assert_eq!(d.fix.as_ref().unwrap()["safe"], true);
+    assert_eq!(d.fix.as_ref().unwrap().get("safe"), None);
     assert_eq!(errors(&fixed), vec![], "{fixed}");
 }
 
@@ -1538,7 +1557,7 @@ fn a_keyed_sort_is_fixed_on_every_path_that_holds_one() {
             let source = function(body).replace('\n', line_end);
             let (fixed, safe) = fixed_whole(&source);
             assert_eq!(fixed, function(now).replace('\n', line_end), "{body:?}");
-            assert!(safe, "{body:?}");
+            assert_eq!(safe, !now.contains("Number.sort") && !now.contains("Date.sort"), "{body:?}");
             let after: Vec<Diagnostic> = check_source(&fixed, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap().into_iter().filter(|d| d.severity != Some(Severity::Info)).collect();
             assert!(after.is_empty(), "{fixed:?}: {after:#?}");
         }
@@ -1671,8 +1690,8 @@ fn text_from_is_respelled_by_what_it_is_given() {
         ("  s = Text.from(n)", "  s = Number.toText(n)", true),
         ("  s = Text.from(true)", "  s = Boolean.toText(true)", true),
         ("  s = Text.from(flag)", "  s = Boolean.toText(flag)", true),
-        ("  s = Text.from(@current_date)", "  s = Date.format(@current_date, \"YYYY-MM-DD\")", true),
-        ("  s = Text.from(day)", "  s = Date.format(day, \"YYYY-MM-DD\")", true),
+        ("  s = Text.from(@current_date)", "  s = Date.format(@current_date, \"YYYY-MM-DD\")", false),
+        ("  s = Text.from(day)", "  s = Date.format(day, \"YYYY-MM-DD\")", false),
         ("  s = Text.from(@current_timestamp)", "  s = DateTime.toIso(@current_timestamp)", false),
         ("  s = Text.from(stamp)", "  s = DateTime.toIso(stamp)", false),
         // A nested call as the argument is left as it is written.
@@ -1687,7 +1706,7 @@ fn text_from_is_respelled_by_what_it_is_given() {
         // A multi-byte character before the call, and a call over lines.
         ("  s = [\"é😀\", Text.from(n)]", "  s = [\"é😀\", Number.toText(n)]", true),
         ("  s = Text.from(\n    n\n  )", "  s = Number.toText(\n    n\n  )", true),
-        ("  s = Text.from(\n    day\n  )", "  s = Date.format(\n    day, \"YYYY-MM-DD\"\n  )", true),
+        ("  s = Text.from(\n    day\n  )", "  s = Date.format(\n    day, \"YYYY-MM-DD\"\n  )", false),
     ] {
         let d = refused(before);
         assert_eq!(told(before).len(), 1, "{before}: one diagnostic");
@@ -1697,7 +1716,7 @@ fn text_from_is_respelled_by_what_it_is_given() {
     }
     assert_eq!(refused("  s = Text.from(2)").message, "the retired spelling `Text.from` of a number is written `Number.toText(2)`");
     assert_eq!(refused("  s = Text.from(t)").message, "the retired spelling `Text.from` of text is written `t`");
-    assert_eq!(refused("  s = Text.from(day)").message, "the retired spelling `Text.from` of a date is written `Date.format(day, \"YYYY-MM-DD\")`");
+    assert_eq!(refused("  s = Text.from(day)").message, format!("the retired spelling `Text.from` of a date is written `Date.format(day, \"YYYY-MM-DD\")`{EMPTY_DATE_WRITTEN}"));
     assert_eq!(
         refused("  s = Text.from(stamp)").message,
         "the retired spelling `Text.from` of a date and time is written `DateTime.toIso(stamp)`; the old call kept the text as it was held, where `DateTime.toIso` writes it in UTC, so `listen-fire upgrade --all` applies it"
@@ -1708,7 +1727,6 @@ fn text_from_is_respelled_by_what_it_is_given() {
 fn a_text_from_of_a_value_that_may_be_absent_upgrades_clean() {
     for (before, after) in [
         ("  s = Text.from(Number.smallest(xs)) ?? \"\"", "  s = Number.toText(Number.smallest(xs)) ?? \"\""),
-        ("  s = Text.from(Date.earliest(ds)) ?? \"\"", "  s = Date.format(Date.earliest(ds), \"YYYY-MM-DD\") ?? \"\""),
         ("  s = Text.from(Number.average(xs)) ?? \"\"", "  s = Number.toText(Number.average(xs)) ?? \"\""),
     ] {
         let d = refused(before);
@@ -1717,6 +1735,10 @@ fn a_text_from_of_a_value_that_may_be_absent_upgrades_clean() {
         assert_eq!(errors(after), vec![], "{after}");
     }
     assert_eq!(type_of("  s = Text.from(Number.smallest(xs))", "s"), type_of("  s = Number.toText(Number.smallest(xs))", "s"));
+    // A date is asked for however it is made: the type says it, not the call.
+    let d = refused("  s = Text.from(Date.earliest(ds)) ?? \"\"");
+    assert!(!is_safe(&d));
+    assert_eq!(applied("  s = Text.from(Date.earliest(ds)) ?? \"\"", &d), "  s = Date.format(Date.earliest(ds), \"YYYY-MM-DD\") ?? \"\"");
 }
 
 /// Two on one line, and one inside another: each its own fix, made together.
@@ -1789,7 +1811,7 @@ fn file_from_and_fail_take_text() {
     }
     for (before, after, message, safe) in [
         ("  f = File.from(2, \"text\")", "  f = File.from(Number.toText(2), \"text\")", "File.from takes text, and this is a number: write it as text first — `File.from(Number.toText(2), \"text\")`", true),
-        ("  f = File.from(day, \"text\")", "  f = File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")", "File.from takes text, and this is a date: write it as text first — `File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")`", true),
+        ("  f = File.from(day, \"text\")", "  f = File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")", "File.from takes text, and this is a date: write it as text first — `File.from(Date.format(day, \"YYYY-MM-DD\"), \"text\")`; the old call wrote a date field that holds an empty text as that empty text, where `Date.format` answers absent for it, so `listen-fire upgrade --all` applies it", false),
         ("  s = Number.smallest(xs) ?? fail(2)", "  s = Number.smallest(xs) ?? fail(Number.toText(2))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(2))`", true),
         ("  s = map(xs, (x) => x > 1 ? x : fail(x))", "  s = map(xs, (x) => x > 1 ? x : fail(Number.toText(x)))", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(x))`", true),
         ("  if (n > 1) {\n    fail(n)\n  }", "  if (n > 1) {\n    fail(Number.toText(n))\n  }", "fail takes text, and this is a number: write it as text first — `fail(Number.toText(n))`", true),

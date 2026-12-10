@@ -24,7 +24,7 @@ fn text_from_inside_walk_brackets_is_respelled_in_every_place() {
     for (call, rewrite, safe) in [
         ("Text.from(o.Amount) == \"5\"", "Number.toText(o.Amount) == \"5\"", true),
         ("Text.from(o.Done) == \"true\"", "Boolean.toText(o.Done) == \"true\"", true),
-        ("Text.from(o.Close) == \"2026-03-12\"", "Date.format(o.Close, \"YYYY-MM-DD\") == \"2026-03-12\"", true),
+        ("Text.from(o.Close) == \"2026-03-12\"", "Date.format(o.Close, \"YYYY-MM-DD\") == \"2026-03-12\"", false),
         // A field alone may be filtered by the module itself: asked.
         ("Text.from(o.Note) == \"a\"", "o.Note == \"a\"", false),
         ("Text.from(o.Status) == \"open\"", "o.Status == \"open\"", false),
