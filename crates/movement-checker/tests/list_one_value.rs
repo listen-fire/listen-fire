@@ -588,3 +588,36 @@ fn a_comparison_with_a_number_names_no_join() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(!found[0].message.contains("Text.join"), "{}", found[0].message);
 }
+
+/// A list of options compared with a text that is none of the options: the
+/// unknown option is the one fault (MOV_ENUM_UNKNOWN_VALUE), as it is for
+/// `"Nope" IN n.Cats`; the membership test the list refusal would print
+/// (`"Nope" IN c.Cats`) is one the option check refuses, so it is not
+/// printed. Before, `==` drew the list refusal alone, carrying that form and
+/// its `--all` fix. An option, in either place, keeps the membership test.
+#[test]
+fn a_list_of_options_compared_with_a_text_that_is_no_option_draws_the_unknown_option_only() {
+    for body in [
+        "  v = only(game-[c:notes WHERE c.Cats == \"Nope\"]->)",
+        "  v = only(game-[c:notes WHERE c.Cats != \"Nope\"]->)",
+        "  v = only(game-[c:notes WHERE \"Nope\" == c.Cats]->)",
+        "  v = only(game-[c:notes WHERE c.Cats == \"Nope\" AND c.Size > 1]->)",
+        "  v = only(game-[c:notes WHERE \"Nope\" IN c.Cats]->)",
+        "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = n.Cats == \"Nope\"",
+        "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = n.Cats != \"Nope\"",
+        "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = \"Nope\" == n.Cats\n",
+        "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = n.Cats == \"Nope\" ? 1 : 2",
+        "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = List.includes(n.Cats, \"Nope\")",
+    ] {
+        let found = errors(body);
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_UNKNOWN_VALUE"], "{body}");
+        assert_eq!(found[0].message, "\"Nope\" isn't a value of \"Lead\" | \"Cold\" — expected one of: Lead | Cold.", "{body}");
+        assert!(found[0].fix.is_none(), "{body}");
+    }
+    // An option keeps the membership test, and the applied fix checks clean.
+    for body in ["  v = only(game-[c:notes WHERE c.Cats == \"Lead\"]->)", "  n = only(game-[:notes]->) ?? fail(\"none\")\n  v = n.Cats == \"Lead\""] {
+        let found = errors(body);
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"], "{body}");
+        assert!(told_of(&applied(&src(body), &found[0])).into_iter().all(|d| d.severity.is_some()), "{body}");
+    }
+}

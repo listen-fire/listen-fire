@@ -575,6 +575,19 @@ fn refuse_list_compared(typing: &mut Typing, op: FilterOperator, (left, l): (&Ex
     if is_record(Some(one)) || base_kinds(one).iter().any(|k| matches!(k, BaseKind::Json | BaseKind::Record)) {
         return false;
     }
+    // A text that is none of a list of options' values can be no member of it:
+    // the unknown option is the fault, and the membership test its remedy
+    // would print is one the option check refuses.
+    let one_written = if std::ptr::eq(written, left) { right } else { left };
+    if !ordered
+        && let Expression::Static { value: StaticValue::String(literal) } = one_written
+        && let Some(member) = collection_element_of(list).filter(|_| matches!(list, Ty::List { .. } | Ty::Tuple { .. }))
+        && let member @ Ty::Enum { .. } = strip_absent(&member)
+        && let Some(found) = check_enum_literal(literal, member)
+    {
+        report_enum(typing, found);
+        return true;
+    }
     let joins = matches!(strip_absent(one), Ty::Text);
     let membership = (!ordered
         && matches!(list, Ty::List { .. } | Ty::Tuple { .. })
