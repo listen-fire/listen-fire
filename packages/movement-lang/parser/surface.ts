@@ -80,6 +80,12 @@ export interface SpellingRow {
   shape: string;
   oldOnly: boolean;
   newOnly: boolean;
+  /** Refused by name in this release (`List.sum`): still read into the tree
+   *  it always named, never taught or offered. */
+  retired: boolean;
+  /** Retired with no successor (`ai`, removed in 0.17): the checker refuses
+   *  the tree it reads into. */
+  removed: boolean;
 }
 
 export interface SurfaceTable {
@@ -104,7 +110,41 @@ export function surfaceTable(): SurfaceTable {
 }
 
 function isTable(value: unknown): value is SurfaceTable {
-  return typeof value === 'object' && value !== null && Array.isArray((value as { spellings?: unknown }).spellings);
+  return (
+    isRecord(value) &&
+    Array.isArray(value.spellings) &&
+    value.spellings.every(isSpellingRow) &&
+    isTextList(value.namespaces) &&
+    isTextList(value.coreWords) &&
+    isPairList(value.walkCaps) &&
+    isPairList(value.operators) &&
+    isPairList(value.statementWords)
+  );
+}
+
+function isSpellingRow(value: unknown): value is SpellingRow {
+  return (
+    isRecord(value) &&
+    typeof value.canonical === 'string' &&
+    typeof value.current === 'string' &&
+    typeof value.shape === 'string' &&
+    typeof value.oldOnly === 'boolean' &&
+    typeof value.newOnly === 'boolean' &&
+    typeof value.retired === 'boolean' &&
+    typeof value.removed === 'boolean'
+  );
+}
+
+function isTextList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string');
+}
+
+function isPairList(value: unknown): value is [string, string][] {
+  return Array.isArray(value) && value.every((v) => isTextList(v) && v.length === 2);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** What a name a program binds hides exactly as written: a

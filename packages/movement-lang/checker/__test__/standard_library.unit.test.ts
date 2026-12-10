@@ -2,7 +2,7 @@
 // (crates/movement-checker/src/types/stdlib.rs): read whole, every entry
 // validated at the boundary, and the same rows on every call.
 
-import { standardLibraryTable } from '../standard_library';
+import { READABLE_PARAM_TYPE, standardLibraryTable } from '../standard_library';
 
 describe('standardLibraryTable', () => {
   const table = standardLibraryTable();
@@ -24,7 +24,26 @@ describe('standardLibraryTable', () => {
 
   it('gives every built-in a summary, and marks the retired ones', () => {
     for (const b of table) expect(b.summary.length).toBeGreaterThan(0);
-    expect(table.filter((b) => b.summary.startsWith('RETIRED')).map((b) => b.name)).toEqual(['KG_EXISTS', 'KG_VALUE', 'EXTRACT_VALUE']);
+    expect(table.filter((b) => b.summary.startsWith('RETIRED')).map((b) => b.name)).toEqual([
+      'TOSTRING',
+      'TONUMBER',
+      'DATE',
+      'DATETIME',
+      'SUM',
+      'AVG',
+      'MIN',
+      'MAX',
+      'AI',
+      'KG_EXISTS',
+      'KG_VALUE',
+      'EXTRACT_VALUE',
+    ]);
+  });
+
+  it('takes the typed lists the Rust answers, and reads each as a program writes it', () => {
+    expect(table.find((b) => b.name === 'NUMBER.SUM')?.params).toEqual([{ name: 'list', type: 'numberList' }]);
+    expect(READABLE_PARAM_TYPE.numberList).toBe('number[]');
+    expect(READABLE_PARAM_TYPE.textList).toBe('text[]');
   });
 
   it('is read once', () => {

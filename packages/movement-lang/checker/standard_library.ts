@@ -9,15 +9,21 @@
 
 import { callStandardLibrary } from '../wasm/loader';
 
-/** What a parameter takes, as the table spells it. */
+/** What a parameter takes, as the table spells it (Rust:
+ *  `ParamType::spelling`). */
 export const BUILTIN_PARAM_TYPES = [
   'scalar',
   'text',
   'number',
-  'temporal',
+  'boolean',
+  'date',
+  'datetime',
   'file',
-  'textOrList',
   'list',
+  'numberList',
+  'dateList',
+  'datetimeList',
+  'textList',
   'any',
   'record',
   'dict',
@@ -27,6 +33,30 @@ export const BUILTIN_PARAM_TYPES = [
   'shape',
 ] as const;
 export type BuiltinParamType = (typeof BUILTIN_PARAM_TYPES)[number];
+
+/** A parameter type as a program writes a type, for a person reading a
+ *  signature: `numberList` reads `number[]`. */
+export const READABLE_PARAM_TYPE: Readonly<Record<BuiltinParamType, string>> = {
+  scalar: 'scalar',
+  text: 'text',
+  number: 'number',
+  boolean: 'boolean',
+  date: 'date',
+  datetime: 'datetime',
+  file: 'file',
+  list: 'list',
+  numberList: 'number[]',
+  dateList: 'date[]',
+  datetimeList: 'datetime[]',
+  textList: 'text[]',
+  any: 'any',
+  record: 'record',
+  dict: 'dict',
+  options: 'options',
+  function: 'function',
+  type: 'type',
+  shape: 'shape',
+};
 
 export interface StandardBuiltinParam {
   name: string;
