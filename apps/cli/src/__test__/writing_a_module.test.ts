@@ -49,6 +49,33 @@ async function run(dir: string, args: string[], options: { answers?: string[]; e
   return out;
 }
 
+/** The page's fenced blocks tagged `language`, in order, each without its fences. */
+function blocks(page: string, language: string): string[] {
+  return [...page.matchAll(new RegExp(`^\`\`\`${language}\\n([\\s\\S]*?)^\`\`\`$`, 'gm'))].map((block) => block[1] ?? '');
+}
+
+test('the page shows the files it builds, and the versions the module kit asks for', () => {
+  const page = readFileSync(join(WT, 'docs/writing-a-module.md'), 'utf8');
+  const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
+  const kit = JSON.parse(readFileSync(join(WT, 'packages/module-kit/package.json'), 'utf8'));
+
+  const manifests = blocks(page, 'json');
+  assert.equal(manifests.length, 1);
+  assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
+  assert.deepEqual(blocks(page, 'ts'), [readFileSync(join(WEATHER, 'component.ts'), 'utf8')]);
+
+  // The page shows the build tools with the ranges the builder prints, which are the kit's peers.
+  const tools = [...page.matchAll(/"(esbuild|componentize-qjs)@([^"]+)"/g)];
+  assert.ok(tools.length > 0, 'the page shows no build tool');
+  for (const [, tool, range] of tools) assert.equal(range, kit.peerDependencies[tool ?? ''], `${tool}'s range`);
+
+  const engines = /^>=(\d+)\.(\d+)\.0 <(\d+)$/.exec(kit.engines.node);
+  assert.ok(engines, `the kit's Node range is a new shape (${kit.engines.node}): say it on the page and here`);
+  const [, major, minor, below] = engines;
+  assert.equal(Number(below), Number(major) + 1, `the kit's Node range spans more than one major (${kit.engines.node})`);
+  assert.ok(page.includes(`Node ${major}.${minor} or a later Node ${major}.`), `the page does not say the kit needs Node ${major}.${minor} or a later Node ${major}`);
+});
+
 test('lf-build-component builds the module named in package.json', () => {
   rmSync(join(WEATHER, 'dist'), { recursive: true, force: true });
   const built = spawnSync(join(WEATHER, 'node_modules/.bin/lf-build-component'), [], { cwd: WEATHER, encoding: 'utf8' });
