@@ -1,4 +1,5 @@
-// Packs the kit and its runtime, installs the kit's tarball into a fresh
+// Packs the kit, its runtime and the packages they sit on (engine contracts
+// and the language package), installs the kit's tarball into a fresh
 // module folder offline, and builds a component with the installed builder:
 // first without the build tools (a host's install), then with them (an author's).
 // The author's module is docs/writing-a-module.md's own (test-modules/weather),
@@ -40,6 +41,15 @@ const tarballs = join(work, 'tarballs');
 mkdirSync(tarballs);
 const runtimeTarball = pack('packages/module-runtime', tarballs);
 const kitTarball = pack('packages/module-kit', tarballs);
+// The registry's copies were built against an older zod than this checkout's,
+// so the author folder takes these from this checkout or it proves nothing about it.
+const contractsTarball = pack('packages/engine-contracts', tarballs);
+const languageTarball = pack('packages/movement-lang', tarballs);
+const FROM_THIS_CHECKOUT = {
+  '@listen-fire/module-runtime': `file:${runtimeTarball}`,
+  '@listen-fire/engine-contracts': `file:${contractsTarball}`,
+  '@listen-fire/movement-lang': `file:${languageTarball}`,
+};
 
 /** A module folder outside this repository that installs the packed kit. */
 function makeModule(folder, manifest) {
@@ -51,8 +61,8 @@ function makeModule(folder, manifest) {
       private: true,
       ...manifest,
       dependencies: { '@listen-fire/module-kit': `file:${kitTarball}`, ...manifest.dependencies },
-      pnpm: { overrides: { '@listen-fire/module-runtime': `file:${runtimeTarball}` } },
-      overrides: { '@listen-fire/module-runtime': `file:${runtimeTarball}` },
+      pnpm: { overrides: FROM_THIS_CHECKOUT },
+      overrides: FROM_THIS_CHECKOUT,
     }),
   );
   return dir;
@@ -68,9 +78,9 @@ const weatherSource = join(repo, 'test-modules/weather');
 const weatherManifest = JSON.parse(readFileSync(join(weatherSource, 'package.json'), 'utf8'));
 
 // The smallest an author writes. `module` must not be left to the target's
-// default, whose resolution finds no package; `skipLibCheck` because the
-// published engine contracts' declarations name a newer zod than they install.
-const AUTHOR_TSCONFIG = { compilerOptions: { target: 'es2022', module: 'preserve', strict: true, skipLibCheck: true, noEmit: true } };
+// default, whose resolution finds no package. Library checks stay on: the
+// declarations of what an author installs must hold against what they install.
+const AUTHOR_TSCONFIG = { compilerOptions: { target: 'es2022', module: 'preserve', strict: true, noEmit: true } };
 
 /** The page's module as its author has it: their own package.json and
  *  tsconfig, the engine contracts beside the kit (installed as the kit's peers
@@ -80,8 +90,10 @@ function makeWeather(folder) {
     name: weatherManifest.name,
     version: weatherManifest.version,
     lf: weatherManifest.lf,
-    dependencies: { '@listen-fire/engine-contracts': kitManifest.peerDependencies['@listen-fire/engine-contracts'] },
-    devDependencies: { ...versions, typescript: kitManifest.devDependencies.typescript },
+    // npm refuses an override that differs from a direct dependency's range, so the tarball is the dependency itself.
+    dependencies: { '@listen-fire/engine-contracts': FROM_THIS_CHECKOUT['@listen-fire/engine-contracts'] },
+    // @types/node because the kit's and runtime's declarations name node:stream, node:http and Buffer; the page's module lists it too.
+    devDependencies: { ...versions, typescript: kitManifest.devDependencies.typescript, '@types/node': weatherManifest.devDependencies['@types/node'] },
   });
   copyFileSync(join(weatherSource, 'component.ts'), join(weather, 'component.ts'));
   writeFileSync(join(weather, 'tsconfig.json'), JSON.stringify(AUTHOR_TSCONFIG));
