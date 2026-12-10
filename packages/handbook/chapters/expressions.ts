@@ -19,7 +19,7 @@ Double-quoted strings span newlines and interpolate with \`\${…}\`. A value th
 ### ai
 
 \`\`\`
-Name: ai("the company name this email is about.
+name = ai("the company name this email is about.
   Prefer the legal entity name over the brand name;
   ignore the sender's own firm.
 
@@ -28,7 +28,7 @@ Name: ai("the company name this email is about.
   \${msg.Body}")
 \`\`\`
 
-\`ai("…")\` computes one value from an instruction in plain prose. **The model sees only your prompt** — not the triggering event, not the message body, nothing else from the run — so interpolate in the content the judgement needs. A prompt with no interpolated content is answered blind, and that is the usual cause of an \`ai()\` value that comes back empty or generic. For several records with several fields each, declare an \`extract\` tree instead: one pass rather than many independent calls.
+\`ai("…")\` answers an instruction in plain prose with free text. **The model sees only your prompt** — not the triggering event, not the message body, nothing else from the run — so interpolate in the content the judgement needs. A prompt with no interpolated content is answered blind, and that is the usual cause of an \`ai()\` value that comes back empty or generic. For several records with several fields each, declare an \`extract\` tree instead: one pass rather than many independent calls.
 
 A settings record says how much thinking the answer is worth, as \`{ tier: … }\`. Three tiers, and nothing else to choose:
 
@@ -39,12 +39,21 @@ A settings record says how much thinking the answer is worth, as \`{ tier: … }
 Leave it off and you get \`"quick"\`. Nothing here names a model: which one answers, and how long it may take over the answer, is ours to keep current, and it changes without your automation changing.
 
 \`\`\`
-Category: ai("one of: bug, feature, question — for: \${msg.Subject}")
-Summary:  ai(\`Digest Prompt\`, { tier: "careful" })
-Ranking:  ai("rank these by how well each fits the thesis: \${\`Candidates\`}", { tier: "thorough" })
+summary = ai(\`Digest Prompt\`, { tier: "careful" })
+ranking = ai("rank these by how well each fits the thesis: \${\`Candidates\`}", { tier: "thorough" })
 \`\`\`
 
 Long prompts read best bound once at file scope under a name of their own, then passed by that name where the call needs them.
+
+\`ai()\` answers text only. For a value with a shape — one of a set of options, a number, a date — declare the shape and read it with \`extractOne\` (\`extract\` for a list of them; see the extraction chapter):
+
+\`\`\`
+type Kind = <"bug" | "feature" | "question">
+node Triage: "how to file this email" {
+  kind: <Kind> "what the email is"
+}
+triage = extractOne([msg.Subject, msg.Body], Triage)
+\`\`\`
 
 \`ai()\` may decide **nothing applies**, and then resolves to a real null rather than placeholder text like "none" or "N/A". Write the prompt so that no answer is a legitimate outcome ("only if…", "if any"), and gate on the result:
 
@@ -403,9 +412,12 @@ crm   = connect \`@lf/attio\` using acme
 \`Company Prompt\` = "the company name this email is about"
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
-  write crm-[:Companies]-> {
-    Name: ai(\`Company Prompt\`)
-    Description: ai("summarise this message")
+  name = ai(\`Company Prompt\`)
+  if (name != null) {
+    write crm-[:Companies]-> {
+      Name: name
+      Description ?: ai("summarise this message")
+    }
   }
 }
 `,
@@ -418,10 +430,13 @@ inbox = connect \`@lf/email\`
 crm   = connect \`@lf/attio\` using acme
 
 function \`Triage\`(m: <inbox-[:Emails]->>) {
-  write crm-[:Companies]-> {
-    Name:        ai("the company name this email is about", { tier: "quick" })
-    Domains:     ai("the company's website", { tier: "careful" })
-    Description: ai("weigh this company against our thesis and say where it lands", { tier: "thorough" })
+  name = ai("the company name this email is about", { tier: "quick" })
+  if (name != null) {
+    write crm-[:Companies]-> {
+      Name:         name
+      Domains     ?: ai("the company's website", { tier: "careful" })
+      Description ?: ai("weigh this company against our thesis and say where it lands", { tier: "thorough" })
+    }
   }
 }
 `,

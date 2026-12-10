@@ -481,7 +481,7 @@ function \`Triage Inbound\`(msg: <inbox-[:Emails]->>) {
   )
 
   decision = r[0]
-  if (decision == true) {
+  if (decision == true && \`Company Name\` != null) {
     write crm-[:Companies]-> {
       unique by (FUZZY Name)
       Name: \`Company Name\`

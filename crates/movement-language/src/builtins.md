@@ -84,10 +84,10 @@ theses = members(<Thesis>)
 
 ### ai
 
-`ai("…")` → a value from a language model, resolving to a real null when nothing applies — gate with `!= null`. Optional settings record last: `{ tier: "quick" }` (default), `"careful"`, `"thorough"`. See *ai* in the expressions chapter for the full treatment — prompting, tiers, and the null-gating idiom.
+`ai("…")` → free text from a language model, or absent when nothing applies: its type is `text | null`, so gate it with `!= null` or fall back with `??`. Optional settings record last: `{ tier: "quick" }` (default), `"careful"`, `"thorough"`. It answers text only: for a value with a shape (one of a set of options, a number, a date), declare the shape and read it with `extractOne` (`extract` for a list). See *ai* in the expressions chapter for the full treatment — prompting, tiers, and the null-gating idiom.
 
 ```
-Category: ai("one of: bug, feature, question — for: ${msg.Subject}", { tier: "careful" })
+summary = ai("one line on what this email asks for: ${msg.Subject}", { tier: "careful" })
 ```
 
 ## Operators and indexing

@@ -72,12 +72,12 @@
   {
     "chapter": "expressions",
     "construct": "ai() values and file-scope prompt bindings (bare-name reads)",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\n`Company Prompt` = \"the company name this email is about\"\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  write crm-[:Companies]-> {\n    Name: ai(`Company Prompt`)\n    Description: ai(\"summarise this message\")\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\n`Company Prompt` = \"the company name this email is about\"\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  name = ai(`Company Prompt`)\n  if (name != null) {\n    write crm-[:Companies]-> {\n      Name: name\n      Description ?: ai(\"summarise this message\")\n    }\n  }\n}\n"
   },
   {
     "chapter": "expressions",
     "construct": "ai() tiers — how much thinking the answer is worth",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Triage`(m: <inbox-[:Emails]->>) {\n  write crm-[:Companies]-> {\n    Name:        ai(\"the company name this email is about\", { tier: \"quick\" })\n    Domains:     ai(\"the company's website\", { tier: \"careful\" })\n    Description: ai(\"weigh this company against our thesis and say where it lands\", { tier: \"thorough\" })\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Triage`(m: <inbox-[:Emails]->>) {\n  name = ai(\"the company name this email is about\", { tier: \"quick\" })\n  if (name != null) {\n    write crm-[:Companies]-> {\n      Name:         name\n      Domains     ?: ai(\"the company's website\", { tier: \"careful\" })\n      Description ?: ai(\"weigh this company against our thesis and say where it lands\", { tier: \"thorough\" })\n    }\n  }\n}\n"
   },
   {
     "chapter": "expressions",
@@ -377,7 +377,7 @@
   {
     "chapter": "reviews",
     "construct": "write an ask along a Check family edge, deliver its Url, and await its Response inside a race arm; the timeout is a null test on the slot",
-    "source": "\ninbox = connect `@lf/email`\nteam  = connect `@lf/slack` using team_workspace\ncrm   = connect `@lf/attio` using acme_main\nasks  = connect `@lf/ask`\n\nfunction `Triage Inbound`(msg: <inbox-[:Emails]->>) {\n  `Company Name` = ai(\"the company this message is about\")\n\n  q = write asks-[:Check]-> {\n    Prompt: \"Pursue ${`Company Name`}?\"\n    Detail: \"${msg.Subject}\"\n  }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"New: ${`Company Name`}. Pursue it? ${q.Url}\" }\n\n  r = race(\n    () => {\n      a = await q-[:Response]->\n      return a.Answer\n    },\n    () => { await sleep(2d) },\n  )\n\n  decision = r[0]\n  if (decision == true) {\n    write crm-[:Companies]-> {\n      unique by (FUZZY Name)\n      Name: `Company Name`\n    }\n  }\n  if (decision == null) {\n    write dealflow-[:Messages]-> { Message: \"Nobody decided in time.\" }\n  }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire `Triage Inbound`\n"
+    "source": "\ninbox = connect `@lf/email`\nteam  = connect `@lf/slack` using team_workspace\ncrm   = connect `@lf/attio` using acme_main\nasks  = connect `@lf/ask`\n\nfunction `Triage Inbound`(msg: <inbox-[:Emails]->>) {\n  `Company Name` = ai(\"the company this message is about\")\n\n  q = write asks-[:Check]-> {\n    Prompt: \"Pursue ${`Company Name`}?\"\n    Detail: \"${msg.Subject}\"\n  }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"New: ${`Company Name`}. Pursue it? ${q.Url}\" }\n\n  r = race(\n    () => {\n      a = await q-[:Response]->\n      return a.Answer\n    },\n    () => { await sleep(2d) },\n  )\n\n  decision = r[0]\n  if (decision == true && `Company Name` != null) {\n    write crm-[:Companies]-> {\n      unique by (FUZZY Name)\n      Name: `Company Name`\n    }\n  }\n  if (decision == null) {\n    write dealflow-[:Messages]-> { Message: \"Nobody decided in time.\" }\n  }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire `Triage Inbound`\n"
   },
   {
     "chapter": "reviews",
