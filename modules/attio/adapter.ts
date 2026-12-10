@@ -2628,18 +2628,13 @@ export class AttioAdapter extends BaseAdapter {
     const residualConjuncts: Expression[] = [];
     for (const c of conjuncts) {
       // Resolve the WHERE field (written as a slug OR a display name) to its
-      // attribute slug. Only a real attribute, an `eq`, and a literal RHS are
-      // safe to push — anything else stays in the residual so the engine
-      // satisfies it (never under-fetch).
-      const slug =
-        c.type === 'compare' &&
-        c.op === 'eq' &&
-        (c.left.type === 'property' || c.left.type === 'edge_property') &&
-        c.right.type === 'static'
-          ? slugForField.get(naturalName(c.left.propertyTypeId))
-          : undefined;
-      if (slug !== undefined && c.type === 'compare' && c.right.type === 'static') {
-        entries.push({ propTypeId: slug, value: c.right.value, fuzzy: false });
+      // attribute slug. Only a real attribute, an `eq` (or membership of a
+      // literal in a multiselect), and a literal are safe to push — anything
+      // else stays in the residual so the engine satisfies it (never
+      // under-fetch).
+      const pushable = pushableEquality(c, slugForField, attrBySlug);
+      if (pushable !== undefined) {
+        entries.push({ propTypeId: pushable.slug, value: pushable.value, fuzzy: false });
       } else {
         residualConjuncts.push(c);
       }
@@ -2663,10 +2658,10 @@ export class AttioAdapter extends BaseAdapter {
    * way resolves to the slug.
    */
   private async attrTypesForObject(entityType: string): Promise<{
-    attrBySlug: Map<string, { type: string }>;
+    attrBySlug: Map<string, { type: string; isMulti: boolean }>;
     slugForField: Map<string, string>;
   }> {
-    const attrBySlug = new Map<string, { type: string }>();
+    const attrBySlug = new Map<string, { type: string; isMulti: boolean }>();
     const slugForField = new Map<string, string>();
     // `entityType` is the object's NATURAL name — recover its structured id
     // from the private cache.
@@ -2676,7 +2671,7 @@ export class AttioAdapter extends BaseAdapter {
     const attrs = await client.listAttributes({ objectId: obj.id });
     for (const attr of attrs) {
       const slug = attr.apiSlug ?? attr.id;
-      attrBySlug.set(slug, { type: attr.type });
+      attrBySlug.set(slug, { type: attr.type, isMulti: attr.isMulti === true });
       slugForField.set(naturalName(slug), slug);
       if (attr.name) slugForField.set(naturalName(attr.name), slug);
     }
@@ -4328,6 +4323,31 @@ function flattenAndConjuncts(expr: Expression): Expression[] {
     return expr.operands.flatMap(flattenAndConjuncts);
   }
   return [expr];
+}
+
+/** The attribute and literal a WHERE conjunct pushes as Attio's `$eq`:
+ *  `field == value`, and `value IN field` for a multiselect field (Attio's
+ *  `$eq` on a multiselect matches a record that holds the value, so the two
+ *  spellings send one request). `undefined` when the conjunct is neither. */
+function pushableEquality(
+  conjunct: Expression,
+  slugForField: Map<string, string>,
+  attrBySlug: Map<string, { type: string; isMulti: boolean }>,
+): { slug: string; value: unknown } | undefined {
+  if (conjunct.type !== 'compare') return undefined;
+  const isField = (e: Expression) => e.type === 'property' || e.type === 'edge_property';
+  const slugOf = (e: Expression) => (isField(e) && 'propertyTypeId' in e ? slugForField.get(naturalName(e.propertyTypeId)) : undefined);
+  if (conjunct.op === 'eq' && conjunct.right.type === 'static') {
+    const slug = slugOf(conjunct.left);
+    return slug === undefined ? undefined : { slug, value: conjunct.right.value };
+  }
+  if (conjunct.op === 'in' && conjunct.left.type === 'static') {
+    const slug = slugOf(conjunct.right);
+    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && !Array.isArray(conjunct.left.value)
+      ? { slug, value: conjunct.left.value }
+      : undefined;
+  }
+  return undefined;
 }
 
 function buildAttioBranchFilter(

@@ -2623,7 +2623,7 @@ describe('AttioAdapter — a single valued record reference answers its active e
     const results = await (adapter as unknown as {
       getRecordReferenceTargets(input: { position: SourcePosition; edgeId: string }): Promise<{ position: SourcePosition }[] | undefined>;
     }).getRecordReferenceTargets({ position: person, edgeId: 'company' });
-    return (results ?? []).map((r) => positionRecordId(r.position));
+    return (results ?? []).flatMap((r) => positionRecordId(r.position) ?? []);
   }
 
   it('one active entry answers that record', async () => {
@@ -2645,5 +2645,70 @@ describe('AttioAdapter — a single valued record reference answers its active e
 
   it('two active entries answer both, so the engine fails the run by name', async () => {
     expect(await answered('team-ref-two', [entry('comp-1', null), entry('comp-2', null)])).toEqual(['comp-1', 'comp-2']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 0.17 tests a list field by membership (`"Lead" IN c.Categories`) where 0.16
+// wrote `c.Categories == "Lead"`. The engine sends each as written: `eq` with
+// the field on the left, `in` with the literal on the left and the field
+// (an `edge_property`) on the right. Attio must receive the same request.
+// ---------------------------------------------------------------------------
+
+describe('AttioAdapter.translateFilter — membership of a multiselect keeps the pushed filter', () => {
+  function makeMembershipAdapter(): AttioAdapter {
+    const adapter = new AttioAdapter(testHost('team-membership'));
+    const fakeClient = {
+      listObjects: async () => [{ id: 'companies', name: 'Company', singular: 'Company', slug: 'companies' }],
+      listLists: async () => [],
+      listAttributes: async () => [
+        { id: 'a-cats', name: 'Categories', type: 'select', apiSlug: 'categories', isWritable: true, isRequired: false, isMulti: true },
+        { id: 'a-stage', name: 'Stage', type: 'select', apiSlug: 'stage', isWritable: true, isRequired: false, isMulti: false },
+      ],
+    } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
+    (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
+    return adapter;
+  }
+  const field = (propertyTypeId: string) => ({ type: 'edge_property', propertyTypeId, fieldOnly: true }) as const;
+  const text = (value: unknown) => ({ type: 'static', value }) as const;
+  const translate = (expression: unknown) =>
+    makeMembershipAdapter().translateFilter({ expression: expression as never, entityType: 'Company' });
+
+  it('sends the request `==` sent for `"Lead" IN c.Categories`, with nothing left over', async () => {
+    const written = await translate({ type: 'compare', op: 'eq', left: field('Categories'), right: text('Lead') });
+    const membership = await translate({ type: 'compare', op: 'in', left: text('Lead'), right: field('Categories') });
+    expect(written.native).toEqual({ kind: 'records', filter: { categories: { $eq: 'Lead' } } });
+    expect(membership.native).toEqual(written.native);
+    expect(membership.residual).toBeNull();
+  });
+
+  it('pushes the membership conjunct and keeps the other conjuncts for the engine', async () => {
+    const gt = { type: 'compare', op: 'gt', left: field('Stage'), right: text(5) };
+    const result = await translate({
+      type: 'logical',
+      op: 'and',
+      operands: [{ type: 'compare', op: 'in', left: text('Lead'), right: field('Categories') }, gt],
+    });
+    expect(result.native).toEqual({ kind: 'records', filter: { categories: { $eq: 'Lead' } } });
+    expect(result.residual).toEqual(gt);
+  });
+
+  it('leaves membership in a field that is not multiselect to the engine, as before', async () => {
+    const expression = { type: 'compare', op: 'in', left: text('a'), right: field('Stage') };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
+  });
+
+  it('leaves a field in a list of literals to the engine, as before', async () => {
+    const expression = {
+      type: 'compare',
+      op: 'in',
+      left: field('Stage'),
+      right: { type: 'list', elements: [text('a'), text('b')] },
+    };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
   });
 });
