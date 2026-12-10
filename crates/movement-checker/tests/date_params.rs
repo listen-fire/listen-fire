@@ -148,6 +148,18 @@ fn a_rewrite_has_the_type_the_old_call_had() {
     }
 }
 
+/// A rewrite that makes the answer newly absent can make a clean program
+/// fail its check: `DateTime.at` of text failed the run for text that read
+/// as no date, and its rewrite answers absent for it, so an ordering on the
+/// answer is refused until the answer is tested or given a fallback. That
+/// is why the rewrite is asked for (`--all`).
+#[test]
+fn a_wall_clock_read_from_text_may_be_absent() {
+    let found = errors(&slot("  a = DateTime.at(Date.parse(t), \"07:00\", \"UTC\")\n  b = a < @current_timestamp"));
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(errors(&slot("  a = DateTime.at(Date.parse(t), \"07:00\", \"UTC\") ?? @current_timestamp\n  b = a < @current_timestamp")), vec![]);
+}
+
 /// The rewrite of a clean program's fallback goes on checking clean.
 #[test]
 fn a_rewritten_call_goes_on_into_a_fallback_and_into_arithmetic() {
@@ -307,5 +319,16 @@ fn a_hoisted_argument_prints_no_call() {
         let d = once(body, &with(body));
         assert_eq!(d.message, message, "{body}");
         assert!(d.fix.is_some(), "{body}");
+    }
+}
+
+/// A type address has no value to type, so a date function's argument is
+/// not refused there (nothing is retired by name; the call is left to the
+/// run, which answers as it did), as `Number.parse` of a number is not.
+#[test]
+fn a_date_function_in_a_type_address_is_not_typed() {
+    for call in ["Date.addDays(o.Note, 7) == Date.parse(\"2026-03-19\")", "DateTime.toIso(o.Close) == \"x\"", "Date.format(o.At, \"D\") == \"12\""] {
+        let source = format!("{PRELUDE}function go(o: <co-[o:Orders WHERE {call}]->>) {{\n  return 1\n}}\n");
+        assert_eq!(told(&source).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_LISTEN_MISSING"], "{call}");
     }
 }
