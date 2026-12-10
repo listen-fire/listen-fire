@@ -874,6 +874,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn as_declared_fields_matches_the_shared_table_of_cases() {
+        let table: Json = serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/listen-field-lists.json")).unwrap();
+        let schema: movement_parser::catalog::types::InstanceSchema = serde_json::from_value(table["schema"].clone()).unwrap();
+        let cases = table["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["case"].as_str().unwrap();
+            let record_type = case["recordType"].as_str();
+            let unknown: Vec<String> = case["unknown"].as_array().map(|names| names.iter().map(|n| n.as_str().unwrap().to_string()).collect()).unwrap_or_default();
+            let field_ids = record_type.and_then(|t| schema.positions.get(t)).and_then(|p| p.field_ids.as_ref());
+            let ids: serde_json::Map<String, Json> = field_ids.map(|ids| ids.iter().map(|(k, v)| (k.clone(), Json::String(v.clone()))).collect()).unwrap_or_default();
+            let named = named_fields(&case["fields"], &ids);
+            assert_eq!(as_declared_fields(named, Some(&schema), record_type, &unknown), case["judged"], "{name}");
+        }
+    }
+
     /// A listen through or onto a union is one listen, judged once: the
     /// member whose record types the arrival states decides, and a record of
     /// no member's type skips, naming every member's.
