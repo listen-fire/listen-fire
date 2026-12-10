@@ -12,7 +12,7 @@ use places::{CheckOptions, Diagnostic, applied, check_source, is_safe};
 const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
   "Order":{"properties":{"Note":"text","Close":"date","At":"datetime"},"edges":{}}},
   "collections":{"Orders":{"target":"Order","listenable":true}},
-  "writableRoots":{"Order":{"fields":{"Note":"text","Close":"date","At":"datetime"},"resultShape":{"externalId":"text","At":"datetime"}}},"supportsInPlaceUpdate":true}}}
+  "writableRoots":{"Order":{"fields":{"Note":"text","Close":"date","At":"datetime","Seen":{"kind":"maybeAbsent","of":"datetime"}},"resultShape":{"externalId":"text","At":"datetime"}}},"supportsInPlaceUpdate":true}}}
 },"credentials":{},"plugins":{}}"#;
 
 const APPLIES: &str = "so `listen-fire upgrade --all` applies it";
@@ -144,5 +144,24 @@ fn a_value_that_may_be_absent_is_to_be_filled_first_where_the_place_refuses_it()
         assert!(refused[0].message.contains("and it may be absent: fill it first (`m ?? …`)"), "{body}: {}", refused[0].message);
         assert!(refused[0].fix.is_none(), "{body}");
         sentence_follows_the_fix(refused[0], body);
+    }
+}
+
+/// A place that takes a value that may be absent (a module's field typed so;
+/// a parameter cannot be) does not refuse the value itself for its absence: the remedy is
+/// to remove the call, with its `--all` fix, never "fill it first".
+#[test]
+fn a_place_that_takes_absence_is_offered_the_value_itself() {
+    let with_absent = |body: &str| program(&format!("  m = only(xs)\n{body}"));
+    for body in ["  write co-[:Orders]-> { Seen: DateTime.toIso(m) }"] {
+        let source = with_absent(body);
+        let found = told(&source);
+        let refused: Vec<&Diagnostic> = found.iter().filter(|d| d.message.contains("answers the text of a datetime")).collect();
+        assert_eq!(refused.len(), 1, "{body}: {found:#?}");
+        let d = refused[0];
+        assert!(!d.message.contains("fill it first") && d.message.contains("write `m`"), "{body}: {}", d.message);
+        assert!(d.fix.is_some() && !is_safe(d), "{body}: {d:?}");
+        sentence_follows_the_fix(d, body);
+        assert_eq!(told(&applied(&source, d)), vec![], "{body}");
     }
 }

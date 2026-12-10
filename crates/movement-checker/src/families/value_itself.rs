@@ -145,14 +145,15 @@ fn one_argument_calls<'t>(e: &'t MExpr, into: &mut Vec<&'t MExpr>) {
 
 impl crate::checker::Checker<'_> {
     /// `slot`'s value as a value written as text whose value itself `fits`
-    /// what is wanted there: the diagnostic `code` raises with `said` before
-    /// what this rule says, its fix placed.
-    pub fn value_itself_refusal(&self, slot: &ExprSlot, scope: crate::scope::ScopeId, fits: &dyn Fn(&Ty) -> bool, (code, said): (&str, &str)) -> Option<Diagnostic> {
+    /// what is `wanted` there: the diagnostic `code` raises with `said`
+    /// before what this rule says, its fix placed.
+    pub fn value_itself_refusal(&self, slot: &ExprSlot, scope: crate::scope::ScopeId, (wanted, fits): (&Ty, &dyn Fn(&Ty) -> bool), (code, said): (&str, &str)) -> Option<Diagnostic> {
         let call = crate::slots::expression_of_slot(slot).ok()?;
         let env = self.typing_env(scope);
         let found = text_of(&call, &mut |e| crate::types::Typing::new(&env, slot.span).infer(e)).filter(|found| fits(strip_absent(&found.ty)))?;
-        // A function's parameter and a module's field both refuse a value that may be absent.
-        let absent_refused = true;
+        // The place refuses the value's absence unless its type takes
+        // absence (a module's field typed so; a parameter never is).
+        let absent_refused = !is_maybe_absent(Some(wanted));
         let mut diagnostic = Diagnostic::error(code, format!("{said}: {}", found.said(absent_refused)), slot.span);
         if found.offers_fix(absent_refused) {
             found.mark(&mut diagnostic, &call);

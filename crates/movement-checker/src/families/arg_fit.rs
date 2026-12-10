@@ -600,7 +600,7 @@ impl Checker<'_> {
             _ => None,
         };
         let said = format!("{expected}, but {argument} is {}", spell_type(arg));
-        if let Some(refused) = options.slot.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, &|ty| field_assignable(ty, param), (codes::CALL_ARG_TYPE, &said))) {
+        if let Some(refused) = options.slot.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, (param, &|ty| field_assignable(ty, param)), (codes::CALL_ARG_TYPE, &said))) {
             self.push(refused);
             return;
         }

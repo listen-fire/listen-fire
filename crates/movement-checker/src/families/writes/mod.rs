@@ -1323,7 +1323,7 @@ impl Checker<'_> {
                 self.push(refused);
                 return;
             }
-            if let Some(refused) = self.value_itself_refusal(written.0, written.1, &|ty| field_assignable(ty, target), (codes::WRITE_FIELD_TYPE, &said)) {
+            if let Some(refused) = self.value_itself_refusal(written.0, written.1, (target, &|ty| field_assignable(ty, target)), (codes::WRITE_FIELD_TYPE, &said)) {
                 self.push(refused);
                 return;
             }
@@ -1350,7 +1350,7 @@ impl Checker<'_> {
             self.push(refused);
             return;
         }
-        if let Some(refused) = self.value_itself_refusal(written.0, written.1, &compatible, (codes::WRITE_FIELD_TYPE, &said)) {
+        if let Some(refused) = self.value_itself_refusal(written.0, written.1, (target, &compatible), (codes::WRITE_FIELD_TYPE, &said)) {
             self.push(refused);
             return;
         }
