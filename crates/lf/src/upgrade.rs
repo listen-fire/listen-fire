@@ -1728,8 +1728,9 @@ mod tests {
     }
 
     /// A list of numbers written into text is left for the author, with or
-    /// without `--all`: a member that is not a number (`0 / 0`) was written
-    /// as empty text, where the join skips it. The message prints the join.
+    /// without `--all`: a member that is not a number (from arithmetic past
+    /// the largest number) was written as empty text, where the join skips
+    /// it. The message prints the join.
     #[test]
     fn a_list_of_numbers_written_into_text_holds_the_pin() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();

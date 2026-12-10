@@ -153,8 +153,8 @@ fn held() -> Json {
 fn a_rewritten_join_answers_what_the_old_join_answered() {
     let nan = "  z = 0\n  nan = z / z";
     for (old_call, lines, new_call, answer) in [
-        // Numbers, an absent member and NaN among them: NaN is skipped as
-        // absent both ways.
+        // Numbers and absent members among them (`null`, and `0 / 0`, which
+        // answers absent): skipped both ways.
         ("Text.join([1, 2.5, null, 0 / 0], \", \")", nan, "Text.join(map([1, 2.5, null, nan], (x) => Number.toText(x)), \", \")".to_string(), "1, 2.5"),
         ("Text.join(maybes, \", \")", "", format!("Text.join(map({WALK}, (o) => Number.toText(o.Maybe)), \", \")"), "3"),
         ("Text.join(amounts)", "", format!("Text.join(map({WALK}, (o) => Number.toText(o.Amount)))"), "1, 2.5"),
@@ -208,7 +208,7 @@ fn a_rewritten_concat_answers_what_the_old_concat_answered() {
     let nan = "  z = 0\n  nan = z / z";
     for (old_call, lines, new_call, answer) in [
         ("Text.concat(\"Total: \", 2)", "", "Text.concat(\"Total: \", Number.toText(2))".to_string(), "Total: 2"),
-        // NaN adds nothing both ways.
+        // `0 / 0` answers absent, which adds nothing both ways.
         ("Text.concat(\"n: \", 0 / 0, 1.5)", nan, "Text.concat(\"n: \", Number.toText(nan), Number.toText(1.5))".into(), "n: 1.5"),
         ("Text.concat(\"a\", 1 > 2)", "", "Text.concat(\"a\", Boolean.toText(1 > 2))".into(), "afalse"),
         ("Text.concat(\"on \", first(days))", "", format!("Text.concat(\"on \", Date.format({}, \"YYYY-MM-DD\"))", first("Day")), "on 2026-03-12"),
