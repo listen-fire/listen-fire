@@ -560,20 +560,35 @@ fn in_words(items: &[String]) -> String {
 /// so an upgrade applies it unasked. A read refused twice takes the places it
 /// is written in order.
 pub fn absent_read_fixes(slot: &movement_parser::ast::ExprSlot, diagnostics: &mut [crate::diagnostic::Diagnostic]) {
+    placed_absent_read_fixes(slot, diagnostics);
+}
+
+/// A read's fix placed in its slot: which diagnostic, and where the read is
+/// written (UTF-16 offsets into the slot's text): from its start, its `.`,
+/// to its end.
+struct PlacedRead {
+    diagnostic: usize,
+    start: usize,
+    dot: usize,
+    end: usize,
+}
+
+fn placed_absent_read_fixes(slot: &movement_parser::ast::ExprSlot, diagnostics: &mut [crate::diagnostic::Diagnostic]) -> Vec<PlacedRead> {
+    let mut placed = Vec::new();
     if !diagnostics.iter().any(|d| d.read_through.is_some()) {
-        return;
+        return placed;
     }
-    let Ok(tree) = movement_parser::expr::parse_expression_raw(&slot.raw) else { return };
+    let Ok(tree) = movement_parser::expr::parse_expression_raw(&slot.raw) else { return placed };
     let units: Vec<u16> = slot.raw.encode_utf16().collect();
     let spelled = |text: &str| text.chars().filter(|c| !c.is_whitespace() && *c != '`').collect::<String>();
     let reads = movement_parser::tree::member_reads(&tree);
     let mut taken = vec![false; reads.len()];
-    for diagnostic in diagnostics.iter_mut() {
+    for (index, diagnostic) in diagnostics.iter_mut().enumerate() {
         let Some((subject, field)) = diagnostic.read_through.take() else { continue };
-        let subject = spelled(&subject);
+        let written = spelled(&subject);
         let found = reads.iter().enumerate().position(|(i, (object, name, optional))| {
             let at = object.at();
-            !taken[i] && !optional && name.text == field && spelled(&String::from_utf16_lossy(&units[at.start..at.end])) == subject
+            !taken[i] && !optional && name.text == field && spelled(&String::from_utf16_lossy(&units[at.start..at.end])) == written
         });
         let Some(i) = found else { continue };
         taken[i] = true;
@@ -581,7 +596,96 @@ pub fn absent_read_fixes(slot: &movement_parser::ast::ExprSlot, diagnostics: &mu
         let Some(dot) = (object.at().end..name.at.start).rev().find(|&u| units[u] == u16::from(b'.')) else { continue };
         let span = crate::families::calls::span_of_extent(slot, movement_parser::tree::At { start: dot, end: dot });
         diagnostic.fix = Some(serde_json::json!({ "edits": [{ "span": span, "text": "?" }], "safe": true }));
+        diagnostic.chained = Some(crate::diagnostic::Chained { subject, field, fixed_absent: false, remedy: None });
+        placed.push(PlacedRead { diagnostic: index, start: object.at().start, dot, end: name.at.end });
     }
+    placed
+}
+
+/// `absent_read_fixes`, each fix then held to where its read stands, as
+/// `retype` types a text in the slot's place (its type and what it
+/// reports). Every form a message prints, and every fix, checks clean
+/// where it is put: `c.Previous?.Score + 1` is refused again (the sum needs
+/// a value), so there the fix is withdrawn and the message prints the
+/// fallback that does check clean, `(c.Previous?.Score ?? 0) + 1`, or the
+/// test where no fallback can be written. Where `?.` is taken (a `??`
+/// around it, a field that may be absent) the fix stays. Whether the value
+/// the slot makes may be absent is noted for the place it goes to
+/// (`refuse_chained_fix_for_required`).
+pub fn absent_read_fixes_checked(slot: &movement_parser::ast::ExprSlot, diagnostics: &mut [crate::diagnostic::Diagnostic], retype: &dyn Fn(&str) -> (Option<Ty>, Vec<Diagnostic>)) {
+    let placed = placed_absent_read_fixes(slot, diagnostics);
+    if placed.is_empty() {
+        return;
+    }
+    let units: Vec<u16> = slot.raw.encode_utf16().collect();
+    let text = |range: std::ops::Range<usize>| String::from_utf16_lossy(&units[range]);
+    // The slot with each read rewritten by `rewrite`, from the last read back.
+    let rewritten = |rewrite: &dyn Fn(&PlacedRead) -> Option<String>| -> Option<String> {
+        let mut reads: Vec<&PlacedRead> = placed.iter().collect();
+        reads.sort_by_key(|read| std::cmp::Reverse(read.start));
+        let mut at = units.len();
+        let mut tail = String::new();
+        for read in reads {
+            if read.end > at {
+                return None;
+            }
+            tail = format!("{}{}{tail}", rewrite(read)?, text(read.end..at));
+            at = read.start;
+        }
+        Some(format!("{}{tail}", text(0..at)))
+    };
+    let chained = |read: &PlacedRead| format!("{}?{}", text(read.start..read.dot), text(read.dot..read.end));
+    let refused = |found: &[Diagnostic]| found.iter().any(|d| d.is_error() && d.code == codes::ABSENT_REQUIRED);
+    let Some(fixed) = rewritten(&|read| Some(chained(read))) else { return };
+    let (fixed_ty, found) = retype(&fixed);
+    let whole = |read: &PlacedRead| text(0..read.start).trim().is_empty() && text(read.end..units.len()).trim().is_empty();
+    let remedy = rewritten(&|read| {
+        let fallback = retype(&chained(read)).0.as_ref().map(crate::types::field::strip_absent).and_then(crate::families::values::fallback_literal)?;
+        let coalesced = format!("{} ?? {fallback}", chained(read));
+        Some(if whole(read) { coalesced } else { format!("({coalesced})") })
+    })
+    .filter(|remedy| {
+        let (ty, found) = retype(remedy);
+        !refused(&found) && !crate::types::field::is_maybe_absent(ty.as_ref())
+    });
+    let fixed_absent = crate::types::field::is_maybe_absent(fixed_ty.as_ref());
+    let refused_here = refused(&found);
+    for read in &placed {
+        let diagnostic = &mut diagnostics[read.diagnostic];
+        let Some(chained) = diagnostic.chained.as_mut() else { continue };
+        chained.fixed_absent = fixed_absent;
+        chained.remedy = remedy.clone();
+        if refused_here {
+            let chained = chained.clone();
+            withdraw_chained_fix(diagnostic, &chained, "and a value must be there where it is read", chained.remedy.as_deref().map(|remedy| format!("`{remedy}`")));
+        }
+    }
+}
+
+/// The place a slot's value goes needs a value (a write's field that may
+/// not be left absent): a read refused in it whose `?.` would leave the
+/// value absent keeps no fix, and its message prints the fallback.
+pub fn refuse_chained_fix_for_required(diagnostic: &mut Diagnostic, field: &str) {
+    let Some(chained) = diagnostic.chained.clone().filter(|chained| chained.fixed_absent && diagnostic.fix.is_some()) else { return };
+    let label = crate::families::names::spell_name(field);
+    let needs = format!("and '{label}' needs a value");
+    withdraw_chained_fix(diagnostic, &chained, &needs, chained.remedy.as_deref().map(|remedy| format!("'{label}: {remedy}'")));
+}
+
+fn withdraw_chained_fix(diagnostic: &mut Diagnostic, chained: &crate::diagnostic::Chained, needs: &str, remedy: Option<String>) {
+    let read = format!("{}.{}", chained.subject, quote_name(&chained.field));
+    let optional = format!("{}?.{}", chained.subject, quote_name(&chained.field));
+    let test = format!("`if (exists({})) {{ … }}`", chained.subject);
+    diagnostic.message = match remedy {
+        Some(remedy) => format!(
+            "'{}' may be absent, and '{read}' reads through it, {needs}: `{optional}` would be absent there too. Write {remedy} to fall back to a value that is always there, or read it inside {test}.",
+            chained.subject
+        ),
+        None => format!("'{}' may be absent, and '{read}' reads through it, {needs}: `{optional}` would be absent there too. Read it inside {test}.", chained.subject),
+    };
+    diagnostic.fix = None;
+    diagnostic.absent_read = None;
+    diagnostic.chained = None;
 }
 
 /// The fixes a slot places (`absent_read_fixes`, `value_itself::place_fixes`)

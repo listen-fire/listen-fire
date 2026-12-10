@@ -242,14 +242,103 @@ fn optional_chaining_reads_a_row_in_a_listens_where_and_a_writes_field() {
     // The catalog's table has no edge a write could create a row through
     // (MOV_LINKED_UNKNOWN_EDGE); the field's value is judged all the same.
     let write = |value: &str| format!("function g(c: <at-[:`Candidates Change`]->>) {{\n  r = write at-[:Candidates]-> {{ Name: {value} }}\n  return r\n}}\n");
-    let (refused, after) = absent_fixed(&write("c.Previous.Name"));
-    assert_eq!(refused, 1);
-    assert!(after.contains("{ Name: c.Previous?.Name }"), "{after}");
-    // Fixed so, the read may be absent, which the field it is written to
+    // Written `?.`, the read may be absent, which the field it is written to
     // cannot be: refused, with the fallback to write.
     let found: Vec<_> = errors_of(&write("c.Previous?.Name")).into_iter().filter(|(code, _)| code != "MOV_LINKED_UNKNOWN_EDGE").collect();
     assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"]);
     assert!(found[0].1.contains("'Name: c.Previous?.Name ?? \"unknown\"'"), "{found:#?}");
+    // So `c.Previous.Name` there takes no `?.` fix (`printed_remedies_check_clean`).
+}
+
+/// Each refusal of a read through a row that may be absent, with its fix
+/// (`?.`) when it has one: its code, its message, its fix's edits.
+fn refusals(source: &str) -> Vec<(String, String, Option<serde_json::Value>)> {
+    let source = format!("import {{ at as at_module }} from adapters\nat = connect at_module\n{source}");
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog(), options)
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.severity.is_none() && d.code != "MOV_LINKED_UNKNOWN_EDGE")
+        .map(|d| (d.code.clone(), d.message.clone(), d.fix.clone()))
+        .collect()
+}
+
+/// The text between `before` and `after` in `message`.
+fn between<'m>(message: &'m str, before: &str, after: &str) -> &'m str {
+    let start = message.find(before).unwrap_or_else(|| panic!("no {before}: {message}")) + before.len();
+    let end = message[start..].find(after).unwrap_or_else(|| panic!("no {after}: {message}"));
+    &message[start..start + end]
+}
+
+/// Every form a message prints, and every fix, checks clean where it is
+/// put. `c.Previous?.Name` is refused where a value is required (a write's
+/// required field, arithmetic), so a read through the row there offers no
+/// `?.` fix: the message prints the fallback, which checks clean
+/// substituted. Where `?.` is taken (a `??` around it, a value that may be
+/// absent), the fix stays, and checks clean applied.
+#[test]
+fn printed_remedies_check_clean() {
+    let write = |value: &str| format!("function g(c: <at-[:`Candidates Change`]->>) {{\n  r = write at-[:Candidates]-> {{ Name: {value} }}\n  return r\n}}\n");
+    let found = refusals(&write("c.Previous.Name"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let (code, message, fix) = &found[0];
+    assert_eq!((code.as_str(), fix), ("MOV_ABSENT_REQUIRED", &None), "{message}");
+    assert_eq!(
+        message,
+        "'c.Previous' may be absent, and 'c.Previous.Name' reads through it, and 'Name' needs a value: `c.Previous?.Name` would be absent there too. Write 'Name: c.Previous?.Name ?? \"unknown\"' to fall back to a value that is always there, or read it inside `if (exists(c.Previous)) { … }`. (see handbook: front#maybe-absent)"
+    );
+    let printed = between(message, "Write 'Name: ", "' to fall back");
+    assert_eq!(refusals(&write(printed)), Vec::new());
+
+    let found = candidates_refused("x = c.Previous.Score + 1");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let (code, message, fix) = &found[0];
+    assert_eq!((code.as_str(), fix), ("MOV_ABSENT_REQUIRED", &None), "{message}");
+    assert_eq!(
+        message,
+        "'c.Previous' may be absent, and 'c.Previous.Score' reads through it, and a value must be there where it is read: `c.Previous?.Score` would be absent there too. Write `(c.Previous?.Score ?? 0) + 1` to fall back to a value that is always there, or read it inside `if (exists(c.Previous)) { … }`. (see handbook: front#maybe-absent)"
+    );
+    let printed = between(message, "Write `", "` to fall back");
+    assert_eq!(candidates_refused(&format!("x = {printed}")), Vec::new());
+
+    // Where `?.` is taken, the fix stays and checks clean applied.
+    for body in ["x = c.Previous.Name", "x = c.Previous.Score ?? 0", "x = (c.Previous.Score ?? 0) + 1"] {
+        let found = candidates_refused(body);
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert!(found[0].2.is_some(), "{body}: {found:#?}");
+        let (refused, after) = absent_fixed(&format!("function f(c: <at-[:`Candidates Change`]->>) {{\n  {body}\n}}\n"));
+        assert_eq!(refused, 1);
+        assert_eq!(absent_fixed(after.split_once("at = connect at_module\n").unwrap().1).0, 0, "{after}");
+    }
+}
+
+fn candidates_refused(body: &str) -> Vec<(String, String, Option<serde_json::Value>)> {
+    refusals(&format!("function f(c: <at-[:`Candidates Change`]->>) {{\n  {body}\n}}\n"))
+}
+
+/// The type the checker gives `x` in `body` (in `f`, its parameter `c` a
+/// candidate's change) at line `line` and column `col` of the body.
+fn typed_in(body: &str, line: usize, col: usize) -> Option<String> {
+    let source = format!("import {{ at as at_module }} from adapters\nat = connect at_module\nfunction f(c: <at-[:`Candidates Change`]->>) {{\n{body}\n}}\n");
+    let program = movement_parser::stmt::parse_program(&source, false).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let analysis = movement_checker::query::analyze(&program, &catalog(), options);
+    let id = analysis.resolve(movement_parser::ast::Loc { line: line + 3, col }, "x")?;
+    analysis.type_text(id)
+}
+
+/// A read guarded by a test of the row is the field's own type; so is a
+/// `?.` read through the row proved present; `exists` takes a `?.` read.
+#[test]
+fn a_read_through_a_row_proved_present_is_the_fields_own_type() {
+    let guarded = "  if (c.Previous != null) {\n    x = c.Previous.Name\n    return x\n  }";
+    assert_eq!(candidates_refused(guarded), Vec::new());
+    assert_eq!(typed_in(guarded, 2, 5).as_deref(), Some("text"));
+    let chained = "  if (exists(c.Previous)) {\n    x = c.Previous?.Name\n    return x\n  }";
+    assert_eq!(candidates_refused(chained), Vec::new());
+    assert_eq!(typed_in(chained, 2, 5).as_deref(), Some("text"));
+    assert_eq!(candidates_refused("x = exists(c.Previous?.Rating)"), Vec::new());
+    assert_eq!(typed_x("exists(c.Previous?.Rating)").as_deref(), Some("boolean"));
 }
 
 #[test]
@@ -337,7 +426,8 @@ fn a_held_row_bound_to_a_name_reads_its_fields() {
     // Maybe absent through the name, as directly; a guard proves it present.
     let found = candidates("r = c.Previous\n  x = r.Score + 1");
     assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"]);
-    assert!(found[0].1.contains("`exists(r) && r.Score …`"), "{found:#?}");
+    // `r?.Score + 1` is refused too: the fallback, or the test.
+    assert!(found[0].1.contains("`(r?.Score ?? 0) + 1`") && found[0].1.contains("`if (exists(r)) { … }`"), "{found:#?}");
     assert_eq!(candidates("r = c.Previous\n  if (r != null) {\n    x = r.Score + 1\n  }"), Vec::<(String, String)>::new());
     // A field of it that may be absent, proved through the name.
     for body in [

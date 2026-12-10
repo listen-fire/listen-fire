@@ -809,7 +809,7 @@ impl<'c> Checker<'c> {
         self.record_observed(slot.span, scope, observed);
         self.effects.note_watchable_reads(&watchable);
         let mut diagnostics = diagnostics;
-        crate::families::walks::absent_read_fixes(slot, &mut diagnostics);
+        self.absent_read_fixes_checked(slot, scope, holds_value, &mut diagnostics);
         crate::families::value_itself::place_fixes(slot, &mut diagnostics);
         crate::families::list_for_one::drop_rootless_followers(&mut diagnostics, &self.diagnostics, slot);
         crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
@@ -817,6 +817,25 @@ impl<'c> Checker<'c> {
         crate::families::values::place_ai_removed(slot, &mut diagnostics);
         self.push_typed(diagnostics);
         SlotTyped { expr: Some(parsed), ty, may_hold, held }
+    }
+
+    /// `walks::absent_read_fixes_checked`, a text typed in `slot`'s place
+    /// as the slot itself was.
+    fn absent_read_fixes_checked(&self, slot: &ExprSlot, scope: ScopeId, holds_value: bool, diagnostics: &mut [Diagnostic]) {
+        if !diagnostics.iter().any(|d| d.read_through.is_some()) {
+            return;
+        }
+        let env = self.typing_env(scope);
+        let hoisted = self.nested_call_texts.borrow().clone();
+        let retype = |raw: &str| -> (Option<Ty>, Vec<Diagnostic>) {
+            let Ok(parsed) = crate::slots::expression_of_text(raw) else { return (None, Vec::new()) };
+            let mut typing = Typing::new(&env, slot.span);
+            typing.written = Some(raw.to_string());
+            typing.hoisted = hoisted.clone();
+            let ty = if holds_value { typing.infer_exact(&parsed) } else { typing.infer(&parsed) };
+            (ty, typing.diagnostics)
+        };
+        crate::families::walks::absent_read_fixes_checked(slot, diagnostics, &retype);
     }
 
     /// `readHeldValue`: a bare name's value read — a tuple as the list it
@@ -995,7 +1014,7 @@ impl<'c> Checker<'c> {
                 self.record_observed(slot.span, scope, observed);
                 self.effects.note_watchable_reads(&watchable);
                 let mut diagnostics = diagnostics;
-                crate::families::walks::absent_read_fixes(slot, &mut diagnostics);
+                self.absent_read_fixes_checked(slot, scope, false, &mut diagnostics);
                 crate::families::value_itself::place_fixes(slot, &mut diagnostics);
                 crate::families::list_for_one::drop_rootless_followers(&mut diagnostics, &self.diagnostics, slot);
                 crate::families::list_for_one::place_fixes(slot, &mut diagnostics);

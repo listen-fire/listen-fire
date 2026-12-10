@@ -345,6 +345,13 @@ impl Checker<'_> {
             // `null` itself (or a value typed exactly absent, `first([])`) clears a field that is
             // not required, and writes nothing a required one can keep.
             let absent_for_required = matches!(value_type, Some(Ty::Absent)) && required;
+            // A read refused in the value whose `?.` fix would leave it
+            // absent: the field takes no absent value, so neither is the fix.
+            if (root.is_some() || (matches!(write.target, WriteTarget::Linked { .. }) && !local)) && field.semantics != Some(FieldWriteMode::Fill) && !is_maybe_absent(target_type.as_ref()) {
+                for diagnostic in self.diagnostics.iter_mut().filter(|d| d.span == field.value.span) {
+                    crate::families::walks::refuse_chained_fix_for_required(diagnostic, &field.name);
+                }
+            }
             if (root.is_some() || (matches!(write.target, WriteTarget::Linked { .. }) && !local))
                 && (is_maybe_absent(value_type.as_ref()) || absent_for_required)
                 && field.semantics != Some(FieldWriteMode::Fill)

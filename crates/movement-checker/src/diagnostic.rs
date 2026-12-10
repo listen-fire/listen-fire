@@ -71,6 +71,24 @@ pub struct Diagnostic {
     /// asked of it, until the slot it was raised in prints it as written.
     #[serde(skip)]
     pub never_absent: Option<NeverAbsent>,
+    /// A refused `.` read whose fix, `?.`, its slot placed: what the slot
+    /// is with it, for the place the slot's value goes to refuse the fix
+    /// where an absent value is refused (`walks::refuse_chained_fixes`).
+    #[serde(skip)]
+    pub chained: Option<Chained>,
+}
+
+/// A refused `.` read's `?.` fix, as its slot stands with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chained {
+    /// The value it read through and the field, as written.
+    pub subject: String,
+    pub field: String,
+    /// The slot with every such read's fix is a value that may be absent.
+    pub fixed_absent: bool,
+    /// The slot with each such read written `(x?.f ?? fallback)`, where it
+    /// checks clean and is a value that is always there.
+    pub remedy: Option<String>,
 }
 
 /// What `MOV_LIST_NEVER_ABSENT` refused: the list, as lowered, and how it
@@ -115,7 +133,7 @@ pub struct AbsentRead {
 
 impl Diagnostic {
     pub fn error(code: &str, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None, list_read: None, list_compared: None, never_absent: None }
+        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None, list_read: None, list_compared: None, never_absent: None, chained: None }
     }
 
     pub fn is_error(&self) -> bool {

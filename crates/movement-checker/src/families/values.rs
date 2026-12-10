@@ -1910,7 +1910,7 @@ fn coalesce_operand(raw: &str) -> String {
 }
 
 /// `fallbackLiteral`: a value of this type that is always there.
-fn fallback_literal(ty: &Ty) -> Option<&'static str> {
+pub(crate) fn fallback_literal(ty: &Ty) -> Option<&'static str> {
     match ty {
         Ty::Text => Some("\"unknown\""),
         Ty::Number => Some("0"),
