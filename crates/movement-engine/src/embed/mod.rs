@@ -41,6 +41,8 @@ mod test_time;
 #[cfg(test)]
 mod text_joined;
 #[cfg(test)]
+mod text_part_list;
+#[cfg(test)]
 mod to_iso_value;
 #[cfg(test)]
 mod parsed_answers;
