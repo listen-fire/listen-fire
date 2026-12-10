@@ -97,3 +97,34 @@ function main(e: <reg-[:entities]->>) {
         assert!(message.contains("written into a date field (reg-[:entity]->.Founded)") && message.contains("`founded: <reg-[:entity]->.Founded> \"…\"`"), "{message}");
     }
 }
+
+const WRITABLE_LISTS: &str = r#"{"adapters":{"registry":{"canFire":true,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"entity":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"},"Stage":{"kind":"enum","options":["Seed","Growth"]},"Stages":{"kind":"list","of":{"kind":"enum","options":["Seed","Growth"]}}},"edges":{}}},"collections":{"entities":{"target":"entity"}},"writableRoots":{"entities":{"fields":{"Name":"text","Tags":{"kind":"list","of":"text"},"Stage":{"kind":"enum","options":["Seed","Growth"]},"Stages":{"kind":"list","of":{"kind":"enum","options":["Seed","Growth"]}}},"resultShape":{"Name":"text"}},"entity":{"fields":{"Tags":{"kind":"list","of":"text"},"Name":"text","Stage":{"kind":"enum","options":["Seed","Growth"]},"Stages":{"kind":"list","of":{"kind":"enum","options":["Seed","Growth"]}}},"resultShape":{}}}}}}},"credentials":{},"plugins":{},"models":["claude-opus-5"]}"#;
+
+fn extracted(annotation: &str, field: &str) -> Vec<(String, String)> {
+    let source = format!("import {{ registry }} from adapters\nreg = connect registry\nfunction main(e: <reg-[:entities]->>) {{\n  found = extract from [e.`Name`] {{\n    got: {annotation} \"the value\"\n  }}\n  write e {{ {field} ?: found.got }}\n}}\n");
+    let catalog = CatalogSnapshot::load(WRITABLE_LISTS).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.code.starts_with("MOV_EXTRACT_") && d.code != "MOV_EXTRACT_KEYWORD_RETIRED" || d.code == "MOV_WRITE_FIELD_TYPE").map(|d| (d.code, d.message)).collect()
+}
+
+/// An extracted field annotated as a list, written into a field that holds
+/// one value: the write says so, once (a list is not one value). The
+/// annotation's own conflict with an option set is not said as well, as it
+/// was before the list rule (the gate that lets it speak,
+/// `field_type_compatible`, is false for a list into one value): both were
+/// about the same value, and the conflict's remedy (borrow the target's
+/// options) was no remedy for a list. One value annotated as text into an
+/// option set, and a list into a list field, are as they were.
+#[test]
+fn an_extracted_list_written_into_one_value_is_refused_once_by_the_write() {
+    let codes = |annotation, field| extracted(annotation, field).into_iter().map(|(code, _)| code).collect::<Vec<_>>();
+    assert_eq!(codes("<reg-[:entity]->.Tags>", "Stage"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("<reg-[:entity]->.Stages>", "Stage"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("<reg-[:entity]->.Tags>", "Name"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("<reg-[:entity]->.Tags>", "Tags"), Vec::<String>::new());
+    assert_eq!(codes("<reg-[:entity]->.Stages>", "Stages"), Vec::<String>::new());
+    assert_eq!(codes("<reg-[:entity]->.Stages>", "Tags"), Vec::<String>::new());
+    assert_eq!(codes("<text>", "Stage"), ["MOV_EXTRACT_TYPE_CONFLICT"]);
+    assert_eq!(codes("<text>", "Stages"), ["MOV_EXTRACT_TYPE_CONFLICT"]);
+    assert_eq!(codes("<reg-[:entity]->.Stage>", "Stages"), Vec::<String>::new());
+}

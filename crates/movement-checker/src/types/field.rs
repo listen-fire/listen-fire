@@ -1528,13 +1528,14 @@ fn equals_node(left: &Ty, right: &Ty, known: &mut HashMap<(NodeKey, NodeKey), bo
 /// field that holds one value (MOV_WRITE_FIELD_TYPE), a comparison with one
 /// value (MOV_COMPARE_TYPE_MISMATCH); families::list_for_one says the remedy.
 pub fn may_be_list(ty: &Ty) -> bool {
-    union_members(ty).iter().any(|arm| matches!(strip_absent(&unbranded(arm)), Ty::List { .. } | Ty::Tuple { .. }))
+    // A brand narrows what it wraps, a union of lists included.
+    union_members(&unbranded(ty)).iter().any(|arm| matches!(strip_absent(arm), Ty::List { .. } | Ty::Tuple { .. }))
 }
 
 /// Whether a field of type `target` takes a list: one declared to hold a
 /// list (or that may), or one that holds any data.
 pub fn takes_a_list(target: &Ty) -> bool {
-    may_be_list(target) || matches!(strip_absent(target), Ty::Json)
+    may_be_list(target) || matches!(strip_absent(&unbranded(target)), Ty::Json)
 }
 
 /// `fieldTypeCompatible`: whether a value may be written into a field of `target`.

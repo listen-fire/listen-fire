@@ -21,7 +21,7 @@ const WORLD: &str = r#"{"adapters":{"world":{"canFire":true,"constructionArgs":[
   "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Cats":{"kind":"list","of":{"kind":"enum","options":["Lead","Cold"]}},"Lead Tags":{"kind":"list","of":"text"},"Size":"number","Kind":"text","Data":"json"},"edges":{
     "Team":{"target":"Note"}}}},
   "collections":{"notes":{"target":"Note"},"Monster":{"target":"Monster","readable":false,"listenable":true,"delivery":"connection"}},
-  "writableRoots":{"Note":{"fields":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Size":"number","Kind":"text","Data":"json"},"requiredFields":["Title"],"resultShape":{"externalId":"text"}}}}}}
+  "writableRoots":{"Note":{"fields":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Status":{"kind":"enum","options":["open","done"]},"Owner":{"kind":"record","position":{"kind":"position","position":"Monster"}},"Team":{"kind":"record","position":{"kind":"position","position":"Note"}},"Size":"number","Kind":"text","Data":"json"},"requiredFields":["Title"],"resultShape":{"externalId":"text"}}}}}}
 },"credentials":{},"plugins":{}}"#;
 
 /// The lines before `body`; `ys` is a plain list of text, `deck` a node the
@@ -59,6 +59,16 @@ fn type_of(body: &str) -> Option<String> {
 const LISTS: [&str; 2] = ["ys", "monster-[:Lair]->.Title"];
 
 const REMEDY: &str = "a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order, or join them into one text with `Text.join`";
+
+/// `REMEDY` for `list`: a walk read over many is in no order, which
+/// `Text.join` refuses too, so its join waits for one.
+fn remedy_for(list: &str) -> String {
+    format!("{REMEDY}{}", if list.starts_with("monster-[:Lair]->") { " once it is in order" } else { "" })
+}
+
+/// What a value that may be a list or one value (`flag ? xs : "x"`) draws:
+/// no join, as `Text.join` takes no value that may not be a list.
+const REMEDY_OF_EITHER: &str = "a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order";
 
 /// What `coalesce`, `??` and a condition with a list on one side are typed
 /// as, before this rule and after it (the typing is unchanged): what their
@@ -113,7 +123,8 @@ fn a_list_written_into_a_field_that_holds_one_value_is_refused() {
             let found = errors(&body);
             assert_eq!(found.len(), 1, "{body}: {found:#?}");
             assert_eq!(found[0].code, "MOV_WRITE_FIELD_TYPE", "{body}");
-            assert!(found[0].message.starts_with(&format!("{said}: {REMEDY}")), "{body}: {}", found[0].message);
+            let remedy = if said.contains(" | text[]") { REMEDY_OF_EITHER.to_string() } else { remedy_for(l) };
+            assert!(found[0].message.starts_with(&format!("{said}: {remedy}")), "{body}: {}", found[0].message);
         }
         // Not text: no join is offered.
         assert_eq!(
@@ -173,10 +184,11 @@ fn a_list_compared_with_one_value_is_refused() {
             let found = errors(&body);
             assert_eq!(found.len(), 1, "{body}: {found:#?}");
             assert_eq!(found[0].code, "MOV_COMPARE_TYPE_MISMATCH", "{body}");
-            let said = format!("{said}: a list is not one value: {}", if asks { "ask whether it holds the value with `" } else { "read one of its members" });
-            assert!(found[0].message.starts_with(&said), "{body}: {}", found[0].message);
-            if !asks {
-                assert!(found[0].message.starts_with(&format!("{said}")) && found[0].message.contains(&REMEDY[REMEDY.find(':').unwrap() + 2..]), "{body}: {}", found[0].message);
+            if asks {
+                assert!(found[0].message.starts_with(&format!("{said}: a list is not one value: ask whether it holds the value with `")), "{body}: {}", found[0].message);
+            } else {
+                let remedy = if said.contains(" | text[]") { REMEDY_OF_EITHER.to_string() } else { remedy_for(l) };
+                assert!(found[0].message.starts_with(&format!("{said}: {remedy}")), "{body}: {}", found[0].message);
             }
         }
         assert_eq!(
@@ -248,7 +260,7 @@ fn a_walk_read_in_place_is_read_off_its_one_record_under_all() {
     }
     assert_eq!(
         errors(&format!("  write game-[:notes]-> {{ Title: \"t\", Body: {w} }}"))[0].message,
-        format!("'Body' on Note is text | null, but this expression produces text[]: {REMEDY}; where it holds one record, read the field off that one — `{one}`, so `listen-fire upgrade --all` applies it")
+        format!("'Body' on Note is text | null, but this expression produces text[]: {}; where it holds one record, read the field off that one — `{one}`, so `listen-fire upgrade --all` applies it", remedy_for(w))
     );
     // No fix where the read would not fit: a required field, a field that
     // takes no absent value, an ordering, a member of another type; nor
@@ -272,8 +284,8 @@ fn a_walk_read_in_place_is_read_off_its_one_record_under_all() {
 /// What a refusal of a list compared with a value of its member type says
 /// first: the membership test, printed over the program's own two operands,
 /// then the way to read one member.
-fn membership_remedy(form: &str) -> String {
-    let join = ", or join them into one text with `Text.join`";
+fn membership_remedy(form: &str, unordered: bool) -> String {
+    let join = if unordered { ", or join them into one text with `Text.join` once it is in order" } else { ", or join them into one text with `Text.join`" };
     format!("a list is not one value: ask whether it holds the value with `{form}`, or read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order{join}")
 }
 
@@ -329,7 +341,7 @@ fn a_list_compared_with_one_of_its_members_is_told_to_ask_whether_it_holds_it() 
         let found = errors(body);
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
         assert_eq!(found[0].code, "MOV_COMPARE_TYPE_MISMATCH", "{body}");
-        let expected = format!("{said}: {}", membership_remedy(form));
+        let expected = format!("{said}: {}", membership_remedy(form, body.contains("monster-[:Lair]->")));
         assert!(found[0].message.starts_with(&expected), "{body}:\n{}\n{expected}", found[0].message);
         let printed = src(body).replace(compared, form);
         let again: Vec<_> = told_of(&printed).into_iter().filter(|d| d.severity.is_none()).collect();
@@ -464,4 +476,101 @@ fn an_empty_list_is_a_list_of_nothing() {
     // A comparison with a member has no membership test to offer: the list
     // holds nothing of that type.
     assert!(!errors("  e = []\n  v = e == \"a\"")[0].message.contains("ask whether"));
+}
+
+/// A brand narrows what it wraps: a union holding a list is still one that
+/// may be a list, and a JSON field is still one that takes any data. (A
+/// catalog's field is never branded, so the rows are the predicates' own.)
+#[test]
+fn a_brand_around_a_union_or_json_is_seen_through() {
+    use movement_checker::types::Ty;
+    use movement_checker::types::field::{branded, may_be_list, takes_a_list};
+    let list = Ty::list(Ty::Text);
+    let union = Ty::Union(std::rc::Rc::new(vec![Ty::Text, list.clone()]));
+    let brand = |ty: Ty| branded(ty, ["claim:x".to_string()]);
+    for (ty, may, takes) in [
+        (list.clone(), true, true),
+        (brand(list.clone()), true, true),
+        (union.clone(), true, true),
+        (brand(union.clone()), true, true),
+        (Ty::Text, false, false),
+        (brand(Ty::Text), false, false),
+        (Ty::Json, false, true),
+        (brand(Ty::Json), false, true),
+        (movement_checker::types::field::maybe_absent(brand(Ty::Json)), false, true),
+    ] {
+        assert_eq!((may_be_list(&ty), takes_a_list(&ty)), (may, takes), "{ty:?}");
+    }
+}
+
+/// Inside a walk's brackets a list that is a walk read written in the WHERE
+/// (a walk of its own, off a name the function holds) is read off its one
+/// record under `--all`, as outside them, and the applied text checks clean;
+/// a comparison there is given the membership test. A field of the hop's own
+/// record that holds a list (`n.Tags`) has no walk to read off, so no fix of
+/// that kind exists for it: its comparison carries the membership test too.
+#[test]
+fn a_walk_read_inside_walk_brackets_is_read_off_its_one_record_under_all() {
+    let body = "  v = only(game-[n:notes WHERE n.Kind == \"${monster-[:Lair]->.Title}\"]->)";
+    let found = errors(body);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, "MOV_TEXT_PART_LIST");
+    let after = applied(&src(body), &found[0]);
+    assert_eq!(after, src(&body.replace("monster-[:Lair]->.Title", "only(monster-[:Lair]->)?.Title")));
+    assert!(told_of(&after).into_iter().all(|d| d.severity.is_some()), "{after}");
+    let found = errors("  v = only(game-[n:notes WHERE n.Title == monster-[:Lair]->.Title]->)");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(applied(&src("  v = only(game-[n:notes WHERE n.Title == monster-[:Lair]->.Title]->)"), &found[0]), src("  v = only(game-[n:notes WHERE n.Title IN monster-[:Lair]->.Title]->)"));
+}
+
+/// What each other place a list can be written into draws: an option field,
+/// a field that holds a record (typed as data, so it takes a list: a limit
+/// of what a catalog says of it), `+?:`, a list of numbers into text (the
+/// join the remedy names must be one that checks clean), one list into two
+/// fields, a refused comparison inside a WHERE inside a refused write.
+#[test]
+fn what_a_list_draws_in_the_other_places_it_is_written() {
+    for l in LISTS {
+        // An option field: no join, the option is not text.
+        let found = errors(&format!("  write game-[:notes]-> {{ Title: \"t\", Status: {l} }}"));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].message, "'Status' on Note is \"open\" | \"done\", but this expression produces text[]: a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order");
+        // A record field is typed as data by the catalog, which takes a list.
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner: {l} }}")), Vec::<String>::new());
+        // `+?:` is judged as `+:` is.
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Tags +?: {l} }}")), Vec::<String>::new());
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Kind +?: {l} }}")), ["MOV_WRITE_APPEND_NOT_MULTI"]);
+        // One list written into two fields is refused once for each.
+        let found = errors(&format!("  u = {l}\n  write game-[:notes]-> {{ Title: u, Kind: u }}"));
+        assert_eq!(found.iter().map(|d| (d.code.as_str(), d.span.start.col)).collect::<Vec<_>>().len(), 2, "{found:#?}");
+        assert!(found.iter().all(|d| d.code == "MOV_WRITE_FIELD_TYPE"));
+    }
+    // A list of numbers into text: `Text.join` refuses its members, so the
+    // remedy names the join over members written as text first, which checks
+    // clean once its places are filled.
+    for (pre, list) in [("  ns = [1, 2]\n", "ns"), ("", "monster-[:Lair]->.Size")] {
+        let found = errors(&format!("{pre}  write game-[:notes]-> {{ Title: {list} }}"));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let once = if list == "ns" { "" } else { " once it is in order" };
+        let said = format!("'Title' on Note is text, but this expression produces number[]: a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order, or join them into one text with `Text.join`{once} once each member is written as text (`Text.join(map(…, (x) => \"${{x}}\"), …)`)");
+        assert_eq!(found[0].message, said);
+        // A walk read is in no order: the join waits for one.
+        let joined = format!("{pre}  write game-[:notes]-> {{ Title: Text.join(map({list}, (x) => \"${{x}}\"), \",\") }}");
+        assert_eq!(codes(&joined), if list == "ns" { vec![] } else { vec!["MOV_FOLD_NEEDS_ORDER"] }, "{joined}");
+        assert_eq!(codes(&format!("{pre}  v = Text.join({list}, \",\")")), if list == "ns" { vec!["MOV_BUILTIN_ARG_TYPE"] } else { vec!["MOV_BUILTIN_ARG_TYPE", "MOV_FOLD_NEEDS_ORDER"] }, "Text.join over numbers is refused");
+    }
+    // A comparison inside a WHERE inside a refused write: each fault once.
+    let found = errors("  write game-[:notes]-> { Title: \"t\", Kind: only(game-[n:notes WHERE n.Tags == \"x\"]->)?.Title ?? ys }");
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH", "MOV_WRITE_FIELD_TYPE"]);
+}
+
+/// A walk read over many is in no order: a join of it waits for one, as
+/// `first` does; a plain list is joined as it is. (`Text.join` of a walk
+/// read draws MOV_FOLD_NEEDS_ORDER.)
+#[test]
+fn a_join_of_a_walk_read_waits_for_an_order() {
+    assert_eq!(codes("  v = Text.join(monster-[:Lair]->.Title, \",\")"), ["MOV_FOLD_NEEDS_ORDER"]);
+    assert_eq!(codes("  v = Text.join(ys, \",\")"), Vec::<String>::new());
+    let found = errors("  write game-[:notes]-> { Title: monster-[:Lair]->.Title }");
+    assert!(found[0].message.ends_with("or join them into one text with `Text.join` once it is in order"), "{}", found[0].message);
 }

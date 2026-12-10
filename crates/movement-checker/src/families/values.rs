@@ -581,8 +581,8 @@ fn refuse_list_compared(typing: &mut Typing, op: FilterOperator, (left, l): (&Ex
         && collection_element_of(list).is_some_and(|member| !may_be_list(&member) && members_comparable(&member, strip_absent(one))))
     .then(|| (typing.hop_where.is_some(), matches!(op, FilterOperator::Neq)));
     let said = match membership {
-        Some((in_walk, negated)) => crate::families::list_for_one::membership_remedy(&crate::families::list_for_one::generic_membership(in_walk, negated)),
-        None => crate::families::list_for_one::remedy(joins),
+        Some((in_walk, negated)) => crate::families::list_for_one::membership_remedy(&crate::families::list_for_one::generic_membership(in_walk, negated), crate::families::list_for_one::join_of(joins, list)),
+        None => crate::families::list_for_one::remedy(crate::families::list_for_one::join_of(joins, list)),
     };
     let message = format!("Can't compare a {} to a {}: {said}", spell_type(l), spell_type(r));
     let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::COMPARE_TYPE_MISMATCH, message, typing.span);

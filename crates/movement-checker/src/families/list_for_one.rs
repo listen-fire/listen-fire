@@ -18,22 +18,65 @@ use movement_parser::util::utf16::Utf16;
 use crate::diagnostic::Diagnostic;
 use crate::types::field::{Ty, collection_element_of, may_be_list, strip_absent};
 
+/// How a list is joined into one text where the place takes text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Join {
+    /// The place takes no text, or a join of this list is not a form that
+    /// checks clean (a list of lists).
+    No,
+    /// `Text.join(xs, …)`: the members are text. `in_order`: the list is
+    /// one in no order (a walk read over many), which `Text.join` refuses.
+    Direct { in_order: bool },
+    /// `Text.join` refuses members that are not text (numbers, booleans,
+    /// dates): each is written as text first.
+    Mapped { in_order: bool },
+}
+
+/// How `list` is joined into text, where the place `takes_text`: by the
+/// rule `Text.join` holds its list to (`members::members_written_as_text`),
+/// so what a message names checks clean.
+pub fn join_of(takes_text: bool, list: &Ty) -> Join {
+    use crate::families::members::{MemberKind, member_of, members_written_as_text};
+    use movement_parser::surface::table::MemberType;
+    if !takes_text {
+        return Join::No;
+    }
+    let Some(members) = collection_element_of(list).map(|member| member_of(&member)) else { return Join::No };
+    let in_order = matches!(strip_absent(list), Ty::List { unordered: true, .. });
+    match members.kind {
+        MemberKind::Of(of) if of != MemberType::Text => Join::Mapped { in_order },
+        _ if members_written_as_text(&members) => Join::No,
+        _ => Join::Direct { in_order },
+    }
+}
+
+/// The clause that joins a list into one text, led by its comma; empty
+/// where there is no join to name.
+fn join_clause(join: Join) -> String {
+    let joined = spell("JOIN");
+    let once = |in_order: bool| if in_order { " once it is in order" } else { "" };
+    match join {
+        Join::No => String::new(),
+        Join::Direct { in_order } => format!(", or join them into one text with `{joined}`{}", once(in_order)),
+        Join::Mapped { in_order } => format!(", or join them into one text with `{joined}`{} once each member is written as text (`{joined}(map(…, (x) => \"${{x}}\"), …)`)", once(in_order)),
+    }
+}
+
 /// What the refusal says after the place's own words: the value is a list,
 /// and how to take one value from it; joined into text where the place
-/// takes text (`joins`).
-pub fn remedy(joins: bool) -> String {
+/// takes text (`join`).
+pub fn remedy(join: Join) -> String {
     let (only, first) = (spell("ONLY"), spell("FIRST"));
-    let join = if joins { format!(", or join them into one text with `{}`", spell("JOIN")) } else { String::new() };
-    format!("a list is not one value: read one of its members, with `{only}(…)` where it holds one (the run fails where it holds more) or `{first}(…)` once it is in order{join}")
+    format!("a list is not one value: read one of its members, with `{only}(…)` where it holds one (the run fails where it holds more) or `{first}(…)` once it is in order{}", join_clause(join))
 }
 
 /// What a refusal says after the place's own words where a list is compared
 /// with a value of its member type: the membership test first (`form`, as
 /// the program's own operands print it, `generic_membership` where they
 /// cannot be printed), then the way to read one member.
-pub fn membership_remedy(form: &str) -> String {
-    let (only, first, join) = (spell("ONLY"), spell("FIRST"), spell("JOIN"));
-    format!("a list is not one value: ask whether it holds the value with `{form}`, or read one of its members, with `{only}(…)` where it holds one (the run fails where it holds more) or `{first}(…)` once it is in order, or join them into one text with `{join}`")
+pub fn membership_remedy(form: &str, join: Join) -> String {
+    let (only, first) = (spell("ONLY"), spell("FIRST"));
+    format!("a list is not one value: ask whether it holds the value with `{form}`, or read one of its members, with `{only}(…)` where it holds one (the run fails where it holds more) or `{first}(…)` once it is in order{}", join_clause(join))
 }
 
 /// The membership test with its operands left as `…`, for a message whose

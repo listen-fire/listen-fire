@@ -1496,7 +1496,7 @@ fn list_in_field(said: &str, target: &Ty, value: &Ty, slot: &movement_parser::as
         return None;
     }
     let joins = matches!(strip_absent(&unbranded(target)), Ty::Text);
-    let mut diagnostic = Diagnostic::error(codes::WRITE_FIELD_TYPE, format!("{said}: {}", crate::families::list_for_one::remedy(joins)), slot.span);
+    let mut diagnostic = Diagnostic::error(codes::WRITE_FIELD_TYPE, format!("{said}: {}", crate::families::list_for_one::remedy(crate::families::list_for_one::join_of(joins, value))), slot.span);
     if (fit.fill || is_maybe_absent(Some(target)))
         && crate::families::list_for_one::member_read(value, fits)
         && let Ok(written) = expression_of_slot(slot)
