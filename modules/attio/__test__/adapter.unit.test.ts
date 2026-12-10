@@ -2871,6 +2871,7 @@ describe('AttioAdapter.translateFilter — a null or empty literal is never push
       listAttributes: async () => [
         { id: 'a-cats', name: 'Categories', type: 'select', apiSlug: 'categories', isWritable: true, isRequired: false, isMulti: true },
         { id: 'a-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false },
+        { id: 'a-ppl', name: 'Contacts', type: 'record-reference', apiSlug: 'contacts', isWritable: true, isRequired: false, isMulti: true, relationshipObjectId: 'people' },
       ],
     } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
     (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
@@ -2903,5 +2904,22 @@ describe('AttioAdapter.translateFilter — a null or empty literal is never push
       : { type: 'compare', op, left: literal(value), right: field('Categories') };
     const result = await adapterOver().translateFilter({ expression: membership as never, entityType: 'Company' });
     expect(result.native).toEqual({ kind: 'all' });
+  });
+});
+
+describe('AttioAdapter.translateFilter — a multi valued record reference is an edge, so membership on it is not pushed', () => {
+  it('sends nothing for contains and in on a record reference', async () => {
+    const adapter = new AttioAdapter(testHost('team-ref-member'));
+    const fakeClient = {
+      listObjects: async () => [{ id: 'companies', name: 'Company', singular: 'Company', slug: 'companies' }],
+      listLists: async () => [],
+      listAttributes: async () => [{ id: 'a-ppl', name: 'Contacts', type: 'record-reference', apiSlug: 'contacts', isWritable: true, isRequired: false, isMulti: true, relationshipObjectId: 'people' }],
+    } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
+    (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
+    const field = { type: 'edge_property', propertyTypeId: 'Contacts', fieldOnly: true } as const;
+    const value = { type: 'static', value: 'rec-1' } as const;
+    for (const expression of [{ type: 'compare', op: 'contains', left: field, right: value }, { type: 'compare', op: 'in', left: value, right: field }]) {
+      expect((await adapter.translateFilter({ expression: expression as never, entityType: 'Company' })).native).toEqual({ kind: 'all' });
+    }
   });
 });

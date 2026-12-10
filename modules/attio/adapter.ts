@@ -4360,6 +4360,12 @@ function flattenAndConjuncts(expr: Expression): Expression[] {
   return [expr];
 }
 
+/** An attribute whose membership test Attio's `$eq` answers. A record
+ *  reference is an edge, never a field a WHERE names, so it is not one. */
+function holdsSeveralValues(attr: { type: string; isMulti: boolean } | undefined): boolean {
+  return attr?.isMulti === true && attr.type !== 'record-reference';
+}
+
 /** A literal Attio's `$eq` can test membership of. An empty or null literal
  *  stays with the engine: Attio reads `{$eq: null}` / `{$eq: ""}` as "has no
  *  value", which is not what membership of an empty value means. */
@@ -4388,13 +4394,13 @@ function pushableEquality(
   }
   if (conjunct.op === 'in' && conjunct.left.type === 'static') {
     const slug = slugOf(conjunct.right);
-    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && isPushableMember(conjunct.left.value)
+    return slug !== undefined && holdsSeveralValues(attrBySlug.get(slug)) && isPushableMember(conjunct.left.value)
       ? { slug, value: conjunct.left.value }
       : undefined;
   }
   if (conjunct.op === 'contains' && conjunct.right.type === 'static') {
     const slug = slugOf(conjunct.left);
-    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && isPushableMember(conjunct.right.value)
+    return slug !== undefined && holdsSeveralValues(attrBySlug.get(slug)) && isPushableMember(conjunct.right.value)
       ? { slug, value: conjunct.right.value }
       : undefined;
   }
