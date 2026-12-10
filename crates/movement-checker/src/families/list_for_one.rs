@@ -120,14 +120,19 @@ pub fn mark(diagnostic: &mut Diagnostic, list: &Expression) {
 }
 
 /// Drops the comparison refusals that only follow from a walk with no root
-/// (`-[:Owner]->.Title == "a"`): the walk is refused for that, once, and the
-/// membership test the comparison would offer is rootless too.
-pub fn drop_rootless_followers(diagnostics: &mut Vec<Diagnostic>) {
+/// (`-[:Owner]->.Title == "a"`) where that walk was refused for it
+/// (MOV_WALK_ROOTLESS, among `reported`): the fault is said once, and the
+/// membership test the comparison would offer is rootless too. Where a walk
+/// with no root was not refused, the comparison's refusal stands.
+pub fn drop_rootless_followers(diagnostics: &mut Vec<Diagnostic>, reported: &[Diagnostic]) {
     use movement_parser::lowering::expression::Expression;
+    let at = |l: &movement_parser::ast::Loc| (l.line, l.col);
+    let refused: Vec<&movement_parser::ast::Span> = reported.iter().filter(|d| d.code == crate::codes::WALK_ROOTLESS).map(|d| &d.span).collect();
     let rootless = |e: &Expression| matches!(e, Expression::Traverse { alias_root: None, steps, .. } if !steps.is_empty());
     diagnostics.retain(|d| {
-        !(d.code == crate::codes::COMPARE_TYPE_MISMATCH
-            && d.list_compared.as_ref().is_some_and(|c| matches!(&c.whole, Expression::Compare { left, right, .. } if rootless(left) || rootless(right))))
+        let follows = d.code == crate::codes::COMPARE_TYPE_MISMATCH
+            && d.list_compared.as_ref().is_some_and(|c| matches!(&c.whole, Expression::Compare { left, right, .. } if rootless(left) || rootless(right)));
+        !(follows && refused.iter().any(|r| at(&r.start) >= at(&d.span.start) && at(&r.end) <= at(&d.span.end)))
     });
 }
 
