@@ -205,8 +205,9 @@ fn left_to_the_rewrite((builtin, index): (&Builtin, usize), arg: &Expression, ty
 fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdlib::Param, arg: &Expression, ty: Option<&Ty>) -> bool {
     let Some(takes) = param.ty.members() else { return false };
     let Some(members) = crate::families::members::members_of(arg, ty) else { return false };
-    // A list that reads a name nothing binds is refused once, where the name is.
-    if ty.is_none() && crate::families::members::reads_an_unbound_name(arg, typing.env) {
+    // A list that reads a name nothing binds, or that is itself refused
+    // (`ai(…)`, removed), is refused once, where it is.
+    if ty.is_none() && (crate::families::members::reads_an_unbound_name(arg, typing.env) || typing.diagnostics.iter().any(|d| d.severity.is_none())) {
         return true;
     }
     if !members.fit(takes) {

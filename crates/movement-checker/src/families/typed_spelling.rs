@@ -1756,8 +1756,8 @@ impl Checker<'_> {
                         Some(ty) if crate::types::field::may_be_list(ty) => Some(ValueKind::MayBeList(crate::types::field::spell_type(strip_absent(ty)))),
                         _ => Some(ValueKind::One(crate::families::members::one_value(&lowered, ty.as_ref()))),
                     },
-                    // A list that reads a name nothing binds is refused once, where the name is.
-                    Reading::JoinedMembers if ty.is_none() && crate::families::members::reads_an_unbound_name(&lowered, &env) => None,
+                    // A list that reads a name nothing binds, or is itself refused, is refused once, where it is.
+                    Reading::JoinedMembers if ty.is_none() && (crate::families::members::reads_an_unbound_name(&lowered, &env) || typing.diagnostics.iter().any(|d| d.severity.is_none())) => None,
                     Reading::JoinedMembers => {
                         let member = ty.as_ref().map(crate::types::field::unwrap_list);
                         if crate::families::values::refused_as_value(member.as_ref()) {

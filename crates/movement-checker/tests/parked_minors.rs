@@ -35,6 +35,15 @@ fn an_unknown_list_name_is_one_diagnostic() {
     }
 }
 
+/// A list that is itself refused (`ai(…)`, removed) is refused once: no second
+/// message prints a remedy that holds the removed call.
+#[test]
+fn a_removed_call_as_a_list_is_one_diagnostic() {
+    for call in ["Number.sum(ai(\"x\"))", "Number.sort(ai(\"x\"))", "Text.join(ai(\"x\"), \",\")"] {
+        assert_eq!(codes(&format!("  w = {call}")), ["MOV_V5_SPELLING"], "{call}");
+    }
+}
+
 /// A field read off a call's answer names no name, so the message names none
 /// rather than printing `''`.
 #[test]
