@@ -224,7 +224,7 @@ fn the_fix_is_made_around_the_part_as_written() {
     for (body, after) in [
         ("  s = \"a ${Text.sort(ys)} b\"", "  s = \"a ${Text.join(Text.sort(ys), \",\")} b\""),
         ("  s = \"${n > 1 ? ys : o.Tags}\"", "  s = \"${Text.join(n > 1 ? ys : o.Tags, \",\")}\""),
-        ("  s = \"${o.MaybeTags ?? o.Tags ?? ys}\"", "  s = \"${Text.join(o.MaybeTags ?? o.Tags ?? ys, \",\")}\""),
+        ("  s = \"${o.MaybeTags ?? ys}\"", "  s = \"${Text.join(o.MaybeTags ?? ys, \",\")}\""),
         ("  s = \"${(ys)}\"", "  s = \"${Text.join((ys), \",\")}\""),
         ("  s = \"${ys} and ${o.Tags}\"", "  s = \"${Text.join(ys, \",\")} and ${Text.join(o.Tags, \",\")}\""),
         ("  s = \"Tags:\n${ys}\n\"", "  s = \"Tags:\n${Text.join(ys, \",\")}\n\""),

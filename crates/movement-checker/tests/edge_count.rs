@@ -94,8 +94,9 @@ fn what_only_of_a_walk_is_and_draws_in_each_form() {
 /// it was typed as one text and drew nothing but in text
 /// (MOV_TEXT_PART_LIST). A text function refuses it as a list, and so do a
 /// comparison, a field write and a WHERE of another walk, as they refuse any
-/// list (the last three rows; tests/list_one_value.rs). `coalesce`, `??` and
-/// a condition's arm are not refused themselves: they are typed as the list.
+/// list (the last three rows; tests/list_one_value.rs). `coalesce` and `??`
+/// with the list first are refused (its fallback is never taken,
+/// tests/list_never_absent.rs); a condition's arm is not, it is typed as the list.
 #[test]
 fn a_walk_read_over_many_in_each_place_one_value_is_taken() {
     let r = "monster-[:Lair]->.Title";
@@ -104,15 +105,15 @@ fn a_walk_read_over_many_in_each_place_one_value_is_taken() {
         (format!("  v = {r} == \"x\""), vec!["MOV_COMPARE_TYPE_MISMATCH"]),
         (format!("  write game-[:notes]-> {{ Title: {r} }}"), vec!["MOV_WRITE_FIELD_TYPE"]),
         (format!("  write game-[:notes]-> {{ Title: \"t\", Body: {r} }}"), vec!["MOV_WRITE_FIELD_TYPE"]),
-        (format!("  v = coalesce({r}, \"x\")"), vec![]),
-        (format!("  v = {r} ?? \"x\""), vec![]),
+        (format!("  v = coalesce({r}, \"x\")"), vec!["MOV_LIST_NEVER_ABSENT"]),
+        (format!("  v = {r} ?? \"x\""), vec!["MOV_LIST_NEVER_ABSENT"]),
         (format!("  v = flag ? {r} : \"x\""), vec![]),
         (format!("  v = Text.lower({r})"), vec!["MOV_BUILTIN_ARG_TYPE"]),
         (format!("  v = only(game-[n:notes WHERE n.Title == {r}]->)"), vec!["MOV_COMPARE_TYPE_MISMATCH"]),
         (format!("  v = \"${{{r}}}\""), vec!["MOV_TEXT_PART_LIST"]),
         (format!("{ys}  v = ys == \"x\""), vec!["MOV_COMPARE_TYPE_MISMATCH"]),
         (format!("{ys}  write game-[:notes]-> {{ Title: ys }}"), vec!["MOV_WRITE_FIELD_TYPE"]),
-        (format!("{ys}  v = coalesce(ys, \"x\")"), vec![]),
+        (format!("{ys}  v = coalesce(ys, \"x\")"), vec!["MOV_LIST_NEVER_ABSENT"]),
     ] {
         assert_eq!(codes(&body), drawn.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "{body}");
     }
@@ -147,7 +148,7 @@ fn a_walk_is_typed_by_the_count_its_edges_hold() {
         ("  v = \"${@W?.Title}\"", (Some("text"), &["MOV_TEXT_PART_LIST"]), (Some("text"), &[]), (Some("text"), &[])),
         ("  s = @W\n  v = s.Title", (Some("text[]"), &[]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
         ("  s = @W\n  v = s?.Title", (Some("text[]"), &[]), (Some("text | null"), &[]), (Some("text"), &[])),
-        ("  v = coalesce(@W?.Title, \"unknown\")", (Some("text[]"), &[]), (Some("text"), &[]), (Some("text"), &[])),
+        ("  v = coalesce(@W?.Title, \"unknown\")", (None, &["MOV_LIST_NEVER_ABSENT"]), (Some("text"), &[]), (Some("text"), &[])),
         ("  @W {\n    x = 1\n  }\n  v = 1", (Some("number"), &[]), (Some("number"), &[]), (Some("number"), &[])),
         ("  v = only(@W)", (Some("Note | null"), &[]), (Some("Note | null"), &[]), (Some("Note"), &[])),
         ("  v = first(@W)", (Some("Note | null"), &["MOV_FOLD_NEEDS_ORDER"]), (Some("Note | null"), &[]), (Some("Note"), &[])),

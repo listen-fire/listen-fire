@@ -345,6 +345,12 @@ pub const BUILTIN_ARG_TYPE: &str = "MOV_BUILTIN_ARG_TYPE";
 /// be one (a union with a list arm): since 0.17 it is joined with
 /// `Text.join` first.
 pub const TEXT_PART_LIST: &str = "MOV_TEXT_PART_LIST";
+/// A list that is never absent, tested as if it could be: a fallback after
+/// it that is never taken (`coalesce(xs, y)`, `xs ?? y`), a null test on it
+/// (`xs == null`, `exists(xs)`), or it standing as a condition (always true,
+/// even empty). Since 0.17 a read over an edge that holds many is a list,
+/// empty for no record, where 0.16 read it as absent.
+pub const LIST_NEVER_ABSENT: &str = "MOV_LIST_NEVER_ABSENT";
 pub const READ_NOT_FILE: &str = "MOV_READ_NOT_FILE";
 pub const CHUNKS_NOT_TEXT: &str = "MOV_CHUNKS_NOT_TEXT";
 pub const OPTION_INVALID: &str = "MOV_OPTION_INVALID";

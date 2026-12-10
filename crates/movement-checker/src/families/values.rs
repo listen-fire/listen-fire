@@ -13,6 +13,7 @@
 //! - MOV_FOLD_NEEDS_ORDER
 //! - MOV_JSON_OPAQUE
 //! - MOV_LIST_MIXED
+//! - MOV_LIST_NEVER_ABSENT
 //! - MOV_LIST_SPREAD_NOT_A_LIST
 //! - MOV_MAP_KEY_OVERWRITTEN
 //! - MOV_MAP_SPREAD_NOT_KEYED
@@ -39,7 +40,7 @@ use crate::families::calls::is_nested_call_name;
 use crate::diagnostic::Severity;
 use crate::types::field::{
     BaseKind, CollectionOrder, Ty, base_kinds, collection_element_of, collection_order_of, comparison_category, spell_type,
-    field_type_equals, is_maybe_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
+    field_type_equals, is_list_never_absent, is_maybe_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
     union_members, unwrap_list, ComparisonCategory,
 };
 use crate::types::infer::Typing;
@@ -107,13 +108,25 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
                 LogicalOp::Or => "OR",
             };
             typing.refuse_closure_operands(&pairs, expr, &format!("joined by {}", spell_word(spelled)));
+            for (operand, ty) in &pairs {
+                refuse_list_condition(typing, operand, *ty);
+            }
         }
         Expression::Not { expression } => {
             typing.refuse_closure_operands(&[(expression, operands[0].as_ref())], expr, &format!("negated by {}", spell_word("NOT")));
+            refuse_list_condition(typing, expression, operands[0].as_ref());
+        }
+        Expression::Conditional { condition, .. } => {
+            refuse_list_condition(typing, condition, operands[0].as_ref());
         }
         Expression::Traverse { .. } => {
             if let Some(name) = crate::types::narrowing::exists_subject(expr) {
-                report_constant_presence_test(typing, name, &typing.code(&format!("EXISTS({name})")), "always true");
+                let held = typing.scalar_type(name);
+                if held.as_ref().is_some_and(is_list_never_absent) {
+                    report_list_null_test(typing, Some(name), true);
+                } else {
+                    report_constant_presence_test(typing, name, &typing.code(&format!("EXISTS({name})")), "always true");
+                }
             }
         }
         Expression::At { expression, .. } => {
@@ -854,6 +867,13 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
         if is_null_literal(subject) {
             continue;
         }
+        // Where a presence test is judged at all: a name, a field read off
+        // one, or a walk read. A read deeper in a record (`c.Current.Files`)
+        // is not, as before this rule.
+        if subject_ty.is_some_and(is_list_never_absent) && (subject_label(subject).is_some() || reads_a_walk(subject)) {
+            report_list_null_test(typing, subject_label(subject).as_deref(), !eq);
+            continue;
+        }
         if refuse_text_presence_test(typing, subject, if eq { PresenceAsk::Absent } else { PresenceAsk::Present }) {
             continue;
         }
@@ -875,6 +895,89 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
             Severity::Info,
         );
     }
+}
+
+// ── A list that is never absent ──
+
+fn reads_a_walk(expr: &Expression) -> bool {
+    matches!(expr, Expression::Traverse { steps, .. } if !steps.is_empty())
+}
+
+/// How a message names a list: quoted where it is a name or a field read
+/// (which is also what `count(…)` is given), else "this value" and `…`.
+fn list_subject(label: Option<&str>) -> (String, String) {
+    match label {
+        Some(label) => (format!("'{label}'"), label.to_string()),
+        None => ("this value".to_string(), "…".to_string()),
+    }
+}
+
+const EMPTY_IS_NOT_ABSENT: &str = "a list is never absent (an empty list is not absent)";
+
+/// A fallback after a list that is never absent (`coalesce(xs, y)`,
+/// `xs ?? y`): it can never be taken. Under 0.16 a read over an edge with no
+/// record was absent and took it. True when it was refused, for the call to
+/// answer no type: what follows from a value already refused says nothing.
+pub fn refuse_dead_fallback(typing: &mut Typing, args: &[Expression], types: &[Option<Ty>]) -> bool {
+    let Some(last) = args.len().checked_sub(1) else { return false };
+    // The first such list makes every argument after it unreachable: one fault.
+    for (arg, ty) in args[..last].iter().zip(types) {
+        if !ty.as_ref().is_some_and(is_list_never_absent) {
+            continue;
+        }
+        let (subject, shown) = list_subject(subject_label(arg).as_deref());
+        typing.report(
+            codes::LIST_NEVER_ABSENT,
+            format!(
+                "{subject} is a list, and {EMPTY_IS_NOT_ABSENT}, so the fallback after it is never taken. Under 0.16 a read over an edge with no record was absent and took it; to act on an empty list, test `count({shown}) == 0`."
+            ),
+        );
+        return true;
+    }
+    false
+}
+
+/// A null test on a list that is never absent: `negated` for `!= null` and
+/// for `exists`, which are true for every list.
+fn report_list_null_test(typing: &mut Typing, label: Option<&str>, always_true: bool) {
+    let (subject, shown) = list_subject(label);
+    let (verdict, before, remedy) = if always_true {
+        ("true", "false", format!("to ask whether it holds anything, test `count({shown}) > 0`"))
+    } else {
+        ("false", "true", format!("to ask whether it is empty, test `count({shown}) == 0`"))
+    };
+    typing.report(
+        codes::LIST_NEVER_ABSENT,
+        format!(
+            "{subject} is a list, and {EMPTY_IS_NOT_ABSENT}, so testing it for null is always {verdict}. Under 0.16 a read over an edge with no record was absent, which made this test {before}; {remedy}."
+        ),
+    );
+}
+
+/// A list that is never absent where a condition stands (`if (xs)`, `xs ?
+/// a : b`, `!xs`, an operand of `||` or `&&`, a walk's WHERE): always true,
+/// even empty. Under 0.16 a read over an edge with no record was absent,
+/// which a condition took as false. True when it was refused.
+pub fn refuse_list_condition(typing: &mut Typing, condition: &Expression, ty: Option<&Ty>) -> bool {
+    match list_condition_message(condition, ty) {
+        Some(message) => {
+            typing.report(codes::LIST_NEVER_ABSENT, message);
+            true
+        }
+        None => false,
+    }
+}
+
+/// `refuse_list_condition`'s message, for a place that reports without a
+/// `Typing`.
+pub fn list_condition_message(condition: &Expression, ty: Option<&Ty>) -> Option<String> {
+    if !ty.is_some_and(is_list_never_absent) {
+        return None;
+    }
+    let (subject, shown) = list_subject(subject_label(condition).as_deref());
+    Some(format!(
+        "{subject} is a list, and {EMPTY_IS_NOT_ABSENT}, so as a condition it is always true. Under 0.16 a read over an edge with no record was absent, which a condition took as false; to ask whether it holds anything, test `count({shown}) > 0`."
+    ))
 }
 
 /// A field read here refused for reading through a value that may be absent

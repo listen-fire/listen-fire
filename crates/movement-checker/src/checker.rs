@@ -999,6 +999,9 @@ impl<'c> Checker<'c> {
                 crate::families::list_for_one::drop_rootless_followers(&mut diagnostics);
                 crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
                 self.push_typed(diagnostics);
+                if let Some(message) = crate::families::values::list_condition_message(expr, ty.as_ref()) {
+                    self.report(crate::codes::LIST_NEVER_ABSENT, message, slot.span);
+                }
                 // Gating on a structured value is always true, never a decision.
                 if let Some(message) = crate::families::values::json_opaque_message(ty.as_ref(), "used as a condition") {
                     self.report(crate::codes::JSON_OPAQUE, message, slot.span);

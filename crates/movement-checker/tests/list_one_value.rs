@@ -64,17 +64,14 @@ fn remedy_for(list: &str) -> String {
 const REMEDY_OF_EITHER: &str = "a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order";
 
 /// What `coalesce`, `??` and a condition with a list on one side are typed
-/// as, before this rule and after it (the typing is unchanged): what their
-/// sides can give, as TypeScript types them. A list is never absent, so
-/// `coalesce(xs, "x")` and `xs ?? "x"` are the list; a list that may be
-/// absent, or a fallback that is a list, gives either; a condition gives
-/// either arm. No diagnostic says `??` on a value that is never absent.
+/// as: what their sides can give, as TypeScript types them. A list that may
+/// be absent, or a fallback that is a list, gives either; a condition gives
+/// either arm. A list that is never absent with a fallback after it is
+/// refused, and answers no type.
 #[test]
 fn a_fallback_or_a_condition_with_a_list_on_one_side_is_typed_as_what_its_sides_give() {
     for l in LISTS {
         for (body, ty) in [
-            (format!("  v = coalesce({l}, \"x\")"), "text[]"),
-            (format!("  v = {l} ?? \"x\""), "text[]"),
             (format!("  v = flag ? {l} : \"x\""), "text | text[]"),
             (format!("  v = flag ? \"x\" : {l}"), "text | text[]"),
             (format!("  v = coalesce(\"x\", {l})"), "text"),
@@ -82,6 +79,11 @@ fn a_fallback_or_a_condition_with_a_list_on_one_side_is_typed_as_what_its_sides_
             (format!("  v = monster-[:Home]->?.Title ?? {l}"), "text | text[]"),
         ] {
             assert_eq!((type_of(&body).as_deref(), codes(&body)), (Some(ty), vec![]), "{body}");
+        }
+        // A list is never absent, so a fallback after it is never taken: it
+        // is refused (tests/list_never_absent.rs) and answers no type.
+        for body in [format!("  v = coalesce({l}, \"x\")"), format!("  v = {l} ?? \"x\"")] {
+            assert_eq!((type_of(&body), codes(&body)), (None, vec!["MOV_LIST_NEVER_ABSENT".to_string()]), "{body}");
         }
     }
     for (body, ty) in [
@@ -106,12 +108,12 @@ fn a_list_written_into_a_field_that_holds_one_value_is_refused() {
             (format!("  write game-[:notes]-> {{ Title: {l} }}"), "'Title' on Note is text, but this expression produces text[]"),
             (format!("  write game-[:notes]-> {{ Title: \"t\", Body: {l} }}"), "'Body' on Note is text | null, but this expression produces text[]"),
             (format!("  write game-[:notes]-> {{ Title: \"t\", Kind ?: {l} }}"), "'Kind' on Note is text, but this expression produces text[]"),
-            (format!("  write game-[:notes]-> {{ Title: coalesce({l}, \"x\") }}"), "'Title' on Note is text, but this expression produces text[]"),
-            (format!("  write game-[:notes]-> {{ Title: {l} ?? \"x\" }}"), "'Title' on Note is text, but this expression produces text[]"),
+            (format!("  write game-[:notes]-> {{ Title: coalesce(monster-[:Home]->?.Title, {l}) }}"), "'Title' on Note is text, but this expression produces text | text[]"),
+            (format!("  write game-[:notes]-> {{ Title: monster-[:Home]->?.Title ?? {l} }}"), "'Title' on Note is text, but this expression produces text | text[]"),
             (format!("  write game-[:notes]-> {{ Title: flag ? {l} : \"x\" }}"), "'Title' on Note is text, but this expression produces text | text[]"),
             (format!("  write deck-[:cards]-> {{ title: {l} }}"), "'title' on 'cards' on a node this run built is text, and this is text[]"),
             (format!("  write deck-[:cards]-> {{ title: \"t\", note: {l} }}"), "'note' on 'cards' on a node this run built is text | null, and this is text[]"),
-            (format!("  write deck-[:cards]-> {{ title: coalesce({l}, \"x\") }}"), "'title' on 'cards' on a node this run built is text, and this is text[]"),
+            (format!("  write deck-[:cards]-> {{ title: coalesce(monster-[:Home]->?.Title, {l}) }}"), "'title' on 'cards' on a node this run built is text, and this is text | text[]"),
         ] {
             let found = errors(&body);
             assert_eq!(found.len(), 1, "{body}: {found:#?}");
@@ -158,7 +160,8 @@ fn a_field_that_holds_a_list_takes_one() {
 /// statement, a condition, a condition's test and a walk's WHERE alike.
 /// Before, `==` and `!=` compared each member without a word and an
 /// ordering was refused with no remedy. A list on both sides, `in`,
-/// `contains` and a test against `null` are as they were.
+/// `contains` are as they were (a test against `null` is refused for its
+/// own reason: tests/list_never_absent.rs).
 #[test]
 fn a_list_compared_with_one_value_is_refused() {
     for l in LISTS {
@@ -167,8 +170,8 @@ fn a_list_compared_with_one_value_is_refused() {
             (format!("  v = \"x\" == {l}"), "Can't compare a text to a text[]", true),
             (format!("  v = {l} != \"x\""), "Can't compare a text[] to a text", true),
             (format!("  v = {l} > \"x\""), "Can't compare a text[] to a text", false),
-            (format!("  v = coalesce({l}, \"x\") == \"x\""), "Can't compare a text[] to a text", true),
-            (format!("  v = ({l} ?? \"x\") == \"x\""), "Can't compare a text[] to a text", true),
+            (format!("  v = coalesce(monster-[:Home]->?.Title, {l}) == \"x\""), "Can't compare a text | text[] to a text", false),
+            (format!("  v = (monster-[:Home]->?.Title ?? {l}) == \"x\""), "Can't compare a text | text[] to a text", false),
             (format!("  v = (flag ? {l} : \"x\") == \"x\""), "Can't compare a text | text[] to a text", false),
             (format!("  if ({l} == \"x\") {{\n    w = 1\n  }}"), "Can't compare a text[] to a text", true),
             (format!("  v = {l} == \"x\" ? 1 : 2"), "Can't compare a text[] to a text", true),
@@ -190,7 +193,6 @@ fn a_list_compared_with_one_value_is_refused() {
         );
         for body in [
             format!("  v = {l} == {l}"),
-            format!("  v = {l} == null"),
             format!("  v = only(game-[n:notes WHERE n.Title IN {l}]->)"),
             format!("  v = only(game-[n:notes WHERE n.Tags == {l}]->)"),
         ] {
@@ -216,7 +218,8 @@ fn each_place_says_it_once() {
         ("  write game-[:notes]-> { Title: ys == \"a\" ? ys : \"b\" }", vec!["MOV_COMPARE_TYPE_MISMATCH", "MOV_WRITE_FIELD_TYPE"]),
         ("  write game-[:notes]-> { Title: \"t\", Size: Text.lower(ys) }", vec!["MOV_BUILTIN_ARG_TYPE", "MOV_WRITE_FIELD_TYPE"]),
         ("  u = ys == \"a\"\n  v = u ? 1 : 2", vec!["MOV_COMPARE_TYPE_MISMATCH"]),
-        ("  u = coalesce(ys, \"x\")\n  write game-[:notes]-> { Title: u }", vec!["MOV_WRITE_FIELD_TYPE"]),
+        // The fallback is the fault; the field it is written into is not refused again.
+        ("  u = coalesce(ys, \"x\")\n  write game-[:notes]-> { Title: u }", vec!["MOV_LIST_NEVER_ABSENT"]),
     ] {
         assert_eq!(codes(body), drawn, "{body}");
     }
@@ -322,7 +325,6 @@ fn a_list_compared_with_one_of_its_members_is_told_to_ask_whether_it_holds_it() 
         ("  v = \"x\" == ys", "\"x\" == ys", "List.includes(ys, \"x\")", "Can't compare a text to a text[]"),
         ("  v = \"x\" != ys", "\"x\" != ys", "!List.includes(ys, \"x\")", "Can't compare a text to a text[]"),
         ("  v = monster-[:Lair]->.Title == \"x\"", "monster-[:Lair]->.Title == \"x\"", "List.includes(monster-[:Lair]->.Title, \"x\")", "Can't compare a text[] to a text"),
-        ("  v = coalesce(ys, \"x\") == \"x\"", "coalesce(ys, \"x\") == \"x\"", "List.includes(coalesce(ys, \"x\"), \"x\")", "Can't compare a text[] to a text"),
         ("  v = [\"a\", \"b\"] == \"a\"", "[\"a\", \"b\"] == \"a\"", "List.includes([\"a\", \"b\"], \"a\")", "Can't compare a text[] to a text"),
         ("  v = ys == monster-[:Home]->?.Title", "ys == monster-[:Home]->?.Title", "List.includes(ys, monster-[:Home]->?.Title)", "Can't compare a text[] to a text | null"),
         ("  v = only(game-[n:notes WHERE n.Cats == \"Lead\"]->)", "n.Cats == \"Lead\"", "\"Lead\" IN n.Cats", "Can't compare a (\"Lead\" | \"Cold\")[] to a text"),
@@ -444,7 +446,6 @@ fn an_empty_list_is_a_list_of_nothing() {
         "  v = map([], (x) => x ? 1 : 2)",
         "  v = map([], (x) => x > 1)",
         "  e = []\n  v = [\"a\", ...e]",
-        "  e = []\n  v = e ?? ys",
         "  e = []\n  v = flag ? e : ys",
         "  e = []\n  v = e == e",
         "  v = only(game-[n:notes WHERE n.Tags == []]->)",
@@ -637,7 +638,7 @@ fn a_field_that_holds_one_record_takes_no_list() {
         assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner: {value} }}")), Vec::<String>::new(), "{value}");
         assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner ?: {value} }}")), Vec::<String>::new(), "{value}");
     }
-    for value in ["ys", "[]", "[\"a\"]", "coalesce(ys, \"x\")", "flag ? ys : \"x\"", "monster-[:Lair]->.Title", "Text.split(\"a\", \",\")"] {
+    for value in ["ys", "[]", "[\"a\"]", "coalesce(monster-[:Home]->?.Title, ys)", "flag ? ys : \"x\"", "monster-[:Lair]->.Title", "Text.split(\"a\", \",\")"] {
         for op in [":", "?:"] {
             assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner {op} {value} }}")), ["MOV_WRITE_FIELD_TYPE"], "{op} {value}");
         }

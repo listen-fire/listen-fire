@@ -57,8 +57,9 @@ fn what_the_checker_types_each_form_of_a_walk_read_as() {
         ("  names = monster-[:Lair]->.Title\n", "names", list),
         ("  lair = monster-[:Lair]->\n", "lair", Some("Note[]")),
         ("  lair = monster-[:Lair]->\n", "lair.Title", list),
-        ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")", list),
-        ("", "monster-[:Lair]->.Title ?? \"x\"", list),
+        // A fallback after a list is never taken: refused, and typed as nothing.
+        ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")", None),
+        ("", "monster-[:Lair]->.Title ?? \"x\"", None),
         ("", "flag ? monster-[:Lair]->.Title : \"-\"", Some("text | text[]")),
         ("", "only(monster-[:Lair]->)?.Title", maybe),
         ("  lair = monster-[:Lair]->\n", "only(lair)?.Title", maybe),
@@ -118,8 +119,8 @@ fn a_field_read_off_a_name_bound_to_a_walk_is_refused_as_the_walk_read_is() {
 #[test]
 fn outside_a_text_part_the_read_off_the_name_is_a_list() {
     assert_eq!(said("  lair = monster-[:Lair]->\n  v = Text.lower(lair.Title)").iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE"]);
-    // A fallback over it is the list too, and refused in text.
-    assert_eq!(said("  lair = monster-[:Lair]->\n  v = \"${coalesce(lair.Title, \"unknown\")}\"").iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_TEXT_PART_LIST"]);
+    // A fallback after it is never taken: the fault, said once, not again in the text.
+    assert_eq!(said("  lair = monster-[:Lair]->\n  v = \"${coalesce(lair.Title, \"unknown\")}\"").iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_LIST_NEVER_ABSENT"]);
     for (body, drawn) in [
         ("  lair = monster-[:Lair]->\n  v = lair.Title == \"x\"", "MOV_COMPARE_TYPE_MISMATCH"),
         ("  lair = monster-[:Lair]->\n  v = write game-[:notes]-> { Title: lair.Title }", "MOV_WRITE_FIELD_TYPE"),

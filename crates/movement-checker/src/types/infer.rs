@@ -918,7 +918,8 @@ impl<'a> Typing<'a> {
                     }
                     if let Some(filter) = &edge.expression_filter {
                         let outer = self.hop_where.replace(HopWhere { alias: edge.alias.clone() });
-                        self.infer_at(filter, next.as_ref());
+                        let condition = self.infer_at(filter, next.as_ref());
+                        crate::families::values::refuse_list_condition(self, filter, condition.as_ref());
                         self.hop_where = outer;
                     }
                     if let Some(order_by) = edge.cardinality.as_ref().and_then(|c| c.order_by.as_deref()) {
@@ -1422,7 +1423,8 @@ impl<'a> Typing<'a> {
                     }
                 }
                 if let Some(where_) = where_ {
-                    self.infer_at(where_, destination.as_ref());
+                    let condition = self.infer_at(where_, destination.as_ref());
+                    crate::families::values::refuse_list_condition(self, where_, condition.as_ref());
                 }
                 (Some(Ty::Boolean), Vec::new())
             }
@@ -1553,6 +1555,11 @@ impl<'a> Typing<'a> {
                 crate::families::values::observe_call(self, fn_, args);
                 crate::families::extraction::observe_function(self, fn_);
                 if crate::families::calls::check_call_operands(self, expr, fn_, args, &types) {
+                    return (None, types);
+                }
+                // A fallback that is refused answers no type: what is made of
+                // the list it never replaces is not a second fault.
+                if fn_ == "coalesce" && crate::families::values::refuse_dead_fallback(self, args, &types) {
                     return (None, types);
                 }
                 let ty = if fn_ == "coalesce" {
