@@ -102,7 +102,7 @@ For each such module, in this order:
 
 ## What the program checks
 
-The program makes the checks above, and none other for the list. It does not read the module's source, and it does not know whether an entry's hosts are right: people review that when an entry is added or changed. It does not sign anything.
+The program makes the checks above, and none other for the list. It does not read the module's source, and it does not know whether an entry's hosts are right: people review that when an entry is added, or when its hosts or its address change. A later version that keeps both is listed without anyone reading its source. It does not sign anything.
 
 Three checks of a registry's answer hold for every module, listed or not, and are in [module-lock.md](module-lock.md): the entry fetched by a digest hashes to that digest, the file hashes to the checksum the entry names, and `install`, `check` and `run` refuse a file that does not hash to the lock's checksum. The list adds one: the entry the registry serves for a version is the entry the list recorded. So an author cannot replace a version that was released, and cannot change the hosts of one.
 
@@ -124,7 +124,7 @@ Each code is stable. The text is the program's own. The codes below are every on
 | `MODULE_ADDED_BY_NAME` | `add <address>` of a module whose lock entry has `listed: true` from that address. |
 | `MODULE_SOURCE_DIFFERS` | `add <name>` when the project already holds that name from another address, and `update` when the entry names another address than the lock's source. |
 
-Other codes can stop the same commands, and the list does not own them. The module's own entry and file, its kind and its protocol are in [module-lock.md](module-lock.md#how-a-host-verifies-with-no-network) (`MODULE_ENTRY_UNREADABLE`, `MODULE_KIND_NOT_INSTALLABLE`, `MODULE_PROTOCOL_UNSPOKEN`), and a name another module has is there too (`MODULE_NAME_TAKEN`). Reaching a registry raises the `REGISTRY_` codes, such as `REGISTRY_NOT_FOUND` and `REGISTRY_CHECKSUM_MISMATCH`. All of these are the same for a module added by address.
+Other codes can stop the same commands, and the list does not own them. The module's own entry and file, its kind and its protocol are in [module-lock.md](module-lock.md#how-a-host-verifies-with-no-network) (`MODULE_ENTRY_UNREADABLE`, `MODULE_KIND_NOT_INSTALLABLE`, `MODULE_PROTOCOL_UNSPOKEN`), a name another module has is there too (`MODULE_NAME_TAKEN`), and `add` raises `MODULE_TWO_SOURCES` when a settings file under `externals/` also names the module. Reaching a registry raises the `REGISTRY_` codes, such as `REGISTRY_NOT_FOUND` and `REGISTRY_CHECKSUM_MISMATCH`. All of these are the same for a module added by address.
 
 ## Changes
 

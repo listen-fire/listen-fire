@@ -286,13 +286,19 @@ You list the module with a pull request that adds one file, `list/@acme/weather.
 
 Write the file exactly as above: two spaces of indent, and the fields in this order. If a file is laid out differently, the check prints the text it expected.
 
-A check runs on the pull request, on the list's own machine. For each file the pull request touches, it:
+A check runs on every pull request, in the list's repository. It reads only `list/`, so a pull request that changes any other file fails. A pull request touches at most 10 entries, and an entry is at most 64 KiB.
+
+For each file under `list/` that the pull request touches, the check:
 
 - reads the file on its own: its path, its fields, and how it is written;
-- compares it with the file before the pull request, and refuses a pull request that removes a version, changes a checksum already listed, or changes the name;
+- compares it with the file on `main`, and with every earlier copy of it there;
+- refuses a removed or changed version, a changed name, a deleted entry, and a version or a module that a maintainer removed earlier;
+- refuses an `address` that is not a registry's domain name, such as one on the checking machine or an IP address;
 - serves the pull request's list, and for each version you add, runs `listen-fire add @acme/weather@<version> --yes` in a new project. So the refusals a person would see are the ones that fail it: the module reaches a host the file does not list, or the registry's checksum is not the one you wrote.
 
-The check does not fail a changed address, hosts or `source`. It prints each for a reviewer to read, and adds every listed version again from the new address or against the new hosts. Its last line is `== only new versions; the program accepted each one` when the pull request only adds versions, and nothing else changed.
+The check does not fail a changed address, hosts or `source`. It prints each for a reviewer to read, and adds every listed version again from the new address or against the new hosts.
+
+The check's summary starts with one of two sentences. A new module gets `A maintainer reads every line below.`, and a reviewer reads it. A later release that keeps the hosts, the address and the source gets `Only new versions, and listen-fire accepted each one.`
 
 Then reviewers read your source and the file. They look at four things:
 
