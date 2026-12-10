@@ -35,8 +35,8 @@ use crate::families::names::spell_name;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::slots::{expression_of_slot, is_bare_ident};
 use crate::types::field::{
-    HeldHandle, HeldWalk, Ty, closure_not_data_message, spell_type, field_assignable, field_type_compatible, handle_within,
-    holds_records, is_list, is_maybe_absent, may_be_closure, spell_held_steps, strip_absent,
+    HeldHandle, HeldWalk, Ty, closure_not_data_message, spell_type, field_assignable, field_kinds_compatible, field_type_compatible, handle_within,
+    holds_records, is_list, is_maybe_absent, may_be_closure, may_be_list, spell_held_steps, strip_absent, takes_a_list, unbranded,
 };
 use crate::types::position::{HandlePosition, InstanceRef, Position, describe_position, display_name_of, position_schema_of_ref};
 use crate::types::scope_env::SymbolTypes;
@@ -370,7 +370,7 @@ impl Checker<'_> {
                 target_type.as_ref(),
                 value_type.as_ref(),
                 (&field.value, scope),
-                FieldFit { relationship, declared: declared_target, held: held.as_ref() },
+                FieldFit { relationship, declared: declared_target, held: held.as_ref(), fill: field.semantics == Some(FieldWriteMode::Fill), append: matches!(field.semantics, Some(FieldWriteMode::Append | FieldWriteMode::AppendMissing)) },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));
         }
@@ -1306,6 +1306,10 @@ impl Checker<'_> {
                 return;
             }
             let said = format!("'{field_name}' on {subject} is {}, and this is {}", spell_type(target), spell_type(value));
+            if let Some(refused) = list_in_field(&said, target, value, written.0, fit, &|member| field_assignable(member, target)) {
+                self.push(refused);
+                return;
+            }
             if let Some(refused) = self.value_itself_refusal(written.0, written.1, &|ty| field_assignable(ty, target), (codes::WRITE_FIELD_TYPE, &said)) {
                 self.push(refused);
                 return;
@@ -1317,7 +1321,8 @@ impl Checker<'_> {
             );
             return;
         }
-        if field_type_compatible(value, target) {
+        let compatible = |value: &Ty| if fit.append { field_kinds_compatible(value, target) } else { field_type_compatible(value, target) };
+        if compatible(value) {
             return;
         }
         if is_record {
@@ -1326,7 +1331,13 @@ impl Checker<'_> {
             return;
         }
         let said = format!("'{field_name}' on {subject} is {}, but this expression produces {}", spell_type(target), spell_type(value));
-        if let Some(refused) = self.value_itself_refusal(written.0, written.1, &|ty| field_type_compatible(ty, target), (codes::WRITE_FIELD_TYPE, &said)) {
+        if !fit.append
+            && let Some(refused) = list_in_field(&said, target, value, written.0, fit, &|member| field_type_compatible(member, target))
+        {
+            self.push(refused);
+            return;
+        }
+        if let Some(refused) = self.value_itself_refusal(written.0, written.1, &compatible, (codes::WRITE_FIELD_TYPE, &said)) {
             self.push(refused);
             return;
         }
@@ -1413,7 +1424,7 @@ impl Checker<'_> {
                 target_type.as_ref(),
                 value_type.as_ref(),
                 (&field.value, scope),
-                FieldFit { relationship: false, declared: false, held: held.as_ref() },
+                FieldFit { relationship: false, declared: false, held: held.as_ref(), fill: false, append: false },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));
         }
@@ -1476,11 +1487,37 @@ struct Selected {
     variant: Option<WritableRootSchema>,
 }
 
+/// A list written into a field that holds one value: the field's mismatch,
+/// `said`, with families::list_for_one's remedy, and its fix where the one
+/// member read `fits` the field and the field takes the absent value the
+/// read may be. `None` where the value is no list, or the field takes one.
+fn list_in_field(said: &str, target: &Ty, value: &Ty, slot: &movement_parser::ast::ExprSlot, fit: FieldFit, fits: &dyn Fn(&Ty) -> bool) -> Option<Diagnostic> {
+    if !may_be_list(value) || takes_a_list(target) {
+        return None;
+    }
+    let joins = matches!(strip_absent(&unbranded(target)), Ty::Text);
+    let mut diagnostic = Diagnostic::error(codes::WRITE_FIELD_TYPE, format!("{said}: {}", crate::families::list_for_one::remedy(joins)), slot.span);
+    if (fit.fill || is_maybe_absent(Some(target)))
+        && crate::families::list_for_one::member_read(value, fits)
+        && let Ok(written) = expression_of_slot(slot)
+    {
+        crate::families::list_for_one::mark(&mut diagnostic, &written);
+        crate::families::list_for_one::place_fixes(slot, std::slice::from_mut(&mut diagnostic));
+    }
+    Some(diagnostic)
+}
+
 #[derive(Clone, Copy)]
 struct FieldFit<'h> {
     relationship: bool,
     declared: bool,
     held: Option<&'h HeldHandle>,
+    /// Written set-if-empty (`?:`), so a value that may be absent fits.
+    fill: bool,
+    /// Appended (`+:`, `+?:`): judged by what its members are
+    /// (`field_kinds_compatible`), as the append rule refuses a field that
+    /// holds one value (MOV_WRITE_APPEND_NOT_MULTI).
+    append: bool,
 }
 
 /// `recordOfName` over what a symbol is typed as.

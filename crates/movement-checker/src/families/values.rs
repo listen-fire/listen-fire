@@ -39,7 +39,7 @@ use crate::families::calls::is_nested_call_name;
 use crate::diagnostic::Severity;
 use crate::types::field::{
     BaseKind, CollectionOrder, Ty, base_kinds, collection_element_of, collection_order_of, comparison_category, spell_type,
-    field_type_equals, is_maybe_absent, is_record, may_be_closure, closure_not_data_message, members_comparable, strip_absent,
+    field_type_equals, is_maybe_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
     union_members, unwrap_list, ComparisonCategory,
 };
 use crate::types::infer::Typing;
@@ -269,12 +269,6 @@ pub fn refused_in_text(ty: Option<&Ty>) -> bool {
     refused_as_value(ty) || ty.is_some_and(|ty| base_kinds(ty).contains(&BaseKind::File))
 }
 
-/// Whether a value of type `ty` is, or may be, a list: a list, a tuple, or a
-/// union with either among its arms. A part of a text that may be one is
-/// refused (families::typed_spelling, MOV_TEXT_PART_LIST).
-pub fn may_be_list(ty: &Ty) -> bool {
-    crate::types::field::union_members(ty).iter().any(|arm| matches!(strip_absent(arm), Ty::List { .. } | Ty::Tuple { .. }))
-}
 
 /// `requireTransparent`: a value an operation reads must be one it can read —
 /// not a closure, not a structured value nothing describes, not a
@@ -512,6 +506,9 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
         check_null_comparison(typing, op, left, right, l, r);
         return;
     }
+    if refuse_list_compared(typing, op, (left, l), (right, r)) {
+        return;
+    }
     match compare_rule(op) {
         CompareRule::None => {}
         CompareRule::Duration => {
@@ -546,6 +543,37 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
     }
     check_owned_literal_operand(typing, left, r);
     check_owned_literal_operand(typing, right, l);
+}
+
+/// A list compared with one value (`==`, `!=`, an ordering): refused by the
+/// mismatch rule, with families::list_for_one's remedy, and its fix where
+/// the one member read compares (never in an ordering, which refuses the
+/// absent value the read may be). A list on both sides is the rules' below,
+/// and so is a side they refuse for what it is: a record, a JSON value.
+/// True when it was refused.
+fn refuse_list_compared(typing: &mut Typing, op: FilterOperator, (left, l): (&Expression, Option<&Ty>), (right, r): (&Expression, Option<&Ty>)) -> bool {
+    let ordered = match op {
+        FilterOperator::Eq | FilterOperator::Neq => false,
+        FilterOperator::Gt | FilterOperator::Gte | FilterOperator::Lt | FilterOperator::Lte => true,
+        FilterOperator::In | FilterOperator::Contains | FilterOperator::Within | FilterOperator::Exists => return false,
+    };
+    let (Some(l), Some(r)) = (l, r) else { return false };
+    let (list, written, one) = match (may_be_list(l), may_be_list(r)) {
+        (true, false) => (l, left, r),
+        (false, true) => (r, right, l),
+        _ => return false,
+    };
+    if is_record(Some(one)) || base_kinds(one).iter().any(|k| matches!(k, BaseKind::Json | BaseKind::Record)) {
+        return false;
+    }
+    let joins = matches!(strip_absent(one), Ty::Text);
+    let message = format!("Can't compare a {} to a {}: {}", spell_type(l), spell_type(r), crate::families::list_for_one::remedy(joins));
+    let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::COMPARE_TYPE_MISMATCH, message, typing.span);
+    if !ordered && crate::families::list_for_one::member_read(list, &|member| members_comparable(member, strip_absent(one))) {
+        crate::families::list_for_one::mark(&mut diagnostic, written);
+    }
+    typing.diagnostics.push(diagnostic);
+    true
 }
 
 /// A text literal compared with an owned scalar, alone or in a list written

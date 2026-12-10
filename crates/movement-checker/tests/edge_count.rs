@@ -91,27 +91,26 @@ fn what_only_of_a_walk_is_and_draws_in_each_form() {
 /// What a field read off a walk over an edge that holds many draws in each
 /// place one value is taken, now that it is typed as the list it is. Before,
 /// it was typed as one text and drew nothing but in text
-/// (MOV_TEXT_PART_LIST). A text function now refuses it as a list; a
-/// comparison, a field write, `coalesce`, `??`, a condition's arm and a WHERE
-/// of another walk take a list of text where one text is wanted without a
-/// word, as they take any list of text (the last three rows): that is the
-/// checker's, not the walk's, and no rule is built for it here.
+/// (MOV_TEXT_PART_LIST). A text function refuses it as a list, and so do a
+/// comparison, a field write and a WHERE of another walk, as they refuse any
+/// list (the last three rows; tests/list_one_value.rs). `coalesce`, `??` and
+/// a condition's arm are not refused themselves: they are typed as the list.
 #[test]
 fn a_walk_read_over_many_in_each_place_one_value_is_taken() {
     let r = "monster-[:Lair]->.Title";
     let ys = "  ys = Text.split(\"a,b\", \",\")\n";
     for (body, drawn) in [
-        (format!("  v = {r} == \"x\""), vec![]),
-        (format!("  write game-[:notes]-> {{ Title: {r} }}"), vec![]),
-        (format!("  write game-[:notes]-> {{ Title: \"t\", Body: {r} }}"), vec![]),
+        (format!("  v = {r} == \"x\""), vec!["MOV_COMPARE_TYPE_MISMATCH"]),
+        (format!("  write game-[:notes]-> {{ Title: {r} }}"), vec!["MOV_WRITE_FIELD_TYPE"]),
+        (format!("  write game-[:notes]-> {{ Title: \"t\", Body: {r} }}"), vec!["MOV_WRITE_FIELD_TYPE"]),
         (format!("  v = coalesce({r}, \"x\")"), vec![]),
         (format!("  v = {r} ?? \"x\""), vec![]),
         (format!("  v = flag ? {r} : \"x\""), vec![]),
         (format!("  v = Text.lower({r})"), vec!["MOV_BUILTIN_ARG_TYPE"]),
-        (format!("  v = only(game-[n:notes WHERE n.Title == {r}]->)"), vec![]),
+        (format!("  v = only(game-[n:notes WHERE n.Title == {r}]->)"), vec!["MOV_COMPARE_TYPE_MISMATCH"]),
         (format!("  v = \"${{{r}}}\""), vec!["MOV_TEXT_PART_LIST"]),
-        (format!("{ys}  v = ys == \"x\""), vec![]),
-        (format!("{ys}  write game-[:notes]-> {{ Title: ys }}"), vec![]),
+        (format!("{ys}  v = ys == \"x\""), vec!["MOV_COMPARE_TYPE_MISMATCH"]),
+        (format!("{ys}  write game-[:notes]-> {{ Title: ys }}"), vec!["MOV_WRITE_FIELD_TYPE"]),
         (format!("{ys}  v = coalesce(ys, \"x\")"), vec![]),
     ] {
         assert_eq!(codes(&body), drawn.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "{body}");
@@ -169,9 +168,9 @@ fn a_walk_is_typed_by_the_count_its_edges_hold() {
             assert_eq!(typed(&body), (ty.map(str::to_string), drawn.iter().map(|c| c.to_string()).collect()), "{body}");
         }
     }
-    // Into a required field: a list of text where one is wanted is taken
-    // (as any list of text is: a_walk_read_over_many_in_each_place_one_value_is_taken).
-    for (edge, drawn) in [("Lair", vec![]), ("Home", vec!["MOV_ABSENT_REQUIRED", "MOV_ABSENT_REQUIRED"]), ("Den", vec![])] {
+    // Into a required field: a list where one value is wanted is refused
+    // (as any list is: a_walk_read_over_many_in_each_place_one_value_is_taken).
+    for (edge, drawn) in [("Lair", vec!["MOV_WRITE_FIELD_TYPE"]), ("Home", vec!["MOV_ABSENT_REQUIRED", "MOV_ABSENT_REQUIRED"]), ("Den", vec![])] {
         assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: monster-[:{edge}]->.Title }}")), drawn, "{edge}");
     }
     // Three hops of exactly one; one that may hold none at the end.

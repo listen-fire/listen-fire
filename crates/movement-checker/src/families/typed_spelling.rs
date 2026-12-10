@@ -48,7 +48,7 @@ pub enum ValueKind {
     /// member is, or may be, a list, nor what the text rule refuses.
     Joined { members: Members, may_be_absent: bool, in_no_order: bool, each_interpolated: bool },
     /// A part of a text that may be a list, and may be another value (a
-    /// union with a list arm, `values::may_be_list`), as a message spells
+    /// union with a list arm, `field::may_be_list`), as a message spells
     /// its type.
     MayBeList(String),
 }
@@ -939,17 +939,9 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
             // holding one, may be read off the one record it holds.
             // The fix is that read, two insertions around the walk; never
             // unasked, as it fails the run where the walk lands on more.
-            let only = movement_parser::surface::table::spell("ONLY");
-            let around = |walk: &MExpr, close: &str, field: &str| {
-                quotable(walk, src).map(|written| {
-                    let at = walk.at();
-                    let fix = TypedFix { at: At { start: at.start, end: at.start }, text: format!("{only}("), also: vec![movement_parser::surface::Edit { at: At { start: at.end, end: at.end }, text: close.to_string() }], safe: false };
-                    (format!("{only}({written}{close}{field}"), fix)
-                })
-            };
             let one = match part.list {
-                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => around(object, ")?", &src.text(object.at().end, part.list.at().end)),
-                MExpr::Name { .. } => around(part.list, ")", ""),
+                MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => read_off_its_one_record(object, ")?", &src.text(object.at().end, part.list.at().end), src),
+                MExpr::Name { .. } => read_off_its_one_record(part.list, ")", "", src),
                 _ => None,
             };
             let (one, fix) = match one {
@@ -1004,6 +996,21 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
         TypedFix { at: edits[0].0, text: before.clone(), also: vec![movement_parser::surface::Edit { at: edits[1].0, text: after.clone() }], safe }
     });
     refuse(message, fix)
+}
+
+/// `walk` read off the one record it holds: `only(` before it and `close`
+/// after it, then `field` as written after it (`only(m-[:Lair]->)?.Title`).
+/// The read as printed, and its fix: two insertions, never unasked, as it
+/// fails the run where the walk lands on more. A text part's
+/// (`list_part`) and a list where one value is taken's
+/// (families::list_for_one).
+pub(crate) fn read_off_its_one_record(walk: &MExpr, close: &str, field: &str, src: &Utf16) -> Option<(String, TypedFix)> {
+    let only = movement_parser::surface::table::spell("ONLY");
+    quotable(walk, src).map(|written| {
+        let at = walk.at();
+        let fix = TypedFix { at: At { start: at.start, end: at.start }, text: format!("{only}("), also: vec![movement_parser::surface::Edit { at: At { start: at.end, end: at.end }, text: close.to_string() }], safe: false };
+        (format!("{only}({written}{close}{field}"), fix)
+    })
 }
 
 /// What a fix inside walk brackets says where it stops the WHERE being
@@ -1710,7 +1717,7 @@ impl Checker<'_> {
                 let members = || crate::families::members::members_of(&lowered, ty.as_ref()).map(ValueKind::List);
                 let joined = |members: crate::families::members::Members| {
                     let member = ty.as_ref().and_then(crate::types::field::collection_element_of);
-                    let each_interpolated = member.as_ref().is_none_or(|m| !crate::families::values::refused_in_text(Some(m)) && !crate::families::values::may_be_list(m));
+                    let each_interpolated = member.as_ref().is_none_or(|m| !crate::families::values::refused_in_text(Some(m)) && !crate::types::field::may_be_list(m));
                     let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref());
                     let in_no_order = crate::types::field::collection_order_of(ty.as_ref()) == crate::types::field::CollectionOrder::Unordered;
                     ValueKind::Joined { members, may_be_absent, in_no_order, each_interpolated }
@@ -1724,7 +1731,7 @@ impl Checker<'_> {
                     Reading::Part if crate::families::values::refused_in_text(ty.as_ref()) => None,
                     Reading::Part if crate::families::members::is_list_value(&lowered, ty.as_ref()) => members_of().map(joined),
                     Reading::Part => match ty.as_ref() {
-                        Some(ty) if crate::families::values::may_be_list(ty) => Some(ValueKind::MayBeList(crate::types::field::spell_type(strip_absent(ty)))),
+                        Some(ty) if crate::types::field::may_be_list(ty) => Some(ValueKind::MayBeList(crate::types::field::spell_type(strip_absent(ty)))),
                         _ => Some(ValueKind::One(crate::families::members::one_value(&lowered, ty.as_ref()))),
                     },
                     Reading::JoinedMembers => {

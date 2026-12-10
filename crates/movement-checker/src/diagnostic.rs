@@ -57,6 +57,10 @@ pub struct Diagnostic {
     /// lowered, until the slot it was raised in places its fix.
     #[serde(skip)]
     pub value_itself: Option<movement_parser::lowering::expression::Expression>,
+    /// A list refused where one value is taken (`families::list_for_one`),
+    /// as lowered, until the slot it was raised in places its fix.
+    #[serde(skip)]
+    pub list_read: Option<movement_parser::lowering::expression::Expression>,
 }
 
 /// What `MOV_ABSENT_REQUIRED` refused a read through: the binding its root
@@ -71,7 +75,7 @@ pub struct AbsentRead {
 
 impl Diagnostic {
     pub fn error(code: &str, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None }
+        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None, list_read: None }
     }
 
     pub fn is_error(&self) -> bool {

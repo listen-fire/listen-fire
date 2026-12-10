@@ -1514,8 +1514,38 @@ fn equals_node(left: &Ty, right: &Ty, known: &mut HashMap<(NodeKey, NodeKey), bo
     }
 }
 
+/// Whether a value of type `ty` is, or may be, a list: a list, a tuple, or a
+/// union with either among its arms. A JSON value is not one, nor is a value
+/// the checker could not type. Each place that takes one value refuses such a
+/// value by this, whatever wrote it: a text part (MOV_TEXT_PART_LIST), a
+/// field that holds one value (MOV_WRITE_FIELD_TYPE), a comparison with one
+/// value (MOV_COMPARE_TYPE_MISMATCH); families::list_for_one says the remedy.
+pub fn may_be_list(ty: &Ty) -> bool {
+    union_members(ty).iter().any(|arm| matches!(strip_absent(&unbranded(arm)), Ty::List { .. } | Ty::Tuple { .. }))
+}
+
+/// Whether a field of type `target` takes a list: one declared to hold a
+/// list (or that may), or one that holds any data.
+pub fn takes_a_list(target: &Ty) -> bool {
+    may_be_list(target) || matches!(strip_absent(target), Ty::Json)
+}
+
 /// `fieldTypeCompatible`: whether a value may be written into a field of `target`.
 pub fn field_type_compatible(value: &Ty, target: &Ty) -> bool {
+    if handle_refused_by(Some(value), Some(target)).is_some() {
+        return false;
+    }
+    // What a value's base kinds are reads through a list, so the list is
+    // asked first: a field that holds one value takes no list.
+    if may_be_list(value) && !takes_a_list(target) {
+        return false;
+    }
+    field_kinds_compatible(value, target)
+}
+
+/// Whether a value fits a field by its base kinds alone, a list read through
+/// to its members: what an append (`+:`) is judged by.
+pub fn field_kinds_compatible(value: &Ty, target: &Ty) -> bool {
     if handle_refused_by(Some(value), Some(target)).is_some() {
         return false;
     }

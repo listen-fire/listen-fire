@@ -579,6 +579,7 @@ pub fn head_fixes(head: &PathHead, diagnostics: &mut [crate::diagnostic::Diagnos
     let slot = movement_parser::ast::ExprSlot::plain(format!("x{}", head.hops_raw), movement_parser::ast::Span { start, end: head.span.end });
     absent_read_fixes(&slot, diagnostics);
     crate::families::value_itself::place_fixes(&slot, diagnostics);
+    crate::families::list_for_one::place_fixes(&slot, diagnostics);
 }
 
 /// `MOV_WALK_OFF_HELD_RECORD`: a walk off what a `record` field holds. It

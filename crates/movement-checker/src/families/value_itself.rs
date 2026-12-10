@@ -78,7 +78,7 @@ const APPLIES: &str = ", so `listen-fire upgrade --all` applies it";
 
 /// A call as lowered inside walk brackets reads a name as the edge's
 /// property, outside them as a property; the two are the one call.
-fn plain(e: &Expression) -> serde_json::Value {
+pub(crate) fn plain(e: &Expression) -> serde_json::Value {
     fn rename(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::Object(map) => {

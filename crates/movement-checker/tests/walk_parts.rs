@@ -113,20 +113,20 @@ fn a_field_read_off_a_name_bound_to_a_walk_is_refused_as_the_walk_read_is() {
 
 /// Outside a text part the read off the name is the list it is
 /// (`what_the_checker_types_each_form_of_a_walk_read_as`): a text function
-/// refuses it (it checked clean before); a comparison and a field written
-/// take it, as they take any list of text (edge_count.rs).
+/// refuses it (it checked clean before), and so do a comparison and a field
+/// written, as they refuse any list (list_one_value.rs).
 #[test]
 fn outside_a_text_part_the_read_off_the_name_is_a_list() {
     assert_eq!(said("  lair = monster-[:Lair]->\n  v = Text.lower(lair.Title)").iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE"]);
     // A fallback over it is the list too, and refused in text.
     assert_eq!(said("  lair = monster-[:Lair]->\n  v = \"${coalesce(lair.Title, \"unknown\")}\"").iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_TEXT_PART_LIST"]);
-    for body in [
-        "  lair = monster-[:Lair]->\n  v = lair.Title == \"x\"",
-        "  lair = monster-[:Lair]->\n  v = write game-[:notes]-> { Title: lair.Title }",
-        "  lair = monster-[:Lair]->\n  v = \"${only(lair)?.Title}\"",
+    for (body, drawn) in [
+        ("  lair = monster-[:Lair]->\n  v = lair.Title == \"x\"", "MOV_COMPARE_TYPE_MISMATCH"),
+        ("  lair = monster-[:Lair]->\n  v = write game-[:notes]-> { Title: lair.Title }", "MOV_WRITE_FIELD_TYPE"),
     ] {
-        assert_eq!(said(body), vec![], "{body}");
+        assert_eq!(said(body).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), [drawn], "{body}");
     }
+    assert_eq!(said("  lair = monster-[:Lair]->\n  v = \"${only(lair)?.Title}\""), vec![]);
     // A function of a list reads it as the list it is, as it reads the walk
     // read in place: `Text.sort` of it was refused ("this is text").
     assert_eq!(said("  lair = monster-[:Lair]->\n  v = Text.sort(lair.Title)"), vec![]);
