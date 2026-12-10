@@ -120,11 +120,11 @@ A line per distinct value with its count (group by a key, count per group, disti
 \`\`\`
 authors = gh-[r:Repositories WHERE r.Name == "api"]->-[i:Issues WHERE i.State == "open"]-> { return i.Author }
 by      = List.groupBy(authors, (a) => a)
-lines   = map(sort(Dict.keys(by)), (a) => "\${a}: \${count(by[a])}")
+lines   = map(Text.sort(Dict.keys(by)), (a) => "\${a}: \${count(by[a])}")
 \`\`\`
 
 - \`Dict.keys(by)\` is each author once, in no order, as a walk answers its records. The \`sort\` is what puts the lines in order for \`Text.join\`; \`first\`, \`Text.join\` and \`reduce\` are refused on it unsorted.
-- \`by[a]\` may be absent, as any lookup by a computed key is; \`count\` of nothing is \`0\`. \`Dict.entries(by)\` hands each key with its group instead: \`map(sort(Dict.entries(by), (e) => e.key), (e) => "\${e.key}: \${count(e.value)}")\`.
+- \`by[a]\` may be absent, as any lookup by a computed key is; \`count\` of nothing is \`0\`. \`Dict.entries(by)\` hands each key with its group instead: \`map(Text.sort(Dict.entries(by), (e) => e.key), (e) => "\${e.key}: \${count(e.value)}")\`.
 - A key that may be missing takes a fallback, or the checker refuses it (the run would fail on it): \`List.groupBy(open, (t) => t.Assignee ?? "Unassigned")\`.
 - The distinct values alone are \`List.distinct(authors)\`, kept in the order they first appear.
 - When the keys are a type's values, *sections-from-a-type* walks them instead, so a key nothing matched still gets its line.
@@ -306,7 +306,7 @@ chat = connect \`@lf/slack\` using team_workspace
 function \`Open Issues By Author\`(t: <cron-[:Ticks]->>) {
   authors = gh-[r:Repositories WHERE r.Name == "api"]->-[i:Issues WHERE i.State == "open"]-> { return i.Author }
   by      = List.groupBy(authors, (a) => a)
-  lines   = map(sort(Dict.keys(by)), (a) => "\${a}: \${count(by[a])}")
+  lines   = map(Text.sort(Dict.keys(by)), (a) => "\${a}: \${count(by[a])}")
 
   ops = only(chat-[ch:Channels WHERE ch.Name == "ops"]->)
   if (ops == null) { fail("no #ops channel") }

@@ -121,7 +121,7 @@ These hold everywhere, in every chapter, and are not restated per situation:
   read through the alias (\`c.Name\`).
 - Built-ins are always there: core words in lower case (\`map\`, \`filter\`,
   \`count\`, \`first\`, \`only\`, \`fail\`) and namespaces in PascalCase
-  (\`Text.trim\`, \`Number.round\`, \`Date.today\`, \`List.sum\`). Only adapters,
+  (\`Text.trim\`, \`Number.round\`, \`Date.today\`, \`Number.sum\`). Only adapters,
   plugins and credentials are imported.
 - Backticks wrap any name that isn't a bare identifier: a field with spaces
   (\`msg.\`Sender Name\`\`), a credential's saved name

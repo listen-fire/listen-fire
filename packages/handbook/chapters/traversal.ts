@@ -27,13 +27,25 @@ msg-[a:Attachments]-> {
 
 A handle is already a position — "continue from the company I just wrote" needs no construct: expressions rooted at the handle read its own fields directly, and traversing further *edges* onward from it walks just like any other position (\`co-[n:Notes]-> { … }\`, \`"\${Text.join(co-[n:Notes ORDER BY n.\`Created At\`]->.Content, ", ")}"\`).
 
+### how-many-records
+
+An edge holds a fixed number of records off one record, and \`listen-fire catalog\` shows it beside the edge: \`(one)\`, \`(one or none)\`, or nothing for any number. The count decides what a read off the walk is.
+
+- **Any number** (no mark): the walk is a list of records, empty for none, and \`.F\` off it is a list. \`Text.join(m-[:Attachments]->.Name, ", ")\`.
+- **One or none** (\`(one or none)\`): the read may be absent, so it takes \`?.\`. \`msg-[:Sender]->?.Name\`.
+- **One** (\`(one)\`): the read is the value. \`n-[:Repository]->.Name\`.
+- An edge that holds many but should hold one *here* (a \`WHERE\` on a name): \`only(chat-[ch:Channels WHERE ch.Name == "alerts"]->)\`. It fails the run on a second record.
+- A list is refused where one value is taken: in text, a field, or \`==\`. For none, write \`count(xs) == 0\`; a \`??\`, \`== null\` or bare condition on a list is refused, since a list is never absent.
+- Membership: \`List.includes(xs, v)\` outside a walk's brackets, \`v IN xs\` inside them.
+- Two fields deep through \`?.\` does not parse. Name the record, test it, read off the name: \`s = m-[:Sender]->\`, then \`if (exists(s)) { … s.Name … }\`.
+
 ### query-a-graph
 
 A constructed instance can root a traversal directly. The first hop names a collection, and the bracket takes the full query surface: \`WHERE\` to filter, \`ORDER BY\` to sort by a field of the hop target, \`LIMIT\` to take the top N.
 
 \`\`\`
 # The ten most recent Customer companies in the CRM, one block run each:
-crm-[c:Companies WHERE c.Categories == "Customer" ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
+crm-[c:Companies WHERE "Customer" IN c.Categories ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
   …
 }
 
@@ -42,11 +54,11 @@ Message: "Top company: \${first(crm-[c:Companies ORDER BY c.\`Team Size\` DESC L
 if (exists(crm-[c:Companies WHERE c.Domains CONTAINS m.sender_domain]->)) { … }
 
 # Sort by something one hop along — the bracket's alias names the record being ranked:
-crm-[p:People ORDER BY p-[:Company]->.Name]-> { … }
+crm-[p:People ORDER BY p-[:Company]->?.Name]-> { … }
 \`\`\`
 
 - \`ORDER BY\` names a field of the records the hop yields, through the alias (backticked only if the name has spaces); \`ASC\` is the default, \`DESC\` reverses. Records with an empty sort field sort last either way.
-- The sort key can be any expression over the record being ranked, not just one of its fields: a short path through a single reference (\`p-[:Company]->.Name\`), or a value built from its fields. A key that reads a field the source can sort by is done at the source; anything else is read record by record here, and you get a note saying so. A key that answers with several values is refused — a record needs one value to be ranked by.
+- The sort key can be any expression over the record being ranked, not just one of its fields: a short path through a single reference (\`p-[:Company]->?.Name\`), or a value built from its fields. A key that reads a field the source can sort by is done at the source; anything else is read record by record here, and you get a note saying so. A key that answers with several values is refused — a record needs one value to be ranked by.
 - \`LIMIT n\` keeps the first n after sorting, so pair it with an \`ORDER BY\` unless the relationship is ordered by nature (see *record-order* below). On a multi-hop path it bounds which records the NEXT hop continues from.
 - A source that can filter, sort, or limit in its own query API does the work there; where it can't, the platform does it over the records the hop yields. The answer is identical either way — what changes is how much the source has to hand over. The one exception is a record missing the field a test reads: run here, \`!=\` keeps it (a missing value is never equal to one that is there), but a source doing the test in its own query may treat a missing field its own way.
 - When part of a \`WHERE\` narrows at the source and part of it doesn't, you get a note saying which test is left over and running here. It is a cost, not a mistake: the records are the same, the fetch is bigger. Move the leftover test onto a field the source can search if the fetch matters. Where *nothing* in the \`WHERE\` narrows at the source, the hop is refused instead — that is the whole collection coming over the wire, which is a different thing.
@@ -73,7 +85,7 @@ A relationship either hands its records back in an order that means something or
 
 - \`Text.join\`, \`first\` and \`List.last\` read a sequence. Over a relationship with no order and no \`ORDER BY\` they are refused while you write, with the fixes named.
 - \`only(<walk>)\` is *the one that matched* — the spelling for a lookup. It hands back that record (or that value), and fails the run if there turns out to be more than one. It makes no claim about order, so it is what a \`WHERE\` narrowing to a single record wants.
-- \`count\`, \`List.sum\`, \`List.avg\`, \`List.min\`, \`List.max\` and \`List.from\` give the same answer whatever the order, so they read either.
+- \`count\`, \`Number.sum\`, \`Number.average\`, \`Number.smallest\`, \`Number.largest\` and \`List.from\` give the same answer whatever the order, so they read either.
 - \`LIMIT n\` with no \`ORDER BY\` means *some n of them*, and is refused for the same reason — except over a relationship ordered by nature, where "the latest twenty" is exactly what it says.
 
 Which relationships are ordered is the source's own fact, and each one says: chat messages and thread replies by time, a curated list's entries by when they were added, a document's sections and an email's attachments by their place in it, answers to a question by when they landed.
@@ -132,13 +144,13 @@ Message: "Logged \${count(orgs)} companies"
 crm  = connect \`@lf/attio\` using acme
 
 function \`Top Ten\`(go: <manual-[:Invocation]->>) {
-  crm-[c:Companies WHERE c.Categories == "Customer" ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
+  crm-[c:Companies WHERE "Customer" IN c.Categories ORDER BY c.\`Created At\` DESC LIMIT 10]-> {
     write crm-[:Companies]-> {
       unique by (\`Name\`)
       Name: c.Name
     }
   }
-  if (exists(crm-[k:Companies WHERE k.Categories == "Customer" ORDER BY k.Name LIMIT 1]->)) {
+  if (exists(crm-[k:Companies WHERE "Customer" IN k.Categories ORDER BY k.Name LIMIT 1]->)) {
     crm-[top:Companies ORDER BY top.Name DESC LIMIT 1]-> {
       write top-[:Notes]-> { Title: "Last by name", Content: top.Name }
     }
@@ -155,7 +167,7 @@ listen to manual-[:Invocations]-> fire \`Top Ten\`
 crm  = connect \`@lf/attio\` using acme
 
 function \`By Company\`(go: <manual-[:Invocation]->>) {
-  crm-[p:People ORDER BY p-[:Company]->.Name LIMIT 5]-> {
+  crm-[p:People ORDER BY p-[:Company]->?.Name LIMIT 5]-> {
     write crm-[:Companies]-> {
       unique by (\`Name\`)
       Name: p.Name
@@ -173,7 +185,7 @@ listen to manual-[:Invocations]-> fire \`By Company\`
 crm  = connect \`@lf/attio\` using acme
 
 function \`Recent\`(go: <manual-[:Invocation]->>) {
-  customers = () => crm-[c:Companies WHERE c.Categories == "Customer" ORDER BY c.\`Created At\` DESC LIMIT 5]->
+  customers = () => crm-[c:Companies WHERE "Customer" IN c.Categories ORDER BY c.\`Created At\` DESC LIMIT 5]->
   if (go.Text == "report") {
     write crm-[:Companies]-> {
       unique by (\`Name\`)

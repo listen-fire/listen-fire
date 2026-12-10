@@ -106,7 +106,10 @@
             "Companies": {
               "properties": {
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -255,7 +258,8 @@
                     "order": "bounded",
                     "supportsLimit": true
                   },
-                  "writable": true
+                  "writable": true,
+                  "holds": "oneOrZero"
                 },
                 "Notes": {
                   "target": "Note",
@@ -386,7 +390,8 @@
                 },
                 "Deals": {
                   "target": "Deals",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -429,7 +434,8 @@
                 },
                 "Companies": {
                   "target": "Companies",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -553,7 +559,8 @@
                 "Company": {
                   "target": "Companies",
                   "requiresLiveRecord": true,
-                  "description": "The company that changed, read from Attio."
+                  "description": "The company that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a company in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Company` for the company as it is now.",
@@ -601,7 +608,8 @@
                 "Person": {
                   "target": "People",
                   "requiresLiveRecord": true,
-                  "description": "The person that changed, read from Attio."
+                  "description": "The person that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a person in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Person` for the person as it is now.",
@@ -649,7 +657,8 @@
                 "Deal": {
                   "target": "Deals",
                   "requiresLiveRecord": true,
-                  "description": "The deal that changed, read from Attio."
+                  "description": "The deal that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a deal in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Deal` for the deal as it is now.",
@@ -697,7 +706,8 @@
                 "Fund": {
                   "target": "Funds",
                   "requiresLiveRecord": true,
-                  "description": "The fund that changed, read from Attio."
+                  "description": "The fund that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a fund in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Fund` for the fund as it is now.",
@@ -754,7 +764,10 @@
             "Companies": {
               "fields": {
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -776,7 +789,10 @@
                 "externalId": "text",
                 "url": "text",
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -872,7 +888,8 @@
                     "order": "bounded",
                     "supportsLimit": true
                   },
-                  "writable": true
+                  "writable": true,
+                  "holds": "oneOrZero"
                 },
                 "Notes": {
                   "target": "Note",
@@ -994,7 +1011,8 @@
                 },
                 "Companies": {
                   "target": "Companies",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "fuzzyResolution": true
@@ -1102,7 +1120,10 @@
             "Companies": {
               "properties": {
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -1251,7 +1272,8 @@
                     "order": "bounded",
                     "supportsLimit": true
                   },
-                  "writable": true
+                  "writable": true,
+                  "holds": "oneOrZero"
                 },
                 "Notes": {
                   "target": "Note",
@@ -1382,7 +1404,8 @@
                 },
                 "Deals": {
                   "target": "Deals",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -1425,7 +1448,8 @@
                 },
                 "Companies": {
                   "target": "Companies",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -1549,7 +1573,8 @@
                 "Company": {
                   "target": "Companies",
                   "requiresLiveRecord": true,
-                  "description": "The company that changed, read from Attio."
+                  "description": "The company that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a company in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Company` for the company as it is now.",
@@ -1597,7 +1622,8 @@
                 "Person": {
                   "target": "People",
                   "requiresLiveRecord": true,
-                  "description": "The person that changed, read from Attio."
+                  "description": "The person that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a person in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Person` for the person as it is now.",
@@ -1645,7 +1671,8 @@
                 "Deal": {
                   "target": "Deals",
                   "requiresLiveRecord": true,
-                  "description": "The deal that changed, read from Attio."
+                  "description": "The deal that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a deal in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Deal` for the deal as it is now.",
@@ -1693,7 +1720,8 @@
                 "Fund": {
                   "target": "Funds",
                   "requiresLiveRecord": true,
-                  "description": "The fund that changed, read from Attio."
+                  "description": "The fund that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a fund in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Fund` for the fund as it is now.",
@@ -1750,7 +1778,10 @@
             "Companies": {
               "fields": {
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -1772,7 +1803,10 @@
                 "externalId": "text",
                 "url": "text",
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -1868,7 +1902,8 @@
                     "order": "bounded",
                     "supportsLimit": true
                   },
-                  "writable": true
+                  "writable": true,
+                  "holds": "oneOrZero"
                 },
                 "Notes": {
                   "target": "Note",
@@ -1990,7 +2025,8 @@
                 },
                 "Companies": {
                   "target": "Companies",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "fuzzyResolution": true
@@ -2098,7 +2134,10 @@
             "Companies": {
               "properties": {
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -2247,7 +2286,8 @@
                     "order": "bounded",
                     "supportsLimit": true
                   },
-                  "writable": true
+                  "writable": true,
+                  "holds": "oneOrZero"
                 },
                 "Notes": {
                   "target": "Note",
@@ -2378,7 +2418,8 @@
                 },
                 "Deals": {
                   "target": "Deals",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -2421,7 +2462,8 @@
                 },
                 "Companies": {
                   "target": "Companies",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -2545,7 +2587,8 @@
                 "Company": {
                   "target": "Companies",
                   "requiresLiveRecord": true,
-                  "description": "The company that changed, read from Attio."
+                  "description": "The company that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a company in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Company` for the company as it is now.",
@@ -2593,7 +2636,8 @@
                 "Person": {
                   "target": "People",
                   "requiresLiveRecord": true,
-                  "description": "The person that changed, read from Attio."
+                  "description": "The person that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a person in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Person` for the person as it is now.",
@@ -2641,7 +2685,8 @@
                 "Deal": {
                   "target": "Deals",
                   "requiresLiveRecord": true,
-                  "description": "The deal that changed, read from Attio."
+                  "description": "The deal that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a deal in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Deal` for the deal as it is now.",
@@ -2689,7 +2734,8 @@
                 "Fund": {
                   "target": "Funds",
                   "requiresLiveRecord": true,
-                  "description": "The fund that changed, read from Attio."
+                  "description": "The fund that changed, read from Attio.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "A change to a fund in Attio: what happened (`Kind`) and, on an update, which attribute (`Field`). Walk `Fund` for the fund as it is now.",
@@ -2746,7 +2792,10 @@
             "Companies": {
               "fields": {
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -2768,7 +2817,10 @@
                 "externalId": "text",
                 "url": "text",
                 "Name": "text",
-                "Domains": "text",
+                "Domains": {
+                  "kind": "list",
+                  "of": "text"
+                },
                 "Description": "text",
                 "Categories": {
                   "kind": "list",
@@ -2864,7 +2916,8 @@
                     "order": "bounded",
                     "supportsLimit": true
                   },
-                  "writable": true
+                  "writable": true,
+                  "holds": "oneOrZero"
                 },
                 "Notes": {
                   "target": "Note",
@@ -2986,7 +3039,8 @@
                 },
                 "Companies": {
                   "target": "Companies",
-                  "requiresLiveRecord": true
+                  "requiresLiveRecord": true,
+                  "holds": "oneOrZero"
                 }
               },
               "fuzzyResolution": true
@@ -3286,10 +3340,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -3377,11 +3433,13 @@
                 },
                 "By": {
                   "target": "User",
-                  "description": "The member who pressed."
+                  "description": "The member who pressed.",
+                  "holds": "oneOrZero"
                 },
                 "Message": {
                   "target": "Message",
-                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`."
+                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "Someone pressing a button (or using another control) on a message — what `await msg-[:Interactions]->` binds, and what a listen on a message's `Interactions` runs on. `Actions` are the controls used, `By` the member who pressed, `Message` the message pressed.",
@@ -3431,13 +3489,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "An emoji reaction added to a message: what a listen on a message's `Reactions` runs on. Walk `Message` to the message it's on, `Channel` to the channel, `Reactor` to the user. Also the reaction WRITE: created along a message's `Reactions` edge, which is how a movement reacts to the message it was handed.",
@@ -3630,10 +3691,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "fieldDocs": {
@@ -3668,6 +3731,11 @@
                     ]
                   }
                 ]
+              },
+              "fieldFunctions": {
+                "Message": [
+                  "SLACK_MESSAGE"
+                ]
               }
             },
             "Reaction": {
@@ -3694,13 +3762,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "requiredFields": [
@@ -3787,10 +3858,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -3878,11 +3951,13 @@
                 },
                 "By": {
                   "target": "User",
-                  "description": "The member who pressed."
+                  "description": "The member who pressed.",
+                  "holds": "oneOrZero"
                 },
                 "Message": {
                   "target": "Message",
-                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`."
+                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "Someone pressing a button (or using another control) on a message — what `await msg-[:Interactions]->` binds, and what a listen on a message's `Interactions` runs on. `Actions` are the controls used, `By` the member who pressed, `Message` the message pressed.",
@@ -3932,13 +4007,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "An emoji reaction added to a message: what a listen on a message's `Reactions` runs on. Walk `Message` to the message it's on, `Channel` to the channel, `Reactor` to the user. Also the reaction WRITE: created along a message's `Reactions` edge, which is how a movement reacts to the message it was handed.",
@@ -4131,10 +4209,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "fieldDocs": {
@@ -4169,6 +4249,11 @@
                     ]
                   }
                 ]
+              },
+              "fieldFunctions": {
+                "Message": [
+                  "SLACK_MESSAGE"
+                ]
               }
             },
             "Reaction": {
@@ -4195,13 +4280,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "requiredFields": [
@@ -4288,10 +4376,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -4379,11 +4469,13 @@
                 },
                 "By": {
                   "target": "User",
-                  "description": "The member who pressed."
+                  "description": "The member who pressed.",
+                  "holds": "oneOrZero"
                 },
                 "Message": {
                   "target": "Message",
-                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`."
+                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "Someone pressing a button (or using another control) on a message — what `await msg-[:Interactions]->` binds, and what a listen on a message's `Interactions` runs on. `Actions` are the controls used, `By` the member who pressed, `Message` the message pressed.",
@@ -4433,13 +4525,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "An emoji reaction added to a message: what a listen on a message's `Reactions` runs on. Walk `Message` to the message it's on, `Channel` to the channel, `Reactor` to the user. Also the reaction WRITE: created along a message's `Reactions` edge, which is how a movement reacts to the message it was handed.",
@@ -4632,10 +4727,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "fieldDocs": {
@@ -4670,6 +4767,11 @@
                     ]
                   }
                 ]
+              },
+              "fieldFunctions": {
+                "Message": [
+                  "SLACK_MESSAGE"
+                ]
               }
             },
             "Reaction": {
@@ -4696,13 +4798,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "requiredFields": [
@@ -4789,10 +4894,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -4880,11 +4987,13 @@
                 },
                 "By": {
                   "target": "User",
-                  "description": "The member who pressed."
+                  "description": "The member who pressed.",
+                  "holds": "oneOrZero"
                 },
                 "Message": {
                   "target": "Message",
-                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`."
+                  "description": "The message pressed, as Slack sent it with the press: its text, its `Timestamp`, its `Topic`.",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "Someone pressing a button (or using another control) on a message — what `await msg-[:Interactions]->` binds, and what a listen on a message's `Interactions` runs on. `Actions` are the controls used, `By` the member who pressed, `Message` the message pressed.",
@@ -4934,13 +5043,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "description": "An emoji reaction added to a message: what a listen on a message's `Reactions` runs on. Walk `Message` to the message it's on, `Channel` to the channel, `Reactor` to the user. Also the reaction WRITE: created along a message's `Reactions` edge, which is how a movement reacts to the message it was handed.",
@@ -5133,10 +5245,12 @@
                   "description": "React to this message with an emoji, or hear a reaction added: `listen to chat-[ch:Channels WHERE ch.Name == \"deals\"]->-[:Messages]->-[:Reactions]->`. A reaction arrives with its channel, not its message, so a listen narrows it by channel; reading a message's reactions back is not offered (a call per message)."
                 },
                 "Author": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 }
               },
               "fieldDocs": {
@@ -5171,6 +5285,11 @@
                     ]
                   }
                 ]
+              },
+              "fieldFunctions": {
+                "Message": [
+                  "SLACK_MESSAGE"
+                ]
               }
             },
             "Reaction": {
@@ -5197,13 +5316,16 @@
               },
               "edges": {
                 "Message": {
-                  "target": "Message"
+                  "target": "Message",
+                  "holds": "oneOrZero"
                 },
                 "Channel": {
-                  "target": "Channel"
+                  "target": "Channel",
+                  "holds": "oneOrZero"
                 },
                 "Reactor": {
-                  "target": "User"
+                  "target": "User",
+                  "holds": "oneOrZero"
                 }
               },
               "requiredFields": [
@@ -6169,7 +6291,8 @@
                 },
                 "Sender": {
                   "target": "Linked User",
-                  "description": "The linked user who sent this message — resolves only for a sender who completed the connect handshake (private chats); a group chat or an unlinked sender resolves to nothing."
+                  "description": "The linked user who sent this message — resolves only for a sender who completed the connect handshake (private chats); a group chat or an unlinked sender resolves to nothing.",
+                  "holds": "oneOrZero"
                 }
               },
               "writeOnlyProperties": [
@@ -6305,7 +6428,8 @@
                 },
                 "Sender": {
                   "target": "Linked User",
-                  "description": "The linked user who sent this message — resolves only for a sender who completed the connect handshake (private chats); a group chat or an unlinked sender resolves to nothing."
+                  "description": "The linked user who sent this message — resolves only for a sender who completed the connect handshake (private chats); a group chat or an unlinked sender resolves to nothing.",
+                  "holds": "oneOrZero"
                 }
               },
               "requiredFields": [
@@ -6934,15 +7058,18 @@
                 "Repository": {
                   "target": "Repository",
                   "required": true,
-                  "description": "The repository the thread is in."
+                  "description": "The repository the thread is in.",
+                  "holds": "one"
                 },
                 "Pull Request": {
                   "target": "Pull Request",
-                  "description": "The pull request it is about; nothing when `Subject Type` is not `PullRequest`."
+                  "description": "The pull request it is about; nothing when `Subject Type` is not `PullRequest`.",
+                  "holds": "oneOrZero"
                 },
                 "Issue": {
                   "target": "Issue",
-                  "description": "The issue it is about; nothing when `Subject Type` is not `Issue`."
+                  "description": "The issue it is about; nothing when `Subject Type` is not `Issue`.",
+                  "holds": "oneOrZero"
                 }
               },
               "propertyCapabilities": {
@@ -7050,7 +7177,8 @@
                 "Repository": {
                   "target": "Repository",
                   "required": true,
-                  "description": "The repository it belongs to."
+                  "description": "The repository it belongs to.",
+                  "holds": "one"
                 }
               },
               "propertyCapabilities": {
@@ -7149,7 +7277,8 @@
                 "Repository": {
                   "target": "Repository",
                   "required": true,
-                  "description": "The repository it belongs to."
+                  "description": "The repository it belongs to.",
+                  "holds": "one"
                 }
               },
               "propertyCapabilities": {
@@ -7667,7 +7796,8 @@
                 "Message": {
                   "target": "Message",
                   "linkable": false,
-                  "description": "The message that was labelled, whole: walk its `Attachments`, or reply along its `Replies`."
+                  "description": "The message that was labelled, whole: walk its `Attachments`, or reply along its `Replies`.",
+                  "holds": "one"
                 }
               },
               "propertyCapabilities": {
@@ -8097,7 +8227,8 @@
               },
               "edges": {
                 "Record": {
-                  "target": "Candidate"
+                  "target": "Candidate",
+                  "holds": "oneOrZero"
                 }
               }
             }

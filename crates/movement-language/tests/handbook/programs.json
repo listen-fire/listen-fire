@@ -2,7 +2,7 @@
   {
     "chapter": "anatomy",
     "construct": "recursion: a function calling itself from inside a map, with a declared return type",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction team_size(name: <text>, people: <{ name: text, manager: text }[]>): <number> {\n  reports = filter(people, (p) => p.manager == name)\n  return 1 + List.sum(map(reports, (r) => team_size(r.name, people)))\n}\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  people = [\n    { name: \"Ada\",   manager: \"\" },\n    { name: \"Grace\", manager: \"Ada\" },\n    { name: \"Alan\",  manager: \"Grace\" },\n  ]\n  n = team_size(\"Ada\", people)\n  write crm-[:Companies]-> {\n    unique by (Name)\n    Name:        m.Subject\n    Description: \"a team of ${n}\"\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction team_size(name: <text>, people: <{ name: text, manager: text }[]>): <number> {\n  reports = filter(people, (p) => p.manager == name)\n  return 1 + Number.sum(map(reports, (r) => team_size(r.name, people)))\n}\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  people = [\n    { name: \"Ada\",   manager: \"\" },\n    { name: \"Grace\", manager: \"Ada\" },\n    { name: \"Alan\",  manager: \"Grace\" },\n  ]\n  n = team_size(\"Ada\", people)\n  write crm-[:Companies]-> {\n    unique by (Name)\n    Name:        m.Subject\n    Description: \"a team of ${n}\"\n  }\n}\n"
   },
   {
     "chapter": "anatomy",
@@ -62,7 +62,7 @@
   {
     "chapter": "expressions",
     "construct": "sort over a collection in hand, then an order-sensitive fold",
-    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Roster`(go: <manual-[:Invocation]->>) {\n  names  = crm-[p:People]-> { return p.Name }\n  titles = crm-[p:People]-> { return { name: p.Name, title: p.`Job Title` } }\n  ranked = sort(titles, (r) => r.title, { order: \"desc\" })\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name: first(sort(names)) ?? \"nobody\"\n    Description: \"${count(ranked)} people, ${Text.join(sort(names), \", \")}\"\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Roster`\n"
+    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Roster`(go: <manual-[:Invocation]->>) {\n  names  = crm-[p:People]-> { return p.Name }\n  titles = crm-[p:People]-> { return { name: p.Name, title: p.`Job Title` } }\n  ranked = Text.sort(titles, (r) => r.title, { order: \"desc\" })\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name: first(Text.sort(names)) ?? \"nobody\"\n    Description: \"${count(ranked)} people, ${Text.join(Text.sort(names), \", \")}\"\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Roster`\n"
   },
   {
     "chapter": "expressions",
@@ -77,17 +77,17 @@
   {
     "chapter": "expressions",
     "construct": "integration-provided functions as write-field values",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  write crm-[:Companies]-> {\n    Name: DOMAIN_OF(m.Subject)\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\nchat  = connect `@lf/slack` using acme_slack\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  channel = only(chat-[ch:Channels WHERE ch.Name == \"general\"]->)\n  if (channel == null) { fail(\"no #general channel\") }\n  write channel-[:Messages]-> {\n    Message: SLACK_MESSAGE(\"Announce this email\", m.Subject)\n  }\n}\n"
   },
   {
     "chapter": "expressions",
     "construct": "integration functions outside a write field (invalid everywhere)",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  if (DOMAIN_OF(m.Subject) == \"acme.dev\") {\n    write crm-[:Companies]-> { Name: m.Subject }\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  announcement = SLACK_MESSAGE(\"Announce this email\", m.Subject)\n  fail(\"${announcement}\")\n}\n"
   },
   {
     "chapter": "expressions",
     "construct": "namespace functions (Currency, Date, Text, Number) and the coercers Date.from/DateTime.from/Number.parse",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  if (Text.regexExtract(m.Subject, \"(DEAL-\\\\d+)\") != null) {\n    company = write crm-[:Companies]-> {\n      Name:        Text.slug(m.Subject)\n      Description ?: Currency.codeFromFigure(m.Body)\n      `Team Size` ?: Number.parse(m.Body)\n    }\n    write company-[:Tasks]-> {\n      Content:  \"Follow up on ${m.Subject}\"\n      Deadline: Date.addDays(@current_date, 14)\n    }\n    write company-[:Notes]-> {\n      Title:   \"Received\"\n      Content: \"${Date.from(@current_date)} / ${DateTime.from(m.Body)} / ${Date.format(@current_date, \"MMMM D, YYYY\")}\"\n    }\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  if (Text.regexExtract(m.Subject, \"(DEAL-\\\\d+)\") != null) {\n    company = write crm-[:Companies]-> {\n      Name:        Text.slug(m.Subject)\n      Description ?: Currency.codeFromFigure(m.Body)\n      `Team Size` ?: Number.parse(m.Body)\n    }\n    write company-[:Tasks]-> {\n      Content:  \"Follow up on ${m.Subject}\"\n      Deadline: Date.addDays(@current_date, 14)\n    }\n    write company-[:Notes]-> {\n      Title:   \"Received\"\n      Content: \"${@current_date} / ${DateTime.parse(m.Body)} / ${Date.format(@current_date, \"MMMM D, YYYY\")}\"\n    }\n  }\n}\n"
   },
   {
     "chapter": "expressions",
@@ -132,7 +132,7 @@
   {
     "chapter": "expressions",
     "construct": "list literals — spread of a list, spread of a walk read for a field, tuple indexing and tuples read as a list of a union",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Gather`(m: <inbox-[:Emails]->>, n: <number>) {\n  pdfs    = m-[a:Attachments WHERE a.`Content Type` == \"application/pdf\"]->.File\n  content = [m.Body, ...pdfs, \"end\"]\n  inline  = [m.Subject, ...m-[a:Attachments]->.File]\n  head    = content[0]\n  mixed   = Text.join([m.Subject, n], \" \")\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        m.Subject\n    Description: \"${head} ${mixed} ${count(inline)}\"\n  }\n}\n\n"
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Gather`(m: <inbox-[:Emails]->>, n: <number>) {\n  pdfs    = m-[a:Attachments WHERE a.`Content Type` == \"application/pdf\"]->.File\n  content = [m.Body, ...pdfs, \"end\"]\n  inline  = [m.Subject, ...m-[a:Attachments]->.File]\n  head    = content[0]\n  mixed   = Text.join([m.Subject, Number.toText(n)], \" \")\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        m.Subject\n    Description: \"${head} ${mixed} ${count(inline)}\"\n  }\n}\n\n"
   },
   {
     "chapter": "expressions",
@@ -187,7 +187,7 @@
   {
     "chapter": "writes",
     "construct": "in-place update of a traversed record (`write <alias> { … }`)",
-    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Reactivate`(go: <manual-[:Invocation]->>) {\n  crm-[record:Companies WHERE record.Categories == \"Lead\"]-> {\n    write record { Categories: \"Customer\" }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Reactivate`\n"
+    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Reactivate`(go: <manual-[:Invocation]->>) {\n  crm-[record:Companies WHERE \"Lead\" IN record.Categories]-> {\n    write record { Categories: \"Customer\" }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Reactivate`\n"
   },
   {
     "chapter": "writes",
@@ -217,17 +217,17 @@
   {
     "chapter": "traversal",
     "construct": "graph-rooted query traversals (WHERE / ORDER BY / LIMIT on a collection hop)",
-    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Top Ten`(go: <manual-[:Invocation]->>) {\n  crm-[c:Companies WHERE c.Categories == \"Customer\" ORDER BY c.`Created At` DESC LIMIT 10]-> {\n    write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name: c.Name\n    }\n  }\n  if (exists(crm-[k:Companies WHERE k.Categories == \"Customer\" ORDER BY k.Name LIMIT 1]->)) {\n    crm-[top:Companies ORDER BY top.Name DESC LIMIT 1]-> {\n      write top-[:Notes]-> { Title: \"Last by name\", Content: top.Name }\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Top Ten`\n"
+    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Top Ten`(go: <manual-[:Invocation]->>) {\n  crm-[c:Companies WHERE \"Customer\" IN c.Categories ORDER BY c.`Created At` DESC LIMIT 10]-> {\n    write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name: c.Name\n    }\n  }\n  if (exists(crm-[k:Companies WHERE \"Customer\" IN k.Categories ORDER BY k.Name LIMIT 1]->)) {\n    crm-[top:Companies ORDER BY top.Name DESC LIMIT 1]-> {\n      write top-[:Notes]-> { Title: \"Last by name\", Content: top.Name }\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Top Ten`\n"
   },
   {
     "chapter": "traversal",
     "construct": "an ORDER BY key that walks one hop off the record it ranks",
-    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `By Company`(go: <manual-[:Invocation]->>) {\n  crm-[p:People ORDER BY p-[:Company]->.Name LIMIT 5]-> {\n    write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name: p.Name\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `By Company`\n"
+    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `By Company`(go: <manual-[:Invocation]->>) {\n  crm-[p:People ORDER BY p-[:Company]->?.Name LIMIT 5]-> {\n    write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name: p.Name\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `By Company`\n"
   },
   {
     "chapter": "traversal",
     "construct": "a walk wrapped in a closure, called only in the branch that needs it",
-    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Recent`(go: <manual-[:Invocation]->>) {\n  customers = () => crm-[c:Companies WHERE c.Categories == \"Customer\" ORDER BY c.`Created At` DESC LIMIT 5]->\n  if (go.Text == \"report\") {\n    write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name:        \"Report\"\n      Description: \"${count(customers())} recent customers\"\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Recent`\n"
+    "source": "\ncrm  = connect `@lf/attio` using acme\n\nfunction `Recent`(go: <manual-[:Invocation]->>) {\n  customers = () => crm-[c:Companies WHERE \"Customer\" IN c.Categories ORDER BY c.`Created At` DESC LIMIT 5]->\n  if (go.Text == \"report\") {\n    write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name:        \"Report\"\n      Description: \"${count(customers())} recent customers\"\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Recent`\n"
   },
   {
     "chapter": "traversal",
@@ -277,7 +277,7 @@
   {
     "chapter": "extraction",
     "construct": "a long document read with File.read, cut with Text.chunks, extracted per piece in map, merged into a typed empty graph by unique by, then written",
-    "source": "\ncrm  = connect `@lf/attio` using acme\n\nnode Company: \"each company named\" {\n  name:    <text> \"the company's name\"\n  website: <text | null> \"its website, if given\"\n}\n\nnode Found {\n  node companies {\n    name:    <text>\n    website: <text | null>\n  }\n}\n\nfunction `Intake Documents`(go: <manual-[:Invocation]->>) {\n  docs    = go-[:Files]->.File\n  pieces  = Text.chunks(File.read(first(docs)) ?? \"\", { size: 40000, overlap: 2000 })\n  deduped = graph<Found> {}\n\n  map(pieces, (p) => {\n    map(extract([p], Company, { tier: \"quick\" }), (c) => {\n      write deduped-[:companies]-> { unique by (FUZZY name), name: c.name, website ?: c.website }\n    })\n  })\n\n  deduped-[c:companies ORDER BY c.name]-> {\n    write crm-[:Companies]-> { unique by (FUZZY Name), Name: c.name }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Intake Documents`\n"
+    "source": "\ncrm  = connect `@lf/attio` using acme\n\nnode Company: \"each company named\" {\n  name:    <text> \"the company's name\"\n  website: <text | null> \"its website, if given\"\n}\n\nnode Found {\n  node companies {\n    name:    <text>\n    website: <text | null>\n  }\n}\n\nfunction `Intake Documents`(go: <manual-[:Invocation]->>) {\n  docs    = go-[:Files]->.File\n  pieces  = Text.chunks(File.read(only(docs)) ?? \"\", { size: 40000, overlap: 2000 })\n  deduped = graph<Found> {}\n\n  map(pieces, (p) => {\n    map(extract([p], Company, { tier: \"quick\" }), (c) => {\n      write deduped-[:companies]-> { unique by (FUZZY name), name: c.name, website ?: c.website }\n    })\n  })\n\n  deduped-[c:companies ORDER BY c.name]-> {\n    write crm-[:Companies]-> { unique by (FUZZY Name), Name: c.name }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Intake Documents`\n"
   },
   {
     "chapter": "extraction",
@@ -442,7 +442,7 @@
   {
     "chapter": "reviews",
     "construct": "the pick idiom — Choose over options gathered at run time, the answer filtering the graph back to the record",
-    "source": "\ncrm  = connect `@lf/attio` using acme_main\nteam = connect `@lf/slack` using team_workspace\nasks = connect `@lf/ask`\n\nfunction `Pick The Company`(go: <manual-[:Invocation]->>) {\n  found = crm-[c:Companies WHERE c.Categories == \"Lead\"]-> {\n    return c.Name\n  }\n\n  q = write asks-[:Choose]-> {\n    Prompt: \"Which company did they mean?\"\n    Options: found\n  }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"Which one? ${q.Url}\" }\n\n  r = race(\n    () => {\n      a = await q-[:Response]->\n      return a.Answer\n    },\n    () => { await sleep(1d) },\n  )\n\n  name = r[0]\n  if (name == null) { fail(\"nobody picked a company\") }\n  pick = only(crm-[co:Companies WHERE co.Name == name]->)\n  if (pick == null) { fail(\"no company named ${name}\") }\n  write pick-[:Notes]-> {\n    Title:   \"Chosen\"\n    Content: go.Text\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Pick The Company`\n"
+    "source": "\ncrm  = connect `@lf/attio` using acme_main\nteam = connect `@lf/slack` using team_workspace\nasks = connect `@lf/ask`\n\nfunction `Pick The Company`(go: <manual-[:Invocation]->>) {\n  found = crm-[c:Companies WHERE \"Lead\" IN c.Categories]-> {\n    return c.Name\n  }\n\n  q = write asks-[:Choose]-> {\n    Prompt: \"Which company did they mean?\"\n    Options: found\n  }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"Which one? ${q.Url}\" }\n\n  r = race(\n    () => {\n      a = await q-[:Response]->\n      return a.Answer\n    },\n    () => { await sleep(1d) },\n  )\n\n  name = r[0]\n  if (name == null) { fail(\"nobody picked a company\") }\n  pick = only(crm-[co:Companies WHERE co.Name == name]->)\n  if (pick == null) { fail(\"no company named ${name}\") }\n  write pick-[:Notes]-> {\n    Title:   \"Chosen\"\n    Content: go.Text\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Pick The Company`\n"
   },
   {
     "chapter": "reviews",
@@ -472,7 +472,7 @@
   {
     "chapter": "patterns",
     "construct": "group-and-count (List.groupBy, then the dict's keys sorted, each looked up and counted)",
-    "source": "\ngh   = connect `@lf/github` using my_github\nchat = connect `@lf/slack` using team_workspace\n\nfunction `Open Issues By Author`(t: <cron-[:Ticks]->>) {\n  authors = gh-[r:Repositories WHERE r.Name == \"api\"]->-[i:Issues WHERE i.State == \"open\"]-> { return i.Author }\n  by      = List.groupBy(authors, (a) => a)\n  lines   = map(sort(Dict.keys(by)), (a) => \"${a}: ${count(by[a])}\")\n\n  ops = only(chat-[ch:Channels WHERE ch.Name == \"ops\"]->)\n  if (ops == null) { fail(\"no #ops channel\") }\n  write ops-[:Messages]-> {\n    Message: \"${count(authors)} open by ${count(List.distinct(authors))} authors:\\n${Text.join(lines, \"\\n\")}\"\n  }\n}\n\nlisten as \"Open issues by author\" to cron-[k:Ticks WHERE k.Schedule == \"0 9 * * 1\"]-> fire `Open Issues By Author`\n"
+    "source": "\ngh   = connect `@lf/github` using my_github\nchat = connect `@lf/slack` using team_workspace\n\nfunction `Open Issues By Author`(t: <cron-[:Ticks]->>) {\n  authors = gh-[r:Repositories WHERE r.Name == \"api\"]->-[i:Issues WHERE i.State == \"open\"]-> { return i.Author }\n  by      = List.groupBy(authors, (a) => a)\n  lines   = map(Text.sort(Dict.keys(by)), (a) => \"${a}: ${count(by[a])}\")\n\n  ops = only(chat-[ch:Channels WHERE ch.Name == \"ops\"]->)\n  if (ops == null) { fail(\"no #ops channel\") }\n  write ops-[:Messages]-> {\n    Message: \"${count(authors)} open by ${count(List.distinct(authors))} authors:\\n${Text.join(lines, \"\\n\")}\"\n  }\n}\n\nlisten as \"Open issues by author\" to cron-[k:Ticks WHERE k.Schedule == \"0 9 * * 1\"]-> fire `Open Issues By Author`\n"
   },
   {
     "chapter": "patterns",
@@ -512,7 +512,7 @@
   {
     "chapter": "builtins",
     "construct": "text and number helpers (Text.trim/lower/upper/length/split/concat/from, Number.abs/round/floor/ceil/parse, List.compact, == null)",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  n    = Number.parse(m.Subject)\n  tags = List.compact(\"inbound\", Text.split(m.Subject, \";\"))\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        Text.upper(Text.trim(m.Subject))\n    Description: Text.concat(Text.lower(m.From), \" — \", Text.from(Number.abs(Number.round(1.6))), \"/\", Text.from(Number.floor(1.6)), \"/\", Text.from(Number.ceil(1.6)), \" — \", Text.from(count(tags)))\n    `Team Size` ?: n\n  }\n  big = Text.length(m.Body) > 500\n  if (n == null) { fail(\"no number in the subject\") }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  n    = Number.parse(m.Subject)\n  tags = List.compact(\"inbound\", Text.split(m.Subject, \";\"))\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        Text.upper(Text.trim(m.Subject))\n    Description: Text.concat(Text.lower(m.From), \" — \", Number.toText(Number.abs(Number.round(1.6))), \"/\", Number.toText(Number.floor(1.6)), \"/\", Number.toText(Number.ceil(1.6)), \" — \", Number.toText(count(tags)))\n    `Team Size` ?: n\n  }\n  big = Text.length(m.Body) > 500\n  if (n == null) { fail(\"no number in the subject\") }\n}\n"
   },
   {
     "chapter": "builtins",
@@ -522,12 +522,12 @@
   {
     "chapter": "builtins",
     "construct": "the commutative aggregates (count, only) over a captured relationship, plus Text.join/first/List.last/xs[n] each ordered inline with sort",
-    "source": "\ncrm = connect `@lf/attio` using acme\n\nfunction m(evt: <crm-[:CompanyChange]->>) {\n  evt-[co:Company]-> {\n    names = co-[p:Team]-> { return p.Name }\n    n     = count(co-[p:Team]->)\n    owner = only(co-[t:Team WHERE t.`Job Title` == \"CEO\"]->)\n    newest = first(sort(names))\n    oldest = List.last(sort(names))\n    head   = sort(names)[0]\n    write co {\n      Description: \"${n} people, ${Text.join(sort(names), \", \")}, ${owner?.Name ?? \"no CEO\"}, ${newest ?? \"\"}/${oldest ?? \"\"}/${head ?? \"\"}\"\n    }\n  }\n}\n"
+    "source": "\ncrm = connect `@lf/attio` using acme\n\nfunction m(evt: <crm-[:CompanyChange]->>) {\n  evt-[co:Company]-> {\n    names = co-[p:Team]-> { return p.Name }\n    n     = count(co-[p:Team]->)\n    owner = only(co-[t:Team WHERE t.`Job Title` == \"CEO\"]->)\n    newest = first(Text.sort(names))\n    oldest = List.last(Text.sort(names))\n    head   = Text.sort(names)[0]\n    write co {\n      Description: \"${n} people, ${Text.join(Text.sort(names), \", \")}, ${owner?.Name ?? \"no CEO\"}, ${newest ?? \"\"}/${oldest ?? \"\"}/${head ?? \"\"}\"\n    }\n  }\n}\n"
   },
   {
     "chapter": "builtins",
-    "construct": "List.sum/avg/min/max over a list of numbers",
-    "source": "\ncrm = connect `@lf/attio` using acme\n\nfunction m(evt: <crm-[:CompanyChange]->>) {\n  evt-[co:Company]-> {\n    amounts = [1200, 400, 900]\n    total   = List.sum(amounts)\n    average = List.avg(amounts)\n    lowest  = List.min(amounts)\n    highest = List.max(amounts)\n    write co {\n      `Team Size` ?: total\n      Description: \"${average}/${Text.from(lowest) ?? \"\"}/${Text.from(highest) ?? \"\"}\"\n    }\n  }\n}\n"
+    "construct": "Number.sum/avg/min/max over a list of numbers",
+    "source": "\ncrm = connect `@lf/attio` using acme\n\nfunction m(evt: <crm-[:CompanyChange]->>) {\n  evt-[co:Company]-> {\n    amounts = [1200, 400, 900]\n    total   = Number.sum(amounts)\n    average = Number.average(amounts)\n    lowest  = Number.smallest(amounts)\n    highest = Number.largest(amounts)\n    write co {\n      `Team Size` ?: total\n      Description: \"${average}/${Number.toText(lowest) ?? \"\"}/${Number.toText(highest) ?? \"\"}\"\n    }\n  }\n}\n"
   },
   {
     "chapter": "builtins",
@@ -542,7 +542,7 @@
   {
     "chapter": "builtins",
     "construct": "File.from/File.read/Text.chunks/pdf.render and the coercers Date.from/DateTime.from/Number.parse",
-    "source": "\nimport { `@lf/pdf` as pdf } from plugins\ncrm  = connect `@lf/attio` using acme\n\nfunction `Cut A Document`(go: <manual-[:Invocation]->>) {\n  go-[f:Files]-> {\n    text   = File.read(f.File)\n    pieces = Text.chunks(text ?? \"\", { size: 40000, overlap: 2000 })\n    company = write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name:          first(pieces) ?? \"untitled\"\n      `Team Size` ?: Number.parse(first(pieces) ?? \"\")\n    }\n    write company-[:Files]-> {\n      File: pdf.render(Text.join(pieces, \"\\n\"))\n    }\n    write company-[:Notes]-> {\n      Title:   \"Window\"\n      Content: \"${Date.from(@current_date)} / ${DateTime.from(@current_date)}\"\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Cut A Document`\n"
+    "source": "\nimport { `@lf/pdf` as pdf } from plugins\ncrm  = connect `@lf/attio` using acme\n\nfunction `Cut A Document`(go: <manual-[:Invocation]->>) {\n  go-[f:Files]-> {\n    text   = File.read(f.File)\n    pieces = Text.chunks(text ?? \"\", { size: 40000, overlap: 2000 })\n    company = write crm-[:Companies]-> {\n      unique by (`Name`)\n      Name:          first(pieces) ?? \"untitled\"\n      `Team Size` ?: Number.parse(first(pieces) ?? \"\")\n    }\n    write company-[:Files]-> {\n      File: pdf.render(Text.join(pieces, \"\\n\"))\n    }\n    write company-[:Notes]-> {\n      Title:   \"Window\"\n      Content: \"${@current_date} / ${DateTime.at(@current_date, \"00:00\", \"UTC\")}\"\n    }\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Cut A Document`\n"
   },
   {
     "chapter": "builtins",

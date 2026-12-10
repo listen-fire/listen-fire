@@ -13,7 +13,7 @@ Use \`write\` to create or update a record in another system.
 company = write crm-[:Companies]-> {
   unique by (Domains)
   Name:    lead.name
-  Domains: [msg-[:Sender]->.domain]
+  Domains: [lead.domain]
 }
 \`\`\`
 
@@ -113,7 +113,7 @@ company = match crm-[:Companies]-> {
   unique by (FUZZY Name)
   unique by (Domains)
   Name:    lead.name
-  Domains: [msg-[:Sender]->.domain]
+  Domains: [lead.domain]
 }
 if (company == null) {
   write crm-[:Companies]-> { unique by (Name), Name: "Unknown" }
@@ -216,7 +216,7 @@ So: a lookup finds a record that must be there, and a miss fails the run; \`matc
 ### updating-a-record-in-place
 
 \`\`\`
-crm-[record:Companies WHERE record.Categories == "Lead"]-> {
+crm-[record:Companies WHERE "Lead" IN record.Categories]-> {
   write record { Categories: "Customer" }
 }
 \`\`\`
@@ -376,7 +376,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 crm  = connect \`@lf/attio\` using acme
 
 function \`Reactivate\`(go: <manual-[:Invocation]->>) {
-  crm-[record:Companies WHERE record.Categories == "Lead"]-> {
+  crm-[record:Companies WHERE "Lead" IN record.Categories]-> {
     write record { Categories: "Customer" }
   }
 }

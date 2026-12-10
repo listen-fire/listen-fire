@@ -163,7 +163,7 @@ node Found {
   }
 }
 
-pieces  = Text.chunks(File.read(first(docs)) ?? "", { size: 40000, overlap: 2000 })
+pieces  = Text.chunks(File.read(only(docs)) ?? "", { size: 40000, overlap: 2000 })
 deduped = graph<Found> {}
 
 map(pieces, (p) => {
@@ -431,7 +431,7 @@ node Found {
 
 function \`Intake Documents\`(go: <manual-[:Invocation]->>) {
   docs    = go-[:Files]->.File
-  pieces  = Text.chunks(File.read(first(docs)) ?? "", { size: 40000, overlap: 2000 })
+  pieces  = Text.chunks(File.read(only(docs)) ?? "", { size: 40000, overlap: 2000 })
   deduped = graph<Found> {}
 
   map(pieces, (p) => {

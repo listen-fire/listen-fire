@@ -29,7 +29,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   write crm-[:Companies]-> {
     unique by (\`Name\`)
     Name:        Text.upper(Text.trim(m.Subject))
-    Description: Text.concat(Text.lower(m.From), " — ", Text.from(Number.abs(Number.round(1.6))), "/", Text.from(Number.floor(1.6)), "/", Text.from(Number.ceil(1.6)), " — ", Text.from(count(tags)))
+    Description: Text.concat(Text.lower(m.From), " — ", Number.toText(Number.abs(Number.round(1.6))), "/", Number.toText(Number.floor(1.6)), "/", Number.toText(Number.ceil(1.6)), " — ", Number.toText(count(tags)))
     \`Team Size\` ?: n
   }
   big = Text.length(m.Body) > 500
@@ -65,18 +65,18 @@ function m(evt: <crm-[:CompanyChange]->>) {
     names = co-[p:Team]-> { return p.Name }
     n     = count(co-[p:Team]->)
     owner = only(co-[t:Team WHERE t.\`Job Title\` == "CEO"]->)
-    newest = first(sort(names))
-    oldest = List.last(sort(names))
-    head   = sort(names)[0]
+    newest = first(Text.sort(names))
+    oldest = List.last(Text.sort(names))
+    head   = Text.sort(names)[0]
     write co {
-      Description: "\${n} people, \${Text.join(sort(names), ", ")}, \${owner?.Name ?? "no CEO"}, \${newest ?? ""}/\${oldest ?? ""}/\${head ?? ""}"
+      Description: "\${n} people, \${Text.join(Text.sort(names), ", ")}, \${owner?.Name ?? "no CEO"}, \${newest ?? ""}/\${oldest ?? ""}/\${head ?? ""}"
     }
   }
 }
 `,
     },
     {
-      construct: 'List.sum/avg/min/max over a list of numbers',
+      construct: 'Number.sum/avg/min/max over a list of numbers',
       status: 'runs',
       probe: `
 crm = connect \`@lf/attio\` using acme
@@ -84,13 +84,13 @@ crm = connect \`@lf/attio\` using acme
 function m(evt: <crm-[:CompanyChange]->>) {
   evt-[co:Company]-> {
     amounts = [1200, 400, 900]
-    total   = List.sum(amounts)
-    average = List.avg(amounts)
-    lowest  = List.min(amounts)
-    highest = List.max(amounts)
+    total   = Number.sum(amounts)
+    average = Number.average(amounts)
+    lowest  = Number.smallest(amounts)
+    highest = Number.largest(amounts)
     write co {
       \`Team Size\` ?: total
-      Description: "\${average}/\${Text.from(lowest) ?? ""}/\${Text.from(highest) ?? ""}"
+      Description: "\${average}/\${Number.toText(lowest) ?? ""}/\${Number.toText(highest) ?? ""}"
     }
   }
 }
@@ -177,7 +177,7 @@ function \`Cut A Document\`(go: <manual-[:Invocation]->>) {
     }
     write company-[:Notes]-> {
       Title:   "Window"
-      Content: "\${Date.from(@current_date)} / \${DateTime.from(@current_date)}"
+      Content: "\${@current_date} / \${DateTime.at(@current_date, "00:00", "UTC")}"
     }
   }
 }

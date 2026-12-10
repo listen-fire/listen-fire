@@ -10,7 +10,7 @@ Everywhere an automation needs a value — a write field, an \`if\` condition, a
 ### interpolation
 
 \`\`\`
-Message: "New enquiry from \${only(msg-[:Sender]->)?.Name}:
+Message: "New enquiry from \${msg-[:Sender]->?.Name}:
   \${company.url}"
 \`\`\`
 
@@ -39,16 +39,16 @@ owner   = only(co-[t:Team WHERE t.Role == "Owner"]->)
 newest  = first(crm-[c:Companies ORDER BY c.\`Created At\` DESC]->.Name)
 thread  = Text.join(ch-[m:Messages LIMIT 20]->.Text, "
 ")
-roster  = Text.join(sort(co-[t:Team]->.Name), ", ")
+roster  = Text.join(Text.sort(co-[t:Team]->.Name), ", ")
 \`\`\`
 
 An aggregate reads a whole traversal (or a bound block's list) and answers one value. Which ones you may reach for depends on whether what you are reading has an order.
 
-- \`count\`, \`List.sum\`, \`List.avg\`, \`List.min\`, \`List.max\`, \`List.from\` answer the same whatever order the records come in, so they read anything.
+- \`count\`, \`Number.sum\`, \`Number.average\`, \`Number.smallest\`, \`Number.largest\`, \`List.from\` answer the same whatever order the records come in, so they read anything.
 - \`only(…)\` is *the one that matched*: it answers that record or value, and fails the run if there turns out to be more than one. Reach for it whenever a \`WHERE\` narrows to a single thing.
 - \`Text.join\`, \`first\` and \`List.last\` read a sequence, so they need one — an \`ORDER BY\` on the hop, or a relationship the source keeps in order (a channel's messages, an email's attachments). Without either they are refused while you write. The traversal chapter's *record-order* has the full rules.
 - \`Text.join(list, ", ")\` takes the separator as its second argument; over a bound block it joins what the iterations returned.
-- \`sort(list)\` answers the same members in order, so a \`Text.join\`, \`first\`, \`List.last\` or \`xs[0]\` over it reads a sequence. Plain values sort by themselves — \`sort(scores)\`, \`sort(scores, { order: "desc" })\`. Anything with fields takes a key function: \`sort(rows, (r) => r.score, { order: "desc" })\` ranks each member by that field, and the key may be a short path off the member. The settings record is last, and \`"asc"\` is the default.
+- \`Text.sort(list)\` answers the same members in order, so a \`Text.join\`, \`first\`, \`List.last\` or \`xs[0]\` over it reads a sequence. It is named for what it compares: \`Text.sort\`, \`Number.sort\`, \`Date.sort\` or \`DateTime.sort\`. Plain values sort by themselves — \`Number.sort(scores)\`, \`Number.sort(scores, { order: "desc" })\`. Anything with fields takes a key function: \`Number.sort(rows, (r) => r.score, { order: "desc" })\` ranks each member by that field, and the key may be a short path off the member. The settings record is last, and \`"asc"\` is the default.
 
 ### keyed-values
 
@@ -74,7 +74,7 @@ Iterate a collection with these five, each given a function that runs once per m
 
 - \`map(list, f)\` answers what \`f\` returned, member by member. \`filter(list, f)\` keeps the members \`f\` answered \`true\` for. Both hand back a list in the order they were given one.
 - \`reduce(list, f, <start>)\` carries a value forward — \`f\` is given what it has so far and the next member. It reads the members one after another, so it needs a list with an order, exactly as \`Text.join\` does.
-- \`List.groupBy(list, key)\` files each member under the key its function answers, and hands back a dict of **lists**. \`List.keyBy(list, key)\` does the same where each key names one member, and hands back a dict of members — a repeated key fails the run, naming it. For a line per key, \`sort(Dict.keys(by))\` (see *patterns#group-and-count*).
+- \`List.groupBy(list, key)\` files each member under the key its function answers, and hands back a dict of **lists**. \`List.keyBy(list, key)\` does the same where each key names one member, and hands back a dict of members — a repeated key fails the run, naming it. For a line per key, \`Text.sort(Dict.keys(by))\` (see *patterns#group-and-count*).
 - \`rows = map(ch-[m:Messages]->, (t) => t)\` hands the records back as records, so a block head walks the answer: \`rows-[a:Author]-> { … }\`. Return a map instead — \`{ who: t }\` — and the answer is a list of maps, one key of each holding a record.
 - A map written in braces keeps its keys through all five, so \`r.who\` in a later function reads the key's own type, and a misspelt key is caught when you save.
 - Read a record's fields with \`.\`, walk it with a block, and test whether two are the same one with \`==\` — a record reached two ways is one record. Putting a record into a field or into text is refused where you write it: write a field off it, or connect the two records with a link.
@@ -198,14 +198,14 @@ merged = { ...c, ...details }
 ### values-that-may-not-be-there
 
 \`\`\`
-Name: msg-[:Sender]->.Name ?? msg-[:Sender]->.Email
+Name: msg-[:Sender]->?.Name ?? msg-[:Sender]->?.Email
 \`\`\`
 
-A traversal that yields nothing makes the value empty rather than failing, and \`??\` takes the first side that has a value (an empty text is one). To test rather than fall back: \`exists(msg-[:Sender]->)\` tells whether a relationship has any records, and \`x != null\` or \`x == null\` tells whether a binding or a field read off one has a value — \`\`Suggested Action\` != null\`, \`channel.Topic == null\`.
+A read that finds nothing makes the value empty rather than failing, and \`??\` takes the first side that has a value (an empty text is one). \`??\`, \`== null\` and a bare condition are for a value that may be absent — a read off an edge that holds one or none (see *how-many-records* in the traversal chapter). A read off an edge that holds many is a list, never absent: test it with \`count(xs) == 0\`. To test rather than fall back: \`exists(msg-[:Sender]->)\` tells whether a relationship has any records, and \`x != null\` or \`x == null\` tells whether a binding or a field read off one has a value — \`\`Suggested Action\` != null\`, \`channel.Topic == null\`.
 
 A separate and stronger thing is a value typed as *possibly not there at all* — \`T | absent\`. That is a real part of the type, not a caution. These produce one:
 
-- **an aggregate that can come up empty.** \`only\`, \`first\`, \`List.last\`, \`List.min\`, \`List.max\`, and \`xs[0]\` all answer null when there's nothing to aggregate over, so \`only(msg-[:Attachments]->.Name)\` may be absent exactly when there are no attachments. Over a *bare* traversal (no field on the end) they bind the whole record, not one of its fields — \`channel = only(chat-[ch:Channels WHERE …]->)\` — see *looking-up-existing-records* in the writes chapter for that idiom;
+- **an aggregate that can come up empty.** \`only\`, \`first\`, \`List.last\`, \`Number.smallest\`, \`Number.largest\`, and \`xs[0]\` all answer null when there's nothing to aggregate over, so \`only(msg-[:Attachments]->.Name)\` may be absent exactly when there are no attachments. Over a *bare* traversal (no field on the end) they bind the whole record, not one of its fields — \`channel = only(chat-[ch:Channels WHERE …]->)\` — see *looking-up-existing-records* in the writes chapter for that idiom;
 - **a named \`match\`.** \`existing = match crm-[:Companies]-> { … }\` is the record or absent; test \`existing == null\` (the \`else\` arm sees it present) or \`!= null\` before reading a field off it or linking it;
 - **a record held in a field.** A field may hold a record: a value with typed fields, such as a change's row before and after (\`c.Previous\`, \`c.Current\`). Its fields are read with \`.\` (\`c.Current.Stage\`); it has no edges, so the record as it is now is reached by its edge (\`c-[:Record]->\`). \`c.Previous\` is absent on a created row, and a field read through it with \`.\` is refused until tested: \`c.Previous?.Stage\` reads it (absent on a created row), or test it first, \`exists(c.Previous) && c.Previous.Stage == "Applied"\`, \`!exists(c.Previous) || c.Previous.Stage != "Interview"\`, or inside \`if (exists(c.Previous)) { … }\` (in a \`WHERE\`: \`AND\`, \`OR\`, \`NOT\`);
 - **a \`race\` slot** — \`r[0]\` reads what the first arm of a \`race\` returned, and only the arm that settled first has its slot filled, so every slot off a \`race\` may be absent. (A \`map\` over a list of functions runs every one, so its slots are not.)
@@ -214,7 +214,7 @@ A separate and stronger thing is a value typed as *possibly not there at all* �
 
 Reading such a value is always fine, and so is interpolating it — it prints as nothing. Testing it needs no guard either. \`==\` and \`!=\` take it on either side: a missing value equals only \`null\`, so \`o.stage == "Seed"\` is false and \`o.stage != "Seed"\` true when the model found nothing. A condition takes a \`<boolean>\` that may be missing and reads a missing one as false — \`if (o.viable) { … }\`, \`o.viable ? a : b\`, \`a && o.viable\`, \`!o.viable\`.
 
-What is refused is **using** it somewhere a value is genuinely required — a write field, a write or traversal target, a field read off it with \`.\` (read it with \`?.\` instead), an ordered comparison (\`<\`, \`<=\`, \`>\`, \`>=\`), arithmetic (\`n + 1\`, \`-n\`, \`Number.round(n)\`, and \`List.sum\`, \`List.avg\`, \`List.min\` or \`List.max\` over a list that may hold an absent member) — and the refusal comes while you write rather than at run time. There is no "it will probably be there".
+What is refused is **using** it somewhere a value is genuinely required — a write field, a write or traversal target, a field read off it with \`.\` (read it with \`?.\` instead), an ordered comparison (\`<\`, \`<=\`, \`>\`, \`>=\`), arithmetic (\`n + 1\`, \`-n\`, \`Number.round(n)\`, and \`Number.sum\`, \`Number.average\`, \`Number.smallest\` or \`Number.largest\` over a list that may hold an absent member) — and the refusal comes while you write rather than at run time. There is no "it will probably be there".
 
 Four things discharge it, and one of them always fits:
 
@@ -228,7 +228,7 @@ Four things discharge it, and one of them always fits:
 - **Test it with \`==\`.** Comparing against \`null\` (\`x == null\` / \`x != null\`) is the dedicated presence test, and the one place \`==\` is deliberately loose: \`null\` and absent mean the same thing here, so it's legal against *any* possibly-missing value. Comparing against a present value works too and narrows the same way (\`if (a.Answer == "pursue") { … }\` is legal even though \`a.Answer\` may be absent). Either way, the arm that took the comparison knows the value is present — and for \`== null\` used as a guard clause (\`if (x == null) { fail("…") }\`), so does everything **after** the \`if\`, not just the arm. A test on a field read off a bound record proves the record and the field (\`if (channel?.Topic != null)\`), so that arm may write off \`channel\` and read \`channel.Topic\`. A test proves the whole path, as TypeScript's does: \`c.Previous.Score != null\` proves \`c.Previous.Score\`, and a field of \`c.Previous\` that has no test of its own stays refused. A call written to the right of a test is checked under it, since a run reaches the call only when the test held: \`exists(c.Previous) && shout(c.Previous.Stage)\`. The value-level form \`x != null ? … : …\` narrows only its first branch. See *narrowing-past-a-guard* in the branching chapter.
 - **Fall back with \`??\`.** \`a ?? b\` answers the first side that has a value, so the moment one side always does — a literal, or anything already known to be there — the result always does too: \`Name: only(msg-[:Attachments]->.Name) ?? "no attachment"\`. A chain whose sides might *all* be empty is itself possibly-empty and is refused in the same places. Beside \`||\` or \`&&\` it needs parentheses, as in TypeScript: \`(a ?? b) || c\`.
 
-For a list that may hold absent members, drop them (\`List.sum(List.compact(xs))\`) or fill them (\`List.sum(map(xs, (x) => x ?? 0))\`) before folding.
+For a list that may hold absent members, drop them (\`Number.sum(List.compact(xs))\`) or fill them (\`Number.sum(map(xs, (x) => x ?? 0))\`) before folding.
 
 Ordered comparisons and arithmetic get no licence from the \`?:\` fill — there is no write field to fill — so either give the value a fallback with \`??\`, or prove presence first (a guard clause, a \`!= null\` test, a traversal gate) and order *inside* the branch — or, for a guard clause, the code after it — that proved it.
 
@@ -256,11 +256,11 @@ Both the zone (\`"Europe/Berlin"\`, \`"America/New_York"\`, \`"UTC"\`) and the t
 
 ### coercers
 
-\`Date.from(value)\`, \`DateTime.from(value)\` and \`Number.parse(value)\` are **coercers** — they say "treat this as a calendar day / an instant / a number". Reach for a coercer when a comparison spans two kinds of value: a comparison only makes sense within one kind, so \`\`Snoozed Until\` <= 5\` is refused when you save and \`\`Snoozed Until\` <= Date.from(…)\` is the repair (from text, the coerced value may be absent: test it before ordering on it). (Dates and timestamps compare freely — a date is midnight. When a value's type isn't known, the comparison is left alone; only a definite clash is flagged.)
+\`Date.parse(text)\`, \`DateTime.parse(text)\` and \`Number.parse(text)\` are **coercers** — they say "read this text as a calendar day / an instant / a number", and answer absent when it is none. Reach for one when a comparison spans two kinds of value: a comparison only makes sense within one kind, so \`\`Snoozed Until\` <= 5\` is refused when you save and \`\`Snoozed Until\` <= Date.parse(…)\` is the repair (the answer may be absent: test it before ordering on it). (Dates and timestamps compare freely — a date is midnight. When a value's type isn't known, the comparison is left alone; only a definite clash is flagged.)
 
 Prefer a helper over extraction whenever one fits: it is instant, free, and gives the same answer every run.
 
-Beyond the built-ins, a target system may supply functions of its own on particular fields — a chat system's message formatter on a message's text, say. Those are members of the adapter's imported package (\`Message: slack.<formatter>(…)\`) and run **as the value of the write field that advertises them**: the target supplies the function, so it exists exactly where you write to that target. Calling one anywhere else — a condition, a plain binding — or calling a name no field advertises, fails the run naming the function.
+Beyond the built-ins, a target system may supply functions of its own on particular fields — a chat system's message formatter on a message's text, say. Each is called by its plain name and runs **as the value of the write field that offers it** (\`Message: SLACK_MESSAGE("Announce this email", m.Subject)\`). The check refuses a call anywhere else, and a name no field advertises, naming the field that offers it.
 
 ### file-artifacts
 
@@ -323,11 +323,11 @@ crm  = connect \`@lf/attio\` using acme
 function \`Roster\`(go: <manual-[:Invocation]->>) {
   names  = crm-[p:People]-> { return p.Name }
   titles = crm-[p:People]-> { return { name: p.Name, title: p.\`Job Title\` } }
-  ranked = sort(titles, (r) => r.title, { order: "desc" })
+  ranked = Text.sort(titles, (r) => r.title, { order: "desc" })
   write crm-[:Companies]-> {
     unique by (\`Name\`)
-    Name: first(sort(names)) ?? "nobody"
-    Description: "\${count(ranked)} people, \${Text.join(sort(names), ", ")}"
+    Name: first(Text.sort(names)) ?? "nobody"
+    Description: "\${count(ranked)} people, \${Text.join(Text.sort(names), ", ")}"
   }
 }
 
@@ -368,11 +368,13 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       status: 'runs',
       probe: `
 inbox = connect \`@lf/email\`
-crm   = connect \`@lf/attio\` using acme
+chat  = connect \`@lf/slack\` using acme_slack
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
-  write crm-[:Companies]-> {
-    Name: DOMAIN_OF(m.Subject)
+  channel = only(chat-[ch:Channels WHERE ch.Name == "general"]->)
+  if (channel == null) { fail("no #general channel") }
+  write channel-[:Messages]-> {
+    Message: SLACK_MESSAGE("Announce this email", m.Subject)
   }
 }
 `,
@@ -383,12 +385,10 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       flag: "non-built-in function calls",
       probe: `
 inbox = connect \`@lf/email\`
-crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
-  if (DOMAIN_OF(m.Subject) == "acme.dev") {
-    write crm-[:Companies]-> { Name: m.Subject }
-  }
+  announcement = SLACK_MESSAGE("Announce this email", m.Subject)
+  fail("\${announcement}")
 }
 `,
     },
@@ -412,7 +412,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
     }
     write company-[:Notes]-> {
       Title:   "Received"
-      Content: "\${Date.from(@current_date)} / \${DateTime.from(m.Body)} / \${Date.format(@current_date, "MMMM D, YYYY")}"
+      Content: "\${@current_date} / \${DateTime.parse(m.Body)} / \${Date.format(@current_date, "MMMM D, YYYY")}"
     }
   }
 }
@@ -596,7 +596,7 @@ function \`Gather\`(m: <inbox-[:Emails]->>, n: <number>) {
   content = [m.Body, ...pdfs, "end"]
   inline  = [m.Subject, ...m-[a:Attachments]->.File]
   head    = content[0]
-  mixed   = Text.join([m.Subject, n], " ")
+  mixed   = Text.join([m.Subject, Number.toText(n)], " ")
   write crm-[:Companies]-> {
     unique by (\`Name\`)
     Name:        m.Subject
