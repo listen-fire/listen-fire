@@ -839,9 +839,14 @@ fn a_walk_off_a_record_held_across_a_wait_is_counted() {
 /// `before`, then resumed with it answering `after`: what it writes as
 /// `Data`, or the resumed run's failure.
 fn parked_and_resumed(lines: &str, before: Answers, after: Answers) -> Result<Json, String> {
+    parked_and_resumed_in(lines, World::new(before), after)
+}
+
+/// `parked_and_resumed` in `world`, as it answers before the wait.
+fn parked_and_resumed_in(lines: &str, world: World, after: Answers) -> Result<Json, String> {
     let source = source(lines);
     let input = input(&source, true);
-    let (mut world, mut parks) = (World::new(before), super::end_to_end::Parks::default());
+    let (mut world, mut parks) = (world, super::end_to_end::Parks::default());
     match block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap() {
         Outcome::Parked(_) => {}
         other => panic!("not parked: {other:?}\n{source}"),
@@ -879,6 +884,25 @@ fn a_walk_read_as_one_record_that_reaches_two_fails_the_run() {
     let records = "  s = monster-[:Den]->-[:Site]->\n  v = s.Title\n";
     assert_eq!(typed(records).as_deref(), Some("text"));
     assert_eq!(ran(2, records), Err(reached.to_string()));
+    // A name bound to the record `Den` reached, walked on: the checker
+    // types the record by its edge's target (a Note), so the walk off it is
+    // counted by a Note's `Site`, one record, whatever the module stamped
+    // the record (before: counted by the stamp, a Monster's, which has no
+    // `Site`, so read as many: a list where the checker typed text).
+    let off = |n: usize| {
+        let reached = "'Monster-[:Site]->' reached {n} records for the Monster 'note-A' in module 'world', and the module declares each edge along it holds at most one record. The module's declaration or its data is wrong: a walk read as one record cannot hold many.";
+        let none = "'Monster-[:Site]->' reached no record for the Monster 'note-A' in module 'world', and the module declares each edge along it holds exactly one record. The module declares those edges are never empty, so its declaration or its data is wrong.";
+        Err(if n == 0 { none.to_string() } else { reached.replace("{n}", &n.to_string()) })
+    };
+    for bound in ["  d = monster-[:Den]->\n  v = d-[:Site]->.Title\n", "  d = monster-[:Den]->\n  await sleep(1h)\n  v = d-[:Site]->.Title\n"] {
+        assert_eq!(typed(bound).as_deref(), Some("text"), "{bound}");
+    }
+    let bound = "  d = monster-[:Den]->\n  v = d-[:Site]->.Title\n";
+    assert_eq!([0, 1, 2].map(|n| ran(n, bound)), [off(0), ok(json!("A")), off(2)]);
+    // Held across a wait, the record keeps the type it is read as.
+    let waited = "  d = monster-[:Den]->\n  await sleep(1h)\n  v = d-[:Site]->.Title\n";
+    let resumed = |n: usize| parked_and_resumed_in(waited, World { answered_as: Some("Monster"), ..World::new(Answers::all(1)) }, Answers::each(&[("Site", n)]));
+    assert_eq!([0, 1, 2].map(resumed), [off(0), ok(json!("A")), off(2)]);
 }
 
 /// A run parked under a pin of an older compatibility key is refused at the

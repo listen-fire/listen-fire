@@ -247,11 +247,35 @@ pub struct Landed {
     /// The waits opened on the record's edges since it entered the run, by
     /// edge (crate::waits).
     pub(crate) waits: RefCell<crate::waits::Waits>,
+    /// The type the program reads the record as, where a walk reached it
+    /// over edges that each land on one type: the catalog's, which a module
+    /// may stamp otherwise. A walk off the record is counted by it, as the
+    /// checker counts it.
+    declared: RefCell<Option<String>>,
 }
 
 impl Landed {
     pub fn new(position: Js, edge_properties: Option<Js>, read: Rc<crate::traverse::Read>) -> Landed {
-        Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default() }
+        Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default(), declared: RefCell::default() }
+    }
+
+    /// The type the program reads the record as: the one a walk declared
+    /// it ([`Landed::declare`]), else its own stamp (crate::traverse
+    /// `surface_type`).
+    pub(crate) fn read_as(&self) -> Option<String> {
+        self.declared.borrow().clone().or_else(|| crate::traverse::surface_type(&self.position(), &self.read))
+    }
+
+    /// Where a walk reached the record as `declared` (None leaves it read
+    /// by its stamp).
+    pub(crate) fn declare(&self, declared: Option<String>) {
+        if declared.is_some() {
+            *self.declared.borrow_mut() = declared;
+        }
+    }
+
+    pub(crate) fn declared(&self) -> Option<String> {
+        self.declared.borrow().clone()
     }
 
     /// The position as it stands now.
