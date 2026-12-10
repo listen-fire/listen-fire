@@ -210,6 +210,14 @@ type DescriptorOfKind<C extends ParkedCode> =
       position: SourcePosition;
       edgeProperties?: Record<string, unknown>;
       read?: SourceReadDescriptor;
+      /** The record type the program reads the record as (the type its edge
+       *  lands on) where its module stamped another: a walk off it is
+       *  counted by it, and a list field its module left out is filled by
+       *  it. Absent: the record is read by its stamp. */
+      declaredType?: string;
+      /** The fields its module said it could not read when the record
+       *  arrived, which a read never fills. Absent: none. */
+      unknown?: string[];
       /** Version 3: the waits opened on the record's edges since it was read. */
       waits?: ParkedWaits;
     }
