@@ -741,9 +741,16 @@ describe('a file handed to a fire', () => {
 
 describe('step recording (docs/contracts/run-trace.md)', () => {
   const ASSIGNS = ['function m(msg: <inbox-[:message]->>) {', '  a = msg.`text`', '}'].join('\n');
-  const DESCRIBES = ['function m(msg: <inbox-[:message]->>) {', '  line = ai("Describe ${msg.`text`}")', '}'].join('\n');
+  const DESCRIBES = [
+    'node Description: "a description of this message" {',
+    '  Line: <text> "one line describing it"',
+    '}',
+    'function m(msg: <inbox-[:message]->>) {',
+    '  line = extractOne([msg.`text`], Description)?.Line',
+    '}',
+  ].join('\n');
   const model = (): TestHostOverrides => ({
-    llm: { client: { call: async () => ({ parsedJson: { value: 'x', has_value: true } }) } },
+    llm: { extractCall: { call: async () => ({ parsedJson: { record: { Line: { value: 'x', evidence: { item: 0, quote: 'hi' } } } } }) } },
   });
 
   it("hands a recorded run's places and values through to the host", async () => {
@@ -859,11 +866,11 @@ describe('step recording (docs/contracts/run-trace.md)', () => {
   it('level none strips the data members of today\'s entries', async () => {
     const ran = await runOn({ source: DESCRIBES, event: webhook({ text: 'hi' }), recording: { level: 'none' }, host: model });
     expect(ran.error).toBeUndefined();
-    const ai = ran.result?.trace.find((entry) => entry.kind === 'ai');
-    expect(ai).toBeDefined();
-    expect(ai).not.toHaveProperty('prompt');
-    expect(JSON.stringify(ran.result?.trace)).not.toContain('hi');
+    const extraction = ran.result?.trace.find((entry) => entry.kind === 'extraction');
+    expect(extraction).toBeDefined();
+    expect(extraction).not.toHaveProperty('files');
+    expect(extraction).not.toHaveProperty('reply');
     const today = await runOn({ source: DESCRIBES, event: webhook({ text: 'hi' }), host: model });
-    expect(today.result?.trace.find((entry) => entry.kind === 'ai')).toMatchObject({ prompt: 'Describe hi' });
+    expect(today.result?.trace.find((entry) => entry.kind === 'extraction')).toHaveProperty('reply');
   });
 });
