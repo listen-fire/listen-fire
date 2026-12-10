@@ -105,3 +105,27 @@ describe('a single valued record reference over the wire answers its active entr
     expect(await overTheWire('wire-past', [entry('comp-1', '2000-01-01T00:00:00.000Z')])).toEqual([]);
   });
 });
+
+// A scheduled replacement: A ends at T and B starts at T. Exactly one holds at
+// every instant, so an edge that holds exactly one never sees two.
+describe('a scheduled replacement holds exactly one entry at every instant', () => {
+  const T = '2026-06-01T12:00:00.000Z';
+  const replaced = [
+    { target_object: 'companies', target_record_id: 'comp-A', active_from: '2026-01-01T00:00:00.000Z', active_until: T },
+    { target_object: 'companies', target_record_id: 'comp-B', active_from: T, active_until: null },
+  ];
+  afterEach(() => jest.useRealTimers());
+
+  it.each([
+    ['one second before T', -1000, 'comp-A'],
+    ['at T', 0, 'comp-B'],
+    ['one second after T', 1000, 'comp-B'],
+  ])('%s', async (label, offset, expected) => {
+    jest.useFakeTimers({ now: Date.parse(T) + offset, doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'] });
+    expect(await overTheWire(`wire-sched-${label}`, replaced)).toEqual([expected]);
+  });
+
+  it('an entry that has not started is not active', async () => {
+    expect(await overTheWire('wire-notyet', [{ ...entry('comp-1', null), active_from: '2999-01-01T00:00:00.000Z' }])).toEqual([]);
+  });
+});

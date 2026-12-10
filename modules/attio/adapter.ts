@@ -254,12 +254,22 @@ interface SnapshotPage {
 
 /** Where the next snapshot page starts, given this page's offset and size —
  *  absent once a short page says the collection is exhausted. */
-/** A value holds while its `active_until` is unset or still to come; one
- *  that cannot be read as a time is taken as ended. */
-function activeNow(activeUntil: unknown): boolean {
-  if (activeUntil === null || activeUntil === undefined) return true;
-  const until = typeof activeUntil === 'string' ? Date.parse(activeUntil) : Number.NaN;
-  return Number.isFinite(until) && until > Date.now();
+/** A value holds from its `active_from` (unset: from always) until its
+ *  `active_until` (unset: for ever), the start inclusive and the end exclusive,
+ *  so a scheduled replacement — one entry ending at T, the next starting at T —
+ *  never holds two at once. A bound that cannot be read as a time is taken as
+ *  not holding. */
+function activeNow(entry: { active_from?: unknown; active_until?: unknown }): boolean {
+  const now = Date.now();
+  const from = entry.active_from;
+  if (from !== null && from !== undefined) {
+    const start = typeof from === 'string' ? Date.parse(from) : Number.NaN;
+    if (!Number.isFinite(start) || start > now) return false;
+  }
+  const until = entry.active_until;
+  if (until === null || until === undefined) return true;
+  const end = typeof until === 'string' ? Date.parse(until) : Number.NaN;
+  return Number.isFinite(end) && end > now;
 }
 
 function nextSnapshotOffset(offset: number, pageLength: number): { nextOffset?: number } {
@@ -1915,7 +1925,7 @@ export class AttioAdapter extends BaseAdapter {
       // records endpoints answer only active values, so this guards a value
       // read some other way. Every active entry is answered, never "the first":
       // two on a single valued attribute must fail the run, not be hidden.
-      if (!activeNow(ref.active_until)) continue;
+      if (!activeNow(ref)) continue;
       const targetRecordId = ref.target_record_id;
       const targetObjectKey = ref.target_object;
       if (typeof targetRecordId !== 'string' || targetRecordId.length === 0) continue;
