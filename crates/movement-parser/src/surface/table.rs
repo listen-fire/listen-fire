@@ -153,6 +153,9 @@ impl MemberType {
 pub enum Keeps {
     /// Over every list of its members' type: the rename is applied unasked.
     Always,
+    /// `Always`, and the message adds one clause (`also`) after the rewrite:
+    /// what else reads the same.
+    Same { also: &'static str },
     /// Over a list whose members are never absent. A successor skips an
     /// absent member, where the old call did what `did` says (one clause).
     UnlessAbsent { did: &'static str },
@@ -166,10 +169,18 @@ impl Keeps {
     /// nothing does (the rename is safe). `written` is the old call's name.
     pub fn change(self, written: &str, may_be_absent: bool) -> Option<String> {
         match self {
-            Keeps::Always => None,
+            Keeps::Always | Keeps::Same { .. } => None,
             Keeps::UnlessAbsent { .. } if !may_be_absent => None,
             Keeps::UnlessAbsent { did } => Some(format!("a member that is absent is now skipped, where `{written}` {did}")),
             Keeps::Never { did } => Some(format!("the old call {did}, so `listen-fire upgrade --all` applies it")),
+        }
+    }
+
+    /// The clause a safe rename adds to its message, where the row has one.
+    pub fn also(self) -> Option<&'static str> {
+        match self {
+            Keeps::Same { also } => Some(also),
+            Keeps::Always | Keeps::UnlessAbsent { .. } | Keeps::Never { .. } => None,
         }
     }
 }
@@ -424,6 +435,12 @@ const TEXT_FROM: Retirement = Retirement {
     untyped: None,
 };
 
+/// A date field a module hands back empty (`""`, as a sheet does for an empty
+/// cell) reaches a run as the empty text, not as absent. Every old call read
+/// it as no date and answered absent.
+const EMPTY_DATE_HANDED_ON: &str = "answered absent for a date field that holds no readable date (an empty text, say), where the value itself is handed on as it is held";
+const EMPTY_DATE_FAILS: &str = "answered absent for a date field that holds no readable date (an empty text, say), where `DateTime.at` fails the run";
+
 /// `Date.from`'s row: one value of each type as a date. Text is read as a
 /// date and time and its date taken in UTC, as the old call read it (one
 /// evaluation: `datetime.to_date` is the old `date` arm). A number was read
@@ -432,9 +449,13 @@ const DATE_FROM: Retirement = Retirement {
     canonical: "DATE",
     reads: Reads::Value,
     successors: &[
-        Successor { members: MemberType::Date, now: Now::Itself, keeps: Keeps::Always },
+        Successor { members: MemberType::Date, now: Now::Itself, keeps: Keeps::Never { did: EMPTY_DATE_HANDED_ON } },
         Successor { members: MemberType::Datetime, now: Now::Function("DATETIME.TO_DATE"), keeps: Keeps::Always },
-        Successor { members: MemberType::Text, now: Now::FunctionOf("DATETIME.TO_DATE", "DATETIME.PARSE"), keeps: Keeps::Always },
+        Successor {
+            members: MemberType::Text,
+            now: Now::FunctionOf("DATETIME.TO_DATE", "DATETIME.PARSE"),
+            keeps: Keeps::Same { also: "where the text holds only a date, `Date.parse(…)` reads the same" },
+        },
     ],
     over_text: OverText::Converted,
     unread: &[
@@ -453,7 +474,7 @@ const DATETIME_FROM: Retirement = Retirement {
     canonical: "DATETIME",
     reads: Reads::Value,
     successors: &[
-        Successor { members: MemberType::Date, now: Now::FunctionThen("DATETIME.AT", "\"00:00\", \"UTC\""), keeps: Keeps::Always },
+        Successor { members: MemberType::Date, now: Now::FunctionThen("DATETIME.AT", "\"00:00\", \"UTC\""), keeps: Keeps::Never { did: EMPTY_DATE_FAILS } },
         Successor { members: MemberType::Datetime, now: Now::Itself, keeps: Keeps::Never { did: "rewrote its text in UTC, where the value itself is kept as it is held" } },
         Successor { members: MemberType::Text, now: Now::Function("DATETIME.PARSE"), keeps: Keeps::Always },
     ],
@@ -474,7 +495,9 @@ const NUMBER_PARSE: Retirement = Retirement {
     successors: &[Successor {
         members: MemberType::Number,
         now: Now::Itself,
-        keeps: Keeps::Never { did: "answered absent for an infinite number (one past the largest a number holds), where the value itself is kept" },
+        keeps: Keeps::Never {
+            did: "answered absent for an infinite number (one past the largest a number holds), and read a number out of a number field a module handed back as text (7 for \"7\", absent for \"\"), where the value itself is kept as it is held",
+        },
     }],
     over_text: OverText::Converted,
     unread: &[
@@ -543,7 +566,7 @@ const TAKES: &[Takes] = &[
     takes("DATE.FORMAT", MemberType::Text, Some("DATETIME.FORMAT"), Now::Function("DATETIME.PARSE"), Keeps::Always),
     takes("DATE.FORMAT", MemberType::Datetime, Some("DATETIME.FORMAT"), Now::Itself, Keeps::Always),
     takes("DATE.FORMAT_ISO", MemberType::Text, None, Now::Function("DATETIME.PARSE"), Keeps::Always),
-    takes("DATE.FORMAT_ISO", MemberType::Date, None, Now::FunctionThen("DATETIME.AT", "\"00:00\", \"UTC\""), Keeps::Always),
+    takes("DATE.FORMAT_ISO", MemberType::Date, None, Now::FunctionThen("DATETIME.AT", "\"00:00\", \"UTC\""), Keeps::Never { did: EMPTY_DATE_FAILS }),
 ];
 
 /// The row of `function` (a canonical name, in any letter case) for a value

@@ -116,7 +116,7 @@ fn each_row_of_the_design_s_table() {
         ("  a = Date.format(@current_timestamp, \"MMMM D, YYYY\")", "  a = DateTime.format(@current_timestamp, \"MMMM D, YYYY\")", true, "Date.format takes a date, and this is a date and time: write `DateTime.format(@current_timestamp, \"MMMM D, YYYY\")`".into()),
         ("  a = Date.format(t, \"MMMM D, YYYY\")", "  a = DateTime.format(DateTime.parse(t), \"MMMM D, YYYY\")", true, "Date.format takes a date, and this is text: read it first — `DateTime.format(DateTime.parse(t), \"MMMM D, YYYY\")`".into()),
         // `DateTime.toIso`'s parameter.
-        ("  a = DateTime.toIso(@current_date)", "  a = DateTime.toIso(DateTime.at(@current_date, \"00:00\", \"UTC\"))", true, "DateTime.toIso takes a date and time, and this is a date: write it as a date and time first — `DateTime.toIso(DateTime.at(@current_date, \"00:00\", \"UTC\"))`".into()),
+        ("  a = DateTime.toIso(@current_date)", "  a = DateTime.toIso(DateTime.at(@current_date, \"00:00\", \"UTC\"))", false, format!("DateTime.toIso takes a date and time, and this is a date: write it as a date and time first — `DateTime.toIso(DateTime.at(@current_date, \"00:00\", \"UTC\"))`; the old call answered absent for a date field that holds no readable date (an empty text, say), where `DateTime.at` fails the run, so `listen-fire upgrade --all` applies it")),
         ("  a = DateTime.toIso(t)", "  a = DateTime.toIso(DateTime.parse(t))", true, "DateTime.toIso takes a date and time, and this is text: read it first — `DateTime.toIso(DateTime.parse(t))`".into()),
     ]);
 }
@@ -264,7 +264,7 @@ fn a_wrong_argument_inside_walk_brackets_is_refused_in_every_place() {
         ("DateTime.at(o.Note, \"07:00\", \"UTC\") == DateTime.parse(\"2026-03-12T07:00:00Z\")", "DateTime.at(Date.parse(o.Note), \"07:00\", \"UTC\") == DateTime.parse(\"2026-03-12T07:00:00Z\")", false),
         ("Date.format(o.At, \"D\") == \"12\"", "DateTime.format(o.At, \"D\") == \"12\"", true),
         ("Date.format(o.Note, \"D\") == \"12\"", "DateTime.format(DateTime.parse(o.Note), \"D\") == \"12\"", true),
-        ("DateTime.toIso(o.Close) == \"2026-03-12T00:00:00.000Z\"", "DateTime.toIso(DateTime.at(o.Close, \"00:00\", \"UTC\")) == \"2026-03-12T00:00:00.000Z\"", true),
+        ("DateTime.toIso(o.Close) == \"2026-03-12T00:00:00.000Z\"", "DateTime.toIso(DateTime.at(o.Close, \"00:00\", \"UTC\")) == \"2026-03-12T00:00:00.000Z\"", false),
         ("DateTime.toIso(o.Note) == \"2026-03-12T00:00:00.000Z\"", "DateTime.toIso(DateTime.parse(o.Note)) == \"2026-03-12T00:00:00.000Z\"", true),
     ] {
         for (place, source) in places(&format!("co-[o:Orders WHERE {call}]->")) {

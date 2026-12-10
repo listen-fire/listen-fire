@@ -1156,9 +1156,10 @@ pub fn successor_said(written: &str, of: &str, successor: &Successor, may_be_abs
         (None, now) => format!("is written {}", now.named()),
     };
     let said = format!("the retired spelling `{written}` {of} {now}");
-    match successor.keeps.change(written, may_be_absent) {
-        Some(change) => (format!("{said}; {change}"), false),
-        None => (said, true),
+    match (successor.keeps.change(written, may_be_absent), successor.keeps.also()) {
+        (Some(change), _) => (format!("{said}; {change}"), false),
+        (None, Some(also)) => (format!("{said}; {also}"), true),
+        (None, None) => (said, true),
     }
 }
 

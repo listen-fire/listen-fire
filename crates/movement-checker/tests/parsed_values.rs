@@ -20,7 +20,13 @@ fn errors(source: &str) -> Vec<Diagnostic> {
     told(source).into_iter().filter(|d| d.severity.is_none()).collect()
 }
 
-const INFINITE: &str = "; the old call answered absent for an infinite number (one past the largest a number holds), where the value itself is kept, so `listen-fire upgrade --all` applies it";
+const INFINITE: &str = "; the old call answered absent for an infinite number (one past the largest a number holds), and read a number out of a number field a module handed back as text (7 for \"7\", absent for \"\"), where the value itself is kept as it is held, so `listen-fire upgrade --all` applies it";
+
+/// What the retired date calls given a date say of an empty date field.
+const EMPTY_HANDED_ON: &str = "; the old call answered absent for a date field that holds no readable date (an empty text, say), where the value itself is handed on as it is held, so `listen-fire upgrade --all` applies it";
+const EMPTY_FAILS: &str = "; the old call answered absent for a date field that holds no readable date (an empty text, say), where `DateTime.at` fails the run, so `listen-fire upgrade --all` applies it";
+/// What the rewrite of text says of a text that holds only a date.
+const ONLY_A_DATE: &str = "; where the text holds only a date, `Date.parse(…)` reads the same";
 
 #[test]
 fn number_parse_takes_text() {
@@ -131,12 +137,12 @@ fn respelled_as(code: &str, rows: &[(&str, &str, Option<bool>, &str)]) {
 #[test]
 fn date_from_is_respelled_by_what_it_is_given() {
     respelled(&[
-        ("  d = Date.from(@current_date)", "  d = @current_date", Some(true), "the retired spelling `Date.from` of a date is written `@current_date`"),
+        ("  d = Date.from(@current_date)", "  d = @current_date", Some(false), &format!("the retired spelling `Date.from` of a date is written `@current_date`{EMPTY_HANDED_ON}")),
         ("  d = Date.from(@current_timestamp)", "  d = DateTime.toDate(@current_timestamp)", Some(true), "the retired spelling `Date.from` of a date and time is written `DateTime.toDate(@current_timestamp)`"),
-        ("  d = Date.from(t)", "  d = DateTime.toDate(DateTime.parse(t))", Some(true), "the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(t))`"),
+        ("  d = Date.from(t)", "  d = DateTime.toDate(DateTime.parse(t))", Some(true), &format!("the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(t))`{ONLY_A_DATE}")),
         // An option is text here: it is read, not kept.
-        ("  o = only(co-[o:Orders]->)\n  d = Date.from(o?.Status)", "  o = only(co-[o:Orders]->)\n  d = DateTime.toDate(DateTime.parse(o?.Status))", Some(true), "the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(o?.Status))`"),
-        ("  d = Date.from(Text.regexExtract(t, \"x\"))", "  d = DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))", Some(true), "the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))`"),
+        ("  o = only(co-[o:Orders]->)\n  d = Date.from(o?.Status)", "  o = only(co-[o:Orders]->)\n  d = DateTime.toDate(DateTime.parse(o?.Status))", Some(true), &format!("the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(o?.Status))`{ONLY_A_DATE}")),
+        ("  d = Date.from(Text.regexExtract(t, \"x\"))", "  d = DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))", Some(true), &format!("the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))`{ONLY_A_DATE}")),
         (
             "  w = ai(\"x\")\n  d = Date.from(w)",
             "  w = ai(\"x\")\n  d = DateTime.toDate(DateTime.parse(w))",
@@ -152,7 +158,12 @@ fn date_from_is_respelled_by_what_it_is_given() {
 #[test]
 fn date_time_from_is_respelled_by_what_it_is_given() {
     respelled(&[
-        ("  s = DateTime.from(@current_date)", "  s = DateTime.at(@current_date, \"00:00\", \"UTC\")", Some(true), "the retired spelling `DateTime.from` of a date is written `DateTime.at(@current_date, \"00:00\", \"UTC\")`"),
+        (
+            "  s = DateTime.from(@current_date)",
+            "  s = DateTime.at(@current_date, \"00:00\", \"UTC\")",
+            Some(false),
+            &format!("the retired spelling `DateTime.from` of a date is written `DateTime.at(@current_date, \"00:00\", \"UTC\")`{EMPTY_FAILS}"),
+        ),
         (
             "  s = DateTime.from(@current_timestamp)",
             "  s = @current_timestamp",
@@ -174,14 +185,14 @@ fn date_time_from_is_respelled_by_what_it_is_given() {
 /// A value that may be absent keeps its absence: the rewrite passes it on.
 #[test]
 fn a_date_from_of_a_value_that_may_be_absent_is_rewritten_alike() {
-    for (before, after) in [
-        ("  m = Date.parse(t)\n  d = Date.from(m) ?? @current_date", "  m = Date.parse(t)\n  d = m ?? @current_date"),
-        ("  m = Date.parse(t)\n  s = DateTime.from(m) ?? @current_timestamp", "  m = Date.parse(t)\n  s = DateTime.at(m, \"00:00\", \"UTC\") ?? @current_timestamp"),
-        ("  m = DateTime.parse(t)\n  d = Date.from(m) ?? @current_date", "  m = DateTime.parse(t)\n  d = DateTime.toDate(m) ?? @current_date"),
+    for (before, after, safe) in [
+        ("  m = Date.parse(t)\n  d = Date.from(m) ?? @current_date", "  m = Date.parse(t)\n  d = m ?? @current_date", false),
+        ("  m = Date.parse(t)\n  s = DateTime.from(m) ?? @current_timestamp", "  m = Date.parse(t)\n  s = DateTime.at(m, \"00:00\", \"UTC\") ?? @current_timestamp", false),
+        ("  m = DateTime.parse(t)\n  d = Date.from(m) ?? @current_date", "  m = DateTime.parse(t)\n  d = DateTime.toDate(m) ?? @current_date", true),
     ] {
         let source = slot(before);
         let d = once(before, &source);
-        assert!(is_safe(&d), "{before}: {}", d.message);
+        assert_eq!(is_safe(&d), safe, "{before}: {}", d.message);
         assert_eq!(applied(&source, &d), slot(after));
         assert_eq!(errors(&slot(after)), vec![], "{after}");
     }
@@ -193,7 +204,8 @@ fn the_older_spellings_of_the_retired_dates_are_respelled_alike() {
     for (old, new) in [("DATE", "DateTime.toDate(DateTime.parse(t))"), ("date.from", "DateTime.toDate(DateTime.parse(t))"), ("DATETIME", "DateTime.parse(t)"), ("datetime.from", "DateTime.parse(t)")] {
         let source = slot(&format!("  d = {old}(t)"));
         let d = once(old, &source);
-        assert_eq!(d.message, format!("the retired spelling `{old}` of text is written `{new}`"));
+        let said = if new.starts_with("DateTime.toDate") { ONLY_A_DATE } else { "" };
+        assert_eq!(d.message, format!("the retired spelling `{old}` of text is written `{new}`{said}"));
         assert!(is_safe(&d));
         assert_eq!(applied(&source, &d), slot(&format!("  d = {new}")));
     }
@@ -209,10 +221,10 @@ fn the_retired_dates_inside_walk_brackets_are_respelled_in_every_place() {
         ("Date.from(o.At) == Date.parse(\"2026-03-12\")", "DateTime.toDate(o.At) == Date.parse(\"2026-03-12\")", true),
         ("DATE(o.At) == Date.parse(\"2026-03-12\")", "DateTime.toDate(o.At) == Date.parse(\"2026-03-12\")", true),
         ("Date.from(o.Note) == Date.parse(\"2026-03-12\")", "DateTime.toDate(DateTime.parse(o.Note)) == Date.parse(\"2026-03-12\")", true),
-        ("Date.from(o.Close) == Date.parse(\"2026-03-12\")", "o.Close == Date.parse(\"2026-03-12\")", true),
+        ("Date.from(o.Close) == Date.parse(\"2026-03-12\")", "o.Close == Date.parse(\"2026-03-12\")", false),
         ("DateTime.from(o.Note) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "DateTime.parse(o.Note) == DateTime.parse(\"2026-03-12T10:00:00Z\")", true),
         ("DateTime.from(o.At) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "o.At == DateTime.parse(\"2026-03-12T10:00:00Z\")", false),
-        ("DateTime.from(o.Close) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "DateTime.at(o.Close, \"00:00\", \"UTC\") == DateTime.parse(\"2026-03-12T10:00:00Z\")", true),
+        ("DateTime.from(o.Close) == DateTime.parse(\"2026-03-12T10:00:00Z\")", "DateTime.at(o.Close, \"00:00\", \"UTC\") == DateTime.parse(\"2026-03-12T10:00:00Z\")", false),
     ] {
         for (place, source) in places(&format!("co-[o:Orders WHERE {call}]->")) {
             let d = once(&format!("{call} in a {place}"), &source);
@@ -228,10 +240,7 @@ fn the_retired_dates_inside_walk_brackets_are_respelled_in_every_place() {
     let d = once("slot", &source);
     assert!(!is_safe(&d));
     assert_eq!(applied(&source, &d), slot("  a = co-[o:Orders WHERE o.Close == @current_date]->"));
-    assert_eq!(
-        d.message,
-        "the retired spelling `Date.from` of a date is written `o.Close`; inside walk brackets the field alone may be filtered by the module itself, which can compare dates otherwise, so `listen-fire upgrade --all` applies it"
-    );
+    assert_eq!(d.message, format!("the retired spelling `Date.from` of a date is written `o.Close`{EMPTY_HANDED_ON}"));
     // The plan's own walk: a value from outside the walk, a date and time.
     let source = slot("  m = @current_timestamp\n  a = co-[o:Orders WHERE o.Close <= Date.from(m)]->");
     let d = once("outer", &source);
@@ -294,8 +303,13 @@ fn a_retired_date_in_a_type_address_is_refused_by_name() {
 #[test]
 fn a_parse_given_its_own_type_says_what_to_write() {
     respelled_as("MOV_BUILTIN_ARG_TYPE", &[
-        ("  s = DateTime.toDate(@current_date)", "  s = @current_date", Some(true), "DateTime.toDate takes a date and time, and this is already a date: write `@current_date`"),
-        ("  s = Date.parse(@current_date)", "  s = @current_date", Some(true), "Date.parse reads a date out of text, and this is already a date: write `@current_date`"),
+        (
+            "  s = DateTime.toDate(@current_date)",
+            "  s = @current_date",
+            Some(false),
+            &format!("DateTime.toDate takes a date and time, and this is already a date: write `@current_date`{EMPTY_HANDED_ON}"),
+        ),
+        ("  s = Date.parse(@current_date)", "  s = @current_date", Some(false), &format!("Date.parse reads a date out of text, and this is already a date: write `@current_date`{EMPTY_HANDED_ON}")),
         (
             "  s = DateTime.parse(@current_timestamp)",
             "  s = @current_timestamp",

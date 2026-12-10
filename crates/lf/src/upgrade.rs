@@ -831,16 +831,14 @@ mod tests {
     #[test]
     fn a_date_from_of_text_is_rewritten_unasked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, usize); 12] = [
+        let cases: [(&str, &str, usize); 10] = [
             ("Date.from(t)", "DateTime.toDate(DateTime.parse(t))", 1),
             ("DATE(t)", "DateTime.toDate(DateTime.parse(t))", 1),
             ("date.from(t)", "DateTime.toDate(DateTime.parse(t))", 1),
             ("Date.from(dt)", "DateTime.toDate(dt)", 1),
-            ("Date.from(d)", "d", 1),
             ("DateTime.from(t)", "DateTime.parse(t)", 1),
             ("DATETIME(t)", "DateTime.parse(t)", 1),
             ("datetime.from(t)", "DateTime.parse(t)", 1),
-            ("DateTime.from(d)", "DateTime.at(d, \"00:00\", \"UTC\")", 1),
             ("Number.parse(t)", "Number.parse(t)", 0),
             ("NUMBER(t)", "Number.parse(t)", 1),
             ("TONUMBER(t)", "Number.parse(t)", 1),
@@ -861,12 +859,19 @@ mod tests {
     /// for `--all`: unasked, the source and the pin are held; `--all`
     /// rewrites, and the pin moves. `DateTime.from` of a date and time wrote
     /// it again in UTC; `Number.parse` of a number answered absent for an
-    /// infinite one; a value the checker cannot type may be a number, read
-    /// as milliseconds before.
+    /// infinite one, or for text a module handed back for a number; a value
+    /// the checker cannot type may be a number, read as milliseconds before;
+    /// a date field a module hands back empty reached the run as the empty
+    /// text, which every old call of a date answered absent for
+    /// (`embed::empty_date`, `embed::parsed_answers`).
     #[test]
-    fn a_date_time_from_of_a_date_and_time_waits_for_all() {
+    fn a_retired_call_that_answers_otherwise_waits_for_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, usize); 7] = [
+        let cases: [(&str, &str, usize); 11] = [
+            ("Date.from(d)", "d", 1),
+            ("Date.parse(d)", "d", 1),
+            ("DateTime.toDate(d)", "d", 1),
+            ("DateTime.from(d)", "DateTime.at(d, \"00:00\", \"UTC\")", 1),
             ("DateTime.from(dt)", "dt", 1),
             ("DATETIME(dt)", "dt", 1),
             ("Number.parse(n)", "n", 1),
@@ -889,28 +894,25 @@ mod tests {
     }
 
     /// A date function given text, or `Date.format` given a date and time,
-    /// or `DateTime.toIso` given a date, is rewritten unasked (the old call
-    /// answered what the rewrite does for every value of that type: the
-    /// engine's embed::date_params holds each), in as many rounds as it needs;
+    /// is rewritten unasked (the old call answered what the rewrite does for
+    /// every value of that type: the engine's embed::date_params holds each),
+    /// in as many rounds as it needs;
     /// the pin moves.
     #[test]
     fn a_date_shift_of_text_is_rewritten_unasked() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, usize); 13] = [
+        let cases: [(&str, &str, usize); 10] = [
             ("Date.addDays(t, 7)", "Date.addDays(Date.parse(t), 7)", 1),
             ("Date.daysBetween(t, d)", "Date.daysBetween(Date.parse(t), d)", 1),
             ("Date.daysBetween(d, t)", "Date.daysBetween(d, Date.parse(t))", 1),
             ("Date.daysBetween(t, t)", "Date.daysBetween(Date.parse(t), Date.parse(t))", 1),
             ("Date.format(t, \"YYYY\")", "DateTime.format(DateTime.parse(t), \"YYYY\")", 1),
             ("Date.format(dt, \"YYYY\")", "DateTime.format(dt, \"YYYY\")", 1),
-            ("DateTime.toIso(d)", "DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))", 1),
             ("DateTime.toIso(t)", "DateTime.toIso(DateTime.parse(t))", 1),
             ("[Date.addDays(t, 1), Date.addDays(t, 2)]", "[Date.addDays(Date.parse(t), 1), Date.addDays(Date.parse(t), 2)]", 1),
             ("Date.addDays(Text.slug(t), 7)", "Date.addDays(Date.parse(Text.slug(t)), 7)", 1),
             // One call inside another: where the edits meet at one place the inner goes first.
             ("Date.addDays(Date.format(t, \"YYYY-MM-DD\"), 7)", "Date.addDays(Date.parse(DateTime.format(DateTime.parse(t), \"YYYY-MM-DD\")), 7)", 2),
-            ("DateTime.toIso(Date.addDays(t, 7))", "DateTime.toIso(DateTime.at(Date.addDays(Date.parse(t), 7), \"00:00\", \"UTC\"))", 1),
-            ("DateTime.toIso(DateTime.toIso(d))", "DateTime.toIso(DateTime.parse(DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))))", 1),
         ];
         for (written, rewritten, passes) in cases {
             let source = as_text(&format!("  s = {written}\n  return s"));
@@ -930,21 +932,26 @@ mod tests {
     #[test]
     fn a_date_function_is_rewritten_across_crlf_and_wide_characters() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let source = as_text("  label = \"é😀\"\n  s = [\"é😀\", Date.addDays(t, 1), Date.format(t, \"D\"), DateTime.toIso(d)]\n  u = Date.addDays(\n    t, # the day\n    7\n  )\n  v = Date.daysBetween(\n    t,\n    t\n  )\n  return [s, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let source = as_text("  label = \"é😀\"\n  s = [\"é😀\", Date.addDays(t, 1), Date.format(t, \"D\"), DateTime.toIso(t)]\n  u = Date.addDays(\n    t, # the day\n    7\n  )\n  v = Date.daysBetween(\n    t,\n    t\n  )\n  return [s, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-        let want = as_text("  label = \"é😀\"\n  s = [\"é😀\", Date.addDays(Date.parse(t), 1), DateTime.format(DateTime.parse(t), \"D\"), DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))]\n  u = Date.addDays(\n    Date.parse(t), # the day\n    7\n  )\n  v = Date.daysBetween(\n    Date.parse(t),\n    Date.parse(t)\n  )\n  return [s, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
+        let want = as_text("  label = \"é😀\"\n  s = [\"é😀\", Date.addDays(Date.parse(t), 1), DateTime.format(DateTime.parse(t), \"D\"), DateTime.toIso(DateTime.parse(t))]\n  u = Date.addDays(\n    Date.parse(t), # the day\n    7\n  )\n  v = Date.daysBetween(\n    Date.parse(t),\n    Date.parse(t)\n  )\n  return [s, u, v]").replace('\n', "\r\n").replace("\r\r\n", "\r\n");
         assert_eq!(upgraded.source, want);
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
     /// A date function given a date and time reads the date written at its
     /// start, where `DateTime.toDate` takes the date in UTC: the rewrite
-    /// waits for `--all`, and holds the pin until then. Of two arguments, the
-    /// one that is text is rewritten unasked and the other waits.
+    /// waits for `--all`, and holds the pin until then. `DateTime.toIso` of a
+    /// date waits too (an empty date field answered absent, and fails the run
+    /// once it is a date and time). Of two arguments, the one that is text is
+    /// rewritten unasked and the other waits.
     #[test]
     fn a_date_shift_of_a_date_and_time_waits_for_all() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let cases: [(&str, &str, &str); 6] = [
+        let cases: [(&str, &str, &str); 9] = [
+            ("DateTime.toIso(Date.addDays(t, 7))", "DateTime.toIso(Date.addDays(Date.parse(t), 7))", "DateTime.toIso(DateTime.at(Date.addDays(Date.parse(t), 7), \"00:00\", \"UTC\"))"),
+            ("DateTime.toIso(d)", "DateTime.toIso(d)", "DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))"),
+            ("DateTime.toIso(DateTime.toIso(d))", "DateTime.toIso(DateTime.parse(DateTime.toIso(d)))", "DateTime.toIso(DateTime.parse(DateTime.toIso(DateTime.at(d, \"00:00\", \"UTC\"))))"),
             ("Date.addDays(dt, 7)", "Date.addDays(dt, 7)", "Date.addDays(DateTime.toDate(dt), 7)"),
             ("Date.daysBetween(dt, d)", "Date.daysBetween(dt, d)", "Date.daysBetween(DateTime.toDate(dt), d)"),
             ("Date.daysBetween(d, dt)", "Date.daysBetween(d, dt)", "Date.daysBetween(d, DateTime.toDate(dt))"),

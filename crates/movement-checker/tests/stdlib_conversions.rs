@@ -81,7 +81,7 @@ fn a_wrong_type_is_refused_with_the_standard_message() {
         ("DateTime.parse(at)", "DateTime.parse reads a date and time out of text, and this is already a date and time: write `at`; the old call rewrote its text in UTC, where the value itself is kept as it is held, so `listen-fire upgrade --all` applies it"),
         ("DateTime.parse(d)", "DateTime.parse reads a date and time out of text, and this is a date: write `DateTime.at(d, \"00:00\", \"UTC\")`"),
         ("DateTime.toDate(t)", "DateTime.toDate takes a date and time, and this is text: write `DateTime.toDate(DateTime.parse(t))`"),
-        ("DateTime.toDate(d)", "DateTime.toDate takes a date and time, and this is already a date: write `d`"),
+        ("DateTime.toDate(d)", "DateTime.toDate takes a date and time, and this is already a date: write `d`; the old call answered absent for a date field that holds no readable date (an empty text, say), where the value itself is handed on as it is held, so `listen-fire upgrade --all` applies it"),
         ("DateTime.format(d, \"YYYY\")", "DateTime.format's 'datetime' takes a date and time, and this is date — DateTime.format(datetime, pattern)"),
         ("DateTime.format(t, \"YYYY\")", "DateTime.format's 'datetime' takes a date and time, and this is text — DateTime.format(datetime, pattern)"),
     ];
