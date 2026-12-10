@@ -162,6 +162,7 @@ const REPOSITORY_EDGE: SchemaReferenceDescriptor = {
   fieldId: GITHUB_REPOSITORY_EDGE,
   targetTypeId: GITHUB_REPOSITORY_TYPE_ID,
   cardinality: 'one',
+  neverEmpty: true,
   direction: 'outgoing',
   name: GITHUB_REPOSITORY_EDGE_NAME,
   required: true,

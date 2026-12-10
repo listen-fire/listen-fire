@@ -228,6 +228,7 @@ function changeDescriptor(object: StripeChangedObject): SchemaTypeDescriptor {
         fieldId: object.edge,
         targetTypeId: object.typeId,
         cardinality: 'one',
+        neverEmpty: true,
         direction: 'outgoing',
         name: object.edgeName,
         required: true,

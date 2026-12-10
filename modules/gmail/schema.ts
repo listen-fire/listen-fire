@@ -352,6 +352,7 @@ const LABELING_DESCRIPTOR: SchemaTypeDescriptor = {
       fieldId: GMAIL_LABELING_MESSAGE_EDGE,
       targetTypeId: GMAIL_MESSAGE_TYPE_ID,
       cardinality: 'one',
+      neverEmpty: true,
       direction: 'outgoing',
       name: GMAIL_LABELING_MESSAGE_EDGE_NAME,
       writable: false,
