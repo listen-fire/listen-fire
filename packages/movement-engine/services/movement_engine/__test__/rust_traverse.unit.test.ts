@@ -857,7 +857,7 @@ describe('traversal blocks in the Rust engine', () => {
           '      return c.`name`',
           '    }',
           '  }',
-          '  write kg-[:note]-> { text: "${LENGTH(none)} ${LENGTH(quiet)} ${none.`name` == null}" }',
+          '  write kg-[:note]-> { text: "${LENGTH(none)} ${LENGTH(quiet)} ${none.`name` == []}" }',
         ].join('\n'),
       });
       expect(written(rust)).toEqual(['0 0 true']);
@@ -1015,7 +1015,7 @@ describe('the expression tail, on both engines', () => {
         graph: withDeals(),
       });
       await onRust({
-        body: '  write kg-[:note]-> { text: JOIN(kg-[c:company ORDER BY c-[:deals]->.`title` DESC LIMIT 2]->.`name`, ",") }',
+        body: '  write kg-[:note]-> { text: JOIN(kg-[c:company ORDER BY count(c-[:deals]->) DESC LIMIT 2]->.`name`, ",") }',
         graph: withDeals(),
       });
     });
@@ -1065,26 +1065,22 @@ describe('the expression tail, on both engines', () => {
   it('folds values as the TypeScript engine does', async () => {
     const { rust } = await onRust({
       body: [
-        '  xs = [3, null, "4", 1]',
-        '  rows = [{ n: "b", s: 2 }, { n: "a", s: 9 }, { n: "c" }]',
-        '  write kg-[:note]-> { text: "${COUNT(xs)} ${SUM(xs)} ${AVG(xs)} ${MIN([2, 0, 5])} ${MAX(xs)} ${FIRST(xs)} ${LAST(xs)} ${JOIN(xs, "/")} ${COUNT(COLLECT(7))}" }',
+        '  xs = [3, null, 4, 1]',
+        '  present = filter(xs, (x) => x != null)',
+        '  rows = [{ n: "b", s: 2 }, { n: "a", s: 9 }, { n: "c", s: Number.parse("none") }]',
+        '  write kg-[:note]-> { text: "${COUNT(xs)} ${Number.sum(present)} ${Number.average(present)} ${MIN([2, 0, 5])} ${Number.largest(present)} ${FIRST(xs)} ${LAST(xs)} ${Text.join(map(present, (x) => Number.toText(x)), "/")} ${COUNT(COLLECT(7))}" }',
         '  write kg-[:note]-> { text: JOIN(SORT(["b", "a", "c"], DESC), "") }',
-        '  write kg-[:note]-> { text: JOIN(MAP_NAMES, "") }'.replace(
-          'MAP_NAMES',
-          'SORT([2, 10, 1])',
-        ),
-        '  ranked = SORT(rows, `s`, DESC)',
+        '  write kg-[:note]-> { text: Text.join(map(Number.sort([2, 10, 1]), (x) => Number.toText(x)), "") }',
+        '  ranked = Number.sort(rows, (r) => r.s, { order: "desc" })',
         '  r0 = AT(ranked, 0)',
         '  r1 = AT(ranked, 1)',
         '  r2 = AT(ranked, 2)',
         '  pair = [null, 5]',
-        '  write kg-[:note]-> { text: "${r0.n}${r1.n}${r2.n} ${ONLY(pair)}" }',
+        '  write kg-[:note]-> { text: "${r0?.n}${r1?.n}${r2?.n} ${ONLY(pair)}" }',
       ].join('\n'),
-      // The checker refuses SUM, AVG and MAX over a list that may hold an absent member.
-      respellings: [
-        ['${SUM(xs)} ${AVG(xs)}', '${SUM(filter(xs, (x) => x != null))} ${AVG(filter(xs, (x) => x != null))}'],
-        ['${MAX(xs)}', '${MAX(filter(xs, (x) => x != null))}'],
-      ],
+      // The folds over numbers take a list of numbers whose members are there
+      // (0.17's Number.sum, Number.average, Number.largest), and a list of
+      // numbers is written as text member by member.
     });
     // `count` counts the empty item too under 5 (the one in `xs`); COUNT skipped it before.
     expect(written(rust)).toEqual(['4 8 2.6666666666666665 0 4 3 1 3/4/1 1', 'cba', '1210', 'abc 5']);
@@ -1123,20 +1119,21 @@ describe('the expression tail, on both engines', () => {
         '  cs = kg-[c:company]->',
         '  byName = SORT(cs, LOWER(`name`), DESC)',
         '  byRevenue = SORT(cs, COALESCE(`revenue`, 0) * -1)',
-        '  rows = [{ n: "b", s: 2 }, { n: "a", s: 9 }, { n: "c" }]',
+        '  rows = [{ n: "b", s: 2 }, { n: "a", s: 9 }, { n: "c", s: Number.parse("none") }]',
         '  ranked = SORT(rows, COALESCE(`s`, 0) * -1)',
         '  write kg-[:note]-> { text: JOIN(MAP(byName, (c) => c.`name`), ",") }',
         '  write kg-[:note]-> { text: JOIN(MAP(byRevenue, (c) => c.`name`), ",") }',
         '  write kg-[:note]-> { text: JOIN(MAP(ranked, (r) => r.n), ",") }',
       ].join('\n'),
-      // The language gives SORT its key as a function.
+      // The language gives a sort its key as a function, and names the sort
+      // for what the key answers.
       respellings: [
         [
           'SORT(cs, LOWER(`name`), DESC)',
-          'sort(cs, (c) => Text.lower(c.`name`), { order: "desc" })',
+          'Text.sort(cs, (c) => Text.lower(c.`name`), { order: "desc" })',
         ],
-        ['SORT(cs, COALESCE(`revenue`, 0) * -1)', 'sort(cs, (c) => coalesce(c.`revenue`, 0) * -1)'],
-        ['SORT(rows, COALESCE(`s`, 0) * -1)', 'sort(rows, (r) => coalesce(r.s, 0) * -1)'],
+        ['SORT(cs, COALESCE(`revenue`, 0) * -1)', 'Number.sort(cs, (c) => coalesce(c.`revenue`, 0) * -1)'],
+        ['SORT(rows, COALESCE(`s`, 0) * -1)', 'Number.sort(rows, (r) => coalesce(r.s, 0) * -1)'],
       ],
     });
     expect(written(rust)).toEqual([

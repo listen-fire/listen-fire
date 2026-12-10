@@ -1644,7 +1644,7 @@ exports[`the expression tail, on both engines COUNT and FIRST over a traversal c
           "text": [
             {
               "adapterType": "graph",
-              "externalId": "n-2",
+              "externalId": "n-1",
               "field": "name",
               "instance": "kg",
               "kind": "source_field",
@@ -1652,7 +1652,7 @@ exports[`the expression tail, on both engines COUNT and FIRST over a traversal c
             },
             {
               "adapterType": "graph",
-              "externalId": "n-1",
+              "externalId": "n-2",
               "field": "name",
               "instance": "kg",
               "kind": "source_field",
@@ -1663,7 +1663,7 @@ exports[`the expression tail, on both engines COUNT and FIRST over a traversal c
         "recordType": "note",
         "resultData": {},
         "writtenValues": {
-          "text": "Globex,Acme",
+          "text": "Acme,Globex",
         },
       },
     ],
@@ -1674,14 +1674,14 @@ exports[`the expression tail, on both engines COUNT and FIRST over a traversal c
       {
         "adapterType": "graph",
         "fields": {
-          "text": "Globex,Acme",
+          "text": "Acme,Globex",
         },
         "kind": "create",
         "recordType": "note",
       },
     ],
     "email": "[]",
-    "graph": "[["describe","note"],["getRelated",{"position":{"adapterType":"graph","recordType":"meta","identity":{"kind":"unstable"}},"fieldId":"company","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-3"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-4"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-5"}},"fieldId":"deals","direction":"outgoing"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"deal","identity":{"kind":"stable","recordId":"d-1"}},"fieldId":"title"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"deal","identity":{"kind":"stable","recordId":"d-2"}},"fieldId":"title"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"deal","identity":{"kind":"stable","recordId":"d-1"}},"fieldId":"title"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"deal","identity":{"kind":"stable","recordId":"d-1"}},"fieldId":"title"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"deal","identity":{"kind":"stable","recordId":"d-1"}},"fieldId":"title"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"deal","identity":{"kind":"stable","recordId":"d-2"}},"fieldId":"title"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"name"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Globex,Acme"},"recordType":"note","candidates":[],"constraints":{"any":[]}}]]",
+    "graph": "[["describe","note"],["getRelated",{"position":{"adapterType":"graph","recordType":"meta","identity":{"kind":"unstable"}},"fieldId":"company","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-3"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-4"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-5"}},"fieldId":"deals","direction":"outgoing"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"name"}],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Acme,Globex"},"recordType":"note","candidates":[],"constraints":{"any":[]}}]]",
     "locks": [],
     "resolved": [
       {
@@ -2649,7 +2649,7 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
       {
         "kind": "block",
         "positions": 5,
-        "root": "kg-[c:company WHERE EXISTS(c-[:deals]->)]->",
+        "root": "kg-[c:company WHERE exists(c-[:deals]->)]->",
       },
     ],
     "writes": [
@@ -2676,7 +2676,7 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 84,
+                  "col": 87,
                   "line": 9,
                 },
                 "start": {
@@ -2702,7 +2702,20 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 84,
+                  "col": 87,
+                  "line": 9,
+                },
+                "start": {
+                  "col": 30,
+                  "line": 9,
+                },
+              },
+            },
+            {
+              "kind": "literal",
+              "span": {
+                "end": {
+                  "col": 87,
                   "line": 9,
                 },
                 "start": {
@@ -2716,7 +2729,7 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
         "recordType": "note",
         "resultData": {},
         "writtenValues": {
-          "text": "true false true",
+          "text": "true false false",
         },
       },
       {
@@ -2872,7 +2885,7 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
         {
           "kind": "block",
           "positions": 5,
-          "root": "kg-[c:company WHERE EXISTS(c-[:deals]->)]->",
+          "root": "kg-[c:company WHERE exists(c-[:deals]->)]->",
         },
       ],
     ],
@@ -2880,7 +2893,7 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
       {
         "adapterType": "graph",
         "fields": {
-          "text": "true false true",
+          "text": "true false false",
         },
         "kind": "create",
         "recordType": "note",
@@ -2927,7 +2940,7 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
       },
     ],
     "email": "[["getFieldValue",{"position":{"adapterType":"email","recordType":"message","identity":{"kind":"unstable","data":{"subject":"Seed","text":"Late"}}},"fieldId":"subject"}]]",
-    "graph": "[["describe","note"],["resolveEntity",{"record":{"text":"true false true"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["getRelated",{"position":{"adapterType":"graph","recordType":"meta","identity":{"kind":"unstable"}},"fieldId":"company","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-3"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-4"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-5"}},"fieldId":"deals","direction":"outgoing"}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Acme"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Globex"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-3"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Initech"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-4"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Hooli"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-5"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Umbrella"},"recordType":"note","candidates":[],"constraints":{"any":[]}}]]",
+    "graph": "[["describe","note"],["resolveEntity",{"record":{"text":"true false false"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["getRelated",{"position":{"adapterType":"graph","recordType":"meta","identity":{"kind":"unstable"}},"fieldId":"company","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-3"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-4"}},"fieldId":"deals","direction":"outgoing"}],["getRelated",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-5"}},"fieldId":"deals","direction":"outgoing"}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-1"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Acme"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-2"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Globex"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-3"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Initech"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-4"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Hooli"},"recordType":"note","candidates":[],"constraints":{"any":[]}}],["describe","note"],["getFieldValue",{"position":{"adapterType":"graph","recordType":"company","identity":{"kind":"stable","recordId":"n-5"}},"fieldId":"name"}],["resolveEntity",{"record":{"text":"Umbrella"},"recordType":"note","candidates":[],"constraints":{"any":[]}}]]",
     "locks": [],
     "resolved": [
       {
@@ -2956,7 +2969,7 @@ exports[`the expression tail, on both engines EXISTS asks whether a value holds 
       {
         "kind": "block",
         "positions": 5,
-        "root": "kg-[c:company WHERE EXISTS(c-[:deals]->)]->",
+        "root": "kg-[c:company WHERE exists(c-[:deals]->)]->",
       },
     ],
   },
@@ -2988,7 +3001,7 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 25,
+                  "col": 23,
                   "line": 6,
                 },
                 "start": {
@@ -3001,7 +3014,7 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 25,
+                  "col": 23,
                   "line": 6,
                 },
                 "start": {
@@ -3014,7 +3027,7 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 25,
+                  "col": 23,
                   "line": 6,
                 },
                 "start": {
@@ -3027,7 +3040,7 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 25,
+                  "col": 23,
                   "line": 6,
                 },
                 "start": {
@@ -3040,12 +3053,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3053,12 +3066,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3066,12 +3079,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3079,12 +3092,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3092,12 +3105,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3105,12 +3118,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3118,12 +3131,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3131,12 +3144,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3144,12 +3157,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3157,12 +3170,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3170,12 +3183,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3183,12 +3196,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 268,
-                  "line": 8,
+                  "col": 261,
+                  "line": 9,
                 },
                 "start": {
                   "col": 30,
-                  "line": 8,
+                  "line": 9,
                 },
               },
             },
@@ -3217,12 +3230,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 85,
-                  "line": 9,
+                  "col": 90,
+                  "line": 10,
                 },
                 "start": {
                   "col": 30,
-                  "line": 9,
+                  "line": 10,
                 },
               },
             },
@@ -3230,12 +3243,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 85,
-                  "line": 9,
+                  "col": 90,
+                  "line": 10,
                 },
                 "start": {
                   "col": 30,
-                  "line": 9,
+                  "line": 10,
                 },
               },
             },
@@ -3243,12 +3256,25 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 85,
-                  "line": 9,
+                  "col": 90,
+                  "line": 10,
                 },
                 "start": {
                   "col": 30,
-                  "line": 9,
+                  "line": 10,
+                },
+              },
+            },
+            {
+              "kind": "literal",
+              "span": {
+                "end": {
+                  "col": 90,
+                  "line": 10,
+                },
+                "start": {
+                  "col": 30,
+                  "line": 10,
                 },
               },
             },
@@ -3277,12 +3303,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 61,
-                  "line": 10,
+                  "col": 67,
+                  "line": 11,
                 },
                 "start": {
-                  "col": 30,
-                  "line": 10,
+                  "col": 44,
+                  "line": 11,
                 },
               },
             },
@@ -3290,12 +3316,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 61,
-                  "line": 10,
+                  "col": 67,
+                  "line": 11,
                 },
                 "start": {
-                  "col": 30,
-                  "line": 10,
+                  "col": 44,
+                  "line": 11,
                 },
               },
             },
@@ -3303,12 +3329,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 61,
-                  "line": 10,
+                  "col": 67,
+                  "line": 11,
                 },
                 "start": {
-                  "col": 30,
-                  "line": 10,
+                  "col": 44,
+                  "line": 11,
                 },
               },
             },
@@ -3337,12 +3363,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
-                  "line": 7,
+                  "col": 83,
+                  "line": 8,
                 },
                 "start": {
                   "col": 10,
-                  "line": 7,
+                  "line": 8,
                 },
               },
             },
@@ -3350,12 +3376,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
-                  "line": 7,
+                  "col": 83,
+                  "line": 8,
                 },
                 "start": {
                   "col": 10,
-                  "line": 7,
+                  "line": 8,
                 },
               },
             },
@@ -3363,12 +3389,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
-                  "line": 7,
+                  "col": 83,
+                  "line": 8,
                 },
                 "start": {
                   "col": 10,
-                  "line": 7,
+                  "line": 8,
                 },
               },
             },
@@ -3376,12 +3402,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
-                  "line": 7,
+                  "col": 83,
+                  "line": 8,
                 },
                 "start": {
                   "col": 10,
-                  "line": 7,
+                  "line": 8,
                 },
               },
             },
@@ -3389,12 +3415,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
-                  "line": 7,
+                  "col": 83,
+                  "line": 8,
                 },
                 "start": {
                   "col": 10,
-                  "line": 7,
+                  "line": 8,
                 },
               },
             },
@@ -3402,12 +3428,12 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 17,
-                  "line": 12,
+                  "col": 83,
+                  "line": 8,
                 },
                 "start": {
-                  "col": 8,
-                  "line": 12,
+                  "col": 10,
+                  "line": 8,
                 },
               },
             },
@@ -3441,11 +3467,37 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 67,
-                  "line": 16,
+                  "col": 17,
+                  "line": 15,
+                },
+                "start": {
+                  "col": 8,
+                  "line": 15,
+                },
+              },
+            },
+            {
+              "kind": "literal",
+              "span": {
+                "end": {
+                  "col": 70,
+                  "line": 17,
                 },
                 "start": {
                   "col": 30,
+                  "line": 17,
+                },
+              },
+            },
+            {
+              "kind": "literal",
+              "span": {
+                "end": {
+                  "col": 19,
+                  "line": 16,
+                },
+                "start": {
+                  "col": 10,
                   "line": 16,
                 },
               },
@@ -3455,24 +3507,11 @@ exports[`the expression tail, on both engines folds values as the TypeScript eng
               "span": {
                 "end": {
                   "col": 19,
-                  "line": 15,
+                  "line": 16,
                 },
                 "start": {
                   "col": 10,
-                  "line": 15,
-                },
-              },
-            },
-            {
-              "kind": "literal",
-              "span": {
-                "end": {
-                  "col": 19,
-                  "line": 15,
-                },
-                "start": {
-                  "col": 10,
-                  "line": 15,
+                  "line": 16,
                 },
               },
             },
@@ -4298,7 +4337,7 @@ exports[`the expression tail, on both engines ranks by a SORT key of any form, r
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
+                  "col": 83,
                   "line": 9,
                 },
                 "start": {
@@ -4311,7 +4350,7 @@ exports[`the expression tail, on both engines ranks by a SORT key of any form, r
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
+                  "col": 83,
                   "line": 9,
                 },
                 "start": {
@@ -4324,7 +4363,7 @@ exports[`the expression tail, on both engines ranks by a SORT key of any form, r
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
+                  "col": 83,
                   "line": 9,
                 },
                 "start": {
@@ -4337,7 +4376,7 @@ exports[`the expression tail, on both engines ranks by a SORT key of any form, r
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
+                  "col": 83,
                   "line": 9,
                 },
                 "start": {
@@ -4350,7 +4389,20 @@ exports[`the expression tail, on both engines ranks by a SORT key of any form, r
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 58,
+                  "col": 83,
+                  "line": 9,
+                },
+                "start": {
+                  "col": 10,
+                  "line": 9,
+                },
+              },
+            },
+            {
+              "kind": "literal",
+              "span": {
+                "end": {
+                  "col": 83,
                   "line": 9,
                 },
                 "start": {
@@ -5345,7 +5397,7 @@ exports[`traversal blocks in the Rust engine bound blocks binds no returned reco
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 85,
+                  "col": 83,
                   "line": 14,
                 },
                 "start": {
@@ -5358,7 +5410,7 @@ exports[`traversal blocks in the Rust engine bound blocks binds no returned reco
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 85,
+                  "col": 83,
                   "line": 14,
                 },
                 "start": {
@@ -6144,7 +6196,7 @@ exports[`traversal blocks in the Rust engine decides a pure WHERE a conjunct at 
       {
         "kind": "block",
         "positions": 1,
-        "root": "kg-[c:company WHERE UPPER(c.\`name\`) == "ACME"]->",
+        "root": "kg-[c:company WHERE Text.upper(c.\`name\`) == "ACME"]->",
       },
     ],
     "writes": [
@@ -6185,7 +6237,7 @@ exports[`traversal blocks in the Rust engine decides a pure WHERE a conjunct at 
         {
           "kind": "block",
           "positions": 1,
-          "root": "kg-[c:company WHERE UPPER(c.\`name\`) == "ACME"]->",
+          "root": "kg-[c:company WHERE Text.upper(c.\`name\`) == "ACME"]->",
         },
       ],
     ],
@@ -6229,7 +6281,7 @@ exports[`traversal blocks in the Rust engine decides a pure WHERE a conjunct at 
       {
         "kind": "block",
         "positions": 1,
-        "root": "kg-[c:company WHERE UPPER(c.\`name\`) == "ACME"]->",
+        "root": "kg-[c:company WHERE Text.upper(c.\`name\`) == "ACME"]->",
       },
     ],
   },
@@ -7998,7 +8050,7 @@ exports[`traversal blocks in the Rust engine orders by a key that is not a bare 
       {
         "kind": "block",
         "positions": 3,
-        "root": "kg-[c:company ORDER BY LOWER(c.\`name\`) DESC LIMIT 3]->",
+        "root": "kg-[c:company ORDER BY Text.lower(c.\`name\`) DESC LIMIT 3]->",
       },
     ],
     "writes": [
@@ -8097,7 +8149,7 @@ exports[`traversal blocks in the Rust engine orders by a key that is not a bare 
         {
           "kind": "block",
           "positions": 3,
-          "root": "kg-[c:company ORDER BY LOWER(c.\`name\`) DESC LIMIT 3]->",
+          "root": "kg-[c:company ORDER BY Text.lower(c.\`name\`) DESC LIMIT 3]->",
         },
       ],
     ],
@@ -8157,7 +8209,7 @@ exports[`traversal blocks in the Rust engine orders by a key that is not a bare 
       {
         "kind": "block",
         "positions": 3,
-        "root": "kg-[c:company ORDER BY LOWER(c.\`name\`) DESC LIMIT 3]->",
+        "root": "kg-[c:company ORDER BY Text.lower(c.\`name\`) DESC LIMIT 3]->",
       },
     ],
   },
