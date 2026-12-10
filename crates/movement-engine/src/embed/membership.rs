@@ -53,6 +53,8 @@ fn message(id: &str, labels: Option<Data>) -> Data {
 /// re-check alone decides what lands.
 #[derive(Default)]
 struct Mail {
+    /// The inline properties of the walked edge, beside every message.
+    edge: Option<Data>,
     wheres: Vec<Json>,
     logs: Vec<String>,
 }
@@ -68,13 +70,20 @@ impl Adapters for Mail {
         ready(Ok(match call.method.as_str() {
             "getRelated" => {
                 self.wheres.push(call.args.get("where").map(|w| w.to_json()).unwrap_or(Json::Null));
-                AdapterReply::ok(Data::List(vec![
+                let messages = vec![
                     message("holds", Some(texts(&[Some("a"), Some("u")]))),
                     message("others", Some(texts(&[Some("a"), Some("b")]))),
                     message("empty", Some(texts(&[]))),
                     message("absent", None),
                     message("absent-member", Some(texts(&[None, Some("a")]))),
-                ]))
+                ];
+                AdapterReply::ok(Data::List(match &self.edge {
+                    None => messages,
+                    Some(edge) => messages
+                        .into_iter()
+                        .map(|m| Data::map([("position", m.get("position").cloned().unwrap()), ("edgeProperties", edge.clone())]))
+                        .collect(),
+                }))
             }
             "getFieldValue" => {
                 let field = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
@@ -99,12 +108,15 @@ fn ran(where_: &str) -> Mail {
 }
 
 fn ran_source(source: String) -> Mail {
-    let catalog = Catalog::from_json(CATALOG).unwrap();
+    ran_over(source, CATALOG, Mail::default())
+}
+
+fn ran_over(source: String, catalog: &str, mut mail: Mail) -> Mail {
+    let catalog = Catalog::from_json(catalog).unwrap();
     let problems: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
     assert_eq!(problems, vec![], "{source}");
     let event = Event::new("mail", Data::map([("Name", Data::text("ping"))])).of_type("ping").about("Ping", "p1");
     let input = RunInput::new(source.clone(), event, "2026-11-02T12:00:00.000Z").function("m").catalog(catalog);
-    let mut mail = Mail::default();
     match block_on(run(&mut Hosts::new().adapters(&mut mail), &input)) {
         Ok(Outcome::Finished(_)) => {}
         other => panic!("{source}\nnot finished: {other:?}"),
@@ -175,4 +187,21 @@ fn a_list_the_movement_holds_is_sent_as_its_values() {
     assert_eq!(absent.logs, vec!["holds"]);
     // A record, or a list holding one, is held back the same way
     // (order_limit.rs `pushable_value`).
+}
+
+/// On a source whose edges carry properties of their own, a field read in
+/// a hop's WHERE through the alias (`x.Id`, what the walk field finding
+/// writes for `Id` written bare) reads the walked edge's inline property
+/// first, then the record's field, as the bare name did and as `edge.Id`
+/// does: the finding's fix keeps the meaning
+/// (movement-checker tests/membership_spelling.rs pins the trees).
+#[test]
+fn an_alias_read_in_brackets_reads_the_edge_first_as_a_bare_name_does() {
+    let catalog = CATALOG.replace(r#""supportsInPlaceUpdate": true"#, r#""supportsInPlaceUpdate": true, "edgesCarryProperties": true"#);
+    let on_the_edge = || Mail { edge: Some(Data::map([("Id", Data::text("on-the-edge"))])), ..Mail::default() };
+    let every = vec!["holds", "others", "empty", "absent", "absent-member"];
+    assert_eq!(ran_over(movement("x.Id == \"on-the-edge\""), &catalog, on_the_edge()).logs, every);
+    assert_eq!(ran_over(movement("edge.Id == \"on-the-edge\""), &catalog, on_the_edge()).logs, every);
+    assert_eq!(ran_over(movement("x.Id == \"holds\""), &catalog, on_the_edge()).logs, Vec::<String>::new());
+    assert_eq!(ran_over(movement("x.Id == \"holds\""), &catalog, Mail::default()).logs, vec!["holds"]);
 }

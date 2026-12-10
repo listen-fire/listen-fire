@@ -258,3 +258,27 @@ fn a_walk_nested_in_the_where_gets_the_call_by_its_own_hops() {
     assert_eq!(lowered(new), lowered(old));
     assert_eq!(diagnostics(new), vec![]);
 }
+
+/// The walk field fix on a source whose edges carry properties of their
+/// own: `Stage` written bare becomes `m.Stage`, and both lower to the one
+/// read of the walked edge (`edge_property`), told apart only by `fieldOnly`,
+/// which skips a variable of that name (the finding is drawn only where no
+/// variable binds it). The engine reads that node off the edge's inline
+/// properties first, then the record's field, whichever is written
+/// (traverse.rs `scoped_field`; embed/membership.rs pins the run), so the
+/// fix keeps the meaning and is safe.
+#[test]
+fn the_walk_field_fix_reads_the_edge_first_as_the_bare_name_did() {
+    let catalog = CatalogSnapshot::load(&CATALOG.replace(r#""writableRoots":{}"#, r#""writableRoots":{},"edgesCarryProperties":true"#)).unwrap();
+    let options = || CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let errors = |where_: &str| -> Vec<Diagnostic> { check_source(&source(where_), &catalog, options()).unwrap().into_iter().filter(|d| d.is_error()).collect() };
+    let bare = errors("Subject == \"Won\"");
+    assert_eq!(bare.len(), 1, "{bare:#?}");
+    let fix = bare[0].fix.as_ref().unwrap();
+    assert_eq!((&fix["edits"][0]["text"], fix.get("safe")), (&serde_json::json!("m.Subject"), Some(&serde_json::json!(true))), "{bare:#?}");
+    assert_eq!(errors("m.Subject == \"Won\""), vec![]);
+    let read = |where_: &str| lowered(where_)["steps"][0]["expressionFilter"]["left"].clone();
+    assert_eq!(read("Subject == \"Won\""), serde_json::json!({ "type": "edge_property", "propertyTypeId": "Subject" }));
+    assert_eq!(read("m.Subject == \"Won\""), serde_json::json!({ "type": "edge_property", "propertyTypeId": "Subject", "fieldOnly": true }));
+    assert_eq!(read("edge.Subject == \"Won\""), read("Subject == \"Won\""));
+}
