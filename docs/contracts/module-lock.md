@@ -83,9 +83,8 @@ A reader does not require the sorted keys or the missing spaces: it reads keys i
 ## Names
 
 - **A module's name is `@scope/name`.** Each of the scope and the name uses the letters `a` to `z`, the digits `0` to `9`, `-`, `_` and `.`, and starts and ends with a letter or a digit.
-- **`@lf/<name>` maps to the address `ghcr.io/listen-fire/modules/<name>`, by rule.** No list of modules is held anywhere to do it.
-- **The lock file records the address actually used**, so nothing maps a name again after the module is added.
-- **`LF_REGISTRY_BASE` replaces `ghcr.io/listen-fire/modules` in that rule,** for a mirror. A project that uses one sets it wherever `add`, `install` or `update` runs. Unset, or set to the empty string, the address is `ghcr.io/listen-fire/modules`. Trailing `/` characters on the value are dropped. A value that is not a registry address is `REGISTRY_ADDRESS_INVALID`.
+- **A name is found in the modules list.** `add @scope/name` reads the module's entry in [the modules list](modules-list.md), which says the registry address to fetch from. No name maps to an address by a rule of its own, `@lf/` names included.
+- **The lock file records the address actually used**, so nothing looks a name up again after the module is added. `install`, `check` and `run` never read the list.
 - **A registry address is `<registry>/<repository>`.**
   - The registry is a lower case DNS name or an IPv4 address, or exactly `[::1]`, each with an optional `:<port>`. It holds a dot or a port, or is `localhost` or `[::1]`.
   - A DNS name is labels joined by `.`. A label is one or more of the letters `a` to `z`, the digits and `-`, and neither starts nor ends with `-`. A label may not be empty, so a name that is empty, starts or ends with `.`, or holds `..` is refused. Upper case letters, `_` and every other character are refused. An IPv4 address is read as a name of digit labels.
@@ -93,8 +92,9 @@ A reader does not require the sorted keys or the missing spaces: it reads keys i
   - The registry's labels have no length limit, and the whole name has none either.
   - The repository is one or more parts joined by `/`. Each part is the letters `a` to `z`, the digits `0` to `9`, `.`, `_` and `-`, and starts and ends with a letter or a digit.
   - A registry is spoken to over plain HTTP only when it is `localhost`, `127.0.0.1` or `[::1]`. Every other registry is spoken to over HTTPS.
-- **An `@lf/` name comes only from where `@lf/` maps.** `add`, `install` and `update` refuse a lock entry, or a fetched module, whose name is under `@lf/` and whose source is any other address (`MODULE_NAME_RESERVED`), before any file is fetched. `check` and `run` do not ask where `@lf/` maps. They trust a folder that matches the lock.
+- **A name asked for is the name the module gives itself.** `add` of a name refuses a module whose manifest holds another name (`MODULE_NAME_MISMATCH`). A module added by its address may call itself any name, including one under `@lf/`; the output says it is not from the modules list.
 - **A module already pinned is never replaced by one of the same name from another source.** `add` refuses it (`MODULE_SOURCE_DIFFERS`), and says to run `remove` first. `install` and `update` fetch only from the entry's own source.
+- **A module added by name is not replaced by adding its address.** `add <address>` refuses a module whose lock entry has `listed: true` from that address (`MODULE_ADDED_BY_NAME`), and says to run `remove` first.
 
 ## The lock file
 
@@ -201,7 +201,8 @@ interface LockedModule {
 - **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So once a release has read `lf.lock`, any new field there ships with a new `lockVersion`. No release has read it yet.
 - **Fields inside `manifest` are kept whole.** A reader ignores those it does not know, except that their numbers must be whole numbers, and a rewrite keeps them.
 - **`digest`** lets an install fetch exactly what was locked, even if a tag has since moved.
-- **`listed`** is `true` when `add` found the module by name in the modules list. `update` then reads the module's entry in the list again, and takes only a version the list records, with the checksum the list records for it. A writer writes the field only when it is `true`. A reader reads `false` as it reads an absent field. `install`, `check` and `run` never read the list.
+- **`listed`** is `true` when `add` found the module by name in the modules list. `update` then reads the module's entry in the list again, and takes only a version the list records, whose registry entry has the checksum the list records for it. That checksum is the `digest` above, so it covers the module's file and its manifest ([modules-list.md](modules-list.md)). A writer writes the field only when it is `true`. A reader reads `false` as it reads an absent field. `install`, `check` and `run` never read the list.
+  - A lock entry without `listed` is read as one added by address, and `update` takes any version in its range that the registry holds. So deleting the field by hand takes the module out of the list's checks. A change to `lf.lock` in a pull request deserves a look for that reason.
 - **`manifest`** is the annotation as the registry holds it. A module that states no `protocolMinor` has none here either.
 - **`range`** is always a non-empty string. It is what an update stays within. The rules below say how a range is read, and what the lock records when `add` is given none.
   - Giving `add` no range means it picks the newest release. That is about the command's argument only. The lock never records an empty range.
@@ -247,7 +248,7 @@ lf-modules/
 - **`lf-module.json` is read by the rules for the text of `lf.lock`** (The text must be JSON this contract reads, under The lock file). A file that is not such text is `MODULE_MANIFEST_MISMATCH`. The last of a repeated key counts.
 - **The same rules hold for what a registry sends.** The image manifest's bytes, and the text of the annotation `io.github.listen-fire.module`, are each read by them. `add`, `install` and `update` refuse one that is not JSON this contract reads (`MODULE_ENTRY_UNREADABLE`).
 - **Text a host does not control is escaped before a person sees it.** Some of it arrives in pull requests.
-  - A host shows a person text from five places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, the command line, and an environment variable such as `LF_REGISTRY_BASE`.
+  - A host shows a person text from five places it does not control: `lf.lock`, a file or folder name under `lf-modules/`, a registry's answer, the command line, and an environment variable such as `LF_MODULES_LIST`.
   - A host that is a library has no command line. What its caller passes, such as the path of the `lf-modules` folder, counts as the command line.
   - Before showing any such text, the host escapes it and cuts it by the escape rule below.
   - One exception: text the host has already checked against a rule of this contract that admits none of the escaped characters may be shown as it is. Those rules are the module name rule, the version rule, the range rule, the registry address rule, and the form of a checksum or a digest.
@@ -293,7 +294,7 @@ Any difference refuses that module, by name. A host reaches no registry to do th
 
 A host loads the bytes it hashed. It never reads `module.wasm` a second time to load it. The file could change between two reads. The hosts the module may reach come from the lock's `manifest`, the one the host checked. A host keeps the bytes only until the module is loaded. A host that only checks, and loads nothing, drops them at once. A host that caches loaded modules keys the cache by the checksum of the checked bytes.
 
-`check` and `run` trust a folder that matches the lock. Whether an `@lf/` name came from the address `@lf/` maps to is checked only by the commands that fetch (`add`, `install`, `update`).
+`check` and `run` trust a folder that matches the lock. They read no list and ask no registry.
 
 Two lock entries that would be connected under one name are an error `check` reports (`MODULE_NAME_TAKEN`). A module is connected under the part of its name after the last `/`, with every character that is not a letter, a digit or `_` written as `_`. `@lf/google-drive` is connected as `google_drive`. `add` refuses a module that would take a name another has. A host that connects modules by their full package name does not apply this rule. `@listen-fire/embed` is one.
 
@@ -304,4 +305,4 @@ A module's allowed hosts are its manifest's `reaches`, plus whatever the host's 
 - **Version 1:** first version (0.16.x, the release that ships `listen-fire add`).
 - **Version 1, next release:** the rules a second reader needs, written down; no lock file changes meaning.
 - **Version 1, the release that ships `listen-fire modules publish`:** a registry entry may carry the annotation `org.opencontainers.image.source`, and a writer's config blob and JSON texts follow [What a writer writes](#what-a-writer-writes). A reader reads every entry as it did, and `lockVersion` stays 1.
-- **Version 1, the release that ships the modules list:** a lock entry may carry `listed`. `lockVersion` stays 1, as the rule for a field a reader does not know allows.
+- **Version 1, the release that ships the modules list:** a name is found in [the modules list](modules-list.md), and nothing maps `@lf/` names to an address any more. A lock entry may carry `listed`. `lockVersion` stays 1, as the rule for a field a reader does not know allows.

@@ -1,6 +1,6 @@
 # Writing a module
 
-You write programs with listen-fire, and a system you use has no module yet: say, the weather service your team checks each morning. You can write the module yourself, in TypeScript. Here you write one for a made up weather service, then build it, test it, publish it, and run a program that reads through it.
+You write programs with listen-fire, and a system you use has no module yet: say, the weather service your team checks each morning. You can write the module yourself, in TypeScript. Here you write one for a made up weather service, then build it, test it, publish it, run a program that reads through it, and get it listed so that others can add it by name.
 
 ## The files
 
@@ -201,15 +201,19 @@ Its file is <size> MB, checksum sha256:<first 12 hex characters>.
 Nothing was published (--dry-run).
 ```
 
-Then put a token that can write to the registry in `LF_REGISTRY_TOKEN_GHCR_IO`, and publish:
+Then put a token that can write to the registry in `LF_REGISTRY_TOKEN_GHCR_IO`, and publish. `--to` is the address the module goes to, and publish always needs it:
 
 ```
 $ listen-fire modules publish ./weather --to ghcr.io/acme/weather
 …
 published @acme/weather 0.1.0 to ghcr.io/acme/weather
-checksum sha256:<checksum>
+checksum sha256:<checksum of the file>
+To list this release, add the next line to "versions" in the module's entry in the modules list. It is the checksum of the release, which covers the module's file and its manifest.
+"0.1.0": "sha256:<checksum of the release>"
 next: listen-fire add ghcr.io/acme/weather@0.1.0
 ```
+
+The two checksums differ. The first is the module's file. The second is the registry's whole entry for this version, which holds the file's checksum and the module's manifest. You need the second when you [get the module listed](#get-it-listed). With `--json` it is `digest`.
 
 To publish a change, raise `version` in `package.json` first.
 
@@ -220,6 +224,7 @@ Go to one of your projects, or make one with `listen-fire init trip` and go into
 ```
 $ listen-fire add ghcr.io/acme/weather@0.1
 @acme/weather 0.1.0, from ghcr.io/acme/weather
+You gave its address, so it is not from the modules list.
 It runs inside listen-fire as a WebAssembly module.
 It may send requests to: api.weather.example
 It may also send requests to any address you give it when you connect it.
@@ -251,4 +256,63 @@ run <id> forecast:forecast completed — 0 write(s), 0 trace entries
   returned ["Lisbon","Lagos"]
 ```
 
-[The adapter protocol](contracts/adapter-protocol.md) has everything else a module can do, such as writing records and listening for changes. [The module lock contract](contracts/module-lock.md) has what publish writes to the registry.
+## Get it listed
+
+Anyone can add your module by its address, as you just did. Few people know an address. To let them type `listen-fire add @acme/weather`, you get the module into the modules list.
+
+The list is a repository, [`listen-fire/modules`](https://github.com/listen-fire/modules). It holds no module. It holds one small file for each: where the module is published, the hosts it may send requests to, and every version you released with its checksum. `add` reads the file for the name you type, fetches the module from the address in it, and takes only a version the file lists.
+
+You list the module with a pull request that adds one file, `list/@acme/weather.json`:
+
+```json
+{
+  "name": "@acme/weather",
+  "address": "ghcr.io/acme/weather",
+  "hosts": ["api.weather.example"],
+  "source": "https://github.com/acme/weather",
+  "versions": { "0.1.0": "sha256:<checksum of the release>" }
+}
+```
+
+- `name` is the module's name, and the file's path repeats it.
+- `address` is where you published it.
+- `hosts` is the same list as `lf.reaches` in your `package.json`, spelled the same way. `add` compares them letter for letter, so `API.weather.example` does not match `api.weather.example`.
+- `source` is a link to your code, for the people who review it.
+- `versions` holds the line that `modules publish` printed.
+
+A check runs on the pull request. For each version you add, it runs `listen-fire add` against the registry, so the same refusals a person would see are the ones that fail it: the module reaches a host the file does not list, or the registry's checksum is not the one you wrote. It also fails a pull request that changes a checksum already listed, or removes a version.
+
+Then reviewers read your source and the file. They look at four things:
+
+- Your source is public, and it is what `source` links to.
+- Each host belongs to the system the module is for.
+- The name does not pass itself off as someone else's.
+- `listen-fire modules test` passes in your source repository.
+
+When the pull request is merged, anyone can add the module by name:
+
+```
+$ listen-fire add @acme/weather
+@acme/weather 0.1.0, from ghcr.io/acme/weather
+@acme/weather is in the modules list, published at ghcr.io/acme/weather.
+It runs inside listen-fire as a WebAssembly module.
+It may send requests to: api.weather.example
+It may also send requests to any address you give it when you connect it.
+Add it? [y/N]: y
+added @acme/weather 0.1.0 in lf-modules/@acme/weather (lf.lock pins it)
+next: listen-fire connect @acme/weather
+```
+
+### Releasing a new version
+
+Publish the new version, then open a pull request that adds one line to `versions`: `"0.1.1": "sha256:…"`. Once it is merged, `listen-fire update` takes it in every project that added the module by name. Until then those projects do not see it.
+
+If the new version sends requests to a host the file does not list, the pull request must add the host too. Reviewers read that change. Even then `update` refuses the version, as it does for any module, and says to run `listen-fire add @acme/weather@<version>`, which shows the new host and asks.
+
+If you publish a different file under a version that is already listed, `add` and `update` refuse it, because its checksum no longer matches. Publish a new version instead.
+
+### If the list is down
+
+A project that has your module keeps working whatever happens to the list. `install`, `check` and `run` read `lf.lock` and `lf-modules/`, never the list. If the list cannot be reached, or your file is removed, only two things stop: `add` of the name, and `update` of the module. Each says why. Adding by address still works.
+
+[The adapter protocol](contracts/adapter-protocol.md) has everything else a module can do, such as writing records and listening for changes. [The module lock contract](contracts/module-lock.md) has what publish writes to the registry, and [the modules list contract](contracts/modules-list.md) has the file you add to the list.

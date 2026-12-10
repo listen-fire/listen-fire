@@ -1,0 +1,125 @@
+# The modules list
+
+A module is found by name through a list: one JSON file per module, held in a repository. The file says where the module is published, which hosts it may send requests to, and every released version with the checksum of that release. `listen-fire add @scope/name` reads the file, and installs only a release the file records.
+
+This page is the format of an entry, and what the program does with one. It carries no version number of its own: no field of an entry or of `lf.lock` states one, and changes are listed under [Changes](#changes). The lock file is [module-lock.md](module-lock.md). The registry entry that a checksum covers is [A registry entry](module-lock.md#a-registry-entry).
+
+- **Who reads this:** `listen-fire` (`add`, and `update` of a module added by name), and anyone who keeps a copy of the list.
+- **What is not here:** how a module gets into the list. That is the guide in the list's repository, and [Writing a module](../writing-a-module.md#get-it-listed).
+- **The list holds no module.** It holds no file and no registry entry, only the name, the address, the hosts and one checksum for each version. What a project installs is fetched from the address.
+
+## An entry
+
+An entry is a file at `list/@<scope>/<name>.json` in the list's repository. The path is the module's name with `.json` after it, and it must equal the entry's `name`.
+
+```json
+{
+  "name": "@acme/weather",
+  "address": "ghcr.io/acme/weather",
+  "hosts": ["api.weather.example"],
+  "source": "https://github.com/acme/weather",
+  "versions": {
+    "0.1.0": "sha256:9f2c…64 hex digits…"
+  }
+}
+```
+
+```ts
+interface ListEntry {
+  name: string;                       // "@acme/weather": the name the module gives itself
+  address: string;                    // a registry address, as `listen-fire add` takes one
+  hosts: string[];                    // every host the module may send requests to
+  source?: string;                    // a link to the module's source: for people, never read by the program
+  versions: { [version: string]: string };  // "0.1.0": "sha256:<64 lower case hex digits>"
+}
+```
+
+- **`name`** is the module's name ([Names](module-lock.md#names)). It must equal the name that was asked for.
+- **`address`** is a registry address by the rules of [Names](module-lock.md#names). The program fetches the module from there and from nowhere else.
+- **`hosts`** lists each host the module may send requests to, written as the module's `reaches` writes it. It may be empty.
+- **`versions`** holds every released version the list offers, each with the checksum of its release.
+  - A key is a semantic version. The value is `sha256:` and 64 lower case hex digits. An empty object is valid, and offers nothing.
+  - The checksum is the SHA-256 of the registry's entry for that version. The entry holds the module's manifest, with its hosts and its protocol, and the checksum of its file. So the checksum covers everything a project gets. It is the entry's `digest` in `lf.lock`.
+  - `listen-fire modules publish` prints the line to add, and `--json` holds the value as `digest`.
+- **`source`**, and any field this page does not name, is ignored by a reader. It does not make an entry invalid.
+
+## Where the list is read
+
+- **The setting** is the environment variable `LF_MODULES_LIST`. Its value is the address of a copy of the list's `list` folder. Unset, or set to the empty string, it is `https://raw.githubusercontent.com/listen-fire/modules/main/list`. Trailing `/` characters are dropped.
+- **An entry's address** is `<base>/<name>.json`, with the name as typed: `<base>/@acme/weather.json`.
+- **The base is an `https` address**, or an `http` address whose host is `localhost`, `127.0.0.1` or `[::1]`. It holds no user name, password, query or fragment, and no control character or space. A value that is anything else, or is not text, is `MODULES_LIST_ADDRESS_INVALID`.
+- **One request is made:** a GET with no header, so no token is sent. A redirect is not followed. The program waits 30 seconds at most. The body of the answer is at most 64 KiB.
+- **The answer is read as follows.**
+  - Status 200: the body is the entry.
+  - Status 404: the module is not in the list (`MODULE_NOT_LISTED`).
+  - A redirect, any other status, no answer, or no answer in 30 seconds: the list cannot be read (`MODULES_LIST_UNREACHABLE`).
+  - A body of more than 64 KiB, a body that is not JSON, one that is not an object, a field that is missing or of the wrong kind, a `name` that is not the name asked for, an `address` that is not a registry address, or a `versions` that is not as above: the entry cannot be used (`MODULES_LIST_ENTRY_INVALID`).
+- **Text from the list is escaped before a person sees it,** by the rule in [module-lock.md](module-lock.md#the-lock-file), and so is the value of the setting.
+
+## What `add` does with an entry
+
+`add` reads the list only when it is given a name. Given an address, it reads no list.
+
+For `listen-fire add @scope/name[@range]`, in this order:
+
+1. It reads the entry. Each refusal above stops `add` before any request to a registry.
+2. It picks the newest version the entry lists that the range holds. With no range, a prerelease is never picked. A prerelease is picked only when named exactly. The registry is never asked which versions exist. None fits: `MODULE_VERSION_NOT_LISTED`, which names what was asked and what the list holds.
+3. It reads the registry's entry for that version at the entry's `address`. The module's manifest must give the module the name that was asked for.
+4. It compares the manifest's `reaches` with the entry's `hosts`, each item as text, byte for byte. Nothing is lowered, trimmed or expanded, so a pattern such as `*.example.com` is allowed only by the same pattern. A host the entry does not list: `MODULE_HOST_NOT_LISTED`, with or without `--yes`.
+5. It compares the registry entry's digest with the checksum the list records for that version, as text. A difference is `MODULE_CHECKSUM_NOT_LISTED`.
+6. It prints what the module may reach and asks, as `add` does for any module. Nothing is fetched until then.
+7. It writes the module and `lf.lock`, and the lock entry carries `listed: true`.
+
+A refusal at any step places nothing and changes neither `lf.lock` nor `lf-modules/`.
+
+- **A module added by name is not replaced by adding its address.** `add <address>` refuses a module whose lock entry has `listed: true` and the same source (`MODULE_ADDED_BY_NAME`). It is removed first. Otherwise a person could take a version the list does not hold, without a word.
+- **A module added by address and then by name** becomes listed, and the list's checks apply to it from then on.
+- **The output says how the module was found:** `<name> is in the modules list, published at <address>.` for a name, and `You gave its address, so it is not from the modules list.` for an address.
+
+## What `update` does with an entry
+
+`update` reads the list for a lock entry with `listed: true`, and for no other. A module added by address updates as it did before.
+
+For each such module, in this order:
+
+1. It reads the entry for the module's name, as `add` does. A refusal stops that module, and the others go on.
+2. The entry's `address` must be the lock's `source`. If not, `MODULE_SOURCE_DIFFERS`: the list now names another address. To move to it, `remove` the module and `add` it again.
+3. It picks the newest listed version the lock's `range` holds. None: `MODULE_VERSION_NOT_LISTED`. A pick that is not newer than the pinned version leaves the module as it is.
+4. It reads the registry's entry for the pick, and then applies the entry's `hosts` (`MODULE_HOST_NOT_LISTED`), the rule that a version may not reach a host the pinned version did not (`UPDATE_NEW_HOSTS`), and the checksum (`MODULE_CHECKSUM_NOT_LISTED`), in that order.
+
+- **An entry that is gone** (404) is `MODULE_NOT_LISTED`. The message says the module is no longer in the list, that it was not updated, and that the project keeps running the version it has.
+- **A list that cannot be read** is `MODULES_LIST_UNREACHABLE`, with the same words about what was not updated.
+- **`update` exits 1** when it refused any module, and it still moves the others.
+
+## What a project keeps doing
+
+- **`install`, `check` and `run` never read the list.** They work from `lf.lock` and `lf-modules/`, and refuse a file that does not match the lock. So a list that is down, a copy that moved, or an entry that was removed changes nothing for a project that has the module.
+- **Only `add` of a name and `update` of a listed module need the list.** When it cannot be read, each stops and says why. `add` of an address still works.
+- **Removing or changing an entry changes no project.** A lock file pins the module's address, version and file. A later `update` of a listed module is the first thing that notices.
+- **Deleting `listed` from `lf.lock` by hand takes that module out of the list's checks.** `update` then reads the registry's tags, and takes a version the list does not hold. A change to `lf.lock` in a pull request deserves a look for that reason.
+
+## What the program checks
+
+The program makes the checks above, and none other for the list. It does not read the module's source, and it does not know whether an entry's hosts are right: people review that when an entry is added or changed. It does not sign anything.
+
+Three checks of a registry's answer hold for every module, listed or not, and are in [module-lock.md](module-lock.md): the entry fetched by a digest hashes to that digest, the file hashes to the checksum the entry names, and `install`, `check` and `run` refuse a file that does not hash to the lock's checksum. The list adds one: the entry the registry serves for a version is the entry the list recorded. So an author cannot replace a version that was released, and cannot change the hosts of one.
+
+## Refusals
+
+Each code is stable. The text is the program's own.
+
+| code | when |
+|---|---|
+| `MODULES_LIST_ADDRESS_INVALID` | `LF_MODULES_LIST` is not an `https` address, or an `http` address on this machine. |
+| `MODULES_LIST_UNREACHABLE` | The list gave no answer, did not answer in 30 seconds, sent the request elsewhere, or answered any status but 200 and 404. |
+| `MODULE_NOT_LISTED` | The list has no entry for the name (`add`), or has dropped it (`update`). |
+| `MODULES_LIST_ENTRY_INVALID` | The answer is not an entry for the name asked. |
+| `MODULE_VERSION_NOT_LISTED` | The entry lists no version the range holds. |
+| `MODULE_HOST_NOT_LISTED` | The version reaches a host the entry does not list. |
+| `MODULE_CHECKSUM_NOT_LISTED` | The registry's entry for the version is not the one the list recorded. |
+| `MODULE_ADDED_BY_NAME` | `add <address>` of a module whose lock entry has `listed: true` from that address. |
+| `MODULE_SOURCE_DIFFERS` | `update` finds the list names another address than the lock's source. |
+
+## Changes
+
+- **The release that ships the modules list:** first version. `add` of a name reads an entry. `modules publish` always takes `--to`, because the program no longer maps any name to an address.

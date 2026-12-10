@@ -90,7 +90,7 @@ addFile('Guides', 'migrating-to-0.16', 'docs/language/migrating-to-0.16.md');
 addFile('Guides', 'migrating-to-0.15', 'docs/language/migrating-to-0.15.md');
 addFile('Guides', 'migrating-to-0.14', 'docs/language/migrating-to-0.14.md');
 addFile('Guides', 'migrating-to-0.13', 'docs/language/migrating-to-0.13.md');
-for (const name of ['README', 'language-versions', 'claims', 'catalog-snapshot', 'host-families', 'store-slot', 'limiter-slot', 'run-limits', 'park-state', 'system-caller', 'story-analysis', 'adapter-protocol']) {
+for (const name of ['README', 'language-versions', 'claims', 'catalog-snapshot', 'host-families', 'store-slot', 'limiter-slot', 'run-limits', 'park-state', 'system-caller', 'story-analysis', 'modules-list', 'adapter-protocol']) {
   addFile('Contracts', name === 'README' ? 'contracts' : `contracts-${name}`, `docs/contracts/${name}.md`, name === 'README' ? 'Contracts' : undefined);
 }
 

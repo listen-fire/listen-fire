@@ -59,7 +59,8 @@ test('the page shows the files it builds, and the versions the module kit asks f
   const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
   const kit = JSON.parse(readFileSync(join(WT, 'packages/module-kit/package.json'), 'utf8'));
 
-  const manifests = blocks(page, 'json');
+  // The page's other JSON block is the modules list entry, which has no `lf` section.
+  const manifests = blocks(page, 'json').filter((block) => 'lf' in JSON.parse(block));
   assert.equal(manifests.length, 1);
   assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   assert.deepEqual(blocks(page, 'ts'), [readFileSync(join(WEATHER, 'component.ts'), 'utf8')]);
