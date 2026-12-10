@@ -171,12 +171,21 @@ impl Checker<'_> {
         let expr = expression_of_slot(slot).ok()?;
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, slot.span);
-        if let Some((root, steps)) = aggregated_bare_path(&expr) {
-            let start = root.and_then(|r| env.resolve_root(r));
-            if let Some(start) = start {
-                let landed = typing.walk_steps(Some(start), steps, false);
-                if let Some(landed) = landed {
-                    return Some(SymbolTypes { pos: Some(Position::MaybeEmpty(Box::new(landed))), ..SymbolTypes::default() });
+        // A walk that holds one record, or none, binds the landing as a
+        // pick off a walk does: the record, or the record it may not find.
+        let picked = aggregated_bare_path(&expr).map(|walk| (walk, true)).or_else(|| bare_walk(&expr).map(|walk| (walk, false)));
+        if let Some(((root, steps), picked)) = picked
+            && let Some(start) = root.and_then(|r| env.resolve_root(r))
+        {
+            let one_record = root.is_some_and(|r| env.plural_order_of(r).is_none());
+            if let Some(landed) = typing.walk_steps(Some(start), steps, false) {
+                let pos = match (one_record.then_some(typing.last_holds), picked) {
+                    (Some(crate::types::field::WalkHolds::One), _) => Some(landed),
+                    (Some(crate::types::field::WalkHolds::OneOrZero), _) | (_, true) => Some(Position::MaybeEmpty(Box::new(landed))),
+                    _ => None,
+                };
+                if let Some(pos) = pos {
+                    return Some(SymbolTypes { pos: Some(pos), ..SymbolTypes::default() });
                 }
             }
         }
@@ -199,13 +208,8 @@ impl Checker<'_> {
         // The arms a value was built of travel with it where its type no
         // longer shows an engine object they hold.
         let may_hold = may_hold.filter(|held| crate::types::field::shows_more_handles(held, ty.as_ref()));
-        let many_valued = if crate::types::narrowing::is_walk_projection(&expr) {
-            Some(crate::families::values::collection_ordering(&typing, &expr, None).0)
-        } else {
-            crate::types::narrowing::bare_name(&expr).and_then(|n| env.many_valued_order(n))
-        };
         let refused = ty.is_none() && typing.diagnostics.iter().any(|d| d.severity.is_none());
-        Some(SymbolTypes { field: ty, may_hold, many_valued, refused, ..SymbolTypes::default() })
+        Some(SymbolTypes { field: ty, may_hold, refused, ..SymbolTypes::default() })
     }
 
     /// `withinTypeLimit`: a value type over the size limit is reported, at
@@ -557,6 +561,12 @@ fn collected_types(returned: &ReturnShape, ordering: crate::types::field::Collec
         return SymbolTypes { pos: Some((**pos).clone()), plural: Some(ordering), ..SymbolTypes::default() };
     }
     SymbolTypes { may_hold, ..SymbolTypes::default() }
+}
+
+/// A walk read for its landings (`m-[:Home]->`).
+fn bare_walk(expr: &Expression) -> Option<(Option<&str>, &[movement_parser::lowering::expression::TraversalStep])> {
+    let Expression::Traverse { alias_root, steps, expression: terminal, .. } = expr else { return None };
+    (!steps.is_empty() && crate::types::narrowing::is_position_terminal(terminal)).then_some((alias_root.as_deref(), steps.as_slice()))
 }
 
 /// `aggregatedBarePath`: `FIRST`/`LAST`/`ONLY` over a walk read for its landings.

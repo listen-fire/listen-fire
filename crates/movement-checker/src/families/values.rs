@@ -1108,7 +1108,7 @@ fn check_fold_order(typing: &mut Typing, fold: Fold, argument: &Expression, posi
     }
     let named = subject.as_ref().map_or("this collection".to_string(), |s| format!("'{s}'"));
     let order_by_fix = match &subject {
-        Some(subject) if matches!(argument, Expression::Traverse { .. }) => format!(
+        Some(subject) if matches!(argument, Expression::Traverse { steps, .. } if !steps.is_empty()) => format!(
             " Order the hop (`-[:{subject} ORDER BY `…` DESC]->`), or reach for a relationship the source keeps in order."
         ),
         _ => " Order the traversal it came from, or reach for a relationship the source keeps in order.".to_string(),
@@ -1132,6 +1132,13 @@ fn check_fold_order(typing: &mut Typing, fold: Fold, argument: &Expression, posi
 /// `collectionOrdering`: the order a collection comes back in, and what to call it.
 pub fn collection_ordering(typing: &Typing, expr: &Expression, position: Option<&Position>) -> (CollectionOrder, Option<String>) {
     match expr {
+        // A field read off a name: the order its type carries (`lair.Title`,
+        // `lair` a walk's records).
+        Expression::Traverse { alias_root, steps, .. } if steps.is_empty() => {
+            (collection_order_of(typing.read_type_of(expr).and_then(Option::as_ref)), alias_root.clone().filter(|n| !crate::families::calls::is_nested_call_name(n)))
+        }
+        // One record, or none: nothing to order.
+        Expression::Traverse { .. } if typing.walk_holds_of(expr).is_some_and(|holds| holds != crate::types::field::WalkHolds::Many) => (CollectionOrder::Unknown, None),
         Expression::Traverse { .. } => match typing.walk_ordering_of(expr) {
             Some((order, edge)) => (*order, edge.clone()),
             None => (CollectionOrder::Unknown, None),

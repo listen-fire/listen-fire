@@ -183,7 +183,12 @@ fn a_read_with_a_record_to_read_from_stays_typed() {
     ] {
         let (y, told) = ignores_x(params, body);
         let told: Vec<_> = told.into_iter().filter(|(code, _)| code != "MOV_ABSENT_REQUIRED").collect();
-        let expected = if kind == "a built node" { Some("text".to_string()) } else { number.clone() };
+        // Off a name holding a walk's records, the field of each.
+        let expected = match kind {
+            "a built node" => Some("text".to_string()),
+            "a walk row" => Some("number[]".to_string()),
+            _ => number.clone(),
+        };
         assert_eq!((y, told), (expected, Vec::new()), "{kind}");
     }
 }

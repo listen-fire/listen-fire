@@ -128,7 +128,7 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
         // The typed rewrite's refusal names the call that takes a list and
         // has the fix: one diagnostic, not two (nor the record or opaque
         // value rule's over what the list holds).
-        if exprs.get(index).is_some_and(|expr| left_to_the_rewrite(typing, (builtin, index), expr, ty.as_ref())) {
+        if exprs.get(index).is_some_and(|expr| left_to_the_rewrite((builtin, index), expr, ty.as_ref())) {
             continue;
         }
         // A dict is read for its keys and values, whose shapes it carries: it
@@ -177,20 +177,20 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
 
 /// Whether the typed rewrite refuses `arg` handed to a parameter that
 /// leaves it `respelled`: the test it reads too (families::members).
-fn left_to_the_rewrite(typing: &Typing, (builtin, index): (&Builtin, usize), arg: &Expression, ty: Option<&Ty>) -> bool {
+fn left_to_the_rewrite((builtin, index): (&Builtin, usize), arg: &Expression, ty: Option<&Ty>) -> bool {
     use crate::types::stdlib::Respelled;
     let Some(param) = builtin.param_at(index) else { return false };
     match param.respelled {
-        Respelled::Converted => crate::families::typed_spelling::converted(builtin, index, &crate::families::members::one_value(typing.env, arg, ty)).is_some(),
-        Respelled::Takes => crate::families::typed_spelling::takes_rewrite(builtin, index, &crate::families::members::one_value(typing.env, arg, ty)).is_some(),
+        Respelled::Converted => crate::families::typed_spelling::converted(builtin, index, &crate::families::members::one_value(arg, ty)).is_some(),
+        Respelled::Takes => crate::families::typed_spelling::takes_rewrite(builtin, index, &crate::families::members::one_value(arg, ty)).is_some(),
         Respelled::Retired => !matches!(
-            crate::families::members::one_value(typing.env, arg, ty),
+            crate::families::members::one_value(arg, ty),
             crate::families::members::OneValue::Json | crate::families::members::OneValue::Nothing | crate::families::members::OneValue::Untyped
         ),
         Respelled::No => false,
         Respelled::List => crate::families::members::is_list_value(arg, ty),
-        Respelled::NotText { .. } | Respelled::TextPart { .. } => crate::families::members::is_written_as_text(&crate::families::members::one_value(typing.env, arg, ty)),
-        Respelled::TextMembers => crate::families::members::members_of(typing.env, arg, ty, true).is_some_and(|m| crate::families::members::members_written_as_text(&m)),
+        Respelled::NotText { .. } | Respelled::TextPart { .. } => crate::families::members::is_written_as_text(&crate::families::members::one_value(arg, ty)),
+        Respelled::TextMembers => crate::families::members::members_of(arg, ty).is_some_and(|m| crate::families::members::members_written_as_text(&m)),
     }
 }
 
@@ -204,7 +204,7 @@ fn left_to_the_rewrite(typing: &Typing, (builtin, index): (&Builtin, usize), arg
 /// mismatch.
 fn check_member_type(typing: &mut Typing, name: &str, param: &crate::types::stdlib::Param, arg: &Expression, ty: Option<&Ty>) -> bool {
     let Some(takes) = param.ty.members() else { return false };
-    let Some(members) = crate::families::members::members_of(typing.env, arg, ty, true) else { return false };
+    let Some(members) = crate::families::members::members_of(arg, ty) else { return false };
     if !members.fit(takes) {
         // A list of another type the family has a function for names it, and
         // is not converted (`Number.sort` of text names `Text.sort`).

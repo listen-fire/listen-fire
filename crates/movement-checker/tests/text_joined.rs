@@ -319,8 +319,8 @@ fn a_join_of_sorted_numbers_is_rewritten_and_checks_clean() {
     assert_eq!(errors("  s = Text.join(map(co-[o:Orders ORDER BY o.Amount]->, (o) => Number.toText(o.Amount)), \", \")"), vec![]);
 }
 
-/// Review 2: `map` takes no walk read for a field, so a walk of numbers is
-/// mapped over its records by hand: no fix.
+/// A walk of numbers read for a field is mapped over the walk's records,
+/// which runs whatever the walk lands on: no fix.
 #[test]
 fn a_join_of_a_walk_of_numbers_is_rewritten_and_checks_clean() {
     let body = "  s = Text.join(co-[o:Orders ORDER BY o.Amount]->.Amount, \", \")";
@@ -331,10 +331,13 @@ fn a_join_of_a_walk_of_numbers_is_rewritten_and_checks_clean() {
     );
     assert!(d.fix.is_none());
     assert_eq!(printed_calls_check_clean(&d.message, ""), 1);
-    // A walk read bound to a name: no call printed.
+    // A walk read bound to a name is a list of numbers like any other, and
+    // is mapped as one.
     let d = refused("  amounts = co-[o:Orders ORDER BY o.Amount]->.Amount\n  s = Text.join(amounts, \", \")");
-    assert_eq!(d.message, "Text.join takes a list of text, and this list's members are numbers: write them as text first, over the walk's records with `Number.toText`");
-    assert!(d.fix.is_none());
+    assert_eq!(d.message, "Text.join takes a list of text, and this list's members are numbers: write them as text first — `Text.join(map(amounts, (x) => Number.toText(x)), \", \")`");
+    // Unasked: the program it fixes was refused before too. A run maps the
+    // read once a walk over none or one hands back a list (task E3).
+    assert_eq!(d.fix.as_ref().and_then(|f| f.get("safe")), Some(&serde_json::json!(true)));
 }
 
 /// The closure's parameter is a name nothing else in the slot or the scope

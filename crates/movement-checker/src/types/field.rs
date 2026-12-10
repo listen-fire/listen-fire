@@ -841,6 +841,38 @@ pub fn collection_order_of(ty: Option<&Ty>) -> CollectionOrder {
     }
 }
 
+/// How many records a walk lands on off one record, by what its edges
+/// declare (`EdgeSchema::holds`). A walk nothing declares a count for holds
+/// many, as every walk did before an edge could say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkHolds {
+    One,
+    OneOrZero,
+    Many,
+}
+
+impl WalkHolds {
+    /// A walk of two hops holds many if either does; else it may be empty
+    /// if either may be.
+    pub fn then(self, hop: WalkHolds) -> WalkHolds {
+        match (self, hop) {
+            (WalkHolds::Many, _) | (_, WalkHolds::Many) => WalkHolds::Many,
+            (WalkHolds::OneOrZero, _) | (_, WalkHolds::OneOrZero) => WalkHolds::OneOrZero,
+            (WalkHolds::One, WalkHolds::One) => WalkHolds::One,
+        }
+    }
+
+    /// What a walk holding this many of `of` is: a list of them in `order`,
+    /// one that may be absent (the type `only(walk)` has), or the one.
+    pub fn of(self, of: Ty, order: CollectionOrder) -> Ty {
+        match self {
+            WalkHolds::Many => list_of(of, order),
+            WalkHolds::OneOrZero => maybe_absent(of),
+            WalkHolds::One => of,
+        }
+    }
+}
+
 /// `listOf`.
 pub fn list_of(of: Ty, ordering: CollectionOrder) -> Ty {
     Ty::List { of: Rc::new(of), unordered: ordering == CollectionOrder::Unordered }
@@ -1016,16 +1048,6 @@ fn member_base_kind(ty: &Ty) -> BaseKind {
         Ty::Json => BaseKind::Json,
         // Never written: it fits wherever absence does.
         Ty::Absent | Ty::Never => BaseKind::Absent,
-    }
-}
-
-/// `holdsOneValue`: each value of this type stands alone, not several.
-pub fn holds_one_value(ty: &Ty) -> bool {
-    match strip_absent(ty) {
-        Ty::List { .. } | Ty::Tuple { .. } | Ty::Json => false,
-        Ty::Union(members) => members.iter().all(holds_one_value),
-        Ty::Branded { of, .. } => holds_one_value(of),
-        Ty::Text | Ty::Owned(_) | Ty::Number | Ty::Boolean | Ty::Date | Ty::Datetime | Ty::File | Ty::Absent | Ty::Never | Ty::Dict { .. } | Ty::HeldRecord(_) | Ty::Enum { .. } | Ty::Record(_) | Ty::MaybeAbsent(_) => true,
     }
 }
 

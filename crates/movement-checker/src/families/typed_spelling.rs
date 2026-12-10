@@ -108,13 +108,11 @@ pub struct TypedSpelling {
 }
 
 /// How an operand is read: as the one value it is (a length, a membership),
-/// or for its members (a fold). `walk_values`: a walk read for a field is
-/// the list of what every record it lands on holds, as outside walk
-/// brackets; inside them a field is one record's.
+/// or for its members (a fold).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
     Value,
-    Members { walk_values: bool },
+    Members,
     /// A field read off each member of a list (`MExpr::Member`, the list its
     /// object): what an older sort key answers, as a list's members are
     /// (`ValueKind::List`). Untyped where the list or its members are; `None`
@@ -126,17 +124,20 @@ pub enum Reading {
     /// One part of a text: an interpolated part (`"${x}"`) or an argument
     /// of `Text.concat` (`Respelled::TextPart`). `None` where the text rule
     /// refuses it already (`values::refused_in_text`); a list as `Joined`
-    /// (`walk_values` as for `Members`); a union with a list arm as
+    /// ; a union with a list arm as
     /// `MayBeList`; otherwise as `One`.
-    Part { walk_values: bool },
+    Part,
     /// A list joined into text (`Respelled::TextMembers`): as `Members`, and
     /// `None` where the join rule refuses its members already
     /// (`values::refused_as_value`).
-    JoinedMembers { walk_values: bool },
+    JoinedMembers,
 }
 
 /// What an operand is, where the checker can tell.
-pub type KindOf<'k> = dyn FnMut(&MExpr, Reading) -> Option<ValueKind> + 'k;
+/// `one_record`: the operand is a field read off the hop's record inside
+/// walk brackets, written as the walk read to that hop (`read_off_hop`), and
+/// is that one record's field.
+pub type KindOf<'k> = dyn FnMut(&MExpr, Reading, bool) -> Option<ValueKind> + 'k;
 
 /// Whether a callee, as written, names the built-in (a program's own
 /// function called `round` is not `Number.round`).
@@ -293,7 +294,7 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut
         && builtin(&name.text)
     {
         let typed = read_off_hop(&places.value, scope);
-        let places_kind = kind_of(typed.as_ref().unwrap_or(&places.value), Reading::Value);
+        let places_kind = kind_of(typed.as_ref().unwrap_or(&places.value), Reading::Value, typed.is_some());
         // The walk word `ROUND` is the parser's finding at its name alone.
         let found = if written == "Number.round" { (Found::OldShape, *at) } else { (Found::Respell, callee.at()) };
         return Some(round_with_places(found, (*at, callee.at()), (&text(number.value.at()), &text(places.value.at())), places_kind));
@@ -303,10 +304,10 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut
         let list = typed.as_ref().unwrap_or(arg);
         let call = Call { src, at: *at, callee: callee.at(), written: &written, list: None };
         if let Some(key) = sort.as_ref().and_then(|s| s.key.as_ref()) {
-            let answers = kind_of(&each_field(list, key.field), Reading::KeyOfEach);
+            let answers = kind_of(&each_field(list, key.field), Reading::KeyOfEach, typed.is_some());
             return retired_by_field(retirement, answers, &call, sort.as_ref()?);
         }
-        let Some(ValueKind::List(members)) = kind_of(list, Reading::Members { walk_values: false }) else { return None };
+        let Some(ValueKind::List(members)) = kind_of(list, Reading::Members, typed.is_some()) else { return None };
         return retired_fold(retirement, &members, &call, sort.as_ref());
     }
     let [arg] = args.as_slice() else { return None };
@@ -315,7 +316,7 @@ fn in_walk(e: &MExpr, scope: &WalkScope, (src, names): Reader<'_>, kind_of: &mut
     }
     let arg = &arg.value;
     let typed = read_off_hop(arg, scope);
-    if !is_list(kind_of(typed.as_ref().unwrap_or(arg), Reading::Value)) {
+    if !is_list(kind_of(typed.as_ref().unwrap_or(arg), Reading::Value, typed.is_some())) {
         return None;
     }
     Some(list_length(&Length { at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) }, Place::InBrackets))
@@ -439,10 +440,10 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
         let written = text(callee.at());
         let call = Call { src, at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) };
         if let Some(key) = sort.as_ref().and_then(|s| s.key.as_ref()) {
-            let answers = kind_of(&each_field(arg, key.field), Reading::KeyOfEach);
+            let answers = kind_of(&each_field(arg, key.field), Reading::KeyOfEach, false);
             return retired_by_field(retirement, answers, &call, sort.as_ref()?);
         }
-        let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members { walk_values: true }) else { return None };
+        let Some(ValueKind::List(members)) = kind_of(arg, Reading::Members, false) else { return None };
         return retired_fold(retirement, &members, &call, sort.as_ref());
     }
     match e {
@@ -452,7 +453,7 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
                 return None;
             }
             let found = if text(callee.at()) == "Number.round" { Found::OldShape } else { Found::Respell };
-            let places_kind = kind_of(&args[1].value, Reading::Value);
+            let places_kind = kind_of(&args[1].value, Reading::Value, false);
             Some(round_with_places((found, *at), (*at, callee.at()), (&text(args[0].value.at()), &text(args[1].value.at())), places_kind))
         }
         MExpr::Call { callee, args, at } if args.len() == 1 => {
@@ -460,10 +461,10 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
             let canonical = name.text.to_ascii_uppercase();
             let arg = &args[0].value;
             let written = text(callee.at());
-            if canonical == "LENGTH" && is_list(kind_of(arg, Reading::Value)) {
+            if canonical == "LENGTH" && is_list(kind_of(arg, Reading::Value, false)) {
                 return Some(list_length(&Length { at: *at, callee: callee.at(), written: &written, list: list_as_written(arg, src) }, Place::Outside));
             }
-            if canonical == "EXISTS" && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. }) && is_list(kind_of(arg, Reading::Value)) {
+            if canonical == "EXISTS" && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. }) && is_list(kind_of(arg, Reading::Value, false)) {
                 let (open, close) = if whole(src, *at) { ("", "") } else { ("(", ")") };
                 // Where the list cannot be quoted (a call the check hoisted
                 // out of the slot), the callee is renamed and the comparison
@@ -487,7 +488,7 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
             }
             None
         }
-        MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value)) => {
+        MExpr::Binary { op: BinaryOp::Contains, left, right, at } if is_list(kind_of(left, Reading::Value, false)) => {
             let fix = Some(TypedFix { at: *at, text: format!("List.includes({}, {})", text(left.at()), text(right.at())), also: Vec::new(), safe: false });
             Some(if text(*at).starts_with("Text.includes") {
                 TypedSpelling { found: Found::Misuse, at: *at, message: "`Text.includes` takes text; a list holds a value by `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
@@ -495,7 +496,7 @@ fn here(e: &MExpr, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option
                 TypedSpelling { found: Found::Respell, at: *at, message: "the retired spelling `CONTAINS` on a list is written `List.includes(xs, v)`".into(), fix, replaces_arity_of: None }
             })
         }
-        MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right, Reading::Value) == Some(ValueKind::Text) => {
+        MExpr::Binary { op: BinaryOp::In, left, right, at } if text(*at).starts_with("List.includes") && kind_of(right, Reading::Value, false) == Some(ValueKind::Text) => {
             let fix = Some(TypedFix { at: *at, text: format!("Text.includes({}, {})", text(right.at()), text(left.at())), also: Vec::new(), safe: false });
             Some(TypedSpelling { found: Found::Misuse, at: *at, message: "`List.includes` takes a list; text holds text by `Text.includes(t, v)`".into(), fix, replaces_arity_of: None })
         }
@@ -641,7 +642,7 @@ fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Rea
     };
     let read = |arg: &MExpr, reading: Reading, kind_of: &mut KindOf<'_>| {
         let typed = walk.and_then(|scope| read_off_hop(arg, scope));
-        kind_of(typed.as_ref().unwrap_or(arg), reading)
+        kind_of(typed.as_ref().unwrap_or(arg), reading, typed.is_some())
     };
     let one_of = |arg: &MExpr, kind_of: &mut KindOf<'_>| match read(arg, Reading::One, kind_of) {
         Some(ValueKind::One(one)) => one,
@@ -701,14 +702,14 @@ fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Rea
                 continue;
             }
             Respelled::TextMembers => {
-                if let Some(ValueKind::Joined { members, may_be_absent, each_interpolated, .. }) = read(arg, Reading::JoinedMembers { walk_values: walk.is_none() }, kind_of) {
+                if let Some(ValueKind::Joined { members, may_be_absent, each_interpolated, .. }) = read(arg, Reading::JoinedMembers, kind_of) {
                     let call = JoinCall { src, at: *at, callee: callee.at(), list: arg, start: argument_start(src, (callee.at(), *at), args, index), may_be_absent, in_brackets: walk.map(|scope| scope.judged), param, quoted, each_interpolated };
                     found.extend(joined_as_text(&callee_said, &members, &call));
                 }
                 continue;
             }
             Respelled::NotText { joined_by } => (one_of(arg, kind_of), Taken { callee: &callee_said, of: MemberType::Text, argument: None, joined_by, param, row: None, value: None }),
-            Respelled::TextPart { joined_by } => match read(arg, Reading::Part { walk_values: walk.is_none() }, kind_of) {
+            Respelled::TextPart { joined_by } => match read(arg, Reading::Part, kind_of) {
                 Some(ValueKind::One(one)) => (one, Taken { callee: &callee_said, of: MemberType::Text, argument: Some(index + 1), joined_by, param, row: None, value: None }),
                 Some(kind) => {
                     let part = ListPart { src, at: *at, written: Written::Argument { callee: &callee_said, n: index + 1 }, list: arg, param, where_: walk.and_then(|scope| scope.where_) };
@@ -835,19 +836,17 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
         };
         return refuse(format!("{lead} {what}: inside walk brackets no function can write them as text{instead}"), None);
     }
-    // No `map` takes a walk read for a field: its records are mapped.
-    if members.walk_read {
-        let over_records = match call.list {
-            MExpr::Member { object, optional: false, .. } if call.quoted && !calls_retired(object) => match object.as_ref() {
-                MExpr::Path { hops, .. } => hops.last().and_then(|hop| hop.alias.as_ref()).map(|alias| {
-                    let read = format!("{}{}", alias.text, src.text(object.at().end, call.list.at().end));
-                    let each = format!(", ({}) => {})", alias.text, successor.now.over(&read));
-                    edited(src, call.at, &[(At { start: call.list.at().start, end: call.list.at().start }, "map("), (At { start: object.at().end, end: call.list.at().end }, &each)])
-                }),
-                _ => None,
-            },
-            _ => None,
-        };
+    // A field read off a walk's hop is written as text over the walk's
+    // records, which every engine maps (`map` of the read itself runs only
+    // once a walk over none hands back an empty list).
+    if let MExpr::Member { object, optional: false, .. } = call.list
+        && let MExpr::Path { hops, .. } = object.as_ref()
+    {
+        let over_records = hops.last().and_then(|hop| hop.alias.as_ref()).filter(|_| call.quoted && !calls_retired(object)).map(|alias| {
+            let read = format!("{}{}", alias.text, src.text(object.at().end, call.list.at().end));
+            let each = format!(", ({}) => {})", alias.text, successor.now.over(&read));
+            edited(src, call.at, &[(At { start: call.list.at().start, end: call.list.at().start }, "map("), (At { start: object.at().end, end: call.list.at().end }, &each)])
+        });
         let message = match over_records {
             Some(printed) => format!("{lead} {what}: write them as text first, over the walk's records — `{printed}`"),
             None => format!("{lead} {what}: write them as text first, over the walk's records with {}", successor.now.named()),
@@ -875,7 +874,7 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
 /// as it is: one value, or one the checker cannot type.
 fn interpolated_list(part: &MExpr, walk: Option<&WalkScope>, (src, names): Reader<'_>, kind_of: &mut KindOf<'_>) -> Option<TypedSpelling> {
     let typed = walk.and_then(|scope| read_off_hop(part, scope));
-    let kind = kind_of(typed.as_ref().unwrap_or(part), Reading::Part { walk_values: walk.is_none() })?;
+    let kind = kind_of(typed.as_ref().unwrap_or(part), Reading::Part, typed.is_some())?;
     if matches!(kind, ValueKind::One(_)) {
         return None;
     }
@@ -934,10 +933,10 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
     let refuse = |message: String, fix: Option<TypedFix>| Some(TypedSpelling { found: Found::ListPart, at: part.at, message, fix, replaces_arity_of: None });
     let (members, may_be_absent) = match kind {
         ValueKind::MayBeList(spelled) => return refuse(format!("{}: write each kind of value it may be as text first, a list with `{join}`", part.written.lead(&format!("{spelled}, which may be a list"))), None),
-        ValueKind::Joined { in_no_order: true, members, .. } => {
-            // A walk read for a field that holds one record (an edge to one
-            // sender) is read off that record; so is the field read off a
-            // name bound to the walk, and a name bound to the read.
+        ValueKind::Joined { in_no_order: true, .. } => {
+            // A list in no particular order written as a field read off
+            // something (a walk, a name holding a walk's records), or a name
+            // holding one, may be read off the one record it holds.
             // The fix is that read, two insertions around the walk; never
             // unasked, as it fails the run where the walk lands on more.
             let only = movement_parser::surface::table::spell("ONLY");
@@ -949,7 +948,6 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
                 })
             };
             let one = match part.list {
-                _ if !members.walk_read => None,
                 MExpr::Member { object, optional: false, .. } if matches!(object.as_ref(), MExpr::Path { .. } | MExpr::Name { .. }) => around(object, ")?", &src.text(object.at().end, part.list.at().end)),
                 MExpr::Name { .. } => around(part.list, ")", ""),
                 _ => None,
@@ -978,7 +976,7 @@ fn list_part(part: &ListPart<'_>, kind: &ValueKind) -> Option<TypedSpelling> {
     let (before, after) = match members.kind {
         MemberKind::Of(of @ (MemberType::Number | MemberType::Boolean | MemberType::Date | MemberType::Datetime)) => {
             let successor = movement_parser::surface::table::as_text(of);
-            match part.param.filter(|_| !members.walk_read) {
+            match part.param {
                 Some(x) => {
                     let (open, close) = mapped_as_empty(may_be_absent, part.list);
                     (format!("{join}(map({open}"), format!("{close}, ({x}) => {}), {separator})", successor.now.over(x)))
@@ -1424,7 +1422,7 @@ pub fn not_taken(taken: &Taken<'_>, one: &OneValue, whole: &dyn Fn(&str, &str) -
             let join = movement_parser::surface::table::spell("JOIN");
             let each = match members.kind {
                 MemberKind::Of(MemberType::Text) => Some(String::new()),
-                MemberKind::Of(of) if !members.walk_read => taken.param.map(|x| movement_parser::surface::table::as_text(of).now.over(x)),
+                MemberKind::Of(of) => taken.param.map(|x| movement_parser::surface::table::as_text(of).now.over(x)),
                 _ => None,
             };
             let around = each.map(|each| match (each.is_empty(), taken.param) {
@@ -1675,13 +1673,23 @@ impl Checker<'_> {
         }
         let found = {
             let env = self.typing_env(scope);
-            let mut kind_of = |e: &MExpr, reading: Reading| -> Option<ValueKind> {
+            // A field read off the hop's record, typed as the walk read to
+            // the hop for the field, is the field of the record it lands on.
+            let infer = |typing: &mut Typing, lowered: &movement_parser::lowering::expression::Expression, one_record: bool| {
+                let ty = typing.infer(lowered);
+                let movement_parser::lowering::expression::Expression::Traverse { steps, expression, .. } = lowered else { return ty };
+                match (one_record && !steps.is_empty(), typing.walk_destination_of(lowered).cloned(), crate::types::infer::walked_field(expression)) {
+                    (true, Some(landed), Some(field)) => typing.read_property(Some(&landed), field),
+                    _ => ty,
+                }
+            };
+            let mut kind_of = |e: &MExpr, reading: Reading, one_record: bool| -> Option<ValueKind> {
                 if let (Reading::KeyOfEach, MExpr::Member { object, property, .. }) = (reading, e) {
                     use crate::families::members::{MemberKind, Members};
-                    let untyped = Some(ValueKind::List(Members { kind: MemberKind::Untyped, may_be_absent: false, walk_read: false }));
+                    let untyped = Some(ValueKind::List(Members { kind: MemberKind::Untyped, may_be_absent: false, }));
                     let lowered = movement_parser::lowering::lower_expression(object, parsed).ok()?;
                     let mut typing = Typing::new(&env, place.span_of(tree.at()));
-                    let Some(ty) = typing.infer(&lowered) else { return untyped };
+                    let Some(ty) = infer(&mut typing, &lowered, one_record) else { return untyped };
                     // As the field reads off one member (`r.score`, its type a
                     // record, a held record or a record literal's shape).
                     let field = &property.text;
@@ -1698,46 +1706,38 @@ impl Checker<'_> {
                 }
                 let lowered = movement_parser::lowering::lower_expression(e, parsed).ok()?;
                 let mut typing = Typing::new(&env, place.span_of(tree.at()));
-                let ty = typing.infer(&lowered).map(|ty| crate::types::field::unbranded(&ty));
-                let members = |walk_values| crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values).map(ValueKind::List);
-                // Inside walk brackets a field is one record's, whatever
-                // order the walk comes back in.
-                let joined = |walk_values, members: crate::families::members::Members| {
-                    let member = if members.walk_read { ty.clone() } else { ty.as_ref().and_then(crate::types::field::collection_element_of) };
+                let ty = infer(&mut typing, &lowered, one_record).map(|ty| crate::types::field::unbranded(&ty));
+                let members = || crate::families::members::members_of(&lowered, ty.as_ref()).map(ValueKind::List);
+                let joined = |members: crate::families::members::Members| {
+                    let member = ty.as_ref().and_then(crate::types::field::collection_element_of);
                     let each_interpolated = member.as_ref().is_none_or(|m| !crate::families::values::refused_in_text(Some(m)) && !crate::families::values::may_be_list(m));
-                    let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref()) && !members.walk_read;
-                    // Reached through a name: in the order of what it holds.
-                    let order = crate::families::members::order_read_through_name(&env, &lowered).unwrap_or_else(|| crate::families::values::collection_ordering(&typing, &lowered, None).0);
-                    let in_no_order = walk_values && order == crate::types::field::CollectionOrder::Unordered;
+                    let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref());
+                    let in_no_order = crate::types::field::collection_order_of(ty.as_ref()) == crate::types::field::CollectionOrder::Unordered;
                     ValueKind::Joined { members, may_be_absent, in_no_order, each_interpolated }
                 };
-                let members_of = |walk_values| crate::families::members::members_of(&env, &lowered, ty.as_ref(), walk_values);
+                let members_of = || crate::families::members::members_of(&lowered, ty.as_ref());
                 match reading {
-                    Reading::Members { walk_values } => members(walk_values),
+                    Reading::Members => members(),
                     // Read above, off a field read.
                     Reading::KeyOfEach => None,
                     Reading::One => crate::families::members::one_value_handed_on(&env, &lowered, ty.as_ref(), typing.diagnostics.iter().any(|d| d.severity.is_none())).map(ValueKind::One),
-                    Reading::Part { .. } if crate::families::values::refused_in_text(ty.as_ref()) => None,
-                    // A walk read for a field is the list of what each record
-                    // holds (`co-[o:Orders]->.Note`), typed as one of them.
-                    Reading::Part { walk_values } if crate::families::members::is_list_value(&lowered, ty.as_ref()) || members_of(walk_values).is_some_and(|m| m.walk_read) => {
-                        members_of(walk_values).map(|members| joined(walk_values, members))
-                    }
-                    Reading::Part { .. } => match ty.as_ref() {
+                    Reading::Part if crate::families::values::refused_in_text(ty.as_ref()) => None,
+                    Reading::Part if crate::families::members::is_list_value(&lowered, ty.as_ref()) => members_of().map(joined),
+                    Reading::Part => match ty.as_ref() {
                         Some(ty) if crate::families::values::may_be_list(ty) => Some(ValueKind::MayBeList(crate::types::field::spell_type(strip_absent(ty)))),
-                        _ => Some(ValueKind::One(crate::families::members::one_value(&env, &lowered, ty.as_ref()))),
+                        _ => Some(ValueKind::One(crate::families::members::one_value(&lowered, ty.as_ref()))),
                     },
-                    Reading::JoinedMembers { walk_values } => {
+                    Reading::JoinedMembers => {
                         let member = ty.as_ref().map(crate::types::field::unwrap_list);
                         if crate::families::values::refused_as_value(member.as_ref()) {
                             return None;
                         }
-                        members_of(walk_values).map(|members| joined(walk_values, members))
+                        members_of().map(joined)
                     }
                     // A length or a membership reads a list as a list, text as
                     // text; a round's places, a number that is never absent.
                     Reading::Value if matches!(ty, Some(Ty::Number)) => Some(ValueKind::Number),
-                    Reading::Value if crate::families::members::is_list_value(&lowered, ty.as_ref()) => members(false),
+                    Reading::Value if crate::families::members::is_list_value(&lowered, ty.as_ref()) => members(),
                     Reading::Value => match ty.as_ref().map(strip_absent) {
                         Some(Ty::Text | Ty::Owned(_) | Ty::Enum { .. }) => Some(ValueKind::Text),
                         _ => None,

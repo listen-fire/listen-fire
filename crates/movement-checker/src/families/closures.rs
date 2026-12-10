@@ -749,7 +749,7 @@ impl Checker<'_> {
             if let Some(compare) = op.compare
                 && !self.diagnostics.iter().any(|d| d.is_error() && within(d))
             {
-                self.refuse_sort_key(op, compare, &Members { kind, may_be_absent: false, walk_read: false });
+                self.refuse_sort_key(op, compare, &Members { kind, may_be_absent: false });
             }
             return;
         };
@@ -788,7 +788,7 @@ impl Checker<'_> {
         let Some((retirement, current)) = movement_parser::surface::table::retirement(movement_parser::surface::table::SORT_BY).zip(table.map(|row| row.current)) else { return };
         let answers = match key {
             Some(key) => crate::families::members::member_of(key),
-            None => Members { kind: if key_answers_null(&op.r#fn) { MemberKind::Nothing } else { MemberKind::Untyped }, may_be_absent: false, walk_read: false },
+            None => Members { kind: if key_answers_null(&op.r#fn) { MemberKind::Nothing } else { MemberKind::Untyped }, may_be_absent: false },
         };
         let written_sort = written_sort(op);
         let rewrite = |now: &str| match written {

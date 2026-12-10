@@ -40,7 +40,7 @@ fn what_text_length_is_given_decides_its_answer() {
     let cases: [(&str, &str, &[&str]); 9] = [
         // a text, an option (text that is one of a fixed set), a walk read of text
         ("  x = Text.length(t)", "text", &[]),
-        ("  x = Text.length(co-[o:Orders]->.Note)", "a walk read for text", &[]),
+        ("  x = Text.length(co-[o:Orders]->.Note)", "a walk read for text, a list of it", &["MOV_BUILTIN_ARG_TYPE"]),
         ("  x = Text.length(Text.upper(t))", "a call's text", &[]),
         // a value that may be text or a list
         ("  u = n > 1 ? ys : t\n  x = Text.length(u)", "text or a list", &["MOV_BUILTIN_ARG_TYPE"]),
@@ -192,7 +192,6 @@ fn an_older_spelling_of_a_list_s_length_is_one_diagnostic_with_the_authors_argum
 #[test]
 fn a_list_typed_through_a_narrowing_or_a_closure_parameter_is_refused_once() {
     for (body, list) in [
-        ("  m = co-[o:Orders]->.MaybeTags\n  if (m != null) {\n    x = Text.length(m)\n  }", "m"),
         ("  v = n > 1 ? ys : null\n  if (v != null) {\n    x = Text.length(v)\n  }", "v"),
         ("  k = ls[0]\n  x = Text.length(k)", "k"),
         ("  x = Text.length(ls[0])", "ls[0]"),

@@ -88,13 +88,18 @@ fn what_only_of_a_walk_is_and_draws_in_each_form() {
     assert!(parse_program(&src(&format!("  {w} {{\n    x = 1\n  }}")), false).is_err());
 }
 
-/// What a field read off a walk over an edge that holds many draws today in
-/// each place one value is taken: nothing, but in text (MOV_TEXT_PART_LIST).
-/// A run holds nothing for it where the walk lands on no record and both
-/// values where it lands on two (movement-engine embed::walk_parts).
+/// What a field read off a walk over an edge that holds many draws in each
+/// place one value is taken, now that it is typed as the list it is. Before,
+/// it was typed as one text and drew nothing but in text
+/// (MOV_TEXT_PART_LIST). A text function now refuses it as a list; a
+/// comparison, a field write, `coalesce`, `??`, a condition's arm and a WHERE
+/// of another walk take a list of text where one text is wanted without a
+/// word, as they take any list of text (the last three rows): that is the
+/// checker's, not the walk's, and no rule is built for it here.
 #[test]
 fn a_walk_read_over_many_in_each_place_one_value_is_taken() {
     let r = "monster-[:Lair]->.Title";
+    let ys = "  ys = Text.split(\"a,b\", \",\")\n";
     for (body, drawn) in [
         (format!("  v = {r} == \"x\""), vec![]),
         (format!("  write game-[:notes]-> {{ Title: {r} }}"), vec![]),
@@ -102,18 +107,107 @@ fn a_walk_read_over_many_in_each_place_one_value_is_taken() {
         (format!("  v = coalesce({r}, \"x\")"), vec![]),
         (format!("  v = {r} ?? \"x\""), vec![]),
         (format!("  v = flag ? {r} : \"x\""), vec![]),
-        (format!("  v = Text.lower({r})"), vec![]),
+        (format!("  v = Text.lower({r})"), vec!["MOV_BUILTIN_ARG_TYPE"]),
         (format!("  v = only(game-[n:notes WHERE n.Title == {r}]->)"), vec![]),
         (format!("  v = \"${{{r}}}\""), vec!["MOV_TEXT_PART_LIST"]),
+        (format!("{ys}  v = ys == \"x\""), vec![]),
+        (format!("{ys}  write game-[:notes]-> {{ Title: ys }}"), vec![]),
+        (format!("{ys}  v = coalesce(ys, \"x\")"), vec![]),
     ] {
         assert_eq!(codes(&body), drawn.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "{body}");
     }
+    assert_eq!(said(&format!("  v = Text.lower({r})")), ["MOV_BUILTIN_ARG_TYPE Text.lower's 'text' takes text, and this is text[] — Text.lower(text)"]);
 }
 
-/// `?.` after a walk in place is refused as the expression is lowered: it
-/// reads a field through a value that may be missing, and a walk's records
-/// are read with `.`.
+/// `?.` after a walk in place reads the field of the record a walk that
+/// may hold none lands on (before, the lowering refused it: MOV_EXPR_PARSE).
+/// Over many it is harmless, as `?.` is on any value that is never absent.
 #[test]
 fn an_optional_read_after_a_walk_in_place() {
-    assert_eq!(codes("  v = monster-[:Lair]->?.Title"), ["MOV_EXPR_PARSE"]);
+    assert_eq!((type_of("  v = monster-[:Home]->?.Title", "v").as_deref(), codes("  v = monster-[:Home]->?.Title")), (Some("text | null"), vec![]));
+    assert_eq!((type_of("  v = monster-[:Lair]->?.Title", "v").as_deref(), codes("  v = monster-[:Lair]->?.Title")), (Some("text[]"), vec![]));
+    assert_eq!(codes("  v = monster-[:Home]->?.Title.x"), ["MOV_EXPR_PARSE"]);
+}
+
+/// The type of `v` and the codes of the errors `body` draws.
+fn typed(body: &str) -> (Option<String>, Vec<String>) {
+    (type_of(body, "v"), codes(body))
+}
+
+/// The design's table over the three counts: `Lair` holds many, `Home` one
+/// or none, `Den` exactly one. Each row: the program, then what it is typed
+/// as and draws over each edge.
+#[test]
+fn a_walk_is_typed_by_the_count_its_edges_hold() {
+    type Row = (Option<&'static str>, &'static [&'static str]);
+    let rows: [(&str, Row, Row, Row); 18] = [
+        ("  v = @W", (Some("Note[]"), &[]), (Some("Note | null"), &[]), (Some("Note"), &[])),
+        ("  v = @W.Title", (Some("text[]"), &[]), (Some("text | null"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
+        ("  v = \"${@W.Title}\"", (Some("text"), &["MOV_TEXT_PART_LIST"]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
+        ("  v = \"${@W?.Title}\"", (Some("text"), &["MOV_TEXT_PART_LIST"]), (Some("text"), &[]), (Some("text"), &[])),
+        ("  s = @W\n  v = s.Title", (Some("text[]"), &[]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
+        ("  s = @W\n  v = s?.Title", (Some("text[]"), &[]), (Some("text | null"), &[]), (Some("text"), &[])),
+        ("  v = coalesce(@W?.Title, \"unknown\")", (Some("text[]"), &[]), (Some("text"), &[]), (Some("text"), &[])),
+        ("  @W {\n    x = 1\n  }\n  v = 1", (Some("number"), &[]), (Some("number"), &[]), (Some("number"), &[])),
+        ("  v = only(@W)", (Some("Note | null"), &[]), (Some("Note | null"), &[]), (Some("Note"), &[])),
+        ("  v = first(@W)", (Some("Note | null"), &["MOV_FOLD_NEEDS_ORDER"]), (Some("Note | null"), &[]), (Some("Note"), &[])),
+        ("  v = count(@W)", (Some("number"), &[]), (Some("number"), &[]), (Some("number"), &[])),
+        ("  v = map(@W, (n) => n.Title)", (Some("text[]"), &[]), (None, &["MOV_COLLECTION_OP_NOT_A_COLLECTION"]), (None, &["MOV_COLLECTION_OP_NOT_A_COLLECTION"])),
+        // Two hops: many if either holds many, else one or none if either may.
+        ("  v = @W-[:Site]->.Title", (Some("text[]"), &[]), (Some("text | null"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
+        ("  v = @W-[:Owner]->?.Title", (Some("text[]"), &[]), (Some("text | null"), &[]), (Some("text | null"), &[])),
+        ("  v = @W-[:Team]->.Title", (Some("text[]"), &[]), (Some("text[]"), &[]), (Some("text[]"), &[])),
+        // A WHERE makes exactly one one or none; ORDER BY changes nothing.
+        ("  v = monster-[n:E WHERE n.Title == \"a\"]->", (Some("Note[]"), &[]), (Some("Note | null"), &[]), (Some("Note | null"), &[])),
+        ("  v = monster-[n:E ORDER BY n.Title]->", (Some("Note[]"), &[]), (Some("Note | null"), &[]), (Some("Note"), &[])),
+        // A backwards hop holds many, whatever the edge says.
+        ("  v = monster<-[:E]-.Title", (Some("text[]"), &[]), (Some("text[]"), &[]), (Some("text[]"), &[])),
+    ];
+    for (form, many, maybe, one) in rows {
+        for (edge, (ty, drawn)) in [("Lair", many), ("Home", maybe), ("Den", one)] {
+            let body = form.replace("@W", &format!("monster-[:{edge}]->")).replace(":E", &format!(":{edge}"));
+            assert_eq!(typed(&body), (ty.map(str::to_string), drawn.iter().map(|c| c.to_string()).collect()), "{body}");
+        }
+    }
+    // Into a required field: a list of text where one is wanted is taken
+    // (as any list of text is: a_walk_read_over_many_in_each_place_one_value_is_taken).
+    for (edge, drawn) in [("Lair", vec![]), ("Home", vec!["MOV_ABSENT_REQUIRED", "MOV_ABSENT_REQUIRED"]), ("Den", vec![])] {
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: monster-[:{edge}]->.Title }}")), drawn, "{edge}");
+    }
+    // Three hops of exactly one; one that may hold none at the end.
+    assert_eq!(typed("  v = monster-[:Den]->-[:Keeper]->-[:Den]->.Title"), (Some("text".into()), vec![]));
+    assert_eq!(typed("  v = monster-[:Den]->-[:Keeper]->-[:Home]->?.Title"), (Some("text | null".into()), vec![]));
+    // A first hop of one and a second of many, bound and read later: the
+    // second hop's list.
+    assert_eq!(typed("  s = monster-[:Den]->-[:Team]->\n  v = s.Title"), (Some("text[]".into()), vec![]));
+    // A walk off a name that may hold none is refused; written in place it
+    // is no way round that: over many it is a list.
+    assert_eq!(codes("  s = monster-[:Home]->\n  v = s-[:Team]->"), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(typed("  v = monster-[:Home]->-[:Team]->"), (Some("Note[]".into()), vec![]));
+    // An edge that lands on one of several types holds many, whatever it says.
+    assert_eq!(typed("  v = monster-[:Kin]->"), (Some("Kind[]".into()), vec![]));
+}
+
+/// The absence diagnostic over a walk that may hold none prints the read
+/// with `?.` and a name to test; each checks clean substituted.
+#[test]
+fn the_absent_read_s_message_prints_forms_that_check_clean() {
+    assert_eq!(
+        said("  v = monster-[:Home]->.Title"),
+        ["MOV_ABSENT_REQUIRED 'monster-[:Home]->' may hold no record, and 'monster-[:Home]->.Title' reads through it. Read it with `monster-[:Home]->?.Title` (absent when it holds none), or name the record and test the name first: `x = monster-[:Home]->`, then `exists(x)`. (see handbook: front#maybe-absent)"]
+    );
+    for body in ["  v = monster-[:Home]->?.Title", "  x = monster-[:Home]->\n  v = exists(x)"] {
+        assert_eq!(said(body), Vec::<String>::new(), "{body}");
+    }
+}
+
+/// The fold order rule reads the order a name carries: a field read off a
+/// name bound to an unordered walk is refused by `first` and `Text.join` as
+/// the walk read in place is; ordered, it is clean.
+#[test]
+fn a_fold_reads_the_order_a_name_bound_to_a_walk_carries() {
+    for fold in ["first(lair.Title)", "Text.join(lair.Title, \",\")"] {
+        assert_eq!(codes(&format!("  lair = monster-[:Lair]->\n  v = {fold}")), ["MOV_FOLD_NEEDS_ORDER"], "{fold}");
+        assert_eq!(codes(&format!("  lair = monster-[n:Lair ORDER BY n.Title]->\n  v = {fold}")), Vec::<String>::new(), "{fold}");
+    }
 }

@@ -421,6 +421,27 @@ pub fn report_read_through_absent(typing: &mut Typing, subject: &str, field: &st
     }
 }
 
+/// A field read with `.` off a walk whose edge may hold no record
+/// (`m-[:Home]->.Title`): the read off a record that may be absent, said of
+/// the walk as written (`walk`, where it can be spelled), with `?.` as its
+/// fix. A walk is not narrowed by a test of itself, so the other remedy is
+/// to name it.
+pub fn report_walk_read_absent(typing: &mut Typing, walk: Option<&str>, field: &str) {
+    let quoted = quote_name(field);
+    let message = match walk {
+        Some(walk) => format!(
+            "'{walk}' may hold no record, and '{walk}.{quoted}' reads through it. Read it with `{walk}?.{quoted}` (absent when it holds none), or name the record and test the name first: `x = {walk}`, then `exists(x)`."
+        ),
+        None => format!(
+            "this walk may hold no record, and '.{quoted}' reads through it. Read it with `?.{quoted}` (absent when it holds none), or name the record and test the name first: `x = …`, then `exists(x)`."
+        ),
+    };
+    typing.report(codes::ABSENT_REQUIRED, message);
+    if let (Some(walk), Some(diagnostic)) = (walk, typing.diagnostics.last_mut()) {
+        diagnostic.read_through = Some((walk.to_string(), field.to_string()));
+    }
+}
+
 /// The name a read as written starts at: `c` in `c.Previous`, `my inv` in
 /// `` `my inv`.Stage ``.
 fn written_root(subject: &str) -> &str {

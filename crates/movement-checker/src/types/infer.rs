@@ -77,14 +77,6 @@ pub trait TypeEnv {
     fn plural_order_of(&self, _name: &str) -> Option<CollectionOrder> {
         None
     }
-    /// A value-plane name bound to a walk read for a field: many values.
-    fn is_many_valued_name(&self, _name: &str) -> bool {
-        false
-    }
-    /// The order such a name's values come back in: the walk's.
-    fn many_valued_order(&self, _name: &str) -> Option<CollectionOrder> {
-        None
-    }
     /// `isDeclaredGraphToken`: the instance is a declared shape's own graph
     /// (its records' fields are the program's words), not a system's.
     fn is_declared_graph(&self, _instance: &super::position::InstanceRef) -> bool {
@@ -160,6 +152,52 @@ fn field_read_name(expr: &Expression) -> Option<&str> {
     }
 }
 
+/// The field a walk reads off where it lands (`m-[:E]->.Title`), not a read
+/// on past it.
+pub(crate) fn walked_field(expr: &Expression) -> Option<&str> {
+    match expr {
+        Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. }
+            if property_type_id != super::narrowing::POSITION_SENTINEL =>
+        {
+            Some(property_type_id)
+        }
+        _ => None,
+    }
+}
+
+/// How many records one hop holds off the record it starts at: what its
+/// edge declares, forward. A hop backwards, along an edge that lands on
+/// one of several types, off a connection or a program's own node, or one
+/// the checker cannot type holds many. A WHERE (or a LIMIT) in the brackets
+/// of an edge that holds exactly one may leave none.
+fn hop_holds(from: Option<&Position>, edge: &EdgeStep, schema: Option<&EdgeSchema>, landing: Option<&Position>) -> WalkHolds {
+    use movement_parser::catalog::types::EdgeHolds;
+    use movement_parser::lowering::expression::EdgeDirection;
+    let forward_off_a_record = edge.direction == EdgeDirection::Outgoing && matches!(from, Some(Position::Position(_)));
+    let one_landing = !matches!(landing, None | Some(Position::OneOf(_))) && schema.is_some_and(|s| s.polymorphic != Some(true));
+    let (true, true, Some(declared)) = (forward_off_a_record, one_landing, schema.and_then(|s| s.holds)) else { return WalkHolds::Many };
+    let narrowed = edge.expression_filter.is_some() || edge.cardinality.as_ref().is_some_and(|c| c.limit.is_some());
+    match declared {
+        EdgeHolds::One if !narrowed => WalkHolds::One,
+        EdgeHolds::One | EdgeHolds::OneOrZero => WalkHolds::OneOrZero,
+    }
+}
+
+/// A walk as it is written, where every hop is a plain edge with nothing in
+/// its brackets but an alias: `m-[:Home]->`.
+fn walk_spelling(root: Option<&str>, steps: &[TraversalStep]) -> Option<String> {
+    let mut spelled = crate::families::names::spell_name(root?);
+    for step in steps {
+        let TraversalStep::Edge(edge) = step else { return None };
+        if edge.expression_filter.is_some() || edge.cardinality.is_some() || edge.direction != movement_parser::lowering::expression::EdgeDirection::Outgoing {
+            return None;
+        }
+        let alias = edge.alias.as_deref().map(crate::families::names::spell_name).unwrap_or_default();
+        spelled.push_str(&format!("-[{alias}:{}]->", crate::families::names::spell_name(&edge.edge_type_id)));
+    }
+    Some(spelled)
+}
+
 /// A map whose member `key`, maybe absent, is proved present.
 pub fn dict_with_member_present(held: &Ty, key: &str) -> Option<Ty> {
     if is_maybe_absent(Some(held)) {
@@ -208,6 +246,8 @@ pub struct Typing<'a> {
     pub last_landings: Vec<Option<Position>>,
     pub last_ordering: CollectionOrder,
     pub last_ordering_edge: Option<String>,
+    /// How many records the last walk's hops hold off its start.
+    pub last_holds: WalkHolds,
     pub diagnostics: Vec<Diagnostic>,
     /// Edges read bare that their source would announce (`onWatchableRead`):
     /// whoever polls decides whether that is worth saying.
@@ -241,6 +281,8 @@ pub struct Typing<'a> {
     pub(crate) compared_with: Option<Vec<String>>,
     /// Each traversal's own walk: its order and last edge (`walkOrderings`).
     walk_orderings: HashMap<usize, (CollectionOrder, Option<String>)>,
+    /// How many records each traversal holds.
+    walk_holds: HashMap<usize, WalkHolds>,
     /// Where each traversal landed (`walkDestinations`).
     walk_destinations: HashMap<usize, Position>,
     /// Expressions a closure operand was refused in (`closureOperandRefused`),
@@ -305,6 +347,7 @@ impl<'a> Typing<'a> {
             last_landings: Vec::new(),
             last_ordering: CollectionOrder::Unknown,
             last_ordering_edge: None,
+            last_holds: WalkHolds::Many,
             watchable_reads: Vec::new(),
             diagnostics: Vec::new(),
             write_target: None,
@@ -318,6 +361,7 @@ impl<'a> Typing<'a> {
             bare_names: HashMap::new(),
             compared_with: None,
             walk_orderings: HashMap::new(),
+            walk_holds: HashMap::new(),
             walk_destinations: HashMap::new(),
             closure_operand_refused: std::collections::HashSet::new(),
             observed: None,
@@ -571,6 +615,11 @@ impl<'a> Typing<'a> {
         self.walk_orderings.get(&key(expr))
     }
 
+    /// How many records a traversal holds, once typed.
+    pub fn walk_holds_of(&self, expr: &Expression) -> Option<WalkHolds> {
+        self.walk_holds.get(&key(expr)).copied()
+    }
+
     /// Where a traversal landed, once typed.
     pub fn walk_destination_of(&self, expr: &Expression) -> Option<&Position> {
         self.walk_destinations.get(&key(expr))
@@ -815,6 +864,7 @@ impl<'a> Typing<'a> {
         let mut current = start;
         let mut ordering = CollectionOrder::Unknown;
         let mut ordering_edge = None;
+        let mut holds = WalkHolds::One;
         // What this walk's last hop was: a walk a hop's WHERE reads (`r.Body
         // == founder-[:Company]->.Name`, a field of a record the run holds)
         // is typed with this same state, and its own last hop is not this one.
@@ -866,9 +916,11 @@ impl<'a> Typing<'a> {
                         crate::families::values::ordering_key(self, order_by, key_ty.as_ref(), &format!("ORDER BY on '{}'", edge.edge_type_id));
                     }
                     crate::families::walks::observe_hop(self, from.as_ref(), edge, next.as_ref(), !unfetched.contains(&index));
+                    holds = holds.then(hop_holds(from.as_ref(), edge, schema.as_ref(), next.as_ref()));
                     current = next;
                 }
                 TraversalStep::MetaEdge(meta) => {
+                    holds = WalkHolds::Many;
                     if let Some(alias) = &meta.alias {
                         self.locals.insert(alias.clone(), None);
                     }
@@ -877,7 +929,10 @@ impl<'a> Typing<'a> {
                     }
                     current = None;
                 }
-                TraversalStep::LinkBack {} | TraversalStep::Resource(_) => current = None,
+                TraversalStep::LinkBack {} | TraversalStep::Resource(_) => {
+                    holds = WalkHolds::Many;
+                    current = None;
+                }
             }
             root = None;
             landings.push(current.clone());
@@ -893,7 +948,21 @@ impl<'a> Typing<'a> {
         self.last_landings = landings;
         self.last_ordering = ordering;
         self.last_ordering_edge = ordering_edge;
+        self.last_holds = holds;
         current
+    }
+
+    /// Whether a walk off `root` starts at one record: a record a name holds
+    /// (a parameter, a hop's alias, a name bound to one record). A name that
+    /// holds a list of records, a walk with no name to start at (one written
+    /// relative to where it is read) and a name the checker cannot type
+    /// start at many, as every walk did.
+    fn starts_at_one_record(&self, root: Option<&str>) -> bool {
+        let Some(root) = root else { return false };
+        if let Some(scalar) = self.scalar_type(root) {
+            return matches!(strip_absent(&scalar), Ty::Record(Some(_)));
+        }
+        matches!(self.root_type(root), Some(Position::Position(_) | Position::MaybeEmpty(_))) && self.env.plural_order_of(root).is_none()
     }
 
     /// `readProperty`, the typing half: a dot read off `position`. The walks
@@ -1270,8 +1339,13 @@ impl<'a> Typing<'a> {
                 {
                     return (read, Vec::new());
                 }
+                let holds = if self.starts_at_one_record(alias_root.as_deref()) { self.last_holds } else { WalkHolds::Many };
+                let order = self.last_ordering;
+                if !steps.is_empty() {
+                    self.walk_holds.insert(key(expr), holds);
+                }
                 if !steps.is_empty() && is_position_terminal(expression) {
-                    return (Some(list_of(Ty::record(destination), self.last_ordering)), Vec::new());
+                    return (Some(holds.of(Ty::record(destination), order)), Vec::new());
                 }
                 // `exists(a-[:E]->)`, `a.F`: the walk or the read is off the name.
                 if steps.is_empty() {
@@ -1279,6 +1353,25 @@ impl<'a> Typing<'a> {
                 }
                 let typed = self.read_member_off(expression, destination.as_ref());
                 self.step_root = None;
+                // A field read off a walk is what the walk is, of the field:
+                // a list of it, the field that may be absent (read with `?.`),
+                // or the field.
+                if !steps.is_empty()
+                    && let Some(field) = walked_field(expression)
+                {
+                    if holds == WalkHolds::OneOrZero && !optional {
+                        crate::families::walks::report_walk_read_absent(self, walk_spelling(alias_root.as_deref(), steps).as_deref(), field);
+                    }
+                    return (typed.map(|t| holds.of(t, order)), Vec::new());
+                }
+                // A field read off a name that holds records (`lair.Title`,
+                // `lair` a walk's records) is the field of each, in their order.
+                if let (Some(root), Some(_)) = (alias_root.as_deref(), walked_field(expression))
+                    && let Some(held) = self.scalar_type(root).filter(|held| matches!(strip_absent(held), Ty::List { .. } | Ty::Tuple { .. }))
+                    && collection_element_of(&held).is_some_and(|member| matches!(strip_absent(&member), Ty::Record(_) | Ty::HeldRecord(_)))
+                {
+                    return (typed.map(|t| list_of(t, collection_order_of(Some(&held)))), Vec::new());
+                }
                 (typed, Vec::new())
             }
             Expression::ResourceTraverse { expression, .. } => {
@@ -1565,6 +1658,8 @@ impl<'a> Typing<'a> {
         match function {
             F::Count | F::Sum | F::Avg => Some(Ty::Number),
             F::Join => Some(Ty::Text),
+            // Around a walk that holds one record, or none, the walk's own type.
+            F::First | F::Last | F::Only if self.walk_holds_of(operand).is_some_and(|holds| holds != WalkHolds::Many) => inner.cloned(),
             F::Min | F::Max | F::First | F::Last | F::Only => element.map(maybe_absent),
             F::Collect => {
                 let order = self.collection_order(operand, inner);
@@ -1672,11 +1767,6 @@ impl<'a> Typing<'a> {
     /// what is no list.
     fn spread_parts(&mut self, expr: &Expression, position: Option<&Position>) -> Vec<(bool, Option<Ty>)> {
         let Some(spread) = self.infer_exact_at(expr, position) else { return vec![(true, None)] };
-        let many_valued = super::narrowing::is_walk_projection(expr)
-            || (position.is_none() && super::narrowing::bare_name(expr).is_some_and(|n| self.env.is_many_valued_name(n)));
-        if many_valued && holds_one_value(&spread) {
-            return vec![(true, Some(spread))];
-        }
         crate::families::values::list_spread(self, &spread);
         match strip_absent(&spread) {
             Ty::Tuple { of, rest } => {

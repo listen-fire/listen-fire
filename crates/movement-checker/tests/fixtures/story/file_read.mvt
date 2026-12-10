@@ -19,7 +19,7 @@ function `Cut A Document`(go: <runs-[:Invocations]->>) {
 }
 
 function `Intake Documents`(go: <runs-[:Invocations]->>) {
-  docs    = go-[:Files]->.File
-  pieces  = Text.chunks(coalesce(File.read(first(docs)), ""), { size: 40000, overlap: 2000 })
+  doc     = only(go-[:Files]->)?.File
+  pieces  = Text.chunks(coalesce(File.read(doc), ""), { size: 40000, overlap: 2000 })
   write crm-[:Companies]-> { Name: coalesce(first(pieces), "untitled") }
 }

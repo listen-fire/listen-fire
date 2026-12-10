@@ -70,17 +70,6 @@ pub fn is_position_terminal(expr: &Expression) -> bool {
     matches!(expr, Expression::Property { property_type_id, .. } if property_type_id == POSITION_SENTINEL)
 }
 
-/// `isWalkProjection`: a walk that reads a field off where it lands.
-pub fn is_walk_projection(expr: &Expression) -> bool {
-    let Expression::Traverse { steps, expression, .. } = expr else { return false };
-    !steps.is_empty()
-        && match &**expression {
-            Expression::Property { property_type_id, .. } => property_type_id != POSITION_SENTINEL,
-            Expression::EdgeProperty { .. } => true,
-            _ => false,
-        }
-}
-
 pub fn is_null_literal(expr: &Expression) -> bool {
     matches!(expr, Expression::Static { value: StaticValue::Null })
 }

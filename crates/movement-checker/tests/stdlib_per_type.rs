@@ -171,19 +171,17 @@ fn a_member_that_may_be_absent_is_accepted_by_every_route() {
 fn every_fold_holds_its_members_to_numbers() {
     for (_, fold) in FOLDS {
         for (arg, members) in [("bs", "booleans"), ("ds", "dates"), ("ls", "number[]"), ("rs", "{ ys: number[] }"), ("co-[o:Orders]->.Note", "text"), ("co-[o:Orders]->.Status", "text")] {
-            // No remedy where converting is no answer, nor where `map` cannot
-            // take the list (a walk read for a field). The function of the
+            // No remedy where converting is no answer; a walk read of text is
+            // a list of text, converted as any is. The function of the
             // family that takes the list is named.
             let sibling = match (fold, members) {
                 ("Number.smallest", "dates") => "; `Date.earliest` takes such a list",
                 ("Number.largest", "dates") => "; `Date.latest` takes such a list",
                 _ => "",
             };
-            assert_eq!(
-                errors(&format!("  s = {fold}({arg})")),
-                vec![("MOV_BUILTIN_ARG_TYPE", format!("{fold} takes a list of numbers, and this list's members are {members}{sibling}"))],
-                "{fold}({arg})"
-            );
+            let said = format!("{fold} takes a list of numbers, and this list's members are {members}{sibling}");
+            let remedy = if arg.contains("->") { format!("{said}: convert them first; a member that does not read as a number is skipped — `map({arg}, (x) => Number.parse(x))`") } else { said };
+            assert_eq!(errors(&format!("  s = {fold}({arg})")), vec![("MOV_BUILTIN_ARG_TYPE", remedy)], "{fold}({arg})");
         }
         assert_eq!(
             errors(&format!("  s = {fold}(5)")),
@@ -203,7 +201,7 @@ fn a_walk_argument_is_summed_and_runs() {
     assert_eq!(errors("  amounts = co-[o:Orders]->.Amount\n  s = Number.sum(amounts)"), vec![]);
     assert_eq!(
         errors("  notes = co-[o:Orders]->.Note\n  s = Number.sum(notes)"),
-        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sum takes a list of numbers, and this list's members are text".into())]
+        vec![("MOV_BUILTIN_ARG_TYPE", "Number.sum takes a list of numbers, and this list's members are text: convert them first; a member that does not read as a number is skipped — `map(notes, (x) => Number.parse(x))`".into())]
     );
     let d = refused("  amounts = co-[o:Orders]->.Amount\n  m = List.min(amounts)");
     assert_eq!(applied("  amounts = co-[o:Orders]->.Amount\n  m = List.min(amounts)", &d), "  amounts = co-[o:Orders]->.Amount\n  m = Number.smallest(amounts)");
@@ -556,10 +554,12 @@ fn every_remedy_printed_checks_clean() {
     // retired sum and average over the same three; the retired minimum and
     // maximum over `j.items`, one remedy per type of member (three each,
     // listed once per successor they rename to), and over `ys`, `["a"]` and
-    // a walk read of text, sorted (listed once per successor too); the four
+    // a walk read of text, sorted (listed once per successor too); a walk
+    // read of text converted for each fold (ten, now that it is the list it
+    // is); the four
     // sorts over `j.items` (a sort of text members names `Text.sort`, which
     // takes them, rather than converting them); and the round's.
-    assert_eq!(tried, 51 + 2 * 3 * 3 + 4 + 10 + 8, "every remedy of text and of unknown members, of a round with places, of a list's length and of whether it holds anything");
+    assert_eq!(tried, 51 + 2 * 3 * 3 + 4 + 10 + 8 + 10, "every remedy of text and of unknown members, of a round with places, of a list's length and of whether it holds anything");
 }
 
 #[test]

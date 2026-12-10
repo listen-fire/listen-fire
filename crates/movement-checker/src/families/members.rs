@@ -9,9 +9,8 @@ use movement_parser::lowering::expression::Expression;
 use movement_parser::surface::table::{MemberType, OverText};
 
 use crate::families::values::JSON_SHAPELESS;
-use crate::types::field::{Ty, collection_element_of, holds_one_value, spell_type, strip_absent, unbranded};
+use crate::types::field::{Ty, collection_element_of, spell_type, strip_absent, unbranded};
 use crate::types::infer::TypeEnv;
-use crate::types::narrowing::{bare_name, direct_field_read, is_walk_projection};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberKind {
@@ -35,54 +34,24 @@ pub struct Members {
     /// A member may be absent (an optional field read through a walk, a
     /// `number | null` member). Every fold skips one.
     pub may_be_absent: bool,
-    /// The list is a walk read for a field (or a name bound to one): no
-    /// `map` takes it, so no remedy that maps it can be written.
-    pub walk_read: bool,
 }
 
 /// What `arg`'s members are, `ty` its type; `None` where it is no list (a
-/// number, a text, a record). `walk_values`: a walk read for a field, or a
-/// name bound to one, is the list of what every record it lands on holds,
-/// as a fold's argument reads it outside walk brackets; inside them a field
-/// is one record's.
-pub fn members_of(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>, walk_values: bool) -> Option<Members> {
-    let many_valued = walk_values && (is_walk_projection(arg) || bare_name(arg).is_some_and(|n| env.is_many_valued_name(n)) || records_read_through_name(env, arg).is_some());
-    let of = |kind| Members { kind, may_be_absent: false, walk_read: false };
+/// number, a text, a record). A field read off a walk over many records is
+/// the list of what each holds, as its type says.
+pub fn members_of(arg: &Expression, ty: Option<&Ty>) -> Option<Members> {
+    let of = |kind| Members { kind, may_be_absent: false };
     let Some(ty) = ty else {
         // `[]` widens to nothing: no member says what its list holds.
         let empty = matches!(arg, Expression::List { elements } if elements.is_empty());
         return Some(of(if empty { MemberKind::Nothing } else { MemberKind::Untyped }));
     };
-    if many_valued && holds_one_value(ty) {
-        return Some(Members { walk_read: true, ..of_member(ty) });
-    }
     match strip_absent(ty) {
         Ty::Tuple { of: slots, rest: None } if slots.is_empty() => Some(of(MemberKind::Nothing)),
         Ty::List { .. } | Ty::Tuple { .. } => Some(collection_element_of(ty).map_or_else(|| of(MemberKind::Untyped), |e| of_member(&e))),
         Ty::Union(_) => collection_element_of(ty).map(|e| of_member(&e)),
         Ty::Json => Some(of(MemberKind::Unknown)),
         _ => None,
-    }
-}
-
-/// A field read off a name that holds a list of records (`lair.Title`, where
-/// `lair = monster-[:Lair]->`): the field of each record the list holds, as
-/// the walk read in place is, though it is typed as one of them. The list
-/// the field is read off, where it is one.
-pub fn records_read_through_name(env: &dyn TypeEnv, arg: &Expression) -> Option<Ty> {
-    let (root, _) = direct_field_read(arg)?;
-    let held = env.resolve_scalar(&root)?;
-    let element = collection_element_of(&held)?;
-    matches!(strip_absent(&element), Ty::Record(_) | Ty::HeldRecord(_)).then_some(held)
-}
-
-/// The order a walk read reached through a name comes back in: the order
-/// of the records the name holds (`records_read_through_name`), or of the
-/// walk read the name is bound to. `None` where `arg` is neither.
-pub fn order_read_through_name(env: &dyn TypeEnv, arg: &Expression) -> Option<crate::types::field::CollectionOrder> {
-    match records_read_through_name(env, arg) {
-        Some(list) => Some(crate::types::field::collection_order_of(Some(&list))),
-        None => env.many_valued_order(bare_name(arg)?),
     }
 }
 
@@ -181,9 +150,9 @@ impl OneValue {
 }
 
 /// What `arg` is as one value, `ty` its type.
-pub fn one_value(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>) -> OneValue {
+pub fn one_value(arg: &Expression, ty: Option<&Ty>) -> OneValue {
     if is_list_value(arg, ty) {
-        return OneValue::List(members_of(env, arg, ty, false).unwrap_or(Members { kind: MemberKind::Untyped, may_be_absent: false, walk_read: false }));
+        return OneValue::List(members_of(arg, ty).unwrap_or(Members { kind: MemberKind::Untyped, may_be_absent: false }));
     }
     let Some(ty) = ty else { return OneValue::Untyped };
     let ty = unbranded(ty);
@@ -217,7 +186,7 @@ pub fn one_value_handed_on(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>,
     if ty.is_none() && (refused || reads_an_unbound_name(arg, env)) {
         return None;
     }
-    Some(one_value(env, arg, ty))
+    Some(one_value(arg, ty))
 }
 
 /// Whether `arg` reads a name nothing binds, or one bound to a value whose
@@ -303,14 +272,14 @@ fn of_member(member: &Ty) -> Members {
                 _ if present.contains(&&MemberKind::Unknown) => MemberKind::Unknown,
                 _ => MemberKind::Other(spell_type(strip_absent(&member))),
             };
-            return Members { kind, may_be_absent: absent, walk_read: false };
+            return Members { kind, may_be_absent: absent };
         }
         Ty::Json => MemberKind::Unknown,
         other @ (Ty::File | Ty::List { .. } | Ty::Tuple { .. } | Ty::Dict { .. } | Ty::Record(_) | Ty::HeldRecord(_) | Ty::MaybeAbsent(_) | Ty::Branded { .. }) => {
             MemberKind::Other(spell_type(other))
         }
     };
-    Members { kind, may_be_absent, walk_read: false }
+    Members { kind, may_be_absent }
 }
 
 impl Members {
@@ -378,7 +347,6 @@ pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, over_
         MemberKind::Untyped => true,
         _ => false,
     };
-    let xs = xs.filter(|_| !members.walk_read);
     match xs.filter(|_| converts).and_then(|xs| remedy(each, xs)) {
         Some(remedy) => format!("{what}: {remedy}"),
         None => what,
@@ -401,12 +369,11 @@ fn said(members: &Members) -> Option<String> {
 /// What a message says of members that interpolation writes out as they
 /// are (`"${x}"`: members the checker cannot type, or of several plain
 /// types), and the remedy that writes each so and hands the list to
-/// `conversion`'s call: `None` where no remedy can be written (`xs` unknown,
-/// or a walk read, which no `map` takes). The caller decides the members
+/// `conversion`'s call: `None` where no remedy can be written (`xs` unknown). The caller decides the members
 /// are each written out so (`typed_spelling::ValueKind::Joined`).
 pub fn each_written_out(members: &Members, conversion: &Conversion, xs: Option<&str>) -> Option<String> {
     let what = said(members)?;
-    let xs = xs.filter(|_| !members.walk_read)?;
+    let xs = xs?;
     Some(format!("{what}: {}", remedy(std::slice::from_ref(conversion), xs)?))
 }
 

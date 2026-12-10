@@ -305,7 +305,6 @@ impl Checker<'_> {
         }
         let plain = inferred.pos.is_none()
             && !inferred.is_record
-            && inferred.many_valued.is_none()
             && inferred.may_hold.is_none()
             && inferred.plural.is_none()
             && inferred.arm_returns.is_none()

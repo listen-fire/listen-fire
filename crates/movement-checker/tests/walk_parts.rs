@@ -31,46 +31,42 @@ fn said(body: &str) -> Vec<Diagnostic> {
     told_of(&src(body))
 }
 
-/// The type the checker binds `name` to at the end of `body`, and whether
-/// it holds it as many values under one value's type.
-fn type_of(body: &str, name: &str) -> (Option<String>, bool) {
+fn type_of(body: &str, name: &str) -> Option<String> {
     let source = src(body);
     let program = parse_program(&source, false).unwrap();
     let analysis = movement_checker::query::analyze(&program, &CatalogSnapshot::load(WORLD).unwrap(), options());
     let last = body.lines().count() + 4;
     let id = analysis.resolve(Loc { line: last, col: 3 }, name).unwrap_or_else(|| panic!("{name} is not bound in {body}"));
-    (analysis.type_text(id), analysis.symbol(id).types.many_valued.is_some())
+    analysis.type_text(id)
 }
 
-/// What the checker binds each form of a walk read to: (its type, whether
-/// it is held as many values under one value's type). A walk read is typed
-/// as one value that is never absent, though a run holds nothing for it
-/// where the walk lands on no record (movement-engine embed::walk_parts
-/// `a_walk_read_is_absent_one_value_or_many`); a fallback over it, a
-/// condition with it as an arm, and a field read off a name bound to the
-/// walk are typed as one value, and not held as many.
+/// What the checker binds each form of a walk read to. A walk read over an
+/// edge that holds many is a list of the field's values, in place, bound to
+/// a name, and read off a name bound to the walk; a fallback over it is the
+/// list (it is never absent), and a condition with it as an arm is a list
+/// or the other arm. Before, each was typed as one text, with a side flag
+/// "many values" on the first four.
 #[test]
 fn what_the_checker_types_each_form_of_a_walk_read_as() {
-    let text = (Some("text".to_string()), false);
-    let many = (Some("text".to_string()), true);
-    let maybe = (Some("text | null".to_string()), false);
+    let list = Some("text[]");
+    let maybe = Some("text | null");
     for (lines, expr, typed) in [
-        ("", "monster-[:Lair]->.Title", &many),
-        ("", "monster-[n:Lair ORDER BY n.Title]->.Title", &many),
-        ("", "monster-[:Lair]->-[:Team]->.Title", &many),
-        ("  names = monster-[:Lair]->.Title\n", "names", &many),
-        ("  lair = monster-[:Lair]->\n", "lair", &(Some("Note[]".to_string()), false)),
-        ("  lair = monster-[:Lair]->\n", "lair.Title", &text),
-        ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")", &text),
-        ("", "monster-[:Lair]->.Title ?? \"x\"", &text),
-        ("", "flag ? monster-[:Lair]->.Title : \"-\"", &text),
-        ("", "only(monster-[:Lair]->)?.Title", &maybe),
-        ("  lair = monster-[:Lair]->\n", "only(lair)?.Title", &maybe),
-        ("  names = monster-[:Lair]->.Title\n", "only(names)", &maybe),
-        ("", "first(monster-[:Lair]->.Title)", &maybe),
-        ("  names = monster-[:Lair]->.Title\n", "Text.join(names, \",\")", &text),
+        ("", "monster-[:Lair]->.Title", list),
+        ("", "monster-[n:Lair ORDER BY n.Title]->.Title", list),
+        ("", "monster-[:Lair]->-[:Team]->.Title", list),
+        ("  names = monster-[:Lair]->.Title\n", "names", list),
+        ("  lair = monster-[:Lair]->\n", "lair", Some("Note[]")),
+        ("  lair = monster-[:Lair]->\n", "lair.Title", list),
+        ("", "coalesce(monster-[:Lair]->.Title, \"unknown\")", list),
+        ("", "monster-[:Lair]->.Title ?? \"x\"", list),
+        ("", "flag ? monster-[:Lair]->.Title : \"-\"", Some("text | text[]")),
+        ("", "only(monster-[:Lair]->)?.Title", maybe),
+        ("  lair = monster-[:Lair]->\n", "only(lair)?.Title", maybe),
+        ("  names = monster-[:Lair]->.Title\n", "only(names)", maybe),
+        ("", "first(monster-[:Lair]->.Title)", maybe),
+        ("  names = monster-[:Lair]->.Title\n", "Text.join(names, \",\")", Some("text")),
     ] {
-        assert_eq!(&type_of(&format!("{lines}  v = {expr}"), "v"), typed, "{expr}");
+        assert_eq!(type_of(&format!("{lines}  v = {expr}"), "v").as_deref(), typed, "{expr}");
     }
 }
 
@@ -115,17 +111,19 @@ fn a_field_read_off_a_name_bound_to_a_walk_is_refused_as_the_walk_read_is() {
     assert_eq!(d.message, format!("{LEAD}: join it first — `Text.join(ns.Name, \",\")`"));
 }
 
-/// Outside a text part the read off the name is typed as it was: one value
-/// (`what_the_checker_types_each_form_of_a_walk_read_as`). A comparison, a
-/// field written and a text function given it check clean, as before.
+/// Outside a text part the read off the name is the list it is
+/// (`what_the_checker_types_each_form_of_a_walk_read_as`): a text function
+/// refuses it (it checked clean before); a comparison and a field written
+/// take it, as they take any list of text (edge_count.rs).
 #[test]
-fn outside_a_text_part_the_read_off_the_name_is_as_it_was() {
+fn outside_a_text_part_the_read_off_the_name_is_a_list() {
+    assert_eq!(said("  lair = monster-[:Lair]->\n  v = Text.lower(lair.Title)").iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE"]);
+    // A fallback over it is the list too, and refused in text.
+    assert_eq!(said("  lair = monster-[:Lair]->\n  v = \"${coalesce(lair.Title, \"unknown\")}\"").iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_TEXT_PART_LIST"]);
     for body in [
         "  lair = monster-[:Lair]->\n  v = lair.Title == \"x\"",
         "  lair = monster-[:Lair]->\n  v = write game-[:notes]-> { Title: lair.Title }",
-        "  lair = monster-[:Lair]->\n  v = Text.lower(lair.Title)",
         "  lair = monster-[:Lair]->\n  v = \"${only(lair)?.Title}\"",
-        "  lair = monster-[:Lair]->\n  v = \"${coalesce(lair.Title, \"unknown\")}\"",
     ] {
         assert_eq!(said(body), vec![], "{body}");
     }
@@ -237,14 +235,15 @@ fn a_fold_of_a_walk_read_is_one_value() {
     }
 }
 
-/// Inside a walk's brackets a field is read as one record's, so a walk
-/// read written there as a part is not refused, off the hop's alias or off
-/// a record outside: what it is today, pinned (a hole: the read is many
-/// values there too).
+/// Inside a walk's brackets a walk read off a record outside is the list
+/// it is, and refused as a part (it was not, before). One off the hop's
+/// own alias is not typed there (the alias is the hop's record, which the
+/// slot's typing does not hold), so it is not refused: pinned, a hole.
 #[test]
-fn a_walk_read_as_a_part_inside_walk_brackets_is_not_refused() {
+fn a_walk_read_as_a_part_inside_walk_brackets() {
+    let d = said("  x = game-[n:notes WHERE n.Title == \"${monster-[:Lair]->.Title}\"]->");
+    assert_eq!(d.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_TEXT_PART_LIST"]);
     for body in [
-        "  x = game-[n:notes WHERE n.Title == \"${monster-[:Lair]->.Title}\"]->",
         "  x = game-[n:notes WHERE n.Title == \"${n-[:Team]->.Title}\"]->",
         "  game-[n:notes WHERE n.Title == \"${n-[:Team]->.Title}\"]-> {\n    x = 1\n  }",
     ] {

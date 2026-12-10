@@ -119,7 +119,7 @@ fn each_kind_of_list_is_refused_by_what_its_members_are() {
         ("  s = \"${ds}\"", format!("{LEAD}: join it first — `Text.join(map(ds, (x) => Date.format(x, \"YYYY-MM-DD\")), \",\")`"), None),
         ("  s = \"${dts}\"", format!("{LEAD}: join it first — `Text.join(map(dts, (x) => DateTime.toIso(x)), \",\")`"), None),
         ("  s = \"${o.Scores}\"", format!("{LEAD}: join it first — `Text.join(map(o.Scores, (x) => Number.toText(x)), \",\")`"), None),
-        ("  s = \"${co-[q:Orders ORDER BY q.Amount]->.Amount}\"", format!("{LEAD}: join it first, with `Text.join`, each member written as text with `Number.toText`"), None),
+        ("  s = \"${co-[q:Orders ORDER BY q.Amount]->.Amount}\"", format!("{LEAD}: join it first — `Text.join(map(co-[q:Orders ORDER BY q.Amount]->.Amount, (x) => Number.toText(x)), \",\")`"), None),
         // A mixture of plain values, each written out; lists, which are not.
         ("  s = \"${[n, t]}\"", format!("{LEAD}; this list's members are number | text: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text; it is not for records or lists — `Text.join(map([n, t], (x) => \"${{x}}\"), \",\")`"), None),
         ("  s = \"${ls}\"", format!("{LEAD}; this list's members are text[]: write each as text first, then join them with `Text.join`"), None),

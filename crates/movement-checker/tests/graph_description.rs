@@ -246,8 +246,9 @@ fn a_bare_name_lands_on_what_it_holds() {
 
 #[test]
 fn the_type_of_a_field_read_comes_back_beside_the_landing() {
+    // A field read off a walk over many is the list of each record's.
     let typed = Walks::connected().described("c-[:Channels]->.Topic");
-    assert_eq!(typed.ty.as_ref().map(spell_type).as_deref(), Some("text | null"));
+    assert_eq!(typed.ty.as_ref().map(spell_type).as_deref(), Some("(text | null)[]"));
     assert_eq!(lands(&typed).as_deref(), Some("Channel"));
 }
 

@@ -103,7 +103,8 @@ fn records_of_a_system_however_held_write_live() {
     assert_eq!(entry(&bindings, None, [6, 3], "d")["type"], live, "records in a dict");
     assert_eq!(entry(&bindings, None, [8, 3], "u")["type"], live, "one of several records, or none");
     assert_eq!(entry(&bindings, None, [9, 3], "rows")["type"], live, "a walk's records");
-    assert_eq!(entry(&bindings, None, [10, 3], "docs")["type"], live, "many files under one type");
+    // A walk read for a file is a list of files, which reads back as written.
+    assert_eq!(entry(&bindings, None, [10, 3], "docs")["type"], json!({ "field": { "kind": "list", "of": "file", "unordered": true } }), "a walk's files");
 }
 
 /// A record a write to a system the catalog types binds is that system's
@@ -128,10 +129,13 @@ fn plain_data_beside_records_writes_nothing() {
         "{HEADER}function go(t: <at-[:Tables]->>, flag: <boolean>) {{\n  mix = [t, \"x\"]\n  dm = {{ a: t, b: 1 }}\n  kinds = t-[:History]->.Kind\n  o = IF flag THEN t ELSE \"none\" END\n  return 1\n}}\n"
     );
     let bindings = bindings_of(&source, "{}");
-    for (line, name) in [(4, "mix"), (5, "dm"), (6, "kinds"), (7, "o")] {
+    for (line, name) in [(4, "mix"), (5, "dm"), (7, "o")] {
         let b = entry(&bindings, None, [line, 3], name);
         assert!(b.get("type").is_none(), "{name} holds plain data beside records: {b}");
     }
+    // A walk read for a field is a list of the field's values: plain data
+    // alone, written as such.
+    assert_eq!(entry(&bindings, None, [6, 3], "kinds")["type"], json!({ "field": { "kind": "list", "of": "text", "unordered": true } }));
 }
 
 /// A record of a node the program declares is typed by the program's text

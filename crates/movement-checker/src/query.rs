@@ -170,13 +170,6 @@ impl TypeEnv for EnvAt<'_> {
         self.symbol(name)?.types.plural
     }
 
-    fn is_many_valued_name(&self, name: &str) -> bool {
-        self.symbol(name).is_some_and(|symbol| symbol.types.many_valued.is_some())
-    }
-
-    fn many_valued_order(&self, name: &str) -> Option<CollectionOrder> {
-        self.symbol(name)?.types.many_valued
-    }
 
     fn is_declared_graph(&self, instance: &InstanceRef) -> bool {
         self.scope.is_declared_graph(instance)
