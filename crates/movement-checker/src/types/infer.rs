@@ -1203,7 +1203,7 @@ impl<'a> Typing<'a> {
         let ScalarFieldRead { root, field, scalar } = read;
         let (is, subject, bare) = scalar.nouns();
         // A nested call's staged value (`Text.upper(t).x`) has no name to show.
-        let message = if root.starts_with('#') {
+        let message = if root.starts_with('#') || crate::families::calls::is_nested_call_name(root) {
             format!("this is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself, or read '{field}' off the record the {bare} came from")
         } else {
             format!("'{root}' is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself ('{root}'), or read '{field}' off the record the {bare} came from")

@@ -746,7 +746,12 @@ impl Checker<'_> {
             // unknown field or name): its error is the one to fix.
             use crate::families::members::{MemberKind, Members};
             let kind = if key_answers_null(&op.r#fn) { MemberKind::Nothing } else { MemberKind::Untyped };
+            // Nor when the list it sorts was refused: the members are then
+            // unknown because of that error.
+            let source = op.source.span;
+            let source_refused = element.is_none() && self.diagnostics.iter().any(|d| d.is_error() && (d.span.start.line, d.span.start.col) >= (source.start.line, source.start.col) && (d.span.end.line, d.span.end.col) <= (source.end.line, source.end.col));
             if let Some(compare) = op.compare
+                && !source_refused
                 && !self.diagnostics.iter().any(|d| d.is_error() && within(d))
             {
                 self.refuse_sort_key(op, compare, &Members { kind, may_be_absent: false });

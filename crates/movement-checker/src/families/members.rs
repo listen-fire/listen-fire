@@ -191,7 +191,7 @@ pub fn one_value_handed_on(env: &dyn TypeEnv, arg: &Expression, ty: Option<&Ty>,
 
 /// Whether `arg` reads a name nothing binds, or one bound to a value whose
 /// own typing was refused (`SymbolTypes::refused`).
-fn reads_an_unbound_name(arg: &Expression, env: &dyn TypeEnv) -> bool {
+pub fn reads_an_unbound_name(arg: &Expression, env: &dyn TypeEnv) -> bool {
     let names = crate::slots::collect_expression_names(arg);
     names.distinct_refs().into_iter().any(|name| !names.aliases.contains(name) && (!env.name_in_scope(name) || env.is_refused_name(name)))
 }
