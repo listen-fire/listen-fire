@@ -307,3 +307,14 @@ fn nested_interpolation_is_judged_part_by_part() {
     // the list itself.
     assert_eq!(codes("  s = \"${[\"${ys}\"]}\""), vec!["MOV_TEXT_PART_LIST", "MOV_TEXT_PART_LIST"]);
 }
+
+/// The arithmetic remedy builds the text by interpolation, and never
+/// interpolates a list.
+#[test]
+fn no_remedy_interpolates_a_list() {
+    let d = refused("  s = ys + \"a\"");
+    assert_eq!(d.code, "MOV_ARITH_NON_NUMERIC");
+    assert_eq!(d.message, "An arithmetic operation requires numeric operands — the left side of '+' is text[] and the right side is text. Build the string with \"${…}\" interpolation instead, a list joined with `Text.join` first.");
+    let d = refused("  s = t + \"a\"");
+    assert!(d.message.ends_with("interpolation instead: \"${t}a\"."), "{}", d.message);
+}

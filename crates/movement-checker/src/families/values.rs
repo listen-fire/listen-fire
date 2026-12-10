@@ -334,13 +334,19 @@ fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expr
     };
     let kinds: Vec<BaseKind> = offenders.iter().flat_map(|(_, t)| base_kinds(t)).collect();
     let whole = Expression::Arithmetic { op, left: Box::new(left.clone()), right: Box::new(right.clone()) };
-    Some(format!("An arithmetic operation requires numeric operands — {subject}.{}", arithmetic_hint(op, &whole, &kinds)))
+    // A list is not written into text (MOV_TEXT_PART_LIST): no
+    // interpolation of one is offered.
+    let a_list = offenders.iter().any(|(_, t)| may_be_list(t));
+    Some(format!("An arithmetic operation requires numeric operands — {subject}.{}", arithmetic_hint(op, &whole, &kinds, a_list)))
 }
 
-fn arithmetic_hint(op: ArithmeticOp, whole: &Expression, offending: &[BaseKind]) -> String {
+fn arithmetic_hint(op: ArithmeticOp, whole: &Expression, offending: &[BaseKind], a_list: bool) -> String {
     if offending.contains(&BaseKind::Text) {
         if op != ArithmeticOp::Add {
             return " Read it with `(Number.parse(…) ?? 0)` if it holds a number.".to_string();
+        }
+        if a_list {
+            return " Build the string with \"${…}\" interpolation instead, a list joined with `Text.join` first.".to_string();
         }
         return match interpolation_rewrite(whole) {
             Some(rewritten) => format!(" Build the string with \"${{…}}\" interpolation instead: {rewritten}."),
