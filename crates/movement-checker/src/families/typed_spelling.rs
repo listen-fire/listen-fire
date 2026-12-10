@@ -45,8 +45,10 @@ pub enum ValueKind {
     /// text; whether it comes back in no particular order (an unordered
     /// walk read), which `Text.join` refuses (MOV_FOLD_NEEDS_ORDER); and
     /// whether interpolation writes each member as it is (`"${x}"`): no
-    /// member is, or may be, a list, nor what the text rule refuses.
-    Joined { members: Members, may_be_absent: bool, in_no_order: bool, each_interpolated: bool },
+    /// member is, or may be, a list, nor what the text rule refuses; and
+    /// whether the list is a field read off a walk that holds many records,
+    /// so each member is one record's field (`over_records`).
+    Joined { members: Members, may_be_absent: bool, in_no_order: bool, each_interpolated: bool, over_records: bool },
     /// A part of a text that may be a list, and may be another value (a
     /// union with a list arm, `field::may_be_list`), as a message spells
     /// its type.
@@ -702,8 +704,8 @@ fn as_text_calls_printing(e: &MExpr, walk: Option<&WalkScope>, (src, names): Rea
                 continue;
             }
             Respelled::TextMembers => {
-                if let Some(ValueKind::Joined { members, may_be_absent, each_interpolated, .. }) = read(arg, Reading::JoinedMembers, kind_of) {
-                    let call = JoinCall { src, at: *at, callee: callee.at(), list: arg, start: argument_start(src, (callee.at(), *at), args, index), may_be_absent, in_brackets: walk.map(|scope| scope.judged), param, quoted, each_interpolated };
+                if let Some(ValueKind::Joined { members, may_be_absent, each_interpolated, over_records, .. }) = read(arg, Reading::JoinedMembers, kind_of) {
+                    let call = JoinCall { over_records, src, at: *at, callee: callee.at(), list: arg, start: argument_start(src, (callee.at(), *at), args, index), may_be_absent, in_brackets: walk.map(|scope| scope.judged), param, quoted, each_interpolated };
                     found.extend(joined_as_text(&callee_said, &members, &call));
                 }
                 continue;
@@ -772,6 +774,10 @@ fn argument_start(src: &Utf16, (callee, at): (At, At), args: &[movement_parser::
 /// take (`None` where none can be written), and whether the whole call can
 /// be quoted.
 struct JoinCall<'c> {
+    /// The list is a field read off a walk that holds many records: each
+    /// member is one record's field, so `map` over the walk's records writes
+    /// them as text. A field that is itself a list is no such read.
+    over_records: bool,
     src: &'c Utf16,
     at: At,
     callee: At,
@@ -839,7 +845,8 @@ fn joined_as_text(callee: &str, members: &Members, call: &JoinCall<'_>) -> Optio
     // A field read off a walk's hop is written as text over the walk's
     // records, which every engine maps (`map` of the read itself runs only
     // once a walk over none hands back an empty list).
-    if let MExpr::Member { object, optional: false, .. } = call.list
+    if call.over_records
+        && let MExpr::Member { object, optional: false, .. } = call.list
         && let MExpr::Path { hops, .. } = object.as_ref()
     {
         let over_records = hops.last().and_then(|hop| hop.alias.as_ref()).filter(|_| call.quoted && !calls_retired(object)).map(|alias| {
@@ -1715,12 +1722,13 @@ impl Checker<'_> {
                 let mut typing = Typing::new(&env, place.span_of(tree.at()));
                 let ty = infer(&mut typing, &lowered, one_record).map(|ty| crate::types::field::unbranded(&ty));
                 let members = || crate::families::members::members_of(&lowered, ty.as_ref()).map(ValueKind::List);
+                let over_records = typing.walk_holds_of(&lowered) == Some(crate::types::field::WalkHolds::Many);
                 let joined = |members: crate::families::members::Members| {
                     let member = ty.as_ref().and_then(crate::types::field::collection_element_of);
                     let each_interpolated = member.as_ref().is_none_or(|m| !crate::families::values::refused_in_text(Some(m)) && !crate::types::field::may_be_list(m));
                     let may_be_absent = crate::types::field::is_maybe_absent(ty.as_ref());
                     let in_no_order = crate::types::field::collection_order_of(ty.as_ref()) == crate::types::field::CollectionOrder::Unordered;
-                    ValueKind::Joined { members, may_be_absent, in_no_order, each_interpolated }
+                    ValueKind::Joined { members, may_be_absent, in_no_order, each_interpolated, over_records }
                 };
                 let members_of = || crate::families::members::members_of(&lowered, ty.as_ref());
                 match reading {

@@ -21,7 +21,7 @@ const WORLD: &str = r#"{"adapters":{"world":{"canFire":true,"constructionArgs":[
     "Lair":{"target":"Note"},"Home":{"target":"Note","holds":"oneOrZero"},"Den":{"target":"Note","holds":"one"},
     "Kin":{"target":"Kind","polymorphic":true,"holds":"one"}}},
   "Info":{"properties":{"Owner":"text"},"edges":{}},
-  "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Extra":{"kind":"record","position":{"kind":"position","position":"Info"}},"Scores":{"kind":"list","of":"text"}},"edges":{
+  "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Extra":{"kind":"record","position":{"kind":"position","position":"Info"}},"Scores":{"kind":"list","of":"text"},"Counts":{"kind":"list","of":"number"},"Rank":"number"},"edges":{
     "Team":{"target":"Note"},"Owner":{"target":"Note","holds":"oneOrZero"},"Site":{"target":"Note","holds":"one"},
     "Keeper":{"target":"Monster","holds":"one"}}}},
   "unions":{"Kind":["Note","Monster"]},
@@ -142,7 +142,7 @@ fn a_walk_is_typed_by_the_count_its_edges_hold() {
     type Row = (Option<&'static str>, &'static [&'static str]);
     let rows: [(&str, Row, Row, Row); 18] = [
         ("  v = @W", (Some("Note[]"), &[]), (Some("Note | null"), &[]), (Some("Note"), &[])),
-        ("  v = @W.Title", (Some("text[]"), &[]), (Some("text | null"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
+        ("  v = @W.Title", (Some("text[]"), &[]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
         ("  v = \"${@W.Title}\"", (Some("text"), &["MOV_TEXT_PART_LIST"]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
         ("  v = \"${@W?.Title}\"", (Some("text"), &["MOV_TEXT_PART_LIST"]), (Some("text"), &[]), (Some("text"), &[])),
         ("  s = @W\n  v = s.Title", (Some("text[]"), &[]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
@@ -154,7 +154,7 @@ fn a_walk_is_typed_by_the_count_its_edges_hold() {
         ("  v = count(@W)", (Some("number"), &[]), (Some("number"), &[]), (Some("number"), &[])),
         ("  v = map(@W, (n) => n.Title)", (Some("text[]"), &[]), (None, &["MOV_COLLECTION_OP_NOT_A_COLLECTION"]), (None, &["MOV_COLLECTION_OP_NOT_A_COLLECTION"])),
         // Two hops: many if either holds many, else one or none if either may.
-        ("  v = @W-[:Site]->.Title", (Some("text[]"), &[]), (Some("text | null"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
+        ("  v = @W-[:Site]->.Title", (Some("text[]"), &[]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
         ("  v = @W-[:Owner]->?.Title", (Some("text[]"), &[]), (Some("text | null"), &[]), (Some("text | null"), &[])),
         ("  v = @W-[:Team]->.Title", (Some("text[]"), &[]), (Some("text[]"), &[]), (Some("text[]"), &[])),
         // A WHERE makes exactly one one or none; ORDER BY changes nothing.
@@ -171,7 +171,7 @@ fn a_walk_is_typed_by_the_count_its_edges_hold() {
     }
     // Into a required field: a list where one value is wanted is refused
     // (as any list is: a_walk_read_over_many_in_each_place_one_value_is_taken).
-    for (edge, drawn) in [("Lair", vec!["MOV_WRITE_FIELD_TYPE"]), ("Home", vec!["MOV_ABSENT_REQUIRED", "MOV_ABSENT_REQUIRED"]), ("Den", vec![])] {
+    for (edge, drawn) in [("Lair", vec!["MOV_WRITE_FIELD_TYPE"]), ("Home", vec!["MOV_ABSENT_REQUIRED"]), ("Den", vec![])] {
         assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: monster-[:{edge}]->.Title }}")), drawn, "{edge}");
     }
     // Three hops of exactly one; one that may hold none at the end.
@@ -246,9 +246,9 @@ fn the_absent_read_off_a_walk_is_fixed_unasked_with_a_question_mark() {
 #[test]
 fn a_read_past_a_held_record_carries_the_walk_s_count() {
     let rows = [
-        ("  v = monster-[:@E]->.Extra.Owner", ("text[]", vec![]), ("text | null", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
+        ("  v = monster-[:@E]->.Extra.Owner", ("text[]", vec![]), ("text", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
         ("  s = monster-[:@E]->\n  v = s.Extra.Owner", ("text[]", vec![]), ("text", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
-        ("  v = monster-[:@E]->-[:Site]->.Extra.Owner", ("text[]", vec![]), ("text | null", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
+        ("  v = monster-[:@E]->-[:Site]->.Extra.Owner", ("text[]", vec![]), ("text", vec!["MOV_ABSENT_REQUIRED"]), ("text", vec![])),
     ];
     for (form, many, maybe, one) in rows {
         for (edge, (ty, drawn)) in [("Lair", many), ("Home", maybe), ("Den", one)] {
@@ -359,6 +359,40 @@ fn a_limit_on_an_edge_that_holds_exactly_one_may_leave_none() {
     assert_eq!(typed("  v = monster-[n:Den ORDER BY n.Title LIMIT 1]->"), (Some("Note | null".into()), vec![]));
     assert_eq!(typed("  v = monster-[n:Den ORDER BY n.Title LIMIT 1]->?.Title"), (Some("text | null".into()), vec![]));
     assert_eq!(codes("  v = monster-[n:Den ORDER BY n.Title LIMIT 1]->.Title"), ["MOV_ABSENT_REQUIRED"]);
+    // A refusal says it once: into a required field the read draws one.
+    assert_eq!(codes("  write game-[:notes]-> { Title: monster-[:Home]->.Title }"), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("  write game-[:notes]-> { Title: monster-[n:Home WHERE n.Title == \"a\"]->.Title }"), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("  write game-[:notes]-> { Title: monster-[:Home]->?.Title }"), ["MOV_ABSENT_REQUIRED"]);
     assert_eq!(codes("  v = monster-[n:Den LIMIT 1]->.Title"), ["MOV_LIMIT_NEEDS_ORDER", "MOV_ABSENT_REQUIRED"]);
     assert_eq!(typed("  v = monster-[n:Lair LIMIT 1]->"), (Some("Note[]".into()), vec!["MOV_LIMIT_NEEDS_ORDER".into()]));
+}
+
+
+/// `Text.join` of a field read off a walk: the remedy is chosen by the
+/// walk's count. Over many each member is one record's field, written as
+/// text over the walk's records; over one or none the field is the list, and
+/// `map` goes over it. A list of text needs nothing. Each printed form
+/// checks clean substituted.
+#[test]
+fn a_join_over_a_walk_read_names_the_remedy_its_count_needs() {
+    for edge in ["Den", "Home"] {
+        let opt = if edge == "Home" { "?" } else { "" };
+        assert_eq!(said(&format!("  v = Text.join(monster-[h:{edge}]->{opt}.Scores, \",\")")), Vec::<String>::new());
+    }
+    for (edge, printed) in [
+        ("Den", "Text.join(map(monster-[h:Den]->.Counts, (x) => Number.toText(x)), \",\")"),
+        ("Home", "Text.join(map(monster-[h:Home]->?.Counts ?? [], (x) => Number.toText(x)), \",\")"),
+    ] {
+        let opt = if edge == "Home" { "?" } else { "" };
+        let drawn = said(&format!("  v = Text.join(monster-[h:{edge}]->{opt}.Counts, \",\")"));
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+        assert!(drawn[0].contains(&format!("`{printed}`")), "{drawn:?}");
+        assert_eq!(said(&format!("  v = {printed}")), Vec::<String>::new(), "{printed}");
+    }
+    // Over many: written as text over the walk's records.
+    let drawn = said("  v = Text.join(monster-[h:Lair ORDER BY h.Title]->.Rank, \",\")");
+    let printed = "Text.join(map(monster-[h:Lair ORDER BY h.Title]->, (h) => Number.toText(h.Rank)), \",\")";
+    assert_eq!(drawn.len(), 1, "{drawn:?}");
+    assert!(drawn[0].contains(&format!("`{printed}`")), "{drawn:?}");
+    assert_eq!(said(&format!("  v = {printed}")), Vec::<String>::new(), "{printed}");
 }

@@ -1360,6 +1360,7 @@ impl<'a> Typing<'a> {
                     // too: a list of it, or it where the walk may hold none.
                     if read.is_some() && holds == WalkHolds::OneOrZero && !optional {
                         crate::families::walks::report_walk_deep_read_absent(self, walk_spelling(alias_root.as_deref(), steps).as_deref(), &dot_chain(expression).unwrap_or_default().join("."));
+                        return (read, Vec::new());
                     }
                     return (read.map(|ty| holds.of(ty, order)), Vec::new());
                 }
@@ -1383,6 +1384,9 @@ impl<'a> Typing<'a> {
                 {
                     if holds == WalkHolds::OneOrZero && !optional {
                         crate::families::walks::report_walk_read_absent(self, walk_spelling(alias_root.as_deref(), steps).as_deref(), field);
+                        // Read on as the field once the record is there, as a
+                        // name that may hold none is: one mistake, one diagnostic.
+                        return (typed, Vec::new());
                     }
                     return (typed.map(|t| holds.of(t, order)), Vec::new());
                 }
