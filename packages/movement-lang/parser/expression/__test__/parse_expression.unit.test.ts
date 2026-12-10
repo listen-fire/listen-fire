@@ -1,3 +1,6 @@
+import type { ExprSlot } from '../../ast';
+import { slotTrees } from '../../../expression/slot_trees';
+import { parseProgram } from '../../parse';
 import { ExpressionSyntaxError, parseExpression } from '../parse_expression';
 import type { MExpr } from '../tree';
 
@@ -604,5 +607,35 @@ describe('# comments inside an expression', () => {
   it('a # inside a string is text', () => {
     expect(parseExpression('"a # b"')).toMatchObject({ kind: 'string' });
     expect(parseExpression("'a # b'")).toMatchObject({ kind: 'string' });
+  });
+});
+
+// A membership test written as a call reads into the comparison it names,
+// marked as so written (Rust: `MExpr::Binary.spelled`): the lowering reads
+// both spellings alike, and the checker tells them apart by the mark.
+describe("a membership test written as a call, in a walk's brackets", () => {
+  const isSlot = (value: object): value is ExprSlot => 'raw' in value && typeof value.raw === 'string' && 'span' in value;
+  const where = (source: string): MExpr | undefined => {
+    const program = parseProgram(source);
+    const found: MExpr[] = [];
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) value.forEach(visit);
+      else if (value !== null && typeof value === 'object') {
+        const tree = isSlot(value) ? slotTrees.get(value) : undefined;
+        if (tree !== undefined && !(tree instanceof Error)) found.push(tree);
+        Object.values(value).forEach(visit);
+      }
+    };
+    visit(program);
+    const hops = found.flatMap((tree) => (tree.kind === 'path' ? tree.hops : []));
+    return hops.find((hop) => hop.where !== undefined)?.where;
+  };
+
+  it('carries spelled: call on its binary node, and the operator spelling carries none', () => {
+    const program = (predicate: string) => `import { gmail } from adapters\nmail = connect gmail\nx = mail-[m:Messages WHERE ${predicate}]->\n`;
+    expect(where(program('List.includes(m.Labels, "a")'))).toMatchObject({ kind: 'binary', op: 'in', spelled: 'call' });
+    const operator = where(program('m.Subject IN ["a", "b"]'));
+    expect(operator).toMatchObject({ kind: 'binary', op: 'in' });
+    expect(operator).not.toHaveProperty('spelled');
   });
 });

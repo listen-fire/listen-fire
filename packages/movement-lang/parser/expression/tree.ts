@@ -158,7 +158,12 @@ export type MExpr =
    *  positions it lands on — and `.name` after it reads a property of each. */
   | { kind: 'path'; root?: MExpr; hops: Hop[]; at: At }
   | { kind: 'unary'; op: 'not' | '-'; operand: MExpr; at: At }
-  | { kind: 'binary'; op: BinaryOp; left: MExpr; right: MExpr; at: At }
+  /** `spelled: 'call'`: the comparison was written as the call the surface
+   *  reads into it (`List.includes(xs, v)` is `v in xs`, `Text.includes(t,
+   *  v)` is `t contains v`); absent, as the operator. The lowering reads
+   *  both alike; the checker tells a retired operator from the current call
+   *  by it (Rust: `MExpr::Binary.spelled`). */
+  | { kind: 'binary'; op: BinaryOp; left: MExpr; right: MExpr; at: At; spelled?: 'call' }
   /** `x EXISTS` — the postfix presence test. */
   | { kind: 'exists'; operand: MExpr; at: At }
   /** `field WITHIN 30d` — `duration` is the literal as written (`30d`, `"30d"`). */
