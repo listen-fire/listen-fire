@@ -124,7 +124,8 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
         }
         Expression::Traverse { .. } => {
             if let Some(name) = crate::types::narrowing::exists_subject(expr) {
-                let held = typing.scalar_type(name);
+                // A name that holds a block's or a walk's records is a list too.
+                let held = typing.bare_name_type(name);
                 if let Some(held) = held.as_ref().filter(|held| may_be_list_never_absent(held)) {
                     let subject = crate::slots::expression_of_text(&spell_name(name)).unwrap_or_else(|_| expr.clone());
                     report_list_null_test(typing, (&subject, held), true);

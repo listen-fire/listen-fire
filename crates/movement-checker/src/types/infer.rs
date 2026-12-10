@@ -1097,7 +1097,7 @@ impl<'a> Typing<'a> {
         });
         match (scalar, next) {
             (Some(scalar), Some(next)) => {
-                self.report_scalar_field_read(&ScalarFieldRead { root: read.label(), field: next.to_string(), scalar });
+                self.report_scalar_field_read(&ScalarFieldRead { root: read.label(), field: next.to_string(), scalar, in_list: false });
             }
             _ => crate::families::walks::report_read_through_field(self, &read, field.as_ref(), next),
         }
@@ -1191,24 +1191,32 @@ impl<'a> Typing<'a> {
             return None;
         }
         let held = unbranded(&self.scalar_type(root)?);
-        let scalar = match strip_absent(&held) {
-            Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => FieldlessScalar::Text,
-            Ty::Number => FieldlessScalar::Number,
-            Ty::Boolean => FieldlessScalar::Boolean,
-            _ => return None,
+        let fieldless = |ty: &Ty| match strip_absent(&unbranded(ty)) {
+            Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => Some(FieldlessScalar::Text),
+            Ty::Number => Some(FieldlessScalar::Number),
+            Ty::Boolean => Some(FieldlessScalar::Boolean),
+            _ => None,
         };
+        // A list of such values is read as its members are: each has no field.
+        let in_list = matches!(strip_absent(&held), Ty::List { .. } | Ty::Tuple { .. });
+        let scalar = if in_list { fieldless(&collection_element_of(&held)?)? } else { fieldless(&held)? };
         let field = match member {
             Expression::Property { property_type_id, .. } => property_type_id.clone(),
             Expression::Traverse { alias_root: Some(key), .. } => key.clone(),
             _ => return None,
         };
-        Some(ScalarFieldRead { root: root.to_string(), field, scalar })
+        Some(ScalarFieldRead { root: root.to_string(), field, scalar, in_list })
     }
 
     /// `reportScalarFieldRead`: refused.
     fn report_scalar_field_read(&mut self, read: &ScalarFieldRead) {
-        let ScalarFieldRead { root, field, scalar } = read;
+        let ScalarFieldRead { root, field, scalar, in_list } = read;
         let (is, subject, bare) = scalar.nouns();
+        if *in_list {
+            let message = format!("'{root}' is a list of {bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from");
+            self.report(codes::TEXT_HAS_NO_FIELDS, message);
+            return;
+        }
         // A nested call's staged value (`Text.upper(t).x`) has no name to show.
         let message = if root.starts_with('#') || crate::families::calls::is_nested_call_name(root) {
             format!("this is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself, or read '{field}' off the record the {bare} came from")
@@ -2189,6 +2197,8 @@ struct ScalarFieldRead {
     root: String,
     field: String,
     scalar: FieldlessScalar,
+    /// The name holds a list of such values, not one.
+    in_list: bool,
 }
 
 /// What a name holding a held record (`r = c.Previous`) holds once `path`
