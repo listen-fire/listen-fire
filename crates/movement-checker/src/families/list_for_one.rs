@@ -11,7 +11,7 @@
 
 use movement_parser::ast::ExprSlot;
 use movement_parser::lowering::expression::Expression;
-use movement_parser::surface::table::spell;
+use movement_parser::surface::table::{MemberType, as_text, spell};
 use movement_parser::tree::MExpr;
 use movement_parser::util::utf16::Utf16;
 
@@ -22,14 +22,15 @@ use crate::types::field::{Ty, collection_element_of, may_be_list, strip_absent};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Join {
     /// The place takes no text, or a join of this list is not a form that
-    /// checks clean (a list of lists).
+    /// checks clean (a list of lists, members of no one type).
     No,
-    /// `Text.join(xs, …)`: the members are text. `in_order`: the list is
+    /// `Text.join(xs, …)`: the members are text. `unordered`: the list is
     /// one in no order (a walk read over many), which `Text.join` refuses.
-    Direct { in_order: bool },
-    /// `Text.join` refuses members that are not text (numbers, booleans,
-    /// dates): each is written as text first.
-    Mapped { in_order: bool },
+    Direct { unordered: bool },
+    /// `Text.join` refuses members that are not text: each member of type
+    /// `of` is written as text first, as the release's one table of text
+    /// conversions writes it (`table::as_text`).
+    Mapped { of: MemberType, unordered: bool },
 }
 
 /// How `list` is joined into text, where the place `takes_text`: by the
@@ -37,16 +38,15 @@ pub enum Join {
 /// so what a message names checks clean.
 pub fn join_of(takes_text: bool, list: &Ty) -> Join {
     use crate::families::members::{MemberKind, member_of, members_written_as_text};
-    use movement_parser::surface::table::MemberType;
     if !takes_text {
         return Join::No;
     }
     let Some(members) = collection_element_of(list).map(|member| member_of(&member)) else { return Join::No };
-    let in_order = matches!(strip_absent(list), Ty::List { unordered: true, .. });
+    let unordered = matches!(strip_absent(list), Ty::List { unordered: true, .. });
     match members.kind {
-        MemberKind::Of(of) if of != MemberType::Text => Join::Mapped { in_order },
+        MemberKind::Of(of) if of != MemberType::Text => Join::Mapped { of, unordered },
         _ if members_written_as_text(&members) => Join::No,
-        _ => Join::Direct { in_order },
+        _ => Join::Direct { unordered },
     }
 }
 
@@ -54,11 +54,14 @@ pub fn join_of(takes_text: bool, list: &Ty) -> Join {
 /// where there is no join to name.
 fn join_clause(join: Join) -> String {
     let joined = spell("JOIN");
-    let once = |in_order: bool| if in_order { " once it is in order" } else { "" };
+    let once = |unordered: bool| if unordered { " once it is in order" } else { "" };
     match join {
         Join::No => String::new(),
-        Join::Direct { in_order } => format!(", or join them into one text with `{joined}`{}", once(in_order)),
-        Join::Mapped { in_order } => format!(", or join them into one text with `{joined}`{} once each member is written as text (`{joined}(map(…, (x) => \"${{x}}\"), …)`)", once(in_order)),
+        Join::Direct { unordered } => format!(", or join them into one text with `{joined}`{}", once(unordered)),
+        Join::Mapped { of, unordered } => {
+            let written = as_text(of).now.over("x");
+            format!(", or join them into one text with each member written as text first, `{joined}(map(…, (x) => {written}), …)`{}", once(unordered))
+        }
     }
 }
 

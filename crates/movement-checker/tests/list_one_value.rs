@@ -538,20 +538,32 @@ fn what_a_list_draws_in_the_other_places_it_is_written() {
         assert_eq!(found.iter().map(|d| (d.code.as_str(), d.span.start.col)).collect::<Vec<_>>().len(), 2, "{found:#?}");
         assert!(found.iter().all(|d| d.code == "MOV_WRITE_FIELD_TYPE"));
     }
-    // A list of numbers into text: `Text.join` refuses its members, so the
-    // remedy names the join over members written as text first, which checks
-    // clean once its places are filled.
-    for (pre, list) in [("  ns = [1, 2]\n", "ns"), ("", "monster-[:Lair]->.Size")] {
+    // A list of numbers, booleans, dates or date and times into text:
+    // `Text.join` refuses its members, so the remedy names the join over
+    // members written as text first, each as the release's one table writes
+    // it (`table::as_text`), which checks clean once its places are filled.
+    // A member type of no entry names no join (a list of lists).
+    for (pre, list, member, written) in [
+        ("  ns = [1, 2]\n", "ns", "number", "Number.toText(x)"),
+        ("", "monster-[:Lair]->.Size", "number", "Number.toText(x)"),
+        ("", "monster-[:Lair]->.Done", "boolean", "Boolean.toText(x)"),
+        ("", "monster-[:Lair]->.Due", "date", "Date.format(x, \"YYYY-MM-DD\")"),
+        ("", "monster-[:Lair]->.At", "datetime", "DateTime.toIso(x)"),
+    ] {
         let found = errors(&format!("{pre}  write game-[:notes]-> {{ Title: {list} }}"));
         assert_eq!(found.len(), 1, "{found:#?}");
         let once = if list == "ns" { "" } else { " once it is in order" };
-        let said = format!("'Title' on Note is text, but this expression produces number[]: a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order, or join them into one text with `Text.join`{once} once each member is written as text (`Text.join(map(…, (x) => \"${{x}}\"), …)`)");
+        let said = format!("'Title' on Note is text, but this expression produces {member}[]: a list is not one value: read one of its members, with `only(…)` where it holds one (the run fails where it holds more) or `first(…)` once it is in order, or join them into one text with each member written as text first, `Text.join(map(…, (x) => {written}), …)`{once}");
         assert_eq!(found[0].message, said);
         // A walk read is in no order: the join waits for one.
-        let joined = format!("{pre}  write game-[:notes]-> {{ Title: Text.join(map({list}, (x) => \"${{x}}\"), \",\") }}");
+        let joined = format!("{pre}  write game-[:notes]-> {{ Title: Text.join(map({list}, (x) => {written}), \",\") }}");
         assert_eq!(codes(&joined), if list == "ns" { vec![] } else { vec!["MOV_FOLD_NEEDS_ORDER"] }, "{joined}");
-        assert_eq!(codes(&format!("{pre}  v = Text.join({list}, \",\")")), if list == "ns" { vec!["MOV_BUILTIN_ARG_TYPE"] } else { vec!["MOV_BUILTIN_ARG_TYPE", "MOV_FOLD_NEEDS_ORDER"] }, "Text.join over numbers is refused");
+        assert_eq!(codes(&format!("{pre}  v = Text.join({list}, \",\")")), if list == "ns" { vec!["MOV_BUILTIN_ARG_TYPE"] } else { vec!["MOV_BUILTIN_ARG_TYPE", "MOV_FOLD_NEEDS_ORDER"] }, "Text.join over {member}s is refused");
     }
+    // A list of lists is no list `Text.join` takes, mapped or not: no join.
+    let found = errors("  ls = [[1], [2]]\n  write game-[:notes]-> { Title: ls }");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(!found[0].message.contains("Text.join"), "{}", found[0].message);
     // A comparison inside a WHERE inside a refused write: each fault once.
     let found = errors("  write game-[:notes]-> { Title: \"t\", Kind: only(game-[n:notes WHERE n.Tags == \"x\"]->)?.Title ?? ys }");
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH", "MOV_WRITE_FIELD_TYPE"]);
@@ -566,4 +578,13 @@ fn a_join_of_a_walk_read_waits_for_an_order() {
     assert_eq!(codes("  v = Text.join(ys, \",\")"), Vec::<String>::new());
     let found = errors("  write game-[:notes]-> { Title: monster-[:Lair]->.Title }");
     assert!(found[0].message.ends_with("or join them into one text with `Text.join` once it is in order"), "{}", found[0].message);
+}
+
+/// A comparison with a number is no place for text: its message names no
+/// join, whatever the list holds.
+#[test]
+fn a_comparison_with_a_number_names_no_join() {
+    let found = errors("  ns = [1, 2]\n  v = ns == 1");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(!found[0].message.contains("Text.join"), "{}", found[0].message);
 }
