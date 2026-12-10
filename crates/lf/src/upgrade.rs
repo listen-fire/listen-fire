@@ -1384,18 +1384,55 @@ mod tests {
         assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
-    /// Members the checker cannot type, a mixture and a list handed to a
-    /// concat are left for the author: nothing is rewritten and the pin
-    /// holds.
+    /// Members the checker cannot type, a mixture and a list of numbers
+    /// handed to a concat are left for the author: nothing is rewritten and
+    /// the pin holds.
     #[test]
     fn a_join_of_unknown_members_is_left_for_the_author() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let source = as_text("  w = ai(\"x\")\n  s = [Text.join(w, \", \"), Text.join([t, n]), Text.concat(\"a\", ys)]\n  return s");
+        let source = as_text("  w = ai(\"x\")\n  s = [Text.join(w, \", \"), Text.join([t, n]), Text.concat(\"a\", [n])]\n  return s");
         for all in [false, true] {
             let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
             assert_eq!(upgraded.source, source, "all: {all}");
             assert_eq!(upgraded.remaining.len(), 3, "all: {all}: {:?}", upgraded.remaining);
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 3, .. }));
+        }
+    }
+
+    /// A list of text written into text, as a part of an interpolated text
+    /// or an argument of `Text.concat`, is joined by a comma as the text
+    /// wrote it, unasked and in one pass, over lines with CRLF and a wide
+    /// character before the part; the upgraded program checks clean and the
+    /// pin moves.
+    #[test]
+    fn a_list_written_into_text_is_joined_unasked() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  s = \"Tags: ${ys}\"\r\n  u = Text.concat(\"é ${ys} \", ys, \"${ys}\")\r\n  return [s, u]");
+        let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(
+            upgraded.source,
+            as_text("  s = \"Tags: ${Text.join(ys, \",\")}\"\r\n  u = Text.concat(\"é ${Text.join(ys, \",\")} \", Text.join(ys, \",\"), \"${Text.join(ys, \",\")}\")\r\n  return [s, u]")
+        );
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
+        assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// A list of numbers written into text is left for the author, with or
+    /// without `--all`: a member that is not a number (`0 / 0`) was written
+    /// as empty text, where the join skips it. The message prints the join.
+    #[test]
+    fn a_list_of_numbers_written_into_text_holds_the_pin() {
+        let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+        let source = as_text("  xs = [n, 2]\n  s = \"n: ${xs}\"\n  return s");
+        for all in [false, true] {
+            let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "all: {all}");
+            assert_eq!(
+                upgraded.remaining.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(),
+                [("MOV_TEXT_PART_LIST", "A list is not written into text, and this part is a list: join it first — `Text.join(map(xs, (x) => Number.toText(x)), \",\")`")],
+                "all: {all}"
+            );
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "all: {all}");
         }
     }
 
