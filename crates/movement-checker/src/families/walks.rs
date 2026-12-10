@@ -1198,7 +1198,7 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, s
                 if supported { pushed.push(described) } else { residual.push(described) }
             }
             if !residual.is_empty() && pushed.is_empty() {
-                let remedies = held_membership(filter, target).map(|test| membership_remedies(test, step.alias.as_deref(), target)).unwrap_or_default();
+                let remedies = held_membership(filter, target).map(|test| membership_remedies(test, step, target)).unwrap_or_default();
                 typing.report(
                     codes::HOP_FILTER_UNSUPPORTED,
                     format!(
@@ -1344,11 +1344,17 @@ fn held_membership<'e>(filter: &'e Expression, target: &PositionSchema) -> Optio
 /// sentence each: the module declares `contains` for the field, or the
 /// movement tests the walk's records after it, with `filter` and a function
 /// of one record that holds the test as the WHERE writes it.
-fn membership_remedies(test: &Expression, alias: Option<&str>, target: &PositionSchema) -> String {
+fn membership_remedies(test: &Expression, step: &EdgeStep, target: &PositionSchema) -> String {
     let Expression::Compare { left, .. } = test else { return String::new() };
     let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = left.as_ref() else { return String::new() };
+    // A test kept after a limited walk would be applied to the records the
+    // LIMIT took, not to all of them: a different answer.
+    if let Some(limit) = step.cardinality.as_ref().and_then(|c| c.limit) {
+        let n = movement_parser::util::js::number_to_string(limit.0);
+        return format!(" The module declares `contains` for `{field}`, so the source filters by it. The test cannot be kept after this walk instead: its 'LIMIT {n}' would take {n} records before the test, not {n} that pass it.");
+    }
     let declare = format!(" Either the module declares `contains` for `{field}`, so the source filters by it.");
-    let Some(alias) = alias else { return declare };
+    let Some(alias) = step.alias.as_deref() else { return declare };
     let written = crate::families::filter_split::spell_on(test, Some(alias), Some(target));
     format!("{declare} Or the walk leaves the test out of its WHERE, and its records are kept after it with `filter(…, ({alias}) => {written})`.")
 }

@@ -471,6 +471,19 @@ fn a_membership_the_source_cannot_filter_names_its_two_remedies() {
     assert_eq!(check(&format!("  xs = filter(gmail-[m:Messages]->, {kept})\n  return count(xs)\n")), Vec::<String>::new());
 }
 
+/// A walk with a LIMIT cannot have the test moved after it (the limit
+/// would take its records before the test): the message names only the
+/// module declaring `contains`, and says why. An ORDER BY alone loses no
+/// record, so both remedies stand.
+#[test]
+fn a_membership_the_source_cannot_filter_on_a_limited_walk_names_one_remedy() {
+    let refused = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\") ORDER BY m.Subject LIMIT 5]->\n  return count(xs)\n");
+    let message = "This source can't filter 'Messages' by `Folders` (contains) — reading it would mean fetching every record and filtering here. Narrow it by something the source can filter first. The module declares `contains` for `Folders`, so the source filters by it. The test cannot be kept after this walk instead: its 'LIMIT 5' would take 5 records before the test, not 5 that pass it.";
+    assert!(refused.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.ends_with(message)), "{refused:#?}");
+    let ordered = check("  xs = gmail-[m:Messages WHERE List.includes(m.Folders, \"a\") ORDER BY m.Subject]->\n  return count(xs)\n");
+    assert!(ordered.iter().any(|d| d.starts_with("MOV_HOP_FILTER_UNSUPPORTED") && d.contains("Or the walk leaves the test out of its WHERE")), "{ordered:#?}");
+}
+
 /// A value read off the record held by its list field: `IN` and its call
 /// lower to one tree (`in`, the value on the left), so the gate registers
 /// the same test for each, against the value's field.
