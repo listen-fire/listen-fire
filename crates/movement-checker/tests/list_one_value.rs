@@ -15,14 +15,7 @@ use places::{Diagnostic, applied, check_source, options};
 
 /// `Lair` holds many notes, `Home` one or none. A note's `Tags` holds a
 /// list of text; `Data` any data.
-const WORLD: &str = r#"{"adapters":{"world":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
-  "Monster":{"properties":{"Name":"text","Flag":"boolean"},"edges":{
-    "Lair":{"target":"Note"},"Home":{"target":"Note","holds":"oneOrZero"}}},
-  "Note":{"properties":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Cats":{"kind":"list","of":{"kind":"enum","options":["Lead","Cold"]}},"Lead Tags":{"kind":"list","of":"text"},"Size":"number","Kind":"text","Data":"json"},"edges":{
-    "Team":{"target":"Note"}}}},
-  "collections":{"notes":{"target":"Note"},"Monster":{"target":"Monster","readable":false,"listenable":true,"delivery":"connection"}},
-  "writableRoots":{"Note":{"fields":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"},"Tags":{"kind":"list","of":"text"},"Status":{"kind":"enum","options":["open","done"]},"Owner":{"kind":"record","position":{"kind":"position","position":"Monster"}},"Team":{"kind":"record","position":{"kind":"position","position":"Note"}},"Size":"number","Kind":"text","Data":"json"},"requiredFields":["Title"],"resultShape":{"externalId":"text"}}}}}}
-},"credentials":{},"plugins":{}}"#;
+const WORLD: &str = include_str!("fixtures/list_world.json");
 
 /// The lines before `body`; `ys` is a plain list of text, `deck` a node the
 /// run builds, whose `Card` has a text and a text that may be absent.

@@ -1515,8 +1515,16 @@ impl Checker<'_> {
                     Some(member) if judged => self.note_callee(&member, at_.start_of(*at), scope),
                     Some(member) => self.check_call_in_expression(expr, &member, args, at_, scope, write_field),
                     None => {
-                        if let MExpr::Name { name, .. } = object.as_ref() {
-                            self.check_dotted_call(&name.text, &property.text, at_.span_of(*at), scope, write_field);
+                        match object.as_ref() {
+                            MExpr::Name { name, .. } => self.check_dotted_call(&name.text, &property.text, at_.span_of(*at), scope, write_field),
+                            // A call after a read (`n.Title.lower(…)`, `walk.Title.lower(…)`): the lowering takes
+                            // it for a function inside the read's chain, so nothing else would refuse it.
+                            _ if !write_field => self.report(
+                                codes::FUNCTION_UNKNOWN,
+                                format!("'….{key}(…)' calls '{key}' on what a read gives, and there are no methods: a dot on a record or a walk reads a field. A function is called by its name, with the value as an argument", key = property.text),
+                                at_.span_of(*at),
+                            ),
+                            _ => {}
                         }
                     }
                 },
