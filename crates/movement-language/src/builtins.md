@@ -2,7 +2,7 @@
 
 Every built-in function, one section each — fetch one by name (`builtins#Number.sum`) instead of the whole chapter. Each entry gives the signature, what it means, whether the result is always there or `T | absent`, an ordering requirement where one exists, and an example. The reference chapter's *operators-and-functions* is the one-page version of this list. Entries run in groups: the core words, then each namespace with its members. Core words are always there and never qualified; a namespace member is always written with its namespace (`Text.upper(x)`). Every argument is checked when you save, and a call is typed by what it gives back (`Text.upper(x)` is text), so a built-in's call written into a number field is refused. A call can sit inside any expression and runs left to right.
 
-Inside walk brackets `-[…]->` a function is spelled as it is outside them, as in `ch-[m:Messages WHERE Text.lower(m.Text) CONTAINS "urgent"]->`; only the logic words keep their capitals there (`AND`, `OR`, `NOT`). Each section is headed by the name you write (`Text.upper`, `Number.sum`), which is what you fetch it by.
+Inside walk brackets `-[…]->` a function is spelled as it is outside them, as in `ch-[m:Messages WHERE Text.includes(Text.lower(m.Text), "urgent")]->`; only the logic words keep their capitals there (`AND`, `OR`, `NOT`). Each section is headed by the name you write (`Text.upper`, `Number.sum`), which is what you fetch it by.
 
 ## Core words
 
@@ -16,7 +16,7 @@ if (`Suggested Action` == null) { fail("nothing to act on") }
 
 ### exists
 
-`exists(walk)` → `boolean`, always present — whether a relationship has any records. Takes a walk only, with an optional `WHERE` through an alias (`exists(m-[a:Attachments WHERE a.Name CONTAINS "pdf"]->)`); on a value it is refused with the `!= null` rewrite. `!exists(…)` is has-none. `if (x != null) { … }` narrows `x` present *inside that arm only*; `x != null ? a : b` narrows the same way inside `a`.
+`exists(walk)` → `boolean`, always present — whether a relationship has any records. Takes a walk only, with an optional `WHERE` through an alias (`exists(m-[a:Attachments WHERE Text.includes(a.Name, "pdf")]->)`); on a value it is refused with the `!= null` rewrite. `!exists(…)` is has-none. `if (x != null) { … }` narrows `x` present *inside that arm only*; `x != null ? a : b` narrows the same way inside `a`.
 
 ```
 if (exists(msg-[:Attachments]->)) { … }
@@ -154,7 +154,7 @@ code = Text.upper(Text.trim(msg.Subject))
 
 ### Text.includes
 
-`Text.includes(text, part)` → `boolean` — whether the text contains `part`. Letter case counts, as in JavaScript's `includes`; to ignore it, lower both sides. The same test as `CONTAINS` in a `WHERE`.
+`Text.includes(text, part)` → `boolean` — whether the text contains `part`. Letter case counts, as in JavaScript's `includes`; to ignore it, lower both sides. Written the same way inside a walk's brackets.
 
 ```
 urgent = Text.includes(Text.lower(msg.Subject), "urgent")
