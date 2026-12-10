@@ -596,6 +596,8 @@ impl Ready {
         let (name, version, at) = (&self.module.name, &self.module.version, &self.at);
         line(out, &format!("published {name} {version} to {at}"))?;
         line(out, &format!("checksum {}", self.built.checksum))?;
+        line(out, "To list this release, add the next line to \"versions\" in the module's entry in the modules list. It is the checksum of the release, which covers the module's file and its manifest.")?;
+        line(out, &format!("\"{version}\": \"{}\"", self.built.digest))?;
         line(out, &format!("next: listen-fire add {at}@{version}"))
     }
 
@@ -605,6 +607,7 @@ impl Ready {
             "version" => Js::str(self.module.version.to_string()),
             "address" => Js::str(self.at.to_string()),
             "checksum" => Js::str(&self.built.checksum),
+            "digest" => Js::str(&self.built.digest),
             "size" => Js::Num(self.size().into()),
             "reaches" => Js::strings(&self.module.reaches),
             "protocol" => Js::Num(self.stated.protocol.into()),
@@ -1129,11 +1132,16 @@ mod tests {
         let (code, doc) = published_json(&module.folder, Some(AT_PIPEDRIVE), true);
         assert_eq!(code, 0);
         let minor = doc.get("protocolMinor").and_then(|m| match m { Js::Num(n) => n.as_u64(), _ => None }).expect("a protocolMinor");
+        // The entry's digest covers the manifest, which holds the stated minor, so it is read back here;
+        // registry_publish.test.ts proves it is the digest the registry holds and the one `add` by name accepts.
+        let digest = doc.get("digest").and_then(Js::as_str).expect("a digest").to_string();
+        assert!(crate::module_source::is_digest(&digest) && digest != sha256_of(&bytes), "{digest}");
         let expected = Js::Obj(crate::obj! {
             "module" => Js::str("@lf/pipedrive"),
             "version" => Js::str(module.version.to_string()),
             "address" => Js::str(AT_PIPEDRIVE),
             "checksum" => Js::str(sha256_of(&bytes)),
+            "digest" => Js::str(digest),
             "size" => Js::Num(bytes.len().into()),
             "reaches" => Js::strings(["api.pipedrive.com"]),
             "protocol" => Js::Num(2.into()),

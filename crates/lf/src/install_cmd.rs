@@ -12,7 +12,7 @@ use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::module_source::{pick, range_of, Address, Range};
-use crate::modules_list::{file_is_listed, list_base, listing, unlisted, FileCheck, ListedVersion, Listing, Purpose, Reading};
+use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Purpose, Reading, ReleaseCheck};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
@@ -82,11 +82,6 @@ fn host_check(manifest: &ModuleManifest, listing: &Listing, purpose: Purpose<'_>
     })
 }
 
-/// The checksum `lf.lock` will hold for the module's file. `check_entry` lets only a component through, and an entry that runs as one names its file.
-fn checksum_to_lock(locked: &Locked) -> Result<&str, Refusal> {
-    locked.checksum.as_deref().ok_or_else(|| holds_no_file(&locked.source, &locked.version))
-}
-
 pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let Adding { asked, yes, prompter, out } = adding;
     let asked = Asked::parse(asked)?;
@@ -123,7 +118,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let locked = locked_from(&entry, Pinning { at: &at, range: asked.range.clone().unwrap_or_else(|| range_of(&picked)), listed: listed_version.is_some() })?;
     let name = entry.manifest.name.clone();
     if let Some(listed) = listed_version {
-        file_is_listed(&name, FileCheck { listed, found: checksum_to_lock(&locked)?, purpose: Purpose::Adding })?;
+        release_is_listed(&name, ReleaseCheck { listed, found: &locked.digest, purpose: Purpose::Adding })?;
     }
     let external_name = external_name_of(&name);
     let settings = match settings_file_for(project, ModuleNames { name: &name, external_name: &external_name })? {
@@ -441,7 +436,7 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
     }
     let updated = locked_from(&entry, Pinning { at, range: locked.range.clone(), listed: locked.listed })?;
     if let Some((_, listed)) = &listed {
-        file_is_listed(name, FileCheck { listed, found: checksum_to_lock(&updated)?, purpose })?;
+        release_is_listed(name, ReleaseCheck { listed, found: &updated.digest, purpose })?;
     }
     let note = match dry_run {
         true => None,

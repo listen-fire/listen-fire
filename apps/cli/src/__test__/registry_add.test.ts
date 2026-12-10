@@ -457,7 +457,8 @@ test('a module the registry does not hold is refused as not found', async () => 
   const fake = await registry();
   const at = setup(fake);
   list.put('@lf/nothing', entryFor(fake, '@lf/nothing', ['api.airtable.com']));
-  list.listVersion('@lf/nothing', '1.0.0', WASM);
+  // The registry holds no release for the checksum to be compared with.
+  list.listVersion('@lf/nothing', '1.0.0', `sha256:${'0'.repeat(64)}`);
   const run = await add(at, '@lf/nothing');
   assert.equal(run.code, 1, run.out);
   assert.ok(run.out.includes(`the registry at ${fake.address} has no listen-fire/modules/nothing at 1.0.0. Check the module's name and version. (REGISTRY_NOT_FOUND)`), run.out);

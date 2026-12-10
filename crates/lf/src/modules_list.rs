@@ -1,6 +1,6 @@
 //! The modules list: one small JSON file per module name, saying where the module is
 //! published, which hosts it may send requests to, and every released version with the
-//! checksum of its file. `add` reads it for a name, and `update` for a module added by name;
+//! checksum of the release (the digest of its registry entry, covering its file and its manifest). `add` reads it for a name, and `update` for a module added by name;
 //! an address needs no list, and `install`, `check` and `run` never read it.
 
 use std::ffi::OsStr;
@@ -81,7 +81,8 @@ pub struct Listing {
     pub versions: Vec<ListedVersion>,
 }
 
-/// A released version and the checksum of its file, as its review saw it.
+/// A released version and the checksum of the release, as its review saw it: the digest of its
+/// registry entry, which names the file's checksum and holds the manifest, so neither can change unseen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListedVersion {
     pub version: Version,
@@ -190,32 +191,34 @@ impl Listing {
     }
 }
 
-/// The file `add` or `update` is about to place, and what the list records for its version.
-pub struct FileCheck<'a> {
+/// The release `add` or `update` is about to place, and what the list records for its version.
+pub struct ReleaseCheck<'a> {
     pub listed: &'a ListedVersion,
-    /// The checksum that would be written to `lf.lock`.
+    /// The digest of the registry entry read, which `lf.lock` would hold as `digest`.
     pub found: &'a str,
     pub purpose: Purpose<'a>,
 }
 
-/// The registry's file must be the one the list records, so the file a review saw is the file a project gets.
+/// The registry's release must be the one the list records, so what a review saw is what a project gets:
+/// the file and the manifest beside it, whose `reaches` are the hosts the module may send requests to.
 /// Compared as text: both are `sha256:` and 64 lower case hex digits.
-pub fn file_is_listed(name: &str, check: FileCheck<'_>) -> Result<(), Refusal> {
-    let FileCheck { listed, found, purpose } = check;
+pub fn release_is_listed(name: &str, check: ReleaseCheck<'_>) -> Result<(), Refusal> {
+    let ReleaseCheck { listed, found, purpose } = check;
     if found == listed.checksum {
         return Ok(());
     }
-    let outcome = match purpose {
-        Purpose::Adding => "nothing was added".to_string(),
-        Purpose::Updating { .. } => format!("{name} was not updated"),
+    let way_on = match purpose {
+        Purpose::Adding => "Add another version the list holds, or tell the module's author.",
+        Purpose::Updating { .. } => "Tell the module's author.",
     };
     Err(Refusal {
         code: "MODULE_CHECKSUM_NOT_LISTED",
         message: format!(
-            "The registry's file for {name} {} has the checksum {}, but the modules list records {} for that version. The file was changed after it was listed, so {outcome}.",
+            "The checksum of the release {name} {} in the registry is not the one the modules list records. It covers the module's file and its manifest. The registry's is {}. The list records {}. {} {way_on}",
             listed.version,
             shown(found),
-            listed.checksum
+            listed.checksum,
+            purpose.outcome(name)
         ),
     })
 }
@@ -442,17 +445,19 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_compared_with_its_listed_checksum_as_text() {
+    fn a_release_is_compared_with_its_listed_checksum_as_text() {
         let listed = ListedVersion { version: Version::new(1, 0, 0), checksum: digest('a') };
-        assert!(file_is_listed("@acme/weather", FileCheck { listed: &listed, found: &digest('a'), purpose: Purpose::Adding }).is_ok());
-        let refused = file_is_listed("@acme/weather", FileCheck { listed: &listed, found: &digest('b'), purpose: Purpose::Adding }).unwrap_err();
+        assert!(release_is_listed("@acme/weather", ReleaseCheck { listed: &listed, found: &digest('a'), purpose: Purpose::Adding }).is_ok());
+        let refused = release_is_listed("@acme/weather", ReleaseCheck { listed: &listed, found: &digest('b'), purpose: Purpose::Adding }).unwrap_err();
         assert_eq!(refused.code, "MODULE_CHECKSUM_NOT_LISTED");
-        assert_eq!(
-            refused.message,
-            format!("The registry's file for @acme/weather 1.0.0 has the checksum {}, but the modules list records {} for that version. The file was changed after it was listed, so nothing was added.", digest('b'), digest('a'))
+        let differs = format!(
+            "The checksum of the release @acme/weather 1.0.0 in the registry is not the one the modules list records. It covers the module's file and its manifest. The registry's is {}. The list records {}.",
+            digest('b'),
+            digest('a')
         );
-        let updating = file_is_listed("@acme/weather", FileCheck { listed: &listed, found: &digest('b'), purpose: Purpose::Updating { held: "0.9.0" } }).unwrap_err();
-        assert!(updating.message.ends_with("so @acme/weather was not updated."), "{}", updating.message);
+        assert_eq!(refused.message, format!("{differs} Nothing was added. Add another version the list holds, or tell the module's author."));
+        let updating = release_is_listed("@acme/weather", ReleaseCheck { listed: &listed, found: &digest('b'), purpose: Purpose::Updating { held: "0.9.0" } }).unwrap_err();
+        assert_eq!(updating.message, format!("{differs} @acme/weather was not updated. The project keeps running 0.9.0. Tell the module's author."));
     }
 
     #[test]

@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 
 import { lf as lfNow } from './example';
-import { entryFor, startFakeModulesList } from './fake_modules_list';
+import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -60,6 +60,8 @@ interface Fresh {
   env: Record<string, string>;
   /** The `--to` that sends Pipedrive where the fake registry keeps it. */
   to: string[];
+  /** Lists every version of @lf/pipedrive the fake registry holds, until a test puts its own entry. */
+  list: FakeModulesList;
 }
 
 async function fresh(options: Parameters<typeof startFakeRegistry>[0] = {}): Promise<Fresh> {
@@ -67,8 +69,7 @@ async function fresh(options: Parameters<typeof startFakeRegistry>[0] = {}): Pro
   opened.push(fake);
   const list = await startFakeModulesList();
   opened.push(list);
-  list.put('@lf/pipedrive', entryFor(fake, '@lf/pipedrive', ['api.pipedrive.com']));
-  list.listVersion('@lf/pipedrive', '0.14.0', readFileSync(WASM));
+  list.follow('@lf/pipedrive', fake, ['api.pipedrive.com']);
   const port = fake.address.split(':')[1] ?? '';
   const variable = `LF_REGISTRY_TOKEN_127_0_0_1___${port}`;
   const env = {
@@ -77,7 +78,7 @@ async function fresh(options: Parameters<typeof startFakeRegistry>[0] = {}): Pro
     LF_MODULES_DIR: mkdtempSync(join(tmpdir(), 'lf-publish-modules-')),
     LF_CACHE_DIR: CACHE,
   };
-  return { fake, address: fake.address, port, variable, env, to: ['--to', `${fake.address}/listen-fire/modules/pipedrive`] };
+  return { fake, address: fake.address, port, variable, env, to: ['--to', `${fake.address}/listen-fire/modules/pipedrive`], list };
 }
 
 type Edit = { version?: string; lf?: Record<string, unknown> };
@@ -156,11 +157,14 @@ function sentNothingWrong(fake: FakeRegistry, from = 0): void {
   assert.ok(!kinds(fake, from).some((kind) => kind.startsWith('POST') || kind.startsWith('PUT')), kinds(fake, from).join(', '));
 }
 
-test('publish sends the module and add reads it back', async () => {
-  const { fake, address, env, to } = await fresh();
+test('publish sends the module, prints what to list, and add by name accepts it', async () => {
+  const { fake, address, env, to, list } = await fresh();
   const folder = pipedrive();
   const done = await publish([folder, ...to], env);
   assert.equal(done.code, 0, done.out);
+  const sent = kinds(fake, 0);
+  const digest = await heldDigest(fake, '0.14.0');
+  assert.ok(digest !== null);
   assert.equal(
     done.out,
     [
@@ -170,11 +174,20 @@ test('publish sends the module and add reads it back', async () => {
       `Its file is ${(size / 1_000_000).toFixed(1)} MB, checksum ${checksum.slice(0, 'sha256:'.length + 12)}.`,
       `published @lf/pipedrive 0.14.0 to ${address}/listen-fire/modules/pipedrive`,
       `checksum ${checksum}`,
+      `To list this release, add the next line to "versions" in the module's entry in the modules list. It is the checksum of the release, which covers the module's file and its manifest.`,
+      `"0.14.0": "${digest}"`,
       `next: listen-fire add ${address}/listen-fire/modules/pipedrive@0.14.0`,
       '',
     ].join('\n'),
   );
-  assert.deepEqual(kinds(fake, 0), ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD manifest', 'PUT manifest']);
+  const printed = done.out.split('\n').find((line) => line.startsWith('"0.14.0": '));
+  assert.ok(printed !== undefined, done.out);
+  list.put('@lf/pipedrive', entryFor(fake, '@lf/pipedrive', ['api.pipedrive.com']));
+  for (const [version, listed] of Object.entries(JSON.parse(`{${printed}}`))) {
+    assert.equal(typeof listed, 'string');
+    list.listVersion('@lf/pipedrive', version, String(listed));
+  }
+  assert.deepEqual(sent, ['HEAD manifest', 'HEAD manifest', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD blob', 'POST upload', 'PUT upload', 'HEAD manifest', 'PUT manifest']);
 
   const dir = project();
   const added = await add(dir, '@lf/pipedrive@0.14', env);
@@ -182,6 +195,7 @@ test('publish sends the module and add reads it back', async () => {
   const locked = JSON.parse(readFileSync(join(dir, 'lf.lock'), 'utf8')).modules['@lf/pipedrive'];
   assert.deepEqual(locked.manifest, { name: '@lf/pipedrive', version: '0.14.0', protocol: 2, protocolMinor: STATED, reaches: ['api.pipedrive.com'], runs: 'component' });
   assert.equal(locked.checksum, checksum);
+  assert.equal(locked.digest, digest);
   assert.deepEqual(readFileSync(join(dir, 'lf-modules/@lf/pipedrive/module.wasm')), readFileSync(join(folder, 'dist/pipedrive.wasm')));
 });
 
@@ -191,12 +205,14 @@ test('publish --json answers in one object: a dry run, a publish, and the same v
   const entry = { module: '@lf/pipedrive', version: '0.14.0', address: `${address}/listen-fire/modules/pipedrive`, checksum, size, reaches: ['api.pipedrive.com'], protocol: 2, protocolMinor: STATED };
   const dry = await publish([folder, '--dry-run', '--json', ...to], env);
   assert.equal(dry.code, 0, dry.out);
-  assert.deepEqual(JSON.parse(dry.out), { ...entry, published: false });
+  const { digest, ...dryRest } = JSON.parse(dry.out);
+  assert.deepEqual(dryRest, { ...entry, published: false });
   assert.deepEqual(kinds(fake, 0), []);
   const done = await publish([folder, '--json', ...to], env);
   assert.equal(done.code, 0, done.out);
-  assert.deepEqual(JSON.parse(done.out), { ...entry, published: true });
+  assert.deepEqual(JSON.parse(done.out), { ...entry, digest, published: true });
   assert.deepEqual(await tags(fake), ['0.14.0']);
+  assert.equal(digest, await heldDigest(fake, '0.14.0'), 'digest is the checksum of the release the registry holds');
   const again = await publish([folder, '--json', ...to], env);
   assert.equal(again.code, 1, again.out);
   assert.deepEqual(JSON.parse(again.out), {

@@ -3,11 +3,10 @@
 // are put in with `put`, and their versions with `listVersion` or `follow`; any
 // other path answers 404. Nothing is downloaded.
 
-import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import type { FakeRegistry, PushedEntry } from './fake_registry';
+import type { FakeRegistry } from './fake_registry';
 
 export interface FakeAnswer {
   status: number;
@@ -21,10 +20,11 @@ export interface FakeModulesList {
   /** Serves `entry` as the module's file; a string is served as the raw body. An object without
    *  `versions` is served with the versions `listVersion` lists from now on, none at first. */
   put(name: string, entry: object | string): void;
-  /** Lists `version` of the entry put for `name`, with the checksum of `file`, the module's file as pushed. */
-  listVersion(name: string, version: string, file: Buffer): void;
+  /** Lists `version` of the entry put for `name` with the checksum of the release: the digest of its registry
+   *  entry, as `FakeRegistry.push` returns it and `listen-fire modules publish` prints it. */
+  listVersion(name: string, version: string, digest: string): void;
   /** Puts the entry for `name` at `registry` (as `entryFor`), listing every version the registry holds
-   *  when the entry is read, each with its file's checksum: for tests that are not about the list. */
+   *  when the entry is read, each with its entry's digest: for tests that are not about the list. */
   follow(name: string, registry: FakeRegistry, hosts: string[]): void;
   remove(name: string): void;
   /** Answers the module's file with exactly this, whatever was put. */
@@ -36,14 +36,11 @@ export interface FakeModulesList {
 
 const PREFIX = '/list/';
 
-export const checksumOf = (file: Buffer): string => `sha256:${createHash('sha256').update(file).digest('hex')}`;
-
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
-/** Every tag of `repository` that is a version, with the checksum of the file its entry names. An entry with no file is listed with the checksum of nothing. */
+/** Every tag of `repository` that is a version, with the digest of the entry it points at. */
 function versionsHeld(registry: FakeRegistry, repository: string): Record<string, string> {
-  const held = [...registry.pushed(repository)].filter(([tag]) => VERSION.test(tag));
-  return Object.fromEntries(held.map(([tag, entry]: [string, PushedEntry]) => [tag, checksumOf(entry.wasm ?? Buffer.alloc(0))]));
+  return Object.fromEntries([...registry.tagged(repository)].filter(([tag]) => VERSION.test(tag)));
 }
 
 type Held =
@@ -79,10 +76,10 @@ export async function startFakeModulesList(): Promise<FakeModulesList> {
       if (typeof entry === 'string') return void held.set(name, { kind: 'answer', answer: { status: 200, body: entry } });
       held.set(name, { kind: 'entry', entry, listed: {} });
     },
-    listVersion(name, version, file) {
+    listVersion(name, version, digest) {
       const holding = held.get(name);
       if (holding?.kind !== 'entry') throw new Error(`the fake modules list holds no entry for ${name} to list ${version} in`);
-      holding.listed[version] = checksumOf(file);
+      holding.listed[version] = digest;
     },
     follow(name, registry, hosts) {
       held.set(name, { kind: 'follows', entry: entryFor(registry, name, hosts), registry, repository: repositoryOf(name) });

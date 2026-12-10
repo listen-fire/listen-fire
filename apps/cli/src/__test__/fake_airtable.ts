@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
-import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
+import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import type { FakeRegistry } from './fake_registry';
 import { lf, ok as okUntimed, type Running } from './interactive';
 
@@ -18,16 +18,13 @@ const AIRTABLE_FOLDER = resolve(__dirname, '../../../../modules/airtable');
 export const WASM_PATH = join(AIRTABLE_FOLDER, 'dist/airtable.wasm');
 
 /** A modules list whose entry for @lf/airtable names the fake registry and the hosts Airtable's package.json lists,
- *  and lists its version with the checksum of the built component, the file `publishAirtable` publishes. */
+ *  and lists each version `publishAirtable` publishes there with the checksum of the release. */
 export async function airtableListed(registry: FakeRegistry): Promise<FakeModulesList> {
   const pkg: unknown = JSON.parse(readFileSync(join(AIRTABLE_FOLDER, 'package.json'), 'utf8'));
   const reaches = typeof pkg === 'object' && pkg !== null && 'lf' in pkg && typeof pkg.lf === 'object' && pkg.lf !== null && 'reaches' in pkg.lf ? pkg.lf.reaches : undefined;
   if (!Array.isArray(reaches) || !reaches.every((host) => typeof host === 'string')) throw new Error("Airtable's package.json lists no lf.reaches");
-  const version = typeof pkg === 'object' && pkg !== null && 'version' in pkg ? pkg.version : undefined;
-  if (typeof version !== 'string') throw new Error("Airtable's package.json has no version");
   const list = await startFakeModulesList();
-  list.put('@lf/airtable', entryFor(registry, '@lf/airtable', reaches));
-  list.listVersion('@lf/airtable', version, readFileSync(WASM_PATH));
+  list.follow('@lf/airtable', registry, reaches);
   return list;
 }
 

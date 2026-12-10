@@ -4,6 +4,7 @@
 // fresh project, list, registry and download cache. Nothing reaches the network.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -12,7 +13,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import { lf as lfNow } from './example';
-import { checksumOf, entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
+import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -50,17 +51,24 @@ async function world(): Promise<World> {
   return { dir: join(parent, 'proj'), env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') }, list, registry };
 }
 
-/** Pushes weather `version` to the registry and lists it with its file's checksum. */
-function release(at: World, version: string, fields: Record<string, unknown> = {}): void {
-  const entry = weather(version, fields);
-  at.registry.push(REPOSITORY, version, entry);
-  at.list.listVersion(NAME, version, entry.wasm ?? Buffer.alloc(0));
+/** Pushes weather `version` to the registry and lists it with the checksum of the release, which it returns. */
+function release(at: World, version: string, fields: Record<string, unknown> = {}): string {
+  const digest = at.registry.push(REPOSITORY, version, weather(version, fields));
+  at.list.listVersion(NAME, version, digest);
+  return digest;
+}
+
+const checksumOf = (file: Buffer): string => `sha256:${createHash('sha256').update(file).digest('hex')}`;
+
+/** What MODULE_CHECKSUM_NOT_LISTED says up to what did not happen. */
+function differs(version: string, found: string, listed: string): string {
+  return `The checksum of the release ${NAME} ${version} in the registry is not the one the modules list records. It covers the module's file and its manifest. The registry's is ${found}. The list records ${listed}.`;
 }
 
 /** `world()`, with weather 1.0.0 in the registry and listed with the one host it reaches. */
-async function listed(): Promise<World> {
+async function listed(hosts: string[] = [HOST]): Promise<World> {
   const at = await world();
-  at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  at.list.put(NAME, entryFor(at.registry, NAME, hosts));
   release(at, '1.0.0');
   return at;
 }
@@ -307,12 +315,14 @@ test('a version the list does not hold cannot be added by its number', async () 
 });
 
 test('a file replaced after it was listed is refused', async () => {
-  const at = await listed();
+  const at = await world();
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  const reviewed = release(at, '1.0.0');
   pushOther(at, '1.0.0');
   assert.equal((await run(at, 'add', `${at.registry.address}/${OTHER_REPOSITORY}`, '--yes')).code, 0);
   const before = projectFiles(at.dir);
-  at.registry.push(REPOSITORY, '1.0.0', { ...weather('1.0.0'), wasm: REPLACED });
-  const message = `The registry's file for ${NAME} 1.0.0 has the checksum ${checksumOf(REPLACED)}, but the modules list records ${checksumOf(WASM)} for that version. The file was changed after it was listed, so nothing was added. (MODULE_CHECKSUM_NOT_LISTED)`;
+  const replaced = at.registry.push(REPOSITORY, '1.0.0', { ...weather('1.0.0'), wasm: REPLACED });
+  const message = `${differs('1.0.0', replaced, reviewed)} Nothing was added. Add another version the list holds, or tell the module's author. (MODULE_CHECKSUM_NOT_LISTED)`;
   for (const args of [['add', NAME, '--yes'], ['add', NAME]]) {
     const refused = await run(at, ...args);
     assert.equal(refused.code, 1, refused.out);
@@ -333,17 +343,49 @@ test('update takes the newest listed version and refuses a replaced file', async
   assert.match(updated.out, /^@acme\/weather: 1\.0\.0 to 1\.1\.0$/m);
   assert.equal(lockOf(at.dir).modules[NAME]?.listed, true);
   assert.ok(!at.registry.requests.some((r) => r.path.includes('/tags/list')), 'the registry was not asked for its versions');
-  release(at, '1.3.0');
-  at.registry.push(REPOSITORY, '1.3.0', { ...weather('1.3.0'), wasm: REPLACED });
+  const reviewed = release(at, '1.3.0');
+  const replaced = at.registry.push(REPOSITORY, '1.3.0', { ...weather('1.3.0'), wasm: REPLACED });
   const before = projectFiles(at.dir);
   const refused = await run(at, 'update');
   assert.equal(refused.code, 1, refused.out);
   assert.ok(
-    refused.out.includes(
-      `The registry's file for ${NAME} 1.3.0 has the checksum ${checksumOf(REPLACED)}, but the modules list records ${checksumOf(WASM)} for that version. The file was changed after it was listed, so ${NAME} was not updated. (MODULE_CHECKSUM_NOT_LISTED)`,
-    ),
+    refused.out.includes(`${differs('1.3.0', replaced, reviewed)} ${NAME} was not updated. The project keeps running 1.1.0. Tell the module's author. (MODULE_CHECKSUM_NOT_LISTED)`),
     refused.out,
   );
+  assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
+});
+
+const STATS = 'stats.acme.example';
+
+test('a version pushed again with the same file and other hosts is refused', async () => {
+  const at = await world();
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST, STATS]));
+  const reviewed = release(at, '1.0.0');
+  // The entry allows the extra host, so only the checksum of the release can tell the two apart.
+  const pushedAgain = at.registry.push(REPOSITORY, '1.0.0', weather('1.0.0', { reaches: [HOST, STATS] }));
+  for (const args of [['add', NAME, '--yes'], ['add', NAME]]) {
+    const refused = await run(at, ...args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(refused.out.includes(`${differs('1.0.0', pushedAgain, reviewed)} Nothing was added.`), refused.out);
+    assert.match(refused.out, /\(MODULE_CHECKSUM_NOT_LISTED\)/);
+    nothingAdded(at.dir);
+  }
+  assert.ok(!at.registry.requests.some((r) => r.path.includes('/blobs/')), 'no file was fetched');
+});
+
+test('an update to a version pushed again with the same file and other hosts is refused', async () => {
+  const at = await world();
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST, STATS]));
+  // The version held already reaches the extra host, so UPDATE_NEW_HOSTS has nothing to say.
+  release(at, '1.0.0', { reaches: [HOST, STATS] });
+  assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
+  const reviewed = release(at, '1.1.0');
+  const pushedAgain = at.registry.push(REPOSITORY, '1.1.0', weather('1.1.0', { reaches: [HOST, STATS] }));
+  const before = projectFiles(at.dir);
+  const refused = await run(at, 'update');
+  assert.equal(refused.code, 1, refused.out);
+  assert.ok(refused.out.includes(`${differs('1.1.0', pushedAgain, reviewed)} ${NAME} was not updated. The project keeps running 1.0.0.`), refused.out);
+  assert.match(refused.out, /\(MODULE_CHECKSUM_NOT_LISTED\)/);
   assert.deepEqual(projectFiles(at.dir), before, 'lf.lock and lf-modules/ are as they were');
 });
 
@@ -370,7 +412,7 @@ test('update of a listed module with the list down changes nothing and says why'
 test('update of a module whose entry is gone, or names another address, is refused, and check still passes', async () => {
   const at = await listed();
   assert.equal((await run(at, 'add', NAME, '--yes')).code, 0);
-  release(at, '1.0.1');
+  const newer = release(at, '1.0.1');
   const before = projectFiles(at.dir);
   at.list.remove(NAME);
   const gone = await run(at, 'update');
@@ -380,7 +422,7 @@ test('update of a module whose entry is gone, or names another address, is refus
   assert.equal((await run(at, 'check')).code, 0);
   const moved = `${at.registry.address}/acme/weather`;
   at.list.put(NAME, { ...entryFor(at.registry, NAME, [HOST]), address: moved });
-  at.list.listVersion(NAME, '1.0.1', WASM);
+  at.list.listVersion(NAME, '1.0.1', newer);
   const elsewhere = await run(at, 'update', NAME);
   assert.equal(elsewhere.code, 1, elsewhere.out);
   assert.ok(

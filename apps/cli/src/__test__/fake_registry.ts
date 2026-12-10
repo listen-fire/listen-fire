@@ -52,8 +52,8 @@ export interface FakeRegistry {
   push(repository: string, tag: string, entry: PushedEntry): string;
   /** Answers a request for the entry `digest` names with another entry's bytes, as a registry that lost its integrity would. */
   serveInstead(digest: string, entry: PushedEntry): void;
-  /** Each tag of `repository` and the entry it points at now. */
-  pushed(repository: string): ReadonlyMap<string, PushedEntry>;
+  /** Each tag of `repository` and the digest of the entry it points at now, however it was pushed. */
+  tagged(repository: string): ReadonlyMap<string, string>;
   requests: FakeRequest[];
   /** Every list of tags names this as its next page (an absolute address, or a path on the registry). */
   nextPage: string | undefined;
@@ -139,7 +139,6 @@ export async function startFakeRegistry(
   } = {},
 ): Promise<FakeRegistry> {
   const tags = new Map<string, Map<string, string>>();
-  const entries = new Map<string, Map<string, PushedEntry>>();
   // Manifests are held per repository, as a real registry holds them; a digest pushed to one is unknown to another.
   const manifests = new Map<string, Map<string, StoredManifest>>();
   const substitutes = new Map<string, StoredManifest>();
@@ -206,14 +205,13 @@ export async function startFakeRegistry(
       const repo = tags.get(repository) ?? new Map<string, string>();
       repo.set(tag, digest);
       tags.set(repository, repo);
-      entries.set(repository, new Map(entries.get(repository)).set(tag, entry));
       return digest;
     },
     serveInstead(digest, entry) {
       substitutes.set(digest, { bytes: imageManifest(entry), mediaType: entry.mediaType ?? IMAGE_MANIFEST });
       if (entry.wasm !== undefined) files.set(sha(entry.wasm), entry.served ?? entry.wasm);
     },
-    pushed: (repository) => entries.get(repository) ?? new Map(),
+    tagged: (repository) => new Map(tags.get(repository)),
     requests,
     nextPage: undefined,
     fileRedirects: 1,
