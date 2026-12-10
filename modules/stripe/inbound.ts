@@ -48,6 +48,10 @@ export function eventOf(body: unknown): { ok: true; payload: StripeEventPayload 
   const data = body['data'];
   const object = isObject(data) ? data['object'] : undefined;
   if (!isObject(object)) return { ok: false, ignored: false, message: `the ${type} event carries no data.object` };
+  // A change answers its object along the edge `neverEmpty` declares; the
+  // adapter answers none for an object of another kind, so refuse it here.
+  const expectedKind = changedObjectOf(type).kind;
+  if (object['object'] !== expectedKind) return { ok: false, ignored: false, message: `the ${type} event carries a data.object that is not ${expectedKind === 'invoice' ? 'an' : 'a'} ${expectedKind}` };
   const previous = isObject(data) && isObject(data['previous_attributes']) ? data['previous_attributes'] : null;
   const created = body['created'];
   return {

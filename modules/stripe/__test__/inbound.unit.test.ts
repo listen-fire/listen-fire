@@ -117,6 +117,11 @@ describe('a Stripe delivery', () => {
     expect(await stripe.checkInbound!(post('', {}, 'GET'))).toMatchObject({ outcome: 'reply', status: 405 });
   });
 
+  it('is answered 400 when its object is not the kind its type is about, so a change always holds its object', async () => {
+    const mismatched = JSON.stringify(stripeEvent('invoice.paid', stripeCustomer()));
+    expect(await stripe.checkInbound!(signed(mismatched))).toMatchObject({ outcome: 'reply', status: 400, json: { error: 'not_a_stripe_event', message: expect.stringContaining('invoice.paid') } });
+  });
+
   it('carries the previous attributes of an update', async () => {
     const updated = stripeEvent('customer.subscription.updated', stripeSubscription(), { data: { object: stripeSubscription(), previous_attributes: { status: 'active' } } });
     const answer = await stripe.checkInbound!(signed(JSON.stringify(updated)));
