@@ -215,6 +215,8 @@ fn edge_dot_reads_one_property_of_the_walked_edge() {
 fn only_a_name_heads_a_chain() {
     assert_eq!(refused("(a).b"), "'.', a call or a hop can only follow a name — not a paren");
     assert_eq!(refused("f(x).y"), "Unexpected '.' after the call f(…)");
+    assert_eq!(refused("Number.toText(x).y"), "Unexpected '.' after the call Number.toText(…)");
+    assert_eq!(refused("DATETIME.AT(x).y"), "Unexpected '.' after the call DateTime.at(…)");
 }
 
 #[test]

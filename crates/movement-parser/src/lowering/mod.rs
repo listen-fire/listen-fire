@@ -671,21 +671,21 @@ impl Lowering {
         let MExpr::Name { name, .. } = head else {
             return refuse(format!("'.', a call or a hop can only follow a name — not a {}", kind_of(head)));
         };
-        self.lower_name(name, &segments, ctx, false)
+        self.lower_name(name, &segments, ctx, None)
     }
 
-    /// `scoped`: this name is the member of a dot-chain (`DATETIME.AT(…)`),
-    /// so a call here is named inside its root and is none of the bare
-    /// built-ins.
-    fn lower_name(&self, name: &Name, segments: &[Segment], ctx: Ctx, scoped: bool) -> Lowered<Expression> {
+    /// `scoped`: the root this name is a member of in a dot-chain
+    /// (`DATETIME.AT(…)`), so a call here is named inside its root and is
+    /// none of the bare built-ins.
+    fn lower_name(&self, name: &Name, segments: &[Segment], ctx: Ctx, scoped: Option<&str>) -> Lowered<Expression> {
         let Some((first, rest)) = segments.split_first() else {
             return self.leaf(name, Leaf { ctx, field_only: false });
         };
         match first {
             Segment::Call(args) => {
-                let (expression, consumed) = self.call(name, args, rest, ctx, scoped)?;
+                let (expression, consumed) = self.call(name, args, rest, ctx, scoped.is_some())?;
                 if rest.len() > consumed {
-                    return refuse(format!("Unexpected '.' after the call {}(…)", name.text));
+                    return refuse(format!("Unexpected '.' after the call {}(…)", scoped.map_or_else(|| name.text.clone(), |root| written_member(root, &name.text))));
                 }
                 Ok(expression)
             }
@@ -702,7 +702,7 @@ impl Lowering {
                     let call = self.package_member_call(name, property, args, ctx)?;
                     return answer_fields(call, after, &property.text);
                 }
-                let expression = self.lower_name(property, rest, ctx, true)?;
+                let expression = self.lower_name(property, rest, ctx, Some(&name.text))?;
                 match self.fold_namespace(Some(name.text.clone()), Vec::new(), expression)? {
                     Expression::Traverse { alias_root: Some(root), steps, expression, .. } if *optional && steps.is_empty() => {
                         Ok(Expression::Traverse { alias_root: Some(root), steps, expression, optional: true })
@@ -771,11 +771,11 @@ impl Lowering {
             }
             // `?.` reads the field of a walk that may hold no record, one field deep.
             Some((Segment::Member(terminal, true), [])) => {
-                let expression = self.lower_name(terminal, &[], ctx, false)?;
+                let expression = self.lower_name(terminal, &[], ctx, None)?;
                 return Ok(Expression::Traverse { alias_root: alias_root.map(String::from), steps, expression: Box::new(expression), optional: true });
             }
             Some((Segment::Member(_, true), _)) => return refuse(OPTIONAL_READS_A_FIELD),
-            Some((Segment::Member(terminal, false), after)) => self.lower_name(terminal, after, ctx, false)?,
+            Some((Segment::Member(terminal, false), after)) => self.lower_name(terminal, after, ctx, None)?,
             Some(_) => return refuse("Expected '.' after the walk"),
         };
         Ok(Expression::Traverse { alias_root: alias_root.map(String::from), steps, expression: Box::new(expression), optional: false })
@@ -848,7 +848,7 @@ impl Lowering {
                 }
                 Expression::Resource { field: (*field).into() }
             }
-            None => self.lower_name(terminal, after, ctx, false)?,
+            None => self.lower_name(terminal, after, ctx, None)?,
         };
         Ok(Expression::ResourceTraverse { filter: None, expression_filter: expression_filter.map(Box::new), expression: Box::new(expression) })
     }
@@ -1253,6 +1253,14 @@ impl Lowering {
 }
 
 use crate::expr::OPTIONAL_READS_A_FIELD;
+
+/// A call off a namespace as the author wrote it (`Number.toText`): the tree
+/// holds the canonical id (`NUMBER.TO_TEXT`), which a message does not print.
+fn written_member(root: &str, member: &str) -> String {
+    let canonical = format!("{}.{}", root.to_uppercase(), member.to_uppercase());
+    let written = crate::surface::table::written(&canonical);
+    if written == canonical { format!("{root}.{member}") } else { written }
+}
 
 fn refuse_retired(name: &Name) -> Lowered<()> {
     if !name.quoted && name.text == "EXTRACT_VALUE" {
