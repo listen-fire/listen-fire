@@ -1,0 +1,41 @@
+{
+  "about": "An arrival's record as a listen's filter reads it, after it is read by name (listen-field-names.json): as its record type declares it, as a run reads it. A list field not marked possibly absent that the record leaves out or holds null is the empty list, at every depth a program reads on with `.`: a field of a held record, of a held record among a list's members, of one that may be absent where it is there. A field in the record's `unknown` (its module could not read it) is never filled, so a filter reading it is undecided; nothing of an undescribed or pending position is filled; every other value is as delivered. `schema` is the connection's, `recordType` the record type the record states, `fields` the record as delivered, `unknown` its unread names, and `judged` what the judge is handed. Held by listen-fire's Rust (crates/movement-engine/src/listen_judge.rs, as_declared_fields, by traverse.rs filled) and the engine's TypeScript (listen_plans.ts, declaredArrival).",
+  "schema": {
+    "positions": {
+      "Tagged": { "properties": { "Tags": { "kind": "list", "of": "text" } }, "edges": {} },
+      "Optional": { "properties": { "Tags": { "kind": "maybeAbsent", "of": { "kind": "list", "of": "text" } } }, "edges": {} },
+      "Plain": { "properties": { "Blurb": "text" }, "edges": {} },
+      "Branded": { "properties": { "Tags": { "kind": "branded", "of": { "kind": "list", "of": "text" }, "brands": ["claim:tags"] } }, "edges": {} },
+      "Keyed": { "properties": { "Tags": { "kind": "list", "of": "text" } }, "edges": {}, "fieldIds": { "Tags": "tags" } },
+      "Holder": { "properties": { "Extra": { "kind": "record", "position": { "kind": "position", "position": "Keeper" } } }, "edges": {} },
+      "Keeper": { "properties": { "Items": { "kind": "list", "of": "text" } }, "edges": {} },
+      "Shelf": { "properties": { "Depths": { "kind": "list", "of": { "kind": "record", "position": { "kind": "position", "position": "Depth" } } } }, "edges": {} },
+      "Book": { "properties": { "Title": "text", "Mark": { "kind": "maybeAbsent", "of": { "kind": "record", "position": { "kind": "position", "position": "Mark" } } } }, "edges": {} },
+      "Mark": { "properties": { "Items": { "kind": "list", "of": "text" }, "Inner": { "kind": "record", "position": { "kind": "position", "position": "Depth" } } }, "edges": {} },
+      "Depth": { "properties": { "Marks": { "kind": "list", "of": "text" } }, "edges": {} },
+      "Unseen": { "properties": { "Tags": { "kind": "list", "of": "text" } }, "edges": {}, "undescribed": true }
+    },
+    "collections": {}
+  },
+  "cases": [
+    { "case": "a list the record leaves out is the empty list", "recordType": "Tagged", "fields": {}, "judged": { "Tags": [] } },
+    { "case": "a list the record holds null is the empty list", "recordType": "Tagged", "fields": { "Tags": null }, "judged": { "Tags": [] } },
+    { "case": "a list the record holds is as delivered", "recordType": "Tagged", "fields": { "Tags": ["vip"] }, "judged": { "Tags": ["vip"] } },
+    { "case": "a list that may be absent is left absent", "recordType": "Optional", "fields": {}, "judged": {} },
+    { "case": "a list that may be absent is left null", "recordType": "Optional", "fields": { "Tags": null }, "judged": { "Tags": null } },
+    { "case": "a field that is no list is left out", "recordType": "Plain", "fields": {}, "judged": {} },
+    { "case": "a list its module could not read is never filled", "recordType": "Tagged", "fields": {}, "unknown": ["Tags"], "judged": {} },
+    { "case": "a branded list is filled as its list", "recordType": "Branded", "fields": {}, "judged": { "Tags": [] } },
+    { "case": "a list keyed by its module's id is read by name, then filled", "recordType": "Keyed", "fields": {}, "judged": { "Tags": [] } },
+    { "case": "a list keyed by its module's id holding a value is read by name", "recordType": "Keyed", "fields": { "tags": ["a"] }, "judged": { "tags": ["a"], "Tags": ["a"] } },
+    { "case": "a list inside a held record is filled", "recordType": "Holder", "fields": { "Extra": {} }, "judged": { "Extra": { "Items": [] } } },
+    { "case": "a held record the record leaves out is left out", "recordType": "Holder", "fields": {}, "judged": {} },
+    { "case": "a list inside a held record among a list's members is filled", "recordType": "Shelf", "fields": { "Depths": [{}, { "Marks": ["m"] }] }, "judged": { "Depths": [{ "Marks": [] }, { "Marks": ["m"] }] } },
+    { "case": "lists two records deep inside a record that may be absent are filled where it is there", "recordType": "Book", "fields": { "Title": "t", "Mark": { "Inner": {} } }, "judged": { "Title": "t", "Mark": { "Items": [], "Inner": { "Marks": [] } } } },
+    { "case": "a held record that may be absent and is left out stays absent", "recordType": "Book", "fields": { "Title": "t" }, "judged": { "Title": "t" } },
+    { "case": "a held record its module could not read is not filled inside", "recordType": "Book", "fields": { "Title": "t", "Mark": { "Inner": {} } }, "unknown": ["Mark"], "judged": { "Title": "t", "Mark": { "Inner": {} } } },
+    { "case": "lists held at every depth are as delivered", "recordType": "Book", "fields": { "Title": "t", "Mark": { "Items": ["x"], "Inner": { "Marks": ["y"] } } }, "judged": { "Title": "t", "Mark": { "Items": ["x"], "Inner": { "Marks": ["y"] } } } },
+    { "case": "nothing of an undescribed position is filled", "recordType": "Unseen", "fields": {}, "judged": {} },
+    { "case": "a record that states no record type is as delivered", "fields": { "Tags": null }, "judged": { "Tags": null } }
+  ]
+}

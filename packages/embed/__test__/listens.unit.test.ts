@@ -19,7 +19,7 @@ import { createEmbeddedHost, memoryEmbeddedHostStore, type SavedProgram } from '
  *  `carried`; when not, its companies are cheap to list, so a listen may
  *  filter them by listing them. Every company it is asked to create is
  *  written down. When `keyed`, it keys a company's `Name` as `name`. */
-function crmModule(written: string[], options: { carried: boolean; keyed?: boolean }) {
+function crmModule(written: string[], options: { carried: boolean; keyed?: boolean; tagged?: boolean }) {
   const nameId = options.keyed === true ? 'name' : 'Name';
   const create = (ctx: ModuleContext): Adapter => ({
     adapterType: 'crm',
@@ -45,7 +45,7 @@ function crmModule(written: string[], options: { carried: boolean; keyed?: boole
       return {
         typeId,
         displayName: 'Company',
-        fields: [{ ...field('Name'), fieldId: nameId }],
+        fields: [{ ...field('Name'), fieldId: nameId }, ...(options.tagged === true ? [{ ...field('Tags'), cardinality: 'many' as const }] : [])],
         references: [
           {
             fieldId: 'People',
@@ -152,10 +152,10 @@ function company(name: string, more: Partial<Exclude<Arrival, { gone: true }>> =
   return { edge: 'Companies', identity: `company-${name}`, landing: { recordId: `company-${name}`, recordType: 'Company', fields: { Name: name } }, ...more };
 }
 
-async function setup(options: { carried?: boolean; keyed?: boolean } = {}) {
+async function setup(options: { carried?: boolean; keyed?: boolean; tagged?: boolean } = {}) {
   const written: string[] = [];
   const warned: string[] = [];
-  const crm = crmModule(written, { carried: options.carried ?? true, ...(options.keyed !== undefined ? { keyed: options.keyed } : {}) });
+  const crm = crmModule(written, { carried: options.carried ?? true, ...(options.keyed !== undefined ? { keyed: options.keyed } : {}), ...(options.tagged !== undefined ? { tagged: options.tagged } : {}) });
   const store = memoryEmbeddedHostStore();
   const host = createEmbeddedHost({ modules: [crm], store, log: { warn: (message) => void warned.push(message) }, moduleHost: () => ({ validateResults: true }) });
   await host.connect('acme', { name: 'north', module: crm, credential: { space: 'north' } });
@@ -179,6 +179,18 @@ describe("the embedded host's listens", () => {
     const keyed = (name: string): Arrival => ({ edge: 'Companies', identity: `company-${name}`, landing: { recordId: `company-${name}`, recordType: 'Company', fields: { name } } });
 
     const fired = (await host.dispatch('acme', { adapterType: 'crm', connection: 'north', arrivals: [keyed('Acme'), keyed('Globex')] })).runs;
+
+    expect(fired.map(({ outcome }) => outcome.ok)).toEqual([true]);
+    expect(written).toEqual(['acme: Seen Acme']);
+  });
+
+  it('judges a list an arrival leaves out as the empty list, as a run reads it, and never one its module could not read', async () => {
+    const { host, written } = await setup({ tagged: true });
+    await host.save('acme', { name: 'acme', source: program('listen to app-[c:Companies WHERE c.Tags == []]-> fire f') });
+    const unread: Arrival = { edge: 'Companies', identity: 'company-Unread', landing: { recordId: 'company-Unread', recordType: 'Company', fields: { Name: 'Unread' }, unknown: ['Tags'] } };
+    const tagged: Arrival = { edge: 'Companies', identity: 'company-Tagged', landing: { recordId: 'company-Tagged', recordType: 'Company', fields: { Name: 'Tagged', Tags: ['vip'] } } };
+
+    const fired = (await host.dispatch('acme', { adapterType: 'crm', connection: 'north', arrivals: [company('Acme'), unread, tagged] })).runs;
 
     expect(fired.map(({ outcome }) => outcome.ok)).toEqual([true]);
     expect(written).toEqual(['acme: Seen Acme']);

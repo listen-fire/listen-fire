@@ -11,11 +11,11 @@
 import { createHash } from 'node:crypto';
 
 import { explanationSchema, judgementSchema, lastEdgeOf, listenPlanSchema } from 'engine-contracts';
-import { RUN_HOST_UNITS, callExplainArrival, callJudgeArrival, callLandingMisfits, callLandingNode, callListenIdentity, entryPositionKeyOf, instanceSchemaKey, unwrapCredentialArg } from 'movement-lang';
+import { RUN_HOST_UNITS, neverAsAny, callExplainArrival, callJudgeArrival, callLandingMisfits, callLandingNode, callListenIdentity, entryPositionKeyOf, instanceSchemaKey, unwrapCredentialArg } from 'movement-lang';
 import { z } from 'zod';
 
 import type { ArrivedRecord, Arrival, AwaitLanding, Explanation, Judgement, ListenPlan, PlanArrival, PluginAnswers, TriggerEvent } from 'engine-contracts';
-import type { AdapterSnapshot, CheckAnswer, ImportStatement, InstanceSchema, Program } from 'movement-lang';
+import type { AdapterSnapshot, CheckAnswer, ImportStatement, InstanceSchema, Program, SchemaFieldType } from 'movement-lang';
 
 import { listenHearsCredential } from './listen_config';
 
@@ -278,6 +278,82 @@ export function namedArrival(arrival: Exclude<Arrival, { gone: true }>, fieldIds
     landing: named(arrival.landing),
     ...(arrival.parents !== undefined ? { parents: arrival.parents.map((parent) => (parent === null ? null : named(parent))) } : {}),
   };
+}
+
+/** `arrival`'s records, its landing and its parents, with what each one's
+ *  declared type promises filled in (`declaredFields`), each by the record
+ *  type it states. A host hands the judge an arrival read by name
+ *  (`namedArrival`) and then so filled, as a run reads its records. */
+export function declaredArrival(arrival: Exclude<Arrival, { gone: true }>, schema: InstanceSchema | undefined): Exclude<Arrival, { gone: true }> {
+  if (schema === undefined) return arrival;
+  const declared = (record: AwaitLanding): AwaitLanding => ({ ...record, fields: declaredFields(record.fields, schema, record.recordType, record.unknown ?? []) });
+  return {
+    ...arrival,
+    landing: declared(arrival.landing),
+    ...(arrival.parents !== undefined ? { parents: arrival.parents.map((parent) => (parent === null ? null : declared(parent))) } : {}),
+  };
+}
+
+/**
+ * A record's `fields` (read by name) as its record type's declarations
+ * promise them: a list not marked possibly absent that the record leaves
+ * out or holds null is the empty list, at every depth a program reads on
+ * with `.` (a field of a held record, of a held record among a list's
+ * members). A field the record's module could not read (`unknown`) is never
+ * filled, nor anything of a position that is undescribed or pending. The
+ * run reads a record so (listen-fire's Rust `as_declared_fields`, held by
+ * both to engine-contracts/conformance/listen-field-lists.json).
+ */
+export function declaredFields(fields: Readonly<Record<string, unknown>>, schema: InstanceSchema, recordType: string | undefined, unknown: readonly string[]): Record<string, unknown> {
+  const position = recordType !== undefined ? schema.positions[recordType] : undefined;
+  if (position === undefined || position.undescribed === true || position.pending === true) return { ...fields };
+  const out: Record<string, unknown> = { ...fields };
+  for (const [name, type] of Object.entries(position.properties)) {
+    if (unknown.includes(name)) continue;
+    const value = filled(schema, type, fields[name]);
+    if (value !== undefined) out[name] = value;
+  }
+  return out;
+}
+
+/** `value` with what `type` promises filled in; undefined where nothing is
+ *  (Rust: traverse.rs `filled`). */
+function filled(schema: InstanceSchema, type: SchemaFieldType, value: unknown): unknown {
+  if (typeof type === 'string') return undefined;
+  switch (type.kind) {
+    case 'branded':
+      return filled(schema, type.of, value);
+    case 'maybeAbsent':
+      return value === undefined || value === null ? undefined : filled(schema, type.of, value);
+    case 'list': {
+      if (value === undefined || value === null) return [];
+      if (!Array.isArray(value)) return undefined;
+      const members: unknown[] = value.map((item: unknown) => filled(schema, type.of, item));
+      return members.some((member) => member !== undefined) ? members.map((member, i) => (member === undefined ? value[i] : member)) : undefined;
+    }
+    case 'record': {
+      if (type.position.kind !== 'position' || !isPlainRecord(value)) return undefined;
+      const declared = schema.positions[type.position.position];
+      if (declared === undefined) return undefined;
+      let out: Record<string, unknown> | undefined;
+      for (const [name, field] of Object.entries(declared.properties)) {
+        const member = filled(schema, field, value[name]);
+        if (member !== undefined) (out ??= { ...value })[name] = member;
+      }
+      return out;
+    }
+    case 'tuple':
+    case 'dict':
+    case 'enum':
+    case 'owned':
+      return undefined;
+    default:
+      return neverAsAny(type);
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** What the judge reads of a record an arrival carries: its record type,

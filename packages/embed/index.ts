@@ -33,6 +33,7 @@ import type { EngineHost } from 'movement-engine/public/host';
 import {
   arrivalReceiptKey,
   arrivalTriggerOf,
+  declaredArrival,
   fieldIdsOf,
   landingMisfits,
   landingNode,
@@ -782,7 +783,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         const misfitLines: string[] = [];
         for (const { saved, key, read } of reading) {
           for (const listen of read.listens) {
-            const heard = namedArrival(arrival, fieldIdsOf(listenSchemaOf(adapter, listen)));
+            const schema = listenSchemaOf(adapter, listen);
+            const heard = declaredArrival(namedArrival(arrival, fieldIdsOf(schema)), schema);
             const verdict = listenFires(listen, heard, delivered, nowMs);
             if (verdict === null) continue;
             const named = `${saved.name}:${listen.plan.movement}`;
