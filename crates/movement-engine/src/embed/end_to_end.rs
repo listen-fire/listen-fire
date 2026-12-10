@@ -552,7 +552,7 @@ fn titles(world: &World) -> Vec<&str> {
 
 #[test]
 fn an_ai_call_runs_the_same_through_the_typed_and_the_json_route() {
-    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line }\n");
+    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line ?? \"\" }\n");
     assert_eq!(errors(&source), vec![]);
     let reply = Data::map([("value", Data::text("A fine line.")), ("has_value", Data::Bool(true))]);
     let (mut world, mut model) = (World::default(), Model { reply, calls: Vec::new() });
@@ -572,11 +572,11 @@ fn an_ai_call_runs_the_same_through_the_typed_and_the_json_route() {
 }
 
 /// What a run holds for an `ai()` call, by the reply the model gives: text,
-/// or nothing. The checker types the call as text that may be absent on
-/// this fact.
+/// or nothing (the field is then left unset). The checker types the call as
+/// text that may be absent on this fact.
 #[test]
 fn an_ai_answer_is_text_or_absent_whatever_the_model_replies() {
-    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line }\n");
+    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title ?: line }\n");
     let value = |v: Json| json!({ "value": v, "has_value": true });
     let replies = [
         ("text", value(json!("A fine line.")), Data::text("A fine line.")),
@@ -912,7 +912,7 @@ impl Models for Broke {
 
 #[test]
 fn a_model_that_refuses_on_budget_fails_the_run_as_the_json_route_does() {
-    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line }\n");
+    let source = movement("", "  line = ai(\"Describe ${monster.Name}\")\n  write game-[:notes]-> { Title: line ?? \"\" }\n");
     let (mut world, mut broke) = (World::default(), Broke);
     let typed = block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut broke), &input(&source))).unwrap();
     assert!(world.notes.is_empty());

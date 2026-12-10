@@ -154,16 +154,16 @@ fn a_branded_type_is_its_base_and_its_brand_set() {
 
 #[test]
 fn an_unknown_value_never_fits_a_brand() {
-    let found = in_block("    r = t.isMember(ai(\"who\"))");
+    let found = errors_of("function go(j: <json>) {\n  c-[m:Messages]-> {\n    r = t.isMember(j.a)\n  }\n}\n");
     assert_eq!(codes(&found), ["MOV_BRAND_REQUIRED"], "{found:#?}");
     let function = "function f(e: <text & Brand<\"claim:email/address\">>) {\n  return 1\n}\n";
-    let found = errors_of(&format!("{function}function go() {{\n  a = f(ai(\"who\"))\n  return a\n}}\n"));
+    let found = errors_of(&format!("{function}function go(j: <json>) {{\n  a = f(j.a)\n  return a\n}}\n"));
     assert_eq!(codes(&found), ["MOV_BRAND_REQUIRED"], "{found:#?}");
 }
 
 #[test]
 fn a_declared_branded_return_is_no_cast() {
-    let found = errors_of("function f(): <text & Brand<\"claim:email/address\">> {\n  return ai(\"who\")\n}\n");
+    let found = errors_of("function f(j: <json>): <text & Brand<\"claim:email/address\">> {\n  return j.a\n}\n");
     assert_eq!(codes(&found), ["MOV_BRAND_REQUIRED"], "{found:#?}");
 }
 

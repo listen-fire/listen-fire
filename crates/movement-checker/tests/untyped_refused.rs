@@ -36,19 +36,20 @@ fn codes(source: &str) -> Vec<String> {
 #[test]
 fn which_values_the_checker_cannot_type() {
     for (what, body) in [
-        ("a model's answer with no shape", "  w = ai(\"x\")"),
         ("a field read off a JSON value", "  w = j.a"),
         ("a field read off a JSON field bound to a name", "  d = only(co-[o:Orders]->.Data)\n  w = d.a"),
-        ("the first of an untyped value", "  v = ai(\"x\")\n  w = first(v)"),
-        ("a member of an untyped value", "  v = ai(\"x\")\n  w = v[0]"),
-        ("an untyped value or a number", "  v = ai(\"x\")\n  w = v ?? 1"),
-        ("an untyped value or text", "  v = ai(\"x\")\n  w = n > 1 ? v : t"),
-        ("a member mapped from an untyped list", "  v = ai(\"x\")\n  m = map(v, (q) => q)\n  w = first(m)"),
-        ("a dict's member that is untyped", "  d = { a: ai(\"x\") }\n  w = d.a"),
+        ("the first of an untyped value", "  v = j.a\n  w = first(v)"),
+        ("a member of an untyped value", "  v = j.a\n  w = v[0]"),
+        ("an untyped value or a number", "  v = j.a\n  w = v ?? 1"),
+        ("an untyped value or text", "  v = j.a\n  w = n > 1 ? v : t"),
+        ("a member mapped from an untyped list", "  v = j.a\n  m = map(v, (q) => q)\n  w = first(m)"),
+        ("a dict's member that is untyped", "  d = { a: j.a }\n  w = d.a"),
         ("a name bound to null", "  w = null"),
     ] {
         assert_eq!(type_of(body, "w"), None, "{what}: {body}");
     }
+    // A model's answer with no shape is text, or absent (tests/ai_answers_text.rs).
+    assert_eq!(type_of("  w = ai(\"x\")", "w").as_deref(), Some("text | null"));
     for (what, body) in [
         ("a JSON parameter", "  w = j"),
         ("a member of a JSON value", "  w = j[0]"),
@@ -58,7 +59,7 @@ fn which_values_the_checker_cannot_type() {
         assert!(type_of(body, "w").is_some_and(|ty| ty.starts_with("json")), "{what}: {body}");
     }
     // A program function whose answer is untyped answers untyped.
-    let source = format!("{PRELUDE}function h() {{\n  return ai(\"y\")\n}}\nfunction go(n: <number>) {{\n  w = h()\n  return 1\n}}\n");
+    let source = format!("{PRELUDE}function h(j: <json>) {{\n  return j.a\n}}\nfunction go(n: <number>, j: <json>) {{\n  w = h(j)\n  return 1\n}}\n");
     let program = parse_program(&source, false).unwrap();
     let analysis = movement_checker::query::analyze(&program, &CatalogSnapshot::load(CATALOG).unwrap(), options());
     let id = analysis.resolve(Loc { line: 7, col: 3 }, "w").unwrap();
@@ -79,7 +80,7 @@ fn errors(source: &str) -> Vec<Diagnostic> {
     told(source).into_iter().filter(|d| d.severity.is_none()).collect()
 }
 
-const UNTYPED: &str = "  w = ai(\"x\")\n";
+const UNTYPED: &str = "  w = j.a\n";
 const ABSENT: &str = "which writes an absent value as empty text";
 
 /// Each function of the scope given a value the checker cannot type: one
@@ -132,12 +133,12 @@ fn each_narrowed_function_refuses_a_value_the_checker_cannot_type() {
 #[test]
 fn every_untyped_shape_is_refused_and_json_keeps_its_rule() {
     for body in [
-        "  w = ai(\"x\")",
         "  w = j.a",
-        "  v = ai(\"x\")\n  w = first(v)",
-        "  v = ai(\"x\")\n  w = v ?? 1",
-        "  v = ai(\"x\")\n  w = n > 1 ? v : t",
-        "  d = { a: ai(\"x\") }\n  w = d.a",
+        "  w = j.a",
+        "  v = j.a\n  w = first(v)",
+        "  v = j.a\n  w = v ?? 1",
+        "  v = j.a\n  w = n > 1 ? v : t",
+        "  d = { a: j.a }\n  w = d.a",
     ] {
         let found = errors(&slot(&format!("{body}\n  s = Date.addDays(w, 1)")));
         assert_eq!(found.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["Date.addDays takes a date, and the checker cannot tell what this is: read it first — `Date.addDays(Date.parse(w), 1)`"], "{body}");
@@ -226,7 +227,7 @@ fn one_diagnostic_an_argument_wherever_a_call_is_written() {
         }
     }
     // A call the check hoists out of the slot is printed as no call.
-    let source = format!("{PRELUDE}function h(t: <text>) {{\n  return ai(t)\n}}\nfunction go(t: <text>) {{\n  s = Number.toText(h(t))\n  f = File.from(h(t), \"text\")\n  b = Boolean.toText(h(t))\n  return 1\n}}\n");
+    let source = format!("{PRELUDE}function h(j: <json>) {{\n  return j.a\n}}\nfunction go(j: <json>) {{\n  s = Number.toText(h(j))\n  f = File.from(h(j), \"text\")\n  b = Boolean.toText(h(j))\n  return 1\n}}\n");
     let found: Vec<String> = errors(&source).into_iter().map(|d| d.message).collect();
     assert_eq!(
         found,
@@ -242,13 +243,17 @@ fn one_diagnostic_an_argument_wherever_a_call_is_written() {
 #[test]
 fn one_diagnostic_inside_walk_brackets_in_every_place() {
     for walk in [
-        "co-[o:Orders WHERE o.Close == Date.addDays(ai(\"x\"), 1)]->",
-        "co-[o:Orders WHERE o.Note == Text.concat(\"a\", ai(\"x\"))]->",
-        "co-[o:Orders WHERE o.Note == Number.toText(ai(\"x\"))]->",
+        "co-[o:Orders WHERE o.Close == Date.addDays(h(o.Data), 1)]->",
+        "co-[o:Orders WHERE o.Note == Text.concat(\"a\", h(o.Data))]->",
+        "co-[o:Orders WHERE o.Note == Number.toText(h(o.Data))]->",
     ] {
         for (place, source) in places(walk) {
-            // A listen's WHERE reads only its hops: `ai` is refused there too.
-            let found: Vec<Diagnostic> = errors(&source).into_iter().filter(|d| d.code != "MOV_LISTEN_IMPURE_WHERE").collect();
+            // `h` answers a field read off a JSON value, which the checker
+            // cannot type; its call in a WHERE says so itself (MOV_CALL_NESTED,
+            // and in a listen's WHERE, which reads only its hops,
+            // MOV_LISTEN_IMPURE_WHERE).
+            let source = source.replacen(PRELUDE, &format!("{PRELUDE}function h(j: <json>) {{\n  return j.a\n}}\n"), 1);
+            let found: Vec<Diagnostic> = errors(&source).into_iter().filter(|d| !["MOV_CALL_NESTED", "MOV_LISTEN_IMPURE_WHERE"].contains(&d.code.as_str())).collect();
             assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE"], "{place}: {walk}");
             assert!(found[0].message.contains("the checker cannot tell what") && found[0].fix.is_none(), "{place}: {}", found[0].message);
         }
@@ -332,8 +337,8 @@ fn a_value_with_no_type_for_another_reason_is_refused_once() {
         ("a name bound to null, in a date call", slot("  v = null\n  s = Date.addDays(v, 1)"), vec![]),
         ("the literal null", slot("  s = Number.toText(null)"), vec![]),
         // The value is untyped, and no other fault explains it: refused, once.
-        ("an untyped value beside an unrelated fault", slot("  x = Number.toText(ai(\"x\"))\n  y = typo"), vec!["MOV_BUILTIN_ARG_TYPE", "MOV_NAME_UNRESOLVED"]),
-        ("a function's untyped answer, declared later", program("function go(n: <number>) {\n  x = Number.toText(later(n))\n  return 1\n}\nfunction later(n: <number>) {\n  return ai(\"x\")\n}\n"), vec!["MOV_BUILTIN_ARG_TYPE"]),
+        ("an untyped value beside an unrelated fault", slot("  x = Number.toText(j.a)\n  y = typo"), vec!["MOV_BUILTIN_ARG_TYPE", "MOV_NAME_UNRESOLVED"]),
+        ("a function's untyped answer, declared later", program("function go(n: <number>, j: <json>) {\n  x = Number.toText(later(j))\n  return 1\n}\nfunction later(j: <json>) {\n  return j.a\n}\n"), vec!["MOV_BUILTIN_ARG_TYPE"]),
         // An untyped parameter is read as a name nothing binds: its two
         // refusals stand, and the value's own is not a third.
         ("a parameter with no type", program("function go(u) {\n  s = Number.toText(u)\n  return 1\n}\n"), vec!["MOV_PARAM_NEEDS_TYPE", "MOV_NAME_UNRESOLVED"]),
@@ -395,7 +400,7 @@ fn the_text_remedy_never_nests_a_text_literal() {
         ),
     ];
     // (the argument as written, whether a call can be printed over it)
-    let arguments = [("w", true), ("j.a", true), ("ai(\"x\")", false), ("j.a[\"k\"]", false), ("ai(\n      \"x\"\n    )", false), ("j\n      .a", false)];
+    let arguments = [("w", true), ("j.a", true), ("first(j.a)", false), ("j.a[\"k\"]", false), ("first(\n      j.a\n    )", false), ("j\n      .a", false)];
     for (name, written, said) in &functions {
         for (argument, plain) in &arguments {
             let found = errors(&slot(&format!("{UNTYPED}{}", written(argument))));

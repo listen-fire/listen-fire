@@ -29,7 +29,7 @@ use super::unions::{join_field_types, join_positions, joined_under, one_record_o
 use super::pinned_member::pinned_member;
 use super::union_walk::{MemberOnly, Subject, member_only};
 use super::position::{EdgeLanding, Position, describe_position, edge_landing, edge_landing_describing, position_ref_in, refine_selected, unselected_members, instance_of_ref, lookup_property_type, narrow_present, narrow_present_node, narrow_present_path};
-use super::stdlib::{answer_may_be_absent, bare_coercer_returns, movement_meta_key_type, stdlib_function_by_id};
+use super::stdlib::{answer_may_be_absent, bare_coercer_returns, lookup_builtin, movement_meta_key_type, stdlib_function_by_id};
 
 /// What the typing asks of the scope it types in (the TypeScript's
 /// `ExpressionTyping` options).
@@ -1396,7 +1396,7 @@ impl<'a> Typing<'a> {
             Expression::Llm { prompt_expression, .. } => {
                 self.observe_builtin("AI");
                 let prompt = prompt_expression.as_ref().map(|p| self.infer_at(p, position));
-                (None, prompt.into_iter().collect())
+                (lookup_builtin("AI").and_then(|ai| ai.returns.ty()), prompt.into_iter().collect())
             }
             Expression::Function { fn_, args } => {
                 if let Some(spec) = self.env.plugin(fn_) {

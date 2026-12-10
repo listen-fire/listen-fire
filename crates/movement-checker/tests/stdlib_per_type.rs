@@ -384,7 +384,7 @@ fn no_message_offers_a_retired_name() {
         "  s = TOSTRING(TOSTRING(t))",
         "  s = Text.from(xs)",
         "  s = Text.from(j)",
-        "  w = ai(\"a word\")\n  s = Text.from(w)",
+        "  w = j.a\n  s = Text.from(w)",
         "  f = File.from(Text.from(n) == \"1\", \"text\")",
         "  f = File.from(2, \"text\")",
         "  if (n > 1) {\n    fail(Text.from(2) == \"2\")\n  }",
@@ -1752,14 +1752,14 @@ fn text_from_of_what_has_no_text_of_its_own_is_said_with_no_fix() {
     // `ai`'s answer has no type: each function named for a type refuses
     // it (tests/untyped_refused.rs), so none is printed over it; its text
     // is written by interpolation, which checks clean.
-    let body = "  w = ai(\"a word\")\n  s = Text.from(w)";
+    let body = "  w = j.a\n  s = Text.from(w)";
     let d = refused(body);
     assert!(d.fix.is_none());
     assert_eq!(
         d.message,
         format!("{replaced}, and the checker does not know what this value is: read it into its type first, or write `\"${{w}}\"`, which writes an absent value as empty text")
     );
-    assert_eq!(errors("  w = ai(\"a word\")\n  s = \"${w}\""), vec![]);
+    assert_eq!(errors("  w = j.a\n  s = \"${w}\""), vec![]);
 }
 
 #[test]
@@ -1778,7 +1778,7 @@ fn file_from_and_fail_take_text() {
     }
     // A value the checker cannot type is refused, with no fix
     // (tests/untyped_refused.rs).
-    for body in ["  w = ai(\"a word\")\n  if (n > 1) {\n    fail(w)\n  }", "  w = ai(\"a word\")\n  f = File.from(w, \"text\")"] {
+    for body in ["  w = j.a\n  if (n > 1) {\n    fail(w)\n  }", "  w = j.a\n  f = File.from(w, \"text\")"] {
         let found = told(body);
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
         assert!(found[0].code == "MOV_BUILTIN_ARG_TYPE" && found[0].fix.is_none() && found[0].message.contains("the checker cannot tell what this is"), "{body}: {}", found[0].message);

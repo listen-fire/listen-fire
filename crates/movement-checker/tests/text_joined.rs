@@ -141,7 +141,7 @@ fn a_concat_argument_is_written_as_text_by_its_type() {
 /// (tests/untyped_refused.rs); interpolated, it is written as before.
 #[test]
 fn a_concat_of_text_checks_clean_and_an_untyped_value_is_refused() {
-    let found = said("  w = ai(\"a word\")\n  s = Text.concat(\"a\", w)");
+    let found = said("  w = j.a\n  s = Text.concat(\"a\", w)");
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].message, "Text.concat takes text in every argument, and the checker cannot tell what argument 2 is: write it as text first — `Text.concat(\"a\", \"${w}\")`, which writes an absent value as empty text");
     assert!(found[0].fix.is_none());
@@ -150,8 +150,8 @@ fn a_concat_of_text_checks_clean_and_an_untyped_value_is_refused() {
         "  s = Text.concat(\"a\", only(co-[o:Orders]->.Status) ?? \"x\")",
         "  s = Text.concat(\"a\", only(co-[o:Orders]->.Status))",
         "  s = Text.concat(\"a\", Text.regexExtract(t, \"a\"))",
-        "  w = ai(\"a word\")\n  s = Text.concat(\"a\", \"${w}\")",
-        "  w = ai(\"a word\")\n  s = \"a${w}\"",
+        "  w = j.a\n  s = Text.concat(\"a\", \"${w}\")",
+        "  w = j.a\n  s = \"a${w}\"",
         "  s = Text.concat(\"a\", Number.toText(n), Boolean.toText(flag))",
         "  s = Text.concat(\"a\", \"${n}\")",
     ] {
@@ -282,13 +282,13 @@ fn text_join_takes_a_list_of_text() {
     assert_eq!(codes("  s = Text.join(j, \", \")"), vec!["MOV_JSON_OPAQUE"]);
     assert_eq!(codes("  s = Text.join(rs, \", \")"), vec!["MOV_JSON_OPAQUE"]);
     // Members the checker cannot type: no fix, each written out by hand.
-    let d = refused("  w = ai(\"x\")\n  s = Text.join(w, \", \")");
+    let d = refused("  w = j.a\n  s = Text.join(w, \", \")");
     assert_eq!(
         d.message,
         "Text.join takes a list of text, and the checker does not know what this list's members are: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text; it is not for records or lists — `Text.join(map(w, (x) => \"${x}\"), \", \")`"
     );
     assert!(d.fix.is_none());
-    assert_eq!(printed_calls_check_clean(&d.message, "  w = ai(\"x\")\n"), 1);
+    assert_eq!(printed_calls_check_clean(&d.message, "  w = j.a\n"), 1);
 }
 
 /// A list that may itself be absent is mapped as `xs ?? []`: `map` of

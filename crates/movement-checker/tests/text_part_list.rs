@@ -166,7 +166,7 @@ fn what_the_text_rule_refuses_keeps_its_own_diagnostic() {
 
 #[test]
 fn a_part_the_checker_cannot_type_is_written_as_today() {
-    for body in ["  w = ai(\"x\")\n  s = \"${w}\"", "  w = ai(\"x\")\n  s = \"${map(w, (y) => y)}\"", "  w = ai(\"x\")\n  s = \"a ${first(w)} b\""] {
+    for body in ["  w = j.a\n  s = \"${w}\"", "  w = j.a\n  s = \"${map(w, (y) => y)}\"", "  w = j.a\n  s = \"a ${first(w)} b\""] {
         assert_eq!(said(body), vec![], "{body}");
     }
 }

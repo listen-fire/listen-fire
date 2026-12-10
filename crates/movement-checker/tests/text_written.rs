@@ -117,7 +117,7 @@ fn every_form_of_fail_takes_text() {
     }
     // A value the checker cannot type is refused, once, with no fix
     // (tests/untyped_refused.rs).
-    for body in ["  w = ai(\"a word\")\n  if (n > 1) {\n    fail(w)\n  }", "  w = ai(\"a word\")\n  x = Number.smallest(xs) ?? fail(w)"] {
+    for body in ["  w = j.a\n  if (n > 1) {\n    fail(w)\n  }", "  w = j.a\n  x = Number.smallest(xs) ?? fail(w)"] {
         let found = told(&slot(body));
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
         assert_eq!(found[0].message, "fail takes text, and the checker cannot tell what this is: write it as text first — `fail(\"${w}\")`, which writes an absent value as empty text", "{body}");
@@ -128,7 +128,7 @@ fn every_form_of_fail_takes_text() {
     for body in [
         "  if (n > 1) {\n    fail(co-[o:Orders]->.Note[0] ?? t)\n  }",
         "  x = Number.smallest(xs) ?? fail(Text.regexExtract(t, \"a\"))",
-        "  w = ai(\"a word\")\n  if (n > 1) {\n    fail(\"${w}\")\n  }",
+        "  w = j.a\n  if (n > 1) {\n    fail(\"${w}\")\n  }",
         "  if (n > 1) {\n    fail(\"${n} left\")\n  }",
     ] {
         let codes: Vec<String> = told(&slot(body)).into_iter().map(|d| d.code).filter(|c| c != "MOV_FOLD_NEEDS_ORDER").collect();

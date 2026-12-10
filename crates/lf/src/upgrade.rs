@@ -792,7 +792,7 @@ mod tests {
     const NO_SYSTEMS: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
 
     fn as_text(body: &str) -> String {
-        format!("function go(t: <text>, n: <number>, b: <boolean>, d: <date>, dt: <datetime>, ys: <text[]>) {{\n{body}\n}}\n")
+        format!("function go(t: <text>, n: <number>, b: <boolean>, d: <date>, dt: <datetime>, ys: <text[]>, j: <json>) {{\n{body}\n}}\n")
     }
 
     /// The retired `Text.from` of a value whose type has a text of its own
@@ -877,8 +877,8 @@ mod tests {
             ("Number.parse(n)", "n", 1),
             ("NUMBER(n)", "n", 1),
             ("number(n)", "n", 1),
-            ("Date.from(ai(\"x\"))", "DateTime.toDate(DateTime.parse(ai(\"x\")))", 1),
-            ("DateTime.from(ai(\"x\"))", "DateTime.parse(ai(\"x\"))", 1),
+            ("Date.from(j.a)", "DateTime.toDate(DateTime.parse(j.a))", 1),
+            ("DateTime.from(j.a)", "DateTime.parse(j.a)", 1),
         ];
         for (written, rewritten, passes) in cases {
             let source = as_text(&format!("  s = {written}\n  return s"));
@@ -1064,7 +1064,7 @@ mod tests {
                 assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { .. }), "{written}");
             }
         }
-        let source = as_text("  w = ai(\"x\")\n  s = [Date.addDays(w, 1), Date.format(w, \"D\"), DateTime.toIso(w)]\n  return s");
+        let source = as_text("  w = j.a\n  s = [Date.addDays(w, 1), Date.format(w, \"D\"), DateTime.toIso(w)]\n  return s");
         for all in [false, true] {
             let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
             assert_eq!(upgraded.source, source, "all: {all}");
@@ -1086,7 +1086,7 @@ mod tests {
             ("Text.concat(\"Total: \", w)", "Text.concat takes text in every argument, and the checker cannot tell what argument 2 is: write it as text first — `Text.concat(\"Total: \", \"${w}\")`, which writes an absent value as empty text"),
             ("Number.toText(w)", "Number.toText takes a number, and the checker cannot tell what this is: read it first — `Number.toText(Number.parse(w))`"),
         ] {
-            let source = as_text(&format!("  w = ai(\"x\")\n  s = {written}\n  return s"));
+            let source = as_text(&format!("  w = j.a\n  s = {written}\n  return s"));
             for all in [false, true] {
                 let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
                 assert_eq!(upgraded.source, source, "{written}, all: {all}");
@@ -1095,6 +1095,42 @@ mod tests {
                 assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{written}");
             }
         }
+    }
+
+    const STAGES: &str = r#"{"adapters":{
+      "crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+        "Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Lead","Won"]},"Size":"number"},"edges":{}}},
+        "collections":{"Companies":{"target":"Company"}},
+        "writableRoots":{"Company":{"fields":{"Name":"text","Stage":{"kind":"enum","options":["Lead","Won"]},"Size":"number"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}
+    },"credentials":{},"plugins":{}}"#;
+
+    /// 0.17 types `ai()` as free text: a 0.16 file that writes one into an
+    /// option or a number field keeps its text and its pin under `upgrade`
+    /// and `--all` (the author declares the shape), and is told to use
+    /// `extractOne`.
+    #[test]
+    fn a_model_s_answer_written_where_a_shape_is_wanted_holds_the_pin() {
+        let catalog = CatalogSnapshot::load(STAGES).unwrap();
+        let shaped = "ai() answers free text: for a value with a shape, declare the shape and read it with `extractOne` (`extract` for a list).";
+        for (field, ty) in [("Stage", "\"Lead\" | \"Won\""), ("Size", "number")] {
+            let source = format!("import {{ crm }} from adapters\nc = connect crm\nfunction go(t: <text>) {{\n  write c-[:Companies]-> {{ Name: \"a\", {field}: ai(\"which one: ${{t}}\") }}\n  return 1\n}}\n");
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, source, "{field}, all: {all}");
+                let message = format!("'{field}' on Company is {ty}, and this is text | null. {shaped}");
+                assert_eq!(upgraded.remaining.iter().map(|d| (d.code.as_str(), d.message.as_str())).collect::<Vec<_>>(), [("MOV_WRITE_FIELD_TYPE", message.as_str())], "{field}, all: {all}");
+                assert!(upgraded.remaining[0].fix.is_none(), "{field}");
+                assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }), "{field}");
+            }
+        }
+        // Into a text field the absence rule decides: its fallback is asked
+        // (applied only under `--all`), as for any text that may be absent.
+        let source = "import { crm } from adapters\nc = connect crm\nfunction go(t: <text>) {\n  write c-[:Companies]-> { Name: ai(\"which one\") }\n  return 1\n}\n";
+        let upgraded = upgrade_source(source, &catalog, false, "0.16.5");
+        assert_eq!((upgraded.source.as_str(), upgraded.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>()), (source, vec!["MOV_ABSENT_REQUIRED"]));
+        let upgraded = upgrade_source(source, &catalog, true, "0.16.5");
+        assert_eq!(upgraded.source, source.replace("Name: ai(\"which one\")", "Name: ai(\"which one\") ?? \"unknown\""));
+        assert!(upgraded.remaining.is_empty(), "{:?}", upgraded.remaining);
     }
 
     /// A call with two wrong arguments: each argument's own fix is applied
@@ -1123,9 +1159,9 @@ mod tests {
                 Some("Text.concat takes text in every argument, and the checker cannot tell what argument 1 is: write it as text first — `Text.concat(\"${w}\", Number.toText(n))`, which writes an absent value as empty text"),
             ),
         ] {
-            let source = as_text(&format!("  w = ai(\"x\")\n  s = {written}\n  return s"));
+            let source = as_text(&format!("  w = j.a\n  s = {written}\n  return s"));
             let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
-            assert_eq!(upgraded.source, as_text(&format!("  w = ai(\"x\")\n  s = {fixed}\n  return s")), "{written}");
+            assert_eq!(upgraded.source, as_text(&format!("  w = j.a\n  s = {fixed}\n  return s")), "{written}");
             assert_eq!(upgraded.remaining.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), left.into_iter().collect::<Vec<_>>(), "{written}");
         }
     }
@@ -1141,9 +1177,9 @@ mod tests {
             ("Date.from(w)", "DateTime.toDate(DateTime.parse(w))"),
             ("Date.addDays(Date.from(w), 1)", "Date.addDays(DateTime.toDate(DateTime.parse(w)), 1)"),
         ] {
-            let source = as_text(&format!("  w = ai(\"x\")\n  s = {written}\n  return s"));
+            let source = as_text(&format!("  w = j.a\n  s = {written}\n  return s"));
             let upgraded = upgrade_source(&source, &catalog, true, "0.16.5");
-            assert_eq!(upgraded.source, as_text(&format!("  w = ai(\"x\")\n  s = {rewritten}\n  return s")), "{written}");
+            assert_eq!(upgraded.source, as_text(&format!("  w = j.a\n  s = {rewritten}\n  return s")), "{written}");
             assert!(upgraded.remaining.is_empty(), "{written}: {:?}", upgraded.remaining);
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{written}");
         }
@@ -1423,7 +1459,7 @@ mod tests {
     #[test]
     fn a_join_of_unknown_members_is_left_for_the_author() {
         let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
-        let source = as_text("  w = ai(\"x\")\n  s = [Text.join(w, \", \"), Text.join([t, n]), Text.concat(\"a\", [n])]\n  return s");
+        let source = as_text("  w = j.a\n  s = [Text.join(w, \", \"), Text.join([t, n]), Text.concat(\"a\", [n])]\n  return s");
         for all in [false, true] {
             let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
             assert_eq!(upgraded.source, source, "all: {all}");

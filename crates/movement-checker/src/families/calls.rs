@@ -172,17 +172,19 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
             }
             continue;
         }
-        typing.report(
-            codes::BUILTIN_ARG_TYPE,
-            format!(
-                "{}'s '{}' takes {}, and this is {} — {}",
-                builtin.name,
-                param.name,
-                describe_param_type(param.ty),
-                spell_type(strip_absent(ty)),
-                builtin.describe()
-            ),
+        let message = format!(
+            "{}'s '{}' takes {}, and this is {} — {}",
+            builtin.name,
+            param.name,
+            describe_param_type(param.ty),
+            spell_type(strip_absent(ty)),
+            builtin.describe()
         );
+        let message = match exprs.get(index) {
+            Some(expr) => crate::families::model_answer::said_of(message, expr),
+            None => message,
+        };
+        typing.report(codes::BUILTIN_ARG_TYPE, message);
     }
 }
 

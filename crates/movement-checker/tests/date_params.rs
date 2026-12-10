@@ -215,7 +215,7 @@ fn every_type_an_argument_may_be() {
         ("DateTime.at(w, \"07:00\", \"UTC\")", 1),
         ("DateTime.toIso(w)", 1),
     ] {
-        let found = errors(&slot(&format!("  w = ai(\"x\")\n  s = {call}")));
+        let found = errors(&slot(&format!("  w = j.a\n  s = {call}")));
         assert_eq!(found.len(), refused, "{call}: {found:#?}");
         for d in &found {
             assert_eq!(d.code, "MOV_BUILTIN_ARG_TYPE", "{call}");
@@ -229,7 +229,7 @@ fn every_type_an_argument_may_be() {
 #[test]
 fn a_printed_call_over_a_value_the_checker_cannot_type_checks_clean() {
     for call in ["Date.addDays(Date.parse(w), 1)", "DateTime.format(DateTime.parse(w), \"D\")", "DateTime.toIso(DateTime.parse(w))", "DateTime.at(Date.parse(w), \"07:00\", \"UTC\")"] {
-        assert_eq!(errors(&slot(&format!("  w = ai(\"x\")\n  s = {call}"))), vec![], "{call}");
+        assert_eq!(errors(&slot(&format!("  w = j.a\n  s = {call}"))), vec![], "{call}");
     }
 }
 

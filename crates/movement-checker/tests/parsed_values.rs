@@ -99,10 +99,10 @@ fn number_parse_of_a_number_inside_walk_brackets_is_asked_in_every_place() {
 #[test]
 fn the_parse_functions_take_a_value_the_checker_cannot_type() {
     for body in [
-        "  w = ai(\"x\")\n  a = Number.parse(w)",
-        "  w = ai(\"x\")\n  a = Date.parse(w)",
-        "  w = ai(\"x\")\n  a = DateTime.parse(w)",
-        "  w = ai(\"x\")\n  a = Number.sum(map(w, (x) => coalesce(Number.parse(x), 0)))",
+        "  w = j.a\n  a = Number.parse(w)",
+        "  w = j.a\n  a = Date.parse(w)",
+        "  w = j.a\n  a = DateTime.parse(w)",
+        "  w = j.a\n  a = Number.sum(map(w, (x) => coalesce(Number.parse(x), 0)))",
     ] {
         assert_eq!(errors(&slot(body)), vec![], "{body}");
     }
@@ -144,8 +144,8 @@ fn date_from_is_respelled_by_what_it_is_given() {
         ("  o = only(co-[o:Orders]->)\n  d = Date.from(o?.Status)", "  o = only(co-[o:Orders]->)\n  d = DateTime.toDate(DateTime.parse(o?.Status))", Some(true), &format!("the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(o?.Status))`{ONLY_A_DATE}")),
         ("  d = Date.from(Text.regexExtract(t, \"x\"))", "  d = DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))", Some(true), &format!("the retired spelling `Date.from` of text is written `DateTime.toDate(DateTime.parse(Text.regexExtract(t, \"x\")))`{ONLY_A_DATE}")),
         (
-            "  w = ai(\"x\")\n  d = Date.from(w)",
-            "  w = ai(\"x\")\n  d = DateTime.toDate(DateTime.parse(w))",
+            "  w = j.a\n  d = Date.from(w)",
+            "  w = j.a\n  d = DateTime.toDate(DateTime.parse(w))",
             Some(false),
             "the retired spelling `Date.from` cannot tell what this value is: `DateTime.toDate(DateTime.parse(w))` reads text as before, and may be absent; a number arriving at run time was read as milliseconds since 1970, so `listen-fire upgrade --all` applies it",
         ),
@@ -180,8 +180,8 @@ fn date_time_from_is_respelled_by_what_it_is_given() {
         ),
         ("  s = DateTime.from(t)", "  s = DateTime.parse(t)", Some(true), "the retired spelling `DateTime.from` of text is written `DateTime.parse(t)`"),
         (
-            "  w = ai(\"x\")\n  s = DateTime.from(w)",
-            "  w = ai(\"x\")\n  s = DateTime.parse(w)",
+            "  w = j.a\n  s = DateTime.from(w)",
+            "  w = j.a\n  s = DateTime.parse(w)",
             Some(false),
             "the retired spelling `DateTime.from` cannot tell what this value is: `DateTime.parse(w)` reads text as before, and may be absent; a number arriving at run time was read as milliseconds since 1970, so `listen-fire upgrade --all` applies it",
         ),

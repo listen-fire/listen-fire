@@ -312,14 +312,15 @@ fn arith_symbol(op: ArithmeticOp) -> &'static str {
 
 /// `checkArithmeticOperands`.
 fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expression, l: Option<&Ty>, r: Option<&Ty>) -> Option<String> {
-    let sides = [("left", l), ("right", r)];
-    if sides.iter().any(|(_, t)| t.is_some_and(|t| base_kinds(t).contains(&BaseKind::Json))) {
+    let sides = [("left", l, left), ("right", r, right)];
+    if sides.iter().any(|(_, t, _)| t.is_some_and(|t| base_kinds(t).contains(&BaseKind::Json))) {
         return None;
     }
-    let offenders: Vec<(&str, &Ty)> = sides
+    let refused: Vec<(&str, &Ty, &Expression)> = sides
         .iter()
-        .filter_map(|(label, t)| t.filter(|t| base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t)))
+        .filter_map(|(label, t, e)| t.filter(|t| base_kinds(t).iter().any(|k| *k != BaseKind::Number)).map(|t| (*label, t, *e)))
         .collect();
+    let offenders: Vec<(&str, &Ty)> = refused.iter().map(|(label, t, _)| (*label, *t)).collect();
     if offenders.is_empty() {
         return None;
     }
@@ -337,7 +338,11 @@ fn arithmetic_operands_message(op: ArithmeticOp, left: &Expression, right: &Expr
     // A list is not written into text (MOV_TEXT_PART_LIST): no
     // interpolation of one is offered.
     let a_list = offenders.iter().any(|(_, t)| may_be_list(t));
-    Some(format!("An arithmetic operation requires numeric operands — {subject}.{}", arithmetic_hint(op, &whole, &kinds, a_list)))
+    let message = format!("An arithmetic operation requires numeric operands — {subject}.{}", arithmetic_hint(op, &whole, &kinds, a_list));
+    Some(match refused.iter().find(|(_, _, e)| crate::families::model_answer::is_model_answer(e)) {
+        Some((_, _, answer)) => crate::families::model_answer::said_of(message, answer),
+        None => message,
+    })
 }
 
 fn arithmetic_hint(op: ArithmeticOp, whole: &Expression, offending: &[BaseKind], a_list: bool) -> String {
@@ -668,7 +673,12 @@ fn report_compare_mismatch(typing: &mut Typing, left: &Ty, right: &Ty, compared:
             return;
         }
     }
-    typing.report(codes::COMPARE_TYPE_MISMATCH, format!("{said}{}", read_as_the_other(left, right, compared.ordered)));
+    let message = format!("{said}{}", read_as_the_other(left, right, compared.ordered));
+    let message = match [compared.left, compared.right].into_iter().find(|e| crate::families::model_answer::is_model_answer(e)) {
+        Some(answer) => crate::families::model_answer::said_of(message, answer),
+        None => message,
+    };
+    typing.report(codes::COMPARE_TYPE_MISMATCH, message);
 }
 
 /// Text compared with a number, a date or a date and time: read as one
