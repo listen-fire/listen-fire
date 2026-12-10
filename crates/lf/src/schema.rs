@@ -442,12 +442,17 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             // first, and a write to the last, as the engine finds the field
             // it writes (the last of a display name wins).
             let repeated = properties.contains_key(&field_name) || write_only_properties.contains(&field_name);
+            // The engine's required check fails a write where ANY field of the
+            // name is required and missing, though it takes type, functions
+            // and docs from the last.
+            let mut was_required = false;
             if repeated {
                 if !ambiguous_properties.contains(&field_name) {
                     ambiguous_properties.push(field_name.clone());
                 }
                 notes.push(format!("{adapter_type}: '{name}' has more than one field named '{field_name}' — reads resolve to the first, writes to the last"));
                 writable_fields.shift_remove(&field_name);
+                was_required = required_fields.contains(&field_name);
                 required_fields.retain(|f| *f != field_name);
                 field_docs.shift_remove(&field_name);
                 field_functions.shift_remove(&field_name);
@@ -479,7 +484,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 let written = if Js::is_true(field.get("mayBeAbsent")) { type_.get("of").cloned().unwrap_or(type_) } else { type_ };
                 writable_fields.insert(field_name.clone(), written);
                 write_field_name_by_id.insert(key(field.get("fieldId")), field_name.clone());
-                if Js::is_true(field.get("required")) {
+                if Js::is_true(field.get("required")) || was_required {
                     required_fields.push(field_name.clone());
                 }
                 if let Some(description) = description {
@@ -1745,19 +1750,30 @@ mod tests {
     fn a_write_to_a_name_two_fields_share_is_held_to_the_last() {
         let entries = [js(r#"{"typeId":"Msg","displayName":"Message","writable":true,"readable":true}"#)];
         let function = |name: &str| format!(r#"{{"name":"{name}","displayName":"Compose","summary":"s","params":[]}}"#);
-        let descriptor = format!(
-            r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"a","displayName":"Body","kind":"string","writable":true,"required":true,"functions":[{}]}},{{"fieldId":"b","displayName":"Body","kind":"number","writable":true,"functions":[{}]}}],"references":[]}}"#,
-            function("FIRST_ONE"),
-            function("LAST_ONE")
-        );
-        let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&descriptor))].into_iter().collect();
-        let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        let schema_of = |first_required: bool, last_required: bool| {
+            let descriptor = format!(
+                r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"a","displayName":"Body","kind":"string","writable":true,"required":{first_required},"functions":[{}]}},{{"fieldId":"b","displayName":"Body","kind":"number","writable":true,"required":{last_required},"functions":[{}]}}],"references":[]}}"#,
+                function("FIRST_ONE"),
+                function("LAST_ONE")
+            );
+            let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&descriptor))].into_iter().collect();
+            describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors })
+        };
+        let schema = schema_of(true, false);
         let shape = schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap();
         assert_eq!(shape.get("fieldFunctions").unwrap().to_json(), r#"{"Body":["LAST_ONE"]}"#);
         assert_eq!(shape.get("fields").and_then(|f| f.get("Body")).unwrap().to_json(), r#""number""#);
-        assert!(shape.get("requiredFields").is_none_or(|r| !r.to_json().contains("Body")), "{}", shape.to_json());
         let read = schema.get("positions").and_then(|p| p.get("Message")).and_then(|p| p.get("properties")).and_then(|p| p.get("Body")).unwrap();
         assert_eq!(read.to_json(), r#""text""#);
+        // The engine fails a write missing the name where ANY field of the name
+        // is required (write.rs `apply_create`), so the schema says it is
+        // required in each combination but neither.
+        for (first, last, required) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
+            let schema = schema_of(first, last);
+            let shape = schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap();
+            let listed = shape.get("requiredFields").is_some_and(|r| r.to_json().contains("Body"));
+            assert_eq!(listed, required, "first required: {first}, last required: {last}: {}", shape.to_json());
+        }
     }
 
     #[test]
