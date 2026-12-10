@@ -37,7 +37,10 @@ use movement_parser::lowering::expression::{AggregationFunction, ArithmeticOp, E
 
 use crate::codes;
 use crate::families::calls::is_nested_call_name;
-use crate::diagnostic::Severity;
+use crate::diagnostic::{Diagnostic, NeverAbsent, NeverAbsentAsk, Severity};
+use crate::families::names::spell_name;
+use movement_parser::ast::{ExprSlot, Span};
+use movement_parser::tree::MExpr;
 use crate::types::field::{
     BaseKind, CollectionOrder, Ty, base_kinds, collection_element_of, collection_order_of, comparison_category, spell_type,
     field_type_equals, is_list_never_absent, is_maybe_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
@@ -123,7 +126,8 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
             if let Some(name) = crate::types::narrowing::exists_subject(expr) {
                 let held = typing.scalar_type(name);
                 if held.as_ref().is_some_and(is_list_never_absent) {
-                    report_list_null_test(typing, Some(name), true);
+                    let subject = crate::slots::expression_of_text(&spell_name(name)).unwrap_or_else(|_| expr.clone());
+                    report_list_null_test(typing, &subject, true);
                 } else {
                     report_constant_presence_test(typing, name, &typing.code(&format!("EXISTS({name})")), "always true");
                 }
@@ -870,7 +874,7 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
         // By the type alone, whatever the value's shape: a call, a deep
         // read, an index or a parenthesised value as much as a name.
         if subject_ty.is_some_and(is_list_never_absent) {
-            report_list_null_test(typing, subject_label(subject).as_deref(), !eq);
+            report_list_null_test(typing, subject, !eq);
             continue;
         }
         if refuse_text_presence_test(typing, subject, if eq { PresenceAsk::Absent } else { PresenceAsk::Present }) {
@@ -898,21 +902,34 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
 
 // ── A list that is never absent ──
 
-/// How a message names a list: quoted where it is a name or a field read
-/// (which is also what `count(…)` is given), else "this value" and `…`.
-fn list_subject(label: Option<&str>) -> (String, String) {
-    match label {
-        Some(label) => (format!("'{label}'"), label.to_string()),
-        None => ("this value".to_string(), "…".to_string()),
-    }
+/// `MOV_LIST_NEVER_ABSENT`'s message: the list as written, where the slot
+/// it stands in shows it (`written`), else "This value", and the test that
+/// asks what was meant, as a call over the list as written, else in words.
+pub fn never_absent_message(asked: NeverAbsentAsk, written: Option<&str>) -> String {
+    let subject = written.map_or_else(|| "This value".to_string(), |written| format!("'{written}'"));
+    // A name in backticks is quoted in double ones, as Markdown spells it.
+    let code = |text: String| if text.contains('`') { format!("`` {text} ``") } else { format!("`{text}`") };
+    let count = |op: &str, words: &str| written.map_or_else(|| format!("whether its count is {words}"), |written| code(format!("count({written}) {op}")));
+    let (said, remedy) = match asked {
+        NeverAbsentAsk::Fallback => ("the fallback after it is never taken", format!("To act on an empty list, test {}", count("== 0", "0"))),
+        NeverAbsentAsk::NullTest { always_true: false } => ("testing it for null is always false", format!("To ask whether it is empty, test {}", count("== 0", "0"))),
+        NeverAbsentAsk::NullTest { always_true: true } => ("testing it for null is always true", format!("To ask whether it holds anything, test {}", count("> 0", "more than 0"))),
+        NeverAbsentAsk::Condition => ("as a condition it is always true", format!("To ask whether it holds anything, test {}", count("> 0", "more than 0"))),
+    };
+    format!("{subject} is a list, and a list is never absent (an empty list is not absent), so {said}. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. {remedy}.")
 }
 
-const EMPTY_IS_NOT_ABSENT: &str = "a list is never absent (an empty list is not absent)";
+/// `MOV_LIST_NEVER_ABSENT` for `subject`, its message in words until the
+/// slot it stands in prints it as written (`place_never_absent`).
+pub fn never_absent_diagnostic(subject: &Expression, asked: NeverAbsentAsk, span: Span) -> Diagnostic {
+    let mut diagnostic = Diagnostic::error(codes::LIST_NEVER_ABSENT, never_absent_message(asked, None), span);
+    diagnostic.never_absent = Some(NeverAbsent { subject: subject.clone(), asked });
+    diagnostic
+}
 
 /// A fallback after a list that is never absent (`coalesce(xs, y)`,
-/// `xs ?? y`): it can never be taken. Under 0.16 a read over an edge with no
-/// record was absent and took it. True when it was refused, for the call to
-/// answer no type: what follows from a value already refused says nothing.
+/// `xs ?? y`): it can never be taken. True when it was refused, for the call
+/// to answer no type: what follows from a value already refused says nothing.
 pub fn refuse_dead_fallback(typing: &mut Typing, args: &[Expression], types: &[Option<Ty>]) -> bool {
     let Some(last) = args.len().checked_sub(1) else { return false };
     // The first such list makes every argument after it unreachable: one fault.
@@ -920,59 +937,83 @@ pub fn refuse_dead_fallback(typing: &mut Typing, args: &[Expression], types: &[O
         if !ty.as_ref().is_some_and(is_list_never_absent) {
             continue;
         }
-        let (subject, shown) = list_subject(subject_label(arg).as_deref());
-        typing.report(
-            codes::LIST_NEVER_ABSENT,
-            format!(
-                "{subject} is a list, and {EMPTY_IS_NOT_ABSENT}, so the fallback after it is never taken. Under 0.16 a read over an edge with no record was absent and took it; to act on an empty list, test `count({shown}) == 0`."
-            ),
-        );
+        typing.diagnostics.push(never_absent_diagnostic(arg, NeverAbsentAsk::Fallback, typing.span));
         return true;
     }
     false
 }
 
-/// A null test on a list that is never absent: `negated` for `!= null` and
-/// for `exists`, which are true for every list.
-fn report_list_null_test(typing: &mut Typing, label: Option<&str>, always_true: bool) {
-    let (subject, shown) = list_subject(label);
-    let (verdict, before, remedy) = if always_true {
-        ("true", "false", format!("to ask whether it holds anything, test `count({shown}) > 0`"))
-    } else {
-        ("false", "true", format!("to ask whether it is empty, test `count({shown}) == 0`"))
-    };
-    typing.report(
-        codes::LIST_NEVER_ABSENT,
-        format!(
-            "{subject} is a list, and {EMPTY_IS_NOT_ABSENT}, so testing it for null is always {verdict}. Under 0.16 a read over an edge with no record was absent, which made this test {before}; {remedy}."
-        ),
-    );
+/// A null test on a list that is never absent: `always_true` for `!= null`
+/// and for `exists`, which are true for every list.
+fn report_list_null_test(typing: &mut Typing, subject: &Expression, always_true: bool) {
+    typing.diagnostics.push(never_absent_diagnostic(subject, NeverAbsentAsk::NullTest { always_true }, typing.span));
 }
 
 /// A list that is never absent where a condition stands (`if (xs)`, `xs ?
 /// a : b`, `!xs`, an operand of `||` or `&&`, a walk's WHERE): always true,
-/// even empty. Under 0.16 a read over an edge with no record was absent,
-/// which a condition took as false. True when it was refused.
+/// even empty. True when it was refused.
 pub fn refuse_list_condition(typing: &mut Typing, condition: &Expression, ty: Option<&Ty>) -> bool {
-    match list_condition_message(condition, ty) {
-        Some(message) => {
-            typing.report(codes::LIST_NEVER_ABSENT, message);
+    match list_condition_refusal(condition, ty, typing.span) {
+        Some(diagnostic) => {
+            typing.diagnostics.push(diagnostic);
             true
         }
         None => false,
     }
 }
 
-/// `refuse_list_condition`'s message, for a place that reports without a
+/// `refuse_list_condition`'s diagnostic, for a place that reports without a
 /// `Typing`.
-pub fn list_condition_message(condition: &Expression, ty: Option<&Ty>) -> Option<String> {
-    if !ty.is_some_and(is_list_never_absent) {
-        return None;
+pub fn list_condition_refusal(condition: &Expression, ty: Option<&Ty>, span: Span) -> Option<Diagnostic> {
+    ty.is_some_and(is_list_never_absent).then(|| never_absent_diagnostic(condition, NeverAbsentAsk::Condition, span))
+}
+
+/// Each `MOV_LIST_NEVER_ABSENT` raised in `slot` names its list as the slot
+/// writes it, and prints its test over that text: where the list's lowered
+/// form is written exactly as often in the slot as it was refused (the
+/// diagnostics do not say which occurrence they are about). Elsewhere (a
+/// WHERE's alias read, which lowers otherwise alone) the message stays in
+/// words.
+pub fn place_never_absent(slot: &ExprSlot, diagnostics: &mut [Diagnostic]) {
+    if !diagnostics.iter().any(|d| d.never_absent.is_some()) {
+        return;
     }
-    let (subject, shown) = list_subject(subject_label(condition).as_deref());
-    Some(format!(
-        "{subject} is a list, and {EMPTY_IS_NOT_ABSENT}, so as a condition it is always true. Under 0.16 a read over an edge with no record was absent, which a condition took as false; to ask whether it holds anything, test `count({shown}) > 0`."
-    ))
+    let marks: Vec<Option<(serde_json::Value, NeverAbsentAsk)>> =
+        diagnostics.iter_mut().map(|d| d.never_absent.take().map(|m| (crate::families::value_itself::plain(&m.subject), m.asked))).collect();
+    let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return };
+    let src = movement_parser::util::utf16::Utf16::new(&slot.raw);
+    let wanted: Vec<&serde_json::Value> = marks.iter().flatten().map(|(subject, _)| subject).collect();
+    let mut found: Vec<(serde_json::Value, String)> = Vec::new();
+    outermost_written(&tree, (&slot.raw, &src), &wanted, &mut found);
+    for (diagnostic, mark) in diagnostics.iter_mut().zip(&marks) {
+        let Some((subject, asked)) = mark else { continue };
+        let written: Vec<&String> = found.iter().filter(|(lowered, _)| lowered == subject).map(|(_, text)| text).collect();
+        // One text, however often it stands, so whichever was refused is it.
+        let Some(first) = written.first() else { continue };
+        if written.iter().any(|text| text != first) {
+            continue;
+        }
+        if first.contains('\n') {
+            continue;
+        }
+        diagnostic.message = never_absent_message(*asked, Some(first));
+    }
+}
+
+/// Each sub-expression of `e`, outermost first, whose lowering is one of
+/// `wanted`, with its text as written; what it holds is not searched.
+fn outermost_written(e: &MExpr, (raw, src): (&str, &movement_parser::util::utf16::Utf16), wanted: &[&serde_json::Value], into: &mut Vec<(serde_json::Value, String)>) {
+    if let Ok(lowered) = movement_parser::lowering::lower_expression(e, raw) {
+        let lowered = crate::families::value_itself::plain(&lowered);
+        if wanted.contains(&&lowered) {
+            let at = e.at();
+            into.push((lowered, src.text(at.start, at.end)));
+            return;
+        }
+    }
+    for child in crate::families::calls::expression_children(e) {
+        outermost_written(child, (raw, src), wanted, into);
+    }
 }
 
 /// A field read here refused for reading through a value that may be absent

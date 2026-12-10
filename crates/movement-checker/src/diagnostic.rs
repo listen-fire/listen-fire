@@ -66,6 +66,28 @@ pub struct Diagnostic {
     /// its fix, the membership test.
     #[serde(skip)]
     pub list_compared: Option<ListCompared>,
+    /// A list that is never absent, refused where only an absent value
+    /// makes sense (`families::values`): the list as lowered and what was
+    /// asked of it, until the slot it was raised in prints it as written.
+    #[serde(skip)]
+    pub never_absent: Option<NeverAbsent>,
+}
+
+/// What `MOV_LIST_NEVER_ABSENT` refused: the list, as lowered, and how it
+/// stood.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NeverAbsent {
+    pub subject: movement_parser::lowering::expression::Expression,
+    pub asked: NeverAbsentAsk,
+}
+
+/// How a list that is never absent was used: before a fallback, tested for
+/// null (`always_true` for `!= null` and `exists`), or as a condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NeverAbsentAsk {
+    Fallback,
+    NullTest { always_true: bool },
+    Condition,
 }
 
 /// The comparison a membership test is the remedy of: the comparison as
@@ -91,7 +113,7 @@ pub struct AbsentRead {
 
 impl Diagnostic {
     pub fn error(code: &str, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None, list_read: None, list_compared: None }
+        Diagnostic { code: code.to_string(), message: message.into(), span, severity: None, upgrade: None, fix: None, walks: None, file: None, file_line: None, past: false, read_through: None, absent_read: None, value_itself: None, list_read: None, list_compared: None, never_absent: None }
     }
 
     pub fn is_error(&self) -> bool {

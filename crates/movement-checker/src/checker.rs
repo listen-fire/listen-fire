@@ -327,8 +327,10 @@ impl<'c> Checker<'c> {
         }
     }
 
-    pub fn push(&mut self, diagnostic: Diagnostic) {
+    pub fn push(&mut self, mut diagnostic: Diagnostic) {
         if self.type_only == 0 {
+            // A list a slot did not print as written keeps its words.
+            diagnostic.never_absent = None;
             let diagnostic = self.marked(diagnostic);
             self.diagnostics.push(diagnostic);
         }
@@ -809,6 +811,7 @@ impl<'c> Checker<'c> {
         crate::families::value_itself::place_fixes(slot, &mut diagnostics);
         crate::families::list_for_one::drop_rootless_followers(&mut diagnostics);
         crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
+        crate::families::values::place_never_absent(slot, &mut diagnostics);
         self.push_typed(diagnostics);
         SlotTyped { expr: Some(parsed), ty, may_hold, held }
     }
@@ -993,10 +996,9 @@ impl<'c> Checker<'c> {
                 crate::families::value_itself::place_fixes(slot, &mut diagnostics);
                 crate::families::list_for_one::drop_rootless_followers(&mut diagnostics);
                 crate::families::list_for_one::place_fixes(slot, &mut diagnostics);
+                diagnostics.extend(crate::families::values::list_condition_refusal(expr, ty.as_ref(), slot.span));
+                crate::families::values::place_never_absent(slot, &mut diagnostics);
                 self.push_typed(diagnostics);
-                if let Some(message) = crate::families::values::list_condition_message(expr, ty.as_ref()) {
-                    self.report(crate::codes::LIST_NEVER_ABSENT, message, slot.span);
-                }
                 // Gating on a structured value is always true, never a decision.
                 if let Some(message) = crate::families::values::json_opaque_message(ty.as_ref(), "used as a condition") {
                     self.report(crate::codes::JSON_OPAQUE, message, slot.span);

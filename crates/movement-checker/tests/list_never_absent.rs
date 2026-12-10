@@ -90,11 +90,11 @@ fn a_fallback_that_can_be_taken_stays_clean() {
 fn the_fallback_message_says_why_and_what_to_write() {
     assert_eq!(
         messages("  v = coalesce(ys, [\"none\"])"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Under 0.16 a read over an edge with no record was absent and took it; to act on an empty list, test `count(ys) == 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To act on an empty list, test `count(ys) == 0`."]
     );
     assert_eq!(
         messages("  v = monster-[:Lair]->.Title ?? [\"none\"]"),
-        ["this value is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Under 0.16 a read over an edge with no record was absent and took it; to act on an empty list, test `count(…) == 0`."]
+        ["'monster-[:Lair]->.Title' is a list, and a list is never absent (an empty list is not absent), so the fallback after it is never taken. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To act on an empty list, test `count(monster-[:Lair]->.Title) == 0`."]
     );
 }
 
@@ -143,11 +143,11 @@ fn a_null_test_that_says_something_stays_clean() {
 fn the_null_test_message_says_what_it_was_and_what_to_write() {
     assert_eq!(
         messages("  v = ys == null"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always false. Under 0.16 a read over an edge with no record was absent, which made this test true; to ask whether it is empty, test `count(ys) == 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always false. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it is empty, test `count(ys) == 0`."]
     );
     assert_eq!(
         messages("  v = ys != null"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always true. Under 0.16 a read over an edge with no record was absent, which made this test false; to ask whether it holds anything, test `count(ys) > 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so testing it for null is always true. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it holds anything, test `count(ys) > 0`."]
     );
 }
 
@@ -208,7 +208,7 @@ fn a_condition_that_is_not_such_a_list_keeps_its_meaning() {
 fn the_condition_message_says_what_it_was_and_what_to_write() {
     assert_eq!(
         messages("  v = ys ? 1 : 2"),
-        ["'ys' is a list, and a list is never absent (an empty list is not absent), so as a condition it is always true. Under 0.16 a read over an edge with no record was absent, which a condition took as false; to ask whether it holds anything, test `count(ys) > 0`."]
+        ["'ys' is a list, and a list is never absent (an empty list is not absent), so as a condition it is always true. Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent. To ask whether it holds anything, test `count(ys) > 0`."]
     );
 }
 
@@ -234,4 +234,84 @@ fn a_null_test_on_a_list_is_judged_by_its_type_whatever_its_shape() {
     }
     // `exists` of a value is its null test.
     refused("  r = { inner: { tags: ys } }\n  v = exists(r.inner.tags)");
+}
+
+// ── What the messages print is the program's own text ──
+
+/// A plain list, written in place, given by a call or a parameter: the
+/// message says what is true of every list, and the change in 0.17 as a
+/// general fact, never that this value was absent in 0.16.
+#[test]
+fn the_messages_say_nothing_false_of_a_plain_list() {
+    for body in ["  v = Text.split(tx, \",\") ?? []", "  v = [] ?? ys", "  v = ys == null", "  if (ys) {\n    v = 1\n  }"] {
+        for message in messages(body) {
+            assert!(!message.contains("was absent and") && !message.contains("made this test") && !message.contains("took as false"), "{body}: {message}");
+            assert!(message.contains("Since 0.17 a field read over an edge is a list, empty for no record; in 0.16 it was absent."), "{body}: {message}");
+        }
+    }
+}
+
+/// The program around each list for the substitution tests: a backticked
+/// name, a field with a space, a walk read through a bracketed alias.
+const NAMED: &str = "  `my list` = Text.split(tx, \",\")\n  e = only(monster-[:Den]->)\n";
+
+fn told_named(body: &str) -> Vec<Diagnostic> {
+    told(&format!("{NAMED}{body}"))
+}
+
+/// Each refused use, with each list: the message names the list and prints
+/// its test over the list exactly as written, and that test, put in place of
+/// the refused one, checks clean.
+#[test]
+fn the_printed_test_is_the_list_as_written_and_checks_clean_in_its_place() {
+    let lists = ["ys", "`my list`", "e.`Lead Tags`", "monster-[l:Lair]->.Title", "(ys)"];
+    for list in lists {
+        // (the refused program, what the printed test replaces, what follows it)
+        for (refused_use, replaced) in [
+            (format!("  v = {list} == null"), format!("{list} == null")),
+            (format!("  v = {list} != null"), format!("{list} != null")),
+            (format!("  v = coalesce({list}, [\"none\"])"), format!("coalesce({list}, [\"none\"])")),
+            (format!("  v = {list} ? 1 : 2"), list.to_string()),
+        ] {
+            let found = told_named(&refused_use);
+            assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), [NEVER], "{refused_use}: {found:?}");
+            let message = &found[0].message;
+            assert!(message.starts_with(&format!("'{list}' is a list")), "{refused_use}: {message}");
+            let printed = printed_test(message);
+            assert_eq!(printed.strip_prefix("count(").and_then(|rest| rest.rsplit_once(')')).map(|(inner, _)| inner), Some(list), "{message}");
+            let substituted = refused_use.replacen(&replaced, printed, 1);
+            assert_eq!(told_named(&substituted).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), Vec::<&str>::new(), "{substituted}");
+        }
+    }
+}
+
+/// The test a message prints last, out of its code quotes (single, or
+/// double around a text that holds a backtick).
+fn printed_test(message: &str) -> &str {
+    let tail = message.rsplit_once(", test ").map(|(_, tail)| tail).unwrap_or_else(|| panic!("{message}"));
+    let tail = tail.strip_suffix('.').unwrap_or(tail);
+    tail.strip_prefix("`` ").and_then(|t| t.strip_suffix(" ``")).or_else(|| tail.strip_prefix('`').and_then(|t| t.strip_suffix('`'))).unwrap_or_else(|| panic!("{message}"))
+}
+
+/// A list in a walk's WHERE is printed as written too, and its test checks
+/// clean there.
+#[test]
+fn a_list_in_a_walk_s_where_is_printed_as_written() {
+    let body = "  v = only(game-[n:notes WHERE n.Tags]->)";
+    let said = messages(body);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let printed = printed_test(&said[0]);
+    assert_eq!(printed, "count(n.Tags) > 0");
+    clean(&body.replace("WHERE n.Tags", &format!("WHERE {printed}")));
+}
+
+/// A list written over two lines is not printed (a test on one line could
+/// not hold it as written): the message says the test in words, never with a
+/// placeholder.
+#[test]
+fn a_list_written_over_lines_is_told_in_words() {
+    let said = messages("  v = coalesce([\n    \"a\"\n  ], \"x\")");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("This value is a list"), "{}", said[0]);
+    assert!(said[0].ends_with("To act on an empty list, test whether its count is 0."), "{}", said[0]);
 }
