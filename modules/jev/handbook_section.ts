@@ -39,7 +39,7 @@ export const JEV_HANDBOOK_SECTION: HandbookSection = {
 ### jev-or-ai — which one to reach for
 
 - **Jev** for a yes-or-no decision, or a pick from a few labels, over a text or a record: routing, filtering, a gate before an expensive step. Jev charges about $0.04 per million tokens it reads, so a short email costs a few hundred-thousandths of a dollar, and it answers in about half a second.
-- **\`ai(…, { tier: "quick" })\`** when the answer has to be written: a name, a summary, a reason, a label nobody listed in advance.
+- **\`extractOne\`** when the answer has to be written: a name, a summary, a reason, a label nobody listed in advance. Declare a node whose described text field says what to write, and read it off the record (\`extractOne([m.Subject, m.Body], Summary)?.Text\`).
 - **\`extract\`** when the answer is fields pulled out of content.
 - Pick the threshold for a score per question, from a handful of real examples. A gate that must not let a wrong item through wants a high bar.
 

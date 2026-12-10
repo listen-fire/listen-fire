@@ -26,4 +26,4 @@ listen-fire credential add --module @lf/jev typesafe   # the API key, and an add
 - A request over about 30,000 tokens (measured at a token per three bytes, which overcounts English) fails before it is sent, saying how large it was. Jev itself accepts about 31.7k and refuses about 39k.
 - A refused key (401, 403) fails the run, naming the credential; no key at all fails naming the command that adds one. A rate limit or overload (429, 529) is retried with a growing, jittered delay, three tries in all, as the platform's client does; any other refusal fails at once.
 
-The handbook section (`JEV_HANDBOOK_SECTION`, for a host to add as the `plugin:jev` chapter) says when to reach for Jev rather than `ai(…)` or `extract`.
+The handbook section (`JEV_HANDBOOK_SECTION`, for a host to add as the `plugin:jev` chapter) says when to reach for Jev rather than `extractOne` or `extract`.
