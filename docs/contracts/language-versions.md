@@ -30,6 +30,9 @@ The language version is the toolchain release: the one semver every crate and pa
 | 0.14.2 | 0.15.0 | older key |
 | 0.16.0 | 0.16.0 | compatible |
 | 0.15.3 | 0.16.0 | older key |
+| 0.17.0 | 0.17.0 | compatible |
+| 0.16.13 | 0.17.0 | older key |
+| 0.17.0 | 0.16.13 | newer |
 
 ## The refusals
 
