@@ -272,6 +272,13 @@ pub fn refused_in_text(ty: Option<&Ty>) -> bool {
     refused_as_value(ty) || ty.is_some_and(|ty| base_kinds(ty).contains(&BaseKind::File))
 }
 
+/// Whether a value of type `ty` is, or may be, a list: a list, a tuple, or a
+/// union with either among its arms. A part of a text that may be one is
+/// refused (families::typed_spelling, MOV_TEXT_PART_LIST).
+pub fn may_be_list(ty: &Ty) -> bool {
+    crate::types::field::union_members(ty).iter().any(|arm| matches!(strip_absent(arm), Ty::List { .. } | Ty::Tuple { .. }))
+}
+
 /// `requireTransparent`: a value an operation reads must be one it can read —
 /// not a closure, not a structured value nothing describes, not a
 /// record. True when it was refused.

@@ -340,6 +340,11 @@ pub const STDLIB_ARG_INVALID: &str = "MOV_STDLIB_ARG_INVALID";
 pub const STDLIB_ARG_NOT_RECORD: &str = "MOV_STDLIB_ARG_NOT_RECORD";
 pub const STDLIB_ARG_LAZY_EDGE: &str = "MOV_STDLIB_ARG_LAZY_EDGE";
 pub const BUILTIN_ARG_TYPE: &str = "MOV_BUILTIN_ARG_TYPE";
+/// A list written into text, as a part of an interpolated text
+/// (`"Tags: ${tags}"`) or an argument of `Text.concat`, or a part that may
+/// be one (a union with a list arm): since 0.17 it is joined with
+/// `Text.join` first.
+pub const TEXT_PART_LIST: &str = "MOV_TEXT_PART_LIST";
 pub const READ_NOT_FILE: &str = "MOV_READ_NOT_FILE";
 pub const CHUNKS_NOT_TEXT: &str = "MOV_CHUNKS_NOT_TEXT";
 pub const OPTION_INVALID: &str = "MOV_OPTION_INVALID";

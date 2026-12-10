@@ -130,11 +130,16 @@ fn every_form_of_fail_takes_text() {
         "  x = Number.smallest(xs) ?? fail(Text.regexExtract(t, \"a\"))",
         "  w = ai(\"a word\")\n  if (n > 1) {\n    fail(\"${w}\")\n  }",
         "  if (n > 1) {\n    fail(\"${n} left\")\n  }",
-        "  x = Number.smallest(xs) ?? fail(\"${xs} left\")",
     ] {
         let codes: Vec<String> = told(&slot(body)).into_iter().map(|d| d.code).filter(|c| c != "MOV_FOLD_NEEDS_ORDER").collect();
         assert_eq!(codes, Vec::<String>::new(), "{body}");
     }
+    // A list interpolated into the message is refused, as in any text
+    // (tests/text_part_list.rs).
+    let body = "  x = Number.smallest(xs) ?? fail(\"${xs} left\")";
+    let d = once(body, &slot(body));
+    assert_eq!(d.code, "MOV_TEXT_PART_LIST", "{body}");
+    assert!(d.fix.is_none(), "{body}");
 }
 
 /// Text written over lines, or a call whose parentheses span a line: the

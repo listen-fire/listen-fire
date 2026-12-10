@@ -319,15 +319,7 @@ impl Conversion {
 /// (`OverText::Converted`), or sorted for its first (`OverText::Ordered`, the
 /// smallest or largest of text).
 pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, over_text: OverText) -> String {
-    let what = match &members.kind {
-        MemberKind::Of(of) => format!("this list's members are {}", of.plural()),
-        MemberKind::Other(spelled) => format!("this list's members are {spelled}"),
-        // No conversion is offered: `Number.parse` and `Date.parse` refuse a
-        // JSON value, which has to be given a type before any function reads it.
-        MemberKind::Unknown => format!("this list's members are JSON values: each is {JSON_SHAPELESS}, so they must be given a type before a function can read them"),
-        MemberKind::Untyped => "the checker does not know what this list's members are".to_string(),
-        MemberKind::Nothing => return String::new(),
-    };
+    let Some(what) = said(members) else { return String::new() };
     // Text has no smallest or largest of its own: it is sorted, which a walk
     // read is too (no `map` is written).
     if let (MemberKind::Of(MemberType::Text), OverText::Ordered { descending }, Some(xs)) = (&members.kind, over_text, xs) {
@@ -345,6 +337,31 @@ pub fn explained(members: &Members, each: &[Conversion], xs: Option<&str>, over_
         Some(remedy) => format!("{what}: {remedy}"),
         None => what,
     }
+}
+
+/// What a message says the members are; `None` where none can be there.
+fn said(members: &Members) -> Option<String> {
+    Some(match &members.kind {
+        MemberKind::Of(of) => format!("this list's members are {}", of.plural()),
+        MemberKind::Other(spelled) => format!("this list's members are {spelled}"),
+        // No conversion is offered: `Number.parse` and `Date.parse` refuse a
+        // JSON value, which has to be given a type before any function reads it.
+        MemberKind::Unknown => format!("this list's members are JSON values: each is {JSON_SHAPELESS}, so they must be given a type before a function can read them"),
+        MemberKind::Untyped => "the checker does not know what this list's members are".to_string(),
+        MemberKind::Nothing => return None,
+    })
+}
+
+/// What a message says of members that interpolation writes out as they
+/// are (`"${x}"`: members the checker cannot type, or of several plain
+/// types), and the remedy that writes each so and hands the list to
+/// `conversion`'s call: `None` where no remedy can be written (`xs` unknown,
+/// or a walk read, which no `map` takes). The caller decides the members
+/// are each written out so (`typed_spelling::ValueKind::Joined`).
+pub fn each_written_out(members: &Members, conversion: &Conversion, xs: Option<&str>) -> Option<String> {
+    let what = said(members)?;
+    let xs = xs.filter(|_| !members.walk_read)?;
+    Some(format!("{what}: {}", remedy(std::slice::from_ref(conversion), xs)?))
 }
 
 /// The function that reads one value as `takes`, answering absent where it

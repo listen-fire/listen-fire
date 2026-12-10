@@ -105,6 +105,11 @@ impl Param {
     }
 }
 
+/// What a list written into text was joined by (a part of an interpolated
+/// text or a `Text.concat` argument, one tree), as a remedy's `Text.join`
+/// takes it: a comma, no space (movement-engine embed::text_part_list).
+pub const LIST_IN_TEXT_JOINED_BY: &str = "\",\"";
+
 /// What a parameter leaves to the typed rewrite (families::typed_spelling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Respelled {
@@ -336,7 +341,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("COLLECT", [p("collection", T::Any)], R::Derived, "the members as a list"),
     b!("LLM_AGG", [p("collection", T::Any), opt("instruction", T::Text)], R::Derived, "the members summarised by a model", effects: AI_ROW),
     b!("AI", [p("prompt", T::Text), opt("tier", T::Text)], R::Derived, "a model's answer to a prompt", effects: AI_ROW),
-    b!("CONCAT", [Param { respelled: Respelled::TextPart { joined_by: "\",\"" }, ..rest("parts", T::Text).known() }], R::Text, "the arguments joined into one text"),
+    b!("CONCAT", [Param { respelled: Respelled::TextPart { joined_by: LIST_IN_TEXT_JOINED_BY }, ..rest("parts", T::Text).known() }], R::Text, "the arguments joined into one text"),
     b!("KG_EXISTS", [p("query", T::Text), rest("params", T::Any)], R::Boolean, "RETIRED — whether a knowledge-graph query finds anything", effects: reads(&["the knowledge graph"])),
     b!("KG_VALUE", [p("query", T::Text), rest("params", T::Any)], R::Derived, "RETIRED — a value a knowledge-graph query reads", effects: reads(&["the knowledge graph"])),
     b!("EXTRACT_VALUE", [rest("values", T::Any)], R::Derived, "RETIRED — a scalar extracted by a model", effects: AI_ROW),

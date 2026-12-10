@@ -95,15 +95,22 @@ fn text_concat_takes_text() {
     assert_eq!(fixed("  s = Text.concat(\"Total: \", 2)", &d), "  s = Text.concat(\"Total: \", Number.toText(2))");
     assert_eq!(codes("  s = Text.concat(2, true)"), vec!["MOV_BUILTIN_ARG_TYPE", "MOV_BUILTIN_ARG_TYPE"]);
     assert!(!is_safe(&refused("  s = Text.concat(\"at \", @current_timestamp)")));
-    assert!(refused("  s = Text.concat(\"tags: \", ys)").fix.is_none());
+    // A list is the refusal of a list written into text
+    // (tests/text_part_list.rs).
+    let d = refused("  s = Text.concat(\"tags: \", ys)");
+    assert_eq!(d.code, "MOV_TEXT_PART_LIST");
+    assert!(is_safe(&d));
+    assert_eq!(fixed("  s = Text.concat(\"tags: \", ys)", &d), "  s = Text.concat(\"tags: \", Text.join(ys, \",\"))");
 }
 
 /// Review 3: `Text.concat` and interpolation lower to one tree, and only the
-/// call is narrowed. A list in interpolation is a later task's.
+/// call is narrowed: interpolation writes any one plain value. A list it
+/// refuses, as the call does (tests/text_part_list.rs).
 #[test]
 fn interpolation_still_writes_any_plain_value() {
     assert_eq!(errors("  n2 = 2\n  s = \"${n2} ${true} ${@current_date}\""), vec![]);
     assert_eq!(errors("  s = \"${n} ${flag} ${day} ${stamp}\""), vec![]);
+    assert_eq!(codes("  s = \"${n} ${ys}\""), vec!["MOV_TEXT_PART_LIST"]);
 }
 
 /// Each type an argument can be: its message, its fix and whether unasked,
@@ -168,14 +175,15 @@ fn a_concat_of_what_is_not_one_plain_value() {
     ] {
         assert_eq!(codes(body), vec![code], "{body}");
     }
-    for (body, message) in [
-        ("  s = Text.concat(\"tags: \", ys)", "Text.concat takes text in every argument, and argument 2 is a list: join it first — `Text.concat(\"tags: \", Text.join(ys, \",\"))`"),
-        ("  s = Text.concat(\"a\", xs)", "Text.concat takes text in every argument, and argument 2 is a list: join it first — `Text.concat(\"a\", Text.join(map(xs, (x) => Number.toText(x)), \",\"))`"),
-        ("  s = Text.concat(\"a\", ls)", "Text.concat takes text in every argument, and argument 2 is a list"),
-        ("  s = Text.concat(\"a\", n > 1 ? t : n)", "Text.concat takes text in every argument, and argument 2 is number | text"),
+    // A list is the refusal of a list written into text, the one an
+    // interpolated part draws (tests/text_part_list.rs).
+    for (body, code, message) in [
+        ("  s = Text.concat(\"a\", xs)", "MOV_TEXT_PART_LIST", "Text.concat takes text in every argument, and argument 2 is a list: join it first — `Text.join(map(xs, (x) => Number.toText(x)), \",\")`"),
+        ("  s = Text.concat(\"a\", ls)", "MOV_TEXT_PART_LIST", "Text.concat takes text in every argument, and argument 2 is a list; this list's members are number[]: write each as text first, then join them with `Text.join`"),
+        ("  s = Text.concat(\"a\", n > 1 ? t : n)", "MOV_BUILTIN_ARG_TYPE", "Text.concat takes text in every argument, and argument 2 is number | text"),
     ] {
         let d = refused(body);
-        assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message), "{body}");
+        assert_eq!((d.code.as_str(), d.message.as_str()), (code, message), "{body}");
         assert!(d.fix.is_none(), "{body}");
         printed_calls_check_clean(message, "");
     }
@@ -259,14 +267,16 @@ fn text_join_takes_a_list_of_text() {
     // Options: a closed type's members.
     let options = format!("{PRELUDE}type Thesis = <\"Consumer\" | \"Infra\">\nfunction go({P}) {{\n  s = Text.join(members(<Thesis>), \", \")\n  return 1\n}}\n");
     assert_eq!(told(&options), vec![]);
-    // Lists, a mixture: no fix.
-    for (body, message) in [
-        ("  s = Text.join(ls, \", \")", "Text.join takes a list of text, and this list's members are number[]: write each as text first, or build the text with interpolation"),
-        ("  s = Text.join([t, n], \" \")", "Text.join takes a list of text, and this list's members are number | text: write each as text first, or build the text with interpolation"),
+    // Lists, a mixture: no fix. A mixture of plain values is each written
+    // out by interpolation; a list interpolation refuses.
+    for (body, message, printed) in [
+        ("  s = Text.join(ls, \", \")", "Text.join takes a list of text, and this list's members are number[]: write each as text first", 0),
+        ("  s = Text.join([t, n], \" \")", "Text.join takes a list of text, and this list's members are number | text: convert them first; this writes text, numbers, booleans and dates as their text, and an absent member as empty text; it is not for records or lists — `Text.join(map([t, n], (x) => \"${x}\"), \" \")`", 1),
     ] {
         let d = refused(body);
         assert_eq!((d.code.as_str(), d.message.as_str()), ("MOV_BUILTIN_ARG_TYPE", message), "{body}");
         assert!(d.fix.is_none());
+        assert_eq!(printed_calls_check_clean(message, ""), printed, "{body}");
     }
     // What the join rule refuses already, once: JSON, records.
     assert_eq!(codes("  s = Text.join(j, \", \")"), vec!["MOV_JSON_OPAQUE"]);
@@ -354,7 +364,7 @@ fn the_rewrite_s_parameter_is_a_free_name() {
     assert_eq!(fixed(before, &d), "  s = Text.join(map(xs, (y) => Number.toText(y)))\n  x = 1");
     // The printed list remedy of a concat takes the free name too.
     let d = refused("  x = 1\n  s = Text.concat(\"a\", xs)");
-    assert!(d.message.ends_with("`Text.concat(\"a\", Text.join(map(xs, (y) => Number.toText(y)), \",\"))`"), "{}", d.message);
+    assert!(d.message.ends_with("`Text.join(map(xs, (y) => Number.toText(y)), \",\")`"), "{}", d.message);
     printed_calls_check_clean(&d.message, "  x = 1\n");
 }
 

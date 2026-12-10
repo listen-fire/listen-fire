@@ -92,10 +92,16 @@ pub fn replaced(source: &str, d: &Diagnostic) -> Vec<String> {
 /// substituted into a slot after `before`: each checks clean. The number
 /// printed. A message names a call it prints only where it checks clean.
 pub fn printed_calls_check_clean(message: &str, before: &str, value: &str) -> usize {
+    printed_calls_check_clean_in(message, before, value, &|body| told(&slot(body)))
+}
+
+/// `printed_calls_check_clean`, each body checked by `check` (a test's own
+/// program around it).
+pub fn printed_calls_check_clean_in(message: &str, before: &str, value: &str, check: &dyn Fn(&str) -> Vec<Diagnostic>) -> usize {
     let calls: Vec<String> = message.split('`').skip(1).step_by(2).filter(|c| c.contains('(') || c.contains('?')).map(|c| c.replace('…', value)).collect();
     for call in &calls {
         let body = format!("{before}  s = {call}");
-        let errors: Vec<Diagnostic> = told(&slot(&body)).into_iter().filter(|d| d.severity.is_none()).collect();
+        let errors: Vec<Diagnostic> = check(&body).into_iter().filter(|d| d.severity.is_none()).collect();
         assert_eq!(errors, vec![], "{message}\n{body}");
     }
     calls.len()
