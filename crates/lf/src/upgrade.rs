@@ -1441,8 +1441,8 @@ mod tests {
         for (body, written) in [
             ("  v = monster-[:Lair]->.Title == \"x\"", "  v = List.includes(monster-[:Lair]->.Title, \"x\")"),
             ("  v = \"x\" != monster-[:Lair]->.Title", "  v = !List.includes(monster-[:Lair]->.Title, \"x\")"),
-            ("  v = only(game-[m:Monsters WHERE m.Tags == \"x\"]->)", "  v = only(game-[m:Monsters WHERE \"x\" IN m.Tags]->)"),
-            ("  v = only(game-[m:Monsters WHERE m.Tags != \"é\"]->)", "  v = only(game-[m:Monsters WHERE NOT (\"é\" IN m.Tags)]->)"),
+            ("  v = only(game-[m:Monsters WHERE m.Tags == \"x\"]->)", "  v = only(game-[m:Monsters WHERE List.includes(m.Tags, \"x\")]->)"),
+            ("  v = only(game-[m:Monsters WHERE m.Tags != \"é\"]->)", "  v = only(game-[m:Monsters WHERE NOT List.includes(m.Tags, \"é\")]->)"),
         ] {
             let source = lairs(body);
             let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
@@ -1454,6 +1454,70 @@ mod tests {
             assert!(upgraded.remaining.is_empty(), "{body}: {:?}", upgraded.remaining);
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{body}");
         }
+    }
+
+    /// 0.17 retires `CONTAINS`, and a value `IN` a list field, inside walk
+    /// brackets as outside them. Each rewrite lowers to the tree the old
+    /// spelling did, so a plain `upgrade` applies it, the operands copied as
+    /// written; the result checks clean and the pin moves.
+    #[test]
+    fn membership_inside_walk_brackets_is_respelled_unasked() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let walk = |where_: &str| format!("  v = only(game-[m:Monsters WHERE {where_}]->)");
+        for (old, new) in [
+            ("m.Tags CONTAINS \"u\"", "List.includes(m.Tags, \"u\")"),
+            ("m.Name CONTAINS \"s\"", "Text.includes(m.Name, \"s\")"),
+            ("\"u\" IN m.Tags", "List.includes(m.Tags, \"u\")"),
+            ("NOT (\"u\" IN m.Tags)", "NOT (List.includes(m.Tags, \"u\"))"),
+            ("( m.Tags )  CONTAINS  Text.lower( monster.Name )", "List.includes(( m.Tags ), Text.lower( monster.Name ))"),
+            ("Text.lower( monster.Name ) IN m.Tags", "List.includes(m.Tags, Text.lower( monster.Name ))"),
+        ] {
+            let source = lairs(&walk(old));
+            let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, lairs(&walk(new)), "{old}");
+            assert!(upgraded.remaining.is_empty(), "{old}: {:?}", upgraded.remaining);
+            assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", upgraded.source);
+            assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{old}");
+        }
+    }
+
+    /// One file holding every retired membership spelling and a 0.16 list
+    /// compared with one value: plain `upgrade` respells the first and holds
+    /// the comparison and the pin; `--all` writes the membership test too.
+    #[test]
+    fn a_file_mixing_the_membership_spellings_upgrades_in_two_steps() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let body = |a: &str, b: &str, c: &str, d: &str| {
+            format!("  a = only(game-[m:Monsters WHERE {a}]->)\n  b = only(game-[m:Monsters WHERE {b} AND m.Name == \"x\"]->)\n  c = only(game-[m:Monsters WHERE {c}]->)\n  d = only(game-[m:Monsters WHERE {d}]->)")
+        };
+        let source = lairs(&body("m.Tags CONTAINS \"u\"", "m.Name CONTAINS \"s\"", "\"u\" IN m.Tags", "m.Tags == \"Lead\""));
+        let plain = upgrade_source(&source, &catalog, false, "0.16.5");
+        assert_eq!(plain.source, lairs(&body("List.includes(m.Tags, \"u\")", "Text.includes(m.Name, \"s\")", "List.includes(m.Tags, \"u\")", "m.Tags == \"Lead\"")));
+        assert_eq!(plain.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"]);
+        assert!(matches!(pin_step("engine: 0.15.0\n", plain.remaining.len(), plain.notes.len()).unwrap(), PinStep::Held { remaining: 1, .. }));
+        let all = upgrade_source(&source, &catalog, true, "0.16.5");
+        assert_eq!(all.source, lairs(&body("List.includes(m.Tags, \"u\")", "Text.includes(m.Name, \"s\")", "List.includes(m.Tags, \"u\")", "List.includes(m.Tags, \"Lead\")")));
+        assert!(all.remaining.is_empty(), "{:?}", all.remaining);
+        assert!(check_text(&all.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", all.source);
+        assert!(matches!(pin_step("engine: 0.15.0\n", all.remaining.len(), all.notes.len()).unwrap(), PinStep::Set(_)));
+    }
+
+    /// `IN` written over `DateTime.toIso(…)` against a list of dates and
+    /// times: two faults (the retired `IN`, the text compared with dates and
+    /// times), whose edits overlap. Plain `upgrade` respells the `IN`; `--all`
+    /// settles both over its passes into one membership test of the value
+    /// itself.
+    #[test]
+    fn in_over_a_date_written_as_text_settles_over_passes() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let source = "import { world } from adapters\ngame = connect world\nfunction go(t: <datetime>, xs: <datetime[]>) {\n  v = DateTime.toIso(t) IN xs\n  return 1\n}\n";
+        let plain = upgrade_source(source, &catalog, false, "0.16.5");
+        assert_eq!(plain.source, source.replace("DateTime.toIso(t) IN xs", "List.includes(xs, DateTime.toIso(t))"));
+        assert_eq!(plain.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_COMPARE_TYPE_MISMATCH"]);
+        let all = upgrade_source(source, &catalog, true, "0.16.5");
+        assert_eq!(all.source, source.replace("DateTime.toIso(t) IN xs", "List.includes(xs, t)"));
+        assert!(all.remaining.is_empty(), "{:?}", all.remaining);
+        assert!(check_text(&all.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", all.source);
     }
 
     /// A walk read compared with a value of another type has no fix: it
