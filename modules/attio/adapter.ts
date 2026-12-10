@@ -2604,8 +2604,9 @@ export class AttioAdapter extends BaseAdapter {
     // purpose: a pushed filter must never UNDER-fetch (the engine satisfies the
     // predicate over what comes back, but can't recover records the API never
     // returned). So we push only top-level AND-ed `field == value` conjuncts
-    // whose field resolves to a real attribute slug; everything else (ranges,
-    // IN, OR, WITHIN, impure) stays in the residual for the engine to satisfy.
+    // (and ORs of them) whose field resolves to a real attribute slug;
+    // everything else (ranges, NOT, WITHIN, impure) stays in the residual for
+    // the engine to satisfy.
     const records = await this.pushdownEqualityFilter(expr, input.entityType);
     if (records !== undefined) {
       return { native: { kind: 'records', filter: records.filter }, residual: records.residual };
@@ -2634,6 +2635,7 @@ export class AttioAdapter extends BaseAdapter {
     const { attrBySlug, slugForField } = await this.attrTypesForObject(entityType);
 
     const entries: { propTypeId: string; value: unknown; fuzzy: boolean }[] = [];
+    const eitherFilters: Record<string, unknown>[] = [];
     const residualConjuncts: Expression[] = [];
     for (const c of conjuncts) {
       // Resolve the WHERE field (written as a slug OR a display name) to its
@@ -2644,13 +2646,22 @@ export class AttioAdapter extends BaseAdapter {
       const pushable = pushableEquality(c, slugForField, attrBySlug);
       if (pushable !== undefined) {
         entries.push({ propTypeId: pushable.slug, value: pushable.value, fuzzy: false });
-      } else {
-        residualConjuncts.push(c);
+        continue;
       }
+      // An OR whose every branch pushes is Attio's `$or` of those branches,
+      // as `resolveEntity` asks; one branch Attio cannot answer leaves the
+      // whole OR to the engine.
+      const branches = c.type === 'logical' && c.op === 'or' ? c.operands.map((operand) => pushableEquality(operand, slugForField, attrBySlug)) : [];
+      if (branches.length > 0 && branches.every((branch) => branch !== undefined)) {
+        eitherFilters.push({ $or: branches.map((branch) => buildAttioBranchFilter([{ propTypeId: branch.slug, value: branch.value, fuzzy: false }], attrBySlug, [])) });
+        continue;
+      }
+      residualConjuncts.push(c);
     }
-    if (entries.length === 0) return undefined;
+    const pieces = [...(entries.length > 0 ? [buildAttioBranchFilter(entries, attrBySlug, [])] : []), ...eitherFilters];
+    if (pieces.length === 0) return undefined;
 
-    const filter = buildAttioBranchFilter(entries, attrBySlug, []);
+    const filter = pieces.length === 1 ? pieces[0] : { $and: pieces };
     const residual: Expression | null =
       residualConjuncts.length === 0
         ? null

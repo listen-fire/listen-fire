@@ -2767,4 +2767,96 @@ describe('AttioAdapter.translateFilter — membership of a multiselect keeps the
     expect(result.native).toEqual({ kind: 'all' });
     expect(result.residual).toEqual(expression);
   });
+
+  // What reaches a program is what Attio answers for the pushed filter, then
+  // what the engine keeps of it by the residual. These rows play both: a
+  // small Attio (`$eq` on a multiselect holds the option; `$or`, `$and`) and
+  // the engine's own test of the WHERE over what came back.
+  const companies = [
+    { id: 'lead', categories: ['Lead'] },
+    { id: 'customer', categories: ['Customer'] },
+    { id: 'both', categories: ['Lead', 'Partner'] },
+    { id: 'partner', categories: ['Partner'] },
+    { id: 'none', categories: [] as string[] },
+  ];
+  type Company = (typeof companies)[number];
+  const attioHolds = (company: Company, filter: unknown): boolean => {
+    if (filter === null || typeof filter !== 'object') return true;
+    return Object.entries(filter as Record<string, unknown>).every(([key, value]) => {
+      if (key === '$or') return (value as unknown[]).some((branch) => attioHolds(company, branch));
+      if (key === '$and') return (value as unknown[]).every((branch) => attioHolds(company, branch));
+      if (key === 'categories') return company.categories.includes((value as { $eq: string }).$eq);
+      throw new Error(`this small Attio cannot answer ${key}`);
+    });
+  };
+  const answered = (native: unknown): Company[] => {
+    const pushed = native as { kind: string; filter?: unknown };
+    return pushed.kind === 'all' ? companies : companies.filter((c) => attioHolds(c, pushed.filter));
+  };
+  const ids = (rows: Company[]) => rows.map((c) => c.id);
+
+  it('leaves `NOT List.includes(c.Categories, "Lead")` to the engine, which keeps every company without Lead', async () => {
+    const expression = { type: 'not', expression: { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') } };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
+    const kept = answered(result.native).filter((c) => !c.categories.includes('Lead'));
+    expect(ids(kept)).toEqual(['customer', 'partner', 'none']);
+  });
+
+  it('pushes an OR of two memberships as Attio\'s $or, so Attio answers exactly the companies holding either', async () => {
+    const either = {
+      type: 'logical',
+      op: 'or',
+      operands: [
+        { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') },
+        { type: 'compare', op: 'in', left: text('Customer'), right: field('Categories') },
+      ],
+    };
+    const result = await translate(either);
+    expect(result.native).toEqual({ kind: 'records', filter: { $or: [{ categories: { $eq: 'Lead' } }, { categories: { $eq: 'Customer' } }] } });
+    expect(result.residual).toBeNull();
+    expect(ids(answered(result.native))).toEqual(['lead', 'customer', 'both']);
+  });
+
+  it('pushes an OR of memberships beside another membership as Attio\'s $and, and keeps what it cannot push', async () => {
+    const gt = { type: 'compare', op: 'gt', left: field('Stage'), right: text(5) };
+    const expression = {
+      type: 'logical',
+      op: 'and',
+      operands: [
+        { type: 'compare', op: 'contains', left: field('Categories'), right: text('Partner') },
+        {
+          type: 'logical',
+          op: 'or',
+          operands: [
+            { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') },
+            { type: 'compare', op: 'contains', left: field('Categories'), right: text('Customer') },
+          ],
+        },
+        gt,
+      ],
+    };
+    const result = await translate(expression);
+    expect(result.native).toEqual({
+      kind: 'records',
+      filter: { $and: [{ categories: { $eq: 'Partner' } }, { $or: [{ categories: { $eq: 'Lead' } }, { categories: { $eq: 'Customer' } }] }] },
+    });
+    expect(result.residual).toEqual(gt);
+    expect(ids(answered(result.native))).toEqual(['both']);
+  });
+
+  it('leaves an OR with a branch Attio cannot answer to the engine whole', async () => {
+    const expression = {
+      type: 'logical',
+      op: 'or',
+      operands: [
+        { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') },
+        { type: 'compare', op: 'gt', left: field('Stage'), right: text(5) },
+      ],
+    };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
+  });
 });
