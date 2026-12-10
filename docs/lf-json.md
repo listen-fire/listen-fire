@@ -177,6 +177,21 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 - `connectNeeds` are the flags that `connect --yes` can't choose a default for.
 - `protocolMinor` is the minor version of adapter protocol 2 that the module needs its host to speak. It is `null` for a slot module.
 
+## `listen-fire modules publish <module folder> --json`
+
+```json
+{ "module": "@lf/airtable", "version": "0.14.0", "address": "ghcr.io/listen-fire/modules/airtable",
+  "checksum": "sha256:…", "size": 1830512, "reaches": ["api.airtable.com"],
+  "protocol": 2, "protocolMinor": 6, "published": true }
+```
+
+- `address` is where the module goes. `checksum` is the sha256 of the module file, and `size` is its length in bytes.
+- `reaches` lists the hosts the module may send requests to.
+- `protocol` and `protocolMinor` are the adapter protocol the module states when it starts.
+- `published` is `false` with `--dry-run`, which sends nothing.
+- It exits 0 when it published the module, or found nothing to refuse with `--dry-run`.
+- It exits 1 when it refused the module or the registry refused it. It prints `{ "error", "code" }`: the message, and its code apart from it, such as `PUBLISH_VERSION_EXISTS` when the registry already has the version. Without `--json` the same message ends with the code in brackets.
+
 ## `listen-fire modules test <module folder> --json`
 
 This runs the module test kit and prints its report, the same document it writes to `kit-report.json` in the module's folder. It exits with one of three codes:

@@ -156,6 +156,7 @@ mod publish_cmd {
         pub folder: &'a std::path::Path,
         pub to: Option<&'a str>,
         pub dry_run: bool,
+        pub json: bool,
         pub out: &'a mut dyn std::io::Write,
     }
 

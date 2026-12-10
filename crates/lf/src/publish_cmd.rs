@@ -529,6 +529,8 @@ pub struct Publishing<'a> {
     pub folder: &'a Path,
     pub to: Option<&'a str>,
     pub dry_run: bool,
+    /// One JSON document on `out` in place of the lines, a refusal included.
+    pub json: bool,
     pub out: &'a mut dyn Write,
 }
 
@@ -536,10 +538,16 @@ fn line(out: &mut dyn Write, text: &str) -> Result<(), String> {
     writeln!(out, "{text}").map_err(|e| e.to_string())
 }
 
-/// Everything that can refuse the module is done before the first request, so nothing is sent for a
-/// module that will be refused; the token is read only once there is something to send.
-pub async fn publish(publishing: Publishing<'_>) -> Result<i32, String> {
-    let Publishing { folder, to, dry_run, out } = publishing;
+/// A module nothing refused before the first request: what is sent, and where.
+struct Ready {
+    module: ModuleFolder,
+    at: Address,
+    wasm: Vec<u8>,
+    stated: Stated,
+    built: BuiltEntry,
+}
+
+async fn ready(folder: &Path, to: Option<&str>) -> Result<Ready, Refusal> {
     let module = read_module_folder(folder)?;
     let base = registry_base();
     let at = destination(Destination { name: &module.name, folder, to, base: base.as_deref() })?;
@@ -554,50 +562,103 @@ pub async fn publish(publishing: Publishing<'_>) -> Result<i32, String> {
     name_agrees(&module, &stated)?;
     let manifest = manifest_text(ManifestParts { module: &module, stated: &stated })?;
     let built = build_entry(EntryParts { manifest_text: &manifest, wasm: &wasm, source_url: module.source_url.as_deref() });
-    let version = module.version.to_string();
-    let name = &module.name;
-    let reaches = match module.reaches.as_slice() {
-        [] => "It may send requests to no host of its own.".to_string(),
-        hosts => format!("It may send requests to: {}", hosts.join(", ")),
+    Ok(Ready { module, at, wasm, stated, built })
+}
+
+impl Ready {
+    fn size(&self) -> u64 {
+        u64::try_from(self.wasm.len()).unwrap_or(u64::MAX)
+    }
+
+    /// What will be sent, before anything is.
+    fn preview(&self, out: &mut dyn Write) -> Result<(), String> {
+        let reaches = match self.module.reaches.as_slice() {
+            [] => "It may send requests to no host of its own.".to_string(),
+            hosts => format!("It may send requests to: {}", hosts.join(", ")),
+        };
+        line(out, &format!("{} {}, to {}", self.module.name, self.module.version, self.at))?;
+        line(out, &format!("It runs inside listen-fire as a WebAssembly module. It needs adapter protocol {}.{}.", self.stated.protocol, self.stated.protocol_minor))?;
+        line(out, &reaches)?;
+        line(out, &format!("Its file is {} MB, checksum sha256:{}.", megabytes(self.size()), short(&self.built.checksum)))
+    }
+
+    async fn send(&self, folder: &Path) -> Result<(), Refusal> {
+        let at = &self.at;
+        let version = self.module.version.to_string();
+        let variable = token_variable(&at.registry);
+        if std::env::var(&variable).map_or(true, |token| token.is_empty()) {
+            return Err(refusal("PUBLISH_NO_TOKEN", format!("{variable} is not set. Publishing to {} needs a token that can write there, in {variable}.", at.registry)));
+        }
+        let exists = || {
+            refusal(
+                "PUBLISH_VERSION_EXISTS",
+                format!("{at} already has {version}. Publish does not replace a version it finds there. Raise the version in {}/package.json and publish again.", in_folder(folder)),
+            )
+        };
+        let mut client = Client::new();
+        // Asked again before the tag is put; this early answer only spares the uploads for a version already there.
+        if client.has_tag(Reference { at, reference: &version }).await? {
+            return Err(exists());
+        }
+        // The tag is put last: until it is, the registry has no version a reader could find half made.
+        client.upload(Blob { at, digest: &self.built.config_digest, bytes: &self.built.config }).await?;
+        client.upload(Blob { at, digest: &self.built.checksum, bytes: &self.wasm }).await?;
+        match client.put_new_manifest(Tagged { at, tag: &version, image_manifest: &self.built.image_manifest }).await? {
+            ManifestPut::Put => Ok(()),
+            ManifestPut::VersionExists => Err(exists()),
+        }
+    }
+
+    fn tell_published(&self, out: &mut dyn Write) -> Result<(), String> {
+        let (name, version, at) = (&self.module.name, &self.module.version, &self.at);
+        line(out, &format!("published {name} {version} to {at}"))?;
+        line(out, &format!("checksum {}", self.built.checksum))?;
+        let next = if name.starts_with("@lf/") { name.clone() } else { at.to_string() };
+        line(out, &format!("next: listen-fire add {next}@{version}"))
+    }
+
+    fn to_json(&self, published: bool) -> Js {
+        Js::Obj(crate::obj! {
+            "module" => Js::str(&self.module.name),
+            "version" => Js::str(self.module.version.to_string()),
+            "address" => Js::str(self.at.to_string()),
+            "checksum" => Js::str(&self.built.checksum),
+            "size" => Js::Num(self.size().into()),
+            "reaches" => Js::strings(&self.module.reaches),
+            "protocol" => Js::Num(self.stated.protocol.into()),
+            "protocolMinor" => Js::Num(self.stated.protocol_minor.into()),
+            "published" => Js::Bool(published),
+        })
+    }
+}
+
+/// A refusal as `--json` gives it: the message, and its code apart from it.
+fn refusal_json(refused: &Refusal) -> Js {
+    Js::Obj(crate::obj! { "error" => Js::str(&refused.message), "code" => Js::str(refused.code) })
+}
+
+/// Everything that can refuse the module is done before the first request, so nothing is sent for a
+/// module that will be refused; the token is read only once there is something to send.
+pub async fn publish(publishing: Publishing<'_>) -> Result<i32, String> {
+    let Publishing { folder, to, dry_run, json, mut out } = publishing;
+    let refused = |mut out: &mut dyn Write, refused: Refusal| if json { crate::lfjson::emit(&mut out, &refusal_json(&refused), 1) } else { Err(refused.into()) };
+    let ready = match ready(folder, to).await {
+        Ok(ready) => ready,
+        Err(refusal) => return refused(out, refusal),
     };
-    line(out, &format!("{name} {version}, to {at}"))?;
-    line(out, &format!("It runs inside listen-fire as a WebAssembly module. It needs adapter protocol {}.{}.", stated.protocol, stated.protocol_minor))?;
-    line(out, &reaches)?;
-    line(out, &format!("Its file is {} MB, checksum sha256:{}.", megabytes(u64::try_from(wasm.len()).unwrap_or(u64::MAX)), short(&built.checksum)))?;
+    if !json {
+        ready.preview(out)?;
+    }
     if dry_run {
-        line(out, "Nothing was published (--dry-run).")?;
-        return Ok(0);
+        return if json { crate::lfjson::emit(&mut out, &ready.to_json(false), 0) } else { line(out, "Nothing was published (--dry-run).").map(|()| 0) };
     }
-    let variable = token_variable(&at.registry);
-    if std::env::var(&variable).map_or(true, |token| token.is_empty()) {
-        return Err(refusal(
-            "PUBLISH_NO_TOKEN",
-            format!("{variable} is not set. Publishing to {} needs a token that can write there, in {variable}.", at.registry),
-        )
-        .into());
+    if let Err(refusal) = ready.send(folder).await {
+        return refused(out, refusal);
     }
-    let exists = || {
-        refusal(
-            "PUBLISH_VERSION_EXISTS",
-            format!("{at} already has {version}. Publish does not replace a version it finds there. Raise the version in {}/package.json and publish again.", in_folder(folder)),
-        )
-    };
-    let mut client = Client::new();
-    // Asked again before the tag is put; this early answer only spares the uploads for a version already there.
-    if client.has_tag(Reference { at: &at, reference: &version }).await? {
-        return Err(exists().into());
+    if json {
+        return crate::lfjson::emit(&mut out, &ready.to_json(true), 0);
     }
-    // The tag is put last: until it is, the registry has no version a reader could find half made.
-    client.upload(Blob { at: &at, digest: &built.config_digest, bytes: &built.config }).await?;
-    client.upload(Blob { at: &at, digest: &built.checksum, bytes: &wasm }).await?;
-    match client.put_new_manifest(Tagged { at: &at, tag: &version, image_manifest: &built.image_manifest }).await? {
-        ManifestPut::Put => {}
-        ManifestPut::VersionExists => return Err(exists().into()),
-    }
-    line(out, &format!("published {name} {version} to {at}"))?;
-    line(out, &format!("checksum {}", built.checksum))?;
-    let next = if name.starts_with("@lf/") { name.clone() } else { at.to_string() };
-    line(out, &format!("next: listen-fire add {next}@{version}"))?;
+    ready.tell_published(out)?;
     Ok(0)
 }
 
@@ -1082,5 +1143,79 @@ mod tests {
         assert_eq!(megabytes(50_000), "0.1");
         assert_eq!(megabytes(49_999), "0.0");
         assert_eq!(megabytes(u64::MAX), "18446744073709.6");
+    }
+
+    /// `modules publish <folder> --json`, its exit code and the one document it printed.
+    fn published_json(folder: &Path, to: Option<&str>, dry_run: bool) -> (i32, Js) {
+        let mut out = Vec::new();
+        let code = block_on(publish(Publishing { folder, to, dry_run, json: true, out: &mut out })).unwrap_or_else(|e| panic!("not answered in JSON: {e}"));
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        (code, Js::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{e}: {text}")))
+    }
+
+    #[test]
+    fn a_dry_run_with_json_is_one_object_that_says_nothing_was_published() {
+        let (module, bytes) = pipedrive();
+        let (code, doc) = published_json(&module.folder, None, true);
+        assert_eq!(code, 0);
+        let at = lf_address("@lf/pipedrive", registry_base().as_deref()).unwrap().to_string();
+        let minor = doc.get("protocolMinor").and_then(|m| match m { Js::Num(n) => n.as_u64(), _ => None }).expect("a protocolMinor");
+        let expected = Js::Obj(crate::obj! {
+            "module" => Js::str("@lf/pipedrive"),
+            "version" => Js::str(module.version.to_string()),
+            "address" => Js::str(at),
+            "checksum" => Js::str(sha256_of(&bytes)),
+            "size" => Js::Num(bytes.len().into()),
+            "reaches" => Js::strings(["api.pipedrive.com"]),
+            "protocol" => Js::Num(2.into()),
+            "protocolMinor" => Js::Num(minor.into()),
+            "published" => Js::Bool(false),
+        });
+        assert_eq!(doc.to_json(), expected.to_json());
+    }
+
+    #[test]
+    fn each_refusal_with_json_is_one_object_with_the_error_and_its_code() {
+        let (_, wasm) = pipedrive();
+        let full = r#""name":"@lf/airtable","component":"dist/m.wasm""#;
+        let package = |version: &str, lf: &str| format!(r#"{{"version":"{version}","lf":{{{lf}}}}}"#);
+        let built = |name: &str| {
+            let dir = made(Made { package: Some(&package("0.14.0", &format!(r#""name":"{name}","component":"dist/m.wasm""#))), file: None });
+            std::fs::write(dir.join("dist/m.wasm"), &wasm).unwrap();
+            dir
+        };
+        let too_large = most_component_bytes() + 1;
+        // (the folder, --to, --dry-run, the code)
+        let cases: Vec<(Folder, Option<&str>, bool, &str)> = vec![
+            (made(Made { package: None, file: None }), None, true, "PUBLISH_FOLDER_UNREADABLE"),
+            (made(Made { package: Some(&package("0.14.0", r#""component":"dist/m.wasm""#)), file: Some(8) }), None, true, "PUBLISH_NO_NAME"),
+            (made(Made { package: Some(&package("0.14.0", r#""name":"Airtable","component":"dist/m.wasm""#)), file: Some(8) }), None, true, "MODULE_NAME_INVALID"),
+            (made(Made { package: Some(&package("0.14", full)), file: Some(8) }), None, true, "PUBLISH_VERSION_INVALID"),
+            (made(Made { package: Some(&package("0.14.0", r#""name":"@lf/airtable""#)), file: None }), None, true, "PUBLISH_NOT_A_COMPONENT"),
+            (made(Made { package: Some(&package("0.14.0", full)), file: None }), None, true, "PUBLISH_NOT_BUILT"),
+            (made(Made { package: Some(&package("0.14.0", full)), file: Some(too_large) }), None, true, "PUBLISH_TOO_LARGE"),
+            (made(Made { package: Some(&package("0.14.0", &format!(r#"{full},"reaches":"api.airtable.com""#))), file: Some(8) }), None, true, "PUBLISH_MANIFEST_INVALID"),
+            (made(Made { package: Some(r#"{"version":"0.14.0","repository":"https://me:secret@github.com/x","lf":{"name":"@lf/airtable","component":"dist/m.wasm"}}"#), file: Some(8) }), None, true, "PUBLISH_REPOSITORY_INVALID"),
+            (made(Made { package: Some(&package("0.14.0", full)), file: Some(8) }), Some("ghcr.io/acme/airtable"), true, "MODULE_NAME_RESERVED"),
+            (made(Made { package: Some(&package("0.14.0", full)), file: Some(8) }), Some("not an address"), true, "REGISTRY_ADDRESS_INVALID"),
+            (made(Made { package: Some(&package("0.14.0", r#""name":"@acme/crm","component":"dist/m.wasm""#)), file: Some(8) }), None, true, "PUBLISH_ADDRESS_NEEDED"),
+            (made(Made { package: Some(&package("0.14.0", r#""name":"@acme/crm","component":"dist/m.wasm""#)), file: Some(8) }), Some("127.0.0.1:9/acme/crm"), true, "PUBLISH_COMPONENT_REFUSED"),
+            (built("@acme/pipedrive2"), Some("127.0.0.1:9/acme/pipedrive2"), true, "PUBLISH_NAME_DISAGREES"),
+            (built("@acme/pipedrive"), Some("127.0.0.1:9/acme/pipedrive"), false, "PUBLISH_NO_TOKEN"),
+        ];
+        assert!(std::env::var("LF_REGISTRY_TOKEN_127_0_0_1___9").is_err(), "a token for 127.0.0.1:9 is set");
+        for (folder, to, dry_run, code) in &cases {
+            let (exit, doc) = published_json(folder, *to, *dry_run);
+            assert_eq!(exit, 1, "{code}");
+            assert_eq!(doc.get("code").and_then(Js::as_str), Some(*code), "{}", doc.to_json());
+            let Js::Obj(members) = &doc else { panic!("not an object: {}", doc.to_json()) };
+            assert_eq!(members.keys().map(String::as_str).collect::<Vec<_>>(), vec!["error", "code"], "{}", doc.to_json());
+            let error = doc.get("error").and_then(Js::as_str).unwrap_or_default();
+            assert!(!error.is_empty() && !error.ends_with(&format!("({code})")), "{error}");
+            if let Err(refused) = read_module_folder(folder) {
+                assert_eq!(error, refused.message);
+            }
+        }
     }
 }

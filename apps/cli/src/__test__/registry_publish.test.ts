@@ -178,6 +178,26 @@ test('publish sends the module and add reads it back', async () => {
   assert.deepEqual(readFileSync(join(dir, 'lf-modules/@lf/pipedrive/module.wasm')), readFileSync(join(folder, 'dist/pipedrive.wasm')));
 });
 
+test('publish --json answers in one object: a dry run, a publish, and the same version again', async () => {
+  const { fake, address, env } = await fresh();
+  const folder = pipedrive();
+  const entry = { module: '@lf/pipedrive', version: '0.14.0', address: `${address}/listen-fire/modules/pipedrive`, checksum, size, reaches: ['api.pipedrive.com'], protocol: 2, protocolMinor: STATED };
+  const dry = await publish([folder, '--dry-run', '--json'], env);
+  assert.equal(dry.code, 0, dry.out);
+  assert.deepEqual(JSON.parse(dry.out), { ...entry, published: false });
+  assert.deepEqual(kinds(fake, 0), []);
+  const done = await publish([folder, '--json'], env);
+  assert.equal(done.code, 0, done.out);
+  assert.deepEqual(JSON.parse(done.out), { ...entry, published: true });
+  assert.deepEqual(await tags(fake), ['0.14.0']);
+  const again = await publish([folder, '--json'], env);
+  assert.equal(again.code, 1, again.out);
+  assert.deepEqual(JSON.parse(again.out), {
+    error: `${address}/listen-fire/modules/pipedrive already has 0.14.0. Publish does not replace a version it finds there. Raise the version in ${folder}/package.json and publish again.`,
+    code: 'PUBLISH_VERSION_EXISTS',
+  });
+});
+
 test('publish refuses a version the registry already has, and sends nothing', async () => {
   const { fake, address, env } = await fresh();
   const folder = pipedrive();
@@ -378,13 +398,12 @@ test('a blob check answered with a redirect is uploaded, the redirect is not fol
   assert.deepEqual(readFileSync(join(dir, 'lf-modules/@lf/pipedrive/module.wasm')), readFileSync(WASM));
 });
 
-test('--json and wrong arguments', async () => {
+test('wrong arguments print the usage', async () => {
   const { env } = await fresh();
   const folder = pipedrive();
-  assert.ok((await publish([folder, '--json'], env)).out.includes('listen-fire modules publish has no --json form yet. Leave out --json.'));
   for (const args of [[], [folder, folder]]) {
     const usage = await publish(args, env);
     assert.equal(usage.code, 2);
-    assert.ok(usage.out.includes('usage: listen-fire modules publish <module folder> [--to <registry address>] [--dry-run]'), usage.out);
+    assert.ok(usage.out.includes('usage: listen-fire modules publish <module folder> [--to <registry address>] [--dry-run] [--json]'), usage.out);
   }
 });
