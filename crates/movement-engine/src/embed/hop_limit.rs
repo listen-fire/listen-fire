@@ -63,23 +63,41 @@ struct Store {
     logs: Vec<String>,
 }
 
-/// Whether record `n` passes the tests of `where_` this module applies: an
-/// AND of comparisons of `A` with a number or `B` with a text.
+/// Whether record `n` passes the tests of `where_` this module applies, as
+/// a module does: the top level `AND` conjuncts that compare `A` with a
+/// number or `B` with a text by an operator it applies, and an `OR` of `==`
+/// tests of one field. It ignores any other shape (a `NOT`, an `OR` across
+/// fields, arithmetic): those let every record through.
 fn holds(where_: &Json, n: u32, applies: Option<&[(&str, &str)]>) -> bool {
-    if where_["type"] == "logical" {
-        assert_eq!(where_["op"], "and", "a WHERE this module cannot read: {where_}");
-        return where_["operands"].as_array().unwrap().iter().all(|o| holds(o, n, applies));
-    }
-    assert_eq!(where_["type"], "compare", "a WHERE this module cannot read: {where_}");
-    let (field, op) = (where_["left"]["propertyTypeId"].as_str().unwrap(), where_["op"].as_str().unwrap());
-    if applies.is_some_and(|tests| !tests.contains(&(field, op))) {
-        return true;
-    }
-    let value = &where_["right"]["value"];
-    match (field, op) {
-        ("A", "gte") => f64::from(n) >= value.as_f64().unwrap(),
-        ("B", "eq") => b_of(n) == value.as_str().unwrap(),
-        other => panic!("a test this module cannot read: {other:?}"),
+    let tests = |field: &str, op: &str| match applies {
+        Some(tests) => tests.contains(&(field, op)),
+        None => true,
+    };
+    let test = |compare: &Json| -> Option<bool> {
+        let (field, op) = (compare["left"]["propertyTypeId"].as_str()?, compare["op"].as_str()?);
+        if compare["type"] != "compare" || !tests(field, op) {
+            return None;
+        }
+        let value = &compare["right"]["value"];
+        Some(match (field, op) {
+            ("A", "gte") => f64::from(n) >= value.as_f64().unwrap(),
+            ("A", "eq") => f64::from(n) == value.as_f64().unwrap(),
+            ("B", "eq") => b_of(n) == value.as_str().unwrap(),
+            other => panic!("a test this module cannot read: {other:?}"),
+        })
+    };
+    match where_["type"].as_str() {
+        Some("logical") if where_["op"] == "and" => where_["operands"].as_array().unwrap().iter().all(|o| holds(o, n, applies)),
+        Some("logical") => {
+            let branches: Vec<&Json> = where_["operands"].as_array().unwrap().iter().collect();
+            let field = branches[0]["left"]["propertyTypeId"].as_str();
+            let one_field_by_eq = field.is_some() && branches.iter().all(|b| b["type"] == "compare" && b["op"] == "eq" && b["left"]["propertyTypeId"].as_str() == field);
+            if !one_field_by_eq {
+                return true;
+            }
+            branches.iter().map(|b| test(b)).collect::<Option<Vec<bool>>>().is_none_or(|each| each.contains(&true))
+        }
+        _ => test(where_).unwrap_or(true),
     }
 }
 
@@ -284,4 +302,49 @@ fn the_limit_goes_where_the_gate_finds_the_whole_where_applied() {
         assert_eq!(store.sent[0]["limit"], limit, "{edge} {landing}");
         assert_eq!(store.logs, vec!["r6", "r7", "r8"], "{edge} {landing}");
     }
+}
+
+/// A native source that applies `A` by `==` and `>=`, and `B` by `==`.
+fn declaring_a_and_b() -> (Catalog, Store) {
+    let catalog = catalog(
+        r#", "capability": { "filter": "native", "order": "native", "supportsLimit": true }"#,
+        r#", "propertyCapabilities": { "A": { "filterOperators": ["eq", "gte"], "orderable": true }, "B": { "filterOperators": ["eq"] } }"#,
+    );
+    (catalog, Store { applies: Some(&[("A", "eq"), ("A", "gte"), ("B", "eq")]), ..Store::default() })
+}
+
+/// What a module is sent for `where_` over ten records ordered by `A`, with
+/// a limit of three: the WHERE and the order go, and the limit only where
+/// the source applies the whole WHERE. Returns the limit sent and the
+/// records the walk answered.
+fn limited(where_: &str) -> (Json, Vec<String>, Json) {
+    let (catalog, store) = declaring_a_and_b();
+    let store = ran_over("s", &format!("WHERE {where_} ORDER BY x.A LIMIT 3"), catalog, store);
+    assert_eq!(store.sent.len(), 1);
+    (store.sent[0]["limit"].clone(), store.logs, store.sent[0]["where"].clone())
+}
+
+/// A WHERE the source applies only part of (a `NOT`, an `OR` across two
+/// fields, arithmetic on the field) is sent whole with the order and no
+/// limit: the module's first three by `A` would hold fewer than three that
+/// pass the engine's own test, so the engine takes the first three of all.
+#[test]
+fn a_where_a_module_ignores_is_sent_without_the_limit() {
+    for (where_, answered) in [
+        ("NOT (x.A == 1)", vec!["r2", "r3", "r4"]),
+        (r#"x.A == 1 OR x.B == "y""#, vec!["r1", "r6", "r7"]),
+        ("x.A + 1 > 3", vec!["r3", "r4", "r5"]),
+    ] {
+        let (limit, logs, sent) = limited(where_);
+        assert_eq!((limit, logs), (Json::Null, answered.into_iter().map(String::from).collect()), "{where_}");
+        assert!(!sent.is_null(), "{where_}");
+    }
+}
+
+/// An `OR` of `==` on one field the source applies: the limit goes with it.
+#[test]
+fn an_or_of_equalities_on_one_field_sends_the_limit() {
+    let (limit, logs, sent) = limited("x.A == 1 OR x.A == 2");
+    assert_eq!((limit, logs), (json!(3.0), vec!["r1".to_string(), "r2".to_string()]));
+    assert_eq!(sent["type"], "logical");
 }
