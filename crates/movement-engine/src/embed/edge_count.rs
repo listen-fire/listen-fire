@@ -24,7 +24,7 @@ fn catalog_json(holds: bool) -> String {
                 "Note": { "properties": { "Title": "text", "Rank": "number", "Counts": { "kind": "list", "of": "number" } }, "edges": { "Team": { "target": "Note" }, "Site": counted("one") } }
             },
             "collections": { "notes": { "target": "Note" }, "Monster": { "target": "Monster", "readable": false, "listenable": true, "delivery": "connection" } },
-            "writableRoots": { "Note": { "fields": { "Data": { "kind": "maybeAbsent", "of": "json" }, "Title": { "kind": "maybeAbsent", "of": "text" }, "Tags": { "kind": "list", "of": "text" } }, "resultShape": { "externalId": "text" } } }
+            "writableRoots": { "Note": { "fields": { "Data": { "kind": "maybeAbsent", "of": "json" }, "Title": { "kind": "maybeAbsent", "of": "text" }, "Tags": { "kind": "list", "of": "text" }, "Labels": { "kind": "list", "of": "text" } }, "resultShape": { "externalId": "text" } } }
         } } } },
         "credentials": {},
         "plugins": {}
@@ -33,7 +33,12 @@ fn catalog_json(holds: bool) -> String {
 }
 
 fn source(lines: &str) -> String {
-    format!("import {{ world }} from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>) {{\n{lines}  write game-[:notes]-> {{ Data: v }}\n}}\nlisten to game-[:Monster]-> fire m\n")
+    writing(lines, "Data: v")
+}
+
+/// `lines`, then a note written with `fields`.
+fn writing(lines: &str, fields: &str) -> String {
+    format!("import {{ world }} from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>) {{\n{lines}  write game-[:notes]-> {{ {fields} }}\n}}\nlisten to game-[:Monster]-> fire m\n")
 }
 
 /// The type the checker gives `v`, bound in `lines`; `None` where it gives
@@ -81,13 +86,15 @@ impl Adapters for World {
                 let data = call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("data")).cloned();
                 AdapterReply::ok(data.and_then(|d| d.get(&field).cloned()).unwrap_or(Data::Null))
             }
-            // `Data` takes any value as it is; `Tags` holds many.
+            // `Data` takes any value as it is; `Tags` holds many; `Labels`
+            // says nothing of a count.
             "describe" => AdapterReply::ok(Data::map([(
                 "fields",
                 Data::List(vec![
                     Data::map([("displayName", Data::text("Data")), ("kind", Data::text("json"))]),
                     Data::map([("displayName", Data::text("Title")), ("kind", Data::text("text"))]),
                     Data::map([("displayName", Data::text("Tags")), ("kind", Data::text("text")), ("cardinality", Data::text("many"))]),
+                    Data::map([("displayName", Data::text("Labels")), ("kind", Data::text("text"))]),
                 ]),
             )])),
             "resolveEntity" => AdapterReply::ok(Data::map([("candidates", Data::List(Vec::new()))])),
@@ -103,9 +110,13 @@ impl Adapters for World {
 /// What a run of `lines` writes as `Data` (each `getRelated` answering
 /// `titles`), as JSON, or the run's failure.
 fn ran_with(lines: &str, titles: &[&'static str], holds: bool) -> Result<Json, String> {
-    let source = source(lines);
+    Ok(written(&source(lines), titles, holds)?.get("Data").cloned().unwrap_or(Json::Null))
+}
+
+/// The fields a run of `source` writes, or its failure.
+fn written(source: &str, titles: &[&'static str], holds: bool) -> Result<Json, String> {
     let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster").about("Monster", "m1");
-    let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(holds)).unwrap());
+    let input = RunInput::new(source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(holds)).unwrap());
     let mut world = World { titles: titles.to_vec(), calls: Vec::new() };
     match block_on(run(&mut Hosts::new().adapters(&mut world), &input)).unwrap() {
         Outcome::Finished(_) => {}
@@ -113,18 +124,7 @@ fn ran_with(lines: &str, titles: &[&'static str], holds: bool) -> Result<Json, S
         other => panic!("not finished: {other:?}\n{source}"),
     }
     let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
-    Ok(args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, data_json))
-}
-
-fn data_json(data: &Data) -> Json {
-    match data {
-        Data::Null => Json::Null,
-        Data::Bool(b) => json!(b),
-        Data::Number(n) => json!(n),
-        Data::Text(t) => json!(t),
-        Data::List(items) => Json::Array(items.iter().map(data_json).collect()),
-        other => json!(format!("{other:?}")),
-    }
+    Ok(args.get("fields").map_or(Json::Null, Data::to_json))
 }
 
 /// For no record, one and two, under the catalog that carries the counts.
@@ -200,6 +200,13 @@ fn rows() -> Vec<Row> {
         ("  v = monster-[:Den]->-[:Team]->.Title\n", Some("text[]"), [failed("Den", 0), ok(json!(["A"])), failed("Den", 2)]),
         ("  v = monster-[:Den]->-[:Site]->.Title\n", Some("text"), [failed("Den", 0), ok(json!("A")), failed("Den", 2)]),
         ("  v = monster-[:Lair]->-[:Site]->.Title\n", Some("text[]"), [ok(json!([])), ok(json!(["A"])), Err(failed_site_off_many())]),
+        // The forms the checker's fixes print, unasked: each member written
+        // as text over the read off one record, over one that may be absent
+        // (an empty list for none), and over the records of many.
+        ("  v = Text.join(map(monster-[h:Den]->.Counts, (x) => Number.toText(x)), \",\")\n", Some("text"), [failed("Den", 0), ok(json!("1,10")), failed("Den", 2)]),
+        ("  v = Text.join(map(monster-[h:Home]->?.Counts ?? [], (x) => Number.toText(x)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1,10")), failed("Home", 2)]),
+        ("  v = Text.join(map(monster-[h:Lair ORDER BY h.Title]->, (h) => Number.toText(h.Rank)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1")), ok(json!("1,2"))]),
+        ("  ranks = monster-[h:Lair ORDER BY h.Title]->.Rank\n  v = Text.join(map(ranks, (x) => Number.toText(x)), \",\")\n", Some("text"), [ok(json!("")), ok(json!("1")), ok(json!("1,2"))]),
         // A WHERE on an edge that holds exactly one: one or none, and none
         // kept is no failure.
         ("  v = monster-[n:Den WHERE n.Title == \"B\"]->?.Title\n", Some("text | null"), [ok(Json::Null), ok(Json::Null), failed("Den", 2)]),
@@ -251,4 +258,70 @@ fn a_catalog_without_counts_runs_every_walk_as_many() {
     assert_eq!(over_countless("  v = exists(monster-[:Den]->)\n"), [ok(json!(false)), ok(json!(true)), ok(json!(true))]);
     // Read as one record, it is refused by the check as any list is.
     assert_eq!(over_countless("  v = \"${monster-[:Den]->.Title}\"\n"), std::array::from_fn(|_| Err("refused MOV_TEXT_PART_LIST".to_string())));
+}
+
+/// One value written into a field that holds a list (`Tags: "Customer"`):
+/// a list of that one value, where the module describes the field as
+/// holding many; the value as it is where its description says nothing of
+/// a count (the catalog's list type is the checker's alone).
+#[test]
+fn one_value_written_into_a_list_field_is_a_list_of_it() {
+    let tags = |source: &str| written(source, &[], true).map(|fields| fields.get("Tags").cloned());
+    assert_eq!(tags(&writing("", "Tags: \"Customer\"")), Ok(Some(json!(["Customer"]))));
+    assert_eq!(tags(&writing("", "Tags: [\"Customer\"]")), Ok(Some(json!(["Customer"]))));
+    assert_eq!(tags(&writing("", "Tags: monster-[:Lair]->.Title")), Ok(Some(json!([]))));
+    let labels = written(&writing("", "Labels: \"Customer\""), &[], true).map(|fields| fields.get("Labels").cloned());
+    assert_eq!(labels, Ok(Some(json!("Customer"))));
+}
+
+/// A name bound to a walk read before a wait holds, after the run resumes,
+/// what it held before: the list over an edge that holds many, the one
+/// value or nothing over one that holds one or none, a record or nothing
+/// for a name bound to the walk itself. The park saves each with the type
+/// the checker gave it, and the resume's check reads it so.
+#[test]
+fn a_walk_read_bound_before_a_wait_holds_its_type_after_the_resume() {
+    let parked_and_resumed = |lines: &str, titles: &[&'static str]| -> Result<Json, String> {
+        let source = writing(&format!("{lines}  await sleep(1h)\n"), "Data: v");
+        let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster").about("Monster", "m1");
+        let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(true)).unwrap());
+        let (mut world, mut parks) = (World { titles: titles.to_vec(), calls: Vec::new() }, super::end_to_end::Parks::default());
+        match block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap() {
+            Outcome::Parked(_) => {}
+            other => panic!("not parked: {other:?}\n{source}"),
+        }
+        assert!(!world.calls.iter().any(|(method, _)| method == "createRecord"), "written before the wait");
+        let timer = parks.timers.remove(0);
+        // The resumed run reads no edge again: every walk ran before the wait.
+        world.titles = vec!["X", "Y", "Z"];
+        match block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
+            Outcome::Finished(_) => {}
+            Outcome::Failed(failure) => return Err(failure.message),
+            other => panic!("not finished: {other:?}\n{source}"),
+        }
+        let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap_or_else(|| panic!("nothing written: {:?}", world.calls));
+        Ok(args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json))
+    };
+    let many = "  v = monster-[:Lair]->.Title\n";
+    assert_eq!([&[][..], &["A"], &["A", "B"]].map(|titles| parked_and_resumed(many, titles)), [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]);
+    let maybe = "  v = monster-[:Home]->?.Title\n";
+    assert_eq!([&[][..], &["A"]].map(|titles| parked_and_resumed(maybe, titles)), [ok(Json::Null), ok(json!("A"))]);
+    assert_eq!(parked_and_resumed("  v = monster-[:Den]->.Title\n", &["A"]), ok(json!("A")));
+    // The walk itself, bound: the record or nothing, read after the resume.
+    let record = "  s = monster-[:Home]->\n  await sleep(1h)\n  v = s?.Title\n";
+    let resumed = |titles: &[&'static str]| -> Result<Json, String> {
+        let source = writing(record, "Data: v");
+        let event = Event::new("world", Data::map([("Name", Data::text("Dragon"))])).of_type("monster").about("Monster", "m1");
+        let input = RunInput::new(&source, event, "2026-12-10T12:00:00.000Z").function("m").catalog(Catalog::from_json(&catalog_json(true)).unwrap());
+        let (mut world, mut parks) = (World { titles: titles.to_vec(), calls: Vec::new() }, super::end_to_end::Parks::default());
+        assert!(matches!(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input)).unwrap(), Outcome::Parked(_)));
+        let timer = parks.timers.remove(0);
+        match block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input, &timer.state, Wake::Timer)).unwrap() {
+            Outcome::Finished(_) => {}
+            other => panic!("not finished: {other:?}"),
+        }
+        let (_, args) = world.calls.iter().find(|(method, _)| method == "createRecord").unwrap();
+        Ok(args.get("fields").and_then(|f| f.get("Data")).map_or(Json::Null, Data::to_json))
+    };
+    assert_eq!([resumed(&[]), resumed(&["A"])], [ok(Json::Null), ok(json!("A"))]);
 }
