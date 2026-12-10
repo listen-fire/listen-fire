@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::checker::Checker;
 use crate::codes;
 use crate::diagnostic::Diagnostic;
-use crate::families::filter_split::{EdgeView, spell, split_where};
+use crate::families::filter_split::{EdgeView, spell_on, split_where};
 use crate::families::names::spell_name;
 use crate::families::values::owned_value_error;
 use crate::types::field::{OwnedScalar, Ty, is_list_never_absent, spell_type, strip_absent};
@@ -365,6 +365,7 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
     if kept.is_empty() {
         return Err(NoRewrite::Unmapped);
     }
+    let landed = |hop: usize| become_.path.get(..=hop).and_then(|path| landing_of(schema, path)).and_then(|landing| schema.positions.get(landing));
     let spell_path = |conjuncts: &[Vec<Expression>]| -> Result<String, NoRewrite> {
         let mut path = spell_name(&statement.instance);
         for (offset, edge) in kept.iter().enumerate() {
@@ -373,8 +374,8 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
             let alias = become_.aliases.get(hop).ok_or(NoRewrite::Unmapped)?;
             let hop_text = match where_.len() {
                 0 => format!("-[:{}]->", spell_name(edge)),
-                1 => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell(&where_.remove(0), Some(alias))),
-                _ => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell(&Expression::Logical { op: LogicalOp::And, operands: where_ }, Some(alias))),
+                1 => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell_on(&where_.remove(0), Some(alias), landed(hop))),
+                _ => format!("-[{}:{} WHERE {}]->", spell_name(alias), spell_name(edge), spell_on(&Expression::Logical { op: LogicalOp::And, operands: where_ }, Some(alias), landed(hop))),
             };
             path.push_str(&hop_text);
         }

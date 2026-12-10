@@ -68,6 +68,25 @@ pub enum StringPart {
     Expr(MExpr),
 }
 
+/// How a comparison was written: the operator itself, or the call the
+/// surface pass reads into it (`Text.includes(t, v)` is the node for
+/// `t CONTAINS v`, `List.includes(xs, v)` the node for `v IN xs`). The
+/// lowering reads both alike; the checker tells a retired operator from the
+/// current call by this, never by the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spelled {
+    #[default]
+    Operator,
+    Call,
+}
+
+impl Spelled {
+    pub fn is_operator(&self) -> bool {
+        *self == Spelled::Operator
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum BinaryOp {
     #[serde(rename = "or")]
@@ -411,6 +430,8 @@ pub enum MExpr {
         left: Box<MExpr>,
         right: Box<MExpr>,
         at: At,
+        #[serde(skip_serializing_if = "Spelled::is_operator")]
+        spelled: Spelled,
     },
     Exists {
         operand: Box<MExpr>,

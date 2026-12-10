@@ -12,7 +12,7 @@
 use serde_json::{Map, Value};
 
 use crate::tree::{
-    Arrow, At, BinaryOp, CallArg, ClosureBody, DeclarationMember, DeclaredEdge, Direction, Duration, EntryValue, Hop,
+    Arrow, At, BinaryOp, Spelled, CallArg, ClosureBody, DeclarationMember, DeclaredEdge, Direction, Duration, EntryValue, Hop,
     JsNumber, ListElement, LiteralEntry, LiteralValue, MExpr, MapKey, MapLiteral, MapMember, Name, NodeDeclaration,
     OrderBy, Param, Quote, RecordMember, SortDirection, Spread, StringKey, StringPart, StringQuoted, TypeExpr, UnaryOp,
 };
@@ -142,7 +142,13 @@ pub fn expr(v: &Value) -> Read<MExpr> {
             operand: boxed(o, "operand")?,
             at,
         },
-        "binary" => MExpr::Binary { op: binary_op(&string(o, "op")?)?, left: boxed(o, "left")?, right: boxed(o, "right")?, at },
+        "binary" => MExpr::Binary {
+            op: binary_op(&string(o, "op")?)?,
+            left: boxed(o, "left")?,
+            right: boxed(o, "right")?,
+            at,
+            spelled: if optional(o, "spelled").and_then(Value::as_str) == Some("call") { Spelled::Call } else { Spelled::Operator },
+        },
         "exists" => MExpr::Exists { operand: boxed(o, "operand")?, at },
         "within" => {
             let d = object(field(o, "duration")?, "a duration")?;

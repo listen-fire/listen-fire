@@ -27,6 +27,8 @@ fn offset(source: &str, line: usize, col: usize) -> usize {
 }
 
 /// Applies every MOV_V5_SPELLING fix, outermost first, until none is left.
+/// A finding with no fix waits for a pass whose fixes make one (a retired
+/// `CONTAINS` on a field read bare is typed once the read is the alias's).
 fn upgraded(source: &str) -> String {
     let mut text = source.to_string();
     for _ in 0..8 {
@@ -34,9 +36,12 @@ fn upgraded(source: &str) -> String {
         if refused.is_empty() {
             return text;
         }
+        if let Some(d) = refused.iter().find(|d| d.fix.is_none()).filter(|_| refused.iter().all(|d| d.fix.is_none())) {
+            panic!("no fix: {}", d.message);
+        }
         let mut taken: Vec<(usize, usize, String)> = Vec::new();
         for d in &refused {
-            let fix = d.fix.as_ref().unwrap_or_else(|| panic!("no fix: {}", d.message));
+            let Some(fix) = d.fix.as_ref() else { continue };
             let edits: Vec<(usize, usize, String)> = fix["edits"]
                 .as_array()
                 .unwrap()
@@ -139,8 +144,8 @@ fn a_list_s_length_membership_and_presence_follow_the_operand_s_type() {
     assert_eq!(codes(&fn5("  a = count(xs)\n  b = Text.length(t)\n  c = List.includes(xs, s)\n  d = Text.includes(t, s)")), Vec::<String>::new());
     // Inside walk brackets a built-in is spelled as outside them (0.15).
     let walk = |predicate: &str| format!("{HEAD5}function go(c: <chat-[:channel]->>) {{\n  ms = c-[m:Messages WHERE {predicate}]->\n}}");
-    assert_eq!(fixes_of(&walk("m.Tags CONTAINS \"x\" AND Text.length(m.Text) > 2")), Vec::<String>::new());
-    assert_eq!(fixes_of(&walk("m.Tags CONTAINS \"x\" AND LENGTH(m.Text) > 2")), ["Text.length"]);
+    assert_eq!(fixes_of(&walk("List.includes(m.Tags, \"x\") AND Text.length(m.Text) > 2")), Vec::<String>::new());
+    assert_eq!(fixes_of(&walk("List.includes(m.Tags, \"x\") AND LENGTH(m.Text) > 2")), ["Text.length"]);
 }
 
 /// Inside walk brackets the walk word `LENGTH` of a list is written
@@ -183,7 +188,7 @@ fn a_walk_s_fields_are_read_through_the_hop_s_alias() {
     assert!(fixed.contains("c-[m:Messages WHERE m.Text == cutoff AND m.`Text` != \"x\"]->"), "{fixed}");
     assert_eq!(codes(&fixed), Vec::<String>::new());
     let fixed = upgraded(&current_form("  if (EXISTS(c-[:Messages]-> WHERE Text CONTAINS \"pdf\")) {\n    x = 1\n  }"));
-    assert!(fixed.contains("if (exists(c-[m:Messages WHERE m.Text CONTAINS \"pdf\"]->)) {"), "{fixed}");
+    assert!(fixed.contains("if (exists(c-[m:Messages WHERE Text.includes(m.Text, \"pdf\")]->)) {"), "{fixed}");
     assert_eq!(codes(&fixed), Vec::<String>::new());
     let fixed = upgraded(&current_form("  c-[m:Messages WHERE Text == cutoff]-> {\n    x = 1\n  }"));
     assert!(fixed.contains("c-[m:Messages WHERE m.Text == cutoff]-> {"), "{fixed}");

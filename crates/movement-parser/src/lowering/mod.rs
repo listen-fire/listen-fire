@@ -401,6 +401,36 @@ fn combine(op: BinaryOp, left: Expression, right: Expression) -> Expression {
     }
 }
 
+/// A hop's list field holding a value (`v IN x.Labels`, read from
+/// `List.includes(x.Labels, v)`) is built as `x.Labels CONTAINS v`: the field
+/// on the left, so a module and every reader of a WHERE meet list membership
+/// in one form however it was spelled. `x.Stage IN ["a", "b"]` has the field
+/// on the left and stays `in`.
+fn membership(field: Expression, value: Expression) -> Expression {
+    Expression::Compare { op: FilterOperator::Contains, left: Box::new(field), right: Box::new(value) }
+}
+
+/// A field read off the record whose brackets these are (an alias read,
+/// `MExpr::Name::field`).
+fn is_own_field(e: &Expression) -> bool {
+    matches!(e, Expression::Property { field_only: true, .. } | Expression::EdgeProperty { field_only: true, .. })
+}
+
+/// Whether `e` reads a field of the record whose brackets it is in. A walk
+/// nested in it reads its own records past its root.
+pub fn reads_own_record(e: &MExpr) -> bool {
+    match e {
+        MExpr::Name { field, .. } => *field,
+        MExpr::Path { root, .. } => root.as_deref().is_some_and(reads_own_record),
+        MExpr::Where { source, .. } => reads_own_record(source),
+        other => {
+            let mut found = false;
+            crate::tree::shared::expr(other, &mut |child| found = found || reads_own_record(child));
+            found
+        }
+    }
+}
+
 fn is_arithmetic(op: BinaryOp) -> bool {
     matches!(connective(op), Connective::Arithmetic(_))
 }
@@ -546,9 +576,14 @@ impl Lowering {
                     UnaryOp::Neg => Expression::Negate { expression },
                 }
             }
-            MExpr::Binary { op, left, right, .. } => {
-                let left = self.lower(left, ctx)?;
-                combine(*op, left, self.lower(right, ctx)?)
+            MExpr::Binary { op, left: value, right: held, .. } => {
+                let left = self.lower(value, ctx)?;
+                let right = self.lower(held, ctx)?;
+                if *op == BinaryOp::In && is_own_field(&right) && !reads_own_record(value) {
+                    membership(right, left)
+                } else {
+                    combine(*op, left, right)
+                }
             }
             MExpr::Exists { operand, .. } => Expression::Compare {
                 op: FilterOperator::Exists,

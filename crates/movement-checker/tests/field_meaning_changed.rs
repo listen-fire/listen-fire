@@ -15,7 +15,7 @@ const CATALOG: &str = r#"{"adapters":{
       "collections":{"Messages":{"target":"Message","listenable":true,"identity":"Id","delivery":"polled","pollEverySeconds":60}},
       "writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
 
-const PROGRAM: &str = "import { mail as mail_module } from adapters\nmail = connect mail_module\nfunction triage(m: <mail-[:Messages]->>) {\n  return m.Labels\n}\nlisten to mail-[m:Messages WHERE m.Labels CONTAINS \"Label_12\"]-> fire triage\n";
+const PROGRAM: &str = "import { mail as mail_module } from adapters\nmail = connect mail_module\nfunction triage(m: <mail-[:Messages]->>) {\n  return m.Labels\n}\nlisten to mail-[m:Messages WHERE List.includes(m.Labels, \"Label_12\")]-> fire triage\n";
 
 fn checked(pin: Option<&str>) -> Vec<Diagnostic> {
     let options = CheckOptions { upgrading_from: pin, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
@@ -57,8 +57,8 @@ fn listening_where(filter: &str) -> String {
 #[test]
 fn a_comparison_with_values_the_module_says_kept_their_meaning_is_not_warned() {
     for filter in [
-        "m.Labels CONTAINS \"INBOX\"",
-        "m.Labels CONTAINS \"INBOX\" OR m.Labels CONTAINS \"UNREAD\"",
+        "List.includes(m.Labels, \"INBOX\")",
+        "List.includes(m.Labels, \"INBOX\") OR List.includes(m.Labels, \"UNREAD\")",
         "m.Labels IN [\"INBOX\", \"UNREAD\"]",
     ] {
         assert!(told_for(&listening_where(filter)).is_empty(), "{filter}");
@@ -68,11 +68,11 @@ fn a_comparison_with_values_the_module_says_kept_their_meaning_is_not_warned() {
 #[test]
 fn a_comparison_with_any_other_value_is_still_warned() {
     for filter in [
-        "m.Labels CONTAINS \"Label_12\"",
-        "m.Labels CONTAINS \"Deals\"",
-        "m.Labels CONTAINS \"INBOX\" OR m.Labels CONTAINS \"Label_12\"",
+        "List.includes(m.Labels, \"Label_12\")",
+        "List.includes(m.Labels, \"Deals\")",
+        "List.includes(m.Labels, \"INBOX\") OR List.includes(m.Labels, \"Label_12\")",
         "m.Labels IN [\"INBOX\", \"Deals\"]",
-        "m.Labels CONTAINS m.Subject",
+        "List.includes(m.Labels, m.Subject)",
     ] {
         assert_eq!(told_for(&listening_where(filter)).len(), 1, "{filter}");
     }
@@ -84,6 +84,6 @@ fn a_comparison_with_any_other_value_is_still_warned() {
 fn a_catalog_that_declares_no_unchanged_values_warns_on_every_comparison() {
     let options = CheckOptions { upgrading_from: Some("0.12.13"), limiting_function: None, zones: &movement_checker::host::native::NativeZones };
     let catalog = CATALOG.replace(",\"unchangedValues\":[\"INBOX\",\"UNREAD\"]", "");
-    let found = check_source(&listening_where("m.Labels CONTAINS \"INBOX\""), &CatalogSnapshot::load(&catalog).unwrap(), options).unwrap();
+    let found = check_source(&listening_where("List.includes(m.Labels, \"INBOX\")"), &CatalogSnapshot::load(&catalog).unwrap(), options).unwrap();
     assert_eq!(found.iter().filter(|d| d.code == "MOV_FIELD_MEANING_CHANGED").count(), 1, "{found:?}");
 }

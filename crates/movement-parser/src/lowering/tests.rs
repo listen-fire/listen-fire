@@ -753,3 +753,70 @@ mod captures {
         *e = serde_json::from_value(json).unwrap();
     }
 }
+
+// ── List membership inside a hop's brackets: one form ──
+
+/// The first hop WHERE in a lowered walk.
+fn hop_where(text: &str) -> Value {
+    fn find(v: &Value) -> Option<Value> {
+        match v {
+            Value::Object(o) => o.get("expressionFilter").cloned().or_else(|| o.values().find_map(find)),
+            Value::Array(items) => items.iter().find_map(find),
+            _ => None,
+        }
+    }
+    let lowered = value(text);
+    find(&lowered).unwrap_or_else(|| panic!("{text}: no hop WHERE in {lowered}"))
+}
+
+fn walk(where_: &str) -> String {
+    format!("crm-[x:Companies WHERE {where_}]->")
+}
+
+#[test]
+fn a_list_field_holding_a_value_is_one_form_however_it_is_spelled() {
+    let contains = hop_where(&walk("x.Labels CONTAINS \"u\""));
+    assert_eq!(contains["op"], "contains", "{contains}");
+    assert_eq!(contains["left"]["propertyTypeId"], "Labels", "{contains}");
+    assert_eq!(contains["left"]["fieldOnly"], true, "{contains}");
+    assert_eq!(contains["right"], stat(json!("u")), "{contains}");
+    assert_eq!(hop_where(&walk("List.includes(x.Labels, \"u\")")), contains);
+    assert_eq!(hop_where(&walk("\"u\" IN x.Labels")), contains);
+    // Text holds a substring by the same op, the field on the left.
+    assert_eq!(hop_where(&walk("Text.includes(x.Subject, \"s\")")), hop_where(&walk("x.Subject CONTAINS \"s\"")));
+    // A value from scope: the same form `CONTAINS` gives with it.
+    let scoped = hop_where(&walk("x.Domains CONTAINS msg.sender_domain"));
+    assert_eq!(scoped["op"], "contains", "{scoped}");
+    assert_eq!(hop_where(&walk("List.includes(x.Domains, msg.sender_domain)")), scoped);
+    assert_eq!(hop_where(&walk("msg.sender_domain IN x.Domains")), scoped);
+    // Under NOT, and beside another conjunct under AND and OR.
+    for (call, operator) in [
+        ("NOT List.includes(x.Labels, \"u\")", "NOT x.Labels CONTAINS \"u\""),
+        ("NOT (\"u\" IN x.Labels)", "NOT x.Labels CONTAINS \"u\""),
+        ("List.includes(x.Labels, \"u\") AND x.Stage == \"Won\"", "x.Labels CONTAINS \"u\" AND x.Stage == \"Won\""),
+        ("x.Stage == \"Won\" OR List.includes(x.Labels, \"u\")", "x.Stage == \"Won\" OR x.Labels CONTAINS \"u\""),
+        ("List.includes(x.Labels, \"a\") OR List.includes(x.Labels, \"b\")", "x.Labels CONTAINS \"a\" OR x.Labels CONTAINS \"b\""),
+    ] {
+        assert_eq!(hop_where(&walk(call)), hop_where(&walk(operator)), "{call}");
+    }
+}
+
+#[test]
+fn a_field_against_written_values_and_a_value_read_off_the_record_keep_in() {
+    // The field on the left: one of several written values.
+    let one_of = hop_where(&walk("x.Stage IN [\"a\", \"b\"]"));
+    assert_eq!(one_of["op"], "in", "{one_of}");
+    assert_eq!(one_of["left"]["propertyTypeId"], "Stage", "{one_of}");
+    assert_eq!(hop_where(&walk("List.includes([\"a\", \"b\"], x.Stage)")), one_of);
+    // A value that itself reads the record is left as written: `in`, the
+    // value on the left.
+    let own = hop_where(&walk("List.includes(x.Tags, x.Name)"));
+    assert_eq!(own["op"], "in", "{own}");
+    assert_eq!(own["left"]["propertyTypeId"], "Name", "{own}");
+    assert_eq!(own["right"]["propertyTypeId"], "Tags", "{own}");
+    assert_eq!(hop_where(&walk("x.Name IN x.Tags")), own);
+    // Outside a hop's brackets nothing is a field of its record.
+    let outside = value("\"u\" IN labels");
+    assert_eq!(outside["op"], "in", "{outside}");
+    assert_eq!(outside["left"], stat(json!("u")), "{outside}");
+}

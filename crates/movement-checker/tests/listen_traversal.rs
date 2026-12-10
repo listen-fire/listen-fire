@@ -22,11 +22,11 @@ const CATALOG: &str = r#"{"adapters":{
       "edges":{"Messages":{"target":"Message","listenable":true,"identity":"Id","delivery":"connection","carries":["Channels"],
         "capability":{"filter":"native","supportsLimit":false}}},
       "propertyCapabilities":{"Name":{"filterOperators":["eq"]}}},
-    "Message":{"properties":{"Id":"text","Topic":"text","Text":"text","Posted At":"datetime"},
+    "Message":{"properties":{"Id":"text","Topic":"text","Text":"text","Posted At":"datetime","Labels":{"kind":"list","of":"text"},"Folders":{"kind":"list","of":"text"}},
       "edges":{
         "Interactions":{"target":"Interaction","readable":false,"listenable":true,"identity":"Id","delivery":"connection","carries":["Channels","Messages"]},
         "Reactions":{"target":"Reaction","readable":false,"listenable":true,"delivery":"connection"}},
-      "propertyCapabilities":{"Topic":{"filterOperators":["eq"]}}},
+      "propertyCapabilities":{"Topic":{"filterOperators":["eq"]},"Labels":{"filterOperators":["contains","containsAny"]},"Folders":{"filterOperators":["eq"]}}},
     "Interaction":{"properties":{"Id":"text"},
       "edges":{"Actions":{"target":"Action","listenable":true,"delivery":"connection"},"By":{"target":"Person"}}},
     "Action":{"properties":{"Value":"text"},"edges":{}},
@@ -619,4 +619,29 @@ fn a_union_s_announce_only_edge_is_held_to_one_record_type_s_rule() {
     // Where one member's edge is write-only, a read off the union reads nothing.
     assert_eq!(ran("return s-[:Logs]->").iter().map(|e| e.split(' ').next().unwrap()).collect::<Vec<_>>(), ["MOV_WRITE_ONLY_EDGE"]);
     assert_eq!(ran("return s-[:Pings]->"), ["MOV_AWAIT_REQUIRED '-[:Pings]->' on Subject can't be listed — its module only announces what arrives on it. Wait for one: `await s-[:Pings]->`"]);
+}
+
+#[test]
+fn list_membership_written_as_the_call_is_taken_as_contains_was() {
+    let taken = |where_: &str| {
+        let (plans, _) = answer_of(&format!("function message(x: <chat-[:Message]->>) {{ return x.Text }}\nlisten to chat-[:Channels]->-[m:Messages WHERE {where_}]-> fire message\n"));
+        let hop = &plans[0].hops[1];
+        (hop.taken.as_ref().map(|t| serde_json::to_value(t).unwrap()), hop.checked.as_ref().map(|c| spell(c, Some("m"))))
+    };
+    let one = taken("List.includes(m.Labels, \"INBOX\")");
+    assert_eq!(
+        one.0,
+        Some(json!({ "type": "compare", "op": "contains", "left": { "type": "edge_property", "propertyTypeId": "Labels", "fieldOnly": true }, "right": { "type": "static", "value": "INBOX" } }))
+    );
+    assert_eq!(one, taken("m.Labels CONTAINS \"INBOX\""));
+    assert_eq!(one, taken("\"INBOX\" IN m.Labels"));
+    // Two of them, as one `containsAny`.
+    let any = taken("List.includes(m.Labels, \"INBOX\") OR List.includes(m.Labels, \"SPAM\")");
+    assert!(any.0.is_some() && any.1.is_none(), "{any:?}");
+    assert_eq!(any, taken("m.Labels CONTAINS \"INBOX\" OR m.Labels CONTAINS \"SPAM\""));
+    // A field that takes no `contains` is the host's to judge, as before.
+    let host = taken("List.includes(m.Folders, \"deals\")");
+    assert!(host.0.is_none() && host.1.is_some(), "{host:?}");
+    assert_eq!(host.0, taken("m.Folders CONTAINS \"deals\"").0);
+    assert_eq!(check("function message(x: <chat-[:Message]->>) { return x.Text }\nlisten to chat-[:Channels]->-[m:Messages WHERE List.includes(m.Labels, \"INBOX\")]-> fire message\n"), Vec::<String>::new());
 }

@@ -28,7 +28,7 @@ use crate::lexer::{
 };
 use crate::scan::call_style_if_message;
 use crate::tree::{
-    Arrow, CHAIN_TOO_LONG, At, BinaryOp, CallArg, ClosureBody, DeclarationMember, DeclaredEdge, Direction, Duration, EntryValue, Hop,
+    Arrow, CHAIN_TOO_LONG, At, BinaryOp, Spelled, CallArg, ClosureBody, DeclarationMember, DeclaredEdge, Direction, Duration, EntryValue, Hop,
     JsNumber, ListElement, LiteralEntry, LiteralValue, MExpr, MapKey, MapLiteral, MapMember, Name, NodeDeclaration,
     OrderBy, Param, Quote, RecordMember, SortDirection, Spread, StringKey, StringPart, StringQuoted, TypeExpr, UnaryOp,
 };
@@ -343,7 +343,7 @@ impl<'a> ExpressionParser<'a> {
             };
             self.advance()?;
             let right = next(self)?;
-            left = MExpr::Binary { op, left: Box::new(left), right: Box::new(right), at: self.span(start) };
+            left = MExpr::Binary { op, left: Box::new(left), right: Box::new(right), at: self.span(start), spelled: Spelled::Operator };
         }
     }
 
@@ -362,7 +362,7 @@ impl<'a> ExpressionParser<'a> {
             self.advance()?;
             let right = self.parse_or()?;
             self.refuse_mixed_coalesce(&right)?;
-            left = MExpr::Binary { op: BinaryOp::Coalesce, left: Box::new(left), right: Box::new(right), at: self.span(start) };
+            left = MExpr::Binary { op: BinaryOp::Coalesce, left: Box::new(left), right: Box::new(right), at: self.span(start), spelled: Spelled::Operator };
         }
     }
 
@@ -424,7 +424,7 @@ impl<'a> ExpressionParser<'a> {
         if let Some(op) = symbolic {
             self.advance()?;
             let right = self.parse_add()?;
-            return Ok(MExpr::Binary { op, left: Box::new(left), right: Box::new(right), at: self.span(start) });
+            return Ok(MExpr::Binary { op, left: Box::new(left), right: Box::new(right), at: self.span(start), spelled: Spelled::Operator });
         }
         if tok.is_keyword("EXISTS") {
             self.advance()?;

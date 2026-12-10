@@ -135,9 +135,12 @@ fn includes_inside_walk_brackets_reads_as_the_contains_or_in_written_there() {
         check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).map(|d| d.code).collect()
     };
     for (everyday, caps) in [("Text.includes(e.City, \"a\")", "e.City CONTAINS \"a\""), ("List.includes([\"a\", \"b\"], e.City)", "e.City IN [\"a\", \"b\"]")] {
+        // `CONTAINS` is retired inside the brackets too (0.17); `IN` with
+        // the field on the left is not.
+        let retired: Vec<String> = if caps.contains("CONTAINS") { vec!["MOV_V5_SPELLING".into()] } else { Vec::new() };
         assert_eq!(walk(everyday), Vec::<String>::new(), "{everyday}");
-        assert_eq!(walk(caps), Vec::<String>::new(), "{caps}");
+        assert_eq!(walk(caps), retired, "{caps}");
         assert_eq!(walk(&everyday.replace("e.City", "e.Nope")), ["MOV_UNKNOWN_PROPERTY"], "{everyday}");
-        assert_eq!(walk(&caps.replace("e.City", "e.Nope")), ["MOV_UNKNOWN_PROPERTY"], "{caps}");
+        assert_eq!(walk(&caps.replace("e.City", "e.Nope")), [retired, vec!["MOV_UNKNOWN_PROPERTY".to_string()]].concat(), "{caps}");
     }
 }
