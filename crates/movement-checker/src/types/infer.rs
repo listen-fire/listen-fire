@@ -2162,7 +2162,8 @@ pub fn narrow_held(held: &HeldRecord, maybe_absent: bool, path: &[String]) -> Op
 /// `a.b.c`'s names, when the read is dots and nothing else.
 fn dot_chain(expr: &Expression) -> Option<Vec<&str>> {
     match expr {
-        Expression::Property { property_type_id, .. } => Some(vec![property_type_id.as_str()]),
+        // In a hop's WHERE the last name of a chain is lowered as the edge's own property.
+        Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => Some(vec![property_type_id.as_str()]),
         Expression::Traverse { alias_root: Some(head), steps, expression, .. } if steps.is_empty() => {
             let mut chain = vec![head.as_str()];
             chain.extend(dot_chain(expression)?);
