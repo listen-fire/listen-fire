@@ -131,7 +131,7 @@ impl Checker<'_> {
                         let Some(present) = crate::types::infer::narrow_held(held, is_maybe_absent(field), path) else { continue };
                         narrowed.types.field = Some(present);
                     } else {
-                        let Some(position) = symbol_position(&symbol.types) else { continue };
+                        let Some(position) = symbol_walk_position(&symbol.types) else { continue };
                         let Some(position) = narrow_present_path(&position, path) else { continue };
                         narrowed.types.pos = Some(position);
                     }
@@ -141,8 +141,11 @@ impl Checker<'_> {
                         let Some(field) = symbol.types.field.as_ref().filter(|f| is_maybe_absent(Some(f))) else { continue };
                         narrowed.types.field = Some(strip_absent(field).clone());
                     } else {
-                        let Some(position) = symbol_position(&symbol.types) else { continue };
-                        let Some(position) = narrow_present_node(&position) else { continue };
+                        // A name bound to what a condition or a function's answer may hold
+                        // (`x = flag ? only(walk) : null`) has no position of its own: its walk
+                        // starts where the record it may hold does, absent until proved present.
+                        let held = || symbol.types.may_hold.as_ref().and_then(crate::types::infer::absent_record_position);
+                        let Some(position) = symbol_position(&symbol.types).and_then(|p| narrow_present_node(&p)).or_else(|| held().filter(|_| symbol.types.pos.is_none())) else { continue };
                         narrowed.types.pos = Some(position);
                     }
                 }
@@ -542,6 +545,13 @@ impl Checker<'_> {
 }
 
 /// `positionTypeOf`: the record a name holds on the arrow plane, or as a value.
+/// Where a walk off the name starts: its position, or, for a name bound to
+/// what a condition or a function's answer may hold (`x = flag ? only(walk) : null`),
+/// the record it may hold, absent until proved present.
+pub(crate) fn symbol_walk_position(types: &SymbolTypes) -> Option<Position> {
+    symbol_position(types).or_else(|| types.may_hold.as_ref().and_then(crate::types::infer::absent_record_position).map(|p| Position::MaybeEmpty(Box::new(p))))
+}
+
 pub(crate) fn symbol_position(types: &SymbolTypes) -> Option<Position> {
     types.pos.clone().or_else(|| match &types.field {
         Some(Ty::Record(Some(position))) => Some((**position).clone()),

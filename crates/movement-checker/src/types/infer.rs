@@ -675,7 +675,13 @@ impl<'a> Typing<'a> {
             Some(Ty::Tuple { .. }) => widen_tuples_joining(scalar.clone()),
             _ => scalar.clone(),
         };
-        let position = record_head_position(walked.as_ref())?;
+        let Some(position) = record_head_position(walked.as_ref()) else {
+            // A name a condition or a function's answer bound to a record
+            // that may be absent holds no value of its own type, only what it
+            // may hold (`x = flag ? only(walk) : null`): a walk off it starts
+            // from a record that may be there or not, as `only(walk)` does.
+            return absent_record_position(&self.env.resolve_may_hold(name)?).map(|position| Position::MaybeEmpty(Box::new(position)));
+        };
         if !matches!(position, Position::MaybeEmpty(_))
             && is_maybe_absent(scalar.as_ref())
             && scalar.as_ref().is_some_and(|s| matches!(strip_absent(s), Ty::Record(_)))
@@ -757,6 +763,10 @@ impl<'a> Typing<'a> {
                         continue;
                     }
                     if let Some(present) = self.root_type(root).as_ref().and_then(narrow_present_node) {
+                        self.narrowed_roots.insert(root.clone(), present);
+                    } else if self.root_type(root).is_none()
+                        && let Some(present) = self.env.resolve_may_hold(root).as_ref().and_then(absent_record_position)
+                    {
                         self.narrowed_roots.insert(root.clone(), present);
                     }
                 }
@@ -2232,4 +2242,26 @@ fn holds_record(record: &Position, property: &str) -> bool {
         None => return false,
     };
     matches!(held, FieldType::Composite(Composite::Record { .. })) && held.is_schema()
+}
+
+/// The one record position a value holds where it may also hold nothing
+/// (`Note | null`, as a union of what its arms may hold); `None` where it
+/// cannot be absent, holds anything else, or holds records of more than one
+/// position.
+pub(crate) fn absent_record_position(held: &Ty) -> Option<Position> {
+    let members: Vec<&Ty> = match held {
+        Ty::Union(members) => members.iter().collect(),
+        one => vec![one],
+    };
+    let mut absent = false;
+    let mut found: Option<&Position> = None;
+    for member in members {
+        absent |= is_maybe_absent(Some(member)) || matches!(member, Ty::Absent);
+        match strip_absent(member) {
+            Ty::Absent => {}
+            Ty::Record(Some(position)) if found.is_none_or(|first| crate::types::position::positions_match(first, position) == Some(true)) => found = Some(position),
+            _ => return None,
+        }
+    }
+    found.filter(|_| absent).cloned()
 }

@@ -549,18 +549,56 @@ fn a_walk_off_a_name_bound_to_one_record_that_may_be_absent() {
     assert_eq!(codes("  if (flag) {\n    x = monster-[:Den]->\n  }\n  v = x.Title"), ["MOV_NAME_UNRESOLVED"]);
 }
 
-/// KNOWN HOLE, not fixed here: a name bound through a condition
-/// (`flag ? only(walk) : null`) is typed `Note | null`, yet a field read or a
-/// walk off it draws nothing, where the same name bound straight to
-/// `only(walk)` draws MOV_ABSENT_REQUIRED. The absence rule reads the name's
-/// record mark (set by `only(…)`), not its type. Flip these rows when it is
-/// made to read the type.
+/// A name bound by anything but `only(…)` (a condition, a function's
+/// answer) that is typed as a record that may be absent is refused where it
+/// is read or walked from, as `only(walk)` is: the absence rule reads the
+/// name's type, not how it was bound.
 #[test]
-fn known_hole_a_name_that_may_be_absent_through_a_condition_is_read_without_a_word() {
+fn a_name_typed_as_a_record_that_may_be_absent_is_refused_whatever_bound_it() {
+    let refused = "MOV_ABSENT_REQUIRED";
+    for bound in [
+        "  x = only(monster-[:Lair]->)\n",
+        "  x = flag ? only(monster-[:Lair]->) : null\n",
+        "  x = flag ? null : only(monster-[:Lair]->)\n",
+        "  x = flag ? only(monster-[:Lair]->) : only(monster-[:Home]->)\n",
+        "  x = coalesce(only(monster-[:Lair]->), only(monster-[:Home]->))\n",
+        "  x = monster-[:Home]->\n  xs = monster-[:Lair]->\n  y = flag ? x : only(xs)\n",
+    ] {
+        let name = if bound.contains("y =") { "y" } else { "x" };
+        assert_eq!(type_of(&format!("{bound}  v = {name}"), "v").as_deref().map(|t| t.contains("null")), Some(true), "{bound}");
+        for read in ["Title", "Extra.Owner", "-[:Site]->.Title", "-[:Site]->"] {
+            let join = if read.starts_with('-') { "" } else { "." };
+            let found = codes(&format!("{bound}  v = {name}{join}{read}"));
+            assert_eq!(found, [refused], "{bound}{read}");
+        }
+    }
+    // A name bound by a function that answers a record or nothing.
+    let answer = "function find(m: <game-[:Monster]->>, flag: <boolean>) {\n  return flag ? only(m-[:Lair]->) : null\n}\n";
+    let source = |body: &str| format!("import {{ world }} from adapters\ngame = connect world\n{answer}function use(monster: <game-[:Monster]->>, flag: <boolean>) {{\n  x = find(monster, flag)\n{body}\n  return 1\n}}\n");
+    let of = |body: &str| told_of(&source(body)).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect::<Vec<_>>();
+    assert_eq!(of("  v = x.Title"), [refused]);
+    assert_eq!(of("  v = x?.Title"), Vec::<String>::new());
+    assert_eq!(of("  if (exists(x)) {\n    v = x.Title\n  }"), Vec::<String>::new());
+}
+
+/// The forms that clear it: a test of the name in an `if` or on the left of
+/// `&&`, an early exit on `x == null`, and `?.`. `coalesce` with a record
+/// that is never absent is no record that may be absent.
+#[test]
+fn a_name_typed_as_a_record_that_may_be_absent_is_read_once_it_is_proved_present() {
     let bound = "  x = flag ? only(monster-[:Lair]->) : null\n";
-    assert_eq!(type_of(&format!("{bound}  v = x"), "v").as_deref(), Some("Note | null"));
-    assert_eq!(codes(&format!("{bound}  v = x.Title")), Vec::<String>::new());
-    assert_eq!(codes(&format!("{bound}  v = x-[:Site]->.Title")), Vec::<String>::new());
-    assert_eq!(codes(&format!("{bound}  v = x?.Title")), Vec::<String>::new());
-    assert_eq!(codes("  x = only(monster-[:Lair]->)\n  v = x.Title"), ["MOV_ABSENT_REQUIRED"]);
+    for body in [
+        "  v = x?.Title",
+        "  if (exists(x)) {\n    v = x.Title\n    w = x.Extra.Owner\n    z = x-[:Site]->.Title\n  }",
+        "  if (x != null) {\n    v = x.Title\n    w = x.Extra.Owner\n    z = x-[:Site]->.Title\n  }",
+        "  if (x == null) {\n    return 0\n  }\n  v = x.Title\n  z = x-[:Site]->.Title",
+        "  v = exists(x) && x.Title == \"a\"",
+        "  v = x != null ? x.Title : \"none\"",
+    ] {
+        assert_eq!(codes(&format!("{bound}{body}")), Vec::<String>::new(), "{body}");
+    }
+    assert_eq!(type_of("  x = coalesce(only(monster-[:Lair]->), only(monster-[:Den]->))\n  v = x", "v").as_deref(), Some("Note"));
+    assert_eq!(codes("  x = coalesce(only(monster-[:Lair]->), only(monster-[:Den]->))\n  v = x.Title"), Vec::<String>::new());
+    // A test of the name does not clear another name for another record.
+    assert_eq!(codes(&format!("{bound}  y = flag ? only(monster-[:Lair]->) : null\n  if (exists(x)) {{\n    v = y.Title\n  }}")), ["MOV_ABSENT_REQUIRED"]);
 }
