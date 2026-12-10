@@ -3933,15 +3933,20 @@ const ATTIO_BOUNDED_EDGE_CAP: EdgeCapability = {
  * aren't orderable.
  */
 function attioFieldCapability(kind: SchemaFieldKind, isMulti: boolean): FieldCapability | undefined {
+  // A field holding several values answers `contains` (is this value among
+  // them), which the module pushes as `$eq`. On a text attribute `contains` is
+  // declared but is a substring test the engine runs: the declaration is what
+  // lets a program write `Text.includes(...)` over a native edge.
+  const holds = isMulti ? (['contains'] as const) : ([] as const);
   switch (kind) {
     case 'string':
       return { filterOperators: ['eq', 'neq', 'in', 'contains'], orderable: !isMulti };
     case 'number':
-      return { filterOperators: ['eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte'], orderable: !isMulti };
+      return { filterOperators: ['eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte', ...holds], orderable: !isMulti };
     case 'date':
       return { filterOperators: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'within'], orderable: true };
     case 'enum':
-      return { filterOperators: ['eq', 'neq', 'in'], orderable: !isMulti };
+      return { filterOperators: ['eq', 'neq', 'in', ...holds], orderable: !isMulti };
     case 'boolean':
       return { filterOperators: ['eq', 'neq'], orderable: false };
     default:
@@ -4326,9 +4331,12 @@ function flattenAndConjuncts(expr: Expression): Expression[] {
 }
 
 /** The attribute and literal a WHERE conjunct pushes as Attio's `$eq`:
- *  `field == value`, and `value IN field` for a multiselect field (Attio's
- *  `$eq` on a multiselect matches a record that holds the value, so the two
- *  spellings send one request). `undefined` when the conjunct is neither. */
+ *  `field == value`, and for a multiselect field `field contains value` (what
+ *  `List.includes(field, value)` sends) and `value IN field` (older cores send
+ *  it): Attio's `$eq` on a multiselect matches a record that holds the value, so
+ *  the three spellings send one request. `contains` on a field that holds one
+ *  value is a substring test Attio's `$eq` cannot answer, so it stays with the
+ *  engine. `undefined` when the conjunct is none of these. */
 function pushableEquality(
   conjunct: Expression,
   slugForField: Map<string, string>,
@@ -4345,6 +4353,12 @@ function pushableEquality(
     const slug = slugOf(conjunct.right);
     return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && !Array.isArray(conjunct.left.value)
       ? { slug, value: conjunct.left.value }
+      : undefined;
+  }
+  if (conjunct.op === 'contains' && conjunct.right.type === 'static') {
+    const slug = slugOf(conjunct.left);
+    return slug !== undefined && attrBySlug.get(slug)?.isMulti === true && !Array.isArray(conjunct.right.value)
+      ? { slug, value: conjunct.right.value }
       : undefined;
   }
   return undefined;

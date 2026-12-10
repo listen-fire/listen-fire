@@ -2664,6 +2664,9 @@ describe('AttioAdapter.translateFilter — membership of a multiselect keeps the
       listAttributes: async () => [
         { id: 'a-cats', name: 'Categories', type: 'select', apiSlug: 'categories', isWritable: true, isRequired: false, isMulti: true },
         { id: 'a-stage', name: 'Stage', type: 'select', apiSlug: 'stage', isWritable: true, isRequired: false, isMulti: false },
+        // Attio reports a company's domains as a multiselect attribute.
+        { id: 'a-domains', name: 'Domains', type: 'domain', apiSlug: 'domains', isWritable: true, isRequired: false, isMulti: true },
+        { id: 'a-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false },
       ],
     } as unknown as Awaited<ReturnType<typeof import('../api_client').getAttioClient>>;
     (adapter as unknown as { getApiClient: () => Promise<typeof fakeClient> }).getApiClient = async () => fakeClient;
@@ -2691,6 +2694,59 @@ describe('AttioAdapter.translateFilter — membership of a multiselect keeps the
     });
     expect(result.native).toEqual({ kind: 'records', filter: { categories: { $eq: 'Lead' } } });
     expect(result.residual).toEqual(gt);
+  });
+
+  it('sends the same request for `List.includes(c.Categories, "Lead")` (op contains, field left)', async () => {
+    const membership = await translate({ type: 'compare', op: 'in', left: text('Lead'), right: field('Categories') });
+    const includes = await translate({ type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') });
+    expect(includes.native).toEqual({ kind: 'records', filter: { categories: { $eq: 'Lead' } } });
+    expect(includes.native).toEqual(membership.native);
+    expect(includes.residual).toBeNull();
+  });
+
+  it('sends the same request for `contains` and `in` on Domains', async () => {
+    const membership = await translate({ type: 'compare', op: 'in', left: text('acme.com'), right: field('Domains') });
+    const includes = await translate({ type: 'compare', op: 'contains', left: field('Domains'), right: text('acme.com') });
+    expect(includes.native).toEqual({ kind: 'records', filter: { domains: { domain: { $eq: 'acme.com' } } } });
+    expect(includes.native).toEqual(membership.native);
+    expect(includes.residual).toBeNull();
+  });
+
+  it('pushes `contains` beside another conjunct and keeps the other for the engine', async () => {
+    const gt = { type: 'compare', op: 'gt', left: field('Stage'), right: text(5) };
+    const result = await translate({
+      type: 'logical',
+      op: 'and',
+      operands: [gt, { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') }],
+    });
+    expect(result.native).toEqual({ kind: 'records', filter: { categories: { $eq: 'Lead' } } });
+    expect(result.residual).toEqual(gt);
+  });
+
+  it('leaves `NOT` around `contains` to the engine', async () => {
+    const expression = {
+      type: 'not',
+      expression: { type: 'compare', op: 'contains', left: field('Categories'), right: text('Lead') },
+    };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
+  });
+
+  it('declares `contains` for fields that hold several values and for text', async () => {
+    const co = await makeMembershipAdapter().describe('Company');
+    const operators = (id: string) => co!.fields.find((f) => f.fieldId === id)?.capability?.filterOperators;
+    expect(operators('categories')).toEqual(['eq', 'neq', 'in', 'contains']);
+    expect(operators('domains')).toContain('contains');
+    expect(operators('stage')).toEqual(['eq', 'neq', 'in']);
+    expect(operators('name')).toContain('contains');
+  });
+
+  it('leaves `contains` on a text attribute (a substring test) to the engine', async () => {
+    const expression = { type: 'compare', op: 'contains', left: field('Name'), right: text('ac') };
+    const result = await translate(expression);
+    expect(result.native).toEqual({ kind: 'all' });
+    expect(result.residual).toEqual(expression);
   });
 
   it('leaves membership in a field that is not multiselect to the engine, as before', async () => {
