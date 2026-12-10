@@ -633,7 +633,9 @@ impl<'c> Checker<'c> {
                     self.record_node(span, scope, crate::story::What::Instance { name: name.to_string(), adapter_type: adapter.clone() });
                 }
                 let instance = name.map(|_| std::rc::Rc::new(self.instance_of(construct, constructed)));
-                if name.is_none() {
+                // A construction that was refused (an unknown name, the removed
+                // `ai()`) has said so; it is not also an instance handed back.
+                if name.is_none() && adapter.is_some() {
                     self.report_construction_returned(construct, span);
                 }
                 return Bound { is_instance: name.is_some(), adapter, instance, ..Bound::default() };

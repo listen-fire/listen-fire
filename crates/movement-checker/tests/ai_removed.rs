@@ -211,3 +211,20 @@ fn a_hoisted_call_that_was_refused_is_not_refused_again_by_what_takes_it() {
     let found = crm("", "  s = Number.sum(map(nope, (x) => ai(\"x\")))");
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED", "MOV_V5_SPELLING"], "{found:#?}");
 }
+
+/// `ai()` with no argument reads as a construction nothing binds; handed back
+/// (a return, a closure's body) it is still the removal alone, not also an
+/// instance returned.
+#[test]
+fn a_call_with_no_argument_handed_back_is_refused_once() {
+    for body in [
+        "  return ai()",
+        "  s = map([t], (x) => ai())",
+        "  s = map([t], (x) => { return ai() })",
+        "  s = filter([t], (x) => ai())",
+        "  s = n > 1 ? ai() : \"a\"",
+        "  s = map([t], (x) => n > 1 ? ai() : \"a\")",
+    ] {
+        removed_once(&crm("", body), body);
+    }
+}
