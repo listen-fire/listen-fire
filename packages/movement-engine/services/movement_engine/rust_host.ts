@@ -909,13 +909,17 @@ function entryOfKind(entry: Record<string, unknown>): TraceEntry {
       if (typeof positions !== 'number' || !Number.isInteger(positions)) throw new RustShimError('a block trace entry counts its positions');
       const recorded = z.number().int().optional().safeParse(entry.recorded);
       const landed = z.array(recordedValue).optional().safeParse(entry.landed);
-      if (!recorded.success || !landed.success) throw new RustShimError('a block trace entry counts the iterations it records and lists their landings');
+      const pages = z.number().int().optional().safeParse(entry.pages);
+      if (!recorded.success || !landed.success || !pages.success) {
+        throw new RustShimError('a block trace entry counts the iterations it records, the pages its head read, and lists their landings');
+      }
       return {
         kind: 'block',
         root: string(entry.root, 'a block root'),
         positions,
         ...(recorded.data !== undefined ? { recorded: recorded.data } : {}),
         ...(landed.data !== undefined ? { landed: landed.data } : {}),
+        ...(pages.data !== undefined ? { pages: pages.data } : {}),
       };
     }
     case 'recording':

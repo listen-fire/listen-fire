@@ -637,7 +637,10 @@ impl Run<'_> {
     /// (`x = … { return … }`), the iterations' returned values are `x`.
     pub(crate) async fn block(&self, block: &TraversalBlock, binding_name: Option<&str>, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         let entry = self.entry_at(&format!("{path}/block/head")).await?;
+        let paged_before = self.pages_read.get();
         let iterations = self.head_iterations(&block.head, scope).await?;
+        // Under a recording option only: without one the trace is as it was.
+        let pages = Some(self.pages_read.get() - paged_before).filter(|pages| *pages > 0 && self.recorder.level().is_some());
         if entry.is_some() {
             let landed: Vec<Binding> = iterations.iter().flat_map(|(aliases, landing)| aliases.iter().map(|(_, landed)| landed.clone()).chain([landing.clone()])).collect();
             self.enter(entry, &landed).await?;
@@ -646,7 +649,7 @@ impl Run<'_> {
         // follows, and (at `values`) what those landed on.
         let recorded = self.placed_here().then(|| iterations.len().min(self.recorder.max_iterations()));
         let landed = self.values_here().map(|recorder| iterations.iter().take(recorder.max_iterations()).filter_map(|(_, landing)| recorder.value(landing)).collect::<Vec<_>>()).filter(|landed| self.recorder.admit(&landed.iter().collect::<Vec<_>>()));
-        self.trace(TraceEntry::Block { root: spell_path_head(&block.head), positions: iterations.len(), recorded, landed });
+        self.trace(TraceEntry::Block { root: spell_path_head(&block.head), positions: iterations.len(), recorded, landed, pages });
         let body = format!("{path}/block/body");
         let mut returned: Vec<Binding> = Vec::new();
         let mut finished: Vec<(usize, Binding)> = Vec::new();
@@ -1185,6 +1188,7 @@ impl Run<'_> {
                     page_args.push(("cursor", cursor.clone()));
                 }
                 let page = self.call_adapter_at(&read.instance, "iterateRelatedPage", start, page_args).await?;
+                self.pages_read.set(self.pages_read.get() + 1);
                 let next = get(&page, "nextCursor");
                 if let Some(previous) = cursor.as_ref().filter(|_| !next.is_nullish())
                     && js::json_stringify(&next, 0) == js::json_stringify(previous, 0)
@@ -1920,6 +1924,7 @@ mod paging_parity {
         let input = json!({
             "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
             "now": "2026-12-11T12:00:00.000Z", "event": null, "movementName": "Go", "recordsReturned": true, "args": [],
+            "recording": { "level": "none" },
             "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(),
         });
         let methods = if paged { json!(["getRelated", "getFieldValue", "iterateRelated", "iterateRelatedPage"]) } else { json!(["getRelated", "getFieldValue"]) };
@@ -1931,8 +1936,8 @@ mod paging_parity {
             ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "crm", "methods": methods } }),
             ("control.cancel", _) => json!({ "value": false }),
             ("trace", "append") => {
-                let entries = request.args["entries"].as_array().cloned().unwrap_or_default();
-                blocks.borrow_mut().extend(entries.into_iter().filter(|e| e["kind"] == json!("block")));
+                let Ok(Js::Array(entries)) = env::decode(&request.args["entries"]) else { panic!("a list of entries") };
+                blocks.borrow_mut().extend(entries.items().iter().map(env::json_of_js).filter(|e| e["kind"] == json!("block")));
                 json!({})
             }
             ("adapters", "call") => {
@@ -2008,10 +2013,14 @@ mod paging_parity {
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 15]->", "Items", 2, "the LIMIT met on the second page"),
         ];
         for (walk, edge, asked, why) in rows {
-            let (paged, pages, _) = run(walk, true);
-            let (whole, _, _) = run(walk, false);
+            let (paged, pages, blocks) = run(walk, true);
+            let (whole, _, unpaged) = run(walk, false);
             assert_eq!(paged, whole, "{why}: {walk}");
             assert_eq!(pages.get(edge).copied().unwrap_or(0), asked, "{why}: {walk}");
+            // The block's trace entry says how many pages its head read; a
+            // head that read no page says nothing.
+            assert_eq!(blocks[0]["pages"], json!(asked), "{why}: {walk}");
+            assert!(unpaged[0].get("pages").is_none(), "{why}: {walk}");
         }
         assert_eq!(run(rows[0].0, true).0, ids(&[0, 10, 20, 30, 40]));
         assert_eq!(run(rows[2].0, true).0, ids(&[990, 980, 970, 960, 950]));
@@ -2044,10 +2053,11 @@ mod paging_parity {
     #[test]
     fn each_path_through_a_first_hop_stops_at_its_own_limit() {
         let walk = "src-[g:Groups]->-[c:Members WHERE c.Keep == true ORDER BY c.N LIMIT 5]->";
-        let (paged, pages, _) = run(walk, true);
+        let (paged, pages, blocks) = run(walk, true);
         let (whole, _, _) = run(walk, false);
         assert_eq!(paged, whole);
         assert_eq!(paged.len(), 10, "five off each group: {paged:?}");
         assert_eq!(pages.get("Members"), Some(&2), "one page off each group");
+        assert_eq!(blocks[0]["pages"], json!(3), "the groups' page and one off each group");
     }
 }

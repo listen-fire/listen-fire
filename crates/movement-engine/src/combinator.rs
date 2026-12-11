@@ -84,7 +84,7 @@ impl Run<'_> {
     /// `interpretCombinator`. `path` is the combinator's AST path.
     pub(crate) async fn combinator(&self, expr: &CombinatorExpression, binding_name: Option<&str>, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<(), Stop> {
         let arms = self.resolve_arms(expr, scope, path).await?;
-        self.trace(TraceEntry::Block { root: expr.kind.word().into(), positions: arms.len(), recorded: None, landed: None });
+        self.trace(TraceEntry::Block { root: expr.kind.word().into(), positions: arms.len(), recorded: None, landed: None, pages: None });
         if arms.is_empty() {
             if expr.kind == CombinatorKind::Race {
                 return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "a race over no arms can never settle — nothing was given to it to run".into())));

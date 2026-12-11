@@ -348,10 +348,18 @@ fn trace_line(entry: &Js, cut: &mut bool) -> String {
             Some(reads) => format!("if: {} ({})", get("outcome"), recorded_by_name(reads, " = ", cut)),
             None => format!("if: {}", get("outcome")),
         },
-        "block" => match member("recorded") {
-            Some(recorded) => format!("block {}: {} landings ({} recorded)", get("root"), get("positions"), plain(recorded)),
-            None => format!("block {}: {} landings", get("root"), get("positions")),
-        },
+        "block" => {
+            let mut line = format!("block {}: {} landings", get("root"), get("positions"));
+            if let Some(recorded) = member("recorded") {
+                line.push_str(&format!(" ({} recorded)", plain(recorded)));
+            }
+            // A head that read its module a page at a time.
+            if let Some(pages) = member("pages") {
+                let pages = plain(pages);
+                line.push_str(&format!(", read in {pages} {}", if pages == "1" { "page" } else { "pages" }));
+            }
+            line
+        }
         "recording" => format!("recording: {}", get("level")),
         "statement" => "statement".to_string(),
         "assign" => match member("value") {

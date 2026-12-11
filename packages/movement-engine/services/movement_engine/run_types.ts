@@ -586,8 +586,9 @@ type TraceEntryKind =
   /** Recorded, a traversal's block says how many iterations the trace
    *  follows, and at `values` those iterations' records. A collection
    *  built-in (`map`) is a block too, from `places` on: its name as `root`,
-   *  its members as `positions`, how many the trace follows as `recorded`. */
-  | { kind: 'block'; root: string; positions: number; recorded?: number; landed?: RecordedValue[] }
+   *  its members as `positions`, how many the trace follows as `recorded`.
+   *  A head that read its module a page at a time says how many `pages`. */
+  | { kind: 'block'; root: string; positions: number; recorded?: number; landed?: RecordedValue[]; pages?: number }
   /** A recorded segment's first entry: its level and the files its places
    *  name, each with the import path it is linked at (null for the root). */
   | { kind: 'recording'; traceVersion: number; level: 'places' | 'values'; files: Array<{ file: string; path: string | null }> }

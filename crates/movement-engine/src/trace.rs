@@ -36,8 +36,9 @@ pub enum TraceEntry {
     /// A traversal block's head, as written, and how many landings it
     /// yielded: the body runs once per landing. Recorded, a traversal's
     /// also says how many of its iterations the trace records and (at
-    /// `values`) those iterations' landings.
-    Block { root: String, positions: usize, recorded: Option<usize>, landed: Option<Vec<RecordedValue>> },
+    /// `values`) those iterations' landings. A head that read a module a
+    /// page at a time says how many pages it asked for.
+    Block { root: String, positions: usize, recorded: Option<usize>, landed: Option<Vec<RecordedValue>>, pages: Option<usize> },
     /// A collection built-in's account of its members, recorded: a `block`
     /// as a walk's is (`root` the built-in's name), how many members it ran
     /// and how many of them the trace follows. Recording's own: from
@@ -197,13 +198,16 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
-            TraceEntry::Block { root, positions, recorded, landed } => {
+            TraceEntry::Block { root, positions, recorded, landed, pages } => {
                 let mut members = vec![kind("block"), ("root", Js::str(root.clone())), ("positions", Js::Number(*positions as f64))];
                 if let Some(recorded) = recorded {
                     members.push(("recorded", Js::Number(*recorded as f64)));
                 }
                 if let Some(landed) = landed {
                     members.push(("landed", Js::array(landed.iter().map(RecordedValue::to_js).collect())));
+                }
+                if let Some(pages) = pages {
+                    members.push(("pages", Js::Number(*pages as f64)));
                 }
                 env::object_of(members)
             }
