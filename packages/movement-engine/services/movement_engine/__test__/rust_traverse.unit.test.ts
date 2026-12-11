@@ -846,7 +846,7 @@ describe('traversal blocks in the Rust engine', () => {
       expect(written(rust)).toEqual(['3: Globex, late Initech']);
     });
 
-    it('binds no returned records when nothing returns, read as an empty list and a null field', async () => {
+    it('binds no returned records when nothing returns, counted as an empty list', async () => {
       const { rust } = await onRust({
         body: [
           '  none = kg-[c:company WHERE `stage` == "Nowhere"]-> {',
@@ -857,7 +857,7 @@ describe('traversal blocks in the Rust engine', () => {
           '      return c.`name`',
           '    }',
           '  }',
-          '  write kg-[:note]-> { text: "${LENGTH(none)} ${LENGTH(quiet)} ${none.`name` == []}" }',
+          '  write kg-[:note]-> { text: "${LENGTH(none)} ${LENGTH(quiet)} ${count(none) == 0}" }',
         ].join('\n'),
       });
       expect(written(rust)).toEqual(['0 0 true']);

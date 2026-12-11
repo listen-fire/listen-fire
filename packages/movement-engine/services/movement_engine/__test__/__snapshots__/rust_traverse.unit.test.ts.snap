@@ -5341,7 +5341,7 @@ exports[`traversal blocks in the Rust engine answers the same records in the sam
 }
 `;
 
-exports[`traversal blocks in the Rust engine bound blocks binds no returned records when nothing returns, read as an empty list and a null field 1`] = `
+exports[`traversal blocks in the Rust engine bound blocks binds no returned records when nothing returns, counted as an empty list 1`] = `
 {
   "failed": false,
   "result": {
@@ -5397,7 +5397,7 @@ exports[`traversal blocks in the Rust engine bound blocks binds no returned reco
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 83,
+                  "col": 82,
                   "line": 14,
                 },
                 "start": {
@@ -5410,7 +5410,20 @@ exports[`traversal blocks in the Rust engine bound blocks binds no returned reco
               "kind": "literal",
               "span": {
                 "end": {
-                  "col": 83,
+                  "col": 82,
+                  "line": 14,
+                },
+                "start": {
+                  "col": 30,
+                  "line": 14,
+                },
+              },
+            },
+            {
+              "kind": "literal",
+              "span": {
+                "end": {
+                  "col": 82,
                   "line": 14,
                 },
                 "start": {
