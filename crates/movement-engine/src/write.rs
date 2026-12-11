@@ -18,8 +18,8 @@
 
 use std::rc::Rc;
 
-use movement_parser::ast::{self, FieldWriteMode, PathRoot, WriteExpression, WriteTarget};
-use movement_parser::catalog::types::InstanceSchema;
+use movement_parser::ast::{self, FieldWriteMode, PathRoot, RefusalHandler, WriteExpression, WriteTarget};
+use movement_parser::catalog::types::{Composite, FieldType, InstanceSchema, RefusalSchema};
 use movement_parser::lowering::expression::{Expression, TraversalStep};
 use serde_json::Value as Json;
 
@@ -34,6 +34,91 @@ use crate::flow::{LockMode, LockRequest};
 use crate::run::{Failure, Run, Stop};
 use crate::trace::{TraceEntry, WriteOutcome, WrittenInto};
 use crate::unique::{self, Key};
+
+/// A system's refusal of a write: the module answered the store call that
+/// creates or updates the record with `write_not_applied` and a kind. Only
+/// a write with a handler looks inside; anywhere else it is `host`, the
+/// failure it arrived as.
+#[derive(Debug, Clone)]
+pub(crate) struct Refusal {
+    pub(crate) kind: String,
+    /// The module's sentence.
+    pub(crate) message: String,
+    /// What the module sent of the kind, unchecked: the engine trusts it.
+    pub(crate) fields: serde_json::Map<String, Json>,
+    /// The module that refused (its adapter type).
+    pub(crate) module: String,
+    pub(crate) record_type: String,
+    /// The kinds the catalog declares for `record_type`: none without a schema.
+    pub(crate) declared: Vec<RefusalSchema>,
+    pub(crate) host: HostError,
+}
+
+impl Refusal {
+    /// `failure` as a refusal, when it is a host failure of the store call
+    /// writing `target` that carries `write_not_applied` and a kind.
+    fn of(failure: Failure, target: &Target) -> Failure {
+        let Failure::Host(host) = failure else { return failure };
+        let detail = host.detail.get("detail");
+        let code = detail.and_then(|detail| detail.get("code")).and_then(Json::as_str);
+        let refusal = detail.and_then(|detail| detail.get("refusal"));
+        let kind = refusal.and_then(|refusal| refusal.get("kind")).and_then(Json::as_str).filter(|kind| !kind.is_empty());
+        let (Some("write_not_applied"), Some(kind)) = (code, kind) else { return Failure::Host(host) };
+        let declared = target
+            .graph
+            .as_ref()
+            .and_then(|graph| graph.schema.as_ref()?.refusals.as_ref()?.get(&target.record_type).cloned())
+            .unwrap_or_default();
+        Failure::Refused(Box::new(Refusal {
+            kind: kind.to_string(),
+            message: refusal.and_then(|refusal| refusal.get("message")).and_then(Json::as_str).unwrap_or(host.message()).to_string(),
+            fields: refusal.and_then(|refusal| refusal.get("fields")).and_then(Json::as_object).cloned().unwrap_or_default(),
+            module: target.adapter.adapter_type.clone(),
+            record_type: target.record_type.clone(),
+            declared,
+            host,
+        }))
+    }
+
+    fn is_declared(&self) -> bool {
+        self.declared.iter().any(|declared| declared.kind == self.kind)
+    }
+
+    /// A handled kind the record type does not declare fails the run.
+    fn undeclared(&self) -> Failure {
+        let Refusal { module, record_type, kind, .. } = self;
+        Failure::engine("MOVENG_WRITE_REFUSAL_UNDECLARED", format!("module `{module}` refused a write of `{record_type}` as `{kind}`, which `{record_type}` does not declare"))
+    }
+
+    /// What the handler's name holds: `Kind`, `Message`, then every field
+    /// any declared kind carries, in the order the kinds first declare
+    /// them (the checker types `why` so). A field the module did not send
+    /// is null; a list field, the empty list.
+    pub(crate) fn why(&self) -> Js {
+        let mut why = JsObject::new();
+        why.set("Kind".into(), Js::str(self.kind.clone()));
+        why.set("Message".into(), Js::str(self.message.clone()));
+        for (field, ty) in self.declared.iter().flat_map(|declared| declared.fields.iter()) {
+            if why.get(field).is_some() {
+                continue;
+            }
+            let value = match self.fields.get(field) {
+                Some(sent) if !sent.is_null() => env::js_of_json(sent),
+                _ if is_list_type(ty) => Js::array(Vec::new()),
+                _ => Js::Null,
+            };
+            why.set(field.clone(), value);
+        }
+        Js::object(why)
+    }
+}
+
+/// How a write with a handler ended: it wrote (its name, if any, bound),
+/// or its system refused it with a declared kind, for `handler` to take.
+pub(crate) enum WriteEnd<'w> {
+    Wrote,
+    Refused(Box<Refusal>, &'w RefusalHandler),
+}
 
 /// A write's firing record (expression.ts `WriteRecord`), held as the very
 /// object the TypeScript builds: its keys in the TypeScript's order, so the
@@ -407,12 +492,39 @@ impl Run<'_> {
     /// the landing a write into a run-built node's edge made or merged into.
     /// Traced as one `write` entry where the recording option asks.
     pub(crate) async fn write(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<Binding, Stop> {
+        self.write_judged(write, binding_name, scope, path, false).await
+    }
+
+    /// `write`, where its handler takes a refusal of a kind the record type
+    /// declares. It hands the refusal back rather than running the handler:
+    /// the write's locks are let go by then, so the handler may write the
+    /// same record again. A write with no handler is `write`.
+    pub(crate) async fn write_handled<'w>(&self, write: &'w WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<WriteEnd<'w>, Stop> {
+        match (self.write_judged(write, binding_name, scope, path, write.refused.is_some()).await, &write.refused) {
+            (Ok(_), _) => Ok(WriteEnd::Wrote),
+            (Err(Stop::Thrown(Failure::Refused(refusal))), Some(handler)) => Ok(WriteEnd::Refused(refusal, handler)),
+            (Err(stop), _) => Err(stop),
+        }
+    }
+
+    /// `write`; `handled` when a handler waits for a refusal. Only then is a
+    /// refusal's kind judged (one the record type does not declare fails the
+    /// run), and a handled refusal is traced whatever the recording option.
+    async fn write_judged(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str, handled: bool) -> Result<Binding, Stop> {
         let before = self.writes.borrow().len();
         // Read before the write runs: a write can bind the name it starts from.
         let into = if self.recorder.adds_kinds() { built_graph_written(&write.target, scope) } else { None };
-        let written = self.write_unrecorded(write, binding_name, scope, path).await;
+        let mut written = self.write_unrecorded(write, binding_name, scope, path).await;
+        let mut refused = None;
+        if handled && let Err(Stop::Thrown(Failure::Refused(refusal))) = &written {
+            if refusal.is_declared() {
+                refused = Some(refusal.kind.clone());
+            } else {
+                written = Err(Stop::Thrown(refusal.undeclared()));
+            }
+        }
         if matches!(written, Ok(_) | Err(Stop::Thrown(_))) {
-            self.record_with(|recorder| {
+            let entry = |recorder: &crate::recording::Recorder| {
                 let (record, index) = {
                     let writes = self.writes.borrow();
                     if writes.len() > before { (writes.last().cloned(), Some(writes.len() - 1)) } else { (None, None) }
@@ -436,8 +548,13 @@ impl Run<'_> {
                     Err(Stop::Thrown(failure)) => recorder.admitted(recorder.plain(&Js::str(crate::run::failure_parts(failure).1))),
                     _ => None,
                 };
-                TraceEntry::Write { outcome, index, into, modes, values, error }
-            });
+                TraceEntry::Write { outcome, refused: refused.clone(), index, into, modes, values, error }
+            };
+            if refused.is_some() {
+                self.trace(entry(&self.recorder));
+            } else {
+                self.record_with(entry);
+            }
         }
         written
     }
@@ -1417,7 +1534,7 @@ impl Run<'_> {
         }
         update.set("mutationContext".into(), self.mutation_context.borrow().clone());
         update.set("parentLinks".into(), Js::array(parent_links.to_vec()));
-        let updated = self.store_call(adapter, "updateRecord", Js::object(update)).await.map_err(thrown)?;
+        let updated = self.store_call(adapter, "updateRecord", Js::object(update)).await.map_err(|failure| thrown(Refusal::of(failure, target)))?;
         if let Js::Object(object) = &updated
             && object.get("notFound").is_some()
         {
@@ -1501,7 +1618,7 @@ impl Run<'_> {
         create.set("mutationContext".into(), self.mutation_context.borrow().clone());
         create.set("parentLinks".into(), Js::array(parent_links.to_vec()));
         create.set("bridgeToExternal".into(), Js::Undefined);
-        let created = self.store_call(adapter, "createRecord", Js::object(create)).await.map_err(thrown)?;
+        let created = self.store_call(adapter, "createRecord", Js::object(create)).await.map_err(|failure| thrown(Refusal::of(failure, target)))?;
         let mut record = record_head(adapter, &target.record_type, true, !adapter.dry, unique::get(&created, "externalId"));
         record.set("writtenValues".into(), fields.fields.clone());
         record.set("resultData".into(), write_result_data(&created));
@@ -2011,14 +2128,6 @@ fn coerce_for_cardinality(value: Js, field: Option<&Js>, declared_list: bool) ->
 /// the write by (a root's, a create shape's, an update shape's, by the type
 /// or the collection named), or in one of its discriminated variants.
 fn declares_a_list(schema: Option<&InstanceSchema>, record_type: &str, field: &str) -> bool {
-    use movement_parser::catalog::types::{Composite, FieldType};
-    fn is_list(ty: &FieldType) -> bool {
-        match ty {
-            FieldType::Composite(Composite::List { .. }) => true,
-            FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => is_list(of),
-            _ => false,
-        }
-    }
     let Some(schema) = schema else { return false };
     let shape_of = |written: &str| {
         schema
@@ -2029,8 +2138,17 @@ fn declares_a_list(schema: Option<&InstanceSchema>, record_type: &str, field: &s
     };
     let Some(shape) = shape_of(record_type).or_else(|| position_type(Some(schema), record_type).and_then(shape_of)) else { return false };
     match shape.fields.get(field) {
-        Some(ty) => is_list(ty),
-        None => shape.discriminated.as_ref().is_some_and(|d| d.variants.values().any(|variant| variant.fields.get(field).is_some_and(is_list))),
+        Some(ty) => is_list_type(ty),
+        None => shape.discriminated.as_ref().is_some_and(|d| d.variants.values().any(|variant| variant.fields.get(field).is_some_and(is_list_type))),
+    }
+}
+
+/// Whether a catalog field type is a list (possibly absent, or branded).
+fn is_list_type(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Composite(Composite::List { .. }) => true,
+        FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => is_list_type(of),
+        _ => false,
     }
 }
 

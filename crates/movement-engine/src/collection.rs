@@ -878,10 +878,15 @@ fn carried(answers: &[Option<Js>], init: &Js) -> Js {
 /// TypeScript's member would have made (forgiving it would drop a member the
 /// TypeScript keeps).
 pub(crate) fn is_member_failure(failure: &Failure) -> bool {
+    let host = |error: &crate::executor::HostError| {
+        !matches!(error.detail.get("name").and_then(serde_json::Value::as_str), Some("AdapterCallCeilingExceeded" | "RunLeaseLost" | "RunCancelledSignal"))
+    };
     match failure {
         Failure::Engine { class: crate::eval::ErrorClass::Unreproduced, .. } => false,
         Failure::Engine { .. } => true,
-        Failure::Host(error) => !matches!(error.detail.get("name").and_then(serde_json::Value::as_str), Some("AdapterCallCeilingExceeded" | "RunLeaseLost" | "RunCancelledSignal")),
+        Failure::Host(error) => host(error),
+        // A refusal no handler took: the host's failure it wraps.
+        Failure::Refused(refusal) => host(&refusal.host),
         Failure::CapExceeded(_) | Failure::CallDepth { .. } | Failure::Limit(_) => false,
     }
 }
@@ -906,6 +911,7 @@ pub(crate) fn error_message(failure: &Failure) -> String {
         Failure::Engine { class: crate::eval::ErrorClass::Unreproduced, .. } => unreachable!("never forgiven"),
         Failure::Engine { message, .. } => message.clone(),
         Failure::Host(error) => error.message().to_string(),
+        Failure::Refused(refusal) => refusal.host.message().to_string(),
         Failure::CapExceeded(_) | Failure::CallDepth { .. } | Failure::Limit(_) => unreachable!("never forgiven"),
     }
 }

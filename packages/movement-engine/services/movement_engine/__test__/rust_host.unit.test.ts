@@ -326,4 +326,10 @@ describe("the shim's reading of the trace", () => {
     expect(read).toThrow(RustShimError);
     expect(read).toThrow(/run-trace.*1/);
   });
+
+  it('a write entry with refused is read; one with an unknown member is still refused', () => {
+    const handled = { kind: 'write', outcome: 'failed', refused: 'LegalHold' };
+    expect(traceEntryOf(handled)).toEqual(handled);
+    expect(() => traceEntryOf({ ...handled, why: 'LegalHold' })).toThrow(RustShimError);
+  });
 });

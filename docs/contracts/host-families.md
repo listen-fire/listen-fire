@@ -881,6 +881,11 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
   - **It drops** a refusal that is not an object or whose `kind` is not non empty text, so the failure is a plain write not applied; and `fields` that is not an object becomes `{}`.
 
   The host's own `message` names the kind after the code (`write_not_applied (LegalHold) — <module sentence>`).
+
+  **The engine decides.** It reads a refusal only on the failure of the call that creates or updates the written record (`createRecord`, `updateRecord`), and only when `code` is `write_not_applied` and the refusal has a kind. A refusal on any other call (the find before a write, a read) and a `write_may_have_applied` failure stay what they were.
+  - **A write with a handler** whose refusal's kind the record type declares (the catalog's `refusals`) runs the handler, with `why` holding `Kind`, `Message` (the module's sentence) and each field a declared kind carries.
+  - **A write with a handler** refused with a kind the type does not declare fails the run, `MOVENG_WRITE_REFUSAL_UNDECLARED`: ``module `crm` refused a write of `Deal` as `Frozen`, which `Deal` does not declare``. The engine checks the kind, never the fields.
+  - **A write with no handler** fails the run exactly as before: the same error, code and trace.
 - **Within version 3, the optional `runs` family (`fire`).** Additive: an optional family, so the version stays. A host without it fails a run that reaches a `fire`, naming the family. Its request carries `imported`, so a host can hold an imported function to its file's exports and leave a library's own neighbour reachable.
 
 - **Version 3, unchanged:** `trace.append` carries a recording option's places, addresses and kinds when the run's input asks for them (`RunInput.recording`, [run-trace.md](run-trace.md)); with none, its entries and requests are today's.

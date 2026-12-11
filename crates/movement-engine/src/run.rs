@@ -61,7 +61,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 use crate::bindings::{Binding, Declared, InstanceBinding, MovementRef, Position, Scope, ShapeBinding};
-use crate::write::{TargetAdapter, WriteRecord};
+use crate::write::{TargetAdapter, WriteEnd, WriteRecord};
 use crate::env::{self, Trail, ValueBinding};
 use crate::eval::{Ask, ErrorClass, EvalError, Evaluated, Evaluating, Evaluator, Prov, Reader};
 use crate::executor::{Host, HostError};
@@ -294,6 +294,11 @@ pub(crate) enum Failure {
     CallDepth { limit: usize, chain: Vec<String> },
     /// The segment met one of its host's limits (crate::limits).
     Limit(crate::limits::LimitExceeded),
+    /// The system refused the write of a record with a kind it names
+    /// (crate::write::Refusal). A write with a handler hands it there;
+    /// anywhere else it is the host failure it wraps, so a run that does
+    /// not handle it fails exactly as one before refusals did.
+    Refused(Box<crate::write::Refusal>),
 }
 
 impl Failure {
@@ -329,6 +334,7 @@ impl Failure {
         match self {
             Failure::Engine { class, message } => EvalError::Thrown { class, message },
             Failure::Host(error) => EvalError::Host(error),
+            Failure::Refused(refusal) => EvalError::Host(refusal.host),
             Failure::CapExceeded(cap) => EvalError::CapExceeded(cap),
             // No evaluation makes a call: a call's statement does.
             Failure::CallDepth { .. } => unreachable!("an expression makes no movement call"),
@@ -360,6 +366,7 @@ impl Failure {
             Failure::Engine { class: ErrorClass::RangeError, message } => json!({ "class": "RangeError", "message": message }),
             Failure::Engine { class: ErrorClass::TypeError, message } => json!({ "class": "TypeError", "message": message }),
             Failure::Host(error) => json!({ "hostError": error.detail.get("ref").cloned().unwrap_or(Json::Null) }),
+            Failure::Refused(refusal) => json!({ "hostError": refusal.host.detail.get("ref").cloned().unwrap_or(Json::Null) }),
             Failure::CapExceeded(cap) => cap.to_json(),
             Failure::CallDepth { limit, chain } => json!({ "class": "CallDepthExceeded", "limit": limit, "chain": chain }),
             Failure::Limit(limit) => limit.to_json(),
@@ -375,6 +382,7 @@ pub(crate) fn failure_parts(failure: &Failure) -> (String, String) {
     let code = text("code").or_else(|| text("class")).unwrap_or_else(|| "MOVENG_HOST".to_string());
     let message = match failure {
         Failure::Host(error) => error.message().to_string(),
+        Failure::Refused(refusal) => refusal.host.message().to_string(),
         _ => text("message").unwrap_or_default(),
     };
     (code, message)
@@ -1700,7 +1708,9 @@ impl Run<'_> {
                     RValue::Write { .. } | RValue::Lazy { .. } => None,
                     _ => self.entry_at(path).await?,
                 };
-                self.assign(&assign.name, &assign.value, scope, at, path).await?;
+                if let Flow::Returned = self.assign(&assign.name, &assign.value, scope, at, path).await? {
+                    return Ok(Flow::Returned);
+                }
                 scope.mark_declared(&assign.name, Declared::at(scope.written_in(), assign.span.start));
                 self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: recorder.admitted(scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound))) });
                 if let Some(bound) = entry.as_ref().and(scope.resolve(&assign.name)) {
@@ -1709,8 +1719,11 @@ impl Run<'_> {
                 Ok(Flow::FellThrough)
             }
             Statement::Write(statement) => {
-                self.write(&statement.write, None, scope, &format!("{path}/write")).await?;
-                Ok(Flow::FellThrough)
+                let write_path = format!("{path}/write");
+                match self.write_handled(&statement.write, None, scope, &write_path).await? {
+                    WriteEnd::Wrote => Ok(Flow::FellThrough),
+                    WriteEnd::Refused(refusal, handler) => self.refusal_handler(handler, &refusal, scope, at, &format!("{write_path}/refused/body")).await,
+                }
             }
             Statement::Match(statement) => {
                 self.match_record(&statement.r#match, None, scope, crate::verbs::OnMiss::Absent).await?;
@@ -1824,16 +1837,28 @@ impl Run<'_> {
 
     /// `declareAssign`: `name = <right-hand side>`, `return` binding into
     /// the slot the grammar cannot spell. `path` is the statement's.
-    pub(crate) async fn assign(&self, name: &str, value: &RValue, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<(), Stop> {
+    /// `Returned` only where a write's refusal handler returned.
+    pub(crate) async fn assign(&self, name: &str, value: &RValue, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         match value {
             RValue::Write { write } => {
                 // The record enters just before the write: an arrival the
                 // write causes is logged after the mark.
                 let write_path = format!("{path}/value/write");
                 let entry = self.entry_at(&write_path).await?;
-                self.write(write, Some(name), scope, &write_path).await?;
-                if let Some(bound) = entry.as_ref().and(scope.resolve(name)) {
-                    self.enter(entry, &[bound]).await?;
+                match self.write_handled(write, Some(name), scope, &write_path).await? {
+                    WriteEnd::Wrote => {
+                        if let Some(bound) = entry.as_ref().and(scope.resolve(name)) {
+                            self.enter(entry, &[bound]).await?;
+                        }
+                    }
+                    // No record entered: the name holds absent once the
+                    // handler finishes.
+                    WriteEnd::Refused(refusal, handler) => {
+                        if let Flow::Returned = self.refusal_handler(handler, &refusal, scope, at, &format!("{write_path}/refused/body")).await? {
+                            return Ok(Flow::Returned);
+                        }
+                        scope.declare(name, Binding::Value(ValueBinding { value: Js::Null, trail: None, many: false }));
+                    }
                 }
             }
             RValue::Match { r#match } => {
@@ -1920,7 +1945,7 @@ impl Run<'_> {
                 scope.declare(name, bound);
             }
         }
-        Ok(())
+        Ok(Flow::FellThrough)
     }
 
     /// `conciseCall`: a concise body's call, when its callee is a function
@@ -1955,7 +1980,22 @@ impl Run<'_> {
     /// An `if` arm, in a scope of its own; a `return` in it returns from the
     /// body the `if` is in, its value landing in that body's scope too.
     async fn arm(&self, body: &[Statement], scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
+        self.arm_in(body, scope, scope.child(), at, path).await
+    }
+
+    /// A write's refusal handler, run as an `if` arm is (its one branch,
+    /// `b0`, of the write's statement at `at`), its name bound to what the
+    /// system said.
+    async fn refusal_handler(&self, handler: &ast::RefusalHandler, refusal: &crate::write::Refusal, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         let inner = scope.child();
+        let why = Binding::Value(ValueBinding { value: refusal.why(), trail: Some(Trail::default()), many: false });
+        inner.declare_at(handler.name.clone(), why, Some(Declared::at(inner.written_in(), handler.name_span.start)));
+        self.arm_in(&handler.body, scope, inner, &at.branch(0), path).await
+    }
+
+    /// `body` run in `inner`, a scope inside `scope`: a `return` in it is
+    /// `scope`'s.
+    async fn arm_in(&self, body: &[Statement], scope: &Rc<Scope>, inner: Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         let flow = self.body(body, &inner, at, path, 0).await?;
         if let Flow::Returned = flow
             && let Some(value) = inner.resolve_own(RETURN_SLOT)

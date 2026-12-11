@@ -533,6 +533,7 @@ fn failure_message(failure: &Failure) -> String {
     match failure {
         Failure::Engine { message, .. } => message.clone(),
         Failure::Host(error) => error.message().to_string(),
+        Failure::Refused(refusal) => refusal.host.message().to_string(),
         other => format!("{other:?}"),
     }
 }

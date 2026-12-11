@@ -600,6 +600,10 @@ type TraceEntryKind =
   | {
       kind: 'write';
       outcome: 'landed' | 'not_landed' | 'failed';
+      /** The kind a system refused the write with, where the write's
+       *  `else (why) { … }` handler took it: a `failed` write, traced
+       *  whatever the recording option. */
+      refused?: string;
       /** Its record's position in the segment's `writes` (the number
        *  provenance cites); absent for a write that stored no record. */
       writeIndex?: number;

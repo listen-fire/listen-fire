@@ -75,7 +75,17 @@ pub enum TraceEntry {
     /// that stored no record, a failed one); it is the run's arrival number
     /// until the hand-over renumbers it into the ledger's program order.
     /// `into` names the graph a write into one the run built went into.
-    Write { outcome: WriteOutcome, index: Option<usize>, into: Option<WrittenInto>, modes: Vec<(String, FieldWriteMode)>, values: Option<RecordedValue>, error: Option<RecordedValue> },
+    /// `refused` names the kind a system refused the write with, where the
+    /// write's handler took it: traced whatever the recording option.
+    Write {
+        outcome: WriteOutcome,
+        refused: Option<String>,
+        index: Option<usize>,
+        into: Option<WrittenInto>,
+        modes: Vec<(String, FieldWriteMode)>,
+        values: Option<RecordedValue>,
+        error: Option<RecordedValue>,
+    },
     /// A `fire` asked its host to start a run of `function`: the run it
     /// started (none in a rehearsal, which asks nothing), and (at `values`)
     /// the arguments it was handed, in its parameters' order.
@@ -259,8 +269,11 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
-            TraceEntry::Write { outcome, index, into, modes, values, error } => {
+            TraceEntry::Write { outcome, refused, index, into, modes, values, error } => {
                 let mut members = vec![kind("write"), ("outcome", Js::str(outcome.word()))];
+                if let Some(refused) = refused {
+                    members.push(("refused", Js::str(refused.clone())));
+                }
                 if let Some(index) = index {
                     members.push(("writeIndex", Js::Number(*index as f64)));
                 }

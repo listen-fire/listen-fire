@@ -76,6 +76,8 @@ pub mod verbs;
 mod waits;
 pub mod waiting_fires;
 pub mod write;
+#[cfg(test)]
+mod write_refusal_tests;
 
 use serde_json::Value as Json;
 #[cfg(test)]
