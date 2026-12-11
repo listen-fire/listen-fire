@@ -732,3 +732,54 @@ test('a module that refuses with a kind it never declared fails by name; one tha
   assert.doesNotMatch(again.out, /which it never declares/);
   assert.match(again.out, /Locked/);
 });
+
+/**
+ * The fixture's copy with a second type, `Note`, that can be written and never read, declaring one refusal (`Blocked`); its create is refused with `kind`.
+ * No collection lists a Note, so nothing the tool shows of what a program reads names it.
+ */
+function writeOnlyRefusingFixtureCopy(kind: string): { modules: string } {
+  const { modules, folder } = fixtureCopy();
+  const source = readFileSync(join(folder, 'index.ts'), 'utf8');
+  const declared = source
+    .replace("import { defineModule, type ModuleContext } from 'module-kit';", "import { defineModule, WriteRefusedError, type ModuleContext } from 'module-kit';")
+    .replace("const PEOPLE = 'People';\n", "const PEOPLE = 'People';\nconst NOTE_TYPE_ID = 'kit_fixture:note';\nconst NOTES = 'Notes';\n")
+    .replace(
+      "    { fieldId: PEOPLE, targetTypeId: PERSON_TYPE_ID, cardinality: 'many', direction: 'outgoing', name: PEOPLE, description: PEOPLE_DESCRIPTION },\n",
+      "    { fieldId: PEOPLE, targetTypeId: PERSON_TYPE_ID, cardinality: 'many', direction: 'outgoing', name: PEOPLE, description: PEOPLE_DESCRIPTION },\n    { fieldId: NOTES, targetTypeId: NOTE_TYPE_ID, cardinality: 'many', direction: 'outgoing', name: NOTES, description: 'Notes are written, never read.' },\n",
+    )
+    .replace(
+      'const ENTRY_POINTS: SchemaEntryPoint[] = [\n',
+      `const NOTE: SchemaTypeDescriptor = {
+  typeId: NOTE_TYPE_ID,
+  displayName: 'Note',
+  description: 'A note, written and never read.',
+  fields: [field('name', 'Name', 'string', { required: true, writable: true })],
+  references: [],
+  refusals: [{ kind: 'Blocked', description: 'The note is blocked.', fields: {} }],
+};
+
+const ENTRY_POINTS: SchemaEntryPoint[] = [
+  { typeId: NOTE_TYPE_ID, displayName: 'Note', writable: true, readable: false, collectionName: NOTES, description: 'Notes are written, never read.' },
+`,
+    )
+    .replace('      case PERSON_TYPE_ID:\n        return PERSON;\n', '      case PERSON_TYPE_ID:\n        return PERSON;\n      case NOTE_TYPE_ID:\n        return NOTE;\n')
+    .replace('  async createRecord(input: WriteInput): Promise<WriteResult> {\n', `  async createRecord(input: WriteInput): Promise<WriteResult> {\n    if ((await this.resolveTypeRef(input.recordType)) === NOTE_TYPE_ID) throw new WriteRefusedError({ kind: '${kind}', message: 'the note is refused as ${kind}', fields: {} });\n`);
+  assert.notEqual(declared, source);
+  writeFileSync(join(folder, 'index.ts'), declared);
+  rmSync(join(folder, 'kit-writes/create_thing.mvt'));
+  writeFileSync(join(folder, 'kit-writes/create_note.mvt'), 'fx = connect `@lf/kit-fixture` using kit_test\n\nfunction create_note(run: <manual-[:Invocations]->>) {\n  write fx-[:Notes]-> { Name: "Made by the kit" }\n}\n\nlisten to manual-[:Invocations]-> fire create_note\n');
+  return { modules };
+}
+
+test('a refusal declared on a type that is only written is judged against that declaration', (t) => {
+  const undeclared = writeOnlyRefusingFixtureCopy('Frozen');
+  t.after(() => rmSync(undeclared.modules, { recursive: true, force: true }));
+  const refused = kit([], { modules: undeclared.modules, env: SERVED_HERE });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /`@lf\/kit-fixture` refused a write of `Note` as `Frozen`, which it never declares/);
+
+  const declared = writeOnlyRefusingFixtureCopy('Blocked');
+  t.after(() => rmSync(declared.modules, { recursive: true, force: true }));
+  const again = kit([], { modules: declared.modules, env: SERVED_HERE });
+  assert.doesNotMatch(again.out, /which it never declares/);
+});

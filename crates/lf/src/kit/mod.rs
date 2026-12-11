@@ -154,18 +154,21 @@ async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, S
     let module = connect.module;
     let shown = tool.run(&["modules", "show", module, "--json"], &[], Duration::from_secs(120)).await?;
     let show = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", shown.out, shown.err))))?;
-    if show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) != Some("account") {
-        return Ok(programs::read_plan_of_module(&show)?);
-    }
+    let from_account = show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) == Some("account");
+    let described = if from_account { None } else { Some(programs::read_plan_of_module(&show)?) };
     if connect.with.is_some() {
         let stand_in = tool.dir().join("movements").join(format!("{}.mvt", programs::READ_FUNCTION));
         std::fs::write(&stand_in, programs::connection_program(connect)).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", stand_in.display())))?;
     }
+    // Refusals are read from the catalog for every module, as the engine judges them against it: `modules show` lists only the types something reads.
     let catalog = tool.run(&["catalog", "--json"], &[], Duration::from_secs(120)).await?;
     let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", catalog.out, catalog.err))))?;
     let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&format!("{}{}", catalog.out, catalog.err))).into()) };
     let adapter = adapters.iter().find(|(_, entry)| entry.get("package").and_then(Js::as_str) == Some(module)).map(|(name, _)| name.clone()).ok_or_else(|| format!("the catalog has no connection of {module}"))?;
-    Ok(programs::read_plan_of_catalog(&snapshot, &adapter)?)
+    Ok(match described {
+        Some(plan) => ReadPlan { refusals: programs::refusals_of_catalog(&snapshot, &adapter)?, ..plan },
+        None => programs::read_plan_of_catalog(&snapshot, &adapter)?,
+    })
 }
 
 struct InPlace<'a> {

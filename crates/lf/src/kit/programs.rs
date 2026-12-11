@@ -129,29 +129,41 @@ pub fn read_plan_of_module(show: &Js) -> Result<ReadPlan, String> {
             shapes.writable.push(target);
         }
     }
-    let mut plan = plan_of(&shapes);
-    for record in list(show, "records")? {
-        let kinds: Vec<String> = record.get("refusals").and_then(Js::as_array).into_iter().flatten().filter_map(|kind| kind.as_str().map(str::to_string)).collect();
-        if !kinds.is_empty() {
-            plan.refusals.insert(text(record, "name", "a record")?, kinds);
+    Ok(plan_of(&shapes))
+}
+
+/// The one schema the kit's project describes the module's types in.
+fn schema_of_catalog<'a>(snapshot: &'a Js, adapter: &str) -> Result<&'a Js, String> {
+    let entry = snapshot.get("adapters").and_then(|a| a.get(adapter)).ok_or_else(|| format!("the catalog has no connection {adapter}"))?;
+    let Some(Js::Obj(schemas)) = entry.get("schemas") else { return Err(format!("the catalog's {adapter} has no schemas")) };
+    // The kit's project holds one credential and at most one connection argument, so any schema besides the credential's own is the one a pinned entry position (`{ base: "Ops" }`) was described in, and the programs read through it.
+    let pinned: Vec<&Js> = schemas.iter().filter(|(key, _)| key.as_str() != CREDENTIAL).map(|(_, schema)| schema).collect();
+    match (pinned.as_slice(), schemas.get(CREDENTIAL)) {
+        ([one], _) => Ok(*one),
+        ([], Some(schema)) => Ok(schema),
+        ([], None) => Err(format!("the catalog's {adapter} has no schema for the credential {CREDENTIAL}")),
+        (many, _) => Err(format!("the catalog's {adapter} describes {} connections besides the credential {CREDENTIAL}'s own; the kit expected at most one", many.len())),
+    }
+}
+
+/// The refusal kinds the module declares, for every type its schema holds, read or only written: the declaration the engine judges a refusal against (`InstanceSchema.refusals`).
+pub fn refusals_of_catalog(snapshot: &Js, adapter: &str) -> Result<Refusals, String> {
+    let mut refusals = Refusals::new();
+    if let Some(Js::Obj(declared)) = schema_of_catalog(snapshot, adapter)?.get("refusals") {
+        for (type_name, declarations) in declared {
+            let kinds: Vec<String> = declarations.as_array().into_iter().flatten().filter_map(|declaration| declaration.get("kind").and_then(Js::as_str).map(str::to_string)).collect();
+            if !kinds.is_empty() {
+                refusals.insert(type_name.clone(), kinds);
+            }
         }
     }
-    Ok(plan)
+    Ok(refusals)
 }
 
 /// From `catalog --json`, for a module whose types come from the connected account.
 /// `adapter` is the connection's key under `adapters`.
 pub fn read_plan_of_catalog(snapshot: &Js, adapter: &str) -> Result<ReadPlan, String> {
-    let entry = snapshot.get("adapters").and_then(|a| a.get(adapter)).ok_or_else(|| format!("the catalog has no connection {adapter}"))?;
-    let Some(Js::Obj(schemas)) = entry.get("schemas") else { return Err(format!("the catalog's {adapter} has no schemas")) };
-    // The kit's project holds one credential and at most one connection argument, so any schema besides the credential's own is the one a pinned entry position (`{ base: "Ops" }`) was described in, and the programs read through it.
-    let pinned: Vec<&Js> = schemas.iter().filter(|(key, _)| key.as_str() != CREDENTIAL).map(|(_, schema)| schema).collect();
-    let schema = match (pinned.as_slice(), schemas.get(CREDENTIAL)) {
-        ([one], _) => *one,
-        ([], Some(schema)) => schema,
-        ([], None) => return Err(format!("the catalog's {adapter} has no schema for the credential {CREDENTIAL}")),
-        (many, _) => return Err(format!("the catalog's {adapter} describes {} connections besides the credential {CREDENTIAL}'s own; the kit expected at most one", many.len())),
-    };
+    let schema = schema_of_catalog(snapshot, adapter)?;
     let mut shapes = Shapes { order: vec![], types: HashMap::new(), collections: vec![], writable: vec![], listened: vec![] };
     if let Some(Js::Obj(positions)) = schema.get("positions") {
         for (name, position) in positions {
@@ -187,16 +199,7 @@ pub fn read_plan_of_catalog(snapshot: &Js, adapter: &str) -> Result<ReadPlan, St
     if let Some(Js::Obj(roots)) = schema.get("writableRoots") {
         shapes.writable = roots.keys().cloned().collect();
     }
-    let mut plan = plan_of(&shapes);
-    if let Some(Js::Obj(declared)) = schema.get("refusals") {
-        for (type_name, refusals) in declared {
-            let kinds: Vec<String> = refusals.as_array().into_iter().flatten().filter_map(|refusal| refusal.get("kind").and_then(Js::as_str).map(str::to_string)).collect();
-            if !kinds.is_empty() {
-                plan.refusals.insert(type_name.clone(), kinds);
-            }
-        }
-    }
-    Ok(plan)
+    Ok(ReadPlan { refusals: refusals_of_catalog(snapshot, adapter)?, ..plan_of(&shapes) })
 }
 
 fn list<'a>(value: &'a Js, key: &str) -> Result<&'a [Js], String> {
@@ -560,6 +563,20 @@ mod tests {
         assert_eq!(plan.writable, vec!["Deal".to_string()]);
         let without_credential = r#"{"adapters":{"crm":{"package":"@lf/crm","schemas":{}}}}"#;
         assert_eq!(read_plan_of_catalog(&show(without_credential), "crm").err().unwrap(), "the catalog's crm has no schema for the credential kit_test");
+    }
+
+    #[test]
+    fn refusals_are_read_for_a_type_that_is_only_written() {
+        let snapshot = r#"{"adapters":{"deals":{"schemas":{"":{
+            "positions":{"Deal":{"properties":{"Stage":"text"},"edges":{}}},
+            "collections":{"Deals":{"target":"Deal"}},
+            "writableRoots":{"Request":{"fields":{}}},
+            "refusals":{"Deal":[{"kind":"LegalHold","fields":{}}],"Request":[{"kind":"Blocked","fields":{}}]}}}}}}"#;
+        let refusals = refusals_of_catalog(&show(snapshot), "deals").unwrap();
+        assert_eq!(refusals.get("Request"), Some(&vec!["Blocked".to_string()]));
+        assert_eq!(refusals.get("Deal"), Some(&vec!["LegalHold".to_string()]));
+        let none = r#"{"adapters":{"deals":{"schemas":{"":{"positions":{},"collections":{},"writableRoots":{}}}}}}"#;
+        assert!(refusals_of_catalog(&show(none), "deals").unwrap().is_empty());
     }
 
     #[test]
