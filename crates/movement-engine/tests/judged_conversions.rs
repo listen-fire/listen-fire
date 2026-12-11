@@ -105,3 +105,19 @@ fn a_rewritten_conversion_in_a_listen_head_is_judged_as_the_old_call() {
         assert_eq!(verdicts.iter().all(|(a, b)| a == b), same, "`{old}` against `{new}`: {verdicts:?}");
     }
 }
+
+/// Postgres writes a timestamp with a time zone as `2026-03-12 10:00:30+01`
+/// (a space, and an offset of hours alone). A listen's head that parses
+/// such texts and compares the instants judges an arrival by the time of
+/// day and the offset, which the date alone does not carry.
+#[test]
+fn a_postgres_timestamp_is_compared_as_an_instant() {
+    let filter = "DateTime.parse(o.Note) == DateTime.parse(\"2026-03-12 01:00:30-08\") && DateTime.parse(o.Note) != DateTime.parse(\"2026-03-12 10:00:30-08\")";
+    let (codes, plans) = checked(&format!("listen to co-[o:Orders WHERE {filter}]-> fire took\n"));
+    assert_eq!(codes, Vec::<String>::new());
+    let plan = plans.iter().find(|p| p.hops[0].alias.as_deref() == Some("o")).expect("a plan");
+    let arrival = |note: &str| format!(r#"{{"Amount":2,"Done":true,"At":"2026-03-12T10:00:00Z","Note":"{note}"}}"#);
+    assert_eq!(verdict(plan, &arrival("2026-03-12 10:00:30+01")), json!({"fires": true}));
+    assert_eq!(verdict(plan, &arrival("2026-03-12 10:00:30-08")), json!({"skips": 0}));
+    assert_eq!(verdict(plan, &arrival("2026-03-12 11:00:30+01")), json!({"skips": 0}));
+}

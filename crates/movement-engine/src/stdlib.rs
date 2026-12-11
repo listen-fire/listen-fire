@@ -2128,6 +2128,11 @@ mod tests {
             "2026-03-12 10:00:00.5+01:00",
             "2026-03-12 10:00",
             "2026-03-12t10:00:30z",
+            "2026-03-12 10:00:30+01",
+            "2026-03-12 10:00:30-08",
+            "2026-03-12 10:00:30.123456+01",
+            "2026-03-12T10:00:30+01",
+            "2026-03-12 10:00:30+05:30",
         ] {
             let read = coerce_to_datetime(&s(t)).map(|(_, ms)| ms);
             assert_eq!(read, crate::order_limit::member_instant(&s(t)), "{t}");
@@ -2139,7 +2144,7 @@ mod tests {
     /// the date from the time (RFC 3339 allows each; Postgres writes the
     /// space): by every reader of a date and time, and every reader of a
     /// date takes the date written at its start. A text whose time does not
-    /// read (two spaces, a two digit offset, words) is what it was: its
+    /// read (two spaces, words) is what it was: its
     /// date alone to the readers that read a date out of any text, and no
     /// instant to the folds, sorts and comparisons.
     #[test]
@@ -2164,7 +2169,12 @@ mod tests {
         let ten = ["2026-03-12T10:00:30.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:30.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:30.000Z", "2", "2026-03-12T06:00:00.000Z"];
         let ten_sharp = ["2026-03-12T10:00:00.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:00.000Z", "2026-03-12", "2026-03-12 10:00", "2026-03-12T10:00:00.000Z", "2", "2026-03-12T06:00:00.000Z"];
         let date_only = |instant: &'static str| ["2026-03-12T00:00:00.000Z", "2026-03-12", "2026-03-12 00:00", "2026-03-12T00:00:00.000Z", "2026-03-12", "2026-03-12 00:00", instant, "2", "2026-03-12T06:00:00.000Z"];
-        let table: [(&str, [&str; 9]); 11] = [
+        let with_instant = |instant: &'static str, to_date: &'static str, minute: &'static str| [instant, to_date, minute, instant, "2026-03-12", minute, instant, "2", "2026-03-12T06:00:00.000Z"];
+        let nine_and_a_half = with_instant("2026-03-12T09:00:30.500Z", "2026-03-12", "2026-03-12 09:00");
+        let nine_and_123 = with_instant("2026-03-12T09:00:30.123Z", "2026-03-12", "2026-03-12 09:00");
+        let eighteen = with_instant("2026-03-12T18:00:30.000Z", "2026-03-12", "2026-03-12 18:00");
+        let half_past_four = with_instant("2026-03-12T04:30:30.000Z", "2026-03-12", "2026-03-12 04:30");
+        let table: [(&str, [&str; 9]); 16] = [
             ("2026-03-12T10:00:30+01:00", nine),
             ("2026-03-12 10:00:30+01:00", nine),
             ("2026-03-12t10:00:30+01:00", nine),
@@ -2172,7 +2182,12 @@ mod tests {
             ("2026-03-12t10:00:30z", ten),
             ("2026-03-12 10:00", ten_sharp),
             ("2026-03-12", date_only("2026-03-12T00:00:00.000Z")),
-            ("2026-03-12 10:00:30.5+01", date_only("-")),
+            ("2026-03-12 10:00:30+01", nine),
+            ("2026-03-12T10:00:30+01", nine),
+            ("2026-03-12 10:00:30.5+01", nine_and_a_half),
+            ("2026-03-12 10:00:30.123456+01", nine_and_123),
+            ("2026-03-12 10:00:30-08", eighteen),
+            ("2026-03-12 10:00:30+05:30", half_past_four),
             ("2026-03-12  10:00:30Z", date_only("-")),
             ("2026-03-12 ", date_only("-")),
             ("2026-03-12 garbage", date_only("-")),
@@ -2180,10 +2195,8 @@ mod tests {
         for (t, expected) in table {
             assert_eq!(readings(t), expected.map(String::from), "{t:?}");
         }
-        // What the `T` form did not read stays unread: a two digit offset is
-        // no date and time, and a `T` or `t` before words is no date.
-        assert_eq!(readings("2026-03-12T10:00:30.5+01")[..4], ["-", "-", "-", "-"]);
-        assert_eq!(readings("2026-03-12t10:00:30.5+01")[..7], ["-", "-", "-", "-", "-", "-", "-"]);
+        // What the `T` form does not read stays unread: a `T` or `t` before
+        // words is no date.
         assert_eq!(readings("2026-03-12tgarbage")[..7], ["-", "-", "-", "-", "-", "-", "-"]);
         assert_eq!(readings("2026-03-12Tgarbage")[..4], ["-", "-", "-", "-"]);
     }

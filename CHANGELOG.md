@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Changed
+
+- A timestamp as Postgres prints it, `2026-03-12 10:00:30+01` (an offset of hours alone), was read as its date and nothing else: `DateTime.parse` answered midnight, and a sort, a total or a comparison found no instant in it. It is now read as the instant, the same as `2026-03-12T10:00:30+01:00`.
+
 ## [0.17.0] - 2026-12-11
 
 A new compatibility key, and the release that adds the `fire` statement, names every built in function for the type it works on, lets a module say how many records an edge holds, removes `ai(…)`, refuses plain text and numbers where an option or a date is taken (a variable may now declare its type, `s: <Thesis> = …`), installs modules from a registry (`add`, `install`, `update`, `remove` and `lf.lock`), publishes a module to a registry (`modules publish`) and runs Airtable as a WebAssembly component. **Which pins it reads:** `0.17.x` only; a project or automation pinned to `0.16.x` is refused by name ("validate it under 0.17.0 and upgrade it") and keeps running on a 0.16 engine. A run that is waiting under a 0.16 pin is refused by name when it resumes (`MOVENG_LANGUAGE_VERSION`). **To upgrade:** check the program under 0.17 (`listen-fire upgrade --check` writes nothing) and change each line its errors name, each of which carries its code and the replacement to write; an agent or a person can do this from the errors and the guide. `listen-fire upgrade` applies only the rewrites that cannot change what a program means, `--all` applies the rest (each message says why it was not applied unasked), and it leaves alone what has no rewrite. The pin moves only when no file has an error and no upgrade warning without a rewrite stands. See [`docs/language/migrating-to-0.17.md`](docs/language/migrating-to-0.17.md), whose sections the breaks below name.

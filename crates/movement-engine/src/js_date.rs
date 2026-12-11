@@ -1,6 +1,6 @@
 //! Dates as the language reads them: the proleptic Gregorian day
 //! arithmetic, TimeClip, the UTC fields, `toISOString`'s text, and reading a
-//! date-time text (ISO 8601 / RFC 3339 only; no offset is UTC).
+//! date-time text (ISO 8601 / RFC 3339, and Postgres's offset of hours alone; no offset is UTC).
 
 pub const MS_PER_DAY: f64 = 86_400_000.0;
 
@@ -100,7 +100,7 @@ pub fn to_iso_string(ms: f64) -> String {
 // ── Reading a date-time text ────────────────────────────────────────────────
 
 /// A date-time text as an instant (ms since the epoch), `None` when it is
-/// not one: the ISO 8601 / RFC 3339 forms only, `2026-03-05`,
+/// not one: the ISO 8601 / RFC 3339 forms only (an offset may be `+01`), `2026-03-05`,
 /// `2026-03-05T10:00`, `2026-03-05 10:00:30.25+05:30`, `2026-03-05T10:00Z`
 /// (`YYYY` and `YYYY-MM` too, and the six-digit signed years `toISOString`
 /// writes). A text with no offset is UTC. The day must exist in its month,
@@ -158,8 +158,8 @@ pub fn parse(text: &str) -> Option<f64> {
             Some(sign @ (b'+' | b'-')) => {
                 r.at += 1;
                 let hours = r.digits(2)?;
-                r.eat(b':');
-                let minutes = r.digits(2)?;
+                // `+01` (Postgres), `+01:00` and `+0100`.
+                let minutes = if r.eat(b':') || r.peek().is_some_and(|c| c.is_ascii_digit()) { r.digits(2)? } else { 0 };
                 if hours > 23 || minutes > 59 {
                     return None;
                 }
@@ -226,6 +226,28 @@ mod tests {
         assert_eq!(iso_of("2026-03-05 10:00:30").as_deref(), Some("2026-03-05T10:00:30.000Z"));
         // No offset is UTC, whatever zone the run is in.
         assert_eq!(iso_of("2026-03-05T10:00").as_deref(), Some("2026-03-05T10:00:00.000Z"));
+    }
+
+    /// Postgres writes an offset of hours alone (`+01`); it is the same
+    /// instant as `+01:00`, after a space or a `T`, with up to six digits of
+    /// a second.
+    #[test]
+    fn reads_an_offset_of_hours_alone() {
+        for (short, long) in [
+            ("2026-03-12 10:00:30+01", "2026-03-12T10:00:30+01:00"),
+            ("2026-03-12 10:00:30-08", "2026-03-12T10:00:30-08:00"),
+            ("2026-03-12 10:00:30.123456+01", "2026-03-12T10:00:30.123+01:00"),
+            ("2026-03-12T10:00:30+01", "2026-03-12T10:00:30+01:00"),
+            ("2026-03-12 10:00:30+05:30", "2026-03-12T10:00:30+05:30"),
+            ("2026-03-12 10:00:30+0100", "2026-03-12T10:00:30+01:00"),
+        ] {
+            assert!(parse(short).is_some(), "{short}");
+            assert_eq!(parse(short), parse(long), "{short}");
+        }
+        assert_eq!(iso_of("2026-03-12 10:00:30+01").as_deref(), Some("2026-03-12T09:00:30.000Z"));
+        for text in ["2026-03-12 10:00:30+1", "2026-03-12 10:00:30+24", "2026-03-12 10:00:30+01:", "2026-03-12 10:00:30+01:3", "2026-03-12 10:00:30+"] {
+            assert_eq!(parse(text), None, "{text}");
+        }
     }
 
     /// This language reads ISO / RFC 3339 only: V8's legacy forms, a day its

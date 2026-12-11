@@ -459,7 +459,7 @@ iso = DateTime.toIso(DateTime.parse("2026-03-05 10:00:30+01:00"))   # "2026-03-0
 
 ### DateTime.parse
 
-`DateTime.parse(text)` → `datetime | absent` — a written date and time read as an instant, written in UTC with milliseconds: `DateTime.parse("2026-03-12T10:00:00+01:00")` is `"2026-03-12T09:00:00.000Z"`. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`"2026-03-12 10:00:00+01:00"`, as Postgres writes one, is the same instant), and with no offset it is UTC; a date alone (any form `Date.parse` reads, such as `"12 March 2026"`) is midnight UTC. Unreadable text is absent. It takes text, or a value the checker cannot type (a model's answer): it is where such a value is read into a date and time.
+`DateTime.parse(text)` → `datetime | absent` — a written date and time read as an instant, written in UTC with milliseconds: `DateTime.parse("2026-03-12T10:00:00+01:00")` is `"2026-03-12T09:00:00.000Z"`. A text with a time of day is read as ISO 8601 / RFC 3339 only, the date and the time parted by `T` or by one space (`"2026-03-12 10:00:00+01:00"`, as Postgres writes one, is the same instant), and an offset may be hours alone (`"2026-03-12 10:00:00+01"`, also as Postgres writes it), and with no offset it is UTC; a date alone (any form `Date.parse` reads, such as `"12 March 2026"`) is midnight UTC. Unreadable text is absent. It takes text, or a value the checker cannot type (a model's answer): it is where such a value is read into a date and time.
 
 ```
 sent = DateTime.parse("2026-03-12T10:00:00+01:00")   # "2026-03-12T09:00:00.000Z"
