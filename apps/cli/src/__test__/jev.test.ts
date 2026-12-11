@@ -63,7 +63,7 @@ test('listen-fire check types jev.score and jev.classify: their answers, a missi
 
     const probabilityAsText = await checkWith(dir, '${robots}"', '${Text.length(robots)}"');
     assert.equal(probabilityAsText.code, 1, probabilityAsText.out);
-    assert.match(probabilityAsText.out, /MOV_BUILTIN_ARG_TYPE Text\.length's 'value' takes text or a list, and this is number/);
+    assert.match(probabilityAsText.out, /MOV_BUILTIN_ARG_TYPE Text\.length's 'text' takes text, and this is number/);
 
     const noQuestion = await checkWith(dir, ', "Is this company about robotics?")', ')');
     assert.equal(noQuestion.code, 1, noQuestion.out);

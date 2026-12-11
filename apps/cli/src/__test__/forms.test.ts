@@ -149,8 +149,9 @@ function writeMovement(dir: string, source: string): void {
 // or edge name in their code.
 test('nothing in the engine or checker names forms', () => {
   const named = /@lf\/forms|["'`](forms|form)["'`]|["'`:](Forms|Form|Submissions|Submission)["'`\]]|-\[:?\w*:(Forms|Submissions)/;
-  // Where the word means something else: a Unicode normalization form, and
-  // the form a built-in's call is written in. And where a retired construct's
+  // Where the word means something else: a Unicode normalization form, the
+  // form a built-in's call is written in (an extraction step's `"form": "call"`
+  // among it), and the spelling a membership test takes. And where a retired construct's
   // text names its replacement (callbacks, 0.13): words to a person, never a
   // rule. Each is still there.
   const unrelated: Array<{ file: string; line: string }> = [
@@ -162,6 +163,8 @@ test('nothing in the engine or checker names forms', () => {
     { file: 'movement-checker/src/codes.rs', line: '/// `callback(…)`, retired at 0.13: a form from `@lf/forms`, or buttons on a' },
     { file: 'lf/src/serve.rs', line: 'a run waits on a form from the @lf/forms adapter' },
     { file: 'lf/src/kit/description.rs', line: 'style == "form"' },
+    { file: 'movement-engine/src/embed/end_to_end.rs', line: 'json!({"kind": "extraction", "form": "call", "node": "Reply"' },
+    { file: 'movement-checker/src/families/list_for_one.rs', line: 'the membership test first (`form`, as' },
   ];
   const excused = new Set<(typeof unrelated)[number]>();
   const read: string[] = [];

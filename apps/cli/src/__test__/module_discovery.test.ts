@@ -79,7 +79,7 @@ test('listen-fire modules show @lf/stripe says what it reads, that it is read-on
   assert.match(shown.out, /^ {2}Invoice: .*\n {4}fields: .*\bStatus "draft" \| "open" \| "paid" \| "uncollectible" \| "void", .*`Amount Due` number\b/m);
   assert.match(shown.out, /^ {2}-\[:Charges\]-> Charge$/m);
   // An invoice's Changes are listened to, never read: shown, and marked so.
-  assert.match(shown.out, /^ {4}edges: -\[:Changes\]-> InvoiceChange \[fires\], -\[:Customer\]-> Customer, -\[:Subscription\]-> Subscription\b/m);
+  assert.match(shown.out, /^ {4}edges: -\[:Changes\]-> InvoiceChange \[fires\], -\[:Customer\]-> Customer \(one or none\), -\[:Subscription\]-> Subscription \(one or none\)/m);
   assert.match(shown.out, /^listens: webhook$/m);
   // A listen names a change by its `Kind`: an event's type without its object's prefix.
   assert.match(shown.out, /^ {2}InvoiceChange: .*\n {4}fields: .*\bKind "[^,]*"payment_failed"/m);

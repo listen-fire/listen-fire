@@ -535,7 +535,7 @@ test('upgrade rewrites a granola listen by its folder lowercased, and holds the 
   // `every` is gone: the rewrite changes what the listen means, so only --all applies it.
   const held = lf(dir, 'upgrade');
   assert.equal(held.code, 1, held.out);
-  assert.match(held.out, /Write `listen to source-\[n:Meetings WHERE n\.Folders CONTAINS "deals"\]-> fire triage` \(`every` is gone: the module sets the interval; set `pollEvery` for this connection in lf\.yaml\)/);
+  assert.match(held.out, /Write `listen to source-\[n:Meetings WHERE List\.includes\(n\.Folders, "deals"\)\]-> fire triage` \(`every` is gone: the module sets the interval; set `pollEvery` for this connection in lf\.yaml\)/);
   assert.equal(readFileSync(file, 'utf8'), old);
 
   const upgraded = lf(dir, 'upgrade', '--all');
@@ -544,7 +544,7 @@ test('upgrade rewrites a granola listen by its folder lowercased, and holds the 
     readFileSync(file, 'utf8'),
     old
       .replace('<source-[:Meeting Note]->>', '<source-[:Meetings]->>')
-      .replace('listen to source { folder: "Deals", every: 10m } fire triage', 'listen to source-[n:Meetings WHERE n.Folders CONTAINS "deals"]-> fire triage'),
+      .replace('listen to source { folder: "Deals", every: 10m } fire triage', 'listen to source-[n:Meetings WHERE List.includes(n.Folders, "deals")]-> fire triage'),
   );
   assert.equal(lf(dir, 'check').code, 0);
   assert.match(lf(dir, 'upgrade', '--check').out, /1 file\(s\), 0 would be rewritten, 0 left to change by hand/);
@@ -561,7 +561,7 @@ test('upgrade rewrites a dealroom listen: rounds, industries and locations each 
       .replace('<source-[:Funding Round]->>', '<source-[:`Funding Rounds`]->>')
       .replace(
         'listen to source { rounds: ["SERIES A", "SEED"], industries: ["fintech"], hq_locations: ["Germany"] } fire triage',
-        'listen to source-[r:`Funding Rounds` WHERE r.Round IN ["SERIES A", "SEED"] AND r.`Company Industries` CONTAINS "fintech" AND r.`Company Locations` CONTAINS "Germany"]-> fire triage',
+        'listen to source-[r:`Funding Rounds` WHERE r.Round IN ["SERIES A", "SEED"] AND List.includes(r.`Company Industries`, "fintech") AND List.includes(r.`Company Locations`, "Germany")]-> fire triage',
       ),
   );
 
@@ -571,7 +571,7 @@ test('upgrade rewrites a dealroom listen: rounds, industries and locations each 
   writeFileSync(file, polled('dealroom', 'dealroom_key', 'Funding Round', 'listen to source {} fire triage'));
   upgradesTo(dir, file, retyped('listen to source-[:`Funding Rounds`]-> fire triage'));
   writeFileSync(file, polled('dealroom', 'dealroom_key', 'Funding Round', 'listen to source { events: ["funding_round"], hq_locations: ["Europe", "US"] } fire triage'));
-  upgradesTo(dir, file, retyped('listen to source-[r:`Funding Rounds` WHERE r.`Company Locations` CONTAINS "Europe" OR r.`Company Locations` CONTAINS "US"]-> fire triage'));
+  upgradesTo(dir, file, retyped('listen to source-[r:`Funding Rounds` WHERE List.includes(r.`Company Locations`, "Europe") OR List.includes(r.`Company Locations`, "US")]-> fire triage'));
 });
 
 test('upgrade rewrites an evertrace listen onto the edge its event arrives on, and holds the pin on one naming both', async () => {
@@ -804,7 +804,12 @@ test("migration guide's listen examples check clean", async () => {
     for (const { where, source } of [...listens, ...programs]) {
       writeFileSync(file, source);
       const checked = lf(dir, 'check');
-      if (checked.code !== 0) refused.push(`${where}\n${source}\n${checked.out}`);
+      // The guide is history (0.13): its membership tests are written `CONTAINS`,
+      // which 0.17 retires (docs/language/migrating-to-0.17.md, section 7). A
+      // listen draws that refusal and no other.
+      const errors = checked.out.split('\n').filter((line) => / error MOV_/.test(line));
+      const only017Retirement = errors.length > 0 && errors.every((line) => /error MOV_V5_SPELLING the retired spelling `CONTAINS`/.test(line));
+      if (checked.code !== 0 && !only017Retirement) refused.push(`${where}\n${source}\n${checked.out}`);
     }
     assert.deepEqual(refused, []);
   } finally {
