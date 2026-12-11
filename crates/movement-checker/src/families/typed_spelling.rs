@@ -548,8 +548,8 @@ fn is_bare_field(mut operand: &MExpr, scope: &WalkScope, names: &Names<'_>) -> b
 /// `List.includes(xs, v)`, `Text.includes(t, v)`. Either call on the other
 /// kind is a misuse. The retired operators (`t CONTAINS v`, and `v IN xs`
 /// where the parser retires it) take the call their operand's kind decides;
-/// where the checker cannot tell, the parser's finding names both, with no
-/// fix. A fix copies the operands as written. Outside walk brackets a list's
+/// where the checker cannot tell (a JSON value), the parser's finding names
+/// both, with no fix, not even under `--all`. A fix copies the operands as written. Outside walk brackets a list's
 /// `CONTAINS` and its call lower to different trees (`contains`, `in`), so
 /// that fix waits for `--all`; inside them a value that reads nothing off
 /// the hop's record lowers to the same tree either way
@@ -581,13 +581,11 @@ fn membership(e: &MExpr, (place, own): (Place, Option<&str>), (src, names): Read
         (Spelled::Operator, BinaryOp::Contains) if is_text => said("the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text", call("Text.includes", true)),
         // `List.includes(xs, v)` reads into the node `v IN xs` is, whatever
         // either side reads.
-        (Spelled::Operator, BinaryOp::In) if is_list && place == Place::InBrackets => {
-            said("the retired spelling `IN` is written `List.includes(xs, v)` for a list", call("List.includes", true))
-        }
+        (Spelled::Operator, BinaryOp::In) if is_list => said("the retired spelling `IN` is written `List.includes(xs, v)` for a list", call("List.includes", true)),
         // The engine's `in` never found a value in text
         // (movement-engine filter.rs `compare_values`): the call changes what
         // the test answers.
-        (Spelled::Operator, BinaryOp::In) if is_text && place == Place::InBrackets => said(
+        (Spelled::Operator, BinaryOp::In) if is_text => said(
             "the retired spelling `IN` is written `Text.includes(t, v)` for text; the old test never matched text, where `Text.includes` tests for a part of it, so `listen-fire upgrade --all` applies it",
             call("Text.includes", false),
         ),
@@ -1890,6 +1888,63 @@ impl Checker<'_> {
                 Found::ListPart => self.push(Diagnostic { fix, ..Diagnostic::error(codes::TEXT_PART_LIST, f.message, span) }),
             }
         }
+    }
+
+    /// A slot the lowering refused for an `exists(…)` of a value that is no
+    /// walk nor a read (`exists(Text.split(t, ","))`): where that value is a
+    /// list, which is never absent, the refusal is said once, as
+    /// MOV_LIST_NEVER_ABSENT naming the count to test (`count(xs) > 0`,
+    /// `count(xs) == 0` under a `!`), and the parser's retirement, whose
+    /// `… != null` the check would refuse, is withdrawn. True when the slot's
+    /// refusal is said so.
+    pub fn refuse_exists_of_list(&mut self, slot: &movement_parser::ast::ExprSlot, scope: ScopeId) -> bool {
+        let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return false };
+        fn asked<'t>(e: &'t MExpr, negated: bool, into: &mut Vec<(&'t MExpr, At, bool)>) {
+            let call = match e {
+                MExpr::Exists { operand, at } => Some((operand.as_ref(), *at)),
+                MExpr::Call { callee, args, at } if args.len() == 1 && matches!(callee.as_ref(), MExpr::Name { name, .. } if name.text.eq_ignore_ascii_case("exists")) => Some((&args[0].value, *at)),
+                _ => None,
+            };
+            if let Some((arg, at)) = call
+                && !matches!(arg, MExpr::Path { .. } | MExpr::Where { .. } | MExpr::Name { .. } | MExpr::Member { .. })
+            {
+                into.push((arg, at, negated));
+                return;
+            }
+            let not = matches!(e, MExpr::Unary { op: movement_parser::tree::UnaryOp::Not, .. });
+            for child in expression_children(e) {
+                asked(child, not, into);
+            }
+        }
+        let mut found = Vec::new();
+        asked(&tree, false, &mut found);
+        let place = TreeAt::Slot(slot);
+        let src = Utf16::new(&slot.raw);
+        let mut refusals = Vec::new();
+        {
+            let env = self.typing_env(scope);
+            for (arg, at, negated) in found {
+                let Ok(lowered) = movement_parser::lowering::lower_expression(arg, &slot.raw) else { continue };
+                let mut typing = Typing::new(&env, place.span_of(at));
+                let Some(ty) = typing.infer(&lowered) else { continue };
+                if !crate::types::field::is_list_never_absent(&ty) {
+                    continue;
+                }
+                let written = src.text(arg.at().start, arg.at().end);
+                let asked = crate::diagnostic::NeverAbsentAsk::NullTest { always_true: !negated };
+                let message = crate::families::values::never_absent_message(asked, Some(&written), true);
+                let span = place.extent_of(at).unwrap_or_else(|| place.span_of(at));
+                refusals.push((span, message));
+            }
+        }
+        if refusals.is_empty() {
+            return false;
+        }
+        for (span, message) in refusals {
+            self.respelled.insert(span_key(&span), Respelled::Covered);
+            self.push(Diagnostic::error(codes::LIST_NEVER_ABSENT, message, span));
+        }
+        true
     }
 
     /// Whether `name` is bound in `scope`, here or further down.

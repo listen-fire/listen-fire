@@ -68,6 +68,14 @@ fn a_list_written_into_text_is_its_members_joined_by_a_comma() {
     assert_eq!((evaluated(&format!("\"${{{stamps}}}\""), json!({})), evaluated(&format!("Text.join({stamps}, \",\")"), json!({}))), (utc.clone(), utc));
     // `Text.concat` given the list writes what the part writes.
     assert_eq!(written("Text.concat(\"Tags: \", xs)", &gap), json!("Tags: a,,c"));
+    // And for a list of text, what its join by a comma writes: the members
+    // joined by a comma and no space, as 0.16 wrote a list into text
+    // (v0.16.0 js.rs `to_text`, `parts.join(",")`). So `upgrade` makes that
+    // rewrite unasked for a list of text, and for no other.
+    for xs in [json!(["a", "b"]), json!(["a"]), json!([]), json!(["a b", "c"])] {
+        assert_eq!(written("Text.concat(\"a\", xs)", &xs), written("Text.concat(\"a\", Text.join(xs, \",\"))", &xs), "{xs}");
+    }
+    assert_eq!(written("Text.concat(\"a\", xs)", &json!(["b", "c"])), json!("ab,c"));
 }
 
 fn catalog() -> Catalog {

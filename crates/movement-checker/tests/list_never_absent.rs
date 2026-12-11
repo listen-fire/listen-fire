@@ -392,3 +392,23 @@ fn a_field_read_off_a_list_of_text_is_refused_once() {
         }
     }
 }
+
+/// `exists` of a list that is no walk nor read (a call's answer, a list
+/// written out): one refusal, naming the count to test, and no rewrite
+/// (`… != null` would be refused in its turn). Under a `!`, the count of
+/// none. A value that is no list keeps its retirement.
+#[test]
+fn exists_of_a_list_that_is_no_walk_is_refused_once_with_no_rewrite() {
+    for (body, count) in [
+        ("  v = exists(Text.split(tx, \",\"))", "`count(Text.split(tx, \",\")) > 0`"),
+        ("  v = !exists(Text.split(tx, \",\"))", "`count(Text.split(tx, \",\")) == 0`"),
+        ("  v = EXISTS([\"a\"])", "`count([\"a\"]) > 0`"),
+    ] {
+        let found = told(body);
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), [NEVER], "{body}: {:?}", messages(body));
+        assert!(found[0].message.contains(count), "{body}: {}", found[0].message);
+        assert!(found[0].fix.is_none(), "{body}");
+    }
+    let text = codes("  v = exists(Text.lower(tx))");
+    assert!(text.contains(&"MOV_V5_SPELLING".to_string()) && !text.contains(&NEVER.to_string()), "{text:?}");
+}

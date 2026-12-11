@@ -499,17 +499,15 @@ impl<'s> Canon<'s> {
                     self.old(word_at, format!("`{word}` is written `{new}` outside walk brackets"), Some(Edit { at: word_at, text: new.into() }));
                 }
             }
-            // `Text.includes(l, r)` is the call whose tree is `l CONTAINS r`,
-            // whatever `l` is; the checker, which knows when `l` is a list,
-            // writes `List.includes` there (checker typed_spelling).
+            // Whether the side that holds is text or a list decides the
+            // call, and only the checker can tell (checker typed_spelling
+            // `membership`, which fixes it where it knows): this finding names
+            // both and fixes nothing, so a side of no known type is never
+            // rewritten.
             BinaryOp::Contains if word.eq_ignore_ascii_case("CONTAINS") => {
-                let text = format!("Text.includes({}, {})", self.text(left), self.text(right));
-                self.old(whole, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list".into(), Some(Edit { at: whole, text }));
+                self.old_kept(whole, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list".into(), None, false);
             }
-            BinaryOp::In if word.eq_ignore_ascii_case("IN") => {
-                let text = format!("List.includes({}, {})", self.text(right), self.text(left));
-                self.old(whole, "the retired spelling `IN` is written `List.includes(xs, v)` outside walk brackets".into(), Some(Edit { at: whole, text }));
-            }
+            BinaryOp::In if word.eq_ignore_ascii_case("IN") => self.old_kept(whole, RETIRED_IN.into(), None, false),
             _ => {}
         }
     }

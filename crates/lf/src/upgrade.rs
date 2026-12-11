@@ -1590,6 +1590,41 @@ mod tests {
         }
     }
 
+    /// A membership test or presence test whose rewrite would be a guess:
+    /// over a JSON value (text or a list, nothing says which), `CONTAINS` and
+    /// `IN` are rewritten neither unasked nor with `--all`, and each message
+    /// names both calls; `exists` of a list that is no walk draws one
+    /// refusal naming its count, and no rewrite (its `… != null` would be
+    /// refused in turn). Outside walk brackets a typed side is still
+    /// respelled: `IN` over a list unasked, `CONTAINS` over text unasked.
+    #[test]
+    fn a_rewrite_that_would_be_a_guess_is_never_made() {
+        let catalog = CatalogSnapshot::load(LAIRS).unwrap();
+        let held = |body: &str| format!("import {{ world }} from adapters\ngame = connect world\nfunction go(monster: <game-[:Monsters]->>, j: <json>) {{\n{body}\n  return 1\n}}\n");
+        let both = ["`Text.includes(t, v)`", "`List.includes(xs, v)`"];
+        for body in ["  a = j.xs CONTAINS \"a\"", "  b = \"a\" IN j.xs", "  ys = j.ys\n  c = ys CONTAINS \"a\""] {
+            let source = held(body);
+            for all in [false, true] {
+                let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+                assert_eq!(upgraded.source, source, "{body} (--all: {all})");
+                assert_eq!(upgraded.remaining.len(), 1, "{body}: {:?}", upgraded.remaining);
+                assert!(both.iter().all(|call| upgraded.remaining[0].message.contains(call)), "{body}: {}", upgraded.remaining[0].message);
+            }
+        }
+        let source = lairs("  a = exists(Text.split(monster.Name, \",\"))");
+        for all in [false, true] {
+            let upgraded = upgrade_source(&source, &catalog, all, "0.16.5");
+            assert_eq!(upgraded.source, source, "--all: {all}");
+            assert_eq!(upgraded.remaining.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_LIST_NEVER_ABSENT"]);
+            assert!(upgraded.remaining[0].message.contains("`count(Text.split(monster.Name, \",\")) > 0`"), "{}", upgraded.remaining[0].message);
+        }
+        for (old, new) in [("  a = \"u\" IN monster.Tags", "  a = List.includes(monster.Tags, \"u\")"), ("  a = monster.Name CONTAINS \"u\"", "  a = Text.includes(monster.Name, \"u\")")] {
+            let upgraded = upgrade_source(&lairs(old), &catalog, false, "0.16.5");
+            assert_eq!(upgraded.source, lairs(new), "{old}");
+            assert!(upgraded.remaining.is_empty(), "{old}: {:?}", upgraded.remaining);
+        }
+    }
+
     /// One file holding every retired membership spelling and a 0.16 list
     /// compared with one value: plain `upgrade` respells the first and holds
     /// the comparison and the pin; `--all` writes the membership test too.

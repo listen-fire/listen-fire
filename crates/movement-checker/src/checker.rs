@@ -781,7 +781,12 @@ impl<'c> Checker<'c> {
         let parsed = match expression_of_slot(slot) {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.report_slot_error(&error, slot);
+                // The lowering's refusal of `exists(…)` of a value that is
+                // no walk nor read, said once where that value is a list.
+                let of_exists = error.code.is_none() && error.message.contains("expects a traversal path like");
+                if !(of_exists && self.refuse_exists_of_list(slot, scope)) {
+                    self.report_slot_error(&error, slot);
+                }
                 return SlotTyped::default();
             }
         };
