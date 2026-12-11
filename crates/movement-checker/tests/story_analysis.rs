@@ -440,3 +440,66 @@ fn a_fire_is_a_node_of_its_own_and_binds_nothing() {
     assert_eq!(symbol(&a, "Decide")["effects"]["suspend"], true);
     assert_eq!(symbol(&a, "Intake")["effects"]["suspend"], false);
 }
+
+const REFUSING_CATALOG: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+    "Deal":{"properties":{"Name":"text","Stage":"text"},"edges":{"Notes":{"target":"Note","writable":true}}},
+    "Note":{"properties":{"Text":"text"},"edges":{}}},
+  "collections":{"Deals":{"target":"Deal"},"Notes":{"target":"Note"}},
+  "supportsInPlaceUpdate":true,
+  "writableRoots":{
+    "Deal":{"fields":{"Name":"text","Stage":"text"},"requiredFields":[],"resultShape":{"Name":"text"}},
+    "Note":{"fields":{"Text":"text"},"requiredFields":[],"resultShape":{"Text":"text"}}},
+  "refusals":{"Deal":[{"kind":"LegalHold","fields":{}}]}}}}},
+  "credentials":{},"plugins":{}}"#;
+
+const HANDLED: &str = "import { crm as m } from adapters
+crm = connect m
+
+function f(deal: <crm-[:Deal]->>) {
+  write deal { Stage: \"Closed\" } else (why) {
+    write crm-[:Notes]-> { Text: why.Message }
+    await sleep(1h)
+  }
+  write crm-[:Notes]-> { Text: \"after\" }
+}
+";
+
+fn within(inner: &Json, outer: &Json) -> bool {
+    let at = |s: &Json, edge: &str| (s[edge]["line"].as_u64().unwrap(), s[edge]["col"].as_u64().unwrap());
+    at(outer, "start") <= at(inner, "start") && at(inner, "end") <= at(outer, "end")
+}
+
+fn story_of(source: &str) -> Json {
+    let answer = story_analysis_json(source, REFUSING_CATALOG, options());
+    assert!(answer.get("error").is_none(), "{answer}");
+    answer
+}
+
+#[test]
+fn a_write_s_refusal_handler_is_a_branch_of_one_arm_holding_its_steps() {
+    let a = story_of(HANDLED);
+    let handled = write_on_line(&a, 5);
+    let branches = nodes(&a, "branch");
+    assert_eq!(branches.len(), 1, "{a:#}");
+    let branch = branches[0];
+    assert_eq!(branch["arms"].as_array().unwrap().len(), 1);
+    assert!(branch.get("otherwise").is_none_or(Json::is_null));
+    assert_eq!(branch["arms"][0]["conditionSpan"]["start"], json!({ "line": 5, "col": 40 }), "the handler's name");
+    assert!(within(&branch["span"], &handled["span"]), "the handler lies inside its write");
+
+    let body = a["bodies"].as_array().unwrap().iter().find(|b| b["kind"] == "arm" && b["span"] == branch["arms"][0]["span"]).expect("the handler's body");
+    assert_eq!(body["terminates"], json!(false));
+    let inner = write_on_line(&a, 6);
+    assert!(within(&inner["span"], &body["span"]), "the write inside the handler lies inside its body");
+    let wait = on_line(&a, "await", 7);
+    assert!(within(&wait["span"], &body["span"]), "the wait inside the handler lies inside its body");
+    let after = write_on_line(&a, 9);
+    assert!(!within(&after["span"], &body["span"]), "the write after it does not");
+}
+
+#[test]
+fn a_write_without_a_handler_records_no_branch() {
+    let a = story_of(&HANDLED.replace(" else (why) {\n    write crm-[:Notes]-> { Text: why.Message }\n    await sleep(1h)\n  }", ""));
+    assert!(nodes(&a, "branch").is_empty());
+    assert!(a["bodies"].as_array().unwrap().iter().all(|b| b["kind"] != "arm"));
+}

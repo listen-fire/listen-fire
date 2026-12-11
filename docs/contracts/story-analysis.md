@@ -132,6 +132,7 @@ interface StoryExtractNode {
 - **`key`** on a value path is the JSON of `[root, steps]` with every object's keys sorted. Match walks by this token, or by comparing structure; a key built in source order will not equal it.
 - **A call to `extract(…)` or `extractOne(…)`** records an extract node, with the graph built from the shape.
 - **Unlink** is a node of its own, with the shape of a link to a handle.
+- **A write's refusal handler** (`else (why) { … }`) is recorded as a branch of one arm, whose `conditionSpan` is the handler's name, inside the span of the write it belongs to; its body is an `arm` body, so what runs only when the write is refused is not on the spine.
 
 ## Bodies
 

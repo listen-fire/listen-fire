@@ -121,6 +121,13 @@ impl Checker<'_> {
     fn check_refusal_handler(&mut self, handler: &RefusalHandler, why: Option<Ty>, scope: ScopeId) {
         let own = self.scopes.open(Some(scope));
         self.note_extent(handler.span, own);
+        // Recorded as an `if` with one arm and no `else` is, so a reader of the
+        // story sees the handler's steps run only when the write is refused.
+        self.record_node(
+            handler.span,
+            scope,
+            crate::story::What::Branch { arms: vec![crate::story::BranchArm { span: handler.span, scope: own, condition_span: handler.name_span }], otherwise: None },
+        );
         self.declare_param(own, &handler.name, handler.name_span, false);
         let types = match why {
             Some(ty) => SymbolTypes { field: Some(ty), ..SymbolTypes::default() },
@@ -128,6 +135,7 @@ impl Checker<'_> {
         };
         self.set_types(own, &handler.name, types);
         self.check_statement_list(&handler.body, own);
+        self.record_body(handler.span, "arm", crate::checker::terminates(&handler.body));
     }
 }
 
