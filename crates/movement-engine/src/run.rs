@@ -282,6 +282,8 @@ pub(crate) enum Stop {
     EndedQuietly,
 }
 
+pub(crate) const UNDECLARED_REFUSAL: &str = "MOVENG_WRITE_REFUSAL_UNDECLARED";
+
 #[derive(Debug, Clone)]
 pub(crate) enum Failure {
     Engine { class: ErrorClass, message: String },
@@ -299,6 +301,10 @@ pub(crate) enum Failure {
     /// anywhere else it is the host failure it wraps, so a run that does
     /// not handle it fails exactly as one before refusals did.
     Refused(Box<crate::write::Refusal>),
+    /// A refusal of a kind its record type does not declare, met by a write
+    /// with a handler: the run fails by name. It keeps the refusal, so the
+    /// host that answered the call can say the write was not applied.
+    Undeclared(Box<crate::write::Refusal>),
 }
 
 impl Failure {
@@ -335,6 +341,7 @@ impl Failure {
             Failure::Engine { class, message } => EvalError::Thrown { class, message },
             Failure::Host(error) => EvalError::Host(error),
             Failure::Refused(refusal) => EvalError::Host(refusal.host),
+            Failure::Undeclared(refusal) => EvalError::Thrown { class: ErrorClass::Engine(UNDECLARED_REFUSAL), message: refusal.undeclared_message() },
             Failure::CapExceeded(cap) => EvalError::CapExceeded(cap),
             // No evaluation makes a call: a call's statement does.
             Failure::CallDepth { .. } => unreachable!("an expression makes no movement call"),
@@ -367,6 +374,13 @@ impl Failure {
             Failure::Engine { class: ErrorClass::TypeError, message } => json!({ "class": "TypeError", "message": message }),
             Failure::Host(error) => json!({ "hostError": error.detail.get("ref").cloned().unwrap_or(Json::Null) }),
             Failure::Refused(refusal) => json!({ "hostError": refusal.host.detail.get("ref").cloned().unwrap_or(Json::Null) }),
+            Failure::Undeclared(refusal) => {
+                let mut error = json!({ "class": "MovementEngineError", "code": UNDECLARED_REFUSAL, "message": refusal.undeclared_message() });
+                if let Some(call) = refusal.host.detail.get("ref") {
+                    error["refusedBy"] = call.clone();
+                }
+                error
+            }
             Failure::CapExceeded(cap) => cap.to_json(),
             Failure::CallDepth { limit, chain } => json!({ "class": "CallDepthExceeded", "limit": limit, "chain": chain }),
             Failure::Limit(limit) => limit.to_json(),
@@ -383,6 +397,7 @@ pub(crate) fn failure_parts(failure: &Failure) -> (String, String) {
     let message = match failure {
         Failure::Host(error) => error.message().to_string(),
         Failure::Refused(refusal) => refusal.host.message().to_string(),
+        Failure::Undeclared(refusal) => refusal.undeclared_message(),
         _ => text("message").unwrap_or_default(),
     };
     (code, message)
@@ -2616,6 +2631,16 @@ impl Run<'_> {
         match self.call_sites.borrow().last() {
             Some(site) => self.recorder.places(&site.address),
             None => self.recorder.adds_kinds(),
+        }
+    }
+
+    /// Whether the running statement is inside the iterations a fan-out
+    /// records, at any recording option: an entry traced where no option
+    /// asks for it keeps to the cap the same as one that does.
+    pub(crate) fn within_recorded_iterations(&self) -> bool {
+        match self.call_sites.borrow().last() {
+            Some(site) => self.recorder.within_iteration_cap(&site.address),
+            None => true,
         }
     }
 

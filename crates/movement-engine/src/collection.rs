@@ -887,6 +887,7 @@ pub(crate) fn is_member_failure(failure: &Failure) -> bool {
         Failure::Host(error) => host(error),
         // A refusal no handler took: the host's failure it wraps.
         Failure::Refused(refusal) => host(&refusal.host),
+        Failure::Undeclared(_) => true,
         Failure::CapExceeded(_) | Failure::CallDepth { .. } | Failure::Limit(_) => false,
     }
 }
@@ -912,6 +913,7 @@ pub(crate) fn error_message(failure: &Failure) -> String {
         Failure::Engine { message, .. } => message.clone(),
         Failure::Host(error) => error.message().to_string(),
         Failure::Refused(refusal) => refusal.host.message().to_string(),
+        Failure::Undeclared(refusal) => format!("{}: {}", crate::run::UNDECLARED_REFUSAL, refusal.undeclared_message()),
         Failure::CapExceeded(_) | Failure::CallDepth { .. } | Failure::Limit(_) => unreachable!("never forgiven"),
     }
 }

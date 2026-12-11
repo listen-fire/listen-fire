@@ -198,6 +198,13 @@ impl Recorder {
         }
     }
 
+    /// Whether `address` is inside the first iterations of every fan-out it
+    /// is in, the cap a host that asked nothing has the default of.
+    pub fn within_iteration_cap(&self, address: &Address) -> bool {
+        let cap = self.recording.as_ref().map_or_else(default_iterations, |recording| recording.max_iterations);
+        address.iterations().all(|index| index < cap)
+    }
+
     /// Whether the kinds recording adds are traced at all.
     pub fn adds_kinds(&self) -> bool {
         self.level().is_some_and(|level| level >= Level::Places)

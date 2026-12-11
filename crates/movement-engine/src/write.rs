@@ -57,19 +57,19 @@ pub(crate) struct Refusal {
 impl Refusal {
     /// `failure` as a refusal, when it is a host failure of the store call
     /// writing `target` that carries `write_not_applied` and a kind.
-    fn of(failure: Failure, target: &Target) -> Failure {
-        let Failure::Host(host) = failure else { return failure };
+    fn of(failure: Failure, target: &Target) -> Result<Refusal, Failure> {
+        let Failure::Host(host) = failure else { return Err(failure) };
         let detail = host.detail.get("detail");
         let code = detail.and_then(|detail| detail.get("code")).and_then(Json::as_str);
         let refusal = detail.and_then(|detail| detail.get("refusal"));
         let kind = refusal.and_then(|refusal| refusal.get("kind")).and_then(Json::as_str).filter(|kind| !kind.is_empty());
-        let (Some("write_not_applied"), Some(kind)) = (code, kind) else { return Failure::Host(host) };
+        let (Some("write_not_applied"), Some(kind)) = (code, kind) else { return Err(Failure::Host(host)) };
         let declared = target
             .graph
             .as_ref()
             .and_then(|graph| graph.schema.as_ref()?.refusals.as_ref()?.get(&target.record_type).cloned())
             .unwrap_or_default();
-        Failure::Refused(Box::new(Refusal {
+        Ok(Refusal {
             kind: kind.to_string(),
             message: refusal.and_then(|refusal| refusal.get("message")).and_then(Json::as_str).unwrap_or(host.message()).to_string(),
             fields: refusal.and_then(|refusal| refusal.get("fields")).and_then(Json::as_object).cloned().unwrap_or_default(),
@@ -77,7 +77,12 @@ impl Refusal {
             record_type: target.record_type.clone(),
             declared,
             host,
-        }))
+        })
+    }
+
+    /// `failure` of the store call writing `target`, a refusal where it is one.
+    fn or_failure(failure: Failure, target: &Target) -> Failure {
+        Refusal::of(failure, target).map_or_else(|failure| failure, |refusal| Failure::Refused(Box::new(refusal)))
     }
 
     fn is_declared(&self) -> bool {
@@ -86,8 +91,12 @@ impl Refusal {
 
     /// A handled kind the record type does not declare fails the run.
     fn undeclared(&self) -> Failure {
+        Failure::Undeclared(Box::new(self.clone()))
+    }
+
+    pub(crate) fn undeclared_message(&self) -> String {
         let Refusal { module, record_type, kind, .. } = self;
-        Failure::engine("MOVENG_WRITE_REFUSAL_UNDECLARED", format!("module `{module}` refused a write of `{record_type}` as `{kind}`, which `{record_type}` does not declare"))
+        format!("module `{module}` refused a write of `{record_type}` as `{kind}`, which `{record_type}` does not declare")
     }
 
     /// What the handler's name holds: `Kind`, `Message`, then every field
@@ -111,6 +120,13 @@ impl Refusal {
         }
         Js::object(why)
     }
+}
+
+/// What a write's refusal would meet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    Nothing,
+    Handler,
 }
 
 /// How a write with a handler ended: it wrote (its name, if any, bound),
@@ -492,7 +508,7 @@ impl Run<'_> {
     /// the landing a write into a run-built node's edge made or merged into.
     /// Traced as one `write` entry where the recording option asks.
     pub(crate) async fn write(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<Binding, Stop> {
-        self.write_judged(write, binding_name, scope, path, false).await
+        self.write_judged(write, binding_name, scope, path, Waiting::Nothing).await
     }
 
     /// `write`, where its handler takes a refusal of a kind the record type
@@ -500,23 +516,24 @@ impl Run<'_> {
     /// the write's locks are let go by then, so the handler may write the
     /// same record again. A write with no handler is `write`.
     pub(crate) async fn write_handled<'w>(&self, write: &'w WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<WriteEnd<'w>, Stop> {
-        match (self.write_judged(write, binding_name, scope, path, write.refused.is_some()).await, &write.refused) {
+        match (self.write_judged(write, binding_name, scope, path, if write.refused.is_some() { Waiting::Handler } else { Waiting::Nothing }).await, &write.refused) {
             (Ok(_), _) => Ok(WriteEnd::Wrote),
             (Err(Stop::Thrown(Failure::Refused(refusal))), Some(handler)) => Ok(WriteEnd::Refused(refusal, handler)),
             (Err(stop), _) => Err(stop),
         }
     }
 
-    /// `write`; `handled` when a handler waits for a refusal. Only then is a
-    /// refusal's kind judged (one the record type does not declare fails the
-    /// run), and a handled refusal is traced whatever the recording option.
-    async fn write_judged(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str, handled: bool) -> Result<Binding, Stop> {
+    /// `write`, as `waiting` says. Only a handler's wait judges a refusal's
+    /// kind (one the record type does not declare fails the run), and a
+    /// handled refusal is traced whatever the recording option, within the
+    /// iterations a fan-out records.
+    async fn write_judged(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str, waiting: Waiting) -> Result<Binding, Stop> {
         let before = self.writes.borrow().len();
         // Read before the write runs: a write can bind the name it starts from.
         let into = if self.recorder.adds_kinds() { built_graph_written(&write.target, scope) } else { None };
         let mut written = self.write_unrecorded(write, binding_name, scope, path).await;
         let mut refused = None;
-        if handled && let Err(Stop::Thrown(Failure::Refused(refusal))) = &written {
+        if waiting == Waiting::Handler && let Err(Stop::Thrown(Failure::Refused(refusal))) = &written {
             if refusal.is_declared() {
                 refused = Some(refusal.kind.clone());
             } else {
@@ -551,7 +568,9 @@ impl Run<'_> {
                 TraceEntry::Write { outcome, refused: refused.clone(), index, into, modes, values, error }
             };
             if refused.is_some() {
-                self.trace(entry(&self.recorder));
+                if self.within_recorded_iterations() {
+                    self.trace(entry(&self.recorder));
+                }
             } else {
                 self.record_with(entry);
             }
@@ -1534,7 +1553,7 @@ impl Run<'_> {
         }
         update.set("mutationContext".into(), self.mutation_context.borrow().clone());
         update.set("parentLinks".into(), Js::array(parent_links.to_vec()));
-        let updated = self.store_call(adapter, "updateRecord", Js::object(update)).await.map_err(|failure| thrown(Refusal::of(failure, target)))?;
+        let updated = self.store_call(adapter, "updateRecord", Js::object(update)).await.map_err(|failure| thrown(Refusal::or_failure(failure, target)))?;
         if let Js::Object(object) = &updated
             && object.get("notFound").is_some()
         {
@@ -1618,7 +1637,7 @@ impl Run<'_> {
         create.set("mutationContext".into(), self.mutation_context.borrow().clone());
         create.set("parentLinks".into(), Js::array(parent_links.to_vec()));
         create.set("bridgeToExternal".into(), Js::Undefined);
-        let created = self.store_call(adapter, "createRecord", Js::object(create)).await.map_err(|failure| thrown(Refusal::of(failure, target)))?;
+        let created = self.store_call(adapter, "createRecord", Js::object(create)).await.map_err(|failure| thrown(Refusal::or_failure(failure, target)))?;
         let mut record = record_head(adapter, &target.record_type, true, !adapter.dry, unique::get(&created, "externalId"));
         record.set("writtenValues".into(), fields.fields.clone());
         record.set("resultData".into(), write_result_data(&created));

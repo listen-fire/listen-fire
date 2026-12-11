@@ -247,6 +247,41 @@ fn an_undeclared_kind_fails_the_run_naming_module_type_and_kind() {
 }
 
 #[test]
+fn an_undeclared_kind_names_the_failed_call_so_a_host_can_say_the_write_was_not_applied() {
+    let mut sent = refused("Frozen", json!({}));
+    sent["ref"] = json!(7);
+    let ran = run(HANDLED, None, move |method, _, before| (method == "updateRecord" && before == 0).then(|| sent.clone()));
+    assert_eq!(
+        ran.done["failed"]["error"],
+        json!({
+            "class": "MovementEngineError",
+            "code": "MOVENG_WRITE_REFUSAL_UNDECLARED",
+            "message": "module `crm` refused a write of `Deal` as `Frozen`, which `Deal` does not declare",
+            "refusedBy": 7,
+        }),
+        "{}",
+        ran.done
+    );
+}
+
+fn many_refused(recording: Option<&str>) -> Ran {
+    let names: Vec<String> = (0..60).map(|n| format!("\"m{n}\"")).collect();
+    let body = format!("  map([{}], (n) => {{\n    write crm0-[:Deal]-> {{ Name: n }} else (why) {{\n      x = 1\n    }}\n  }})\n", names.join(", "));
+    run(&body, recording, |method, _, _| (method == "createRecord").then(legal_hold))
+}
+
+#[test]
+fn a_handled_refusal_past_the_cap_traces_nothing_at_every_recording() {
+    for recording in [None, Some("none"), Some("places"), Some("values")] {
+        let ran = many_refused(recording);
+        assert!(ran.completed(), "{recording:?}: {}", ran.done);
+        let refused = ran.write_entries().into_iter().filter(|entry| entry.get("refused").is_some()).count();
+        assert_eq!(refused, 20, "{recording:?}");
+        assert_eq!(ran.write_entries().len(), 20, "{recording:?}: every write of this program is refused");
+    }
+}
+
+#[test]
 fn a_not_applied_answer_with_no_kind_fails_the_run() {
     let handled = run(HANDLED, None, first_update(not_applied));
     assert_eq!(handled.methods(), ["updateRecord"], "the handler never ran: {}", handled.done);

@@ -145,6 +145,8 @@ test('a refusal of a kind the module never declared fails the run by name', () =
   assert.match(error, /deals/);
   assert.match(error, /Deal/);
   assert.match(error, /Frozen/);
+  assert.equal(doc.runs[0]!.writeFailed, 'notApplied');
+  assert.deepEqual(doc.runs[0]!.writeRefused, { kind: 'Frozen', recordType: 'Deal' });
   assert.deepEqual(requests(dir), []);
 });
 

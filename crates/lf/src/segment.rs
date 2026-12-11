@@ -1071,7 +1071,11 @@ fn failure_of(host: &SegmentHost<'_>, error: &Json) -> Ended {
             None => Ended::Failed(format!("the Rust engine failed with a host error this host never answered ({reference})").into()),
         };
     }
-    Ended::Failed(thrown_message(error).into())
+    // A refusal the run failed by name for (a kind its record type does not
+    // declare): the engine's message, and what the refused call said of the write.
+    let refusing = error.get("refusedBy").and_then(Json::as_u64).and_then(|r| host.host_errors.borrow().get(r as usize).map(|failure| (failure.write, failure.refused.clone())));
+    let (write, refused) = refusing.unwrap_or_default();
+    Ended::Failed(RunFailure { message: thrown_message(error), write, refused })
 }
 
 /// The message of the error the TypeScript engine would have thrown
