@@ -4159,3 +4159,20 @@ fn a_graph_of_an_alias_of_a_node_is_built_as_the_node() {
         assert_eq!(wrote_or_failed(nodes, &body), Ok(vec!["a".to_string()]), "{written}");
     }
 }
+
+/// A built graph's field typed by `type Score = <number | null>` is judged
+/// as `<number | null>` in place: a value of another kind is refused, and
+/// none at all is no misfit.
+#[test]
+fn a_built_graph_judges_a_field_typed_by_an_alias_as_its_type_in_place() {
+    let build = "function build(v: <json>) {\n  return graph<D> { ...v }\n}\n";
+    let in_place = format!("node D {{\n  Name: <number | null>\n}}\n{build}");
+    let aliased = format!("type Score = <number | null>\nnode D {{\n  Name: <Score>\n}}\n{build}");
+    let given = [("a wrong kind", "  d = build({ Name: monster.Name })\n"), ("a right kind", "  d = build({ Name: 3 })\n"), ("none", "  d = build({ })\n")];
+    for (what, built) in given {
+        let body = format!("{built}  write game-[:notes]-> {{ Title: \"built\" }}\n");
+        let (place, alias) = (wrote_or_failed(&in_place, &body), wrote_or_failed(&aliased, &body));
+        assert_eq!(alias, place, "{what}");
+        assert_eq!(place.is_err(), what == "a wrong kind", "{what}: {place:?}");
+    }
+}

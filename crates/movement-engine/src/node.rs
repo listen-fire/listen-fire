@@ -7,9 +7,10 @@
 //! edge, or a copy plan that walks edges is not this engine's yet.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use movement_parser::ast::{MapSpread, NodeEntry, NodeLiteral, ShapeNode};
+use movement_parser::ast::{MapSpread, NodeEntry, NodeLiteral, ParamTypeRef, ShapeNode};
 use serde_json::Value as Json;
 
 use crate::bindings::{Binding, Edge, LandingShape, Node, Scope, ShapeBinding};
@@ -179,7 +180,8 @@ impl Run<'_> {
         let shape = self.resolved_shape(&declared).map_err(Stop::Thrown)?;
         let built = self.build_graph_body(literal, scope, path, Some(&shape)).await?;
         let spreads = spreads_anywhere(literal);
-        if let Some(misfit) = graph_value_misfit(&Binding::Node(built.clone()), &shape, "", !spreads)
+        let aliases = self.checked.declarations.of_file(&declared.declared.file).map(|file| &file.aliases);
+        if let Some(misfit) = graph_value_misfit(&Binding::Node(built.clone()), &shape, aliases, "", !spreads)
         {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("the value built for 'graph<{name}>' doesn't fit it: {misfit}"))));
         }
@@ -613,13 +615,15 @@ fn spreads_anywhere(literal: &NodeLiteral) -> bool {
 /// `graphValueMisfit`: what a built graph lacks of its shape (every field
 /// present unless nullable; unless only presence is asked, each primitive
 /// its kind), recursively through its children's landings.
-fn graph_value_misfit(binding: &Binding, shape: &ShapeNode, path: &str, presence_only: bool) -> Option<String> {
+fn graph_value_misfit(binding: &Binding, shape: &ShapeNode, aliases: Option<&BTreeMap<String, ParamTypeRef>>, path: &str, presence_only: bool) -> Option<String> {
     let Binding::Node(node) = binding else { return None };
     let node = node.borrow();
     for field in &shape.fields {
         let value = node.fields.get(&field.name).cloned().unwrap_or(Js::Undefined);
+        // A field typed by an alias is judged as the type written in place.
+        let (named, absent) = crate::listen_landing::through_aliases(&field.type_, |name| aliases.and_then(|aliases| aliases.get(name)));
         if value.is_nullish() {
-            if field.nullable == Some(true) {
+            if field.nullable == Some(true) || absent {
                 continue;
             }
             return Some(format!("it has no {path}`{}`", field.name));
@@ -627,7 +631,7 @@ fn graph_value_misfit(binding: &Binding, shape: &ShapeNode, path: &str, presence
         if presence_only {
             continue;
         }
-        let want = match field.type_.as_str() {
+        let want = match named.as_deref().unwrap_or_default() {
             "text" => Some("string"),
             "number" => Some("number"),
             "boolean" => Some("boolean"),
@@ -636,13 +640,13 @@ fn graph_value_misfit(binding: &Binding, shape: &ShapeNode, path: &str, presence
         if let Some(want) = want
             && value.type_of() != want
         {
-            return Some(format!("its {path}`{}` is a {}, not {}", field.name, value.type_of(), field.type_));
+            return Some(format!("its {path}`{}` is a {}, not {}", field.name, value.type_of(), named.as_deref().unwrap_or_default()));
         }
     }
     for child in &shape.children {
         let landings = node.edges.iter().find(|(e, _)| *e == child.name).map(|(_, e)| e.landings.clone()).unwrap_or_default();
         for landing in &landings {
-            if let Some(misfit) = graph_value_misfit(landing, child, &format!("{path}{} → ", child.name), presence_only) {
+            if let Some(misfit) = graph_value_misfit(landing, child, aliases, &format!("{path}{} → ", child.name), presence_only) {
                 return Some(misfit);
             }
         }
