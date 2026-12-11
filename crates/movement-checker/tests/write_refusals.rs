@@ -242,6 +242,21 @@ fn a_handler_on_a_write_the_checker_cannot_type_is_refused() {
     clean("  x = [deal]\n  write x { Stage: \"c\" }");
 }
 
+/// One rule for every target: a handler on a write nothing describes is
+/// refused, unless judging the write's target and fields already drew an
+/// error. A path is held to it as a name is.
+#[test]
+fn a_handler_on_a_path_the_checker_cannot_type_is_refused_and_a_target_already_refused_is_said_once() {
+    let handler = " else (why) { fail(why.Nope) }";
+    let found = errors_of(&format!("  mp = {{ k: [deal] }}\n  write mp.k {{ Stage: \"c\" }}{handler}"));
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_WRITE_REFUSAL_UNDECLARED"], "{found:#?}");
+    let json = |write: &str| errors_in(&format!("function f(j: <json>) {{\n{write}\n  return 1\n}}\n"));
+    let with = json(&format!("  write j {{ Stage: \"c\" }}{handler}"));
+    let without = json("  write j { Stage: \"c\" }");
+    assert_eq!(without.len(), 1, "{without:#?}");
+    assert_eq!(said(&with), said(&without), "{with:#?}");
+}
+
 #[test]
 fn a_name_whose_value_drew_an_error_carries_it_to_a_handler_whatever_kind_of_value_it_was() {
     let handler = " else (why) { fail(\"x\") }";

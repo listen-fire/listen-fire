@@ -31,6 +31,12 @@ pub(crate) struct WriteLanded {
     pub into_run_graph: bool,
 }
 
+/// A write's target, and whether judging it or its fields drew an error.
+pub(crate) struct Judged<'w> {
+    pub target: &'w WriteTarget,
+    pub refused: bool,
+}
+
 /// A write with what its handler, if any, makes of it.
 pub(crate) struct HandledWrite {
     /// The record the write hands back.
@@ -47,8 +53,11 @@ impl Checker<'_> {
             let landed = self.check_write(write, scope, is_bound);
             return HandledWrite { answer: landed.handle.clone(), written: landed.handle };
         };
+        let reported_before = self.diagnostics.len();
         let landed = self.check_write(write, scope, is_bound);
-        let why = self.refusal_record(&landed, &write.target, handler, scope);
+        // A fault in the target or its fields is said once, with or without a handler.
+        let target_refused = self.diagnostics[reported_before..].iter().any(|d| d.severity.is_none()) || self.root_is_refused(&write.target, scope);
+        let why = self.refusal_record(&landed, Judged { target: &write.target, refused: target_refused }, handler);
         self.check_refusal_handler(handler, why, scope);
         let answer = match &landed.handle {
             Some(handle) if !crate::checker::terminates(&handler.body) && !matches!(handle, Position::MaybeEmpty(_)) => Some(Position::MaybeEmpty(Box::new(handle.clone()))),
@@ -66,19 +75,17 @@ impl Checker<'_> {
     }
 
     /// The type of `why`, or `None` where the handler is refused, or where
-    /// the write has no type (a fault already said, or a value the checker
-    /// cannot type: a write rule accepts that silently, so the handler is
-    /// accepted with it) and `why` reads as a name already refused.
-    fn refusal_record(&mut self, landed: &WriteLanded, target: &WriteTarget, handler: &RefusalHandler, scope: ScopeId) -> Option<Position> {
+    /// the write has no type and `why` reads as a name already refused. A
+    /// write nothing describes refuses its handler, whatever its target,
+    /// unless the target already drew an error.
+    fn refusal_record(&mut self, landed: &WriteLanded, judged: Judged, handler: &RefusalHandler) -> Option<Position> {
+        let target = judged.target;
         if landed.into_run_graph {
             self.report(codes::WRITE_REFUSAL_UNDECLARED, "a graph this run built declares no refusal, so this handler can never run; remove `else (why) { … }`", handler.span);
             return None;
         }
         let Some(handle) = landed.handle.as_ref() else {
-            // A name whose value drew an error is said there; a path has no mark to read, so stays silent.
-            if let WriteTarget::Position { root: PathRoot::Name { name }, .. } = target
-                && !self.name_is_refused(name, scope)
-            {
+            if !judged.refused {
                 self.report(
                     codes::WRITE_REFUSAL_UNDECLARED,
                     "nothing describes what this write writes, so the handler's `why` cannot be checked; write to a value whose type is known, or remove `else (why) { … }`",
@@ -125,12 +132,25 @@ impl Checker<'_> {
         }
     }
 
-    fn name_is_refused(&self, name: &str, scope: ScopeId) -> bool {
-        // A name nothing binds drew its own error where it was read.
-        match self.scopes.resolve(scope, name) {
-            crate::scope::Resolution::Found(id) => self.scopes.symbol(id).types.refused,
-            _ => true,
-        }
+    /// The name the target starts at (`deal`, the `m` of `m.k`, the `a` of
+    /// `a-[:E]->`) holds a value whose error was said where it was bound, or
+    /// nothing binds it, which drew its own.
+    fn root_is_refused(&self, target: &WriteTarget, scope: ScopeId) -> bool {
+        let roots: Vec<&PathRoot> = match target {
+            WriteTarget::Position { root, .. } => vec![root],
+            WriteTarget::Linked { path, .. } => path.root.iter().collect(),
+            WriteTarget::Tuple { paths, .. } => paths.iter().filter_map(|path| path.root.as_ref()).collect(),
+        };
+        roots.into_iter().any(|root| {
+            let name = match root {
+                PathRoot::Name { name } => name.as_str(),
+                PathRoot::Expression { expr } => expr.raw.trim().split(['.', '?', '[', '-', ' ']).next().unwrap_or_default(),
+            };
+            match self.scopes.resolve(scope, name) {
+                crate::scope::Resolution::Found(id) => self.scopes.symbol(id).types.refused,
+                _ => true,
+            }
+        })
     }
 
     /// `why`: one record per declared kind, each a record type built as a
