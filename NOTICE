@@ -11,34 +11,25 @@ Third-party software
 The lists below were produced from `pnpm licenses list --json` at the repository
 root, over the full workspace install (runtime and development dependencies,
 resolved on macOS/arm64, so the platform-specific native packages named are the
-arm64 ones). 758 distinct packages were reported.
+arm64 ones). 794 distinct packages were reported.
 
 Permissive bulk, summarised by count. Each of these carries a licence that
 requires only that its notice be preserved; the notice text ships inside each
 package under `node_modules`, and inside the container images that bundle it.
 
-   536  MIT
-   129  Apache-2.0
-    40  ISC
-    29  BSD-3-Clause
+   574  MIT
+   132  Apache-2.0
+    37  ISC
+    28  BSD-3-Clause
      7  BSD-2-Clause
      1  0BSD
     ----
-   742  packages
+   779  packages
 
-The remaining 16 packages are listed individually below, grouped by the licence
+The remaining 15 packages are listed individually below, grouped by the licence
 `pnpm licenses list` reported for them.
 
-(MIT OR Apache-2.0)
-    atob
-    btoa
-
-MIT/X11
-    chainsaw
-    traverse
-
 Unlicense
-    big-integer
     fast-sha256
 
 (BSD-2-Clause OR MIT OR Apache-2.0)
@@ -62,14 +53,18 @@ Unlicense
 Apache-2.0 AND MIT
     @swc/core-darwin-arm64
 
+(Apache-2.0 WITH LLVM-exception)
+    @bytecodealliance/jco-node-fs
+    @bytecodealliance/jco-node-fs-darwin-arm64
+    @bytecodealliance/jco-transpile
+    @bytecodealliance/preview2-shim
+    @bytecodealliance/preview3-shim
+
 BSD
     url-template
 
 CC-BY-4.0
     caniuse-lite
-
-Unknown (the package publishes no SPDX identifier in its manifest)
-    buffers
 
 --------------------------------------------------------------------------------
 Copyleft and reciprocal licences, stated explicitly
