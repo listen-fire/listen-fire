@@ -16,6 +16,7 @@ impl Checker<'_> {
     /// `s: <T> = …`: the type's own refusals, the value against it, and the
     /// types the name has. `bound` is what the value was typed as.
     pub(crate) fn check_typed_variable(&mut self, assign: &AssignStatement, written: &ParamTypeRef, bound: Option<&SymbolTypes>, scope: ScopeId) -> Option<SymbolTypes> {
+        self.report_absent_over_aliases(written, scope);
         match written {
             ParamTypeRef::Name(reference) if reference.field.is_some() => {
                 let borrowed = crate::binding_types::borrowed_spelling(reference)?;

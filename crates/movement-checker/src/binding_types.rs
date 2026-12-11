@@ -458,6 +458,83 @@ impl Checker<'_> {
         }
     }
 
+    /// `| null` over a name, and a record's key typed by a name, where the
+    /// name is an alias: refused as its type written in place is. An alias
+    /// is used exactly where its type is, so the one that may not be absent
+    /// (a list, a closure), or already may be, takes no `| null`, and the
+    /// one that may be absent is no key (a key that may be left out is `a?:`).
+    pub(crate) fn report_absent_over_aliases(&mut self, type_: &ParamTypeRef, scope: ScopeId) {
+        match type_ {
+            ParamTypeRef::Name(reference) if reference.nullable == Some(true) && reference.position.is_none() && reference.hops_raw.is_none() => {
+                self.report_null_after_alias(&reference.graph, reference.span, scope);
+            }
+            ParamTypeRef::Name(_) | ParamTypeRef::Union(_) => {}
+            ParamTypeRef::Value(value) => self.report_absent_in_value(value, scope),
+        }
+    }
+
+    fn report_absent_in_value(&mut self, value: &ValueType, scope: ScopeId) {
+        match value {
+            ValueType::Name { .. } | ValueType::Choices { .. } => {}
+            ValueType::List { of, .. } | ValueType::Branded { of, .. } => self.report_absent_in_value(of, scope),
+            ValueType::Nullable { of, .. } => {
+                if let ValueType::Name { name, span } = of.as_ref() {
+                    self.report_null_after_alias(name, *span, scope);
+                }
+                self.report_absent_in_value(of, scope);
+            }
+            ValueType::Record { keys, .. } => {
+                for key in keys {
+                    if let ValueType::Name { name, .. } = &key.type_
+                        && let Some(named) = self.absent_alias(name, scope)
+                    {
+                        let message = format!("'{name}' names {named}, which may be absent, and a key that may be left out is written '{}?: …', not '| null' — in a record type", key.name);
+                        self.report(crate::codes::UNKNOWN_TYPE_NAME, message, key.span);
+                    }
+                    self.report_absent_in_value(&key.type_, scope);
+                }
+            }
+            ValueType::Closure { params, returns, .. } => {
+                for type_ in params.iter().filter_map(|param| param.type_.as_ref()).chain([&**returns]) {
+                    self.report_absent_over_aliases(type_, scope);
+                }
+            }
+        }
+    }
+
+    /// What the alias `name` names, spelled, when it may be absent.
+    fn absent_alias(&self, name: &str, scope: ScopeId) -> Option<String> {
+        let plane = self.declared_plane_in(name, scope)?;
+        match (plane.field.as_ref(), plane.pos.as_deref()) {
+            (Some(ty @ Ty::MaybeAbsent(_)), _) => Some(spell_type(ty)),
+            (_, Some(Position::MaybeEmpty(of))) => Some(format!("{} | null", describe_position(of))),
+            _ => None,
+        }
+    }
+
+    fn report_null_after_alias(&mut self, name: &str, span: movement_parser::ast::Span, scope: ScopeId) {
+        let Some(plane) = self.declared_plane_in(name, scope) else { return };
+        let (code, message) = match plane.field.as_ref() {
+            Some(ty @ Ty::List { of, .. }) => (
+                crate::codes::LIST_NEVER_ABSENT,
+                format!(
+                    "'{name}' names {}, and a list is never absent: an empty list is the absent list (MOV_LIST_NEVER_ABSENT) — drop '| null' and write '{name}' alone. A list whose members may be absent is '<({} | null)[]>'",
+                    spell_type(ty),
+                    spell_type(strip_absent(of))
+                ),
+            ),
+            Some(ty @ Ty::Record(Some(position))) if matches!(**position, Position::Closure(_)) => (
+                crate::codes::UNKNOWN_TYPE_NAME,
+                format!("'{name}' names {}, and a closure type cannot say it may be absent. A closure that may answer an absent value says so in its return: '<() => <text | null>>'", spell_type(ty)),
+            ),
+            _ => match self.absent_alias(name, scope) {
+                Some(named) => (crate::codes::UNKNOWN_TYPE_NAME, format!("'{name}' names {named}, which may be absent already, and a type takes one '| null' and nothing more — write '{name}' alone")),
+                None => return,
+            },
+        };
+        self.report(code, message, span);
+    }
+
     /// A parameter: the plane its declared type puts it on.
     pub fn type_param(&mut self, body: ScopeId, name: &str, type_: &ParamTypeRef, declared_in: ScopeId, of: &ParamOf) {
         let plane = self.parameter_plane(of, name, self.plane_type_of(type_, declared_in));

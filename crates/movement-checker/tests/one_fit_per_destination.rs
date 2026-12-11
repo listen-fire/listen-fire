@@ -146,7 +146,8 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("ll", "NL", false),
     ("ll", "Ns", false),
     ("null", "Score", false),
-    ("null", "Score | null", false),
+    // `| null` over a name that may be absent already is refused, as `number | null | null` is.
+    ("null", "Score | null", true),
     ("3", "Score", false),
     ("t", "Score", true),
     ("co", "Co", false),

@@ -77,3 +77,42 @@ fn a_union_takes_an_alias_of_a_record_where_it_takes_the_record_in_place() {
         assert_eq!(found[0].contains("type Stage"), alias.starts_with("<\""), "{alias}: {found:?}");
     }
 }
+
+/// `| null` after a name that is a list or a closure is refused as it is
+/// after the type written in place; after one that may be absent already, too.
+#[test]
+fn a_null_after_an_alias_is_refused_as_after_its_type_in_place() {
+    let parse_refused = |in_place: &str| {
+        let source = format!("function f(x: <{in_place}>) {{\n  return 1\n}}\n");
+        let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+        movement_checker::check_source(&source, &catalog, CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }).is_err()
+    };
+    for (alias, in_place) in [("<number[]>", "number[] | null"), ("<(number | null)[]>", "(number | null)[] | null"), ("<(c: <number>) => <number>>", "(c: <number>) => <number> | null"), ("<number | null>", "number | null | null")] {
+        assert!(parse_refused(in_place), "{in_place}");
+        for use_ in ["function f(x: <T | null>) {\n  return 1\n}\n", "function f() : <T | null> {\n  return null\n}\n", "function f() {\n  y: <T | null> = null\n  return 1\n}\n", "type U = <T | null>\n"] {
+            let found = errors(&format!("type T = {alias}\n{use_}"));
+            assert!(found.len() == 1 && found[0].contains("'T' names"), "{alias} {use_}: {found:?}");
+        }
+        // Alone and under a second alias it is as it was.
+        assert_eq!(errors(&format!("type T = {alias}\ntype U = <T>\nfunction f(x: <U>) {{\n  return 1\n}}\n")), Vec::<String>::new(), "{alias}");
+    }
+    let found = errors("type Ns = <number[]>\ntype M = <Ns>\nfunction f(x: <M | null>) {\n  return 1\n}\n");
+    assert!(found.len() == 1 && found[0].starts_with("MOV_LIST_NEVER_ABSENT 'M' names number[]"), "{found:?}");
+    // What may be absent through an alias of a record, and `| null` over a text choice, are unchanged.
+    assert_eq!(errors("type Thesis = <\"A\" | \"B\">\ntype R = <{ b: number }>\nfunction f(x: <Thesis | null>, y: <R | null>, z: <(Thesis | null)[]>) {\n  return 1\n}\n"), Vec::<String>::new());
+}
+
+/// A record's key typed by a name that may be absent is refused as
+/// `a: number | null` is, optional or not.
+#[test]
+fn a_record_s_key_typed_by_an_alias_that_may_be_absent_is_refused_as_in_place() {
+    for alias in ["<number | null>", "<{ b: number } | null>"] {
+        for key in ["a: T", "a?: T"] {
+            let found = errors(&format!("type T = {alias}\nfunction f(x: <{{ {key} }}>) {{\n  return 1\n}}\n"));
+            assert!(found.len() == 1 && found[0].contains("'T' names") && found[0].contains("a?: …"), "{alias} {key}: {found:?}");
+        }
+        let found = errors(&format!("type T = {alias}\ntype R = <{{ a: T }}>\ntype U = <T>\nfunction f(x: <{{ a: U }}>) {{\n  return 1\n}}\n"));
+        assert!(found.len() == 2, "{alias}: {found:?}");
+    }
+    assert_eq!(errors("type T = <number>\ntype L = <(number | null)[]>\nfunction f(x: <{ a: T, b?: T, c: L, d?: number }>) {\n  return 1\n}\n"), Vec::<String>::new());
+}

@@ -459,6 +459,9 @@ impl<'c> Checker<'c> {
             }
         }
         self.bind_node_aliases(&aliases, scope);
+        for written in aliases.iter().filter_map(|alias| alias.type_.as_ref()) {
+            self.report_absent_over_aliases(written, scope);
+        }
         let mut visited = Vec::new();
         for statement in statements {
             if let Statement::Shape(shape) = statement {
@@ -1129,6 +1132,7 @@ impl<'c> Checker<'c> {
             if let ParamTypeRef::Value(value) = type_ {
                 self.report_value_type(value, scope);
             }
+            self.report_absent_over_aliases(type_, scope);
             let graph = self.check_param_type(type_, scope);
             if let (ParamTypeRef::Name(reference), false) = (type_, crate::families::systems::is_value_param_type(self, type_, scope)) {
                 self.check_param_source(reference, graph);
@@ -1161,6 +1165,7 @@ impl<'c> Checker<'c> {
         self.within_type_limit(&movement.name, &mut returns.value.plane.field, &mut returns.value.may_hold, Some(movement.span));
         if let Some(written) = &movement.return_type {
             self.check_param_type(written, scope);
+            self.report_absent_over_aliases(written, scope);
             self.check_declared_return(written, &what, &returns.returns, scope, movement.span);
         }
         if let Some(id) = self.scopes.scope(scope).symbols.get(&movement.name).copied()
@@ -1254,6 +1259,9 @@ impl<'c> Checker<'c> {
             }
             if let Some(ParamTypeRef::Value(value)) = &param.type_ {
                 self.report_value_type(value, scope);
+            }
+            if let Some(type_) = &param.type_ {
+                self.report_absent_over_aliases(type_, scope);
             }
             let is_closure = param.type_.as_ref().is_some_and(is_closure_type);
             self.declare_param(body, &param.name, param.span, is_closure);
