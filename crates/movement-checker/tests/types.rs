@@ -58,7 +58,7 @@ fn fit() {
     assert!(field_assignable(&Ty::list(Ty::Number), &Ty::Json));
     assert!(!field_assignable(&Ty::File, &Ty::Json), "a file is a handle, not data");
     assert!(field_assignable(&Ty::Date, &Ty::Datetime));
-    assert!(field_assignable(&tuple(vec![Ty::Text, Ty::Number]), &Ty::list(Ty::Text)), "a tuple that widens to nothing is not refused");
+    assert!(!field_assignable(&tuple(vec![Ty::Text, Ty::Number]), &Ty::list(Ty::Text)), "a tuple whose members share no type is a list of their union");
     assert!(!field_assignable(&Ty::Union(Rc::new(vec![Ty::Number, Ty::Text])), &Ty::Text));
     assert!(field_type_compatible(&Ty::Number, &Ty::Text));
     assert!(!field_type_compatible(&Ty::Text, &Ty::Date), "from 0.17 text is no date");

@@ -1859,8 +1859,10 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
         (Ty::Branded { of, .. }, _) => return field_assignable(of, target),
         _ => {}
     }
+    // A tuple fits as the list an argument and a return see it as: members
+    // that share no type are a list of their union, never a fit for anything.
     if let (Ty::Tuple { of, rest }, false) = (source, is_tuple(target)) {
-        return widen_tuple(of, rest.as_ref(), Widening::Shared).is_none_or(|list| field_assignable(&list, target));
+        return widen_tuple(of, rest.as_ref(), Widening::Union).is_none_or(|list| field_assignable(&list, target));
     }
     if matches!(target, Ty::Json) {
         return is_data_shaped(source);

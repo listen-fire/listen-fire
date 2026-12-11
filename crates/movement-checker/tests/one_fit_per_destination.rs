@@ -120,6 +120,13 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("filter(ln, (e) => e != null)", "number[]", false),
     ("[\"a\", null]", "number[]", true),
     ("[\"a\", null]", "(number | null)[]", true),
+    // A list whose members share no type fits no type that one of them
+    // does not (a typed variable once let it through).
+    ("[1, \"a\"]", "number[]", true),
+    ("[1, \"a\"]", "text", true),
+    ("[[1, null], [2]]", "number[]", true),
+    ("[[1, null], [2]]", "text", true),
+    ("[1, \"a\"]", "json", false),
     // The same, through an alias: a name and its type written in place
     // never differ.
     ("[1, null, 3]", "Ns", true),
