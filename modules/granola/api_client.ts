@@ -139,7 +139,7 @@ export class GranolaClient {
    * calendar fields) — the shape the `Meetings` collection yields one
    * position per. Notes with neither a summary nor a transcript are skipped
    * (`noteHasContent`), matching the poll source. `limit`, when set, caps how
-   * many of the most-recent notes are hydrated (the back-catalogue can be
+   * many of the most-recent notes with content are answered (the back-catalogue can be
    * large, and each hydration is a `getNote` round-trip). Newest first.
    */
   async listMeetingsSince(input: {
@@ -149,10 +149,10 @@ export class GranolaClient {
     const summaries = (await this.listAllNotes(input.updatedAfter)).sort((a, b) =>
       b.updated_at.localeCompare(a.updated_at),
     );
-    const bounded =
-      input.limit !== undefined && input.limit >= 0 ? summaries.slice(0, input.limit) : summaries;
     const notes: GranolaNotePayload[] = [];
-    for (const summary of bounded) {
+    for (const summary of summaries) {
+      // The cut counts the notes kept: a skipped empty note leaves room for the next.
+      if (input.limit !== undefined && input.limit >= 0 && notes.length >= input.limit) break;
       const note = await this.getNote(summary.id);
       if (!noteHasContent(note)) continue;
       notes.push(normalizeNote(note));

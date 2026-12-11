@@ -264,8 +264,10 @@ export class GranolaAdapter extends BaseAdapter implements Adapter {
       if (input.fieldId !== GRANOLA_MEETINGS_COLLECTION) return [];
       // The LIMIT travels only when nothing has to be sorted first: Granola's
       // list endpoint takes no sort, so under an ORDER BY the engine orders the
-      // whole set and slices it (`GetRelatedInput.limit`).
-      const cap = input.orderBy === undefined ? input.limit : undefined;
+      // whole set and slices it (`GetRelatedInput.limit`). And only when the
+      // list answers the WHERE exactly: the newest n notes are not the newest n
+      // the engine's test keeps.
+      const cap = input.orderBy === undefined && appliesWhereExactly(input.where) ? input.limit : undefined;
       return this.listMeetings({
         ...(input.where !== undefined ? { where: input.where } : {}),
         ...(cap !== undefined ? { limit: cap } : {}),
@@ -296,8 +298,8 @@ export class GranolaAdapter extends BaseAdapter implements Adapter {
    * bound from the hop's WHERE becomes `updated_after` (`pushDownUpdatedAfter`).
    * Everything else the WHERE expresses (an upper bound, an attendee EXISTS, a
    * title match) the engine post-filters over what we return, so the result is
-   * exact regardless of what we manage to push. `limit` (the hop's LIMIT, and
-   * only when the hop asked for no ordering) caps the hydrated count.
+   * exact regardless of what we manage to push. `limit` (the hop's LIMIT, only
+   * when the hop asked for no ordering and no WHERE) caps the notes answered.
    */
   private async listMeetings(input: { where?: Expression; limit?: number }): Promise<RelatedResult[]> {
     const updatedAfter = pushDownUpdatedAfter(input.where);
@@ -314,6 +316,16 @@ export class GranolaAdapter extends BaseAdapter implements Adapter {
       }),
     }));
   }
+}
+
+/**
+ * Whether the notes listed are exactly those the engine's test of this WHERE
+ * keeps, so a LIMIT can stop the listing. Granola's list takes only an
+ * `updated_after`, which a date bound narrows loosely, and nothing applies a
+ * `List.includes(n.Folders, …)` here, so any WHERE leaves the cut to the engine.
+ */
+function appliesWhereExactly(where: Expression | undefined): boolean {
+  return where === undefined;
 }
 
 /**

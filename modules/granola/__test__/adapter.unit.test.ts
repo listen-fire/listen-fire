@@ -341,6 +341,53 @@ describe('GranolaAdapter — meetings meta-collection', () => {
     expect(related).toHaveLength(1);
   });
 
+  // Newest first: the two newest notes are not in the folder the WHERE asks for.
+  const inFolders = () => [
+    note({ id: 'n1', updated_at: '2026-06-24T10:00:00.000Z', folder_membership: [{ id: 'f2', name: 'Other' }] }),
+    note({ id: 'n2', updated_at: '2026-06-23T10:00:00.000Z', folder_membership: [{ id: 'f2', name: 'Other' }] }),
+    note({ id: 'n3', updated_at: '2026-06-22T10:00:00.000Z', folder_membership: [{ id: 'f1', name: 'Deals' }] }),
+    note({ id: 'n4', updated_at: '2026-06-21T10:00:00.000Z', folder_membership: [{ id: 'f1', name: 'Deals' }] }),
+  ];
+  const idsOf = (related: { position: unknown }[]) =>
+    related.map((r) => (positionData(r.position as never) as { granola_note_id: string }).granola_note_id);
+
+  it('reads past the LIMIT under a WHERE it does not apply, so the newest notes in the folder can be cut', async () => {
+    const a = withClient(fakeClient(inFolders()));
+    const related = await a.getRelated({
+      position: makeMetaPosition('granola'),
+      fieldId: GRANOLA_MEETINGS_COLLECTION,
+      direction: 'outgoing',
+      // `List.includes(n.Folders, "deals")`
+      where: { type: 'compare', op: 'contains', left: { type: 'property', propertyTypeId: 'Folders' }, right: { type: 'static', value: 'deals' } },
+      limit: 2,
+    });
+    expect(idsOf(related)).toEqual(expect.arrayContaining(['n3', 'n4']));
+  });
+
+  it('stops at the LIMIT with no WHERE, fetching only the notes it answers', async () => {
+    const client = fakeClient(inFolders());
+    const fetched = jest.spyOn(client, 'getNote');
+    const related = await withClient(client).getRelated({
+      position: makeMetaPosition('granola'),
+      fieldId: GRANOLA_MEETINGS_COLLECTION,
+      direction: 'outgoing',
+      limit: 2,
+    });
+    expect(idsOf(related)).toEqual(['n1', 'n2']);
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts the LIMIT over notes with content, so an empty note does not take a place', async () => {
+    const empty = note({ id: 'empty', updated_at: '2026-06-25T10:00:00.000Z', summary_text: '', summary_markdown: null, transcript: null });
+    const related = await withClient(fakeClient([empty, ...inFolders()])).getRelated({
+      position: makeMetaPosition('granola'),
+      fieldId: GRANOLA_MEETINGS_COLLECTION,
+      direction: 'outgoing',
+      limit: 1,
+    });
+    expect(idsOf(related)).toEqual(['n1']);
+  });
+
   it('returns nothing for an unknown collection on the meta root', async () => {
     const a = withClient(fakeClient([note()]));
     expect(
