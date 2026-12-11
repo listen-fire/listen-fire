@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { stringify } from 'yaml';
 
 import { lf, project } from './example';
@@ -63,7 +62,7 @@ const requests = (dir: string): Array<{ Deal: string; Rule: string }> =>
     : [];
 
 interface Ran {
-  runs: Array<{ runId: string; status: string; error?: string; writeFailed: unknown; writeRefused?: { kind: string; recordType: string } }>;
+  runs: Array<{ runId: string; status: string; error?: string; dryRunWrites?: Array<{ recordType: string }> | null; writeFailed: unknown; writeRefused?: { kind: string; recordType: string } }>;
 }
 
 interface Shown {
@@ -160,7 +159,7 @@ test('a write that may have applied fails the run though a handler is written', 
   assert.deepEqual(requests(dir), []);
 });
 
-test('a handler that waits resumes inside itself and the refused write is sent once', async () => {
+test('a handler that waits resumes inside itself and the refused write is sent once', () => {
   // The one read of a kind's own field (why.Rule): inside the test of its kind, `why` is that kind.
   const handler = `      if (why.Kind == "LegalHold") {\n        write d-[:Requests]-> { Deal: deal.Name, Rule: why.Rule }\n      }\n      await sleep(1s)\n      write deal { Stage: "Closed" }`;
   const dir = dealsProject(closing('Orbit', 'Closed', handler));
@@ -168,7 +167,6 @@ test('a handler that waits resumes inside itself and the refused write is sent o
   assert.equal(run.code, 0, run.out);
   assert.equal(doc.runs[0]!.status, 'parked');
   assert.deepEqual(calls(dir).map((c) => [c.method, c.recordType, c.outcome]), [['updateRecord', 'Deal', 'refused LegalHold'], ['createRecord', 'Request', 'landed']]);
-  await sleep(1100);
   const resumed = lf(dir, 'resume', runId);
   assert.equal(resumed.code, 0, resumed.out);
   assert.equal(shown(dir, runId).run.status, 'completed');
@@ -192,6 +190,8 @@ test('a dry run never asks the module, so a handler never runs', () => {
   const { run, ran: doc, runId } = ran(dir, '--dry-run');
   assert.equal(run.code, 0, run.out);
   assert.equal(doc.runs[0]!.status, 'completed');
+  // Proves the walk found the deal and the dry run reached the write: it holds the planned update.
+  assert.deepEqual(doc.runs[0]!.dryRunWrites?.map((write) => write.recordType), ['Deal']);
   assert.deepEqual(calls(dir), []);
   assert.deepEqual(requests(dir), []);
   const trace = shown(dir, runId).run.trace ?? [];
