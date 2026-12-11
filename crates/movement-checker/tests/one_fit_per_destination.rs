@@ -1,0 +1,127 @@
+//! One fit per destination (0.17): a value handed to a declared type gets
+//! one verdict, whether it lands in a typed variable (`v: <T> = …`), an
+//! argument to a parameter of that type, or a `return` under that declared
+//! return. Each row is a value, held in a name or written inline, and a
+//! declared type; the three programs must agree, and agree with the row.
+
+use movement_checker::{CheckOptions, check_source};
+use movement_parser::catalog::types::CatalogSnapshot;
+
+/// `Company`: a name and a `Stage`; `Person`: a name.
+const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]}},"edges":{}},"Person":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"},"People":{"target":"Person"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
+
+const HEAD: &str = "import { crm } from adapters\nc = connect crm\ntype S = <\"Seed\" | \"Series A\">\nnode Deal {\n  Name: <text>\n}\nfunction h(flag: <boolean>, co: <c-[:Companies]->>) {\n  return flag ? co : \"x\"\n}\n";
+
+const PARAMS: &str = "flag: <boolean>, co: <c-[:Companies]->>, t: <text>, o: <S | null>";
+
+/// Names a row's value may be held in, bound before it is handed over.
+const SETUP: &str = "  n = null\n  x = h(flag, co)\n  ok = node { Name: t }\n  bad = node { Other: t }\n  m = only(c-[:Companies]->)\n  cs = c-[:Companies]->\n";
+
+/// The errors a program draws, by code.
+fn errors(body: &str) -> Vec<String> {
+    let source = format!("{HEAD}{body}");
+    let catalog = CatalogSnapshot::load(CRM).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    match check_source(&source, &catalog, options) {
+        Ok(found) => found.into_iter().filter(|d| d.severity.is_none() && d.code != "MOV_LISTEN_MISSING").map(|d| format!("{} {}", d.code, d.message)).collect(),
+        Err(refused) => panic!("{source}\ndid not parse: {refused:?}"),
+    }
+}
+
+/// The value held in a typed variable, handed as an argument, and returned.
+fn verdicts(value: &str, ty: &str) -> [Vec<String>; 3] {
+    [
+        errors(&format!("function g({PARAMS}) {{\n{SETUP}  v: <{ty}> = {value}\n  return 1\n}}\n")),
+        errors(&format!("function take(v: <{ty}>) {{\n  return 1\n}}\nfunction g({PARAMS}) {{\n{SETUP}  r = take({value})\n  return 1\n}}\n")),
+        errors(&format!("function g({PARAMS}): <{ty}> {{\n{SETUP}  return {value}\n}}\n")),
+    ]
+}
+
+/// (value, declared type, refused)
+const ROWS: &[(&str, &str, bool)] = &[
+    // A record type.
+    ("co", "c-[:Companies]->", false),
+    ("co", "c-[:People]->", true),
+    ("m", "c-[:Companies]->", true),
+    ("m", "c-[:Companies]-> | null", false),
+    ("only(c-[:Companies]->)", "c-[:Companies]->", true),
+    ("only(c-[:Companies]->)", "c-[:Companies]-> | null", false),
+    ("n", "c-[:Companies]->", true),
+    ("null", "c-[:Companies]->", true),
+    ("flag ? null : null", "c-[:Companies]->", true),
+    ("n", "c-[:Companies]-> | null", false),
+    ("null", "c-[:Companies]-> | null", false),
+    ("flag ? null : null", "c-[:Companies]-> | null", false),
+    ("t", "c-[:Companies]->", true),
+    // A declared node type.
+    ("ok", "Deal", false),
+    ("node { Name: t }", "Deal", false),
+    ("bad", "Deal", true),
+    ("node { Other: t }", "Deal", true),
+    ("null", "Deal", true),
+    ("null", "Deal | null", false),
+    // A record literal type.
+    ("{ stage: \"Seed\" }", "{ stage: S }", false),
+    ("{ stage: \"Seed\", extra: 1 }", "{ stage: S }", true),
+    ("{ stage: t }", "{ stage: S }", true),
+    ("{ stage: o }", "{ stage: S }", true),
+    ("{ stage: o }", "{ stage?: S }", false),
+    ("null", "{ stage: S }", true),
+    // Text.
+    ("t", "text", false),
+    ("h(flag, co)", "text", true),
+    ("x", "text", true),
+    ("flag ? co : \"x\"", "text", true),
+    ("n", "text", true),
+    ("null", "text", true),
+    ("flag ? null : null", "text", true),
+    ("n", "text | null", false),
+    ("flag ? null : null", "text | null", false),
+    ("3", "text", true),
+    // A number.
+    ("3", "number", false),
+    ("t", "number", true),
+    ("n", "number", true),
+    ("null", "number", true),
+    ("flag ? null : null", "number", true),
+    ("null", "number | null", false),
+    ("flag ? 1 : null", "number", true),
+    ("flag ? 1 : null", "number | null", false),
+    // An option.
+    ("\"Seed\"", "S", false),
+    ("\"Bogus\"", "S", true),
+    ("flag ? \"Seed\" : \"Series A\"", "S", false),
+    ("t", "S", true),
+    ("o", "S", true),
+    ("o", "S | null", false),
+    ("o ?? \"Seed\"", "S", false),
+    ("n", "S", true),
+    ("flag ? null : null", "S", true),
+    ("flag ? null : null", "S | null", false),
+    ("null", "S | null", false),
+];
+
+#[test]
+fn a_value_gets_one_verdict_wherever_it_lands() {
+    let mut disagreements = Vec::new();
+    for (value, ty, refused) in ROWS {
+        let [variable, argument, returned] = verdicts(value, ty);
+        let said = [!variable.is_empty(), !argument.is_empty(), !returned.is_empty()];
+        if said != [*refused; 3] {
+            disagreements.push(format!("`{value}` into <{ty}>: expected refused={refused}, got variable={variable:?} argument={argument:?} return={returned:?}"));
+        }
+    }
+    assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+}
+
+/// The one row where the places differ, kept as before 0.17 until the owner
+/// rules (the brief of the one fit, finding 7): a list of records where one
+/// record is asked for is let through by an argument and refused by a typed
+/// variable and a return.
+#[test]
+fn a_list_of_records_differs_by_place_pending_a_ruling() {
+    for value in ["cs", "c-[:Companies]->"] {
+        let [variable, argument, returned] = verdicts(value, "c-[:Companies]->");
+        assert_eq!([!variable.is_empty(), !argument.is_empty(), !returned.is_empty()], [true, false, true], "`{value}`: {variable:?} {argument:?} {returned:?}");
+    }
+}
