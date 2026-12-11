@@ -29,6 +29,13 @@ impl Taker {
         }
     }
 
+    /// The code a misfit the argument has a code of its own for is refused
+    /// under: a value that may be a record (MOV_CALL_ARG_MAYBE_RECORD), or a
+    /// node short of the parameter's structure (MOV_NODE_ARG_SHAPE).
+    fn own_code(&self, argument: &'static str) -> &'static str {
+        if self.place == Place::Argument { argument } else { self.code() }
+    }
+
     /// How a message names the value handed over.
     pub(crate) fn this(&self) -> &'static str {
         match self.place {
@@ -77,8 +84,8 @@ impl Checker<'_> {
         if let Some(source) = held {
             let Some(Err(misfit)) = record_fit(source, target) else { return };
             let (code, said) = match misfit {
-                RecordFit::Misfit(RecordMisfit::Shape(misfit)) if taker.place == Place::Argument => (codes::NODE_ARG_SHAPE, format!("{opening}, and {misfit}")),
-                RecordFit::Misfit(RecordMisfit::Shape(misfit) | RecordMisfit::Declared { misfit, .. }) => (taker.code(), format!("{opening}, and {misfit}")),
+                RecordFit::Misfit(RecordMisfit::Shape(misfit)) => (taker.own_code(codes::NODE_ARG_SHAPE), format!("{opening}, and {misfit}")),
+                RecordFit::Misfit(RecordMisfit::Declared { misfit, .. }) => (taker.code(), format!("{opening}, and {misfit}")),
                 RecordFit::Absent(absence) => (taker.code(), format!("{opening}, but {}", absence.said(taker.this(), &taker.remedy))),
                 RecordFit::Misfit(RecordMisfit::Position) => (taker.code(), format!("{opening}, but {} is {}{}", taker.this(), describe_position(source), system_difference(source, target))),
             };
@@ -102,7 +109,7 @@ impl Checker<'_> {
                 }
             }
             let named = if written.is_empty() { taker.this().to_string() } else { format!("'{written}'") };
-            let code = if taker.place == Place::Argument { codes::CALL_ARG_MAYBE_RECORD } else { taker.code() };
+            let code = taker.own_code(codes::CALL_ARG_MAYBE_RECORD);
             let said = format!(
                 "{opening}, but {named} may be {} — a record or {}, and such a union is no record, as in TypeScript. Narrow it to the record with {} first, handle the case where it is not one, or fill the other arm with a record",
                 spell_type(value),
@@ -236,8 +243,7 @@ impl Checker<'_> {
             handing.named(),
             if file { "a file" } else { "a record" }
         );
-        let code = if taker.place == Place::Argument { codes::CALL_ARG_MAYBE_RECORD } else { taker.code() };
-        self.report(code, message, handing.span);
+        self.report(taker.own_code(codes::CALL_ARG_MAYBE_RECORD), message, handing.span);
         true
     }
 
