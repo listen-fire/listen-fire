@@ -168,11 +168,93 @@ fn inside_an_is_test_the_fields_test_ruled_out_the_value_is_what_the_field_left(
 }
 
 /// `is` with a declared node narrows a value that is one of several
-/// records too, as it narrows a module's union: inside, the members that
-/// conform; in the `else`, the rest.
+/// records too: inside, the members that declare every field the node
+/// names. The `else` keeps them all (a refused write's `why` never passes
+/// the engine's test; see `a_declared_nodes_record_is_never_ruled_out_by_a_failed_is`).
 #[test]
 fn is_a_declared_node_narrows_one_of_several_records() {
-    clean(Kinds::Two, "if (x is <LegalHold>) {\n  t: <text> = x.Rule\n} else {\n  f: <text> = x.From\n}");
-    clean(Kinds::Three, "if (x is <Frozen>) {\n  return 0\n}\nif (x is <LegalHold>) {\n  t: <text> = x.Rule\n} else {\n  f: <text> = x.From\n}");
+    clean(Kinds::Two, "if (x is <LegalHold>) {\n  t: <text> = x.Rule\n}");
+    let found = on_both(Kinds::Two, "if (x is <LegalHold>) {\n  t: <text> = x.Rule\n} else {\n  f: <text> = x.From\n}");
+    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
+    let found = on_both(Kinds::Three, "if (x is <Frozen>) {\n  return 0\n}\nif (x is <LegalHold>) {\n  t: <text> = x.Rule\n} else {\n  f: <text> = x.From\n}");
+    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
     assert_eq!(codes(&on_both(Kinds::Three, "if (x is <LegalHold>) {\n} else {\n  f = x.From\n}")), [MEMBER_ONLY]);
+}
+
+/// Members of declared nodes, as `node` declarations to put before a function.
+fn declared(nodes: &[(&str, &str)]) -> String {
+    nodes.iter().map(|(name, fields)| format!("node {name} {{\n{}}}\n", fields.split(", ").map(|f| format!("  {f}\n")).collect::<String>())).collect()
+}
+
+/// An `is` test asks two questions of each member, as the engine decides
+/// the test: may a record of it pass (the arm keeps it), and does every one
+/// pass (the `else` rules it out). A record whose `Rule` may be absent may
+/// pass `is <NeedRule>`, and may fail it: a node the run built without the
+/// field fails it, so the `else` may hold one.
+#[test]
+fn an_is_test_keeps_in_its_else_a_member_whose_field_may_be_absent() {
+    let nodes = declared(&[("Opt", "Rule: <text | null>, A: <text>"), ("Other", "B: <text>"), ("NeedRule", "Rule: <text>")]);
+    let found = errors(&format!("{nodes}function g(x: <Opt | Other>) {{\n  if (x is <NeedRule>) {{\n    a = x.A\n  }} else {{\n    b = x.B\n  }}\n  return 2\n}}\n"));
+    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
+    assert!(found[0].1.contains("Opt refuses it"), "{found:#?}");
+}
+
+/// A record of a system is decided by its record type: a member whose type
+/// conforms is ruled out in the `else`, and one that does not is left out
+/// of the arm.
+#[test]
+fn a_systems_record_that_certainly_conforms_is_ruled_out_in_the_else() {
+    let program = |test: &str| format!("node Moody {{\n  Mood: <text>\n}}\nfunction go(n: <crm-[:Memo]-> | crm-[:Remark]->>) {{\n  {test}\n  return 1\n}}\n");
+    assert_eq!(errors(&program("if (n is <Moody>) {\n    mood: <text> = n.Mood\n  } else {\n    tone: <text> = n.Tone\n  }")), []);
+    let walk = "node Aged {\n  Age: <number>\n}\nfunction go() {\n  crm-[s:Subjects]-> {\n    if (s is <Aged>) {\n      a: <number> = s.Age\n    } else {\n      z: <number> = s.Size\n    }\n  }\n  return 1\n}\n";
+    assert_eq!(errors(walk), []);
+}
+
+/// A node the run built passes `is` when it carries every field the
+/// declaration names, whatever the field holds: a member whose `Kind` is
+/// wider than the tested node's may pass, and may fail.
+#[test]
+fn a_member_with_a_wider_choice_set_survives_both_arms() {
+    let nodes = declared(&[("Wide", "Kind: <AB>, W: <text>"), ("Other", "Q: <text>"), ("OnlyA", "Kind: <JA>")]);
+    let types = "type AB = <\"A\" | \"B\">\ntype JA = <\"A\">\n";
+    let program = |arm: &str, otherwise: &str| errors(&format!("{types}{nodes}function g(x: <Wide | Other>) {{\n  if (x is <OnlyA>) {{\n    {arm}\n  }} else {{\n    {otherwise}\n  }}\n  return 2\n}}\n"));
+    assert_eq!(program("w: <text> = x.W", "k = 1"), []);
+    let found = program("k = 1", "q = x.Q");
+    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
+    assert!(found[0].1.contains("Wide refuses it"), "{found:#?}");
+}
+
+/// A declared node's record is never ruled out by a failed `is`: the value
+/// may be a refused write's `why`, or a parameter it was passed to, which
+/// the engine holds as data and whose test is always false.
+#[test]
+fn a_declared_nodes_record_is_never_ruled_out_by_a_failed_is() {
+    let nodes = declared(&[("Opt", "Rule: <text>, A: <text>"), ("Other", "B: <text>"), ("NeedRule", "Rule: <text>")]);
+    let found = errors(&format!("{nodes}function g(x: <Opt | Other>) {{\n  if (x is <NeedRule>) {{\n    a: <text> = x.A\n  }} else {{\n    b = x.B\n  }}\n  return 2\n}}\n"));
+    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
+}
+
+/// The field's test keeps a member in each arm where its field may hold
+/// what the arm says: plain text, several choices including the text, or
+/// a choice that may be absent.
+#[test]
+fn a_member_whose_field_may_be_the_text_or_another_survives_where_it_may() {
+    let program = |kind: &str, test: &str, arm: &str, otherwise: &str| {
+        let nodes = declared(&[("Aa", &format!("Kind: <{kind}>, X: <text>")), ("Bb", "Kind: <TB>, Y: <text>")]);
+        errors(&format!(
+            "type TB = <\"B\">\ntype AB = <\"A\" | \"B\">\ntype TA = <\"A\" | null>\n{nodes}function g(x: <Aa | Bb>) {{\n  if ({test}) {{\n    {arm}\n  }} else {{\n    {otherwise}\n  }}\n  return 1\n}}\n"
+        ))
+    };
+    // Several choices including "B": in both arms.
+    let found = program("AB", "x.Kind == \"B\"", "y = x.Y", "u: <text> = x.X");
+    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
+    assert!(found[0].1.contains("Aa refuses it"), "{found:#?}");
+    // Plain text: in both arms, and the field tells no member apart.
+    let found = program("text", "x.Kind == \"B\"", "y = x.Y", "u = x.X");
+    assert_eq!(codes(&found), [MEMBER_ONLY, MEMBER_ONLY], "{found:#?}");
+    assert!(found[0].1.contains("Aa refuses it") && found[1].1.contains("Bb refuses it"), "{found:#?}");
+    // A choice that may be absent: in the false arm too.
+    let found = program("TA", "x.Kind == \"A\"", "t: <text> = x.X", "u = x.X");
+    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
+    assert!(found[0].1.contains("Bb refuses it"), "{found:#?}");
 }
