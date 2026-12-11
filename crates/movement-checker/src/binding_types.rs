@@ -431,6 +431,32 @@ impl Checker<'_> {
         cycles
     }
 
+    /// `type Dl = <Deal>`, where `Deal` is a declared node: the alias is the
+    /// node itself, so every place that takes the node's name (`graph<Dl>`,
+    /// `extract(…, Dl)`, `extends Dl`, a listen's landing) takes it too.
+    pub fn bind_node_aliases(&mut self, aliases: &[&movement_parser::ast::TypeDeclaration], scope: ScopeId) {
+        let bound: Vec<_> = aliases
+            .iter()
+            .filter_map(|alias| {
+                let mut at = self.scopes.scope(scope).symbols.get(&alias.name).copied()?;
+                // An alias in a cycle has no entry, so this ends; the bound is a guard.
+                for _ in 0..16 {
+                    let (written, declared_in) = self.aliases.get(&at)?;
+                    let Resolution::Found(next) = self.scopes.resolve(*declared_in, written.plain_name()?) else { return None };
+                    match self.scopes.symbol(next).kind {
+                        SymbolKind::Shape => return Some((alias.name.clone(), next)),
+                        SymbolKind::Type => at = next,
+                        _ => return None,
+                    }
+                }
+                None
+            })
+            .collect();
+        for (name, shape) in bound {
+            self.scopes.scope_mut(scope).symbols.insert(name, shape);
+        }
+    }
+
     /// A parameter: the plane its declared type puts it on.
     pub fn type_param(&mut self, body: ScopeId, name: &str, type_: &ParamTypeRef, declared_in: ScopeId, of: &ParamOf) {
         let plane = self.parameter_plane(of, name, self.plane_type_of(type_, declared_in));

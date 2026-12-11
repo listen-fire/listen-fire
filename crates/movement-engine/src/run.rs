@@ -1473,6 +1473,12 @@ impl Run<'_> {
             Statement::Shape(shape) => {
                 file.declare(shape.name.clone(), Binding::Shape(ShapeBinding::of(DeclaredShape { declaration: shape.clone(), file: written.clone() })));
             }
+            // `type Dl = <Deal>` of a declared node binds the node itself.
+            Statement::Type(alias) => {
+                if let Some(shape) = self.checked.declarations.of_file(written).and_then(|d| d.shapes.get(&alias.name)) {
+                    file.declare(alias.name.clone(), Binding::Shape(ShapeBinding::of(shape.clone())));
+                }
+            }
             Statement::Assign(assign) => {
                 if let RValue::Construct { construct } = &assign.value {
                     let instance = self.instance_binding(&assign.name, construct);

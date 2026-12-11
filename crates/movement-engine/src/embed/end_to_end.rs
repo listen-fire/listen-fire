@@ -4136,3 +4136,26 @@ mod waiting_fires {
         assert_eq!(answer, json!({ "findings": [], "compared": 0, "unjudged": 0, "skipped": 0 }));
     }
 }
+
+/// What a run of `m` with `functions` declared and `body` ends as: the notes
+/// it wrote, or the message it failed with.
+fn wrote_or_failed(functions: &str, body: &str) -> Result<Vec<String>, String> {
+    // The checker may already refuse the value; the engine judges it again, as a host that skips the check would meet it.
+    let source = movement_with(functions, body);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    match block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&source))).unwrap() {
+        Outcome::Finished(_) => Ok(titles(&world).into_iter().map(String::from).collect()),
+        Outcome::Failed(failure) => Err(failure.message),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `graph<Dl>` of `type Dl = <Deal>` builds the node as `graph<Deal>` does.
+#[test]
+fn a_graph_of_an_alias_of_a_node_is_built_as_the_node() {
+    let nodes = "node Deal {\n  name: <text>\n}\ntype Dl = <Deal>\n";
+    for written in ["Deal", "Dl"] {
+        let body = format!("  d = graph<{written}> {{ name: \"a\" }}\n  write game-[:notes]-> {{ Title: d.name }}\n");
+        assert_eq!(wrote_or_failed(nodes, &body), Ok(vec!["a".to_string()]), "{written}");
+    }
+}

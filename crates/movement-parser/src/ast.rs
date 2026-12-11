@@ -973,6 +973,18 @@ pub enum ParamTypeRef {
     Union(UnionTypeRef),
 }
 
+impl ParamTypeRef {
+    /// The one bare name this type is written as (`<Deal>`), and none for a
+    /// path, an address, a field, `| null` or any other type: what an alias
+    /// of a declared node is written as.
+    pub fn plain_name(&self) -> Option<&str> {
+        match self {
+            ParamTypeRef::Name(named) if named.position.is_none() && named.hops_raw.is_none() && named.field.is_none() && named.nullable != Some(true) => Some(&named.graph),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename = "movement", rename_all = "camelCase")]
 pub struct MovementDeclaration {

@@ -227,6 +227,10 @@ impl<'a> FileScope<'a> {
         if let Some(shape) = self.shapes.get(name) {
             return Some((shape, self));
         }
+        // `type Dl = <Deal>`: the node itself.
+        if let Some(named) = self.aliases.get(name).and_then(|aliased| aliased.plain_name()) {
+            return self.shape(named, scopes, hops + 1).filter(|_| hops < 16);
+        }
         let (path, exported) = self.imports.get(name).filter(|_| hops < 16)?;
         scopes.get(path)?.shape(exported, scopes, hops + 1)
     }
@@ -309,6 +313,16 @@ mod tests {
         );
         assert!(scopes["hooks"].imports("Paid") && !scopes["types"].imports("Paid"));
         assert!(DeclaredPayload::of("Paid", &scopes["hooks"], &HashMap::new()).is_none(), "an import whose file is not in the set names no node");
+    }
+
+    /// `type Dl = <Deal>` is the node a listen's landing states, as `Deal` is.
+    #[test]
+    fn an_alias_of_a_node_is_the_node_a_landing_is_read_as() {
+        let source = "node Deal {\n  name: <text>\n}\ntype Dl = <Deal>\ntype Dl2 = <Dl>\ntype N = <number>\n";
+        let (named, aliased) = (landing_misfits(source, "Deal", &json!({ "name": 1 })).unwrap(), landing_misfits(source, "Dl2", &json!({ "name": 1 })).unwrap());
+        assert_eq!(aliased.1, named.1);
+        assert_eq!(aliased.1, ["`name` is a number, not text"]);
+        assert!(landing_misfits(source, "N", &json!({})).unwrap_err().contains("no node"), "an alias of what is no node names none");
     }
 
     #[test]

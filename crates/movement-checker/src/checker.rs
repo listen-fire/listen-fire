@@ -455,6 +455,7 @@ impl<'c> Checker<'c> {
                 _ => {}
             }
         }
+        self.bind_node_aliases(&aliases, scope);
         let mut visited = Vec::new();
         for statement in statements {
             if let Statement::Shape(shape) = statement {
