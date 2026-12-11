@@ -285,3 +285,46 @@ function m() {\n  score = findScore(\"Initech\") ?? 0\n  company = write crm-[:C
     let refused = check_source(&source.replace("<crm-[:Companies]-> | null> = company-[:@old]->", "<crm-[:Companies]->> = null"), &catalog, options).unwrap();
     assert_eq!(refused.iter().filter(|d| d.code != "MOV_LISTEN_MISSING").map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BINDING_TYPE"]);
 }
+
+// ---- A key that may be left out takes null and a value that may be absent ----
+
+fn with_records(body: &str) -> Vec<(String, String)> {
+    found(&format!(
+        "function ro(x: <{{ a?: number }}>) {{\n  return 1\n}}\nfunction rr(x: <{{ a: number }}>) {{\n  return 1\n}}\n\
+         function m({PARAMS}) {{\n  v: <number | null> = hn(flag)\n{body}\n}}\n"
+    ))
+}
+
+fn with_records_returned(declared: &str, value: &str) -> Vec<(String, String)> {
+    found(&format!(
+        "function g({PARAMS}, v: <number | null>): <{declared}> {{\n  return {value}\n}}\n"
+    ))
+}
+
+#[test]
+fn a_key_that_may_be_left_out_takes_null_and_a_value_that_may_be_absent() {
+    for value in ["{ a: null }", "{ a: v }", "{ a: 1 }", "{}"] {
+        assert_eq!(with_records(&format!("  ro({value})")), [], "argument {value}");
+        assert_eq!(with_records(&format!("  w: <{{ a?: number }}> = {value}")), [], "variable {value}");
+        assert_eq!(with_records_returned("{ a?: number }", value), [], "return {value}");
+    }
+}
+
+#[test]
+fn a_required_key_still_refuses_null_and_a_value_that_may_be_absent_with_the_remedy() {
+    for value in ["{ a: null }", "{ a: v }"] {
+        for found in [with_records(&format!("  rr({value})")), with_records(&format!("  w: <{{ a: number }}> = {value}")), with_records_returned("{ a: number }", value)] {
+            assert_eq!(found.len(), 1, "{value}: {found:#?}");
+            assert!(found[0].1.contains("a?: …"), "{value}: {found:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_borrowed_field_type_that_may_be_absent_takes_null_a_choice_and_refuses_plain_text() {
+    assert_eq!(codes("  s: <c-[:Company]->.Stage | null> = null"), CLEAN);
+    assert_eq!(codes("  s: <c-[:Company]->.Stage | null> = \"Seed\""), CLEAN);
+    assert_eq!(codes("  s: <c-[:Company]->.Stage | null> = flag ? \"Seed\" : null"), CLEAN);
+    let text = one(&inside("  s: <c-[:Company]->.Stage | null> = t"), "MOV_ENUM_PLAIN_TEXT");
+    assert!(text.contains("'t' is text"), "{text}");
+}

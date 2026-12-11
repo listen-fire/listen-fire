@@ -98,7 +98,8 @@ fn a_union_of_records_does_not_take_or_absent() {
 
 #[test]
 fn only_null_follows_the_bar_once() {
-    assert!(refused("function f(n: <null>) {\n}\n").contains("'null' is not a type on its own"));
+    let alone = refused("function f(n: <null>) {\n}\n");
+    assert!(alone.contains("'null' is not a type on its own") && alone.contains("<number | null>") && !alone.contains("only marks"), "{alone}");
     assert!(refused("s: <crm-[:Company]->.Stage | absent> = y\n").contains("'null' is the spelling"));
     assert!(refused("function f(n: <number | null | null>) {\n}\n").contains("one '| null'"));
 }
@@ -108,4 +109,18 @@ fn only_null_follows_the_bar_once() {
 fn a_listen_target_still_refuses_or_absent() {
     let message = refused("listen to hooks-[:Requests]-><Payment | null> fire f\n");
     assert!(message.contains("| null"), "{message}");
+}
+
+#[test]
+fn a_bar_inside_a_record_type_says_to_write_a_key_that_may_be_left_out() {
+    let message = refused("function f(x: <{ a: number | null }>) {\n}\n");
+    assert!(message.contains("a?: …"), "{message}");
+}
+
+#[test]
+fn undefined_after_the_bar_says_absent_is_written_null() {
+    for source in ["function f(n: <number | undefined>) {\n}\n", "s: <crm-[:Company]->.Stage | undefined> = y\n", "function f(n: <crm-[:A]-> | undefined>) {\n}\n"] {
+        let message = refused(source);
+        assert!(message.contains("'null' is the spelling") && message.contains("undefined"), "{source}: {message}");
+    }
 }

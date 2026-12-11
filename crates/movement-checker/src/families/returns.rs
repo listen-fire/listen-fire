@@ -461,7 +461,7 @@ pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap
         if is_maybe_absent(Some(given)) && !is_maybe_absent(Some(key_type)) {
             return Some(format!("its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)));
         }
-        if !field_assignable(given, key_type) {
+        if !crate::types::field::key_assignable(given, key_type) {
             return Some(format!(
                 "its key '{key}' takes {}, but the value given for it is {}",
                 spell_type(strip_absent(key_type)),

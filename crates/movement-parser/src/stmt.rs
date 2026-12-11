@@ -721,7 +721,7 @@ impl Parser {
         let root = self.read_name(&format!("a type name inside '<…>' {context}"))?;
         if root == "null" {
             return self.fail_at(
-                "'null' is not a type on its own — it only marks an extraction field that may be missing, after the field's type: `name: <text | null> \"…\"`",
+                "'null' is not a type on its own — it marks a value that may be absent, after the value's type: `x: <number | null>`, or an extraction field `name: <text | null> \"…\"`",
                 root_start,
             );
         }
@@ -778,7 +778,7 @@ impl Parser {
         while at < units.len() && (units[at] == unit(' ') || units[at] == unit('\t')) {
             at += 1;
         }
-        scan_ident(units, at).is_none_or(|(name, _)| name != "null")
+        scan_ident(units, at).is_none_or(|(name, _)| !matches!(name.as_str(), "null" | "absent" | "undefined"))
     }
 
     /// `| crm-[:Remark]-> …>` — a union type's members after the first,
@@ -839,8 +839,8 @@ impl Parser {
         let member = self.peek_ident();
         if member.as_deref() != Some("null") {
             return self.fail_at(
-                if member.as_deref() == Some("absent") {
-                    format!("Write a field that may be missing as <{type_text} | null> — 'null' is the spelling, not 'absent'")
+                if let Some(word @ ("absent" | "undefined")) = member.as_deref() {
+                    format!("Write a value that may be absent as <{type_text} | null> — 'null' is the spelling, not '{word}'")
                 } else {
                     format!(
                         "Only '| null' may follow a type in angle brackets — a field that may be missing is <{type_text} | null>; a closed set of values is declared as its own type (`type Thesis = <\"A\" | \"B\">`)"
@@ -4574,10 +4574,14 @@ impl Parser {
             )?;
             self.skip_inline_ws();
             let type_ = self.read_value_type_member(param_name)?;
-            keys.push(ValueTypeKey { name, type_, optional: optional.then_some(true), span: self.span_from(key_start) });
+            keys.push(ValueTypeKey { name: name.clone(), type_, optional: optional.then_some(true), span: self.span_from(key_start) });
             self.skip_inline_ws();
             if self.is(',') || self.is(';') {
                 self.pos += 1;
+            } else if self.is('|') {
+                return self.fail(format!(
+                    "A key that may be left out is written '{name}?: …', not '| null' — in the record type of '{param_name}'"
+                ));
             } else if !self.is('\n') && !self.is('}') {
                 return self.fail(format!(
                     "Expected ',' or '}}' in the record type of '{param_name}', found {}",

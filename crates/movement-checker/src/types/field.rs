@@ -1752,6 +1752,12 @@ pub fn closure_not_data_message(where_: &str) -> String {
     )
 }
 
+/// A record key's value against the key's declared type: a key that may be
+/// left out (`a?: number`) is "the type, or absent", so a written `null` fits it.
+pub fn key_assignable(given: &Ty, key_type: &Ty) -> bool {
+    matches!(strip_absent(given), Ty::Absent) && is_maybe_absent(Some(key_type)) || field_assignable(given, key_type)
+}
+
 /// `fieldAssignable`: TypeScript's `source extends target`, absence aside.
 pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     let source = strip_absent(source);

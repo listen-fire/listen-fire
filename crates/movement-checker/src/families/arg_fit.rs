@@ -695,7 +695,7 @@ impl Checker<'_> {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected}, and its key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
                 continue;
             }
-            if !field_assignable(given, key_ty) {
+            if !crate::types::field::key_assignable(given, key_ty) {
                 self.report(
                     codes::CALL_ARG_TYPE,
                     format!(
