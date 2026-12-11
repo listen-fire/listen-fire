@@ -804,7 +804,8 @@ pub fn mixed_tuple_message(ty: Option<&Ty>) -> Option<String> {
     let Ty::Tuple { of, rest } = strip_absent(ty?) else { return None };
     let members: Vec<Ty> = tuple_members(of, rest.as_ref()).into_iter().flatten().collect();
     let record = members.iter().find(|m| is_record(Some(m)));
-    let value = members.iter().find(|m| !is_record(Some(m)) && !matches!(strip_absent(m), Ty::Absent));
+    // A member typed never is what an empty list spread in holds: it adds no second kind (TypeScript's `[...never[], x]` is `x[]`).
+    let value = members.iter().find(|m| !is_record(Some(m)) && !matches!(strip_absent(m), Ty::Absent | Ty::Never));
     if let (Some(record), Some(value)) = (record, value) {
         let shown = widen_tuples_by(Some(value.clone()), Widening::Shared).unwrap_or_else(|| value.clone());
         return Some(format!(
