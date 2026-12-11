@@ -43,7 +43,11 @@ impl Checker<'_> {
         let may_hold = bound.and_then(|b| b.may_hold.as_ref());
         if let Some(target) = &declared.field {
             let value = bound.and_then(|b| crate::binding_types::value_of_plane(b.pos.as_ref(), b.field.as_ref()));
-            self.fit_value(Handing { value, may_hold, written, this: taker.this().to_string(), span }, target, &taker);
+            let call = match &assign.value {
+                RValue::Call { call } => Some(call.callee.clone()),
+                _ => None,
+            };
+            self.fit_value(Handing { value, may_hold, written, this: taker.this().to_string(), call, span }, target, &taker);
             return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
         }
         let target = declared.pos.as_deref()?;

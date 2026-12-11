@@ -224,3 +224,33 @@ fn a_null_test_is_remembered_by_a_conditional_under_a_declared_option() {
     assert_eq!(both("  s: <S> = o != null ? \"Seed\" : o\n  return s"), ["MOV_BINDING_TYPE"]);
     assert_eq!(both("  return takes(o != null ? \"Seed\" : o)"), ["MOV_CALL_ARG_TYPE"]);
 }
+
+/// A value that may be absent, where one that is present is asked, names the
+/// function when it is a call's answer: a declared function, a built-in, a
+/// call inside a bigger expression. A name holding the answer is still "this".
+#[test]
+fn a_refusal_of_an_absent_answer_names_the_function() {
+    let program = |body: &str| -> Vec<(String, String)> {
+        found(&format!(
+            "function early(t: <text>): <text | null> {{\n  return null\n}}\nfunction earlyNumber(t: <text>): <number | null> {{\n  return null\n}}\nfunction earlyRecord(t: <text>): <{{ Name: text }} | null> {{\n  return null\n}}\nfunction takes(x: <text>) {{\n  return x\n}}\n{body}\n"
+        ))
+    };
+    let remedy = "fill it first ('x ?? …') or declare the type as one that may be absent: <text | null>";
+    assert_eq!(program("function a(t: <text>) {\n  s: <text> = early(t)\n  return s\n}"), [("MOV_BINDING_TYPE".to_string(), format!("'s' is declared text, but 'early' may answer nothing — {remedy}"))]);
+    assert_eq!(
+        program("function a(t: <text>) {\n  return takes(early(t))\n}"),
+        [("MOV_CALL_ARG_TYPE".to_string(), format!("'takes' expects text for 'x' (argument 1), but 'early' may answer nothing — {remedy}"))]
+    );
+    assert_eq!(
+        program("function a(t: <text>): <text> {\n  return early(t)\n}"),
+        [("MOV_RETURN_TYPE".to_string(), format!("'a' declares it returns <text>, but 'early' may answer nothing — {remedy}"))]
+    );
+    assert_eq!(program("function a(t: <text>) {\n  s: <text> = Number.parse(t)\n  return s\n}")[0].1, format!("'s' is declared text, but 'Number.parse' may answer nothing — {remedy}"));
+    // A name that holds the answer is no call.
+    assert_eq!(program("function a(t: <text>) {\n  n = early(t)\n  s: <text> = n\n  return s\n}")[0].1, format!("'s' is declared text, but this may be absent — {remedy}"));
+    // The sentences that read through an answer, or compute from it, name it too.
+    let through = program("function a(t: <text>) {\n  return earlyRecord(t).Name\n}");
+    assert!(through[0].1.starts_with("'earlyRecord' may answer nothing, and '.Name' reads through it."), "{through:?}");
+    let number = program("function a(t: <text>) {\n  return earlyNumber(t) + 1\n}");
+    assert!(number[0].1.starts_with("'earlyNumber' may answer nothing (number | null), and '+' needs a number on both sides"), "{number:?}");
+}

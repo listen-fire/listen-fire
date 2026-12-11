@@ -903,7 +903,7 @@ impl Checker<'_> {
             if let Some(param_ty) = &param.plane.field {
                 // A parameter that took the member's own type fits it, but for what it may hold.
                 if *written {
-                    self.check_value_arg_fit(&fit, param_ty, ty, (may_hold.filter(|_| record.is_none()), None, span));
+                    self.check_value_arg_fit(&fit, param_ty, ty, (may_hold.filter(|_| record.is_none()), None, span), None);
                 } else if record.is_none() {
                     self.refuse_maybe_record_for_value(&fit, param_ty, ty, may_hold, span);
                 }

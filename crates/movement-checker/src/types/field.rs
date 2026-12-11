@@ -451,6 +451,16 @@ impl Absence {
             Absence::Maybe => format!("{this} may be absent — {remedy}"),
         }
     }
+
+    /// `said`, for a value that is a call's answer: the function is named,
+    /// where `this` could be any value. `call` is the function as the
+    /// program spells it.
+    pub fn said_of_call(self, call: Option<&str>, this: &str, remedy: &str) -> String {
+        match (self, call) {
+            (Absence::Maybe, Some(call)) => format!("'{call}' may answer nothing — {remedy}"),
+            _ => self.said(this, remedy),
+        }
+    }
 }
 
 // ── Brands ──

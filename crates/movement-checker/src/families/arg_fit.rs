@@ -65,6 +65,8 @@ pub struct Handed {
     pub value: Option<Ty>,
     pub may_hold: Option<Ty>,
     pub literal: Option<String>,
+    /// The function a call written as the argument is, for a message to name.
+    pub call: Option<String>,
 }
 
 impl Handed {
@@ -232,7 +234,7 @@ impl Checker<'_> {
                 let returns = self.closure_returns(closure, body.value, scope);
                 let value = self.closure_type(closure, scope).map(|c| Ty::record(Some(Position::Closure(crate::types::position::ClosureType { returns, ..c }))));
                 if let Some(param) = fit.field_type() {
-                    self.check_value_arg_fit(fit, param, value.as_ref(), (None, None, *span));
+                    self.check_value_arg_fit(fit, param, value.as_ref(), (None, None, *span), None);
                 } else if let Some(param) = fit.pos_type() {
                     self.report(
                         codes::CALL_ARG_TYPE,
@@ -280,6 +282,7 @@ impl Checker<'_> {
                         value: value.plane.field.clone(),
                         may_hold: value.may_hold.clone(),
                         literal: None,
+                        call: Some(call.callee.clone()),
                     };
                     self.fit_handed(fit, &handed, None, (&format!("{}(…)", call.callee), call.span))
                 }
@@ -298,6 +301,7 @@ impl Checker<'_> {
             value: typed.ty.clone(),
             may_hold: typed.may_hold.clone(),
             literal: string_literal_of(typed.expr.as_ref()).map(str::to_string),
+            call: None,
         };
         // A plugin's named argument: a value against what the plugin takes
         // (a positional one is refused where the call is checked).
@@ -325,7 +329,7 @@ impl Checker<'_> {
     fn fit_handed(&mut self, fit: &ArgFit, handed: &Handed, slot: Option<(&ExprSlot, ScopeId)>, (written, span): (&str, Span)) -> Option<Handed> {
         if let Some(param) = fit.field_type() {
             let value = handed.record.as_ref().map(crate::types::field::value_of_record).or_else(|| handed.value.clone());
-            self.check_value_arg_fit(fit, param, value.as_ref(), (handed.may_hold.as_ref(), slot, span));
+            self.check_value_arg_fit(fit, param, value.as_ref(), (handed.may_hold.as_ref(), slot, span), handed.call.as_deref());
         } else if let Some(param) = fit.pos_type() {
             self.fit_record_value((handed.record.as_ref(), handed.value.as_ref(), handed.may_hold.as_ref()), param, &taker(fit), (written, span));
             let in_hand = handed.record.clone().or_else(|| crate::types::field::record_in(handed.value.as_ref()).flatten());
@@ -419,15 +423,15 @@ impl Checker<'_> {
     /// What a value an op hands its function may hold, against the
     /// function's value parameter, where nothing else of it is judged.
     pub(crate) fn refuse_maybe_record_for_value(&mut self, fit: &ArgFit, param: &Ty, value: Option<&Ty>, may_hold: Option<&Ty>, span: Span) {
-        let handing = Handing { value: value.cloned(), may_hold, written: None, this: argument_words(fit), span };
+        let handing = Handing { value: value.cloned(), may_hold, written: None, this: argument_words(fit), call: None, span };
         self.fit_may_hold(&handing, param, &taker(fit));
     }
 
     /// `checkValueArgFit`: a value argument against a value parameter: what
     /// it may hold where its type cannot say, and the argument as written
     /// with the scope it is written in (`None` where no author wrote it).
-    pub(crate) fn check_value_arg_fit(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, (may_hold, slot, span): (Option<&Ty>, Option<(&ExprSlot, ScopeId)>, Span)) {
-        let handing = Handing { value: arg_ty.cloned(), may_hold, written: slot, this: argument_words(fit), span };
+    pub(crate) fn check_value_arg_fit(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, (may_hold, slot, span): (Option<&Ty>, Option<(&ExprSlot, ScopeId)>, Span), call: Option<&str>) {
+        let handing = Handing { value: arg_ty.cloned(), may_hold, written: slot, this: argument_words(fit), call: call.map(str::to_string), span };
         self.fit_value(handing, param_ty, &taker(fit));
     }
 

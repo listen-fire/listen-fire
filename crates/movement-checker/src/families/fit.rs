@@ -76,6 +76,16 @@ pub(crate) fn record_fit(source: &Position, target: &Position) -> Option<Result<
 }
 
 impl Checker<'_> {
+    /// The function a value written as `raw` is the answer of, as the author
+    /// wrote it: none where it is no call. A call inside a bigger expression
+    /// was bound to a name of the engine's before the check, and is found by
+    /// that name.
+    pub(crate) fn call_answered(&self, raw: &str) -> Option<String> {
+        let bare = raw.trim().trim_matches('`');
+        let hoisted = self.nested_call_texts.borrow().get(bare).cloned();
+        crate::families::calls::callee_written(hoisted.as_deref().unwrap_or(raw))
+    }
+
     /// A value handed to a declared record type: the record it holds (`held`,
     /// read by `held_record_of`), else its type and what it may hold.
     /// `written` is the value as an author wrote it, for a message to quote.
@@ -86,7 +96,7 @@ impl Checker<'_> {
             let (code, said) = match misfit {
                 RecordFit::Misfit(RecordMisfit::Shape(misfit)) => (taker.own_code(codes::NODE_ARG_SHAPE), format!("{opening}, and {misfit}")),
                 RecordFit::Misfit(RecordMisfit::Declared { misfit, .. }) => (taker.code(), format!("{opening}, and {misfit}")),
-                RecordFit::Absent(absence) => (taker.code(), format!("{opening}, but {}", absence.said(taker.this(), &taker.remedy))),
+                RecordFit::Absent(absence) => (taker.code(), format!("{opening}, but {}", absence.said_of_call(self.call_answered(written).as_deref(), taker.this(), &taker.remedy))),
                 RecordFit::Misfit(RecordMisfit::Position) => (taker.code(), format!("{opening}, but {} is {}{}", taker.this(), describe_position(source), system_difference(source, target))),
             };
             self.report(code, said, span);
@@ -120,7 +130,7 @@ impl Checker<'_> {
             return;
         }
         let said = match absence_misfit(value, &value_of_record(target)) {
-            Some(absence) => format!("{opening}, but {}", absence.said(taker.this(), &taker.remedy)),
+            Some(absence) => format!("{opening}, but {}", absence.said_of_call(self.call_answered(written).as_deref(), taker.this(), &taker.remedy)),
             None if matches!(value, Ty::Absent) => return,
             None => format!(
                 "{opening}, but {} is {} — a record type takes a record (a bound record, a node, or a write); declare a value type ('<text>', '<{{ … }}>') to take a value",
@@ -141,6 +151,9 @@ pub(crate) struct Handing<'a> {
     pub written: Option<(&'a ExprSlot, ScopeId)>,
     /// How a message names the value (`Taker::this`, or what an op hands).
     pub this: String,
+    /// The function the value is the answer of, where the place knows it
+    /// without the value being written as an expression (`s: <T> = f(x)`).
+    pub call: Option<String>,
     pub span: Span,
 }
 
@@ -162,7 +175,8 @@ impl Checker<'_> {
         if self.fit_may_hold(&handing, target, taker) {
             return;
         }
-        let Handing { value, written, ref this, span, .. } = handing;
+        let Handing { value, written, ref this, ref call, span, .. } = handing;
+        let call = call.clone();
         let opening = taker.opening(&spell_type(target));
         let got = match self.meet_declared(Meeting { written, found: value.as_ref(), span }, target, taker) {
             Some(Met::Typed { refused, typed }) => {
@@ -189,7 +203,8 @@ impl Checker<'_> {
             return;
         }
         if let Some(absence) = absence_misfit(&got, target) {
-            self.report(taker.code(), format!("{opening}, but {}", absence.said(this, &taker.remedy)), span);
+            let call = call.or_else(|| written.and_then(|(slot, _)| self.call_answered(&slot.raw)));
+            self.report(taker.code(), format!("{opening}, but {}", absence.said_of_call(call.as_deref(), this, &taker.remedy)), span);
             return;
         }
         // `null` where the record type may be absent: the absence rule above passed it.

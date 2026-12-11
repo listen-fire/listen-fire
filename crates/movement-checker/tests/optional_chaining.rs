@@ -115,7 +115,7 @@ fn a_nested_call_or_an_index_is_a_value_that_may_be_missing() {
     let call = "  return only(at-[:Tables]->).Name";
     assert_eq!(
         check(call),
-        ["MOV_ABSENT_REQUIRED this value may be absent, and '.Name' reads through it. Read it with `?.Name` (absent when the value is), or name the value and test the name first: `x = …`, then `exists(x)`. (see handbook: front#maybe-absent)"]
+        ["MOV_ABSENT_REQUIRED 'only' may answer nothing, and '.Name' reads through it. Read it with `?.Name` (absent when the value is), or name the value and test the name first: `x = …`, then `exists(x)`. (see handbook: front#maybe-absent)"]
     );
     assert_eq!(check("  return only(at-[:Tables]->)?.Name"), Vec::<String>::new());
     assert_eq!(

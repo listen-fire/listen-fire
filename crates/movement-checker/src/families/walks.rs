@@ -390,6 +390,12 @@ pub fn report_read_through_absent(typing: &mut Typing, subject: &str, field: &st
     // An index read is tested as written (`exists` takes only a name or a
     // field read); a call's result is never narrowed, each call answering anew.
     let entry = typing.env.entry_read_text(subject.trim_matches('`'));
+    // A call's answer is named by the function; another value by nothing.
+    let answered = typing
+        .hoisted
+        .get(subject.trim_matches('`'))
+        .and_then(|text| crate::families::calls::callee_written(text))
+        .map_or_else(|| "this value may be absent".to_string(), |callee| format!("'{callee}' may answer nothing"));
     let message = match (staged, typing.hop_where.is_some()) {
         (true, _) => match entry {
             Some(entry) => {
@@ -400,7 +406,7 @@ pub fn report_read_through_absent(typing: &mut Typing, subject: &str, field: &st
                 )
             }
             None => format!(
-                "this value may be absent, and '.{}' reads through it. Read it with `?.{}` (absent when the value is), or name the value and test the name first: `x = …`, then `exists(x)`.",
+                "{answered}, and '.{}' reads through it. Read it with `?.{}` (absent when the value is), or name the value and test the name first: `x = …`, then `exists(x)`.",
                 quote_name(field),
                 quote_name(field)
             ),

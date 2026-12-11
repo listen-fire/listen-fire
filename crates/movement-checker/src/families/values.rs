@@ -450,11 +450,12 @@ pub enum NumberReader<'a> {
 /// there (or answers nothing), so the run would compute a number nobody
 /// meant, silently. The remedy is written from the author's own operand when
 /// it is printable.
-fn absent_number_message(ty: &Ty, source: Option<&str>, reader: &NumberReader) -> String {
+fn absent_number_message(ty: &Ty, source: Option<&str>, call: Option<&str>, reader: &NumberReader) -> String {
     let shown = spell_type(ty);
-    let subject = match source {
-        Some(s) => format!("'{s}' may be absent"),
-        None => "This value may be absent".to_string(),
+    let subject = match (source, call) {
+        (Some(s), _) => format!("'{s}' may be absent"),
+        (None, Some(call)) => format!("'{call}' may answer nothing"),
+        (None, None) => "This value may be absent".to_string(),
     };
     let needs = match reader {
         NumberReader::Operator(op) => format!("'{op}' needs a number on both sides (it reads an absent value as 0)"),
@@ -473,7 +474,10 @@ fn absent_number_message(ty: &Ty, source: Option<&str>, reader: &NumberReader) -
 /// move up across 5 is warned of.
 pub fn refuse_absent_number(typing: &mut Typing, operand: &Expression, ty: Option<&Ty>, reader: &NumberReader) {
     let Some(ty @ (Ty::MaybeAbsent(_) | Ty::Absent)) = ty else { return };
-    let message = absent_number_message(ty, operand_source(operand).as_deref(), reader);
+    let call = crate::types::narrowing::bare_name(operand)
+        .and_then(|name| typing.hoisted.get(name))
+        .and_then(|text| crate::families::calls::callee_written(text));
+    let message = absent_number_message(ty, operand_source(operand).as_deref(), call.as_deref(), reader);
     report_absent_number(typing, message);
 }
 

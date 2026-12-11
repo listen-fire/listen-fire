@@ -24,6 +24,8 @@ pub struct Returned {
     /// The value as written, where it is an expression: a declared return
     /// type meets it (`meet_declared`), or else what it answers.
     pub written: Option<movement_parser::ast::ExprSlot>,
+    /// The function a returned call is, for a message to name.
+    pub call: Option<String>,
     pub scope: ScopeId,
 }
 
@@ -136,7 +138,11 @@ impl Checker<'_> {
             RValue::Expr { expr } => Some(expr.clone()),
             _ => None,
         };
-        self.collect_return(statement.span, shape, (written, scope));
+        let call = match &statement.value {
+            RValue::Call { call } => Some(call.callee.clone()),
+            _ => None,
+        };
+        self.collect_return(statement.span, shape, (written, call, scope));
     }
 
     /// `keepsPresent`: whether a filter's function, answering at this
@@ -182,7 +188,7 @@ impl Checker<'_> {
     }
 
     /// `checkReturn`'s collecting half.
-    fn collect_return(&mut self, span: Span, shape: ReturnShape, (written, scope): (Option<movement_parser::ast::ExprSlot>, ScopeId)) {
+    fn collect_return(&mut self, span: Span, shape: ReturnShape, (written, call, scope): (Option<movement_parser::ast::ExprSlot>, Option<String>, ScopeId)) {
         match self.return_stack.last_mut() {
             None => self.report(
                 codes::RETURN_OUTSIDE_BODY,
@@ -193,7 +199,7 @@ impl Checker<'_> {
                 let why = why.clone();
                 self.report(codes::RETURN_OUTSIDE_BODY, why, span);
             }
-            Some(collector) => collector.returns.push(Returned { span, shape, written, scope }),
+            Some(collector) => collector.returns.push(Returned { span, shape, written, call, scope }),
         }
     }
 
@@ -324,7 +330,7 @@ impl Checker<'_> {
         if let Some(target) = &declared.field {
             let value = answered(returned);
             let written = returned.written.as_ref().map(|slot| (slot, returned.scope));
-            let handing = crate::families::fit::Handing { value, may_hold: shape.may_hold.as_ref(), written, this: taker.this().to_string(), span };
+            let handing = crate::families::fit::Handing { value, may_hold: shape.may_hold.as_ref(), written, this: taker.this().to_string(), call: returned.call.clone(), span };
             self.fit_value(handing, target, taker);
             return;
         }

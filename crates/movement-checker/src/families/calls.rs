@@ -653,6 +653,15 @@ pub(crate) fn narrow_to_record_remedy() -> String {
     format!("Narrow it to the record with {} and use a field off it ('r.`Name`')", movement_parser::surface::phrase::spell_word("IS"))
 }
 
+/// The callee as written, where `text` is one call (`early(x)`, `web.fetchUrl(x)`).
+pub(crate) fn callee_written(text: &str) -> Option<String> {
+    let tree = movement_parser::expr::parse_expression(text).ok()?;
+    let MExpr::Call { callee, .. } = &tree else { return None };
+    let at = callee.at();
+    let units: Vec<u16> = text.encode_utf16().collect();
+    Some(String::from_utf16_lossy(units.get(at.start..at.end)?))
+}
+
 /// `isNestedCallName`: whether `name` is one a nested call was bound to.
 pub fn is_nested_call_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
