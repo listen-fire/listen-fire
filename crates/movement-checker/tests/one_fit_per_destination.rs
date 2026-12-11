@@ -68,6 +68,15 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("{ stage: o }", "{ stage: S }", true),
     ("{ stage: o }", "{ stage?: S }", false),
     ("null", "{ stage: S }", true),
+    ("null", "{ stage: S } | null", false),
+    ("n", "{ stage: S } | null", false),
+    ("{ stage: \"Seed\" }", "{ stage: S } | null", false),
+    ("{ stage: t }", "{ stage: S } | null", true),
+    // A union of records.
+    ("null", "c-[:Companies]-> | c-[:People]->", true),
+    ("null", "c-[:Companies]-> | c-[:People]-> | null", false),
+    ("m", "c-[:Companies]-> | c-[:People]-> | null", false),
+    ("co", "c-[:Companies]-> | c-[:People]-> | null", false),
     // Text.
     ("t", "text", false),
     ("h(flag, co)", "text", true),

@@ -80,20 +80,62 @@ fn a_list_is_never_absent() {
     }
 }
 
+/// Absence is a member of any type but a list: an inline record, a brand
+/// and a union of records take `| null` as a named type does.
 #[test]
-fn an_inline_record_a_brand_and_a_closure_type_do_not_take_or_absent() {
-    let record = refused("function f(r: <{ a: text } | null>) {\n}\n");
-    assert!(record.contains("not in this release") && record.contains("key?:") && record.contains("<crm-[:Companies]-> | null>"), "{record}");
-    let branded = refused("function f(r: <text & Brand<\"email\"> | null>) {\n}\n");
-    assert!(branded.contains("not in this release"), "{branded}");
-    let closure = refused("function f(r: <(c: <text>) => <text> | null>) {\n}\n");
-    assert!(closure.contains("not in this release"), "{closure}");
+fn an_inline_record_a_brand_and_a_union_of_records_take_or_absent() {
+    let record = statements("function f(r: <{ a: text } | null>): <{ a: text } | null> {\n  return r\n}\ns: <{ a: text } | null> = null\n");
+    assert_eq!(record[0]["params"][0]["type"]["kind"], "nullable", "{record}");
+    assert_eq!(record[0]["params"][0]["type"]["of"]["kind"], "record", "{record}");
+    assert_eq!(record[0]["returnType"]["kind"], "nullable", "{record}");
+    assert_eq!(record[1]["type"]["kind"], "nullable", "{record}");
+    let branded = statements("function f(r: <text & Brand<\"email\"> | null>) {\n}\n");
+    assert_eq!(branded[0]["params"][0]["type"]["of"]["kind"], "branded", "{branded}");
+    let union = statements("s: <crm-[:A]-> | crm-[:B]-> | null> = x\nfunction f(u: <crm-[:A]-> | crm-[:B]-> | null>) {\n}\n");
+    assert_eq!(union[0]["type"]["kind"], "union", "{union}");
+    assert_eq!(union[0]["type"]["nullable"], json!(true), "{union}");
+    assert_eq!(union[1]["params"][0]["type"]["nullable"], json!(true), "{union}");
+    assert!(union[1]["params"][0]["type"]["members"][0].get("nullable").is_none(), "{union}");
 }
 
 #[test]
-fn a_union_of_records_does_not_take_or_absent() {
-    let message = refused("s: <crm-[:A]-> | crm-[:B]-> | null> = x");
-    assert!(message.contains("not in this release") && message.contains("<crm-[:A]-> | null>"), "{message}");
+fn a_closure_type_and_a_second_null_are_refused() {
+    let closure = refused("function f(r: <(c: <text>) => <text> | null>) {\n}\n");
+    assert!(closure.contains("closure type cannot say it may be absent"), "{closure}");
+    assert!(refused("function f(r: <{ a: text } | null | null>) {\n}\n").contains("one '| null'"));
+    assert!(refused("s: <crm-[:A]-> | crm-[:B]-> | null | null> = x\n").contains("one '| null'"));
+}
+
+/// `<(number | null)[]>`: a list whose members may be absent, told from a
+/// closure type by the `=>` after the matching `)`.
+#[test]
+fn a_grouping_says_a_list_s_members_may_be_absent() {
+    let tree = statements("function f(xs: <(number | null)[]>, ys: <({ a: text } | null)[]>): <(text | null)[]> {\n  return []\n}\ns: <(number | null)[]> = []\nc: <(x: <number>) => <text>> = g\nr: <{ a: (number | null)[] }> = y\n");
+    let list = &tree[0]["params"][0]["type"];
+    assert_eq!((list["kind"].as_str(), list["of"]["kind"].as_str(), list["of"]["of"]["name"].as_str()), (Some("list"), Some("nullable"), Some("number")), "{list}");
+    assert_eq!(tree[0]["params"][1]["type"]["of"]["of"]["kind"], "record", "{tree}");
+    assert_eq!(tree[0]["returnType"]["of"]["kind"], "nullable", "{tree}");
+    assert_eq!(tree[1]["type"]["of"]["kind"], "nullable", "{tree}");
+    assert_eq!(tree[2]["type"]["kind"], "closure", "{tree}");
+    assert_eq!(tree[3]["type"]["keys"][0]["type"]["of"]["kind"], "nullable", "{tree}");
+}
+
+/// `(number)` is `number`; `(number | null)` alone is `number | null`.
+#[test]
+fn a_grouping_without_a_list_is_what_it_holds() {
+    let tree = statements("function f(xs: <(number)[]>, n: <(number | null)>, m: <(number)>) {\n}\n");
+    assert_eq!((tree[0]["params"][0]["type"]["of"]["kind"].as_str(), tree[0]["params"][0]["type"]["of"]["name"].as_str()), (Some("name"), Some("number")), "{tree}");
+    assert_eq!((tree[0]["params"][1]["type"]["kind"].as_str(), tree[0]["params"][1]["type"]["of"]["name"].as_str()), (Some("nullable"), Some("number")), "{tree}");
+    assert_eq!((tree[0]["params"][2]["type"]["kind"].as_str(), tree[0]["params"][2]["type"]["name"].as_str()), (Some("name"), Some("number")), "{tree}");
+}
+
+#[test]
+fn a_list_takes_no_bar_and_says_why() {
+    let absent = refused("function f(xs: <number[] | null>) {\n}\n");
+    assert!(absent.contains("A list is never absent") && absent.contains("<(number | null)[]>"), "{absent}");
+    let other = refused("function f(xs: <number[] | number>) {\n}\n");
+    assert!(other.contains("Only '| null' may follow") && !other.contains("never absent"), "{other}");
+    assert!(refused("function f(xs: <(number | null)[] | null>) {\n}\n").contains("never absent"));
 }
 
 #[test]

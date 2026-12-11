@@ -192,7 +192,8 @@ impl Checker<'_> {
             self.report(taker.code(), format!("{opening}, but {}", absence.said(this, &taker.remedy)), span);
             return;
         }
-        if let Ty::Dict { shape: Some(keys), .. } = strip_absent(target) {
+        // `null` where the record type may be absent: the absence rule above passed it.
+        if let (Ty::Dict { shape: Some(keys), .. }, false) = (strip_absent(target), matches!(got, Ty::Absent)) {
             let literal = matches!(parsed, Some(movement_parser::lowering::expression::Expression::Object { .. }));
             self.fit_keys(keys, strip_absent(&got), literal, (&opening, this, taker.code()), span);
             return;

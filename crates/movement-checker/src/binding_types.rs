@@ -426,8 +426,13 @@ impl Checker<'_> {
         let planes = self.present_plane_type_of(type_, scope);
         // `<number | null>`: the value may be absent. The one place a declared
         // type's flag is read; past here it is the checker's own absence.
-        match type_ {
-            ParamTypeRef::Name(reference) if reference.nullable == Some(true) => PlaneType {
+        let nullable = match type_ {
+            ParamTypeRef::Name(reference) => reference.nullable,
+            ParamTypeRef::Union(union) => union.nullable,
+            ParamTypeRef::Value(_) => None,
+        };
+        match nullable {
+            Some(true) => PlaneType {
                 field: planes.field.map(crate::types::field::maybe_absent),
                 pos: planes.pos.map(|pos| match *pos {
                     Position::MaybeEmpty(of) => Box::new(Position::MaybeEmpty(of)),
@@ -504,6 +509,7 @@ impl Checker<'_> {
         match value {
             ValueType::Name { name, .. } => Ty::from_scalar_name(name).or_else(|| self.declared_type_in(name, scope)),
             ValueType::List { of, .. } => self.value_member_type(of, scope).map(Ty::list),
+            ValueType::Nullable { of, .. } => self.value_member_type(of, scope).map(maybe_absent),
             ValueType::Branded { of, brands, .. } => self.value_member_type(of, scope).map(|of| crate::types::field::branded(of, brands.iter().cloned())),
             ValueType::Record { keys, .. } => {
                 let mut shape = Vec::new();

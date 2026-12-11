@@ -493,7 +493,10 @@ pub fn spell_param_type(type_: &ParamTypeRef) -> String {
     match type_ {
         ParamTypeRef::Value(value) => spell_value_type(value),
         ParamTypeRef::Name(reference) => spell_type_ref(reference),
-        ParamTypeRef::Union(union) => union.members.iter().map(spell_type_ref).collect::<Vec<_>>().join(" | "),
+        ParamTypeRef::Union(union) => {
+            let absent = if union.nullable == Some(true) { " | null" } else { "" };
+            format!("{}{absent}", union.members.iter().map(spell_type_ref).collect::<Vec<_>>().join(" | "))
+        }
     }
 }
 
@@ -510,8 +513,10 @@ pub fn spell_value_type(type_: &ValueType) -> String {
         ValueType::Name { name, .. } => name.clone(),
         ValueType::List { of, .. } => match of.as_ref() {
             ValueType::Closure { .. } => format!("<{}>[]", spell_value_type(of)),
+            ValueType::Nullable { .. } => format!("({})[]", spell_value_type(of)),
             _ => format!("{}[]", spell_value_type(of)),
         },
+        ValueType::Nullable { of, .. } => format!("{} | null", spell_value_type(of)),
         ValueType::Branded { of, brands, .. } => {
             movement_parser::catalog::written_type::WrittenType::branded(movement_parser::catalog::written_type::WrittenType::Words(spell_value_type(of)), brands.iter().cloned()).spell()
         }

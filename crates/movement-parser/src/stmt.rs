@@ -796,13 +796,13 @@ impl Parser {
             self.skip_inline_ws();
             let member_start = self.pos;
             if self.at_word("null") {
-                let first_type = format!("{}{}", first.text, first.hops_raw.as_deref().unwrap_or(""));
-                return self.fail_at(
-                    format!(
-                        "A union of records cannot say it may be absent — not in this release. '| null' follows one record type (<{first_type} | null>) or a named type (<Thesis | null>); or fill a value first: 'x ?? …'"
-                    ),
-                    member_start,
-                );
+                self.pos += "null".len();
+                self.skip_inline_ws();
+                if self.is('|') {
+                    return self.fail("A type takes one '| null' and nothing more: <crm-[:Memo]-> | crm-[:Remark]-> | null>");
+                }
+                self.expect(">", "to close the union type")?;
+                return Ok(Marker { union_rest: rest, nullable: true, ..first });
             }
             let root = self.read_name(&format!("a type after '|' {context} (e.g. <crm-[:Memo]-> | crm-[:Remark]->>)"))?;
             if self.is('.') {
@@ -4276,9 +4276,10 @@ impl Parser {
             return Ok(ParamTypeRef::Name(type_ref_from_marker(marker)));
         }
         let rest = std::mem::take(&mut marker.union_rest);
+        let nullable = std::mem::take(&mut marker.nullable).then_some(true);
         let mut members = vec![type_ref_from_marker(marker)];
         members.extend(rest.into_iter().map(type_ref_from_marker));
-        Ok(ParamTypeRef::Union(UnionTypeRef { members, span: self.span_from(start) }))
+        Ok(ParamTypeRef::Union(UnionTypeRef { members, nullable, span: self.span_from(start) }))
     }
 
     /// `s: <Thesis> = …`: a variable's type, written as a parameter's is,
@@ -4366,7 +4367,7 @@ impl Parser {
         }
         self.pos += 1;
         self.skip_inline_ws();
-        if !self.is('{') {
+        if !self.is('{') && !self.is('(') {
             let Some((_, end)) = scan_name(self.src.units(), self.pos) else {
                 self.pos = start;
                 return Ok(None);
@@ -4382,25 +4383,49 @@ impl Parser {
                 return Ok(None);
             }
         }
+        let member_start = self.pos;
         let member = self.read_value_type_member(param_name)?;
+        let member = self.read_value_null_suffix(member, member_start)?;
         self.skip_inline_ws();
-        if self.is('|') {
-            return self.fail(value_type_never_null(&member));
-        }
         self.expect(">", &format!("to close the type of the parameter '{param_name}'"))?;
         let span = self.span_from(start);
-        match member {
-            ValueType::Name { .. } => {
-                self.fail_at(format!("Expected a list or record type for the parameter '{param_name}'"), start)
-            }
-            ValueType::List { of, .. } => Ok(Some(ValueType::List { of, span })),
-            ValueType::Record { keys, .. } => Ok(Some(ValueType::Record { keys, span })),
-            ValueType::Closure { params, returns, .. } => Ok(Some(ValueType::Closure { params, returns, span })),
-            ValueType::Branded { of, brands, .. } => Ok(Some(ValueType::Branded { of, brands, span })),
-        }
+        Ok(Some(match member {
+            ValueType::Name { name, .. } => ValueType::Name { name, span },
+            ValueType::List { of, .. } => ValueType::List { of, span },
+            ValueType::Record { keys, .. } => ValueType::Record { keys, span },
+            ValueType::Closure { params, returns, .. } => ValueType::Closure { params, returns, span },
+            ValueType::Branded { of, brands, .. } => ValueType::Branded { of, brands, span },
+            ValueType::Nullable { of, .. } => ValueType::Nullable { of, span },
+        }))
     }
 
-    /// At `<(` — a closure type's opening?
+    /// ` | null` after a written value type: `of`, or absent. A list is
+    /// never absent, so it takes none.
+    fn read_value_null_suffix(&mut self, member: ValueType, start: usize) -> SResult<ValueType> {
+        let mark = self.pos;
+        self.skip_inline_ws();
+        if !self.is('|') {
+            self.pos = mark;
+            return Ok(member);
+        }
+        let bar = self.pos;
+        self.pos += 1;
+        self.skip_inline_ws();
+        if !self.at_word("null") || matches!(member, ValueType::List { .. } | ValueType::Nullable { .. }) {
+            return self.fail_at(value_type_never_null(&member, self.at_word("null")), bar);
+        }
+        self.pos += "null".len();
+        let mark = self.pos;
+        self.skip_inline_ws();
+        if self.is('|') {
+            return self.fail("A type takes one '| null' and nothing more: <{ a: number } | null>");
+        }
+        self.pos = mark;
+        Ok(ValueType::Nullable { of: Box::new(member), span: self.span_from(start) })
+    }
+
+    /// At `<(…) =>` — a closure type's opening? `<(number | null)[]>` is a
+    /// grouping: no `=>` follows its `)`.
     fn at_closure_type(&self) -> bool {
         if !self.is('<') {
             return false;
@@ -4409,7 +4434,13 @@ impl Parser {
         while self.is_at(offset, ' ') || self.is_at(offset, '\t') {
             offset += 1;
         }
-        self.is_at(offset, '(')
+        if !self.is_at(offset, '(') {
+            return false;
+        }
+        let units = self.src.units();
+        let Some(close) = matching_paren(units, self.pos + offset) else { return true };
+        let after = trim_start(self.src.slice(close + 1, self.src.len()));
+        after.starts_with(&[unit('='), unit('>')])
     }
 
     /// `<(c: <Company>) => <text>>` — a closure type,
@@ -4485,6 +4516,8 @@ impl Parser {
             self.read_value_record_type(param_name)?
         } else if self.at_closure_type() {
             self.read_closure_type(param_name)?
+        } else if self.is('(') {
+            self.read_value_type_group(param_name)?
         } else if self.is('<') {
             return self.fail(format!(
                 "Inside a type's angle brackets the members are bare type names — write '{param_name}: <{{ key: text }}>', not '<{{ key: <text> }}>'"
@@ -4508,6 +4541,19 @@ impl Parser {
         if !brands.is_empty() {
             member = ValueType::Branded { of: Box::new(member), brands, span: self.span_from(start) };
         }
+        Ok(member)
+    }
+
+    /// `(number | null)` — TypeScript's grouping: the member it holds, which
+    /// may be absent. `(number)` is `number`.
+    fn read_value_type_group(&mut self, param_name: &str) -> SResult<ValueType> {
+        self.pos += 1;
+        self.skip_all_ws();
+        let start = self.pos;
+        let member = self.read_value_type_member(param_name)?;
+        let member = self.read_value_null_suffix(member, start)?;
+        self.skip_all_ws();
+        self.expect(")", "to close the grouping (e.g. '<(number | null)[]>')")?;
         Ok(member)
     }
 
@@ -4574,6 +4620,12 @@ impl Parser {
             )?;
             self.skip_inline_ws();
             let type_ = self.read_value_type_member(param_name)?;
+            if matches!(type_, ValueType::Nullable { .. }) {
+                return self.fail_at(
+                    format!("A key that may be left out is written '{name}?: …', not '| null' — in the record type of '{param_name}'"),
+                    key_start,
+                );
+            }
             keys.push(ValueTypeKey { name: name.clone(), type_, optional: optional.then_some(true), span: self.span_from(key_start) });
             self.skip_inline_ws();
             if self.is(',') || self.is(';') {
@@ -5120,16 +5172,56 @@ impl Parser {
 
 /// A `<…>` type marker → `TypeRef`.
 /// Why `| null` cannot follow a type written out in full, and what to write.
-fn value_type_never_null(member: &ValueType) -> String {
+/// The refusal of `|` after a written value type: `null` (`null_next`) is
+/// the only member that may follow, and a list takes none.
+fn value_type_never_null(member: &ValueType, null_next: bool) -> String {
     match member {
-        ValueType::List { .. } => {
-            "A list is never absent: an empty list is the absent list (MOV_LIST_NEVER_ABSENT) — drop '| null' and write the list type alone, '<text[]>'".to_string()
-        }
-        ValueType::Record { .. } => "A record type written out in full cannot say it may be absent — not in this release. '| null' follows a named type or a record by path (<crm-[:Companies]-> | null>); a key that may be missing is written 'key?: text'".to_string(),
-        ValueType::Branded { .. } => "A branded type cannot say it may be absent — not in this release. '| null' follows a named type or a record by path (<crm-[:Companies]-> | null>)".to_string(),
-        ValueType::Closure { .. } => "A closure type cannot say it may be absent — not in this release. A closure that may answer an absent value says so in its return: '<() => <text | null>>'".to_string(),
-        ValueType::Name { name, .. } => format!("Only '| null' may follow a type in angle brackets: <{name} | null>"),
+        ValueType::List { of, .. } if null_next => format!(
+            "A list is never absent: an empty list is the absent list (MOV_LIST_NEVER_ABSENT) — drop '| null' and write the list type alone. A list whose members may be absent is '<({} | null)[]>'",
+            written_member(of)
+        ),
+        ValueType::Nullable { .. } => "A type takes one '| null' and nothing more: <{ a: number } | null>".to_string(),
+        ValueType::Closure { .. } => "A closure type cannot say it may be absent. A closure that may answer an absent value says so in its return: '<() => <text | null>>'".to_string(),
+        _ => "Only '| null' may follow a type in angle brackets: <number | null>, <{ a: number } | null>; a closed set of values is declared as its own type (`type Thesis = <\"A\" | \"B\">`)".to_string(),
     }
+}
+
+/// A list's member as a refusal spells it back: `number`, `{ a: number }`.
+fn written_member(value: &ValueType) -> String {
+    match value {
+        ValueType::Name { name, .. } => name.clone(),
+        ValueType::List { of, .. } => match of.as_ref() {
+            ValueType::Nullable { .. } => format!("({})[]", written_member(of)),
+            _ => format!("{}[]", written_member(of)),
+        },
+        ValueType::Nullable { of, .. } => format!("{} | null", written_member(of)),
+        ValueType::Branded { of, .. } => format!("{} & Brand<…>", written_member(of)),
+        ValueType::Record { .. } => "{ … }".to_string(),
+        ValueType::Closure { .. } => "a closure".to_string(),
+    }
+}
+
+/// The `)` that closes the `(` at `open`, quoted text skipped.
+fn matching_paren(units: &[u16], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = open;
+    while at < units.len() {
+        let c = units[at];
+        if c == unit('"') || c == unit('\'') {
+            at = skip_string(units, at, units.len()).ok()??;
+            continue;
+        }
+        if c == unit('(') {
+            depth += 1;
+        } else if c == unit(')') {
+            depth -= 1;
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+        at += 1;
+    }
+    None
 }
 
 fn type_ref_from_marker(marker: Marker) -> TypeRef {
@@ -5471,9 +5563,9 @@ mod tests {
     }
 
     #[test]
-    fn a_union_of_records_never_takes_null_and_closes_once() {
+    fn a_union_of_records_takes_null_and_closes_once() {
         let message = |source: &str| error(source)["message"].as_str().unwrap().to_string();
-        assert!(message("function f(n: <crm-[:Memo]-> | crm-[:Remark]-> | null>) {\n}\n").contains("A union of records cannot say it may be absent"));
+        assert_eq!(program("function f(n: <crm-[:Memo]-> | crm-[:Remark]-> | null>) {\n}\n")["statements"][0]["params"][0]["type"]["nullable"], json!(true));
         assert!(message("function f(n: <crm-[:Memo]-> | >) {\n}\n").contains("Expected a type after '|'"));
         assert!(message("function f(n: <crm-[:Memo]-> | crm.Remark>) {\n}\n").contains("Write '<crm-[:Remark]->>'"));
         // Elsewhere a type is still one type.

@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use movement_parser::ast::{FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, ValueType, ValueTypeKey};
+use movement_parser::ast::{FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, UnionTypeRef, ValueType, ValueTypeKey};
 use movement_checker::families::arg_fit::{RecordMisfit, function_params, record_arg_fit};
 use movement_checker::families::imports::ProgramLink;
 use movement_checker::types::position::{Instance, InstanceRef, Position, describe_position};
@@ -288,6 +288,16 @@ impl<'p> DeclaringFile<'p> {
             };
             return Wanted::OrAbsent(Box::new(self.wanted(&present, checked)));
         }
+        if let ParamTypeRef::Union(union) = declared
+            && union.nullable == Some(true)
+        {
+            let present = ParamTypeRef::Union(UnionTypeRef { nullable: None, ..union.clone() });
+            let checked = match checked {
+                Some(Position::MaybeEmpty(of)) => Some(&**of),
+                checked => checked,
+            };
+            return Wanted::OrAbsent(Box::new(self.wanted(&present, checked)));
+        }
         match declared {
             ParamTypeRef::Name(type_ref) if type_ref.hops_raw.is_some() => self.wanted_record(&[type_ref], checked),
             ParamTypeRef::Name(type_ref) => self.wanted_name(&type_ref.graph, checked),
@@ -311,6 +321,7 @@ impl<'p> DeclaringFile<'p> {
             ValueType::Closure { .. } => Wanted::Unjudged("takes a function, which no fire can hand to a new run".into()),
             // A brand narrows the type for the checker; the value is its base's.
             ValueType::Branded { of, .. } => self.wanted_value(of),
+            ValueType::Nullable { of, .. } => Wanted::OrAbsent(Box::new(self.wanted_value(of))),
         }
     }
 

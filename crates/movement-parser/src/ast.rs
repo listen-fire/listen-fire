@@ -931,6 +931,8 @@ pub enum ValueType {
     /// `text & Brand<"claim:email/address">` — `of` narrowed by each brand,
     /// TypeScript's intersection. A brand is a name, compared and never parsed.
     Branded { of: Box<ValueType>, brands: Vec<String>, span: Span },
+    /// `{ a: number } | null`, `(number | null)[]`: `of`, or absent.
+    Nullable { of: Box<ValueType>, span: Span },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -950,6 +952,9 @@ pub struct ValueTypeKey {
 #[serde(tag = "kind", rename = "union")]
 pub struct UnionTypeRef {
     pub members: Vec<TypeRef>,
+    /// `<crm-[:Memo]-> | crm-[:Remark]-> | null>`: the value may be absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nullable: Option<bool>,
     pub span: Span,
 }
 

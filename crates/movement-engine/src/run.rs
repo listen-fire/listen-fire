@@ -46,6 +46,7 @@
 //! A run that meets its cost cap where it can suspend pauses instead
 //! (crate::park): its `done` is a parked result, as a timer park's is.
 
+use movement_checker::families::listens::{spell_param_type, spell_value_type};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -2936,46 +2937,6 @@ fn event_text(event: &Js, key: &str) -> Option<String> {
     match event_get(event, key) {
         Js::String(text) => Some(text.into_string()),
         _ => None,
-    }
-}
-
-/// `spellValueType`: a written value type in its surface spelling.
-fn spell_value_type(value: &ast::ValueType) -> String {
-    match value {
-        ast::ValueType::Name { name, .. } => name.clone(),
-        ast::ValueType::List { of, .. } => match **of {
-            ast::ValueType::Closure { .. } => format!("<{}>[]", spell_value_type(of)),
-            _ => format!("{}[]", spell_value_type(of)),
-        },
-        ast::ValueType::Branded { of, brands, .. } => {
-            movement_parser::catalog::written_type::WrittenType::branded(movement_parser::catalog::written_type::WrittenType::Words(spell_value_type(of)), brands.iter().cloned()).spell()
-        }
-        ast::ValueType::Record { keys, .. } => format!(
-            "{{ {} }}",
-            keys.iter().map(|k| format!("{}{}: {}", k.name, if k.optional == Some(true) { "?" } else { "" }, spell_value_type(&k.type_))).collect::<Vec<_>>().join(", ")
-        ),
-        ast::ValueType::Closure { params, returns, .. } => format!(
-            "({}) => <{}>",
-            params
-                .iter()
-                .map(|p| format!("{}: <{}>", p.name, p.type_.as_ref().map_or_else(|| "?".to_string(), spell_param_type)))
-                .collect::<Vec<_>>()
-                .join(", "),
-            spell_param_type(returns)
-        ),
-    }
-}
-
-/// `spellParamType`: a parameter's written type in its surface spelling.
-fn spell_param_type(type_: &ast::ParamTypeRef) -> String {
-    match type_ {
-        ast::ParamTypeRef::Value(value) => spell_value_type(value),
-        ast::ParamTypeRef::Name(name) => {
-            let field = name.field.as_ref().map_or_else(String::new, |field| format!(".{field}"));
-            let absent = if name.nullable == Some(true) { " | null" } else { "" };
-            format!("{}{}{field}{absent}", name.graph, name.hops_raw.as_deref().unwrap_or(""))
-        }
-        ast::ParamTypeRef::Union(union) => union.members.iter().map(|name| format!("{}{}", name.graph, name.hops_raw.as_deref().unwrap_or(""))).collect::<Vec<_>>().join(" | "),
     }
 }
 

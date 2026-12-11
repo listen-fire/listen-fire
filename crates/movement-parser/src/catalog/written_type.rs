@@ -5,14 +5,15 @@
 //! The parser's written type grammar (`read_param_type`,
 //! `read_value_type_member`, `read_null_suffix` in `crate::stmt`) has these
 //! forms, spelled here exactly so: a name (`text`), a list (`text[]`), `| null`
-//! on a name (`text | null`), a union of names (`A | B`), keys
-//! (`{ a: text, b?: number }`), a closure (`(c: <A>) => <text>`) and a brand
-//! on a member (`text & Brand<"a"> & Brand<"b">`, its brands sorted).
+//! on any type but a list (`text | null`), a union of names (`A | B`), keys
+//! (`{ a: text, b?: number }`), a closure (`(c: <A>) => <text>`), a brand
+//! on a member (`text & Brand<"a"> & Brand<"b">`, its brands sorted) and a
+//! grouping (`(text | null)[]`, `(text & Brand<"a">)[]`).
 //!
 //! Some types have no form in that grammar. They take the nearest spelling:
 //!
-//! - `| null` or `|` under or over a list (`text[] | null`, `(text | null)[]`):
-//!   the grammar's own two forms put together, as TypeScript writes them.
+//! - `| null` or `|` over a list (`text[] | null`), or `|` under one: the
+//!   grammar's own forms put together, as TypeScript writes them.
 //! - An enum: `"a" | "b"`, as a program declares a closed set of texts
 //!   (`type T = <"a" | "b">`), each value as the parser's string literal reads
 //!   it. `…` comes last when other values are legal too, and `…+3` counts the
@@ -356,7 +357,10 @@ mod tests {
         assert!(parses(&takes("<(c: <text>) => <text>>[]")));
         assert!(parses("node N {\n  x: <text | null>\n}\n"));
         assert!(parses("type T = <\"a\" | \"b\">\n"));
-        for written in ["text[] | null", "(text | null)[]", "dict(text)", "[text, number]", r#"(text & Brand<"a">)[]"#] {
+        for written in ["(text | null)[]", r#"(text & Brand<"a">)[]"#, "{ a: text } | null"] {
+            assert!(parses(&takes(&format!("<{written}>"))), "{written}");
+        }
+        for written in ["text[] | null", "(A | B)[]", "dict(text)", "[text, number]"] {
             assert!(!parses(&takes(&format!("<{written}>"))), "the grammar reads {written} now: move it up in the module's head");
         }
     }
