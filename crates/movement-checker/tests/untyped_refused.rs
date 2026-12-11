@@ -516,3 +516,17 @@ fn the_other_arguments_of_the_scoped_functions_are_not_refused_as_untyped() {
         assert_eq!(error_codes(&slot(&format!("{UNTYPED}  s = {call}"))), expected, "{call}");
     }
 }
+
+/// A value whose check drew an error but which still has a type is judged as
+/// that type wherever its name is used: only a value left with no type is
+/// said once, where it is written.
+#[test]
+fn a_value_that_drew_an_error_and_has_a_type_is_judged_by_it() {
+    let found = errors(&slot("  x = Text.upper(5)\n  k: <number> = x"));
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(found[1].message, "'k' is declared number, but this is text");
+    let found = errors(&slot("  x = Text.upper(5)\n  y = x\n  s = Number.toText(y)"));
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(found[0].code, found[1].code, "{found:#?}");
+    assert!(found[1].message.contains("text"), "{found:#?}");
+}

@@ -6,7 +6,7 @@ use crate::scope::{Resolution, ScopeId, Scopes};
 
 use movement_parser::lowering::expression::StaticValue;
 
-use super::field::{CollectionOrder, Ty};
+use super::field::{CollectionOrder, Ty, collection_element_of, strip_absent};
 use super::infer::TypeEnv;
 use super::narrowing::{EntryRead, PresenceProof};
 use super::position::Position;
@@ -36,6 +36,16 @@ pub struct SymbolTypes {
     /// an error (the removed `ai(…)`, a key a dict lacks): that fault is
     /// said where the value is written, never again where the name is read.
     pub refused: bool,
+}
+
+impl SymbolTypes {
+    /// It holds a record the checker can name or a value of a known type:
+    /// what a later use of the name is judged by. A record nobody can name,
+    /// or a list of them, gives nothing to judge by.
+    pub fn has_type(&self) -> bool {
+        let named = |ty: &Ty| !matches!(strip_absent(ty), Ty::Record(None));
+        self.pos.is_some() || self.field.as_ref().is_some_and(|ty| named(ty) && collection_element_of(ty).is_none_or(|member| named(&member)))
+    }
 }
 
 pub struct ScopeEnv<'s> {

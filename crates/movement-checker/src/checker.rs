@@ -526,7 +526,8 @@ impl<'c> Checker<'c> {
                 let bound = self.check_rvalue(&assign.value, scope, Some(&assign.name), assign.span);
                 self.file_value = outer;
                 // Whatever kind of value it is, a name whose value drew an error
-                // is marked, so what is done with the name says nothing more.
+                // and has no type is marked, so what is done with the name says
+                // nothing more; a value with a type is judged by it everywhere.
                 let value_refused = self.diagnostics[reported_before..].iter().any(|d| d.severity.is_none());
                 self.declare_binding(&assign.name, assign.span, &bound, scope);
                 if bound.is_closure
@@ -541,7 +542,7 @@ impl<'c> Checker<'c> {
                 if let Some(written) = &assign.type_ {
                     types = self.check_typed_variable(assign, written, types.as_ref(), scope).or(types);
                 }
-                if value_refused {
+                if value_refused && !types.as_ref().is_some_and(crate::types::scope_env::SymbolTypes::has_type) {
                     types.get_or_insert_with(crate::types::scope_env::SymbolTypes::default).refused = true;
                 }
                 if let Some(mut types) = types {

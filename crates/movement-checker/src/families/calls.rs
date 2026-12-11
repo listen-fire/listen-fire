@@ -806,7 +806,7 @@ impl Checker<'_> {
             if let Ok(value) = &parsed
                 && let Some(mut types) = self.bound_types(Some(&name), value, &bound, at_call)
             {
-                types.refused |= refused_here && types.field.is_none() && types.pos.is_none();
+                types.refused |= refused_here && !types.has_type();
                 self.set_types(scope, &name, types);
             } else if refused_here {
                 self.set_types(scope, &name, crate::types::scope_env::SymbolTypes { refused: true, ..Default::default() });
