@@ -26,9 +26,9 @@ Three ideas run through the release:
 - [14. For hosts](#14-for-hosts)
 - [15. Plain text where an option or a date is taken](#15-plain-text-where-an-option-or-a-date-is-taken)
 - [16. A field read off a date, a file or a list of them](#16-a-field-read-off-a-date-a-file-or-a-list-of-them)
-- [17. A whole program](#17-a-whole-program)
-- [18. Diagnostic code index](#18-diagnostic-code-index)
-- [19. The record before a write holds one record or none](#19-the-record-before-a-write-holds-one-record-or-none)
+- [17. The record before a write holds one record or none](#17-the-record-before-a-write-holds-one-record-or-none)
+- [18. A whole program](#18-a-whole-program)
+- [19. Diagnostic code index](#19-diagnostic-code-index)
 
 ## 1. How the pin moves
 
@@ -359,7 +359,26 @@ In 0.16 `d.Year`, with `d` a date, checked clean and the checker did not know wh
 - `monster.Born.Year` was refused before as a read through a field (`MOV_READ_THROUGH_FIELD`), whose message said to name the field first. It is now refused for what the field holds, and the message says to use the value itself.
 - `upgrade` rewrites nothing. The read never gave a value, so write what the program means by hand. The refusal holds the pin.
 
-## 17. A whole program
+## 17. The record before a write holds one record or none
+
+In 0.16 the record before a write (`company-[:@old]->`) was read as a walk over many: `first(company-[:@old]->)` picked it. In 0.17 it holds one record or none, as an edge a module declares so (section 5): none where the write created the record, the record as it stood where the write found or updated it. A walk off a write's handle, or a match's, is counted by its edges, as a walk off any record is.
+
+| 0.16 | 0.17 |
+|---|---|
+| `was = first(company-[:@old]->)` | `was = company-[:@old]->`; `first(…)` and `only(…)` around it stay clean and change nothing |
+| `company-[:@old]->.Stage` | refused (`MOV_ABSENT_REQUIRED`): `company-[:@old]->?.Stage`, absent where the write created the record |
+| `count(company-[:@old]->)`, `exists(company-[:@old]->)` | unchanged: 0 or 1, false or true |
+| `map(company-[:@old]->, …)` | refused (`MOV_COLLECTION_OP_NOT_A_COLLECTION`): read the record as it is, or write a block, `company-[o:@old]-> { … }`, which runs once or not at all |
+| `was[0]`, with `was = company-[:@old]->` | refused (`MOV_AT_RECORD_KEY`): write `was`. A pick by position off one record was always absent, off an edge that holds one or none too |
+| `prev = first(org-[:@old]->)`, then `first(prev-[:@old]->)` | `org-[:@old]->-[:@old]->` |
+| `h-[:Site]->.Title` off a write's handle, where `Site` holds exactly one | the title, where it was a list of one title; over an edge that holds one or none, `h-[:Spot]->?.Title` |
+
+- `upgrade` rewrites none of these, `?.` included: write the 0.17 form by hand, and the refusal holds the pin. A read off a name that holds the record (`was.Stage`) is the one exception: it gets `?.` unasked, as a read off any name that may be absent does (section 10).
+- `company-[:@old]->?.Stage` answers what `company-[:@old]->.Stage` answered in 0.16: the value, or nothing.
+- A walk off a handle whose type the catalog does not describe (a type known only by what is written to it) still holds many.
+- The record before a write crosses no wire: the engine answers it from the handle, and a parked run saves it as before.
+
+## 18. A whole program
 
 A morning digest of GitHub notifications, written for 0.17. The pull request and the issue each may be missing, so each is read with `?.`, and the list of lines is joined, never written into text on its own:
 
@@ -381,7 +400,7 @@ function triage(t: <cron-[:Ticks]->>) {
 listen to cron-[t:Ticks WHERE t.Schedule == "30 8 * * 1-5"]-> fire triage
 ```
 
-## 18. Diagnostic code index
+## 19. Diagnostic code index
 
 Codes keep their names across releases; only their texts change.
 
@@ -395,6 +414,7 @@ Codes keep their names across releases; only their texts change.
 | `MOV_ENUM_PLAIN_TEXT` | plain text written where an option with fixed choices is taken |
 | `MOV_BINDING_TYPE` | a value that does not fit its variable's declared type (`s: <T> = …`) |
 | `MOV_DATE_PLAIN_TEXT` | plain text written where a date is taken |
+| `MOV_EXTRACT_TYPE_CONFLICT` | an extracted field annotated `<text>` and written where an option with fixed choices is taken |
 | `MOV_BUILTIN_ARG_TYPE` | a function handed the wrong type, or a value the checker cannot type |
 | `MOV_TEXT_PART_LIST` | a list written into text |
 | `MOV_FOLD_NEEDS_ORDER` | a join, `first`, `List.last`, `xs[0]` or `reduce` over a walk read in no particular order |
@@ -405,27 +425,9 @@ Codes keep their names across releases; only their texts change.
 | `MOV_TEXT_HAS_NO_FIELDS` | a field read off a list of texts or numbers (`xs.Title`, `xs.Title == null`), as off one text, a list of lists of them, and a member of a record or a map that holds one |
 | `MOV_VALUE_HAS_NO_FIELDS` | a field read off a date, a date and time or a file, or off a list of them |
 | `MOV_AT_RECORD_KEY` | a key, or a position (`was[0]`), looked up off one record |
+| `MOV_COLLECTION_OP_NOT_A_COLLECTION` | `map(…)` or `filter(…)` of the record before a write (`company-[:@old]->`) |
 | `MOV_ABSENT_REQUIRED` | a read through a record or an edge that may be absent (`x?.F` included, where a value is needed), or `null` into a required field |
 | `MOV_FUNCTION_UNKNOWN` | a method call, or a field's function used outside its field (a closure's body in that field's value included) |
 | `MOV_EXPR_PARSE` | `?.` two fields deep |
 | `MOVENG_RUNTIME` | a module answered a count its edge does not declare |
 | `MOVENG_LANGUAGE_VERSION` | a run parked under a 0.16 pin, resumed |
-
-## 19. The record before a write holds one record or none
-
-In 0.16 the record before a write (`company-[:@old]->`) was read as a walk over many: `first(company-[:@old]->)` picked it. In 0.17 it holds one record or none, as an edge a module declares so (section 5): none where the write created the record, the record as it stood where the write found or updated it. A walk off a write's handle, or a match's, is counted by its edges, as a walk off any record is.
-
-| 0.16 | 0.17 |
-|---|---|
-| `was = first(company-[:@old]->)` | `was = company-[:@old]->`; `first(…)` and `only(…)` around it stay clean and change nothing |
-| `company-[:@old]->.Stage` | refused (`MOV_ABSENT_REQUIRED`): `company-[:@old]->?.Stage`, absent where the write created the record |
-| `count(company-[:@old]->)`, `exists(company-[:@old]->)` | unchanged: 0 or 1, false or true |
-| `map(company-[:@old]->, …)` | refused (`MOV_COLLECTION_OP_NOT_A_COLLECTION`): read the record as it is, or write a block, `company-[o:@old]-> { … }`, which runs once or not at all |
-| `was[0]`, with `was = company-[:@old]->` | refused (`MOV_AT_RECORD_KEY`): write `was`. A pick by position off one record was always absent, off an edge that holds one or none too |
-| `prev = first(org-[:@old]->)`, then `first(prev-[:@old]->)` | `org-[:@old]->-[:@old]->` |
-| `h-[:Site]->.Title` off a write's handle, where `Site` holds exactly one | the title, where it was a list of one title; over an edge that holds one or none, `h-[:Spot]->?.Title` |
-
-- `upgrade` rewrites none of these, `?.` included: write the 0.17 form by hand, and the refusal holds the pin. A read off a name that holds the record (`was.Stage`) is the one exception: it gets `?.` unasked, as a read off any name that may be absent does (section 10).
-- `company-[:@old]->?.Stage` answers what `company-[:@old]->.Stage` answered in 0.16: the value, or nothing.
-- A walk off a handle whose type the catalog does not describe (a type known only by what is written to it) still holds many.
-- The record before a write crosses no wire: the engine answers it from the handle, and a parked run saves it as before.
