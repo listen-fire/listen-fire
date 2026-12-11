@@ -763,7 +763,9 @@ pub fn union_members(ty: &Ty) -> Vec<Ty> {
 /// `armsUnion`: what the arms of a choice may hold, side by side. Not a
 /// canonical union: a walk input, never a type a reader sees.
 pub fn arms_union(arms: &[Option<Ty>]) -> Option<Ty> {
-    let known: Vec<Ty> = arms.iter().flatten().cloned().collect();
+    // An arm that never arrives (`fail(…)`) holds nothing.
+    let arms: Vec<&Option<Ty>> = arms.iter().filter(|arm| !matches!(arm, Some(Ty::Never))).collect();
+    let known: Vec<Ty> = arms.iter().copied().flatten().cloned().collect();
     if known.is_empty() {
         return None;
     }

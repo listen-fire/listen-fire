@@ -2004,7 +2004,7 @@ impl<'a> Typing<'a> {
     pub fn may_hold_type(&self, expr: &Expression) -> Option<Ty> {
         match expr {
             Expression::Conditional { then, else_, .. } => arms_union(&[self.may_hold_type(then), self.may_hold_type(else_)]),
-            Expression::Function { fn_, args } if fn_ == "coalesce" => arms_union(&args.iter().map(|a| self.may_hold_type(a)).collect::<Vec<_>>()),
+            Expression::Function { fn_, args } if fn_ == "coalesce" => self.may_hold_coalesced(args),
             Expression::Function { fn_, args } if fn_ == "multi" => {
                 arms_union(&args.iter().map(|a| self.multi_member_type(a)).collect::<Vec<_>>()).map(|m| list_of(m, CollectionOrder::Ordered))
             }
@@ -2040,6 +2040,25 @@ impl<'a> Typing<'a> {
                 held.or_else(|| self.exact_types.get(&key(expr)).cloned().flatten())
             }
         }
+    }
+
+    /// What `a ?? b ?? …` may hold, by the rule its type follows: the
+    /// arguments a run reaches (the first one always there is the last), and
+    /// none of them absent where one after them never arrives (`o ?? fail(…)`).
+    fn may_hold_coalesced(&self, args: &[Expression]) -> Option<Ty> {
+        let mut held = Vec::new();
+        for arg in args {
+            let ty = self.exact_types.get(&key(arg)).cloned().flatten();
+            if matches!(ty, Some(Ty::Never)) {
+                let present = held.iter().map(|h: &Option<Ty>| h.as_ref().map(|t| strip_absent(t).clone()).filter(|t| !matches!(t, Ty::Absent)));
+                return arms_union(&present.collect::<Vec<_>>());
+            }
+            held.push(self.may_hold_type(arg));
+            if ty.as_ref().is_some_and(|t| !matches!(t, Ty::Absent) && !is_maybe_absent(Some(t))) {
+                break;
+            }
+        }
+        arms_union(&held)
     }
 
     fn may_hold_picked(&self, expr: &Expression, operand: &Expression) -> Option<Ty> {
