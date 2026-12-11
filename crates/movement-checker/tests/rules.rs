@@ -74,6 +74,7 @@ fn a_record_is_not_looked_up_by_a_key() {
         check_with(source, BOX),
         [
             "MOV_AT_RECORD_KEY 5:7-5:16 AT looks up a list's slot or a map's key, and this is a record — 'name' is not a key it holds. Read a field with a dot (h.name), or build a map of the fields you need ({ name: h.`Name`, … }) and look the key up in that",
+            "MOV_AT_RECORD_KEY 6:7-6:11 h[0] picks a member of a list, and this is a record — a record is no list, so the pick is always absent. Use the record as it is (h), and read a field off it with ?. where it may be absent (h?.`Name`)",
             "MOV_AT_RECORD_KEY 7:7-7:45 AT looks up a list's slot or a map's key, and this may be a record — 'name' is not a key it holds. Read a field with a dot (r.name), or build a map of the fields you need ({ name: r.`Name`, … }) and look the key up in that",
             "MOV_NAME_UNRESOLVED 8:7-8:24 Unknown name 'k' — every name must be imported, bound by '=', a function parameter, or a traversal alias in scope",
             "MOV_AT_RECORD_KEY 8:7-8:24 AT looks up a list's slot or a map's key, and this may be a record — its fields are not keys to look up. Read a field with a dot (r.`Name`), or build a map of the fields you need ({ name: r.`Name`, … }) and look the key up in that",

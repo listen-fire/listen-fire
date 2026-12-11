@@ -167,13 +167,19 @@ pub(crate) fn walked_field(expr: &Expression) -> Option<&str> {
 
 /// How many records one hop holds off the record it starts at: what its
 /// edge declares, forward. A hop backwards, along an edge that lands on
-/// one of several types, off a connection or a program's own node, or one
-/// the checker cannot type holds many. A WHERE (or a LIMIT) in the brackets
-/// of an edge that holds exactly one may leave none.
+/// one of several types, off a connection, a program's own node or a handle
+/// whose type the catalog does not describe, or one the checker cannot type
+/// holds many. A WHERE (or a LIMIT) in the brackets of an edge that holds
+/// exactly one may leave none.
 fn hop_holds(from: Option<&Position>, edge: &EdgeStep, schema: Option<&EdgeSchema>, landing: Option<&Position>) -> WalkHolds {
     use movement_parser::catalog::types::EdgeHolds;
     use movement_parser::lowering::expression::EdgeDirection;
-    let forward_off_a_record = edge.direction == EdgeDirection::Outgoing && matches!(from, Some(Position::Position(_)));
+    let a_record = match from {
+        Some(Position::Position(_)) => true,
+        Some(handle @ Position::Handle(_)) => super::position::position_schema_of_ref(handle).is_some(),
+        _ => false,
+    };
+    let forward_off_a_record = edge.direction == EdgeDirection::Outgoing && a_record;
     let one_landing = !matches!(landing, None | Some(Position::OneOf(_))) && schema.is_some_and(|s| s.polymorphic != Some(true));
     let (true, true, Some(declared)) = (forward_off_a_record, one_landing, schema.and_then(|s| s.holds)) else { return WalkHolds::Many };
     let narrowed = edge.expression_filter.is_some() || edge.cardinality.as_ref().is_some_and(|c| c.limit.is_some());
@@ -193,7 +199,9 @@ fn walk_spelling(root: Option<&str>, steps: &[TraversalStep]) -> Option<String> 
             return None;
         }
         let alias = edge.alias.as_deref().map(crate::families::names::spell_name).unwrap_or_default();
-        spelled.push_str(&format!("-[{alias}:{}]->", crate::families::names::spell_name(&edge.edge_type_id)));
+        // An engine-made edge (`@old`) is written bare, as the parser reads it.
+        let named = if super::position::is_artificial_edge(&edge.edge_type_id) { edge.edge_type_id.clone() } else { crate::families::names::spell_name(&edge.edge_type_id) };
+        spelled.push_str(&format!("-[{alias}:{named}]->"));
     }
     Some(spelled)
 }
@@ -981,7 +989,8 @@ impl<'a> Typing<'a> {
     }
 
     /// Whether a walk off `root` starts at one record: a record a name holds
-    /// (a parameter, a hop's alias, a name bound to one record). A name that
+    /// (a parameter, a hop's alias, a name bound to one record, a write's or
+    /// a match's handle). A name that
     /// holds a list of records, a walk with no name to start at (one written
     /// relative to where it is read) and a name the checker cannot type
     /// start at many, as every walk did.
@@ -990,7 +999,7 @@ impl<'a> Typing<'a> {
         if let Some(scalar) = self.scalar_type(root) {
             return matches!(strip_absent(&scalar), Ty::Record(Some(_)));
         }
-        matches!(self.root_type(root), Some(Position::Position(_) | Position::MaybeEmpty(_))) && self.env.plural_order_of(root).is_none()
+        matches!(self.root_type(root), Some(Position::Position(_) | Position::Handle(_) | Position::MaybeEmpty(_))) && self.env.plural_order_of(root).is_none()
     }
 
     /// The order of the records a name holds many of (a block's records, a
@@ -1552,7 +1561,9 @@ impl<'a> Typing<'a> {
             Expression::At { expression, index } => {
                 let inner = self.infer_exact_at(expression, position).as_ref().map(unbranded);
                 let index_ty = self.infer_at(index, position);
-                if crate::families::values::refuse_record_key(self, expression, index, index_ty.as_ref()) {
+                if crate::families::values::refuse_record_key(self, expression, index, index_ty.as_ref())
+                    || crate::families::values::refuse_record_index(self, expression, inner.as_ref(), index_ty.as_ref())
+                {
                     return (None, vec![inner, index_ty]);
                 }
                 (self.at_type(inner.as_ref(), index, index_ty.as_ref()), vec![inner, index_ty])
