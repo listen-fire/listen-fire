@@ -151,6 +151,7 @@ Other runs answer differently as well, and the checker says nothing about them. 
 
 - **Run time: a walk with a LIMIT and a filter its module does not apply whole.** `game-[m:Messages WHERE m.Subject != "x" ORDER BY m.Date LIMIT 5]->`, over a module that filters `Subject` by `==` only. 0.16 told the module to stop at 5. The module stopped at its first 5, the engine kept those that pass the WHERE, and the walk answered fewer than 5 records, or none. 0.16.x has the same fault. 0.17 answers the first 5 that pass.
   - The LIMIT goes to the module only when the walk has no WHERE, or its WHERE is an `AND` of comparisons, each of one field of the record by an operator the module declares for that field. Each value is written in the program or held in a name: a template, a `?:` or arithmetic withholds the LIMIT. A module that declares nothing about its filters is trusted.
+  - A comparison against `null` (`x.A == null`), a comparison written with the value on the left (`1 == x.A`), a spread in a list, and a bare ambient value such as `@current_date` (`x.Date >= @current_date`) also withhold the LIMIT. The same date held in a name first (`since = Date.addDays(@current_date, -30)`) is sent.
   - An `OR` withholds the LIMIT. For one of several values, write `d.Stage IN ["Won", "Lost"]`.
   - Otherwise the engine reads what the edge answers, filters, orders and limits itself. An answer can only gain records that were wrongly missing.
   - A bundled module that matches a test more loosely than the engine does returns all its matches, and the engine cuts. Gmail's search for ``m.Subject == "Invoice"`` also finds "Invoice 12", so Gmail reads up to 100 messages and the engine keeps the first ones whose subject is exactly "Invoice". Each module's handbook section says which tests it applies exactly.
@@ -216,7 +217,8 @@ An empty list is not absent. In 0.16 `walk.F ?? "none"` took the fallback for no
 - Use `count(xs) == 0` and `count(xs) > 0`. The same holds for `Text.split(…)` and a list written in place.
 - A list field of a record that may be absent (`text[] | null`) keeps its old behaviour.
 - A list field a module leaves out of a record, or answers as null, reads as `[]` in a run and in a listen's filter, unless the catalog marks the field possibly absent. In 0.16 it was absent: `x.Tags == []` was false and `map(x.Tags, …)` failed the run (section 6).
-- `upgrade` offers no rewrite, since the meaning differs. For `exists(xs)` the message names `count(xs) > 0`. Write the test the program means.
+- `upgrade` rewrites `exists(map(…))` and `exists(filter(…))` unasked: `exists(map(monster.Tags, (t) => t))` becomes `count(map(monster.Tags, (t) => t)) > 0`, the answer 0.16 gave, and it checks clean.
+- For any other list that is never absent it offers no rewrite, since the meaning differs. `exists(Text.split(n.Title, ","))` stays as written, and the message names `count(Text.split(n.Title, ",")) > 0`. Write the test the program means.
 
 ## 9. A list written into text, and a walk in no order
 
@@ -225,9 +227,10 @@ In 0.16 `"${xs}"` wrote a list's members with commas and no space, and `Text.con
 | 0.16 | 0.17 | `upgrade` |
 |---|---|---|
 | `"tags: ${Text.split(monster.Name, ",")}"` | `"tags: ${Text.join(Text.split(monster.Name, ","), ",")}"` | unasked for a list of text |
-| `Text.concat("a", monster.Tags)` | `Text.concat("a", Text.join(monster.Tags, ","))` | unasked for a list of text, which answers as 0.16 did (a comma, no space); `--all` for a list of anything else |
+| `Text.concat("a", monster.Tags)` | `Text.concat("a", Text.join(monster.Tags, ","))` | unasked for a list of text, which answers as 0.16 did (a comma, no space) |
 | `"${monster-[:Lair]->.Title}"` | `Text.join(…)` once the walk is ordered, or `only(monster-[:Lair]->)?.Title` where it holds one | `--all` writes the `only(…)` form |
 
+- `upgrade` rewrites only a list of text. For a list of numbers, dates, booleans or text that may be absent, even with `--all`, it writes nothing and the message names the form to write by hand: `Text.concat("a", Text.join(map([1, 2], (x) => Number.toText(x)), ","))`, with `Boolean.toText` or `Date.format(x, "YYYY-MM-DD")` in place of `Number.toText` for the other kinds. For text that may be absent, write `Text.join(xs, ",")`, which skips an absent member where the text wrote it as empty text.
 - A walk read in no particular order cannot be joined, nor handed to `first`, `List.last`, `xs[0]` or `reduce` (`MOV_FOLD_NEEDS_ORDER`): add `ORDER BY l.Title` on the hop, or write `only(…)` where you mean the one that matched.
 - A hop that holds many after a hop in no order leaves the walk in no order, ordered or not. An ordered hop followed only by hops that each hold one keeps its order.
 

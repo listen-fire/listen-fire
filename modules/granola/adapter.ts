@@ -147,7 +147,9 @@ export class GranolaAdapter extends BaseAdapter implements Adapter {
           'Past meeting notes the connected Granola account can see. No default ' +
           'lookback — an unbounded walk covers the whole archive, so give the ' +
           'WHERE a date lower bound (e.g. `Meeting Start` >= a date) to keep it ' +
-          'fast; other filters (like `Title`) still scan every note.',
+          'fast; other filters (like `Title`) still scan every note. A walk with ' +
+          'a WHERE reads every note since its date bound and the engine filters ' +
+          'them, so a `LIMIT` does not shorten that read.',
         // The client sorts the fetched archive by `updated_at`, newest first
         // (`client.ts` `listMeetingsSince`), and the hop returns that array.
         sequenced: 'chronological',
@@ -190,7 +192,9 @@ export class GranolaAdapter extends BaseAdapter implements Adapter {
               'Past meeting notes the connected Granola account can see. No default ' +
               'lookback — an unbounded walk covers the whole archive, so give the ' +
               'WHERE a date lower bound (e.g. `Meeting Start` >= a date) to keep it ' +
-              'fast; other filters (like `Title`) still scan every note.',
+              'fast; other filters (like `Title`) still scan every note. A walk with ' +
+          'a WHERE reads every note since its date bound and the engine filters ' +
+          'them, so a `LIMIT` does not shorten that read.',
           },
         ],
       };
