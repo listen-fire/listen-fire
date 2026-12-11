@@ -239,7 +239,7 @@ fn report_await_impure_where(typing: &mut Typing, edge: &str) {
     typing.report(
         codes::AWAIT_IMPURE_WHERE,
         format!(
-            "The WHERE on '-[:{edge}]->' has to run in the app (it uses `exists(…)` or a call), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields."
+            "The WHERE on '-[:{edge}]->' has to run in the app (it uses EXISTS or a call), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields."
         ),
     );
 }
@@ -1286,7 +1286,7 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, s
         Some(PushMode::Native) if !is_pure_predicate(filter) => typing.report(
             codes::HOP_FILTER_UNSUPPORTED,
             format!(
-                "This filter has to run in the app (it uses `exists(…)` or a call), which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
+                "This filter has to run in the app (it uses EXISTS or a call), which isn't possible over '{edge}' — an unbounded source. Narrow to a bounded relationship first, then filter."
             ),
         ),
         Some(PushMode::Native) if !membership_on_fields(typing, filter) => typing.report(
