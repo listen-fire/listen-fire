@@ -3590,7 +3590,7 @@ mod relaxed {
             state
         });
         let refused = refusal(&outcome);
-        assert!(refused.contains("MOV_CALL_ARG_TYPE (line 10)"), "the whole text check reads s afresh: {refused}");
+        assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 10)"), "the whole text check reads s afresh: {refused}");
         let Resumed { outcome, world, .. } = resumed(&source);
         went_on(&outcome);
         assert_eq!(titles(&world), vec!["a"]);
@@ -3603,6 +3603,21 @@ mod relaxed {
     /// next. `pick` takes exactly the stages the catalog has, so a frame whose
     /// `v` was saved as something else refuses the call: the checker has read
     /// the type of each frame, not one of them.
+    /// A typed variable is set, held across a park and written into an
+    /// option field after the resume: the declared type, not plain text, is
+    /// what the resume's check reads for it, and the run writes the choice.
+    #[test]
+    fn a_typed_variable_held_across_a_park_is_written_into_an_option_field() {
+        let functions = "type S = <\"a\" | \"b\">\n";
+        let body = "  s: <S> = monster.Name == \"Dragon\" ? \"a\" : \"b\"\n  t: <game-[:Note]->.Stage> = s\n  await sleep(1h)\n  write game-[:notes]-> { Title: \"typed\", Stage: s }\n  write game-[:notes]-> { Title: \"borrowed\", Stage: t }\n";
+        let source = movement_with(functions, body);
+        let (state, mut world, mut parks) = park_under(&source, &[], OLD);
+        assert_eq!(titles(&world), Vec::<&str>::new());
+        let outcome = resume_under(&source, &[], OLD, (&state, &mut world, &mut parks), false);
+        assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        assert_eq!(titles(&world), vec!["typed", "borrowed"]);
+    }
+
     #[test]
     fn a_declaration_held_twice_with_different_types_is_checked_against_both() {
         let functions = "type S = <\"b\" | \"c\">\nfunction pick(x: <S>) {\n  return x\n}\nfunction f(mo: <game-[:Monster]->>, n: <number>): <text> {\n  v = mo.Stage\n  if (n > 0) {\n    r = f(mo, n - 1)\n  }\n  await sleep(1h)\n  return pick(v)\n}\n";
@@ -3625,7 +3640,7 @@ mod relaxed {
         went_on(&resume_under(&source, &[], NEW, (&state, &mut world, &mut parks), false));
         for (frame, path) in [("outer", outer), ("inner", inner)] {
             let refused = refusal(&edited(path));
-            assert!(refused.contains("MOV_CALL_ARG_TYPE (line 13)"), "the {frame} frame's v was saved as a or b: {refused}");
+            assert!(refused.contains("MOV_ENUM_UNKNOWN_VALUE (line 13)"), "the {frame} frame's v was saved as a or b: {refused}");
         }
     }
 
