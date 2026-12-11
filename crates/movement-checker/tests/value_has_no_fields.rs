@@ -103,7 +103,7 @@ fn the_refusal_says_what_the_value_is_and_where_the_field_is() {
         told("d: <datetime[]>", "  y = d.foo"),
         [(
             "MOV_VALUE_HAS_NO_FIELDS".to_string(),
-            "'d' is a list of date and times, and a date and time has no fields — 'foo' is not something its members hold. Use the members themselves ('d'), or read 'foo' off the records the date and times came from".to_string()
+            "'d' is a list of dates and times, and a date and time has no fields — 'foo' is not something its members hold. Use the members themselves ('d'), or read 'foo' off the records the dates and times came from".to_string()
         )]
     );
     assert_eq!(
