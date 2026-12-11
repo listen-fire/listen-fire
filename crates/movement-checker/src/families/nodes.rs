@@ -433,11 +433,6 @@ impl Checker<'_> {
             ));
         }
         let Some(schema) = self.graph_schema(id) else { return Ok(None) };
-        // An edge's name is an address: it lands on its collection's records.
-        let root = match schema.collections.get(root) {
-            Some(collection) if !schema.positions.contains_key(root) && !schema.writable_roots.contains_key(root) => collection.target.as_str(),
-            _ => root,
-        };
         let readable = schema.positions.get(root).map(|p| &p.properties);
         let writable = schema.writable_roots.get(root).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(root))).map(|r| &r.fields);
         if readable.is_none() && writable.is_none() {

@@ -1565,7 +1565,7 @@ struct FieldFit<'h> {
     /// program writes it). The write types it as data, so no list is refused
     /// by the type: it is refused here.
     one_record: Option<&'h str>,
-    /// The field's address (`c-[:Companies]->.Stage`): its type borrowed by path.
+    /// The field's address (`c-[:Company]->.Stage`): its type borrowed by path.
     path: Option<&'h str>,
 }
 
@@ -1869,12 +1869,12 @@ fn static_string_literal_of(slot: &movement_parser::ast::ExprSlot) -> Option<Str
 }
 
 /// A literal's text form: what a text-like field (an enum among them) takes it
-/// as. A string is itself; a number or boolean is the text it prints as.
+/// as. A string is itself; a number is the text it prints as. A boolean is no
+/// choice (MOV_WRITE_FIELD_TYPE says so).
 fn static_literal_text_of(slot: &movement_parser::ast::ExprSlot) -> Option<String> {
     match expression_of_slot(slot).ok()? {
         Expression::Static { value: StaticValue::String(value) } => Some(value),
         Expression::Static { value: StaticValue::Number(n) } => Some(movement_parser::util::js::number_to_string(n.0)),
-        Expression::Static { value: StaticValue::Bool(b) } => Some(b.to_string()),
         _ => None,
     }
 }

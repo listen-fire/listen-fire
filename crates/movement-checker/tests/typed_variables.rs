@@ -49,9 +49,11 @@ fn a_typed_list_of_choices_is_written_into_a_list_of_options() {
 
 #[test]
 fn a_field_s_type_is_borrowed_by_path() {
-    assert_eq!(codes("  s: <c-[:Companies]->.Stage> = flag ? \"Seed\" : \"Series A\"\n  write c-[:Companies]-> { Stage: s }"), CLEAN);
-    assert_eq!(codes("  s: <c-[:Company]->.Stage> = \"Seed\"\n  write c-[:Companies]-> { Stage: s }"), CLEAN);
-    assert_eq!(codes("  s: <c-[:Companies]->.Nope> = \"Seed\""), ["MOV_BORROW_UNKNOWN_FIELD"]);
+    assert_eq!(codes("  s: <c-[:Company]->.Stage> = flag ? \"Seed\" : \"Series A\"\n  write c-[:Companies]-> { Stage: s }"), CLEAN);
+    // One spelling: the record's name, as an extraction field borrows it.
+    let collection = inside("  s: <c-[:Companies]->.Stage> = \"Seed\"");
+    assert_eq!(collection, [("MOV_BORROW_UNKNOWN_ROOT".to_string(), "'c' has no 'Companies' to borrow from — it has: Company".to_string())]);
+    assert_eq!(codes("  s: <c-[:Company]->.Nope> = \"Seed\""), ["MOV_BORROW_UNKNOWN_FIELD"]);
 }
 
 #[test]
@@ -122,7 +124,7 @@ fn an_unannotated_name_holding_choices_stays_refused() {
 /// The remedies the messages name check clean.
 #[test]
 fn the_remedy_checks_clean() {
-    assert_eq!(codes("  s: <c-[:Companies]->.Stage> = flag ? \"Seed\" : \"Series A\"\n  write c-[:Companies]-> { Stage: s }"), CLEAN);
+    assert_eq!(codes("  s: <c-[:Company]->.Stage> = flag ? \"Seed\" : \"Series A\"\n  write c-[:Companies]-> { Stage: s }"), CLEAN);
 }
 
 #[test]
@@ -170,11 +172,11 @@ fn the_old_record_s_option_with_a_written_default_fits_the_field() {
 /// `??` falls back from is present where it is taken.
 #[test]
 fn the_old_record_s_option_with_a_written_default_in_a_typed_variable() {
-    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Companies]->.Stage> = company-[:@old]->?.Stage ?? \"Seed\"")), CLEAN);
-    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Companies]->.Stage> = o?.Stage ?? \"Seed\""), CLEAN);
+    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Company]->.Stage> = company-[:@old]->?.Stage ?? \"Seed\"")), CLEAN);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Company]->.Stage> = o?.Stage ?? \"Seed\""), CLEAN);
     assert_eq!(
-        codes(&format!("{WRITTEN}  was = company-[:@old]->\n  s: <c-[:Companies]->.Stage> = was == null ? \"Seed\" : was.Stage\n  write c-[:Companies]-> {{ Stage: s }}")),
+        codes(&format!("{WRITTEN}  was = company-[:@old]->\n  s: <c-[:Company]->.Stage> = was == null ? \"Seed\" : was.Stage\n  write c-[:Companies]-> {{ Stage: s }}")),
         CLEAN
     );
-    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Companies]->.Stage> = company-[:@old]->?.Stage")), ["MOV_BINDING_TYPE"]);
+    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Company]->.Stage> = company-[:@old]->?.Stage")), ["MOV_BINDING_TYPE"]);
 }

@@ -65,14 +65,14 @@ fn a_written_number_that_is_no_choice_is_named_everywhere() {
 fn a_written_number_whose_text_is_a_choice_fits() {
     assert_eq!(codes("  write c-[:Companies]-> { Rating: 3 }"), CLEAN);
     assert_eq!(codes("  write c-[:Companies]-> { Rating: flag ? 1 : 2 }"), CLEAN);
-    assert_eq!(codes("  r: <c-[:Companies]->.Rating> = 3\n  write c-[:Companies]-> { Rating: r }"), CLEAN);
+    assert_eq!(codes("  r: <c-[:Company]->.Rating> = 3\n  write c-[:Companies]-> { Rating: r }"), CLEAN);
 }
 
 /// I1: an option with fewer choices, the same choices in another order, and
 /// a choice the declared type lacks, judged alike in all four places.
 #[test]
 fn an_option_is_judged_by_its_choices_in_every_place() {
-    assert_eq!(codes("  s: <c-[:Companies]->.Stage> = d.Stage"), CLEAN);
+    assert_eq!(codes("  s: <c-[:Company]->.Stage> = d.Stage"), CLEAN);
     assert_eq!(codes("  s: <S> = d.Stage"), CLEAN);
     assert_eq!(found(&format!("type S2 = <\"Series A\" | \"Seed\">\nfunction m({PARAMS}) {{\n  s: <S2> = co.Stage\n}}\n")), []);
     assert_eq!(found(&format!("type Wide = <\"Seed\" | \"Series A\" | \"Exit\">\nfunction m({PARAMS}) {{\n  a: <S> = \"Seed\"\n  b: <Wide> = a\n}}\n")), []);
@@ -92,7 +92,7 @@ fn an_option_is_judged_by_its_choices_in_every_place() {
 /// choice in a typed variable as in the field.
 #[test]
 fn a_fallback_behind_an_optional_read_fits_a_typed_variable() {
-    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Companies]->.Stage> = o?.Stage ?? \"Seed\""), CLEAN);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Company]->.Stage> = o?.Stage ?? \"Seed\""), CLEAN);
     assert_eq!(codes("  o = only(c-[:Companies]->)\n  f(o?.Stage ?? \"Seed\")"), CLEAN);
     assert_eq!(returned("S", "only(c-[:Companies]->)?.Stage ?? \"Seed\""), CLEAN);
     assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <S> = o?.Stage ?? \"Bogus\""), ["MOV_ENUM_UNKNOWN_VALUE"]);
@@ -180,6 +180,7 @@ fn an_option_that_may_hold_more_is_plain_text_into_fixed_choices() {
 #[test]
 fn a_boolean_or_a_date_is_no_choice() {
     assert_eq!(codes("  write c-[:Companies]-> { Stage: flag }"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: true }"), ["MOV_WRITE_FIELD_TYPE"]);
     assert_eq!(codes("  write c-[:Companies]-> { Stage: co.Founded }"), ["MOV_WRITE_FIELD_TYPE"]);
     assert_eq!(codes("  write c-[:Companies]-> { Stage: n }"), ["MOV_WRITE_FIELD_TYPE"]);
     assert_eq!(codes("  s: <S> = flag"), ["MOV_BINDING_TYPE"]);
