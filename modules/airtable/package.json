@@ -1,7 +1,7 @@
 {
   "name": "@listen-fire/airtable",
   "license": "Apache-2.0",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Airtable (bases, tables, records, attachments) as a module: read, written, and MAC-signed webhooks that pull their payloads. Loaded in process by the platform, run by listen-fire as the WebAssembly component it ships (dist/airtable.wasm, which an embedder's Node loads too), and served by serve-module for a project that names it as a module.",
   "engines": {
     "node": ">=24.20.0 <25"

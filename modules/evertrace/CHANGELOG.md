@@ -1,5 +1,28 @@
 # @listen-fire/evertrace
 
+## 0.14.1
+
+### Patch Changes
+
+- f03e5cb: A walk with a WHERE and a `LIMIT` stops at the limit only when Evertrace applied every test of the WHERE exactly (a `Score` lower bound from 1 to 10, or `Saved Search ==` on its own). A test Evertrace matches loosely (`Name ==` is a partial match, a date is sent as a whole day) now returns every loose match, and the engine keeps the first that pass. Before, `LIMIT 5` with such a test could answer fewer than five records while more matched.
+- 8f838b7: `"YC Alumni" IN s.Tags` (a literal tested against a list field) is sent to Evertrace as the same filter `s.Tags == "YC Alumni"` sent, instead of fetching every signal and filtering them in the engine.
+  
+  A list entry whose signal or list Evertrace no longer has answers none along `Signal` or `List`, so the run fails with the engine's message naming the edge, which declares exactly one. Before, the 404 failed the run as a connection error that hid the cause. Any other failure still fails the run as before.
+- a77b0ab: An edge that always holds one record says so (`neverEmpty: true` beside `cardinality: 'one'`): GitHub's repository of a notification, pull request or issue, Evertrace's signal and list of a list entry, Gmail's message of a labeling and Stripe's subject of a change event. A program reads each with the plain `.Field`, and `listen-fire` 0.17 fails the run if the module ever answers none.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.14.0
 
 ### Minor Changes

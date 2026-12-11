@@ -1,5 +1,36 @@
 # @listen-fire/airtable
 
+## 0.15.0
+
+### Minor Changes
+
+- ab76c34: Airtable ships as a WebAssembly component too: the package carries `dist/airtable.wasm` and declares it, with the one host it reaches, in its `lf` block (`component`, `reaches: ["api.airtable.com"]`). `listen-fire connect` installs it as that component, and an embedder's Node loads the same file. It needs this release of `@listen-fire/module-kit`, whose `adapter_protocol` it imports. Accepts Node 24.
+
+### Patch Changes
+
+- d27b247: A list field made after the module last read a table's fields (a new multiple select, link or attachment field) arrives as an empty list, not absent, on a row that holds any cell the kept fields cannot name, on a row of a table they lack, and on a delivery whose cells name a field they lack: the module reads the base's tables again first. A program checked in 0.17 cannot test a list field for absence, so it relied on this. A new list field that is empty on every row answered leaves no trace, and stays absent until the kept fields are read again (at most ten minutes later; a minute for a delivery).
+- b31f04c: When Airtable answers a create, an update or a delete with a server error, the run says the write may have been applied, and `listen-fire runs rerun` refuses it unless you add `--force`. Run as a WebAssembly component, the run used to fail with `not an object` and did not say whether the record was made; run from Node it already said so. Airtable has no way to make a repeated write safe, so the write is not sent again. A write Airtable turned down (a 4xx such as 422), or one the host refused to send, now says it was not applied, so a rerun is allowed. A write Airtable took but whose answer could not be read says it may have been applied. The fault was in module-kit's shared retry helper: when it read a failed answer in a module built as a WebAssembly component, it failed with a type error. Every module built that way that uses the helper now says the true outcome too.
+- e228da3: **Behaviour changed (patch, by the owner's decision):** `retryingFetch` no longer sends a write again after a server error or a lost connection by default. This holds for every write: creates, updates and deletes. It resends a write only when the vendor answered "slow down" (429), when the connection was never made, or when the request carries the module's declared repeat header. Otherwise it stops with `WriteMayHaveAppliedError`, which keeps the vendor's answer in its message and its status as a field. A passing 503 on a write used to be sent again; it now fails the run, saying the write may have been applied. Why: resending a write after a server error could apply it twice. A module that passes its own `mayRetry` is unchanged.
+  
+  A write whose retries are spent says "not applied" only if no attempt could have reached the vendor.
+  
+  - GitHub: the same resend decisions as before. The error's code and text change.
+  - Attio: a server error or a lost connection stops a write at once. Queries sent as POST are still sent again. A create or update that fails after its first request was applied says the write may have been applied.
+  - Airtable: as Attio. Its write errors name Airtable again.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.14.0
 
 ### Minor Changes

@@ -1,5 +1,29 @@
 # @listen-fire/module-kit
 
+## 0.16.0
+
+### Minor Changes
+
+- dd1d98e: `loadComponentBytes` loads a WebAssembly component from its bytes, so a host that checked the bytes runs those same bytes. `loadComponentModule` is unchanged.
+- 9293add: The published module kit can build a module's WebAssembly component: it ships the command `lf-build-component` and the component's world. The build needs `esbuild` and `componentize-qjs`, which are optional peers of the kit. A module's author adds both to the module's own `devDependencies`. A host that only runs modules installs nothing new. When a tool is missing, the command names it and prints the command that adds it.
+- ab76c34: A module may be built as a WebAssembly component and loaded in process. `component/build.mjs` builds it (a module's `build:component`); `componentAdapter` (`component_entry`) is the component's entry, and `installComponentGlobals` (`component/install`) lends it `fetch`, timers and text coding. `loadComponentModule` (`component_host`) loads one in Node as an ordinary adapter module, on Node 24.20 or later, with the new optional peers `@bytecodealliance/jco-transpile@0.25.0` and `@bytecodealliance/preview3-shim@0.15.0` (refused with the install command when missing). Its requests go out through the embedder's `ctx.fetch`, which must honour `redirect: 'manual'`, and reach only the hosts its package declares (`lf.reaches`) and its users gave; a file URL it hands the host obeys them too, and a credential update that carries a field the host reads as its user's configuration (`baseUrl`, `client_id`, `client_secret`) is refused. Every file it is sent, in any call, names its owner type and handle, never this side's credential. A served module and a component answer through one dispatcher (`answer_envelope`, `adapter_protocol`). New dependency: `core-js`. Accepts Node 24.
+
+### Patch Changes
+
+- b31f04c: When Airtable answers a create, an update or a delete with a server error, the run says the write may have been applied, and `listen-fire runs rerun` refuses it unless you add `--force`. Run as a WebAssembly component, the run used to fail with `not an object` and did not say whether the record was made; run from Node it already said so. Airtable has no way to make a repeated write safe, so the write is not sent again. A write Airtable turned down (a 4xx such as 422), or one the host refused to send, now says it was not applied, so a rerun is allowed. A write Airtable took but whose answer could not be read says it may have been applied. The fault was in module-kit's shared retry helper: when it read a failed answer in a module built as a WebAssembly component, it failed with a type error. Every module built that way that uses the helper now says the true outcome too.
+- 2e401e5: A module's bundle no longer carries the path of the folder the build was started from, so the folders of the machine that built it no longer end up inside the published component. Two builds of a whole component are still not the same file.
+- 626f59e: A served module (`serve-module`, `createModuleProtocolHandler`, `createAdapterProtocolHandler`) keeps the module test kit's call label, the request header `x-listen-fire-kit-call`, for the length of the call, and puts it on every request the call sends: through `ctx.fetch` and through the global `fetch`. The kit uses it to judge a write sent twice by the call that sent it. Only `listen-fire modules test` sends the label. A server that never receives one runs as before: the global `fetch` is wrapped only when the first labelled call arrives.
+- e228da3: **Behaviour changed (patch, by the owner's decision):** `retryingFetch` no longer sends a write again after a server error or a lost connection by default. This holds for every write: creates, updates and deletes. It resends a write only when the vendor answered "slow down" (429), when the connection was never made, or when the request carries the module's declared repeat header. Otherwise it stops with `WriteMayHaveAppliedError`, which keeps the vendor's answer in its message and its status as a field. A passing 503 on a write used to be sent again; it now fails the run, saying the write may have been applied. Why: resending a write after a server error could apply it twice. A module that passes its own `mayRetry` is unchanged.
+  
+  A write whose retries are spent says "not applied" only if no attempt could have reached the vendor.
+  
+  - GitHub: the same resend decisions as before. The error's code and text change.
+  - Attio: a server error or a lost connection stops a write at once. Queries sent as POST are still sent again. A create or update that fails after its first request was applied says the write may have been applied.
+  - Airtable: as Attio. Its write errors name Airtable again.
+- b1784b5: `module-kit` exports `WriteNotAppliedError` (the vendor refused the write, or it never reached the vendor: sending it again is safe) and `WriteMayHaveAppliedError` (the write may have been applied: sending it again may apply it twice). A served module answers them as `write_not_applied` and `write_may_have_applied` (not retryable), and a write error under a module's own wrapping error keeps its code. So does a write error, or a credential refusal, thrown by another copy of module-kit: it is known by its name. `engine-contracts` holds the two codes.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+
 ## 0.15.0
 
 ### Minor Changes

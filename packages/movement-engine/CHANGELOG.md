@@ -1,5 +1,37 @@
 # @listen-fire/engine
 
+## 0.17.0
+
+### Minor Changes
+
+- ab76c34: The engine's logger reads no `process` where there is none: a module built as a WebAssembly component loads it, and its host takes the lines. The core needs Node 24.20 or later (`>=24.20.0 <25`), a break this release makes, with the new key (the CHANGELOG): the toolchain and its tests run on Node 24 only. This release carries `@listen-fire/module-runtime`'s patch (`Queue` without Node's `EventEmitter`).
+- 698af9b: The `fire` statement, and `fire` as a reserved word (a binding, parameter, alias, import or function called `fire` is refused, which a 0.16 program may have): `fire Name(arguments)` starts a new run of a top level function on the text the project holds now, and the firing run carries on. Four checker codes (`MOV_FIRE_NOT_FUNCTION`, `MOV_FIRE_NOT_TOP_LEVEL`, `MOV_FIRE_CLOSURE_ARG`, `MOV_FIRE_OUTSIDE_FUNCTION`) and four engine failure codes (`MOVENG_FIRE_CAP`, `MOVENG_FIRE_MISSING`, `MOVENG_FIRE_MISFIT`, `MOVENG_FIRE_UNSERVED`). The host families gain the optional `runs` family with the method `fire`, a run's input gains `args`, and the run trace gains the kind `fired` and moves to version 2. The committed wasm artifact carries the change.
+- 159338b: The host's plain model entry is removed. `ai(…)` was its only caller, and 0.17 refuses `ai(…)`, so nothing could reach it. A host deletes `llm.client` from `EngineHost['llm']`, and `pricedModels({ client, extractCall })` is `pricedModels({ extractCall })`; `HOST_FAMILIES` no longer lists `llm.client`, and `ModelClient`, `LlmClient`, `LlmCallInput` and `HostLlmClient` are gone. `@listen-fire/anthropic` drops `makeAnthropicLlmClient` and keeps `makeAnthropicExtractCallClient`. A host that still passes `client` gets a TypeScript error. The committed wasm artifact carries the engine side.
+- a77b0ab: 0.17.0, a new compatibility key: every built in function is named for the type it works on (`Number.sum`, `Date.earliest`, `Number.toText`, and the old names refused with their rewrites), `ai(…)` is removed, an edge says how many records it holds (the engine fails a run where a module answers otherwise), a read over many is a list for none and for one record, a list is refused where one value is taken and in text and as a condition or a fallback, a call after a dot is refused, a name called `fire` or by another statement word is refused, `CONTAINS` is retired for `List.includes` and `Text.includes`, and so is every `IN` inside a walk's brackets but a field of the record against a list, a list field the catalog does not mark possibly absent reads as `[]`, `x?.F` through a record that may be absent may itself be absent, `listen-fire upgrade` writes unasked only the rewrites that mean exactly the same, `first` and `last` over a walk in no order are refused, `...` of one value is refused, and the `fire` statement is added. A pin of `0.16.x` is refused by name ("validate it under 0.17.0 and upgrade it"). The catalog gains the optional `holds` on an edge and `fieldFunctions` on a writable root, and a module's reference gains `neverEmpty`. The wasm artifacts are rebuilt. The guide is `docs/language/migrating-to-0.17.md`.
+
+### Patch Changes
+
+- 2b7c369: `PROTOCOL_MINOR` is 11, adapter protocol 2.11, which names the two kinds of failed write. `listen-fire` records which kind a failed write was; the Node engine reads either code as a failed write. A host refusing a newer module now says it speaks 2.0–2.11.
+- 86e7759: `engine-contracts` holds a file's spelling on a module's wire: `DOCUMENT_STORE_OWNER`, `wireFileSource` and `wireFileRef` (the owner type and handle, never this side's credential or construction args). The engine's served-module client and module-kit's component host both use it.
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [2b7c369]
+- Updated dependencies [ab76c34]
+- Updated dependencies [698af9b]
+- Updated dependencies [b37f754]
+- Updated dependencies [a0f348a]
+- Updated dependencies [b1784b5]
+- Updated dependencies [980fdcd]
+- Updated dependencies [159338b]
+- Updated dependencies [5afce5c]
+- Updated dependencies [96e94a2]
+- Updated dependencies [4f2cd79]
+- Updated dependencies [a77b0ab]
+- Updated dependencies [2594aab]
+- Updated dependencies [86e7759]
+- Updated dependencies [72e3623]
+  - @listen-fire/engine-contracts@0.17.0
+  - @listen-fire/movement-lang@0.17.0
+
 ## 0.16.5
 
 ### Patch Changes

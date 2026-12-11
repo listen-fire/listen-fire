@@ -1,5 +1,28 @@
 # @listen-fire/stripe
 
+## 0.14.1
+
+### Patch Changes
+
+- a77b0ab: An edge that always holds one record says so (`neverEmpty: true` beside `cardinality: 'one'`): GitHub's repository of a notification, pull request or issue, Evertrace's signal and list of a list entry, Gmail's message of a labeling and Stripe's subject of a change event. A program reads each with the plain `.Field`, and `listen-fire` 0.17 fails the run if the module ever answers none.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- d10eb01: A Stripe delivery whose object is not the kind its event type is about (an `invoice.paid` carrying a customer) runs nothing. Before, it ran a change that held no object, though the change's edge to its object promises exactly one.
+  
+  A signed delivery the module cannot use (that one, a typed event with no `data.object`, or a body that is JSON but no event the module reads, such as a thin event) is answered 200 with the reason as `ignored`, and `listen-fire serve` logs why. Only a body that is not JSON is answered 400 (`not_json`, where it was `not_a_stripe_event`). Stripe retries a delivery answered 400 for days.
+- 6d1d7f4: An invoice's `Charges` cut to a `LIMIT` only when the walk carries no `WHERE`. No answer changes today: the engine never sends this edge a `LIMIT` beside a `WHERE`, since Stripe filters it in the module. Before, a `LIMIT` that did arrive with a `WHERE` would have cut to the newest attempts before the engine's test.
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.14.0
 
 ### Minor Changes

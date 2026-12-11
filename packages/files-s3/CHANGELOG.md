@@ -1,5 +1,11 @@
 # @listen-fire/files-s3
 
+## 0.12.9
+
+### Patch Changes
+
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+
 ## 0.12.8
 
 ### Patch Changes

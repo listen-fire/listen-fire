@@ -1,5 +1,28 @@
 # @listen-fire/granola
 
+## 0.14.1
+
+### Patch Changes
+
+- f03e5cb: A walk with a WHERE and a `LIMIT` no longer stops at the limit before the engine has tested the records. Granola applies no test of a walk's WHERE itself, so it now takes the `LIMIT` only when the walk has no WHERE; with one it returns every note and the engine keeps the first that pass. Before, `LIMIT 5` with a WHERE could answer fewer than five notes while more matched.
+  
+  A walk with a `LIMIT` also skipped empty notes after cutting to the limit, so it could answer fewer than asked. It now skips them first.
+- f66f8bd: The catalog describes `Folders` with `List.includes(n.Folders, "deals")`, where it named the retired `CONTAINS`.
+- e2c532a: The catalog's description of `Meetings` says that a walk with a `WHERE` reads every note since its date bound and the engine filters them, so a `LIMIT` does not shorten that read.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.14.0
 
 ### Minor Changes

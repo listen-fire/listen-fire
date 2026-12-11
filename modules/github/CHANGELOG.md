@@ -1,5 +1,31 @@
 # @listen-fire/github
 
+## 0.14.1
+
+### Patch Changes
+
+- e228da3: **Behaviour changed (patch, by the owner's decision):** `retryingFetch` no longer sends a write again after a server error or a lost connection by default. This holds for every write: creates, updates and deletes. It resends a write only when the vendor answered "slow down" (429), when the connection was never made, or when the request carries the module's declared repeat header. Otherwise it stops with `WriteMayHaveAppliedError`, which keeps the vendor's answer in its message and its status as a field. A passing 503 on a write used to be sent again; it now fails the run, saying the write may have been applied. Why: resending a write after a server error could apply it twice. A module that passes its own `mayRetry` is unchanged.
+  
+  A write whose retries are spent says "not applied" only if no attempt could have reached the vendor.
+  
+  - GitHub: the same resend decisions as before. The error's code and text change.
+  - Attio: a server error or a lost connection stops a write at once. Queries sent as POST are still sent again. A create or update that fails after its first request was applied says the write may have been applied.
+  - Airtable: as Attio. Its write errors name Airtable again.
+- a77b0ab: An edge that always holds one record says so (`neverEmpty: true` beside `cardinality: 'one'`): GitHub's repository of a notification, pull request or issue, Evertrace's signal and list of a list entry, Gmail's message of a labeling and Stripe's subject of a change event. A program reads each with the plain `.Field`, and `listen-fire` 0.17 fails the run if the module ever answers none.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.14.0
 
 ### Minor Changes

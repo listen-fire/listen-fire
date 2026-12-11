@@ -1,7 +1,7 @@
 {
   "name": "@listen-fire/gmail",
   "license": "Apache-2.0",
-  "version": "0.13.3",
+  "version": "0.14.0",
   "description": "Gmail (one mailbox: its search, messages, attachments as files, sends and replies, and a poll for arriving mail) as a module. Loaded in process by the platform, served by serve-module everywhere else.",
   "engines": {
     "node": ">=24.20.0 <25"

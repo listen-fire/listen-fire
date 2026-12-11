@@ -1,5 +1,14 @@
 # @listen-fire/module-runtime
 
+## 0.12.9
+
+### Patch Changes
+
+- 64622d5: `secrets/oauth2` exports `CLIENT_ID_FIELD` and `CLIENT_SECRET_FIELD`, the credential fields `clientFromFields` reads the app from, so a host can name them.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- ab76c34: `Queue` keeps its events (`enqueue`, `complete`, `error`, `empty`) through an emitter of its own rather than Node's `EventEmitter`, so a module built as a WebAssembly component can use it. An `error` with no listener is no longer thrown. Accepts Node 24.
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+
 ## 0.12.8
 
 ### Patch Changes

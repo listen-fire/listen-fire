@@ -1,5 +1,15 @@
 # @listen-fire/authoring-mcp
 
+## 0.14.2
+
+### Patch Changes
+
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- Updated dependencies [698af9b]
+- Updated dependencies [ab76c34]
+- Updated dependencies [a77b0ab]
+  - @listen-fire/handbook@0.17.0
+
 ## 0.14.1
 
 ### Patch Changes

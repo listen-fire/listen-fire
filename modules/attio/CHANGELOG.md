@@ -1,5 +1,33 @@
 # @listen-fire/attio
 
+## 0.14.1
+
+### Patch Changes
+
+- 09774c4: A record reference attribute that holds one record (a person's company) answers the entries that are active now and skips any Attio marks as no longer holding, so a run is not failed over a value Attio has replaced. If two entries are active on an attribute Attio calls single valued, both are answered and the run fails by name. `"Lead" IN c.Categories` on a multiselect attribute is now pushed to Attio as the same filter `c.Categories == "Lead"` sent, instead of fetching every record and filtering them in the engine. `List.includes(c.Categories, "Lead")` (and the same on `Domains` or an email address list) is pushed as that same filter, and every multi valued attribute of a kind Attio compares with `$eq` (text, email address, domain, phone number, number, select and status) now declares `contains` among its filter abilities; a multi valued date, checkbox, location or similar attribute declares none, and a record reference is an edge, not a field, so it declares none either.
+  
+  An entry whose `active_until` is still to come (Attio lets a value be scheduled to end) is active until then, so a single valued reference answers it. An OR of memberships or equalities that Attio can answer (`List.includes(c.Categories, "Lead") OR List.includes(c.Categories, "Customer")`) is pushed as Attio's `$or`; an OR with any branch Attio cannot answer, and `NOT` around a membership, stay with the engine.
+- e228da3: **Behaviour changed (patch, by the owner's decision):** `retryingFetch` no longer sends a write again after a server error or a lost connection by default. This holds for every write: creates, updates and deletes. It resends a write only when the vendor answered "slow down" (429), when the connection was never made, or when the request carries the module's declared repeat header. Otherwise it stops with `WriteMayHaveAppliedError`, which keeps the vendor's answer in its message and its status as a field. A passing 503 on a write used to be sent again; it now fails the run, saying the write may have been applied. Why: resending a write after a server error could apply it twice. A module that passes its own `mayRetry` is unchanged.
+  
+  A write whose retries are spent says "not applied" only if no attempt could have reached the vendor.
+  
+  - GitHub: the same resend decisions as before. The error's code and text change.
+  - Attio: a server error or a lost connection stops a write at once. Queries sent as POST are still sent again. A create or update that fails after its first request was applied says the write may have been applied.
+  - Airtable: as Attio. Its write errors name Airtable again.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.14.0
 
 ### Minor Changes

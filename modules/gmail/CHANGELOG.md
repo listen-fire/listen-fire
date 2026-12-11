@@ -1,5 +1,37 @@
 # @listen-fire/gmail
 
+## 0.14.0
+
+### Minor Changes
+
+- ad753ed: A message has three read only fields that hold addresses alone, in lower case: `From Address` (text), `To Addresses` and `Cc Addresses` (lists of text). They exist because `To`, `Cc` and `From` hold each header entry as written, so `List.includes(m.To, "rita@acme.com")` misses a recipient written `"Rita" <rita@acme.com>`. Write ``m.`From Address` == "rita@acme.com"`` or ``List.includes(m.`To Addresses`, "rita@acme.com")`` with the address in lower case.
+  
+  In a walk they reach Gmail as `from:`, `to:` and `cc:` searches. Those searches find more than the test keeps (`to:` also finds a message with the address on another recipient header), so a walk with one of them and a `LIMIT` reads up to 100 messages and the engine keeps the first ones that pass. A listen filtered by an address polls as any other listen does, and fires only for a message whose address matches.
+
+### Patch Changes
+
+- d7e16ca: A walk of a message's attachments with a `WHERE` and a `LIMIT` no longer cuts to the limit before the test. `m-[a:Attachments WHERE a.Name == "b.pdf" LIMIT 1]->` now finds `b.pdf` when `a.pdf` comes first.
+- 939004e: `"INBOX" IN m.Labels` (a literal tested against a list field) is sent to Gmail as the same search `m.Labels == "INBOX"` sent, instead of reading the whole mailbox and filtering in the engine.
+  
+  The catalog names `List.includes(m.Labels, "INBOX")` where it named the retired `CONTAINS`.
+  
+  `To` and `Cc` reach Gmail as a `to:` or `cc:` search only for membership (`List.includes(m.To, "rita@acme.com")`, or an older core's `"rita@acme.com" IN m.To`), and a recipient written with its name (`"Rita" <rita@acme.com>`) is searched by its address. `==`, a field `IN` a list, and a value with no address are left to the engine. Before, every op sent the same term, and a recipient with its name became a search Gmail could not read, which could leave out mail the WHERE holds of. Both fields now declare only `contains`.
+- cf351e0: A walk that orders a text field (`m.Subject > "M"`, and `>=`, `<`, `<=` on `Subject`, `From` and `Labels`) no longer sends Gmail a word search for it. The search for the word M missed every subject after M that does not hold the word; the engine now applies the test to every message the rest of the WHERE finds.
+- a77b0ab: An edge that always holds one record says so (`neverEmpty: true` beside `cardinality: 'one'`): GitHub's repository of a notification, pull request or issue, Evertrace's signal and list of a list entry, Gmail's message of a labeling and Stripe's subject of a change event. A program reads each with the plain `.Field`, and `listen-fire` 0.17 fails the run if the module ever answers none.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.13.3
 
 ### Patch Changes

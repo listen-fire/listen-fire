@@ -1,5 +1,31 @@
 # @listen-fire/dealroom
 
+## 0.13.3
+
+### Patch Changes
+
+- f03e5cb: A walk with a WHERE and a `LIMIT` stops at the limit only when Dealroom applied every test of the WHERE exactly (stage, status, type, gender and round with `==` or `IN`, the flags, `Launch Year` bounds, and the company terms a walk of `Funding Rounds` stamps). A test Dealroom matches by its hierarchy or loosely (`Industries`, `Locations`) now returns every loose match, and the engine keeps the first that pass. Before, `LIMIT 5` with such a test could answer fewer than five records while more matched.
+  
+  The error for a read that passes 10,000 rows names the remedy that works: a WHERE in a form Dealroom applies (`==` or `IN` on `Growth Stage`).
+- 04cc46b: `"fintech" IN c.Industries` (a literal tested against a list field) is sent to Dealroom as the same search `c.Industries == "fintech"` sent, instead of fetching every company and filtering them in the engine.
+  
+  The catalog and the errors name `List.includes(c.Industries, "fintech")` where they named the retired `CONTAINS`.
+  
+  A walk of `Funding Rounds` written by an older core as `` "Europe" IN r.`Company Locations` `` (or the same on `Company Industries`, alone or in an OR) now stamps the terms Dealroom matched on each round, as `` List.includes(r.`Company Locations`, "Europe") `` does. Before, the engine's check of the WHERE dropped every round Dealroom matched by its hierarchy (a company in Berlin for "Europe").
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+- 72e3623: The package asks for zod 4.6.7, the version this repository already ran, where it asked for 4.1.12. An installed package no longer pulls in the older zod, and the types it ships (built against 4.6.7) type-check against the zod it installs.
+- Updated dependencies [b31f04c]
+- Updated dependencies [2e401e5]
+- Updated dependencies [dd1d98e]
+- Updated dependencies [9293add]
+- Updated dependencies [626f59e]
+- Updated dependencies [e228da3]
+- Updated dependencies [b1784b5]
+- Updated dependencies [ab76c34]
+- Updated dependencies [ab76c34]
+- Updated dependencies [72e3623]
+  - @listen-fire/module-kit@0.16.0
+
 ## 0.13.2
 
 ### Patch Changes

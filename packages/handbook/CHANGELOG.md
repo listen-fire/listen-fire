@@ -1,5 +1,16 @@
 # @listen-fire/handbook
 
+## 0.17.0
+
+### Minor Changes
+
+- a77b0ab: The chapters, the reference and the examples are written for 0.17: the standard library's new names, an edge's count (`?.` for an edge that holds one or none), membership with `List.includes`, `count(xs) == 0` for an empty list, no `ai(…)`, and a function a field offers called as that field's value. They check under a 0.17 core only, so the core peer floor is 0.17.0.
+
+### Patch Changes
+
+- 698af9b: A section on handing off to a new run with `fire` after a wait, a reference entry and a language search entry for it.
+- ab76c34: Needs Node 24.20 or later: `engines.node` is `>=24.20.0 <25` (it was `>=22.23.4 <23`). The toolchain and its tests run on Node 24 only (the core's CHANGELOG, under its next patch).
+
 ## 0.16.3
 
 ### Patch Changes
