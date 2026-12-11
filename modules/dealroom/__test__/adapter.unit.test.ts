@@ -341,12 +341,14 @@ describe('DealroomAdapter.describe', () => {
       expect(d?.references.filter((r) => r.listenable).map((r) => r.name)).toEqual(['Funding Rounds']);
       // Nothing on Dealroom is writable.
       expect(d?.references.filter((r) => r.writable)).toEqual([]);
-      // Every root collection pushes filter, order AND limit.
+      // Every root collection pushes filter, order AND limit; the three
+      // searches paged through the engine declare the order they page in.
       for (const collection of ['Companies', 'Investors', 'People', 'Funding Rounds']) {
         expect(d?.references.find((r) => r.name === collection)?.capability).toEqual({
           filter: 'native',
           order: 'native',
           supportsLimit: true,
+          ...(collection === 'Funding Rounds' ? {} : { naturalOrder: { field: 'Created At', direction: 'desc' } }),
         });
       }
     }
@@ -881,6 +883,104 @@ describe('DealroomAdapter.getRelated — root collections', () => {
     await expect(
       adapter.getRelated({ position: meta, fieldId: 'Companies', direction: 'outgoing' }),
     ).rejects.toThrow(/10000 results.*for Growth Stage, == or IN/);
+  });
+});
+
+describe('DealroomAdapter.iterateRelatedPage — a search paged through the engine', () => {
+  const meta = makeMetaPosition('dealroom');
+  const fintech = { position: meta, fieldId: 'Companies', direction: 'outgoing' as const, where: cmp(prop('Industries'), 'contains', value('fintech')), orderBy: { fieldId: 'Created At', direction: 'desc' as const } };
+
+  /** 2,000 companies, newest first: every seventh is in fintech itself, the
+   *  rest in a child industry Dealroom's search for fintech also answers. */
+  const corpus = Array.from({ length: 2_000 }, (_, i) =>
+    company({
+      id: 10_000 + i,
+      name: `Company ${i}`,
+      industries: [{ id: 1, name: i % 7 === 0 ? 'fintech' : 'payments' }],
+      created_utc: new Date(Date.UTC(2026, 0, 1) - i * 60_000).toISOString().replace('T', ' ').slice(0, 19),
+    }),
+  );
+  const searching = () =>
+    jest.fn(async (request: DealroomSearchRequest) => {
+      if ((request.offset ?? 0) > DEALROOM_MAX_OFFSET) throw new DealroomOffsetCapError('/companies');
+      const offset = request.offset ?? 0;
+      return { total: corpus.length, items: corpus.slice(offset, offset + (request.limit ?? 100)) };
+    });
+
+  /** What the engine keeps of a company the search answered: the program's
+   *  own test, `List.includes(c.Industries, "fintech")`, which drops a child
+   *  industry. */
+  const kept = async (adapter: DealroomAdapter, position: unknown) =>
+    ((await adapter.getFieldValue({ position, fieldId: 'Industries' } as never)) as string[]).includes('fintech');
+  const createdAt = async (adapter: DealroomAdapter, position: unknown) =>
+    String(await adapter.getFieldValue({ position, fieldId: 'Created At' } as never));
+  /** The engine's sort and cut over what it kept: Created At, newest first. */
+  const firstFive = async (adapter: DealroomAdapter, positions: unknown[]) => {
+    const keyed = await Promise.all(positions.map(async (position) => ({ position, at: await createdAt(adapter, position) })));
+    return keyed
+      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+      .slice(0, 5)
+      .map(({ position }) => positionRecordId(position as never));
+  };
+
+  it('answers the owner\'s example in one page, the same five companies reading everything answers', async () => {
+    const searchCompanies = searching();
+    const adapter = adapterWith(fakeClient({ searchCompanies }));
+    // The engine: a page at a time, each page's companies tested, stopping
+    // once five are kept (the LIMIT is withheld: Industries is matched loosely).
+    const paged: unknown[] = [];
+    let cursor: unknown;
+    do {
+      const page = await adapter.iterateRelatedPage(fintech, cursor);
+      for (const item of page.items) if (await kept(adapter, item.position)) paged.push(item.position);
+      cursor = page.nextCursor;
+    } while (cursor !== undefined && paged.length < 5);
+    expect(searchCompanies).toHaveBeenCalledTimes(1);
+    expect(searchCompanies.mock.calls[0][0]).toMatchObject({ sort: '-created_utc', limit: 100, offset: 0 });
+
+    const whole = adapterWith(fakeClient({ searchCompanies: searching() }));
+    const everything = await whole.getRelated(fintech);
+    const keptOfAll = [];
+    for (const item of everything) if (await kept(whole, item.position)) keptOfAll.push(item.position);
+    expect(everything).toHaveLength(2_000);
+    expect(await firstFive(adapter, paged)).toEqual(await firstFive(whole, keptOfAll));
+    expect(await firstFive(adapter, paged)).toEqual(['10000', '10007', '10014', '10021', '10028']);
+  });
+
+  it('pages newest first when the walk asks no order, and names the next row as the cursor', async () => {
+    const searchCompanies = searching();
+    const adapter = adapterWith(fakeClient({ searchCompanies }));
+    const first = await adapter.iterateRelatedPage({ position: meta, fieldId: 'Companies', direction: 'outgoing' });
+    expect(first.nextCursor).toBe(100);
+    const last = await adapter.iterateRelatedPage({ position: meta, fieldId: 'Companies', direction: 'outgoing' }, 1_900);
+    expect(last.nextCursor).toBeUndefined();
+    expect(searchCompanies.mock.calls.map((call) => [call[0].sort, call[0].offset])).toEqual([['-created_utc', 0], ['-created_utc', 1_900]]);
+  });
+
+  it('takes a LIMIT it applies exactly, and ends its pages there', async () => {
+    const searchCompanies = searching();
+    const adapter = adapterWith(fakeClient({ searchCompanies }));
+    const exact = { position: meta, fieldId: 'Companies', direction: 'outgoing' as const, where: cmp(prop('Growth Stage'), 'eq', value('seed')), orderBy: { fieldId: 'Created At', direction: 'desc' as const }, limit: 5 };
+    const page = await adapter.iterateRelatedPage(exact);
+    expect(page.items).toHaveLength(5);
+    expect(page.nextCursor).toBeUndefined();
+    expect(searchCompanies.mock.calls[0][0]).toMatchObject({ limit: 5, offset: 0 });
+  });
+
+  it('still fails with its own message past 10,000 rows', async () => {
+    const adapter = adapterWith(fakeClient({ searchCompanies: searching() }));
+    await expect(adapter.iterateRelatedPage(fintech, 10_100)).rejects.toThrow(/10000 results.*for Growth Stage, == or IN/);
+  });
+
+  it('answers every other walk whole, as one page', async () => {
+    const adapter = adapterWith(fakeClient());
+    const rounds = await adapter.iterateRelatedPage({ position: at('Company', '101', company()), fieldId: 'Funding Rounds', direction: 'outgoing' });
+    expect(rounds.items.map((r) => r.position.recordType)).toEqual(['Funding Round']);
+    expect(rounds.nextCursor).toBeUndefined();
+  });
+
+  it('refuses a cursor it did not mint', async () => {
+    await expect(adapterWith(fakeClient()).iterateRelatedPage(fintech, 'next')).rejects.toThrow(/unrecognised page cursor "next"/);
   });
 });
 

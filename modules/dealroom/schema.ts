@@ -104,6 +104,16 @@ const FUNDING_ROUNDS_DESCRIPTION =
 const ROOT_SEARCH = { filter: 'native', order: 'native', supportsLimit: true } as const;
 
 /**
+ * The order a search answers in when a walk asks for none: newest first. A
+ * walk of `Companies`, `Investors` or `People` is paged in it, so one the
+ * engine limits stops once it has enough. `Funding Rounds` declares none: it
+ * may be asked one term at a time, and the answers are joined.
+ */
+export const DEALROOM_NATURAL_ORDER = { field: 'Created At', direction: 'desc' } as const;
+
+const PAGED_SEARCH = { ...ROOT_SEARCH, naturalOrder: DEALROOM_NATURAL_ORDER } as const;
+
+/**
  * An edge BOUNDED by the record it leaves — one company's rounds, one
  * investor's funds, one person's affiliations. Dealroom's sub-resources take a
  * page and nothing else, so any WHERE (an `AI()` or `EXISTS()` judgement
@@ -207,7 +217,7 @@ export const DEALROOM_ROOT: SchemaTypeDescriptor = {
       direction: 'outgoing',
       name: DEALROOM_COMPANIES_COLLECTION,
       description: COMPANIES_DESCRIPTION,
-      capability: ROOT_SEARCH,
+      capability: PAGED_SEARCH,
     },
     {
       fieldId: DEALROOM_INVESTORS_COLLECTION,
@@ -216,7 +226,7 @@ export const DEALROOM_ROOT: SchemaTypeDescriptor = {
       direction: 'outgoing',
       name: DEALROOM_INVESTORS_COLLECTION,
       description: INVESTORS_DESCRIPTION,
-      capability: ROOT_SEARCH,
+      capability: PAGED_SEARCH,
     },
     {
       fieldId: DEALROOM_PEOPLE_COLLECTION,
@@ -225,7 +235,7 @@ export const DEALROOM_ROOT: SchemaTypeDescriptor = {
       direction: 'outgoing',
       name: DEALROOM_PEOPLE_COLLECTION,
       description: PEOPLE_DESCRIPTION,
-      capability: ROOT_SEARCH,
+      capability: PAGED_SEARCH,
     },
     {
       fieldId: DEALROOM_FUNDING_ROUNDS_COLLECTION,

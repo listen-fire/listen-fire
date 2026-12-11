@@ -12,6 +12,7 @@ import type {
   GetFieldValueInput,
   GetRelatedInput,
   ReadInput,
+  RelatedPage,
   RelatedResult,
 } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
@@ -57,6 +58,7 @@ import {
   teamRequestFromWhere,
 } from './filter';
 import {
+  DEALROOM_NATURAL_ORDER,
   DEALROOM_ROOT,
   DEALROOM_SEARCH_FIELDS,
   DEALROOM_DATABASE_DESCRIPTOR,
@@ -544,12 +546,9 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
   }
 
   /**
-   * Walk one of the searches. The hop's LIMIT rides along only when its ORDER BY
-   * did — a limit taken without the sort it came with answers a different
-   * question (`GetRelatedInput.limit`) — and only when the search answered the
-   * whole WHERE exactly: the first n of a looser search can hold fewer than n
-   * of the rows the engine keeps. Paging past 10,000 rows throws from the
-   * client rather than returning a prefix.
+   * Walk one of the searches to its end, a page at a time (`searchPage`).
+   * Paging past 10,000 rows throws from the client rather than returning a
+   * prefix.
    */
   private async searchAll<T>(
     typeId: string,
@@ -558,29 +557,75 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
     /** Terms keys asked in place of the WHERE's own. */
     must: DealroomMustFilters = {},
   ): Promise<T[]> {
+    const rows: T[] = [];
+    for (let offset: number | undefined = 0; offset !== undefined; ) {
+      const page: SearchPage<T> = await this.searchPage(typeId, input, fetchPage, { offset, must });
+      rows.push(...page.rows);
+      offset = page.nextOffset;
+    }
+    return rows;
+  }
+
+  /**
+   * One page of a search, from the row at `offset`, in the order the hop
+   * asked for, else in the collection's natural order (newest first). The
+   * hop's LIMIT rides along only when its ORDER BY did — a limit taken
+   * without the sort it came with answers a different question
+   * (`GetRelatedInput.limit`) — and only when the search answered the whole
+   * WHERE exactly: the first n of a looser search can hold fewer than n of
+   * the rows the engine keeps. `nextOffset` is where the next page starts,
+   * absent on the last.
+   */
+  private async searchPage<T>(
+    typeId: string,
+    input: GetRelatedInput,
+    fetchPage: (request: DealroomSearchRequest) => Promise<DealroomPage<T>>,
+    at: { offset: number; must?: DealroomMustFilters },
+  ): Promise<SearchPage<T>> {
     const where = searchFromWhere(typeId, input.where);
-    const base = { ...where, must: { ...where.must, ...must } };
-    const sort = sortFromOrderBy(typeId, input.orderBy);
+    const base = { ...where, must: { ...where.must, ...at.must } };
+    const sort = sortFromOrderBy(typeId, input.orderBy ?? { fieldId: DEALROOM_NATURAL_ORDER.field, direction: DEALROOM_NATURAL_ORDER.direction });
     const cap = orderIsPushable(typeId, input.orderBy) && appliesWhereExactly(typeId, input.where) ? input.limit : undefined;
     const fields = DEALROOM_SEARCH_FIELDS[typeId];
+    const size = cap === undefined ? DEALROOM_MAX_LIMIT : Math.min(DEALROOM_MAX_LIMIT, cap - at.offset);
+    if (size <= 0) return { rows: [] };
+    const page = await fetchPage({
+      ...base,
+      ...(fields !== undefined ? { fields } : {}),
+      ...(sort !== undefined ? { sort } : {}),
+      limit: size,
+      offset: at.offset,
+    });
+    const rows = page.items.slice(0, size);
+    const read = at.offset + rows.length;
+    const last = rows.length < size || (page.total > 0 && read >= page.total) || (cap !== undefined && read >= cap);
+    return { rows, ...(last ? {} : { nextOffset: read }) };
+  }
 
-    const rows: T[] = [];
-    for (let offset = 0; ; offset += DEALROOM_MAX_LIMIT) {
-      const size =
-        cap === undefined ? DEALROOM_MAX_LIMIT : Math.min(DEALROOM_MAX_LIMIT, cap - rows.length);
-      if (size <= 0) break;
-      const page = await fetchPage({
-        ...base,
-        ...(fields !== undefined ? { fields } : {}),
-        ...(sort !== undefined ? { sort } : {}),
-        limit: size,
-        offset,
-      });
-      rows.push(...page.items);
-      if (page.items.length < size) break;
-      if (page.total > 0 && rows.length >= page.total) break;
+  /**
+   * One page of a walk. A search of `Companies`, `Investors` or `People` is
+   * paged through the engine in the order the hop asked for, else newest
+   * first, as each declares, so a walk the engine limits stops once it has
+   * kept enough. A LIMIT is taken only as `searchPage` takes it. The cursor
+   * is the next row's offset. Every other walk is answered whole, as one
+   * page.
+   */
+  async iterateRelatedPage(input: GetRelatedInput, cursor?: unknown): Promise<RelatedPage> {
+    if (input.position.recordType !== META_RECORD_TYPE || input.direction !== 'outgoing') {
+      return { items: await this.getRelated(input) };
     }
-    return bounded(rows, cap);
+    const offset = pageOffset(cursor);
+    const client = await this.client();
+    switch (input.fieldId) {
+      case DEALROOM_COMPANIES_COLLECTION:
+        return pageOf(await this.searchPage(DEALROOM_COMPANY_TYPE_ID, input, (request) => client.searchCompanies(request), { offset }), companyPosition);
+      case DEALROOM_INVESTORS_COLLECTION:
+        return pageOf(await this.searchPage(DEALROOM_INVESTOR_TYPE_ID, input, (request) => client.searchInvestors(request), { offset }), investorPosition);
+      case DEALROOM_PEOPLE_COLLECTION:
+        return pageOf(await this.searchPage(DEALROOM_PERSON_TYPE_ID, input, (request) => client.searchPeople(request), { offset }), personPosition);
+      default:
+        return { items: await this.getRelated(input) };
+    }
   }
 
   // ── 4. Read-back by id ─────────────────────────────────────────────────
@@ -692,6 +737,21 @@ function fundPosition(investorId: string, fund: DealroomFund): RelatedResult {
 }
 
 // ── Paging ──────────────────────────────────────────────────────────────────
+
+/** One page of a search: its rows, and where the next starts (none on the last). */
+type SearchPage<T> = { rows: T[]; nextOffset?: number };
+
+/** The row an `iterateRelatedPage` cursor names: the offset this adapter
+ *  minted, none on the first page. Anything else did not come from here. */
+function pageOffset(cursor: unknown): number {
+  if (cursor === undefined || cursor === null) return 0;
+  if (typeof cursor === 'number' && Number.isInteger(cursor) && cursor >= 0) return cursor;
+  throw new Error(`DealroomAdapter.iterateRelatedPage: unrecognised page cursor ${JSON.stringify(cursor)}.`);
+}
+
+function pageOf<T>(page: SearchPage<T>, position: (row: T) => RelatedResult): RelatedPage {
+  return { items: page.rows.map(position), ...(page.nextOffset !== undefined ? { nextCursor: page.nextOffset } : {}) };
+}
 
 function bounded<T>(rows: T[], limit: number | undefined): T[] {
   return limit !== undefined && limit >= 0 ? rows.slice(0, limit) : rows;

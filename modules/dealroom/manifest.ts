@@ -22,7 +22,13 @@ company = first(dealroom-[c:Companies WHERE c.Website == "acme.com"]->)
 
 A domain is the surest way to land on one company; a \`Name\` equality is an exact-name search and \`Text.includes(c.Name, …)\` is a fuzzy one. Filter on \`Website\`, the domain on its own — \`Website URL\` holds the full URL and is applied after the fetch. Dealroom takes part of the WHERE itself and the rest is applied to what comes back, so the result is the same either way — only the amount fetched changes. What reaches Dealroom on \`Companies\`: \`Name\`, \`Website\`, \`Industries\`, \`Tags\`, \`Growth Stage\`, \`Company Status\`, \`HQ City\`, \`HQ Country\`, \`Total Funding\` and \`Launch Year\` bounds, and lower bounds on \`Last Updated\` and \`Created At\`. \`Investors\` takes \`Name\`, \`Website\`, \`Investor Type\`, \`Investment Stages\`, \`Industry Experience\` and the HQ location; \`People\` takes \`Name\`, \`Website\`, \`Gender\`, \`Backgrounds\`, the HQ location and flags like \`Is Strong Founder\`; \`Funding Rounds\` takes \`Round\`, \`Date\` bounds, \`Amount\` bounds and \`Is Verified\`.
 
-An \`ORDER BY\` on \`Name\`, \`Total Funding\`, \`Last Updated\` or \`Created At\` reaches Dealroom's own sort, so \`LIMIT 5\` is one page rather than a scan when Dealroom applies every test of the WHERE exactly: \`==\` or \`IN\` on a stage, a status, a type, a gender or a round, \`==\` on a flag, and a \`Launch Year\` bound with \`>=\`, \`<=\` or \`==\`. Dealroom matches the other tests more loosely (an industry also finds its sub industries), so with any of them, or a \`NOT\` or an \`OR\`, the walk reads every matching company and the engine keeps the first five. A walk that reads past 10,000 results stops with an error rather than a short answer — narrow it, or write its tests in a form Dealroom applies.
+An \`ORDER BY\` on \`Name\`, \`Total Funding\`, \`Last Updated\` or \`Created At\` reaches Dealroom's own sort, so \`LIMIT 5\` is one page rather than a scan when Dealroom applies every test of the WHERE exactly: \`==\` or \`IN\` on a stage, a status, a type, a gender or a round, \`==\` on a flag, and a \`Launch Year\` bound with \`>=\`, \`<=\` or \`==\`. Dealroom matches the other tests more loosely (an industry also finds its sub industries), so with any of them, or a \`NOT\` or an \`OR\`, Listen-Fire applies the test itself and keeps the first five. Ordered by \`Created At\`, newest first, the walk reads 100 companies at a time and stops once it has five:
+
+\`\`\`
+newest = dealroom-[c:Companies WHERE List.includes(c.Industries, "fintech") ORDER BY c.\`Created At\` DESC LIMIT 5]->
+\`\`\`
+
+In any other order it reads every match first. A walk that reads past 10,000 results stops with an error rather than a short answer — narrow it, write its tests in a form Dealroom applies, or order it by \`Created At\`, newest first.
 
 ### walking out from a company
 
@@ -117,7 +123,7 @@ export const DEALROOM_MANIFEST: AdapterManifest = {
     'recording. Companies, investors and people do not fire at all; the same ' +
     'question is a root walk with a `Created At` lower bound.',
   supportedTriggers: ['poll'],
-  methods: ['listEntryPoints', 'describe', 'edgesFrom', 'getFieldValue', 'getRelated', 'readRecord'],
+  methods: ['listEntryPoints', 'describe', 'edgesFrom', 'getFieldValue', 'getRelated', 'iterateRelatedPage', 'readRecord'],
   requiredCredentialType: 'DEALROOM',
   listenSettingsBecome: {
     ...FUNDING_ROUNDS_BECOME,
