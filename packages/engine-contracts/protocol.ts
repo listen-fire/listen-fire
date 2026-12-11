@@ -266,35 +266,47 @@ export function writeRefusalOf(refusal: unknown, message: unknown): WriteRefusal
   return { kind, message, fields: asObject };
 }
 
+/** The name of the read only member each of the kit's write error classes
+ *  carries, set by the class itself so a module's own subclass has it whatever
+ *  it names itself. Its value is a `WriteOutcome`. */
+export const WRITE_OUTCOME_MEMBER = 'writeOutcome';
+
+/** Which outcome a failed write was: the vendor refused it for a reason a
+ *  program may handle, it was not applied, or it may have been applied. */
+export type WriteOutcome = 'refused' | 'not_applied' | 'may_have_applied';
+
+function writeOutcomeOf(e: object): WriteOutcome | undefined {
+  const member: unknown = Reflect.get(e, WRITE_OUTCOME_MEMBER);
+  if (member === 'refused' || member === 'not_applied' || member === 'may_have_applied') return member;
+  // A module that bundles an older copy of the kit throws classes with no such member.
+  const name: unknown = Reflect.get(e, 'name');
+  if (name === 'WriteRefusedError') return 'refused';
+  if (name === 'WriteNotAppliedError') return 'not_applied';
+  if (name === 'WriteMayHaveAppliedError') return 'may_have_applied';
+  return undefined;
+}
+
 /**
  * The first write error on `err` or its `cause` chain (as deep as
  * `networkErrorCode` looks), as the answer a module gives and the host reads:
  * the code, and the refusal when the error is a `WriteRefusedError` that holds
  * one. A module that wraps the kit's error in its own keeps the distinction;
  * a refusal answers with its own message, not the wrapper's. The kit's classes
- * are known by name, since a module may load its own copy of the kit and a
- * bundler may rename a class (the name is set in the constructor). A caller
- * that holds the classes passes `classify`, so a module's own subclass with
- * another name is still known by its class.
+ * say which outcome they are by `WRITE_OUTCOME_MEMBER`, which a module's own
+ * subclass inherits; the class name is the fallback.
  */
-export function writeFailureUnder(err: unknown, classify?: WriteClassOf): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: WriteRefusal } | undefined {
+export function writeFailureUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: WriteRefusal } | undefined {
   for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
-    const name: unknown = Reflect.get(e, 'name');
-    const kind = classify?.(e) ?? (name === 'WriteRefusedError' || name === 'WriteNotAppliedError' || name === 'WriteMayHaveAppliedError' ? name : undefined);
-    if (kind === 'WriteRefusedError') {
+    const outcome = writeOutcomeOf(e);
+    if (outcome === 'refused') {
       const refusal = writeRefusalOf(Reflect.get(e, 'refusal'), thrownMessage(e));
       if (refusal !== undefined) return { code: WRITE_NOT_APPLIED_CODE, refusal };
     }
-    if (kind === 'WriteRefusedError' || kind === 'WriteNotAppliedError') return { code: WRITE_NOT_APPLIED_CODE };
-    if (kind === 'WriteMayHaveAppliedError') return { code: WRITE_MAY_HAVE_APPLIED_CODE };
+    if (outcome === 'refused' || outcome === 'not_applied') return { code: WRITE_NOT_APPLIED_CODE };
+    if (outcome === 'may_have_applied') return { code: WRITE_MAY_HAVE_APPLIED_CODE };
   }
   return undefined;
 }
-
-/** Which of the kit's write classes an object is, by the caller's own test
- *  (the kit's `instanceof`, which a renamed subclass passes). The object's
- *  name is the fallback, so a second copy of the kit still matches. */
-export type WriteClassOf = (e: object) => 'WriteRefusedError' | 'WriteNotAppliedError' | 'WriteMayHaveAppliedError' | undefined;
 
 /** The provider's throttle signal, in seconds: it asked for no further call
  *  on this credential (or install) for that long. The host's limiter holds

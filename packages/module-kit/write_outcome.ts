@@ -1,6 +1,8 @@
 // Two kinds of failed write a module tells its host apart: a person deciding
 // whether running again is safe needs to know which one it was.
 
+import type { WriteOutcome } from 'engine-contracts';
+
 export interface WriteErrorOptions {
   cause?: unknown;
   status?: number;
@@ -11,6 +13,8 @@ export interface WriteErrorOptions {
 export class WriteNotAppliedError extends Error {
   /** The vendor's last answer, when it gave one. */
   readonly status: number | undefined;
+  /** Which outcome this is, for a host that cannot ask "instance of": a subclass has it under any name. */
+  readonly writeOutcome: WriteOutcome = 'not_applied';
   constructor(message: string, options?: WriteErrorOptions) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'WriteNotAppliedError';
@@ -24,6 +28,7 @@ export class WriteNotAppliedError extends Error {
  *  `write_not_applied` with the kind and the fields beside the code. */
 export class WriteRefusedError extends WriteNotAppliedError {
   readonly code = 'write_not_applied';
+  override readonly writeOutcome: WriteOutcome = 'refused';
   readonly refusal: { kind: string; fields: Record<string, unknown> };
   constructor(refusal: { kind: string; message: string; fields?: Record<string, unknown> }, options?: WriteErrorOptions) {
     super(refusal.message, options);
@@ -38,6 +43,8 @@ export class WriteRefusedError extends WriteNotAppliedError {
 export class WriteMayHaveAppliedError extends Error {
   /** The vendor's last answer, when it gave one. */
   readonly status: number | undefined;
+  /** Which outcome this is, for a host that cannot ask "instance of": a subclass has it under any name. */
+  readonly writeOutcome: WriteOutcome = 'may_have_applied';
   constructor(message: string, options?: WriteErrorOptions) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'WriteMayHaveAppliedError';

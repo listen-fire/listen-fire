@@ -73,6 +73,27 @@ describe('what a host drops from a refusal', () => {
   });
 });
 
+// A module's own subclass names itself: the host cannot ask the kit "instance
+// of", so the kit's classes say which outcome they are by a member.
+class StageLocked extends WriteNotAppliedError {
+  constructor() {
+    super('Stage locked');
+    this.name = 'StageLocked';
+  }
+}
+class Unsent extends WriteMayHaveAppliedError {
+  constructor() {
+    super('Unsent');
+    this.name = 'Unsent';
+  }
+}
+class OnHold extends WriteRefusedError {
+  constructor() {
+    super({ kind: 'LegalHold', message: 'Held for case C-7', fields: { caseId: 'C-7' } });
+    this.name = 'OnHold';
+  }
+}
+
 // A real kit class, thrown as it is and under one plain wrapper: the host
 // reads the code and the refusal with the rule the kit answers by, so the
 // engine is handed the same detail either way.
@@ -80,6 +101,9 @@ describe.each([
   ['WriteRefusedError', refused, { code: 'write_not_applied', refusal: { kind: 'LegalHold', message: 'Held for case C-7', fields: { caseId: 'C-7' } } }],
   ['WriteNotAppliedError', () => new WriteNotAppliedError('Slow down'), { code: 'write_not_applied' }],
   ['WriteMayHaveAppliedError', () => new WriteMayHaveAppliedError('Lost the answer'), { code: 'write_may_have_applied' }],
+  ['subclass of WriteRefusedError under its own name', () => new OnHold(), { code: 'write_not_applied', refusal: { kind: 'LegalHold', message: 'Held for case C-7', fields: { caseId: 'C-7' } } }],
+  ['subclass of WriteNotAppliedError under its own name', () => new StageLocked(), { code: 'write_not_applied' }],
+  ['subclass of WriteMayHaveAppliedError under its own name', () => new Unsent(), { code: 'write_may_have_applied' }],
 ])('a thrown %s', (_, make, detail) => {
   test('carries its code and refusal in process', () => {
     expect(inProcess(make()).detail).toEqual(detail);
@@ -93,6 +117,13 @@ describe.each([
     const wrapped = () => new Error('Airtable PATCH failed', { cause: make() });
     expect(inProcess(wrapped()).detail).toEqual(detail);
     expect(inProcess(wrapped()).detail).toEqual(overTheWire(wrapped()).detail);
+  });
+});
+
+describe('an error that is no kit class', () => {
+  test('a copy of the kit with no such member is still known by its name', () => {
+    expect(inProcess(Object.assign(new Error('Lost the answer'), { name: 'WriteMayHaveAppliedError' })).detail).toEqual({ code: 'write_may_have_applied' });
+    expect(inProcess(Object.assign(new Error('Slow down'), { name: 'WriteNotAppliedError' })).detail).toEqual({ code: 'write_not_applied' });
   });
 });
 

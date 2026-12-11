@@ -409,7 +409,7 @@ export function thrownFor(error: RpcErrorShape): Error {
 export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (err instanceof AdapterBadRequestError) return errorEnvelope('bad_request', `${method}: ${err.message}`, false);
   if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, thrownMessage(err), false);
-  const write = writeFailureUnder(err, writeClassOf);
+  const write = writeFailureUnder(err);
   if (write !== undefined) {
     // A refusal carries the module's own sentence, even when a wrapper's message is the outer one.
     const answer = errorEnvelope(write.code, write.refusal === undefined ? thrownMessage(err) : write.refusal.message, false);
@@ -417,14 +417,6 @@ export function errorAnswer(method: string, err: unknown): RpcResponseShape {
     return answer;
   }
   return errorEnvelope('adapter_error', thrownMessage(err), true);
-}
-
-/** Which write class a thrown object is an instance of, most specific first. */
-function writeClassOf(e: object): 'WriteRefusedError' | 'WriteNotAppliedError' | 'WriteMayHaveAppliedError' | undefined {
-  if (e instanceof WriteRefusedError) return 'WriteRefusedError';
-  if (e instanceof WriteNotAppliedError) return 'WriteNotAppliedError';
-  if (e instanceof WriteMayHaveAppliedError) return 'WriteMayHaveAppliedError';
-  return undefined;
 }
 
 /** `instanceof`, or any object of the same name: a module that loads its own
