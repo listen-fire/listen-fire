@@ -152,7 +152,7 @@ impl crate::checker::Checker<'_> {
         let env = self.typing_env(scope);
         let found = text_of(&call, &mut |e| crate::types::Typing::new(&env, slot.span).infer(e)).filter(|found| fits(strip_absent(&found.ty)))?;
         // The place refuses the value's absence unless its type takes
-        // absence (a module's field typed so; a parameter never is).
+        // absence (a module's field typed so, a parameter `<date | null>`).
         let absent_refused = !is_maybe_absent(Some(wanted));
         let mut diagnostic = Diagnostic::error(code, format!("{said}: {}", found.said(absent_refused)), slot.span);
         if found.offers_fix(absent_refused) {

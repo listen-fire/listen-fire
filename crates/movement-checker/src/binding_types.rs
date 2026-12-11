@@ -429,6 +429,22 @@ impl Checker<'_> {
 
     /// `planeTypeOf`: a written type, on whichever plane it lives.
     pub fn plane_type_of(&self, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
+        let planes = self.present_plane_type_of(type_, scope);
+        // `<number | null>`: the value may be absent. The one place a declared
+        // type's flag is read; past here it is the checker's own absence.
+        match type_ {
+            ParamTypeRef::Name(reference) if reference.nullable == Some(true) => PlaneType {
+                field: planes.field.map(crate::types::field::maybe_absent),
+                pos: planes.pos.map(|pos| match *pos {
+                    Position::MaybeEmpty(of) => Box::new(Position::MaybeEmpty(of)),
+                    pos => Box::new(Position::MaybeEmpty(Box::new(pos))),
+                }),
+            },
+            _ => planes,
+        }
+    }
+
+    fn present_plane_type_of(&self, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
         match type_ {
             ParamTypeRef::Value(value) => PlaneType { field: self.value_member_type(value, scope), pos: None },
             ParamTypeRef::Name(reference) if reference.field.is_some() => PlaneType { field: borrowed_spelling(reference).and_then(|written| self.annotation_type(&written, scope)), pos: None },
@@ -511,7 +527,7 @@ impl Checker<'_> {
                     if plane.field.is_none() && plane.pos.is_none() {
                         return None;
                     }
-                    planes.push(ClosureParam { name: param.name.clone(), plane });
+                    planes.push(ClosureParam { name: param.name.clone(), plane, written: param.type_.clone() });
                 }
                 let returned = self.plane_type_of(returns, scope);
                 if returned.field.is_none() && returned.pos.is_none() {
@@ -535,6 +551,7 @@ impl Checker<'_> {
             .map(|param| ClosureParam {
                 name: param.name.clone(),
                 plane: param.type_.as_ref().map(|t| self.parameter_plane(&of, &param.name, self.plane_type_of(t, scope))).unwrap_or_default(),
+                written: param.type_.clone(),
             })
             .collect();
         let returns = match &closure.return_type {
@@ -618,6 +635,43 @@ impl ParamOf {
             function: self_name.unwrap_or("the closure").to_string(),
         }
     }
+}
+
+/// The remedies for a value that may be absent where a declared type cannot
+/// be: fill it, or declare the type as one that may be absent, in the
+/// author's own spelling (`<number | null>`). A form that cannot say so (a
+/// list, a record written out in full, a closure type, a brand, a union of
+/// records) is offered only the fill.
+pub(crate) fn absence_remedy(written: Option<&ParamTypeRef>) -> String {
+    match written.and_then(spell_may_be_absent) {
+        Some(spelled) => format!("fill it first ('x ?? …') or declare the type as one that may be absent: {spelled}"),
+        None => "fill it first ('x ?? …')".to_string(),
+    }
+}
+
+/// `<number | null>`: the declared type as one that may be absent, where its
+/// form can say so.
+pub(crate) fn spell_may_be_absent(written: &ParamTypeRef) -> Option<String> {
+    let ParamTypeRef::Name(reference) = written else { return None };
+    let present = ParamTypeRef::Name(TypeRef { nullable: None, ..reference.clone() });
+    Some(format!("<{} | null>", crate::families::listens::spell_param_type(&present)))
+}
+
+/// A written `null`: an absent value, which a record type that cannot be
+/// absent does not take.
+pub(crate) fn is_written_null(slot: &ExprSlot) -> bool {
+    matches!(expression_of_slot(slot), Ok(Expression::Static { value: StaticValue::Null }))
+}
+
+/// A record type the value has to be present for: not `<… | null>`.
+pub(crate) fn refuses_absent_record(target: &Position) -> bool {
+    !matches!(target, Position::MaybeEmpty(_))
+}
+
+/// The remedies for a value that may be absent given for a record key that
+/// is required: fill it, or declare the key as one that may be left out.
+pub(crate) fn key_absence_remedy(key: &str) -> String {
+    format!("fill it first ('x ?? …') or declare the key as one that may be left out ('{key}?: …')")
 }
 
 /// A field's type borrowed by path (`<crm-[:Company]->.Stage>`) as an

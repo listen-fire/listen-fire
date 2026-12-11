@@ -137,12 +137,17 @@ fn the_remedy_for_a_parameter_is_writable() {
     assert!(bound[0].1.contains("`u: <S> = …`"), "{bound:#?}");
 }
 
-/// I4: no remedy a variable's type cannot take.
+/// I4: a variable's type may say it may be absent (0.17): the refusal names
+/// the fallback and the type in the author's spelling with '| null'; a list
+/// type, which cannot say so, is offered only the fallback.
 #[test]
-fn a_value_that_may_be_absent_names_only_the_fallback() {
+fn a_value_that_may_be_absent_names_both_remedies() {
     let found = inside("  s: <S> = flag ? \"Seed\" : null");
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(!found[0].1.contains("declare a type that may be absent"), "{found:#?}");
+    assert!(found[0].1.contains("?? …") && found[0].1.contains("<S | null>"), "{found:#?}");
+    let list = inside("  s: <S[]> = null");
+    assert_eq!(list.len(), 1, "{list:#?}");
+    assert!(!list[0].1.contains("| null>"), "{list:#?}");
 }
 
 /// I6: a nested list reaches its written texts.

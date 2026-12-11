@@ -146,6 +146,9 @@ pub struct ReturnShape {
 pub struct ClosureParam {
     pub name: String,
     pub plane: PlaneType,
+    /// The type as its declaration writes it, where one does: a refusal
+    /// names its remedies in the author's own spelling.
+    pub written: Option<movement_parser::ast::ParamTypeRef>,
 }
 
 /// A closure's signature. Its effect row (`effects`) is the calls family's to add.
@@ -631,7 +634,23 @@ pub fn positions_match(arg: &Position, param: &Position) -> Option<bool> {
             }
             fits.iter().all(|fit| *fit == Some(false)).then_some(false)
         }
-        Position::Handle(_) | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) | Position::MaybeEmpty(_) => None,
+        // `<crm-[:Companies]-> | null>`: a record of the type, or one that
+        // may be absent, fits, as TypeScript's `A | null` takes `A` and itself.
+        Position::MaybeEmpty(of) => match arg {
+            Position::MaybeEmpty(arg) => positions_match(arg, of),
+            arg => positions_match(arg, of),
+        },
+        Position::Handle(_) | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => None,
+    }
+}
+
+/// A record that may be absent (`only(xs)`) where `param` asks for one that
+/// cannot be, though it is of the type asked for: the absence is the misfit.
+pub fn absent_only_misfit(arg: &Position, param: &Position) -> bool {
+    match (arg, param) {
+        (Position::MaybeEmpty(_), Position::MaybeEmpty(_)) => false,
+        (Position::MaybeEmpty(of), _) => positions_match(of, param) != Some(false),
+        _ => false,
     }
 }
 

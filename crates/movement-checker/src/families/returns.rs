@@ -328,6 +328,7 @@ impl Checker<'_> {
             after: String::new(),
             written: Some(crate::families::listens::spell_param_type(written)),
             place: crate::families::plain_text::Place::Return,
+            remedy: crate::binding_types::absence_remedy(Some(written)),
         };
         for returned in returns {
             self.check_return_fit((&expected, &taker), &declared, returned);
@@ -384,7 +385,7 @@ impl Checker<'_> {
             if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
                 self.report(
                     codes::RETURN_TYPE,
-                    format!("{expected}, but this value may be absent — fill it first ('x ?? …')"),
+                    format!("{expected}, but this value may be absent — {}", taker.remedy),
                     span,
                 );
                 return;
@@ -402,10 +403,14 @@ impl Checker<'_> {
             return;
         }
         let Some(target) = declared.pos.as_deref() else { return };
-        let Some(source) = shape.plane.pos.as_deref().or_else(|| joined_record(shape.plane.field.as_ref())) else {
+        if returned.written.as_ref().is_some_and(crate::binding_types::is_written_null) && crate::binding_types::refuses_absent_record(target) {
+            self.report(codes::RETURN_TYPE, format!("{expected}, but null is absent, and this type may not be — {}", taker.remedy), span);
+            return;
+        }
+        let Some(source) = shape.plane.pos.as_deref().or_else(|| joined_record(shape.plane.field.as_ref(), target)) else {
             if let Some(field) = &shape.plane.field {
                 let empty = matches!(strip_absent(field), Ty::Record(Some(p)) if matches!(**p, Position::MaybeEmpty(_)));
-                let misfit = if is_maybe_absent(Some(field)) || empty { "this may be absent".to_string() } else { format!("this returns {}", spell_type(field)) };
+                let misfit = if is_maybe_absent(Some(field)) || empty { format!("this may be absent — {}", taker.remedy) } else { format!("this returns {}", spell_type(field)) };
                 self.report(codes::RETURN_TYPE, format!("{expected}, a record, but {misfit}"), span);
             }
             return;
@@ -423,6 +428,8 @@ impl Checker<'_> {
         };
         if let Some(structural) = structural {
             self.report(codes::RETURN_TYPE, format!("{expected}, and {structural}"), span);
+        } else if !matches!(source, Position::Local(_)) && declared_node.is_none() && crate::types::position::absent_only_misfit(source, target) {
+            self.report(codes::RETURN_TYPE, format!("{expected}, but this value may be absent — {}", taker.remedy), span);
         } else if !matches!(source, Position::Local(_)) && declared_node.is_none() && positions_match(source, target) == Some(false) {
             self.report(codes::RETURN_TYPE, format!("{expected}, but this returns {}", describe_position(source)), span);
         }
@@ -452,7 +459,7 @@ pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap
     for (key, key_type) in keys.iter() {
         let (Some(key_type), Some(Some(given))) = (key_type, supplied.get(key.as_str())) else { continue };
         if is_maybe_absent(Some(given)) && !is_maybe_absent(Some(key_type)) {
-            return Some(format!("its key '{key}' is required, but the value given for it may be absent"));
+            return Some(format!("its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)));
         }
         if !field_assignable(given, key_type) {
             return Some(format!(
@@ -467,10 +474,16 @@ pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap
 
 /// The record a join of records (`a ?? b`, `flag ? a : b`) is held as: a
 /// record value, where a name holds the record itself. None where it may be
-/// absent, which its refusal says.
-pub(crate) fn joined_record(field: Option<&Ty>) -> Option<&Position> {
+/// absent and `target` (`<crm-[:Companies]-> | null>` may) cannot, which its
+/// refusal says.
+pub(crate) fn joined_record<'a>(field: Option<&'a Ty>, target: &Position) -> Option<&'a Position> {
+    let target_may_be_absent = matches!(target, Position::MaybeEmpty(_));
     match field? {
-        Ty::Record(Some(p)) if !matches!(**p, Position::MaybeEmpty(_)) => Some(p),
+        Ty::Record(Some(p)) => match &**p {
+            Position::MaybeEmpty(_) if !target_may_be_absent => None,
+            _ => Some(p),
+        },
+        Ty::MaybeAbsent(of) if target_may_be_absent => joined_record(Some(of), target),
         _ => None,
     }
 }

@@ -30,6 +30,7 @@ impl Checker<'_> {
             }
         }
         let declared = self.plane_type_of(written, scope);
+        let remedy = crate::binding_types::absence_remedy(Some(written));
         let name = &assign.name;
         let expected = format!("'{name}' is declared");
         let span = match &assign.value {
@@ -38,7 +39,7 @@ impl Checker<'_> {
         };
         if let Some(target) = &declared.field {
             let got = bound.and_then(|b| b.field.clone().or_else(|| b.pos.clone().map(|p| Ty::record(Some(p)))));
-            let taker = Taker { takes: expected.clone(), after: String::new(), written: Some(crate::families::listens::spell_param_type(written)), place: Place::Variable };
+            let taker = Taker { takes: expected.clone(), after: String::new(), written: Some(crate::families::listens::spell_param_type(written)), place: Place::Variable, remedy: remedy.clone() };
             let written = match &assign.value {
                 RValue::Expr { expr } => Some((expr, scope)),
                 _ => None,
@@ -60,7 +61,7 @@ impl Checker<'_> {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", got.as_ref()), span);
             } else if let Some(got) = got {
                 let misfit = if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
-                    Some("this may be absent — fill it first ('x ?? …')".to_string())
+                    Some(format!("this may be absent — {remedy}"))
                 } else {
                     match strip_absent(target) {
                         Ty::Dict { shape: Some(keys), .. } => crate::families::returns::record_return_misfit(keys, strip_absent(&got)),
@@ -79,7 +80,17 @@ impl Checker<'_> {
             return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
         }
         let target = declared.pos.as_deref()?;
-        match bound.and_then(|b| b.pos.as_ref().or_else(|| crate::families::returns::joined_record(b.field.as_ref()))) {
+        if let RValue::Expr { expr } = &assign.value
+            && crate::binding_types::is_written_null(expr)
+            && crate::binding_types::refuses_absent_record(target)
+        {
+            self.report(codes::BINDING_TYPE, format!("{expected} {}, but null is absent, and this type may not be — {remedy}", describe_position(target)), span);
+            return Some(SymbolTypes { pos: Some(target.clone()), ..Default::default() });
+        }
+        match bound.and_then(|b| b.pos.as_ref().or_else(|| crate::families::returns::joined_record(b.field.as_ref(), target))) {
+            Some(source) if crate::types::position::absent_only_misfit(source, target) => {
+                self.report(codes::BINDING_TYPE, format!("{expected} {}, but this may be absent — {remedy}", describe_position(target)), span);
+            }
             Some(source) if positions_match(source, target) == Some(false) => {
                 self.report(codes::BINDING_TYPE, format!("{expected} {}, but this is {}", describe_position(target), describe_position(source)), span);
             }
@@ -87,7 +98,7 @@ impl Checker<'_> {
             None => {
                 if let Some(field) = bound.and_then(|b| b.field.as_ref()) {
                     let empty = matches!(strip_absent(field), Ty::Record(Some(p)) if matches!(**p, crate::types::position::Position::MaybeEmpty(_)));
-                    let misfit = if is_maybe_absent(Some(field)) || empty { "this may be absent".to_string() } else { format!("this is {}", spell_type(field)) };
+                    let misfit = if is_maybe_absent(Some(field)) || empty { format!("this may be absent — {remedy}") } else { format!("this is {}", spell_type(field)) };
                     self.report(codes::BINDING_TYPE, format!("{expected} {}, a record, but {misfit}", describe_position(target)), span);
                 }
             }

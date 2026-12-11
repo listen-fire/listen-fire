@@ -2783,7 +2783,7 @@ fn params_of_candidates(candidates: &[ClosureType], mut disagree: impl FnMut(usi
             let plane_at = |i: usize| at[i].map_or(&untyped, |p| &p.plane);
             let first_off = (1..candidates.len()).find(|&i| !param_takes_all(&own.plane, plane_at(i)) && !param_takes_all(plane_at(i), &own.plane));
             disagree(index, first, &candidates[first_off.unwrap_or(1)]);
-            ClosureParam { name: own.name.clone(), plane: PlaneType::default() }
+            ClosureParam { name: own.name.clone(), plane: PlaneType::default(), written: None }
         })
         .collect()
 }

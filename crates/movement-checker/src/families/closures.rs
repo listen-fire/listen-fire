@@ -610,8 +610,8 @@ impl Checker<'_> {
                     .iter()
                     .enumerate()
                     .map(|(index, param)| match &param.type_ {
-                        Some(written) => (ClosureParam { name: param.name.clone(), plane: self.parameter_plane(&of, &param.name, self.plane_type_of(written, scope)) }, true),
-                        None => (ClosureParam { name: param.name.clone(), plane: supplied.get(index).cloned().unwrap_or_default() }, false),
+                        Some(written) => (ClosureParam { name: param.name.clone(), plane: self.parameter_plane(&of, &param.name, self.plane_type_of(written, scope)), written: Some(written.clone()) }, true),
+                        None => (ClosureParam { name: param.name.clone(), plane: supplied.get(index).cloned().unwrap_or_default(), written: None }, false),
                     })
                     .collect();
                 let callee = format!("the function for '{spelling}'");

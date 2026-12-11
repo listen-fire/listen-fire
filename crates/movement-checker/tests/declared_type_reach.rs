@@ -105,17 +105,21 @@ fn a_written_null_is_absent() {
     assert_eq!(returned("S", "null"), ["MOV_RETURN_TYPE"]);
     assert_eq!(codes("  s: <text> = null"), ["MOV_BINDING_TYPE"]);
     assert_eq!(codes("  r: <{ stage: S }> = { stage: null }"), ["MOV_BINDING_TYPE"]);
+    // A record type takes it no more than a value type does.
+    assert_eq!(codes("  w: <c-[:Companies]->> = null"), ["MOV_BINDING_TYPE"]);
+    assert_eq!(found("function frec(r: <c-[:Companies]->>) {\n  return 1\n}\nfunction m() {\n  frec(null)\n}\n").into_iter().map(|(code, _)| code).collect::<Vec<_>>(), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(returned("c-[:Companies]->", "null"), ["MOV_RETURN_TYPE"]);
 }
 
-/// Item 3: a declared return type cannot say that it may be absent, so
-/// the refusal of a value that may be absent offers only the fallback.
+/// Item 3: a declared return type may say that it may be absent (0.17), so
+/// the refusal of a value that may be absent names both remedies: the
+/// fallback, and the type in the author's spelling with '| null'.
 #[test]
-fn a_return_that_may_be_absent_names_only_the_fallback() {
+fn a_return_that_may_be_absent_names_both_remedies() {
     let found = returned_all("S", "flag ? \"Seed\" : null");
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(!found[0].1.contains("declare the return type"), "{found:#?}");
-    let source = format!("{HEAD}function g(): <S | null> {{\n  return null\n}}\n");
-    assert!(check_source(&source, &CatalogSnapshot::load(CRM).unwrap(), CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }).is_err());
+    assert!(found[0].1.contains("?? …") && found[0].1.contains("<S | null>"), "{found:#?}");
+    assert_eq!(returned("S | null", "null"), CLEAN);
 }
 
 /// Item 4: a field written set-if-empty meets its value as a required one

@@ -161,7 +161,7 @@ impl crate::checker::Checker<'_> {
         if !field && matches!(e, Some(Expression::Static { value: StaticValue::Null })) && !matches!(unbranded(target), Ty::MaybeAbsent(_) | Ty::Json) {
             return Some(Met::Refused(Diagnostic::error(
                 misfit_code(taker.place),
-                format!("{} {}{}, but null is absent, and this type may not be", taker.takes, spell_type(target), taker.after),
+                format!("{} {}{}, but null is absent, and this type may not be — {}", taker.takes, spell_type(target), taker.after, taker.remedy),
                 span,
             )));
         }
@@ -214,7 +214,13 @@ impl crate::checker::Checker<'_> {
                 for entry in entries {
                     let ObjectMember::Entry { key, value } = entry else { continue };
                     let Some(Some(declared)) = keys.get(key) else { continue };
-                    let member = Taker { takes: format!("{} {}{}, and its key '{key}' takes", taker.takes, spell_type(target), taker.after), after: String::new(), written: None, place };
+                    let member = Taker {
+                        takes: format!("{} {}{}, and its key '{key}' takes", taker.takes, spell_type(target), taker.after),
+                        after: String::new(),
+                        written: None,
+                        place,
+                        remedy: crate::binding_types::key_absence_remedy(key),
+                    };
                     let written = Written { e: Some(value.clone()), raw: name_of(value), scope: at.0, at: at.1 };
                     let typed = match self.meet_written(Some(&written), None, declared, &member, span) {
                         Some(Met::Refused(diagnostic)) => {
@@ -272,7 +278,7 @@ impl crate::checker::Checker<'_> {
     /// The refusal of plain text written where `taker` takes `target`. A
     /// value that is a name is the variable, or the parameter, to type.
     pub(crate) fn plain_text_refusal(&self, misfit: PlainTextMisfit, taker: &Taker, target: &Ty, (raw, span, scope): (&str, Span, Option<ScopeId>)) -> Diagnostic {
-        let Taker { takes, after, written, place } = taker;
+        let Taker { takes, after, written, place, .. } = taker;
         match misfit {
             PlainTextMisfit::Option => {
                 let options: Vec<String> = union_members(&unbranded(&unwrap_list(target)))
@@ -408,6 +414,8 @@ pub(crate) struct Taker {
     pub after: String,
     pub written: Option<String>,
     pub place: Place,
+    /// How to mend a value that may be absent here (`absence_remedy`).
+    pub remedy: String,
 }
 
 /// The most choices a refusal lists.

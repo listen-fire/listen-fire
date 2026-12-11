@@ -187,6 +187,7 @@ impl Checker<'_> {
                 .map(|param| ClosureParam {
                     name: param.name.clone(),
                     plane: param.type_.as_ref().map(|t| self.parameter_plane(&of, &param.name, self.plane_type_of(t, info.decl_scope))).unwrap_or_default(),
+                    written: param.type_.clone(),
                 })
                 .collect(),
         )
@@ -378,6 +379,18 @@ impl Checker<'_> {
             self.check_value_arg_fit(fit, param, value.as_ref(), options);
             return handed;
         }
+        if let Some(param) = fit.pos_type()
+            && crate::binding_types::is_written_null(expr)
+            && crate::binding_types::refuses_absent_record(param)
+        {
+            let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
+            self.report(
+                codes::CALL_ARG_TYPE,
+                format!("{} expects {}{}, but null is absent, and this type may not be — {remedy}", callee_words(fit), describe_position(param), describe_arg_place(fit)),
+                expr.span,
+            );
+            return handed;
+        }
         self.refuse_value_for_position(fit, if arg_type.is_none() { typed.ty.as_ref() } else { None }, expr.span);
         if arg_type.is_none() {
             self.refuse_maybe_record_for_position(fit, &[typed.may_hold.as_ref(), typed.ty.as_ref()], expr.span, expr.raw.trim());
@@ -564,7 +577,14 @@ impl Checker<'_> {
         let span = options.span;
         let expected = format!("{} expects {}{}", callee_words(fit), spell_type(param_ty), describe_arg_place(fit));
         let argument = fit.caller.as_ref().map_or("this argument", |caller| caller.argument.as_str());
-        let taker = crate::families::plain_text::Taker { takes: format!("{} expects", callee_words(fit)), after: describe_arg_place(fit), written: None, place: crate::families::plain_text::Place::Argument };
+        let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
+        let taker = crate::families::plain_text::Taker {
+            takes: format!("{} expects", callee_words(fit)),
+            after: describe_arg_place(fit),
+            written: None,
+            place: crate::families::plain_text::Place::Argument,
+            remedy: remedy.clone(),
+        };
         let typed = match self.meet_declared(crate::families::plain_text::Meeting { written: options.slot, found: arg_ty, span }, param_ty, &taker) {
             Some(crate::families::plain_text::Met::Typed { refused, typed }) => {
                 refused.into_iter().for_each(|refused| self.push(refused));
@@ -592,7 +612,7 @@ impl Checker<'_> {
         if is_maybe_absent(Some(arg_ty)) && !is_maybe_absent(Some(param_ty)) {
             self.report(
                 codes::CALL_ARG_TYPE,
-                format!("{expected}, but {argument} may be absent — fill it first ('x ?? …') or declare the parameter as a record key that may be left out ('{{ key?: … }}')"),
+                format!("{expected}, but {argument} may be absent — {remedy}"),
                 span,
             );
             return;
@@ -615,7 +635,7 @@ impl Checker<'_> {
             _ => None,
         };
         let said = format!("{expected}, but {argument} is {}", spell_type(arg));
-        if let Some(refused) = options.slot.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, (param, &|ty| field_assignable(ty, param)), (codes::CALL_ARG_TYPE, &said))) {
+        if let Some(refused) = options.slot.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, (param_ty, &|ty| field_assignable(ty, param)), (codes::CALL_ARG_TYPE, &said))) {
             self.push(refused);
             return;
         }
@@ -666,7 +686,7 @@ impl Checker<'_> {
         for (key, key_ty) in &keys.0 {
             let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
             if is_maybe_absent(Some(given)) && !is_maybe_absent(Some(key_ty)) {
-                self.report(codes::CALL_ARG_TYPE, format!("{expected}, and its key '{key}' is required, but the value given for it may be absent"), span);
+                self.report(codes::CALL_ARG_TYPE, format!("{expected}, and its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)), span);
                 continue;
             }
             if lacks_a_brand(given, key_ty) || unvouched_for_a_brand(Some(given), key_ty) {
@@ -709,6 +729,10 @@ impl Checker<'_> {
         match misfit {
             RecordMisfit::Shape(misfit) => self.report(codes::NODE_ARG_SHAPE, format!("'{}' expects {}{place}, and {misfit}", fit.callee, describe_position(param)), span),
             RecordMisfit::Declared { node, misfit } => self.report(codes::CALL_ARG_TYPE, format!("'{}' expects a <{node}> record{place}, and {misfit}", fit.callee), span),
+            RecordMisfit::Position if crate::types::position::absent_only_misfit(arg, param) => {
+                let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
+                self.report(codes::CALL_ARG_TYPE, format!("'{}' expects {}{place}, but this argument may be absent — {remedy}", fit.callee, describe_position(param)), span);
+            }
             RecordMisfit::Position => self.report(
                 codes::CALL_ARG_TYPE,
                 format!("'{}' expects {}{place}, but this argument is {}{}", fit.callee, describe_position(param), describe_position(arg), system_difference(arg, param)),

@@ -18,7 +18,7 @@ fn members_of_a_type_bound_to_a_name_is_the_list_of_its_options() {
     let bogus = ("MOV_ENUM_UNKNOWN_VALUE".to_string(), "\"Bogus\" isn't a value of \"Consumer\" | \"Infra\" — expected one of: Consumer | Infra.".to_string());
     assert_eq!(told(&format!("  theses = members(<Thesis>)\n{}", iff("first(theses) == \"Bogus\""))), [bogus.clone()]);
     assert_eq!(told(&iff("first(members(<Thesis>)) == \"Bogus\"")), [bogus]);
-    let empty = ("MOV_CALL_ARG_TYPE".to_string(), "'g' expects text for 't' (argument 1), but this argument may be absent — fill it first ('x ?? …') or declare the parameter as a record key that may be left out ('{ key?: … }')".to_string());
+    let empty = ("MOV_CALL_ARG_TYPE".to_string(), "'g' expects text for 't' (argument 1), but this argument may be absent — fill it first ('x ?? …') or declare the type as one that may be absent: <text | null>".to_string());
     for body in ["  theses = members(<Thesis>)\n  x = g(first(theses))", "  theses = members(<Thesis>)\n  fire g(first(theses))", "  x = g(first(members(<Thesis>)))"] {
         assert_eq!(told(body), [empty.clone()], "{body}");
     }
