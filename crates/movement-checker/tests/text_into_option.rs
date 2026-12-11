@@ -66,12 +66,33 @@ fn an_option_whose_choices_are_among_the_field_s_is_accepted() {
     assert_eq!(codes("Stage: t == \"Seed\" ? co.Stage : \"Seed\""), CLEAN);
 }
 
-/// Not plain text, so as before: an option with a choice the field lacks, and
-/// a number (both read by the field's kind).
+/// An option holding a choice the field lacks is refused, naming the choice,
+/// as TypeScript refuses `"Seed" | "Exit"` where `"Seed" | "Series A"` is
+/// asked for.
 #[test]
-fn what_is_not_plain_text_is_as_before() {
-    assert_eq!(codes("Stage: d.Phase"), CLEAN);
-    assert_eq!(codes("Stage: n"), CLEAN);
+fn an_option_with_a_choice_the_field_lacks_is_refused() {
+    let found = write("", "Stage: d.Phase");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "MOV_ENUM_UNKNOWN_VALUE");
+    assert_eq!(found[0].1, "'Stage' on Company is \"Seed\" | \"Series A\", and this may be \"Exit\", which is no choice of it. Write the choice inline, or compare the value and write a choice (`d.Phase == \"Seed\" ? \"Seed\" : …`)");
+    assert_eq!(codes("Tags: [d.Phase]"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("Stage: d.Stage"), CLEAN);
+    // A field whose list may hold more takes any option.
+    assert_eq!(codes("Source: d.Phase"), CLEAN);
+}
+
+/// A number is no choice: TypeScript refuses a `number` where
+/// `"Seed" | "Series A"` is asked for.
+#[test]
+fn a_number_into_an_option_is_refused() {
+    let found = write("", "Stage: n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "MOV_WRITE_FIELD_TYPE");
+    assert_eq!(found[0].1, "'Stage' on Company is \"Seed\" | \"Series A\", but this expression produces number");
+    assert_eq!(codes("Tags: [n]"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("Tags +: [n]"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("Source: n"), CLEAN);
+    assert_eq!(codes("Name: n"), CLEAN);
 }
 
 #[test]

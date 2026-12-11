@@ -325,13 +325,15 @@ A choice is written inline, or held by a name whose type says so. The checker do
 | `Stage: "${t}"`, `Stage: other.Name` | refused the same way |
 | `Stage: flag ? "Seed" : "Bogus"` | refused the same way: `"Bogus"` is no choice |
 | `Tags: ["Hot", t]` into a list of options | refused the same way, for `t` |
+| `Stage: d.Phase`, where `Phase` has a choice "Exit" that `Stage` lacks | refused (`MOV_ENUM_UNKNOWN_VALUE`), naming "Exit": compare the value and write a choice |
+| `Stage: n`, with `n` a number | refused (`MOV_WRITE_FIELD_TYPE`): a number is no choice |
 | `Founded: t` into a date field | refused (`MOV_DATE_PLAIN_TEXT`): `Founded: Date.parse(t) ?? @current_date`, or `Founded ?: Date.parse(t)` |
 | `Stage: "Seed"`, `Stage: other.Stage`, `Stage: flag ? "Seed" : "Series A"`, `Founded: "2026-01-01"` | clean |
 
 - A variable declares its type as a parameter does, or borrows a field's by path: `s: <Thesis> = …` (with `type Thesis = <"Hot" | "Warm">`), `stage: <crm-[:Companies]->.Stage> = …`. The value must fit the type (`MOV_BINDING_TYPE` otherwise), and the name has the type.
 - Written choices fit wherever a type is declared: a write's field, a typed variable, a typed parameter's argument (`f(flag ? "Seed" : "Series A")`) and a `return` under a declared return type, of a function or a closure (`function pick(flag: <boolean>): <Stage> { return flag ? "Seed" : "Series A" }`, with `type Stage = <"Seed" | "Series A">`). They fit through `? :`, `??`, parentheses and a list literal.
 - Plain text given a typed parameter or returned under a declared option or date type is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
-- A value read from an option whose choices are all among the field's stays clean. So does a written text in a date field.
+- A value read from an option whose choices are all among the field's stays clean; one with a choice the field lacks is refused, naming the choice. A written text in a date field stays clean. A written number is judged by its text (`Rating: 3` where the choices are "1", "2", "3").
 - Text extracted by a model is refused the same way. Declare the field's type on the node, borrowed from the field (`stage: <crm-[:Companies]->.Stage> "its stage"`) or declared (`type Choice = <"Seed" | "Series A">`, then `stage: <Choice> "its stage"`). A node field with no annotation written into an option is refused at the node (`MOV_EXTRACT_NEEDS_ANNOTATION`), as one written into a date already was.
 - A comparison is no assignment: `c.Stage == t` and `List.includes([t], c.Stage)` stay clean.
 - An option the module says may hold more choices than it lists takes text, as before. So does a value the checker cannot type, a field read off a JSON value, as it does in a number or a text field.

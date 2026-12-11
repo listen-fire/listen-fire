@@ -1378,6 +1378,10 @@ impl Checker<'_> {
             self.push(crate::families::plain_text::plain_text_refusal(misfit, &taker, target, written.0));
             return;
         }
+        if let Some(crate::types::field::OptionMisfit::Choices(lacked)) = crate::types::field::option_misfit(against.as_ref().unwrap_or(value), target) {
+            self.push(crate::families::plain_text::lacked_choices_refusal(&format!("'{field_name}' on {subject} is {}", spell_type(target)), &lacked, target, written.0));
+            return;
+        }
         self.report(
             codes::WRITE_FIELD_TYPE,
             format!("'{field_name}' on {subject} is {}, but this expression produces {}", spell_type(target), spell_type(value)),

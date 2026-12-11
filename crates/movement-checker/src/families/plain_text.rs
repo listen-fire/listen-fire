@@ -20,7 +20,7 @@ use crate::types::field::{PlainTextMisfit, Ty, field_assignable, is_maybe_absent
 /// of, a date where a date is taken, or else text. Where `checked_as_written`,
 /// a text that is no choice is left to the check of written options
 /// (MOV_ENUM_UNKNOWN_VALUE, which reads a value that is one literal or a list
-/// literal's members), and typed as its own option so the fault is said once.
+/// literal's members), and typed as the option so the fault is said once.
 fn written_text_type(text: &str, target: &Ty, checked_as_written: bool) -> Ty {
     let takers = union_members(&unbranded(&unwrap_list(target)));
     for taker in &takers {
@@ -30,10 +30,14 @@ fn written_text_type(text: &str, target: &Ty, checked_as_written: bool) -> Ty {
             _ => {}
         }
     }
-    if checked_as_written && takers.iter().any(|t| matches!(t, Ty::Enum { .. })) {
-        return Ty::Enum { options: vec![text.to_string()], open: None };
+    if checked_as_written && let Some(option) = takers.iter().find(|t| matches!(t, Ty::Enum { .. })) {
+        return option.clone();
     }
     Ty::Text
+}
+
+fn takes_an_option(target: &Ty) -> bool {
+    union_members(&unbranded(&unwrap_list(target))).iter().any(|t| matches!(t, Ty::Enum { .. }))
 }
 
 /// `e`'s type where `target` is taken: written texts as `written_text_type`
@@ -42,6 +46,14 @@ fn written_text_type(text: &str, target: &Ty, checked_as_written: bool) -> Ty {
 fn contextual_type(e: &Expression, target: &Ty, checked_as_written: bool, infer: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Option<Ty> {
     match e {
         Expression::Static { value: StaticValue::String(text) } => Some(written_text_type(text, target, checked_as_written)),
+        // A written number is judged by its text where an option is taken
+        // (`Rating: 3` where the choices are "1", "2", "3").
+        Expression::Static { value: StaticValue::Number(n) } if takes_an_option(target) => {
+            Some(match written_text_type(&movement_parser::util::js::number_to_string(n.0), target, checked_as_written) {
+                option @ Ty::Enum { .. } => option,
+                _ => Ty::Number,
+            })
+        }
         Expression::Conditional { then, else_, .. } => {
             value_union(&[contextual_type(then, target, false, infer)?, contextual_type(else_, target, false, infer)?])
         }
@@ -182,4 +194,25 @@ pub(crate) fn plain_text_refusal(misfit: PlainTextMisfit, taker: &Taker, target:
             )
         }
     }
+}
+
+/// The refusal of an option holding choices the field's options lack.
+/// `said` opens the message with the field and its type.
+pub(crate) fn lacked_choices_refusal(said: &str, lacked: &[String], target: &Ty, slot: &ExprSlot) -> Diagnostic {
+    let raw = slot.raw.trim();
+    let lacked: Vec<String> = lacked.iter().map(|choice| format!("\"{choice}\"")).collect();
+    let first = union_members(&unbranded(&unwrap_list(target))).into_iter().find_map(|t| match t {
+        Ty::Enum { options, .. } => options.into_iter().next(),
+        _ => None,
+    });
+    let compared = match first {
+        Some(first) if !raw.is_empty() && !raw.contains('\n') && raw.chars().count() <= 60 => format!(" (`{raw} == \"{first}\" ? \"{first}\" : …`)"),
+        _ => String::new(),
+    };
+    let which = if lacked.len() == 1 { "which is no choice of it" } else { "which are no choices of it" };
+    Diagnostic::error(
+        codes::ENUM_UNKNOWN_VALUE,
+        format!("{said}, and this may be {}, {which}. Write the choice inline, or compare the value and write a choice{compared}", lacked.join(" or ")),
+        slot.span,
+    )
 }

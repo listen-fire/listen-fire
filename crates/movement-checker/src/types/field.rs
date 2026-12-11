@@ -1605,7 +1605,53 @@ pub fn field_kinds_compatible(value: &Ty, target: &Ty) -> bool {
     }
     let Some(written) = widen_tuples_by(Some(value.clone()), Widening::Shared) else { return true };
     let targets = base_kinds(target);
-    base_kinds(&written).iter().all(|v| targets.iter().any(|t| base_kind_writable(*v, *t))) && plain_text_misfit(&written, target).is_none()
+    base_kinds(&written).iter().all(|v| targets.iter().any(|t| base_kind_writable(*v, *t)))
+        && plain_text_misfit(&written, target).is_none()
+        && option_misfit(&written, target).is_none()
+}
+
+/// What no closed option of a field takes, in a value that is no plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptionMisfit {
+    /// A number: `"Seed" | "Series A"` takes no `number`.
+    Number,
+    /// Choices of another option the field's options lack: `"Seed" |
+    /// "Exit"` does not fit `"Seed" | "Series A"`, as in TypeScript.
+    Choices(Vec<String>),
+}
+
+/// Where every member of `target` that takes text is an option with fixed
+/// choices (as `plain_text_misfit` reads it): a number among `value`'s
+/// members, or the choices of a closed option among them that none of the
+/// target's options has. An option whose list may be incomplete is read as
+/// before: it may hold any text, and takes any.
+pub fn option_misfit(value: &Ty, target: &Ty) -> Option<OptionMisfit> {
+    let takers = union_members(&unbranded(&unwrap_list(target)));
+    let mut choices: Vec<&String> = Vec::new();
+    for taker in takers.iter().filter(|t| base_kind_writable(BaseKind::Text, member_base_kind(t))) {
+        match taker {
+            Ty::Enum { open: None, options } if !options.is_empty() => choices.extend(options),
+            _ => return None,
+        }
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    let members = union_members(&unwrap_list(value));
+    let numbers_taken = takers.iter().any(|t| member_base_kind(t) == BaseKind::Number);
+    if !numbers_taken && members.iter().any(|m| matches!(unbranded(m), Ty::Number)) {
+        return Some(OptionMisfit::Number);
+    }
+    let lacked: Vec<String> = members
+        .iter()
+        .filter_map(|m| match unbranded(m) {
+            Ty::Enum { open: None, options } => Some(options),
+            _ => None,
+        })
+        .flatten()
+        .filter(|o| !choices.contains(&o))
+        .collect();
+    (!lacked.is_empty()).then_some(OptionMisfit::Choices(lacked))
 }
 
 /// What plain text is not, where a field takes only that.
