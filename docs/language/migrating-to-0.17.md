@@ -355,6 +355,11 @@ A choice is written inline, or held by a name whose type says so. The checker do
   g(only(crm-[:Companies]->) ?? fail("no company"))   # g(c: <crm-[:Companies]->>)
   h(only(crm-[:Companies]->))                          # h(c: <crm-[:Companies]-> | null>)
   ```
+- A `null` handed to a module's function in a `WHERE`, of a `listen` and of a walk, is refused (`MOV_ABSENT_REQUIRED`), written or held in a name; 0.16 warned (`MOV_CALL_ARG_TYPE`). A value that may be absent was already refused there. Give the function a value:
+
+  ```
+  listen to c-[m:Messages WHERE team.isMember(null)]-> fire heard
+  ```
 - A function or closure with no declared return answers what all its `return`s answer together, as `c ? a : b` answers its two arms. One that returns `null` on some path, or can reach its end without a `return`, answers a value that may be absent, whatever the order of its returns. 0.16 typed its call as present, or left it untyped where the `null` came first. A function one of whose returns the checker cannot type (a field read off a JSON value) now has an untyped answer whatever the order of its returns; 0.16 left it untyped only when that return came first. Where a present value is taken, the answer is now refused (`MOV_BINDING_TYPE`, `MOV_CALL_ARG_TYPE`, and `MOV_ABSENT_REQUIRED` for a read without `?.`). Fill it, or declare the return `<… | null>`. With `function early(flag: <boolean>, d: <number>) { if (flag) { return null } return d }`:
 
   ```
@@ -369,11 +374,18 @@ A choice is written inline, or held by a name whose type says so. The checker do
     n = null
     ft(n)        # refused: null is absent, and this type may not be
     ```
-  - A value that may hold a record is refused in a typed variable (`MOV_BINDING_TYPE`), as an argument already was. Narrow it with `is`, or fill every arm with a value:
+  - `flag ? null : null`, and a call to a function whose every return is `null`, handed to a type that cannot be absent, are refused as a written `null` is (`MOV_CALL_ARG_TYPE`, `MOV_BINDING_TYPE`, `MOV_RETURN_TYPE`). 0.16 said nothing:
+
+    ```
+    f(flag ? null : null)   # f(s: <S>): refused
+    f(nothing())            # function nothing() { return null }: refused
+    ```
+  - A value that may hold a record is refused in a typed variable (`MOV_BINDING_TYPE`), as an argument already was, and one that may be a record or a plain value is refused returned under a declared record type (`MOV_RETURN_TYPE`). Narrow it with `is`, or fill every arm with a value:
 
     ```
     x = flag ? c : "x"
     v: <text> = x   # refused: 'x' may be Company — a record, not a value
+    function pick(flag: <boolean>, c: <crm-[:Company]->>): <crm-[:Company]->> { return flag ? c : "x" }   # refused
     ```
   - A call that may answer a record is refused as an argument to a value parameter written inline (`MOV_CALL_ARG_MAYBE_RECORD`), as it was held in a name:
 
@@ -390,6 +402,12 @@ A choice is written inline, or held by a name whose type says so. The checker do
     ```
     d = extractOne([t], Deal)
     fd(d)        # refused: this argument may be absent
+    ```
+  - A node built without an `id` is refused as an argument to a record type by path that may be absent (`MOV_NODE_ARG_SHAPE`), and returned under one (`MOV_RETURN_TYPE`); it was clean. An extraction's answer handed to such a parameter is `MOV_NODE_ARG_SHAPE` where it was `MOV_CALL_ARG_TYPE`:
+
+    ```
+    g(node { Name: t })   # g(c: <crm-[:Company]-> | null>): refused, no `id`
+    g(extractOne([t], Deal))
     ```
 - Two forms 0.16 refused now fit: a node that fits a declared node type, in a typed variable (`w: <Deal> = node { Name: t }`), as it did as an argument; and `flag ? null : null` where `null` is allowed (`e: <text | null> = flag ? null : null`).
 - Plain text given a typed parameter or returned under a declared option or date type, written or the answer of a call, is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
