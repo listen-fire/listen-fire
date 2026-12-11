@@ -477,6 +477,26 @@ pub fn record_arg_fit(arg: &Position, param: &Position) -> Option<Result<(), Rec
     {
         return Some(crate::families::nodes::declared_param_misfit(arg, p).map_or(Ok(()), |misfit| Err(RecordMisfit::Declared { node: p.position.clone(), misfit })));
     }
+    // One of several records is asked for, a declared node among them: a
+    // record fits where it fits one of them, each by its own rule above, so
+    // a declared node by structure; one of several records fits where each
+    // of its members does (TypeScript's `A1 | B1` into a twin `A2 | B2`).
+    if let Position::OneOf(members) = param
+        && members.iter().any(|member| matches!(member, Position::Position(p) if p.instance.declared.is_some()))
+    {
+        let fit = |f: &Option<Result<(), RecordMisfit>>| matches!(f, Some(Ok(())));
+        let misfit = |f: &Option<Result<(), RecordMisfit>>| matches!(f, Some(Err(_)));
+        return match arg {
+            Position::OneOf(args) => {
+                let fits: Vec<_> = args.iter().map(|arg| record_arg_fit(arg, param)).collect();
+                if fits.iter().any(misfit) { Some(Err(RecordMisfit::Position)) } else { fits.iter().all(fit).then_some(Ok(())) }
+            }
+            _ => {
+                let fits: Vec<_> = members.iter().map(|member| record_arg_fit(arg, member)).collect();
+                if fits.iter().any(fit) { Some(Ok(())) } else { fits.iter().all(misfit).then_some(Err(RecordMisfit::Position)) }
+            }
+        };
+    }
     positions_match(arg, param).map(|fits| if fits { Ok(()) } else { Err(RecordMisfit::Position) })
 }
 

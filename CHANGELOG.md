@@ -37,6 +37,7 @@ named in [`RELEASING.md`](RELEASING.md).
 - `e: <text> = [1, null]` checked clean, though `e: <text> = [1, 2]` was refused: a `null` member hid the list's type from a typed variable. It is refused now.
 - A typed variable took a list whose members share no type, whatever it declared: `v: <number[]> = [1, "a"]` checked clean, as an argument and a `return` did not. It is refused now, as there.
 - `[null]` did not fit `<(number | null)[]>`, though `[1, null]` did. It fits now, as TypeScript's `null[]` does.
+- A union of declared nodes took a record only of its own nodes: `take(x)` with `take(w: <A2 | B2>)` and `x: <A1 | B1>`, nodes of the same fields, was refused, though a declared node takes any record that carries its fields. A record now fits such a union where it fits one of its nodes, and one of several records where each of them does.
 - A written text compared with a field read off one of several records (`r.Kind == "Frozen"`, where `r: <Hold | Trans>` and each node's `Kind` is one text) checked clean though no record can hold it, and the test was always false. It is refused now, as a text compared with one set of choices is (`MOV_ENUM_UNKNOWN_VALUE`).
 - An alias in an `is` test was not read: `x is <L>` with `type L = <number[]>` checked clean, and the engine's test was always false. An alias of a record type or a node now tests as that type does; an alias of anything an `is` test does not take in place is refused (`MOV_UNKNOWN_TYPE_NAME`).
 

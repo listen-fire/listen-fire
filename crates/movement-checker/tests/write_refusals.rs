@@ -250,7 +250,7 @@ fn a_create_whose_record_may_be_one_of_several_types_names_a_remedy_that_fits_a_
 
 /// Two declared nodes of the shapes `Deal`'s two kinds give `why`, `Holds`
 /// left out: a node declares no list field.
-const KINDS_AS_NODES: &str = "type LH = <\"LegalHold\">\ntype IT = <\"InvalidTransition\">\nnode LegalHold {\n  Kind: <LH>\n  Message: <text>\n  Rule: <text>\n  Until: <date>\n  Shared: <text>\n}\nnode InvalidTransition {\n  Kind: <IT>\n  Message: <text>\n  From: <text>\n  To: <text>\n  Shared: <text>\n}\nfunction takeRec(w: <{ Kind: text, Message: text }>) {\n  return 1\n}\nfunction takeJson(w: <json>) {\n  return 1\n}\n";
+const KINDS_AS_NODES: &str = "type LH = <\"LegalHold\">\ntype IT = <\"InvalidTransition\">\nnode LegalHold {\n  Kind: <LH>\n  Message: <text>\n  Rule: <text>\n  Until: <date>\n  Shared: <text>\n}\nnode InvalidTransition {\n  Kind: <IT>\n  Message: <text>\n  From: <text>\n  To: <text>\n  Shared: <text>\n}\nfunction takeRec(w: <{ Kind: text, Message: text }>) {\n  return 1\n}\nfunction takeJson(w: <json>) {\n  return 1\n}\nfunction takeAny(w: <LegalHold | InvalidTransition>) {\n  return 1\n}\nfunction takeLH(w: <LegalHold>) {\n  return 1\n}\n";
 
 /// `body`, reading `x`, run once with `x` the handler's `why` and once with
 /// `x` a parameter over the two declared nodes: what each draws.
@@ -262,6 +262,19 @@ fn on_why_and_on_a_parameter(body: &str) -> (Vec<(String, String)>, Vec<(String,
     let on_param = errors_against(&catalog, &format!("{KINDS_AS_NODES}function g(x: <LegalHold | InvalidTransition>) {{\n{indented}  return 1\n}}\n"));
     let said = |found: Vec<Diagnostic>| found.into_iter().map(|d| (d.code, d.message)).collect();
     (said(on_why), said(on_param))
+}
+
+/// A union of declared nodes takes one of twin shapes, member by member,
+/// as one declared node takes its twin: fit is by structure.
+#[test]
+fn a_union_of_declared_nodes_takes_one_of_twin_shapes() {
+    let twins = "node A1 {\n  a: <text>\n}\nnode B1 {\n  b: <number>\n}\nnode A2 {\n  a: <text>\n}\nnode B2 {\n  b: <number>\n}\nfunction take(w: <A2 | B2>) {\n  return 1\n}\n";
+    let found = errors_against(CRM, &format!("{twins}function g(x: <A1 | B1>, y: <B1>) {{\n  take(x)\n  take(y)\n  return 1\n}}\n"));
+    assert!(found.is_empty(), "{found:#?}");
+    // A member that fits none of them is still refused, by name.
+    let found = errors_against(CRM, &format!("{twins}node C1 {{\n  c: <date>\n}}\nfunction g(x: <A1 | C1>) {{\n  take(x)\n  return 1\n}}\n"));
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_CALL_ARG_TYPE"], "{found:#?}");
+    assert!(found[0].message.contains("but this argument is A1 | C1"), "{found:#?}");
 }
 
 /// No special case: whatever a program does with `why`, it draws what it
@@ -279,6 +292,9 @@ fn why_draws_what_a_parameter_over_declared_nodes_draws() {
         ("d = { ...x }", &[][..]),
         ("if (x.Kind == \"Frozen\") { fail(\"frozen\") }", &["MOV_ENUM_UNKNOWN_VALUE"][..]),
         ("if (x.Kind == \"LegalHold\") { fail(\"held\") }", &[][..]),
+        ("takeAny(x)", &[][..]),
+        ("if (x.Kind == \"LegalHold\") {\n  takeAny(x)\n  takeLH(x)\n} else {\n  takeAny(x)\n}", &[][..]),
+        ("takeLH(x)", &["MOV_CALL_ARG_TYPE"][..]),
     ] {
         let (on_why, on_param) = on_why_and_on_a_parameter(body);
         assert_eq!(on_why, on_param, "{body}");
