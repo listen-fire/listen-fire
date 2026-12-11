@@ -328,8 +328,8 @@ impl Writer {
     fn followed(&mut self, list: &str, record: Option<&RecordRead>) -> String {
         let indent = "  ".repeat(self.depth);
         let (kept, values, any, so_far, r) = (self.next("k"), self.next("v"), self.next("r"), self.next("k"), self.next("r"));
-        // A sort by one key for all keeps the order they came in, and gives the list the order `reduce` needs.
-        self.out.push_str(&format!("{indent}{kept} = reduce(sort({list}, ({any}) => 0), ({so_far}, {any}) => count({so_far}) < {LINKS_FOLLOWED_FROM} ? [...{so_far}, {any}] : {so_far}, [])\n"));
+        // `reduce` is refused over a walk in no order; a sort by one key for all keeps the order they came in and gives the list the order `reduce` needs. `sort` with a key is `Number.sort` since 0.17.
+        self.out.push_str(&format!("{indent}{kept} = reduce(Number.sort({list}, ({any}) => 0), ({so_far}, {any}) => count({so_far}) < {LINKS_FOLLOWED_FROM} ? [...{so_far}, {any}] : {so_far}, [])\n"));
         self.out.push_str(&format!("{indent}{values} = map({kept}, ({r}) => {{\n"));
         let mut links = Vec::new();
         self.depth += 1;
@@ -429,17 +429,17 @@ mod tests {
         let expected = "  l1 = c-[r2:Deals]-> {
     return r2
   }
-  k3 = reduce(sort(l1, (r5) => 0), (k6, r5) => count(k6) < 3 ? [...k6, r5] : k6, [])
+  k3 = reduce(Number.sort(l1, (r5) => 0), (k6, r5) => count(k6) < 3 ? [...k6, r5] : k6, [])
   v4 = map(k3, (r7) => {
     l8 = r7-[r9:Person]-> {
       return r9
     }
-    k10 = reduce(sort(l8, (r12) => 0), (k13, r12) => count(k13) < 3 ? [...k13, r12] : k13, [])
+    k10 = reduce(Number.sort(l8, (r12) => 0), (k13, r12) => count(k13) < 3 ? [...k13, r12] : k13, [])
     v11 = map(k10, (r14) => {
       l15 = r14-[r16:Organization]-> {
         return r16
       }
-      k17 = reduce(sort(l15, (r19) => 0), (k20, r19) => count(k20) < 3 ? [...k20, r19] : k20, [])
+      k17 = reduce(Number.sort(l15, (r19) => 0), (k20, r19) => count(k20) < 3 ? [...k20, r19] : k20, [])
       v18 = map(k17, (r21) => {
         return true
       })
@@ -448,7 +448,7 @@ mod tests {
     l22 = r7-[r23:Organization]-> {
       return r23
     }
-    k24 = reduce(sort(l22, (r26) => 0), (k27, r26) => count(k27) < 3 ? [...k27, r26] : k27, [])
+    k24 = reduce(Number.sort(l22, (r26) => 0), (k27, r26) => count(k27) < 3 ? [...k27, r26] : k27, [])
     v25 = map(k24, (r28) => {
       return { Name: r28.Name }
     })
