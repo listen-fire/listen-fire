@@ -366,3 +366,29 @@ fn a_name_that_may_be_absent_or_a_list_as_a_condition_is_unchanged() {
     clean("  xs = d.MaybeTags\n  if (xs) {\n    v = 1\n  }");
     clean("  xs = flag ? ys : null\n  if (xs) {\n    v = 1\n  }");
 }
+
+/// A name bound to a block's answers is a list, whatever the block returns:
+/// each form of the test is refused once, as it is over a walk.
+#[test]
+fn a_null_test_on_what_a_block_answers_is_refused() {
+    for bind in ["  xs = monster-[c:Lair]-> { return c.Title }", "  xs = monster-[c:Lair]-> { return c }"] {
+        for test in ["xs == null", "xs != null", "exists(xs)"] {
+            refused(&format!("{bind}\n  v = {test}"));
+        }
+    }
+    // The name of the field read over many is the list it was.
+    refused("  xs = monster-[c:Lair]-> { return c }\n  v = xs.Title == null");
+    refused("  xs = monster-[c:Lair]-> { return c }\n  v = xs.Title != null");
+}
+
+/// A field read off a list of values that have no fields is refused as the
+/// read off one such value is, and its null test is not refused again.
+#[test]
+fn a_field_read_off_a_list_of_text_is_refused_once() {
+    for bind in ["  xs = monster-[c:Lair]-> { return c.Title }", "  xs = [\"a\"]", "  xs = ys"] {
+        for read in ["xs.Title", "xs.Title == null", "xs.Title != null"] {
+            let body = format!("{bind}\n  v = {read}");
+            assert_eq!(codes(&body), ["MOV_TEXT_HAS_NO_FIELDS"], "{body}: {:?}", messages(&body));
+        }
+    }
+}

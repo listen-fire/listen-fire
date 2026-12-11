@@ -81,7 +81,7 @@ fn a_field_read_off_a_value_with_no_record_is_not_a_name_in_scope() {
 fn the_fields_with_no_record_are_refused_where_they_were() {
     let refused: Vec<&str> =
         NO_RECORD.iter().filter(|(_, params, binds)| ignores_x(params, &format!("{binds}\n  y = j.x")).1.iter().any(|(code, _)| code == "MOV_TEXT_HAS_NO_FIELDS")).map(|(kind, _, _)| *kind).collect();
-    assert_eq!(refused, ["text", "a number", "a boolean", "an option"]);
+    assert_eq!(refused, ["text", "a number", "a boolean", "a list", "an option"]);
 }
 
 #[test]
