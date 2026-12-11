@@ -753,6 +753,20 @@ impl<'a> Typing<'a> {
 
     // ── Narrowing ──
 
+    /// `expr` read where each of `assumed` (a condition, and whether it holds)
+    /// is known, outermost first: a conditional's arm read by what its
+    /// condition proves, as `infer_at` reads it.
+    pub fn infer_under(&mut self, assumed: &[(&Expression, bool)], expr: &Expression) -> Option<Ty> {
+        let Some(((condition, holds), rest)) = assumed.split_first() else {
+            return self.infer(expr);
+        };
+        let proofs = {
+            let mut type_of = |o: &Expression| self.infer_at(o, None);
+            if *holds { condition_proofs(condition, &mut type_of) } else { negative_condition_proofs(condition, &mut type_of) }
+        };
+        self.with_presence(&proofs, None, |t, _| t.infer_under(rest, expr))
+    }
+
     /// `withPresence`: runs `body` with what `proofs` prove present narrowed,
     /// then restores the names as they were.
     pub fn with_presence<T>(&mut self, proofs: &[PresenceProof], position: Option<&Position>, body: impl FnOnce(&mut Self, Option<&Position>) -> T) -> T {

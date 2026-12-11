@@ -208,3 +208,19 @@ fn a_written_choice_an_open_set_does_not_list_is_warned_of() {
     assert_eq!(codes("  v: <c-[:Company]->.Source> = \"Zzz\""), ["MOV_VALUE_UNLISTED"]);
     assert_eq!(codes("  v: <c-[:Company]->.Source> = \"Web\""), CLEAN);
 }
+
+/// A conditional narrows its arms by its condition, whether or not the place
+/// it feeds declares a type: `o == null ? "Seed" : o` has `o` present in its
+/// second arm for a typed variable and a typed parameter, as for an
+/// undeclared name.
+#[test]
+fn a_null_test_is_remembered_by_a_conditional_under_a_declared_option() {
+    let both = |lines: &str| found(&format!("function takes(x: <S>) {{\n  return x\n}}\nfunction chooses(o: <S | null>) {{\n{lines}\n}}\n")).into_iter().map(|(code, _)| code).collect::<Vec<_>>();
+    assert_eq!(both("  s: <S> = o == null ? \"Seed\" : o\n  return s"), CLEAN);
+    assert_eq!(both("  s: <S> = o != null ? o : \"Seed\"\n  return s"), CLEAN);
+    assert_eq!(both("  return takes(o == null ? \"Seed\" : o)"), CLEAN);
+    assert_eq!(both("  s = o == null ? \"Seed\" : o\n  return s"), CLEAN);
+    // The arm the test does not prove is still refused.
+    assert_eq!(both("  s: <S> = o != null ? \"Seed\" : o\n  return s"), ["MOV_BINDING_TYPE"]);
+    assert_eq!(both("  return takes(o != null ? \"Seed\" : o)"), ["MOV_CALL_ARG_TYPE"]);
+}

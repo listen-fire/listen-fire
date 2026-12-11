@@ -63,30 +63,40 @@ fn list_depth(target: &Ty) -> usize {
 /// `e`'s type where `target` is taken: written texts as `written_text_type`
 /// types them, through a conditional's branches, a fallback's values and a
 /// list literal's members, and anything else as it infers.
-fn contextual_type(e: &Expression, target: &Ty, dates: bool, infer: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Option<Ty> {
+///
+/// `assumed` is the conditions the branches sit under (and whether each holds):
+/// a branch is read by what its condition proves, whether or not the place
+/// that takes it declares a type.
+fn contextual_type(e: &Expression, target: &Ty, dates: bool, assumed: &[(&Expression, bool)], infer: &mut dyn FnMut(&Expression, &[(&Expression, bool)]) -> Option<Ty>) -> Option<Ty> {
     match e {
         Expression::Static { value: StaticValue::String(text) } => Some(written_text_type(text, target, dates)),
         // A written number is judged by its text where an option is taken
         // (`Rating: 3` where the choices are "1", "2", "3").
         Expression::Static { value: StaticValue::Number(n) } if takes_an_option(target) && !takes_a_number(target) => Some(written_text_type(&movement_parser::util::js::number_to_string(n.0), target, false)),
-        Expression::Conditional { then, else_, .. } => value_union(&[contextual_type(then, target, dates, infer)?, contextual_type(else_, target, dates, infer)?]),
+        Expression::Conditional { condition, then, else_ } => {
+            let mut when_true = assumed.to_vec();
+            when_true.push((&**condition, true));
+            let mut when_false = assumed.to_vec();
+            when_false.push((&**condition, false));
+            value_union(&[contextual_type(then, target, dates, &when_true, infer)?, contextual_type(else_, target, dates, &when_false, infer)?])
+        }
         // TypeScript's `a ?? b`: what `a` holds when present, or `b`.
-        Expression::Function { fn_, args } if fn_ == "coalesce" => coalesce_type(&args.iter().map(|arg| contextual_type(arg, target, dates, infer)).collect::<Vec<_>>()),
+        Expression::Function { fn_, args } if fn_ == "coalesce" => coalesce_type(&args.iter().map(|arg| contextual_type(arg, target, dates, assumed, infer)).collect::<Vec<_>>()),
         Expression::List { elements } if matches!(strip_absent(target), Ty::List { .. }) => {
             let Ty::List { of, .. } = strip_absent(target) else { return None };
             let members: Option<Vec<Ty>> = elements
                 .iter()
                 .map(|element| match element {
-                    ListElement::Expression(member) => contextual_type(member, of, dates, infer),
-                    ListElement::Spread(spread) => infer(&spread.expression).map(|list| unwrap_list(&list)),
+                    ListElement::Expression(member) => contextual_type(member, of, dates, assumed, infer),
+                    ListElement::Spread(spread) => infer(&spread.expression, assumed).map(|list| unwrap_list(&list)),
                 })
                 .collect();
             Some(match value_union(&members?) {
                 Some(of) => Ty::list(of),
-                None => return infer(e),
+                None => return infer(e, assumed),
             })
         }
-        _ => infer(e),
+        _ => infer(e, assumed),
     }
 }
 
@@ -126,7 +136,7 @@ impl crate::checker::Checker<'_> {
 
     fn typed_in(&self, e: &Expression, (scope, at): (ScopeId, Span), target: &Ty, dates: bool) -> Option<Ty> {
         let env = self.typing_env(scope);
-        contextual_type(e, target, dates, &mut |part| crate::types::Typing::new(&env, at).infer(part))
+        contextual_type(e, target, dates, &[], &mut |part, assumed| crate::types::Typing::new(&env, at).infer_under(assumed, part))
     }
 
     /// Where a declared type (a write's field, a typed variable, a typed
