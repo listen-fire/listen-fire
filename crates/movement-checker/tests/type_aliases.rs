@@ -116,3 +116,24 @@ fn a_record_s_key_typed_by_an_alias_that_may_be_absent_is_refused_as_in_place() 
     }
     assert_eq!(errors("type T = <number>\ntype L = <(number | null)[]>\nfunction f(x: <{ a: T, b?: T, c: L, d?: number }>) {\n  return 1\n}\n"), Vec::<String>::new());
 }
+
+/// A name passes through at most 16 aliases, in the checker and the engine
+/// alike; one past it is refused where the chain starts, naming it.
+#[test]
+fn a_chain_of_aliases_past_the_bound_is_refused_at_its_first_alias() {
+    let chain = |aliases: usize, ending: &str| -> String {
+        let mut source = String::from("node Deal {\n  Name: <text>\n}\n");
+        for i in 1..=aliases {
+            let next = if i == aliases { ending.to_string() } else { format!("A{}", i + 1) };
+            source.push_str(&format!("type A{i} = <{next}>\n"));
+        }
+        source
+    };
+    for ending in ["Deal", "number"] {
+        assert_eq!(errors(&format!("{}function f(x: <A1>) {{\n  return x\n}}\n", chain(16, ending))), Vec::<String>::new(), "{ending}");
+        let found = errors(&format!("{}function f(x: <A1>) {{\n  return x\n}}\n", chain(17, ending)));
+        assert!(found.len() == 1 && found[0].starts_with("MOV_TYPE_ALIAS_CHAIN_TOO_LONG The chain of aliases from 'A1' is too long"), "{ending}: {found:?}");
+    }
+    let found = errors(&format!("{}function f() {{\n  return graph<A1> {{ Name: \"a\" }}\n}}\n", chain(17, "Deal")));
+    assert!(found.iter().any(|e| e.starts_with("MOV_TYPE_ALIAS_CHAIN_TOO_LONG") && e.contains("'A1'")), "{found:?}");
+}

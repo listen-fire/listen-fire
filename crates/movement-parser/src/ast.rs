@@ -985,6 +985,40 @@ impl ParamTypeRef {
     }
 }
 
+/// How many aliases a name may pass through (`type A = <B>`, `type B = <C>`,
+/// …) before the chain is refused: the one bound the checker and the engine
+/// both hold to.
+pub const ALIAS_CHAIN_LIMIT: usize = 16;
+
+/// The chain from `first` passes through more aliases than `ALIAS_CHAIN_LIMIT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasChainTooLong;
+
+impl AliasChainTooLong {
+    pub fn message(first: &str) -> String {
+        format!("The chain of aliases from '{first}' is too long: a name may pass through at most {ALIAS_CHAIN_LIMIT} aliases (type A = <B>, type B = <C>, …) — name the type it ends at directly")
+    }
+}
+
+/// Follows `start` through the aliases `named` finds (`named(at)` is what
+/// the alias `at` is written as, none where `at` is no alias) to the first
+/// name that is no alias, or refuses a chain past `ALIAS_CHAIN_LIMIT`. An
+/// alias that names itself is refused where it is declared, so it ends here
+/// by the bound alone.
+pub fn follow_aliases<T>(start: T, mut named: impl FnMut(&T) -> Option<T>) -> Result<T, AliasChainTooLong> {
+    let mut at = start;
+    for _ in 0..ALIAS_CHAIN_LIMIT {
+        match named(&at) {
+            Some(next) => at = next,
+            None => return Ok(at),
+        }
+    }
+    match named(&at) {
+        None => Ok(at),
+        Some(_) => Err(AliasChainTooLong),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename = "movement", rename_all = "camelCase")]
 pub struct MovementDeclaration {

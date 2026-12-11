@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use movement_parser::ast::{ImportSource, ParamTypeRef, Program, ShapeDeclaration, ShapeNode, Statement, ValueType};
+use movement_parser::ast::{ALIAS_CHAIN_LIMIT, ImportSource, ParamTypeRef, Program, ShapeDeclaration, ShapeNode, Statement, ValueType, follow_aliases};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -154,7 +154,7 @@ pub(crate) fn through_aliases<'p>(written: &str, alias: impl Fn(&str) -> Option<
     }
     fn named<'p>(name: &str, absent: bool, alias: &dyn Fn(&str) -> Option<&'p ParamTypeRef>, depth: usize) -> (Result<String, Vec<String>>, bool) {
         let name = name.trim().trim_matches('`');
-        match alias(name).filter(|_| depth < 16) {
+        match alias(name).filter(|_| depth < ALIAS_CHAIN_LIMIT) {
             Some(ParamTypeRef::Name(reference)) if reference.hops_raw.is_none() && reference.field.is_none() => named(&reference.graph, absent || reference.nullable == Some(true), alias, depth + 1),
             Some(ParamTypeRef::Value(written)) => value(written, absent, alias, depth + 1),
             Some(_) => (Ok(String::new()), absent),
@@ -229,7 +229,8 @@ impl<'a> FileScope<'a> {
         }
         // `type Dl = <Deal>`: the node itself.
         if let Some(named) = self.aliases.get(name).and_then(|aliased| aliased.plain_name()) {
-            return self.shape(named, scopes, hops + 1).filter(|_| hops < 16);
+            let end = follow_aliases(named, |at| self.aliases.get(*at).copied().and_then(ParamTypeRef::plain_name)).ok()?;
+            return self.shape(end, scopes, hops + 1).filter(|_| hops < 16);
         }
         let (path, exported) = self.imports.get(name).filter(|_| hops < 16)?;
         scopes.get(path)?.shape(exported, scopes, hops + 1)

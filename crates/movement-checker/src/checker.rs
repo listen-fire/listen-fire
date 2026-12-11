@@ -418,7 +418,11 @@ impl<'c> Checker<'c> {
                 }
             }
         }
-        for (alias, path) in self.type_aliases(&aliases, scope) {
+        let (cycles, too_long) = self.type_aliases(&aliases, scope);
+        for alias in too_long {
+            self.report(crate::codes::TYPE_ALIAS_CHAIN_TOO_LONG, movement_parser::ast::AliasChainTooLong::message(&alias.name), alias.span);
+        }
+        for (alias, path) in cycles {
             let message = format!(
                 "The type '{}' names itself ({}) — an alias names a type that comes, in the end, to one written out, such as <number | null>",
                 alias.name,

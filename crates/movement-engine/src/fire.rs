@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use movement_parser::ast::{FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, UnionTypeRef, ValueType, ValueTypeKey};
+use movement_parser::ast::{ALIAS_CHAIN_LIMIT, AliasChainTooLong, FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, UnionTypeRef, ValueType, ValueTypeKey, follow_aliases};
 use movement_checker::families::arg_fit::{RecordMisfit, function_params, record_arg_fit};
 use movement_checker::families::imports::ProgramLink;
 use movement_checker::types::position::{Instance, InstanceRef, Position, describe_position};
@@ -193,9 +193,9 @@ struct DeclaringFile<'p> {
     catalog: &'p CatalogSnapshot,
     /// An import's alias to the name it imports (adapters, credentials).
     originals: HashMap<String, String>,
-    /// How many aliases `wanted_name` is inside: a bound where the checker
-    /// did not refuse an alias that names itself.
-    aliases_followed: std::cell::Cell<usize>,
+    /// The aliases `wanted_name` is inside, first to last: a bound where the
+    /// checker did not refuse an alias that names itself.
+    aliases_followed: std::cell::RefCell<Vec<String>>,
 }
 
 impl<'p> DeclaringFile<'p> {
@@ -322,10 +322,16 @@ impl<'p> DeclaringFile<'p> {
     fn union_members<'u>(&'u self, members: &'u [TypeRef], depth: usize) -> Vec<&'u TypeRef> {
         let mut out = Vec::new();
         for member in members {
-            match self.scope.alias(&member.graph).filter(|_| member.hops_raw.is_none() && depth < 16) {
-                Some(ParamTypeRef::Name(aliased)) => out.extend(self.union_members(std::slice::from_ref(aliased), depth + 1)),
-                Some(ParamTypeRef::Union(aliased)) if aliased.nullable != Some(true) => out.extend(self.union_members(&aliased.members, depth + 1)),
-                _ => out.push(member),
+            let alias = |at: &TypeRef| self.scope.alias(&at.graph).filter(|_| at.hops_raw.is_none());
+            // The checker refuses a chain past the bound, so one that gets here is read as far as it goes.
+            let end = follow_aliases(member, |at| match alias(at) {
+                Some(ParamTypeRef::Name(aliased)) => Some(aliased),
+                _ => None,
+            })
+            .unwrap_or(member);
+            match alias(end) {
+                Some(ParamTypeRef::Union(aliased)) if aliased.nullable != Some(true) && depth < ALIAS_CHAIN_LIMIT => out.extend(self.union_members(&aliased.members, depth + 1)),
+                _ => out.push(end),
             }
         }
         out
@@ -354,12 +360,13 @@ impl<'p> DeclaringFile<'p> {
     fn wanted_name(&self, written: &str, checked: Option<&Position>) -> Wanted {
         let name = written.trim().trim_matches('`');
         if let Some(aliased) = self.scope.alias(name) {
-            if self.aliases_followed.get() >= 16 {
-                return Wanted::Unjudged(format!("takes `{name}`, an alias that names itself"));
+            let first = self.aliases_followed.borrow().first().cloned();
+            if self.aliases_followed.borrow().len() >= ALIAS_CHAIN_LIMIT {
+                return Wanted::Unjudged(format!("takes `{name}`: {}", AliasChainTooLong::message(first.as_deref().unwrap_or(name))));
             }
-            self.aliases_followed.set(self.aliases_followed.get() + 1);
+            self.aliases_followed.borrow_mut().push(name.to_string());
             let wanted = self.wanted(aliased, checked);
-            self.aliases_followed.set(self.aliases_followed.get() - 1);
+            self.aliases_followed.borrow_mut().pop();
             return wanted;
         }
         match name {

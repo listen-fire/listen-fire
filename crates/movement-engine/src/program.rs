@@ -322,16 +322,9 @@ fn file_declarations(
     declarations.shapes.extend(own);
     // `type Dl = <Deal>`: the alias is the node itself, as the checker binds it.
     for alias in declarations.aliases.keys().cloned().collect::<Vec<_>>() {
-        let mut at = alias.as_str();
-        for _ in 0..16 {
-            match declarations.aliases.get(at).and_then(ast::ParamTypeRef::plain_name) {
-                Some(next) => at = next,
-                None => break,
-            }
-            if let Some(shape) = declarations.shapes.get(at).cloned() {
-                declarations.shapes.insert(alias.clone(), shape);
-                break;
-            }
+        let end = ast::follow_aliases(alias.as_str(), |at| declarations.aliases.get(*at).and_then(ast::ParamTypeRef::plain_name));
+        if let Some(shape) = end.ok().and_then(|end| declarations.shapes.get(end)).cloned() {
+            declarations.shapes.insert(alias.clone(), shape);
         }
     }
     Ok(declarations)

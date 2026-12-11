@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use movement_parser::ast::{ClosureExpression, ConstructionCall, ExprSlot, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
+use movement_parser::ast::{follow_aliases, ClosureExpression, ConstructionCall, ExprSlot, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
 use movement_parser::catalog::snapshot::Args;
 use movement_parser::lowering::condition::IsType;
 use movement_parser::lowering::expression::{Expression, StaticValue, TraversalStep};
@@ -410,7 +410,7 @@ impl Checker<'_> {
     /// `type Score = <number | null>`: each alias, typed where it is used.
     /// One that names itself, directly or through others, has no type: each
     /// such, with the aliases it passes through back to itself.
-    pub fn type_aliases<'d>(&mut self, aliases: &[&'d movement_parser::ast::TypeDeclaration], scope: ScopeId) -> Vec<(&'d movement_parser::ast::TypeDeclaration, Vec<String>)> {
+    pub fn type_aliases<'d>(&mut self, aliases: &[&'d movement_parser::ast::TypeDeclaration], scope: ScopeId) -> (Vec<(&'d movement_parser::ast::TypeDeclaration, Vec<String>)>, Vec<&'d movement_parser::ast::TypeDeclaration>) {
         let declared: HashSet<&str> = aliases.iter().map(|alias| alias.name.as_str()).collect();
         let named: HashMap<&str, Vec<String>> = aliases
             .iter()
@@ -422,13 +422,16 @@ impl Checker<'_> {
             })
             .collect();
         let cycles: Vec<_> = aliases.iter().filter_map(|alias| Some((*alias, alias_cycle(&alias.name, &named)?))).collect();
+        let in_cycle = |alias: &&&movement_parser::ast::TypeDeclaration| cycles.iter().any(|(cyclic, _)| cyclic.name == alias.name);
+        let written: HashMap<&str, &str> = aliases.iter().filter(|alias| !in_cycle(alias)).filter_map(|alias| Some((alias.name.as_str(), alias.type_.as_ref()?.plain_name()?))).collect();
+        let too_long: Vec<_> = aliases.iter().filter(|alias| written.contains_key(alias.name.as_str()) && follow_aliases(alias.name.as_str(), |at| written.get(at).copied()).is_err()).copied().collect();
         // An alias in a cycle names nothing, so one that names it ends there.
-        for alias in aliases.iter().filter(|alias| !cycles.iter().any(|(cyclic, _)| cyclic.name == alias.name)) {
+        for alias in aliases.iter().filter(|alias| !in_cycle(alias) && !too_long.iter().any(|long| long.name == alias.name)) {
             if let (Some(written), Some(id)) = (&alias.type_, self.scopes.scope(scope).symbols.get(&alias.name).copied()) {
                 self.aliases.insert(id, (written.clone(), scope));
             }
         }
-        cycles
+        (cycles, too_long)
     }
 
     /// `type Dl = <Deal>`, where `Deal` is a declared node: the alias is the
@@ -438,19 +441,20 @@ impl Checker<'_> {
         let named: Vec<_> = aliases
             .iter()
             .filter_map(|alias| {
-                let mut at = self.scopes.scope(scope).symbols.get(&alias.name).copied()?;
-                // An alias in a cycle has no entry, so this ends; the bound is a guard.
-                for _ in 0..16 {
-                    let (written, declared_in) = self.aliases.get(&at)?;
-                    let name = written.plain_name()?;
-                    let Resolution::Found(next) = self.scopes.resolve(*declared_in, name) else { return None };
-                    match self.scopes.symbol(next).kind {
-                        SymbolKind::Shape => return Some((alias.name.clone(), next)),
-                        SymbolKind::Type => at = next,
-                        _ => return None,
+                let first = self.scopes.scope(scope).symbols.get(&alias.name).copied()?;
+                // An alias in a cycle has no entry, and one past the bound is refused where it is declared (`type_aliases`).
+                let end = follow_aliases(first, |at| {
+                    let (written, declared_in) = self.aliases.get(at)?;
+                    match self.scopes.resolve(*declared_in, written.plain_name()?) {
+                        Resolution::Found(next) => Some(next),
+                        _ => None,
                     }
+                })
+                .ok()?;
+                match self.scopes.symbol(end).kind {
+                    SymbolKind::Shape => Some((alias.name.clone(), end)),
+                    SymbolKind::Adapter | SymbolKind::Credential | SymbolKind::Plugin | SymbolKind::FileImport | SymbolKind::Binding | SymbolKind::Instance | SymbolKind::Param | SymbolKind::Movement | SymbolKind::Alias | SymbolKind::Type => None,
                 }
-                None
             })
             .collect();
         for (alias, shape) in named {
@@ -625,26 +629,25 @@ impl Checker<'_> {
     /// there (`IsType::of_alias`). Err with the refusal where IS takes no
     /// such type in place: a value type, a union, `| null`.
     pub(crate) fn is_type_in_place(&self, type_: &IsType, scope: ScopeId) -> Result<IsType, String> {
-        let mut tested = type_.clone();
-        // An alias in a cycle names nothing (`type_aliases`), so this ends; the bound is a guard.
-        for _ in 0..16 {
-            let Resolution::Found(id) = self.scopes.resolve(scope, &tested.graph) else { return Ok(tested) };
-            if tested.position.is_some() || tested.hops_raw.is_some() || self.scopes.symbol(id).kind != SymbolKind::Type {
-                return Ok(tested);
-            }
-            match self.aliases.get(&id).and_then(|(written, _)| IsType::of_alias(written)).filter(|next| Ty::from_scalar_name(&next.graph).is_none()) {
-                Some(next) => tested = next,
-                None => {
-                    let plane = self.declared_plane_in(&tested.graph, scope).unwrap_or_default();
-                    let named = plane.field.as_ref().map(spell_type).or_else(|| plane.pos.as_deref().map(describe_position)).unwrap_or_else(|| "nothing".into());
-                    return Err(format!(
-                        "'{}' names {named}, and IS tests what record a value is: a connection's ('<crm>'), one of its record types ('<crm-[:Company]->>') or a declared node ('<Deal>') — compare a value instead ('x == \"Seed\"')",
-                        tested.graph
-                    ));
-                }
-            }
+        let alias = |tested: &IsType| match self.scopes.resolve(scope, &tested.graph) {
+            Resolution::Found(id) if tested.position.is_none() && tested.hops_raw.is_none() && self.scopes.symbol(id).kind == SymbolKind::Type => Some(id),
+            _ => None,
+        };
+        // An alias in a cycle names nothing (`type_aliases`), so this ends.
+        let tested = follow_aliases(type_.clone(), |tested| {
+            let id = alias(tested)?;
+            self.aliases.get(&id).and_then(|(written, _)| IsType::of_alias(written)).filter(|next| Ty::from_scalar_name(&next.graph).is_none())
+        })
+        .map_err(|_| movement_parser::ast::AliasChainTooLong::message(&type_.graph))?;
+        if alias(&tested).is_none() {
+            return Ok(tested);
         }
-        Ok(tested)
+        let plane = self.declared_plane_in(&tested.graph, scope).unwrap_or_default();
+        let named = plane.field.as_ref().map(spell_type).or_else(|| plane.pos.as_deref().map(describe_position)).unwrap_or_else(|| "nothing".into());
+        Err(format!(
+            "'{}' names {named}, and IS tests what record a value is: a connection's ('<crm>'), one of its record types ('<crm-[:Company]->>') or a declared node ('<Deal>') — compare a value instead ('x == \"Seed\"')",
+            tested.graph
+        ))
     }
 
     /// `positionFromTypeRef`: `<crm.Company>` is a position (or a union) of
