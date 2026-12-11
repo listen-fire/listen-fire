@@ -137,3 +137,39 @@ fn a_chain_of_aliases_past_the_bound_is_refused_at_its_first_alias() {
     let found = errors(&format!("{}function f() {{\n  return graph<A1> {{ Name: \"a\" }}\n}}\n", chain(17, "Deal")));
     assert!(found.iter().any(|e| e.starts_with("MOV_TYPE_ALIAS_CHAIN_TOO_LONG") && e.contains("'A1'")), "{found:?}");
 }
+
+/// An alias is its target written where it is used: the diagnostics of a
+/// parameter typed by the alias equal those of one typed by the target in
+/// place, apart from where they point and the alias's name; and `a: <number> = r`
+/// is refused for both or neither.
+#[test]
+fn an_alias_behaves_as_its_target_written_in_place() {
+    // The prelude gives every row the names it may use: two nodes, two aliases of inline records.
+    const PRELUDE: &str = "node Deal {\n  Name: <text>\n}\nnode Memo {\n  Body: <text>\n}\ntype Hold = <{ Kind: \"LegalHold\", Rule: text }>\ntype Trans = <{ Kind: \"Transient\", Wait: number }>\n";
+    let found = |source: &str| -> Vec<String> { errors(source) };
+    // (alias target, in place spelling, whether the two are known to differ)
+    let rows: &[(&str, &str, bool)] = &[
+        ("<Nope>", "<Nope>", false),
+        ("<Nope | Nada>", "<Nope | Nada>", false),
+        ("<Hold | Nope>", "<Hold | Nope>", false),
+        ("<Hold | Trans>", "<Hold | Trans>", false),
+        ("<Deal | Memo>", "<Deal | Memo>", false),
+        ("<Deal>", "<Deal>", false),
+        ("<{ Kind: \"A\", X: text }>", "<{ Kind: \"A\", X: text }>", false),
+        ("<\"A\" | \"B\">", "<\"A\" | \"B\">", false),
+        ("<number | null>", "<number | null>", false),
+        ("<(number | null)[]>", "<(number | null)[]>", false),
+        ("<Nope[]>", "<Nope[]>", false),
+        ("<Nope | null>", "<Nope | null>", false),
+    ];
+    for (target, in_place, _) in rows {
+        let alias_use = found(&format!("{PRELUDE}type R = {target}\nfunction f(r: <R>) {{\n  a: <number> = r\n  b = r.Whatever\n  return 1\n}}\n"));
+        let place_use = found(&format!("{PRELUDE}function f(r: {in_place}) {{\n  a: <number> = r\n  b = r.Whatever\n  return 1\n}}\n"));
+        let strip = |found: &[String]| -> Vec<String> { found.iter().map(|e| e.replace("'R'", "'_'")).collect() };
+        assert_eq!(strip(&alias_use), strip(&place_use), "{target}");
+    }
+    // An alias of an alias of an unknown name says it once, at the first.
+    let found = found("type A = <Nope>\ntype B = <A>\nfunction f(r: <B>) {\n  a: <number> = r\n  return 1\n}\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("MOV_NAME_UNRESOLVED"), "{found:?}");
+}
