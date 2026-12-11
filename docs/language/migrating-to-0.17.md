@@ -128,7 +128,7 @@ In 0.16 every walk was a set of records. In 0.17 a module may say an edge holds 
 | `"${only(monster-[:Home]->)?.Title}"` | still clean | left as written |
 | `"${monster-[:Den]->.Title}"` over an edge that holds exactly one | clean | nothing to change |
 
-- `only(…)`, `first(…)` and `last(…)` around a walk stay accepted and change nothing for an edge that holds one or none. Over an edge that holds many and comes back in no order, `first` and `last` are refused (section 9).
+- `only(…)` and `first(…)` around a walk stay accepted and change nothing for an edge that holds one or none. `last(…)` is written `List.last(…)` (`MOV_V5_SPELLING`). Over an edge that holds many and comes back in no order, `first` and `List.last` are refused (section 9).
 - A walk of several hops holds many if any hop holds many. Otherwise it may be empty if any hop may be empty.
 - A `WHERE` or a `LIMIT` in the brackets of an exactly one edge makes it one or none. A backwards hop holds many.
 - `?.` reads one field. `monster-[:Home]->?.Title.Foo` does not parse (`MOV_EXPR_PARSE`). To read two fields deep (`.Extra.Owner`) over an edge that may be empty, name the record and test it first: `x = monster-[:Home]->`, then `exists(x)`, and read `x.Extra.Owner` where it holds one.
@@ -150,11 +150,23 @@ In 0.16 a field read over an edge that holds many gave one value for one record,
 Other runs answer differently as well, and the checker says nothing about them. Each item is the smallest case.
 
 - **Run time: a walk with a LIMIT and a filter its module does not apply whole.** `game-[m:Messages WHERE m.Subject != "x" ORDER BY m.Date LIMIT 5]->`, over a module that filters `Subject` by `==` only. 0.16 told the module to stop at 5. The module stopped at its first 5, the engine kept those that pass the WHERE, and the walk answered fewer than 5 records, or none. 0.16.x has the same fault. 0.17 answers the first 5 that pass.
-  - The LIMIT goes to the module only when the walk has no WHERE, or the module applies the whole WHERE. That is a plain `AND` of tests, each a comparison of one field of the record with a value, by an operator the module declares for that field, or an `OR` of `==` or membership tests on one field. A module that declares nothing about its filters is trusted.
+  - The LIMIT goes to the module only when the walk has no WHERE, or its WHERE is an `AND` of comparisons, each of one field of the record by an operator the module declares for that field. Each value is written in the program or held in a name: a template, a `?:` or arithmetic withholds the LIMIT. A module that declares nothing about its filters is trusted.
+  - An `OR` withholds the LIMIT. For one of several values, write `d.Stage IN ["Won", "Lost"]`.
   - Otherwise the engine reads what the edge answers, filters, orders and limits itself. An answer can only gain records that were wrongly missing.
+  - A bundled module that matches a test more loosely than the engine does returns all its matches, and the engine cuts. Gmail's search for ``m.Subject == "Invoice"`` also finds "Invoice 12", so Gmail reads up to 100 messages and the engine keeps the first ones whose subject is exactly "Invoice". Each module's handbook section says which tests it applies exactly.
   - Such a walk reads the whole edge and does not stop once it holds N records. A module outside this repository that pages and honours `limit` is called for every page of the edge, where it was called for the first page.
-  - What that costs, with Dealroom as the example. `dealroom-[c:Companies WHERE NOT (c.\`Growth Stage\` == "seed") ORDER BY c.Name LIMIT 5]->` was one request in 0.16, and it answered the wrong companies: Dealroom took the first 5 by name and the engine then dropped the seed ones. In 0.17 a `NOT` is not a test the module is known to apply, so the LIMIT is withheld and the module reads every company on the edge, 100 at a time. The Dealroom module fails the run once it is asked for a row past 10,000, with `Dealroom paging past 10000 results … Narrow the WHERE … or put a LIMIT on the walk`. A LIMIT on this walk does not avoid that, since the LIMIT is what is withheld.
-  - The remedy is a WHERE the module declares for that field. Dealroom declares `==` and `IN` for `Growth Stage`, and no form of it says "not seed" (`!=` and `NOT` are not declared). Name the stages you want instead, with a list the program holds: `dealroom-[c:Companies WHERE c.\`Growth Stage\` IN stages ORDER BY c.Name LIMIT 5]->`. That is one request for 5 companies. The module does not list the stages it knows, so write them as Dealroom spells them.
+  - What that costs, with Dealroom as the example. This walk was one request in 0.16, and it answered the wrong companies: Dealroom took the first 5 by name and the engine then dropped the seed ones.
+
+    ```
+    dealroom-[c:Companies WHERE NOT (c.`Growth Stage` == "seed") ORDER BY c.Name LIMIT 5]->
+    ```
+
+    In 0.17 a `NOT` is not a test the module is known to apply, so the LIMIT is withheld and the module reads every company on the edge, 100 at a time. The Dealroom module fails the run once it is asked for a row past 10,000, with `Dealroom paging past 10000 results … Write the WHERE in a form Dealroom applies (for Growth Stage, == or IN) so the walk stops at its LIMIT …`. A LIMIT on this walk does not avoid that, since the LIMIT is what is withheld.
+  - The remedy is a WHERE the module declares for that field and applies exactly. Dealroom does so for `==` and `IN` on `Growth Stage`, and no form of it says "not seed" (`!=` and `NOT` are not declared). Name the stages you want instead, with a list the program holds. That is one request for 5 companies. The module does not list the stages it knows, so write them as Dealroom spells them.
+
+    ```
+    dealroom-[c:Companies WHERE c.`Growth Stage` IN stages ORDER BY c.Name LIMIT 5]->
+    ```
 - **Run time: a list a module leaves out reads `[]`, at every depth.** A list field the catalog declares never absent, left out or answered null by the module, reads as `[]` in a record held in a field and in a list's members too, by the type the catalog gives where the walk lands. `count(x.Extra.Items) == 0` is true where `Extra` is there and lacks `Items`; in 0.16 `Items` was absent. Records walked off a connection (`game-[:notes]->`) are read as the collection's target type, whatever type the module stamps on them. A listen's filter reads the same, so `listen to store-[x:Book WHERE count(x.Mark?.Items) == 0]-> fire m` now fires where it was skipped.
 - **Run time: a field the module said it could not read stays unread.** An arrival can name a field its module could not read. It is never filled: `x.Tags` is absent, and `[...x.Tags, "n"]` fails the run (`'...' splices a list's members into a list, and this value is null`), where filling would write `["n"]` over a list nobody read. After `refresh`, it stays unread unless the refresh answered a value for it.
 - **Run time: a list written to a list field is sent as a list.** The field is a list in the catalog, but the module's `describe` leaves out `many`. 0.16 joined the list into one text with `", "`. No bundled module's field changes.
@@ -204,7 +216,7 @@ An empty list is not absent. In 0.16 `walk.F ?? "none"` took the fallback for no
 - Use `count(xs) == 0` and `count(xs) > 0`. The same holds for `Text.split(…)` and a list written in place.
 - A list field of a record that may be absent (`text[] | null`) keeps its old behaviour.
 - A list field a module leaves out of a record, or answers as null, reads as `[]` in a run and in a listen's filter, unless the catalog marks the field possibly absent. In 0.16 it was absent: `x.Tags == []` was false and `map(x.Tags, …)` failed the run (section 6).
-- `upgrade` offers no rewrite: the meaning differs, so the author chooses.
+- `upgrade` offers no rewrite, since the meaning differs. For `exists(xs)` the message names `count(xs) > 0`. Write the test the program means.
 
 ## 9. A list written into text, and a walk in no order
 
@@ -213,10 +225,10 @@ In 0.16 `"${xs}"` wrote a list's members with commas and no space, and `Text.con
 | 0.16 | 0.17 | `upgrade` |
 |---|---|---|
 | `"tags: ${Text.split(monster.Name, ",")}"` | `"tags: ${Text.join(Text.split(monster.Name, ","), ",")}"` | unasked for a list of text |
-| `Text.concat("a", monster.Tags)` | `Text.concat("a", Text.join(monster.Tags, ","))` | the author chooses |
+| `Text.concat("a", monster.Tags)` | `Text.concat("a", Text.join(monster.Tags, ","))` | unasked for a list of text, which answers as 0.16 did (a comma, no space); `--all` for a list of anything else |
 | `"${monster-[:Lair]->.Title}"` | `Text.join(…)` once the walk is ordered, or `only(monster-[:Lair]->)?.Title` where it holds one | `--all` writes the `only(…)` form |
 
-- A walk read in no particular order cannot be joined, nor handed to `first`, `last`, `xs[0]` or `reduce` (`MOV_FOLD_NEEDS_ORDER`): add `ORDER BY l.Title` on the hop, or write `only(…)` where you mean the one that matched.
+- A walk read in no particular order cannot be joined, nor handed to `first`, `List.last`, `xs[0]` or `reduce` (`MOV_FOLD_NEEDS_ORDER`): add `ORDER BY l.Title` on the hop, or write `only(…)` where you mean the one that matched.
 - A hop that holds many after a hop in no order leaves the walk in no order, ordered or not. An ordered hop followed only by hops that each hold one keeps its order.
 
 ## 10. No methods, and guarding what may be absent
@@ -277,7 +289,7 @@ A module declares, for each edge in its schema:
 - A record that is missing on an edge that holds exactly one answers none, never an error. The engine's count message then names the edge. Throw only for a real failure.
 - List membership reaches a module as op `contains` with the list field on the left, whichever way a program spells it (section 7), where the value reads nothing off the record. A module that may run beside an older core also accepts op `in` with the value on the left, and treats the two alike.
 - A list field a program filters by membership must declare `contains`, or a walk filtering on it is refused (section 7).
-- `filterOperators` declares exactly the operators the module pushes, each with its real meaning. A vendor term that means membership is pushed for membership only. The engine sends a LIMIT only where these declarations cover the whole WHERE (section 6), so an operator declared and not applied makes the module cut its answer before the engine's own test.
+- `filterOperators` declares exactly the operators the module pushes, each with its real meaning. A vendor term that means membership is pushed for membership only. The engine sends a LIMIT only where these declarations cover the whole WHERE (section 6), so an operator declared and not applied makes the module cut its answer before the engine's own test. Take the LIMIT only when the module applied every test of the WHERE exactly, for every value: case, partial words, bounds and units. Otherwise return every match, up to the module's own caps, and the engine filters and cuts.
 - A webhook door answers 400 only for a body it cannot parse. A verified delivery it will not use answers 2xx with a logged reason, since a vendor retries a 400 for days.
 - Two fields that share a display name: a write is refused when any of them is required and missing, as the engine fails it.
 - A field's `functions` (section 11) reach the checker; a module need do nothing more than list them.
@@ -288,6 +300,7 @@ A module declares, for each edge in its schema:
 - The catalog carries two more optional members, so the catalog snapshot stays version 3: `holds` on an edge (`"one"` or `"oneOrZero"`; absent means many) and `fieldFunctions` on a writable root (the names each field offers). See [the snapshot](../contracts/catalog-snapshot.md).
 - **A host that sends neither gets every edge as many, and every field function refused by the check.** A program that reads `m-[:E]->.Name` in text then checks clean under `listen-fire` and is refused on that host. Pass the counts through.
 - A run parked under a 0.16 pin is refused by name on resume (section 1).
+- **A run parked by 0.17 is checked on resume by the types its values had when it parked.** The engine saves each value's type in the parked state (`declared`, and `heldTypes: 1` when none was missed), and a host never writes them ([park-state.md](../contracts/park-state.md)). A plain value the run holds keeps its saved type, and code still ahead of the run is checked against the systems as they are now. A field that changed type while the run waited can therefore refuse the resume where 0.16 let it through: a close date held as text, compared after the wait with the same field read again as a date. The refusal is `MOVENG_CHECK`, naming each blocking error and its line ([host-families.md](../contracts/host-families.md)). A state without the saved types gets the whole text check, as before.
 - A parked run's state may carry two new optional members on a record the run holds: `declaredType`, the type the catalog lands it as (section 5), and `unknown`, the fields its module said it could not read (section 6). A state without them resumes as before ([park-state.md](../contracts/park-state.md)).
 - The program tree that crosses to a host carries `"spelled":"call"` on a membership written as a call (`List.includes(xs, v)`), and nothing on the retired operator, so a host tells the two apart by it.
 - A host that judges a listen's filter itself must fill a declared list field that an arrival leaves out as `[]`, at every depth and by the type the catalog gives the record, as the engine's judge does. A field named in the arrival's `unknown` is left unfilled, and a filter that reads it is undecided.
@@ -327,7 +340,7 @@ Codes keep their names across releases; only their texts change.
 | `MOV_ENUM_UNKNOWN_VALUE` | a list compared with a text that is no option of its field |
 | `MOV_BUILTIN_ARG_TYPE` | a function handed the wrong type, or a value the checker cannot type |
 | `MOV_TEXT_PART_LIST` | a list written into text |
-| `MOV_FOLD_NEEDS_ORDER` | a join, `first`, `last`, `xs[0]` or `reduce` over a walk read in no particular order |
+| `MOV_FOLD_NEEDS_ORDER` | a join, `first`, `List.last`, `xs[0]` or `reduce` over a walk read in no particular order |
 | `MOV_LIST_SPREAD_NOT_A_LIST` | `...` of one value |
 | `MOV_WRITE_FIELD_TYPE` | a list written into a field that holds one value |
 | `MOV_COMPARE_TYPE_MISMATCH` | a list compared with one value |
