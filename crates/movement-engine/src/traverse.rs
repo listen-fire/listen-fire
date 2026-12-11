@@ -571,8 +571,10 @@ fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceS
 /// None where it reads every page. All of these must hold:
 ///
 /// - the module pages (`paged`), so the engine sees each page;
-/// - the LIMIT was withheld from the module (`sent` holds none), so the
-///   engine is the one cutting;
+/// - the LIMIT is a finite number of zero or more, whether or not it was
+///   sent: a module that honours it ends its own pages, and one that pages
+///   on regardless is filtered by the engine page by page, whose first N
+///   kept are what the cut after reading everything answers;
 /// - the first N records the WHERE keeps, in the order the module pages
 ///   them, are the N the engine would answer after reading everything. With
 ///   no ORDER BY the engine keeps the module's order. With one, it must name
@@ -581,10 +583,10 @@ fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceS
 ///   the engine order alike: a number, a date or a date and time, never
 ///   absent (the engine puts an empty key last whatever the direction).
 ///   Never text: a vendor may sort text by rules the engine does not share.
-fn early_stop(from: &Landed, step: &EdgeStep, paged: bool, sent: &[(String, Js)]) -> Option<usize> {
+fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
     let cardinality = step.cardinality.as_ref()?;
     let limit = cardinality.limit?.0;
-    if !paged || sent.iter().any(|(member, _)| member == "limit") || !(limit.is_finite() && limit >= 0.0) {
+    if !paged || !(limit.is_finite() && limit >= 0.0) {
         return None;
     }
     let Some(key) = cardinality.order_by.as_deref() else { return Some(limit as usize) };
@@ -905,7 +907,7 @@ impl Run<'_> {
                 shared = Some(pushdown.clone());
                 pushdown
             };
-            let stop_at = early_stop(cursor, step, paged, &pushdown).map(StopAt::kept);
+            let stop_at = early_stop(cursor, step, paged).map(StopAt::kept);
             let kept = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at }, &at, span).await?;
             for landed in self.ordered(kept, step, &at, span).await? {
                 let mut aliases = aliases.clone();
@@ -1119,7 +1121,7 @@ impl Run<'_> {
             ));
         }
         let pushdown = self.pushdown_args(start, step, &read, scope, span).await?;
-        let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams, &pushdown).map(StopAt::kept));
+        let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::kept));
         let kept = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
     }
@@ -1855,7 +1857,8 @@ mod paging_parity {
     /// order of `N` (ascending, as each declares), every tenth one kept by
     /// `Keep`. `Named` declares its order on the text `Name`, which the
     /// module pages in with case ignored; `Exact`'s
-    /// landing declares `Keep ==`, so a LIMIT with that WHERE is sent;
+    /// landing declares `Keep ==`, so a LIMIT with that WHERE is sent
+    /// (to a module that ignores it, or that cuts each page to it);
     /// `Tied` holds 200 items to each `N`.
     const CATALOG: &str = r#"{"adapters":{"crm":{"constructionArgs":[],"schemas":{"":{
         "positions":{
@@ -1907,6 +1910,12 @@ mod paging_parity {
     /// that answers in one call: the ids it returned, the pages asked of
     /// each edge, and the trace's `block` entries.
     fn run(walk: &str, paged: bool) -> (Vec<String>, BTreeMap<String, usize>, Vec<Json>) {
+        run_as(walk, paged, false)
+    }
+
+    /// `honours`: a module sent a `limit` keeps only the kept records of
+    /// each page, at most that many, and still offers the next page.
+    fn run_as(walk: &str, paged: bool, honours: bool) -> (Vec<String>, BTreeMap<String, usize>, Vec<Json>) {
         let source = format!("import {{ crm }} from adapters\nsrc = crm()\nfunction Go() {{\n  ids = {walk} {{\n    return c.Id\n  }}\n  return ids\n}}");
         let input = json!({
             "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
@@ -1945,7 +1954,12 @@ mod paging_parity {
                         };
                         *pages.borrow_mut().entry(field.clone()).or_default() += 1;
                         let next = if at + PAGE < related.len() { Js::str((at + PAGE).to_string()) } else { Js::Null };
-                        let items = related.into_iter().skip(at).take(PAGE).map(|p| env::object_of(vec![("position", p)])).collect();
+                        let mut items: Vec<Js> = related.into_iter().skip(at).take(PAGE).collect();
+                        if let (true, Js::Number(limit)) = (honours, get(&args, "limit")) {
+                            items.retain(|p| matches!(get(&crate::traverse::position_data(p), "Keep"), Js::Bool(true)));
+                            items.truncate(limit as usize);
+                        }
+                        let items = items.into_iter().map(|p| env::object_of(vec![("position", p)])).collect();
                         env::object_of(vec![("items", Js::array(items)), ("nextCursor", next)])
                     }
                     "getFieldValue" => get(&crate::traverse::position_data(&position), &field),
@@ -1989,7 +2003,7 @@ mod paging_parity {
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.Other LIMIT 5]->", "Items", all, "another field"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N]->", "Items", all, "no LIMIT"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 500]->", "Items", all, "a LIMIT past the matches"),
-            ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Exact", all, "the LIMIT is sent: the module's to apply, unchanged"),
+            ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Exact", 1, "the LIMIT is sent and the module ignores it: the engine's cut answers alike"),
             ("src-[c:Tied WHERE c.Keep == true ORDER BY c.N LIMIT 10]->", "Tied", 1, "ties straddle the cut and the next page"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 15]->", "Items", 2, "the LIMIT met on the second page"),
         ];
@@ -2003,6 +2017,27 @@ mod paging_parity {
         assert_eq!(run(rows[2].0, true).0, ids(&[990, 980, 970, 960, 950]));
         assert_eq!(run(rows[4].0, true).0, ids(&[990, 980, 970, 960, 950]), "Other runs against N");
         assert_eq!(run(rows[3].0, true).0, ids(&[500, 510, 520, 530, 540]), "the engine's text order puts the capitals first");
+    }
+
+    /// A module sent the `LIMIT` either ends its own pages or pages on with
+    /// every page cut to it; the engine's stop answers what reading
+    /// everything answers either way. The module that honours it here cuts
+    /// each page to the kept records, at most N, and offers the next page.
+    #[test]
+    fn a_limit_sent_to_the_module_changes_no_answer_and_the_engine_still_stops() {
+        let rows: [(&str, bool, usize, &str); 5] = [
+            ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", true, 1, "honoured per page, met on the first page"),
+            ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 15]->", true, 2, "honoured per page, a cut that does not bite, met on the second"),
+            ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 500]->", true, 10, "honoured per page, a LIMIT past the matches"),
+            ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 15]->", false, 2, "ignored, ten kept a page, met on the second"),
+            ("src-[c:Exact WHERE c.Keep == true LIMIT 5]->", true, 1, "honoured per page, no ORDER BY"),
+        ];
+        for (walk, honours, asked, why) in rows {
+            let (stopped, pages, _) = run_as(walk, true, honours);
+            let (whole, _, _) = run(walk, false);
+            assert_eq!(stopped, whole, "{why}: {walk}");
+            assert_eq!(pages.get("Exact").copied().unwrap_or(0), asked, "{why}: {walk}");
+        }
     }
 
     /// Two paths through a first hop: each path's fetch has its own count.
