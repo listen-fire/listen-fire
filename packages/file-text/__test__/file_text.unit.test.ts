@@ -9,7 +9,9 @@ jest.mock('unpdf', () => ({ extractText: (...args: unknown[]) => extractTextMock
 
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
+
+import ExcelJS from 'exceljs';
 
 import { getPptxText, getXlsxContent, makeFileTextResolver, type FileDescriptor } from '../index';
 
@@ -47,6 +49,51 @@ describe('fixtures read to the text they always did', () => {
       '# sheet1\n\n## Name Q1 Q2 Total\n\n```json\n[\n  {\n    "Name": "Alpha",\n    "Q1": 10,\n    "Q2": 20,\n    "Total": "=B2+C2"\n  },\n  {\n    "Name": "Beta",\n    "Q1": 5,\n    "Q2": 7,\n    "Total": "=B3+C3"\n  }\n]\n```\n',
     );
     expect(analyzeSheet).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an .xlsx workbook built in memory', () => {
+  async function workbookBytes(): Promise<Buffer> {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Sales');
+    sheet.addRow(['Name', 'Q1']);
+    sheet.addRow(['Alpha', 10]);
+    return Buffer.from(await workbook.xlsx.writeBuffer());
+  }
+
+  it('reads through our reader', async () => {
+    const analyzeSheet = jest
+      .fn()
+      .mockResolvedValue('[{"type":"table","startRow":0,"endRow":1,"startCol":0,"endCol":1,"hasHeader":true}]');
+    const text = await getXlsxContent(Readable.from([await workbookBytes()]), 'sales.xlsx', analyzeSheet);
+    expect(text).toContain('# Sales');
+    expect(text).toContain('"Name": "Alpha"');
+  });
+
+  // exceljs's streaming reader is the one place it calls unzipper, so this
+  // pins that dependency's behaviour.
+  it('reads through exceljs streaming reader, which unzips with unzipper', async () => {
+    // The streaming writer puts workbook.xml first, which the streaming reader
+    // needs; the in-memory writer puts it last.
+    const sink = new PassThrough();
+    const chunks: Buffer[] = [];
+    sink.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const writer = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: sink });
+    const sheet = writer.addWorksheet('Sales');
+    sheet.addRow(['Name', 'Q1']).commit();
+    sheet.addRow(['Alpha', 10]).commit();
+    sheet.commit();
+    await writer.commit();
+
+    const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([Buffer.concat(chunks)]), {});
+    const rows: unknown[] = [];
+    for await (const worksheet of reader) {
+      for await (const row of worksheet) rows.push(row.values);
+    }
+    expect(rows).toEqual([
+      [undefined, 'Name', 'Q1'],
+      [undefined, 'Alpha', 10],
+    ]);
   });
 });
 
