@@ -35,6 +35,9 @@ use crate::filter::{arithmetic, at_index, compare_to_null, compare_values, is_nu
 use crate::js::{Js, JsObject};
 use crate::stdlib::{self, Surroundings};
 
+/// What a message calls a value no name holds (`(a ?? b).Name`, `f(x).Name`).
+const ANSWERED: &str = "this value";
+
 /// The class a thrown error has on the TypeScript side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorClass {
@@ -490,11 +493,32 @@ impl<'a> Evaluator<'a> {
                 let inner = self.eval(expression).await?;
                 Ok(Evaluated { value: Js::Number(-inner.value.to_number()), prov: self.union(&[&inner.prov]) })
             }
-            // A field of a call's answer: absent past anything that is no record.
-            Expression::Field { expression, field, .. } => {
-                let inner = self.eval(expression).await?;
-                let value = crate::filter::read_on(inner.value, &[field.as_str()]);
-                Ok(Evaluated { value: if value.is_nullish() { Js::Null } else { value }, prov: self.union(&[&inner.prov]) })
+            // A field of a call's answer or of a parenthesised value: read as
+            // off a name bound to the value, so a record it is (or a list of
+            // records it holds) is read as the record, never as a map.
+            Expression::Field { expression, field, optional } => {
+                let read_off = |name: &str| Expression::Traverse {
+                    alias_root: Some(name.to_string()),
+                    steps: Vec::new(),
+                    expression: Box::new(Expression::Property { property_type_id: field.clone(), field_only: false }),
+                    optional: *optional,
+                };
+                // `(deal).Name` is `deal.Name`, in a hop's WHERE too.
+                if let Expression::AliasRef { name }
+                | Expression::Property { property_type_id: name, field_only: false }
+                | Expression::EdgeProperty { property_type_id: name, field_only: false } = expression.as_ref()
+                    && self.env.binding(name).is_some()
+                {
+                    return self.traverse_from(&read_off(name), name).await;
+                }
+                let inner = self.member(expression).await?;
+                let Prov::Built(trail) = self.union(&[&inner.prov]) else { unreachable!("a union is built") };
+                let name = ANSWERED.to_string();
+                let read = read_off(&name);
+                match crate::record::bind_value(inner.value, Some(trail.clone()), self.is_many_valued(expression)) {
+                    Binding::Value(bound) => self.reading_off_value(&read, name, bound, trail).await,
+                    held => self.ask_run(Ask::From { name, held, expr: read }).await,
+                }
             }
             Expression::Arithmetic { op, left, right } => {
                 let l = self.eval(left).await?;

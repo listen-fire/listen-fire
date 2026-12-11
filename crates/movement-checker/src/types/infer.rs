@@ -1182,6 +1182,11 @@ impl<'a> Typing<'a> {
             _ => "this value".to_string(),
         };
         let quoted = crate::families::values::quote_name(field);
+        // A list of records is read for each record's field, in their order.
+        if let Some(member) = collection_element_of(ty).filter(|member| matches!(strip_absent(member), Ty::Record(Some(_)) | Ty::HeldRecord(_))) {
+            let read = self.read_answer_field(answer, Some(&member), field, optional)?;
+            return Some(list_of(read, collection_order_of(Some(ty))));
+        }
         let fields = match strip_absent(ty) {
             Ty::Record(Some(record)) => (**record).clone(),
             Ty::HeldRecord(held) => held.position.clone(),
