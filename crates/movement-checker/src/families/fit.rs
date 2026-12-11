@@ -93,7 +93,7 @@ impl Checker<'_> {
         if holds_records(Some(value)) && taker.place == Place::Argument && mixed.is_none() {
             return;
         }
-        let said = if mixed.is_some() {
+        if mixed.is_some() {
             let mut others: Vec<String> = Vec::new();
             for member in values_beside_record(Some(value)) {
                 let described = spell_type(&member);
@@ -101,25 +101,25 @@ impl Checker<'_> {
                     others.push(described);
                 }
             }
+            let named = if written.is_empty() { taker.this().to_string() } else { format!("'{written}'") };
             let code = if taker.place == Place::Argument { codes::CALL_ARG_MAYBE_RECORD } else { taker.code() };
             let said = format!(
-                "{opening}, but '{written}' may be {} — a record or {}, and such a union is no record, as in TypeScript. Narrow it to the record with {} before passing it, handle the case where it is not one, or fill the other arm with a record so the argument is always one",
+                "{opening}, but {named} may be {} — a record or {}, and such a union is no record, as in TypeScript. Narrow it to the record with {} first, handle the case where it is not one, or fill the other arm with a record",
                 spell_type(value),
                 others.join(" or "),
                 spell_word("IS")
             );
             self.report(code, said, span);
             return;
-        } else {
-            match absence_misfit(value, &value_of_record(target)) {
-                Some(absence) => format!("{opening}, but {}", absence.said(taker.this(), &taker.remedy)),
-                None if matches!(value, Ty::Absent) => return,
-                None => format!(
-                    "{opening}, but {} is {} — a record type takes a record (a bound record, a node, or a write); declare a value type ('<text>', '<{{ … }}>') to take a value",
-                    taker.this(),
-                    spell_type(value)
-                ),
-            }
+        }
+        let said = match absence_misfit(value, &value_of_record(target)) {
+            Some(absence) => format!("{opening}, but {}", absence.said(taker.this(), &taker.remedy)),
+            None if matches!(value, Ty::Absent) => return,
+            None => format!(
+                "{opening}, but {} is {} — a record type takes a record (a bound record, a node, or a write); declare a value type ('<text>', '<{{ … }}>') to take a value",
+                taker.this(),
+                spell_type(value)
+            ),
         };
         self.report(taker.code(), said, span);
     }
@@ -273,8 +273,9 @@ impl Checker<'_> {
         // A written member met its declared type where the value did (`meet_declared`).
         for (key, key_ty) in &keys.0 {
             let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
-            if absence_misfit(given, key_ty).is_some() {
-                self.report(code, format!("{opening}, and its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)), span);
+            if let Some(absence) = absence_misfit(given, key_ty) {
+                let said = absence.said("the value given for it", &crate::binding_types::key_absence_remedy(key));
+                self.report(code, format!("{opening}, and its key '{key}' is required, but {said}"), span);
             } else if lacks_a_brand(given, key_ty) || unvouched_for_a_brand(Some(given), key_ty) {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{opening}, and its key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
             } else if !field_assignable(given, key_ty) {
