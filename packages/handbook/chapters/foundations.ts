@@ -102,10 +102,10 @@ These hold everywhere, in every chapter, and are not restated per situation:
   roots, writes, and listens all name an instance you connected
   (\`\`crm = connect \`@lf/attio\` using acme\`\`) — never a bare adapter type.
 - Types always wear angle brackets (\`m: <inbox-[:Emails]->>\`, \`amount: <number>\`,
-  \`rec is <crm-[:companies]->>\`); positions, values, and handles never do.
+  \`rec is <crm-[:Companies]->>\`); positions, values, and handles never do.
   Inside a type, \`-[:…]->\` names the edge the type sits behind; \`.\` is only
   ever property access (\`msg.Subject\`, and the field tail of a borrowed
-  type: \`<crm-[:companies]->.funding_stage>\`).
+  type: \`<crm-[:Companies]->.Description>\`).
 - Declare functions with \`function\`. Calls pass arguments by position, in the
   order the callee declares them (\`\`Log Lead\`(msg)\`), as TypeScript calls a
   function, with an optional settings record last

@@ -15,7 +15,7 @@ type Thesis = <"Consumer" | "Infra" | "Health">
 node Company: "each company named in this message" {
   name:    <text> "the company's name"
   website: <text | null> "its website, if given"
-  stage:   <crm-[:Onboarding]->.Stage> "how far along this company is"
+  stage:   <crm-[:\`VC Deal Flow\`]->.Stage> "how far along this company is"
   thesis:  <Thesis> "which of our theses it fits"
   node person: "each person at the company named in the message" {
     name:  <text> "the person's full name"
@@ -29,7 +29,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 
   map(companies, (c) => {
     record = write crm-[:Companies]-> { unique by (FUZZY Name), Name: c.name }
-    write record-[:Lists]-> { listName: "Onboarding", Stage ?: c.stage }
+    write record-[:Lists]-> { listName: "VC Deal Flow", Stage ?: c.stage }
     c-[p:person]-> {
       write record-[:Team]-> { unique by (FUZZY Name), Name: p.name, Email ?: p.email }
     }
@@ -41,7 +41,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 - **The shape** is a node declaration: at the top of the file, inside the function or lambda that uses it, or written in place with its header — \`extract(content, node Person: "each person named" { name: <text> "their name" })\`. A shape worked out at run time is refused. Declare a record once and extract it anywhere; \`node X extends Company { … }\` adds fields for a later step (anatomy, *declared-structures*).
 - **The description carries the cardinality**: "each company" yields every one, "the company" one. A record with nothing in any field is dropped. Where a record may genuinely not be there, say so — "the company, if mentioned" — or one gets invented to fill the slot.
 - **Every field is something the model was asked for and may not have found.** A \`<text>\` field it did not find is \`""\`: test \`!= ""\` (a null test on it is refused). A \`<text | null>\` field arrives absent instead. A typed field (\`<number>\`, \`<date>\`, \`<boolean>\`, a set of values) is \`T | absent\`: write it with \`?:\`, fall back with \`??\`, or guard it (expressions, *values-that-may-not-be-there*).
-- **A field's type is its annotation**: a primitive, a set of values you write (\`type Thesis = …\`), or a system field's type borrowed by path (\`<crm-[:Onboarding]->.Stage>\`). A set tells the model which values to pick from, and a value outside it is flagged when you save. A borrowed option field binds that field's live options, re-read every run. An annotation that disagrees with the field you write it into is flagged.
+- **A field's type is its annotation**: a primitive, a set of values you write (\`type Thesis = …\`), or a system field's type borrowed by path (\`\`<crm-[:\`VC Deal Flow\`]->.Stage>\`\`). A set tells the model which values to pick from, and a value outside it is flagged when you save. A borrowed option field binds that field's live options, re-read every run. An annotation that disagrees with the field you write it into is flagged.
 - **Nest a \`node\`** when a child only makes sense inside its parent. It arrives attached: walk it with \`c-[p:person]->\`.
 - **The result** is a list of records. Read it with \`map\`, walk nested nodes, and write and link into it as into any record the run built. Each field's evidence names the content item it came from.
 - **It is a value like any other**: \`map(extract(…), f)\`, \`return extract(…)\`, or bound when read more than once. It is refused inside a walk's \`WHERE\` and as a statement on its own line.
