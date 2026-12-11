@@ -216,8 +216,8 @@ export const RpcError = z.object({
   message: z.string(),
   retryable: z.boolean(),
   /** A refused write's kind and fields (`{ kind, fields? }`), beside
-   *  `write_not_applied`. A host passes it on and judges nothing: the engine
-   *  decides whether it is usable. */
+   *  `write_not_applied`. A host copies what has the stated shape and hands it
+   *  on (`writeRefusalOf`); whether a handler takes it is the engine's. */
   refusal: z.unknown().optional(),
 });
 export type RpcErrorShape = z.infer<typeof RpcError>;
@@ -235,6 +235,58 @@ export const WRITE_NOT_APPLIED_CODE = 'write_not_applied';
  *  or it failed in a way that does not say): sending it again may apply it
  *  twice. */
 export const WRITE_MAY_HAVE_APPLIED_CODE = 'write_may_have_applied';
+
+/** A thrown value's message, read from any object that carries one. */
+export function thrownMessage(err: unknown): string {
+  const message: unknown = typeof err === 'object' && err !== null ? Reflect.get(err, 'message') : undefined;
+  return typeof message === 'string' ? message : String(err);
+}
+
+/** A refused write as a host hands it to the engine (`detail.refusal`), and
+ *  as the kit and the host both read it: the module's kind, its own sentence,
+ *  and its fields (`{}` when it sent none). */
+export interface WriteRefusal {
+  kind: string;
+  message: string;
+  fields: Record<string, unknown>;
+}
+
+/**
+ * The one TypeScript rule for a module's refusal: an object whose `kind` is
+ * non empty text. `fields` that is not an object is `{}`. Anything else is no
+ * refusal, and the failure is a plain write not applied. The Rust hosts hold
+ * the same rule (crates/lf `remote.rs` `refusal_detail`, the embedding entry).
+ */
+export function writeRefusalOf(refusal: unknown, message: unknown): WriteRefusal | undefined {
+  if (typeof refusal !== 'object' || refusal === null || typeof message !== 'string') return undefined;
+  const kind: unknown = Reflect.get(refusal, 'kind');
+  if (typeof kind !== 'string' || kind === '') return undefined;
+  const fields: unknown = Reflect.get(refusal, 'fields');
+  const asObject = typeof fields === 'object' && fields !== null && !Array.isArray(fields) ? Object.fromEntries(Object.entries(fields)) : {};
+  return { kind, message, fields: asObject };
+}
+
+/**
+ * The first write error on `err` or its `cause` chain (as deep as
+ * `networkErrorCode` looks), as the answer a module gives and the host reads:
+ * the code, and the refusal when the error is a `WriteRefusedError` that holds
+ * one. A module that wraps the kit's error in its own keeps the distinction;
+ * a refusal answers with its own message, not the wrapper's. The kit's classes
+ * are known by name, since a module may load its own copy of the kit and a
+ * bundler may rename a class (the name is set in the constructor).
+ */
+export function writeFailureUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: WriteRefusal } | undefined {
+  for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
+    const name: unknown = Reflect.get(e, 'name');
+    if (name === 'WriteRefusedError') {
+      const refusal = writeRefusalOf(Reflect.get(e, 'refusal'), thrownMessage(e));
+      if (refusal !== undefined) return { code: WRITE_NOT_APPLIED_CODE, refusal };
+    }
+    if (name === 'WriteRefusedError' || name === 'WriteNotAppliedError') return { code: WRITE_NOT_APPLIED_CODE };
+    if (name === 'WriteMayHaveAppliedError') return { code: WRITE_MAY_HAVE_APPLIED_CODE };
+  }
+  return undefined;
+}
 
 /** The provider's throttle signal, in seconds: it asked for no further call
  *  on this credential (or install) for that long. The host's limiter holds

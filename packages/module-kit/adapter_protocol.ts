@@ -33,7 +33,7 @@
 // serve-module does) — a URL of the server's own for the stream the adapter
 // resolves. Otherwise a ref without one answers `method_not_implemented`.
 
-import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOCOL_VERSION, METHODS, PROTOCOL_VERSION, protocolMinorOf, RpcRequest, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE } from 'engine-contracts';
+import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOCOL_VERSION, METHODS, PROTOCOL_VERSION, protocolMinorOf, RpcRequest, thrownMessage, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf } from 'engine-contracts';
 
 import type { z } from 'zod';
 import type { Adapter } from 'module-runtime/adapter';
@@ -390,8 +390,8 @@ export function thrownFor(error: RpcErrorShape): Error {
     case CREDENTIAL_REFUSED_CODE:
       return new CredentialRefusedError(error.message);
     case WRITE_NOT_APPLIED_CODE: {
-      const refusal = refusalOf(error.refusal);
-      return refusal === undefined ? new WriteNotAppliedError(error.message) : new WriteRefusedError({ message: error.message, ...refusal });
+      const refusal = writeRefusalOf(error.refusal, error.message);
+      return refusal === undefined ? new WriteNotAppliedError(error.message) : new WriteRefusedError(refusal);
     }
     case WRITE_MAY_HAVE_APPLIED_CODE:
       return new WriteMayHaveAppliedError(error.message);
@@ -408,47 +408,15 @@ export function thrownFor(error: RpcErrorShape): Error {
  *  as a structured envelope, not a 500). */
 export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (err instanceof AdapterBadRequestError) return errorEnvelope('bad_request', `${method}: ${err.message}`, false);
-  if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, messageOf(err), false);
-  const write = writeErrorUnder(err);
+  if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, thrownMessage(err), false);
+  const write = writeFailureUnder(err);
   if (write !== undefined) {
     // A refusal carries the module's own sentence, even when a wrapper's message is the outer one.
-    const answer = errorEnvelope(write.code, write.refusal === undefined ? messageOf(err) : write.refusal.message, false);
+    const answer = errorEnvelope(write.code, write.refusal === undefined ? thrownMessage(err) : write.refusal.message, false);
     if (write.refusal !== undefined && !answer.ok) answer.error.refusal = { kind: write.refusal.kind, fields: write.refusal.fields };
     return answer;
   }
-  return errorEnvelope('adapter_error', messageOf(err), true);
-}
-
-/** A thrown value's message, read from any object that carries one. */
-function messageOf(err: unknown): string {
-  const message: unknown = typeof err === 'object' && err !== null ? Reflect.get(err, 'message') : undefined;
-  return typeof message === 'string' ? message : String(err);
-}
-
-/** The first write error on `err` or its `cause` chain (as deep as
- *  `networkErrorCode` looks), so a module that wraps the helper's error in its
- *  own keeps the distinction. */
-function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: { kind: string; message: string; fields: Record<string, unknown> } } | undefined {
-  for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
-    if (isError(e, { kind: WriteRefusedError, name: 'WriteRefusedError' })) {
-      const refusal = refusalOf(Reflect.get(e, 'refusal'));
-      if (refusal !== undefined) return { code: WRITE_NOT_APPLIED_CODE, refusal: { kind: refusal.kind, message: messageOf(e), fields: refusal.fields ?? {} } };
-    }
-    if (isError(e, { kind: WriteNotAppliedError, name: 'WriteNotAppliedError' })) return { code: WRITE_NOT_APPLIED_CODE };
-    if (isError(e, { kind: WriteMayHaveAppliedError, name: 'WriteMayHaveAppliedError' })) return { code: WRITE_MAY_HAVE_APPLIED_CODE };
-  }
-  return undefined;
-}
-
-/** A refusal as an answer's error states it: an object with a text `kind`
- *  and, when it has them, an object of `fields`. Anything else is no refusal. */
-function refusalOf(value: unknown): { kind: string; fields?: Record<string, unknown> } | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const kind: unknown = Reflect.get(value, 'kind');
-  if (typeof kind !== 'string') return undefined;
-  const fields: unknown = Reflect.get(value, 'fields');
-  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) return { kind };
-  return { kind, fields: Object.fromEntries(Object.entries(fields)) };
+  return errorEnvelope('adapter_error', thrownMessage(err), true);
 }
 
 /** `instanceof`, or any object of the same name: a module that loads its own

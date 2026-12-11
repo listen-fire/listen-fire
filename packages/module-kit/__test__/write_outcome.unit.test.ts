@@ -140,3 +140,12 @@ test('a not-applied answer with no refusal is thrown as today', () => {
   expect(thrown).not.toBeInstanceOf(WriteRefusedError);
   expect(thrown).not.toHaveProperty('refusal');
 });
+
+test('a refusal with an empty kind is no refusal: the write answers as a plain not applied', () => {
+  expect(errorAnswer('createRecord', new WriteRefusedError({ kind: '', message: 'held' }))).toEqual({ ok: false, error: { code: 'write_not_applied', message: 'held', retryable: false } });
+  expect(thrownFor({ code: 'write_not_applied', message: 'held', retryable: false, refusal: { kind: '' } })).not.toBeInstanceOf(WriteRefusedError);
+});
+
+test('a refusal read back from an answer has its fields as an object, {} when the answer sent none or not an object', () => {
+  expect(thrownFor({ code: 'write_not_applied', message: 'held', retryable: false, refusal: { kind: 'LegalHold', fields: 'C-7' } })).toMatchObject({ refusal: { kind: 'LegalHold', fields: {} } });
+});

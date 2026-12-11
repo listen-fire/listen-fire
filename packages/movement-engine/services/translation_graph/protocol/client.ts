@@ -7,7 +7,7 @@
 // as HTTP 200 — see `3_model.md` "Envelope".
 
 import { z } from 'zod';
-import { ADAPTER_TEAM_HEADER, PROTOCOL_VERSION, RpcResponse } from 'engine-contracts';
+import { ADAPTER_TEAM_HEADER, PROTOCOL_VERSION, RpcResponse, writeRefusalOf } from 'engine-contracts';
 import { reportRunCost } from '../../../lib/run_spend';
 
 import type { RpcErrorShape, WireCredentialShape, WireCredentialUpdateShape } from 'engine-contracts';
@@ -84,18 +84,13 @@ export class RemoteTransportError extends Error {
   }
 }
 
-/** The kind of a refusal an error answer carried, when it names one. */
-function refusalKindOf(refusal: unknown): string | undefined {
-  const kind: unknown = typeof refusal === 'object' && refusal !== null ? Reflect.get(refusal, 'kind') : undefined;
-  return typeof kind === 'string' ? kind : undefined;
-}
-
 export class RemoteProtocolError extends Error {
   constructor(
     readonly error: RpcErrorShape,
     readonly method: string,
   ) {
-    super(`Remote adapter error for method "${method}": ${error.code}${refusalKindOf(error.refusal) === undefined ? '' : ` (${refusalKindOf(error.refusal)})`} — ${error.message}`);
+    const refusal = writeRefusalOf(error.refusal, error.message);
+    super(`Remote adapter error for method "${method}": ${error.code}${refusal === undefined ? '' : ` (${refusal.kind})`} — ${error.message}`);
     this.name = 'RemoteProtocolError';
   }
 }
