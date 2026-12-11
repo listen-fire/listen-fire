@@ -44,6 +44,10 @@ pub struct NodeState {
     local: HashMap<SymbolId, (ShapeDeclaration, ScopeId)>,
     /// Declarations settled at their statement, by where they are written.
     settled: Vec<Span>,
+    /// Record types the checker built for this file from what a catalog
+    /// describes (a refused write's kinds), whose records the run holds as
+    /// data, as it holds a local declaration's.
+    built: HashSet<SymbolId>,
 }
 
 impl NodeState {
@@ -65,14 +69,20 @@ impl NodeState {
         self.declared(symbol).map(|d| crate::types::Position::Meta { instance: d.instance.clone() })
     }
 
-    /// `declaredShapeTokens`: a declaration this file wrote (not an imported one).
+    /// `declaredShapeTokens`: a declaration this file wrote (not an imported
+    /// one), or a record type the checker built for it.
     pub fn is_local(&self, symbol: SymbolId) -> bool {
-        self.local.contains_key(&symbol)
+        self.local.contains_key(&symbol) || self.built.contains(&symbol)
     }
 
     /// Every declaration this file wrote, for a check that outlives a borrow.
     pub fn local_symbols(&self) -> HashSet<SymbolId> {
-        self.local.keys().copied().collect()
+        self.local.keys().chain(&self.built).copied().collect()
+    }
+
+    /// A record type the checker built for this file, by its symbol.
+    pub fn build(&mut self, symbol: SymbolId) {
+        self.built.insert(symbol);
     }
 }
 

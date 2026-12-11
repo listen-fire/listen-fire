@@ -2,8 +2,9 @@
 //! refused the write with a kind the record type declares. The checker
 //! refuses a handler that can never run (no refusal declared, a graph the
 //! run built), one on a write passed straight into a call, and one whose
-//! record may be one of several types; it types `why` as one record of the
-//! declared kinds; and a bound write whose handler may finish may be absent.
+//! record may be one of several types; it types `why` as a parameter over
+//! declared nodes is typed, one record per declared kind; and a bound write
+//! whose handler may finish may be absent.
 //! Each refusal is said once, and its remedy checks clean.
 
 #[path = "support/places.rs"]
@@ -36,8 +37,12 @@ const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"
 const PRELUDE: &str = "import { crm as m } from adapters\ncrm = connect m\n";
 
 fn errors_in(functions: &str) -> Vec<Diagnostic> {
+    errors_against(CRM, functions)
+}
+
+fn errors_against(catalog: &str, functions: &str) -> Vec<Diagnostic> {
     let source = format!("{PRELUDE}{functions}");
-    check_source(&source, &CatalogSnapshot::load(CRM).unwrap(), options())
+    check_source(&source, &CatalogSnapshot::load(catalog).unwrap(), options())
         .unwrap_or_else(|e| panic!("{source}: {e:?}"))
         .into_iter()
         .filter(|d| d.severity.is_none())
@@ -72,28 +77,27 @@ fn a_handler_on_a_type_with_refusals_checks_clean() {
 }
 
 #[test]
-fn why_has_kind_message_and_the_declared_fields() {
-    clean(
-        "  write deal { Stage: \"Closed\" } else (why) {\n    if (why.Kind == \"LegalHold\") {\n      write crm-[:Notes]-> { Text: why.Rule ?? \"not stated\" }\n    } else {\n      fail(\"deal not closed: ${why.Message}\")\n    }\n  }",
-    );
-    clean("  write deal { Stage: \"Closed\" } else (why) {\n    from: <text | null> = why.From\n    due: <date | null> = why.Until\n    k: <text> = why.Kind\n  }");
-}
-
-#[test]
-fn a_field_every_kind_declares_is_never_absent() {
+fn why_reads_kind_message_and_a_field_every_kind_declares() {
+    clean("  write deal { Stage: \"Closed\" } else (why) {\n    k: <text> = why.Kind\n    fail(\"deal not closed: ${why.Message}\")\n  }");
     clean("  write deal { Stage: \"Closed\" } else (why) {\n    s: <text> = why.Shared\n    write crm-[:Notes]-> { Text: why.Shared }\n  }");
 }
 
+/// `why` is one of two records, `LegalHold` and `InvalidTransition`: a
+/// field only one of them has is read where the record is known, as off
+/// any value that is one of several records.
 #[test]
-fn a_list_field_is_never_absent() {
-    clean("  write deal { Stage: \"Closed\" } else (why) {\n    holds: <text[]> = why.Holds\n  }");
+fn a_field_only_some_kinds_declare_is_refused_until_the_kind_is_known() {
+    for read in ["r: <text> = why.Rule", "r: <text> = why.Rule ?? \"x\"", "holds: <text[]> = why.Holds"] {
+        let refused = one(&format!("  write deal {{ Stage: \"Closed\" }} else (why) {{\n    {read}\n  }}"), "MOV_UNKNOWN_PROPERTY");
+        assert!(refused.message.contains("this may be LegalHold | InvalidTransition, and it reads only what every one of them has — InvalidTransition refuses it"), "{refused:#?}");
+    }
 }
 
+/// One declared kind: `why` is that one record.
 #[test]
-fn a_field_some_kind_declares_may_be_absent() {
-    let refused = one("  write deal { Stage: \"Closed\" } else (why) {\n    r: <text> = why.Rule\n  }", "MOV_BINDING_TYPE");
-    assert!(refused.message.contains("may be absent"), "{refused:#?}");
-    clean("  write deal { Stage: \"Closed\" } else (why) {\n    r: <text> = why.Rule ?? \"x\"\n  }");
+fn with_one_declared_kind_why_is_that_record() {
+    let found = errors_in("function f(t: <text>) {\n  write crm-[:Notes]-> { Text: t } else (why) {\n    n: <number> = why.Limit\n    k: <\"TooLong\"> = why.Kind\n  }\n  return 1\n}\n");
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 #[test]
@@ -231,4 +235,44 @@ fn a_create_whose_record_may_be_one_of_several_types_names_a_remedy_that_fits_a_
     );
     let found = either("  if (r is <crm-[:Deal]->>) {\n    write r-[:Memo]-> { Text: \"x\" } else (why) { fail(why.Message) }\n  }");
     assert!(found.is_empty(), "{found:#?}");
+}
+
+// ── `why` is an ordinary value: one of several records ──
+
+/// Two declared nodes of the shapes `Deal`'s two kinds give `why`, `Holds`
+/// left out: a node declares no list field.
+const KINDS_AS_NODES: &str = "type LH = <\"LegalHold\">\ntype IT = <\"InvalidTransition\">\nnode LegalHold {\n  Kind: <LH>\n  Message: <text>\n  Rule: <text>\n  Until: <date>\n  Shared: <text>\n}\nnode InvalidTransition {\n  Kind: <IT>\n  Message: <text>\n  From: <text>\n  To: <text>\n  Shared: <text>\n}\nfunction takeRec(w: <{ Kind: text, Message: text }>) {\n  return 1\n}\nfunction takeJson(w: <json>) {\n  return 1\n}\n";
+
+/// `body`, reading `x`, run once with `x` the handler's `why` and once with
+/// `x` a parameter over the two declared nodes: what each draws.
+fn on_why_and_on_a_parameter(body: &str) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let indented: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    let catalog = CRM.replace(r#","Holds":{"kind":"list","of":"text"}"#, "");
+    assert_ne!(catalog, CRM);
+    let on_why = errors_against(&catalog, &format!("{KINDS_AS_NODES}function g(deal: <crm-[:Deal]->>) {{\n  write deal {{ Stage: \"Closed\" }} else (x) {{\n{indented}  }}\n  return 1\n}}\n"));
+    let on_param = errors_against(&catalog, &format!("{KINDS_AS_NODES}function g(x: <LegalHold | InvalidTransition>) {{\n{indented}  return 1\n}}\n"));
+    let said = |found: Vec<Diagnostic>| found.into_iter().map(|d| (d.code, d.message)).collect();
+    (said(on_why), said(on_param))
+}
+
+/// No special case: whatever a program does with `why`, it draws what it
+/// draws on a parameter typed by a union of declared nodes of the same
+/// shapes, code for code and word for word.
+#[test]
+fn why_draws_what_a_parameter_over_declared_nodes_draws() {
+    for (body, drawn) in [
+        ("k = x.Kind\nmsg: <text> = x.Message\ns: <text> = x.Shared", &[][..]),
+        ("r = x.Rule", &["MOV_UNKNOWN_PROPERTY"][..]),
+        ("r: <text> = x.Rule ?? \"none\"", &["MOV_UNKNOWN_PROPERTY"][..]),
+        ("f = x.From", &["MOV_UNKNOWN_PROPERTY"][..]),
+        ("takeRec(x)", &["MOV_CALL_ARG_TYPE"][..]),
+        ("takeJson(x)", &["MOV_CALL_ARG_TYPE"][..]),
+        ("d = { ...x }", &[][..]),
+        ("if (x.Kind == \"Frozen\") { fail(\"frozen\") }", &["MOV_ENUM_UNKNOWN_VALUE"][..]),
+        ("if (x.Kind == \"LegalHold\") { fail(\"held\") }", &[][..]),
+    ] {
+        let (on_why, on_param) = on_why_and_on_a_parameter(body);
+        assert_eq!(on_why, on_param, "{body}");
+        assert_eq!(on_why.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), drawn, "{body}: {on_why:#?}");
+    }
 }

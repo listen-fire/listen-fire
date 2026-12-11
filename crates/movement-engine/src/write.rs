@@ -99,18 +99,17 @@ impl Refusal {
         format!("module `{module}` refused a write of `{record_type}` as `{kind}`, which `{record_type}` does not declare")
     }
 
-    /// What the handler's name holds: `Kind`, `Message`, then every field
-    /// any declared kind carries, in the order the kinds first declare
-    /// them (the checker types `why` so). A field the module did not send
-    /// is null; a list field, the empty list.
+    /// What the handler's name holds: `Kind`, `Message`, then each field
+    /// the refused kind declares, in its order (the checker types `why` as
+    /// one record per declared kind). A field the module did not send is
+    /// null; a list field, the empty list. A field it sent that the kind
+    /// does not declare is not passed on.
     pub(crate) fn why(&self) -> Js {
         let mut why = JsObject::new();
         why.set("Kind".into(), Js::str(self.kind.clone()));
         why.set("Message".into(), Js::str(self.message.clone()));
-        for (field, ty) in self.declared.iter().flat_map(|declared| declared.fields.iter()) {
-            if why.get(field).is_some() {
-                continue;
-            }
+        let own = self.declared.iter().find(|declared| declared.kind == self.kind);
+        for (field, ty) in own.into_iter().flat_map(|declared| declared.fields.iter()) {
             let value = match self.fields.get(field) {
                 Some(sent) if !sent.is_null() => env::js_of_json(sent),
                 _ if is_list_type(ty) => Js::array(Vec::new()),

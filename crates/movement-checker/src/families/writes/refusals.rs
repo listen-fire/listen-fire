@@ -3,9 +3,10 @@
 //! language"). The engine sends a refusal to the handler only when the kind
 //! is one the written record type declares, so the checker holds the handler
 //! to that one type: a handler that can never run, or whose record may be one
-//! of several types, is refused. `why` is the refusal as one record: `Kind`
-//! (an option of the declared kinds), `Message`, and every field a declared
-//! kind carries.
+//! of several types, is refused. `why` is one of several records, one per
+//! declared kind, as a parameter typed by a union of declared nodes is: each
+//! holds `Kind` (the one text naming it), `Message`, and the fields its kind
+//! declares.
 //!
 //! Codes: MOV_WRITE_REFUSAL_UNDECLARED, MOV_WRITE_REFUSAL_IN_CALL,
 //! MOV_WRITE_REFUSAL_TYPE_UNKNOWN.
@@ -13,12 +14,12 @@
 use std::rc::Rc;
 
 use movement_parser::ast::{RefusalHandler, WriteExpression, WriteTarget};
-use movement_parser::catalog::types::{JsMap, RefusalSchema};
+use movement_parser::catalog::types::{Composite, FieldType, JsMap, RefusalSchema, Scalar, SchemaFieldType};
 
 use crate::checker::Checker;
 use crate::codes;
-use crate::scope::ScopeId;
-use crate::types::field::{Ty, is_list, maybe_absent, unify_value_types, value_union};
+use crate::scope::{ScopeId, Symbol, SymbolKind};
+use crate::types::declared::{declared_root_position, record_instance};
 use crate::types::position::{InstanceRef, Position, display_name_of};
 use crate::types::scope_env::SymbolTypes;
 
@@ -68,7 +69,7 @@ impl Checker<'_> {
     /// the write has no type (a fault already said, or a value the checker
     /// cannot type: a write rule accepts that silently, so the handler is
     /// accepted with it) and `why` reads as a name already refused.
-    fn refusal_record(&mut self, landed: &WriteLanded, target: &WriteTarget, handler: &RefusalHandler) -> Option<Ty> {
+    fn refusal_record(&mut self, landed: &WriteLanded, target: &WriteTarget, handler: &RefusalHandler) -> Option<Position> {
         if landed.into_run_graph {
             self.report(codes::WRITE_REFUSAL_UNDECLARED, "a graph this run built declares no refusal, so this handler can never run; remove `else (why) { … }`", handler.span);
             return None;
@@ -92,7 +93,8 @@ impl Checker<'_> {
                     self.report(codes::WRITE_REFUSAL_UNDECLARED, format!("`{shown}` declares no refusal, so this handler can never run; remove `else (why) {{ … }}`"), handler.span);
                     return None;
                 };
-                Some(why_type(kinds))
+                let kinds = kinds.clone();
+                self.why_position(&kinds, handler)
             }
             several => {
                 let shown: Vec<String> = several.iter().map(|(instance, type_name)| format!("`{}`", display_name_of(instance, type_name))).collect();
@@ -111,9 +113,31 @@ impl Checker<'_> {
         }
     }
 
+    /// `why`: one record per declared kind, each a record type built as a
+    /// declared node's is (its own symbol its identity, its records held as
+    /// data), joined as a union of declared nodes is.
+    fn why_position(&mut self, kinds: &[RefusalSchema], handler: &RefusalHandler) -> Option<Position> {
+        let members: Vec<Position> = kinds
+            .iter()
+            .filter_map(|kind| {
+                let properties: JsMap<SchemaFieldType> = [
+                    ("Kind".to_string(), FieldType::Composite(Composite::Enum { options: vec![kind.kind.clone()], open: None })),
+                    ("Message".to_string(), FieldType::Scalar(Scalar::Text)),
+                ]
+                .into_iter()
+                .chain(kind.fields.iter().map(|(name, ty)| (name.clone(), ty.clone())))
+                .collect();
+                let symbol = self.scopes.add_symbol(Symbol::new(kind.kind.clone(), SymbolKind::Shape, handler.name_span));
+                self.nodes.build(symbol);
+                declared_root_position(&record_instance(&kind.kind, properties, symbol))
+            })
+            .collect();
+        crate::types::unions::join_positions(&members.iter().collect::<Vec<_>>()).map(|joined| joined.position)
+    }
+
     /// The handler's body, in its own scope, with `why` bound as a closure's
     /// parameter is: seen only inside, and hiding no name outside.
-    fn check_refusal_handler(&mut self, handler: &RefusalHandler, why: Option<Ty>, scope: ScopeId) {
+    fn check_refusal_handler(&mut self, handler: &RefusalHandler, why: Option<Position>, scope: ScopeId) {
         let own = self.scopes.open(Some(scope));
         self.note_extent(handler.span, own);
         // Recorded as an `if` with one arm and no `else` is, so a reader of the
@@ -125,7 +149,7 @@ impl Checker<'_> {
         );
         self.declare_param(own, &handler.name, handler.name_span, false);
         let types = match why {
-            Some(ty) => SymbolTypes { field: Some(ty), ..SymbolTypes::default() },
+            Some(position) => SymbolTypes { pos: Some(position), ..SymbolTypes::default() },
             None => SymbolTypes { refused: true, ..SymbolTypes::default() },
         };
         self.set_types(own, &handler.name, types);
@@ -152,30 +176,4 @@ fn written_types(handle: &Position, out: &mut Vec<(InstanceRef, String)>) {
         Position::OneOf(members) => members.iter().for_each(|member| written_types(member, out)),
         Position::Meta { .. } | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => {}
     }
-}
-
-/// `why`: `Kind` one of the declared kinds, `Message` text, and each field a
-/// kind declares, typed as every kind that declares it types it. A field only
-/// some kinds declare may be absent, save a list, which is never absent.
-fn why_type(kinds: &[RefusalSchema]) -> Ty {
-    let mut shape: Vec<(String, Ty)> = vec![
-        ("Kind".to_string(), Ty::Enum { options: kinds.iter().map(|kind| kind.kind.clone()).collect(), open: None }),
-        ("Message".to_string(), Ty::Text),
-    ];
-    let mut names: Vec<&String> = Vec::new();
-    for kind in kinds {
-        for name in kind.fields.0.keys() {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    for name in names {
-        let declared: Vec<Ty> = kinds.iter().filter_map(|kind| kind.fields.get(name)).map(Ty::from_schema).collect();
-        let Some(ty) = value_union(&declared) else { continue };
-        let everywhere = declared.len() == kinds.len();
-        shape.push((name.clone(), if everywhere || is_list(Some(&ty)) { ty } else { maybe_absent(ty) }));
-    }
-    let of = unify_value_types(&shape.iter().map(|(_, ty)| Some(crate::types::field::strip_absent(ty).clone())).collect::<Vec<_>>()).unwrap_or(Ty::Json);
-    Ty::Dict { of: Rc::new(of), shape: Some(Rc::new(JsMap(shape.into_iter().map(|(name, ty)| (name, Some(ty))).collect()))) }
 }

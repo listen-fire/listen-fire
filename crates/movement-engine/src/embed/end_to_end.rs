@@ -4245,7 +4245,10 @@ mod handler_resume {
         assert_eq!(creates(&world, "held"), 1);
         let before = world.calls.len();
         let state = plain(&timer.state);
-        assert_eq!(declared(&state, "why"), json!({ "at": [4, 49], "type": { "field": { "kind": "dict", "of": "json", "shape": { "Kind": { "kind": "enum", "options": ["LegalHold"] }, "Message": "text", "Rule": "text" } } } }), "{state}");
+        // `why` is a record of a type the catalog describes, held as data:
+        // like a declared node whose fields borrow a system's types, it is
+        // saved with no type, and a resume that names it checks the whole text.
+        assert_eq!(declared(&state, "why"), json!({ "at": [4, 49] }), "{state}");
         every_name_is_declared_as_the_checker_lists(&state, &source, &catalog());
 
         let done = woken(&source, &timer, &mut world, &mut parks);

@@ -161,8 +161,8 @@ test('a write that may have applied fails the run though a handler is written', 
 });
 
 test('a handler that waits resumes inside itself and the refused write is sent once', async () => {
-  // The one read of a kind's own field (why.Rule), inside the test of its kind.
-  const handler = `      if (why.Kind == "LegalHold") {\n        write d-[:Requests]-> { Deal: deal.Name, Rule: why.Rule ?? "not stated" }\n      }\n      await sleep(1s)\n      write deal { Stage: "Closed" }`;
+  // `why` is one of the two kinds the deal declares: only what both hold reads here.
+  const handler = `      if (why.Kind == "LegalHold") {\n        write d-[:Requests]-> { Deal: deal.Name, Rule: why.Message }\n      }\n      await sleep(1s)\n      write deal { Stage: "Closed" }`;
   const dir = dealsProject(closing('Orbit', 'Closed', handler));
   const { run, ran: doc, runId } = ran(dir);
   assert.equal(run.code, 0, run.out);
@@ -177,7 +177,7 @@ test('a handler that waits resumes inside itself and the refused write is sent o
     ['createRecord', 'Request', 'landed'],
     ['updateRecord', 'Deal', 'landed'],
   ]);
-  assert.deepEqual(requests(dir), [{ Deal: 'Orbit', Rule: 'NDA-9' }]);
+  assert.deepEqual(requests(dir), [{ Deal: 'Orbit', Rule: 'deal Orbit is under legal hold NDA-9' }]);
 });
 
 test('a handler on a type that declares no refusal is refused by check', () => {

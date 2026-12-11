@@ -194,11 +194,11 @@ fn a_declared_refusal_runs_the_handler_and_the_run_completes() {
 }
 
 #[test]
-fn why_holds_the_kind_the_sentence_and_every_declared_field() {
+fn why_holds_the_kind_the_sentence_and_the_refused_kinds_own_fields() {
     let ran = run("  write d { Stage: \"Closed\" } else (why) {\n    write d { Name: why }\n  }\n", None, first_update(legal_hold));
     assert_eq!(
         ran.sent("updateRecord")[1]["Name"],
-        json!({ "Kind": "LegalHold", "Message": "Held for case C-7", "Rule": "R-12", "Until": null, "Tags": [], "From": null, "To": null }),
+        json!({ "Kind": "LegalHold", "Message": "Held for case C-7", "Rule": "R-12", "Until": null, "Tags": [] }),
         "{}",
         ran.done
     );
@@ -216,8 +216,13 @@ fn a_field_the_module_left_out_is_null_and_a_list_is_empty() {
     assert_eq!(why(|| refused("LegalHold", json!({ "Tags": null })))["Tags"], json!([]), "a list sent as null is empty");
     assert_eq!(
         why(|| refused("LegalHold", json!({ "Until": "2027-01-01", "Other": 1 }))),
-        json!({ "Kind": "LegalHold", "Message": "Held for case C-7", "Rule": null, "Until": "2027-01-01", "Tags": [], "From": null, "To": null }),
+        json!({ "Kind": "LegalHold", "Message": "Held for case C-7", "Rule": null, "Until": "2027-01-01", "Tags": [] }),
         "a field no kind declares is not passed on"
+    );
+    assert_eq!(
+        why(|| refused("InvalidTransition", json!({ "From": "Open", "Rule": "R-12" }))),
+        json!({ "Kind": "InvalidTransition", "Message": "Held for case C-7", "From": "Open", "To": null }),
+        "a field another kind declares is not passed on"
     );
 }
 

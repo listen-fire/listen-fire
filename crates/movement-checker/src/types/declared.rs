@@ -131,6 +131,15 @@ pub fn declared_instance(name: &str, schema: InstanceSchema, symbol: crate::scop
     Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: Some(symbol), adapter: None, address: None })
 }
 
+/// A record type a catalog describes by its fields alone, with no position
+/// of its own (a refusal kind), as a declared node's instance is: one root
+/// keyed by `name`, holding `properties`.
+pub fn record_instance(name: &str, properties: JsMap<SchemaFieldType>, symbol: crate::scope::SymbolId) -> InstanceRef {
+    let mut schema = empty_schema();
+    put(&mut schema, name, position_schema(properties, JsMap::default()));
+    declared_instance(name, schema, symbol)
+}
+
 /// `declaredRootPosition`: the record `<X>` denotes — X's root.
 pub fn declared_root_position(instance: &InstanceRef) -> Option<Position> {
     super::position::position_ref_in(instance, &instance.name)

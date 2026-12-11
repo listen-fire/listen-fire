@@ -825,9 +825,26 @@ fn check_enum_literal_operand(typing: &mut Typing, operand: &Expression, operand
     if !matches!(operand_ty, Some(Ty::Text)) {
         return;
     }
-    let Some(other @ Ty::Enum { .. }) = other else { return };
-    if let Some(found) = check_enum_literal(literal, other) {
+    let Some(other) = other.and_then(choices_of) else { return };
+    if let Some(found) = check_enum_literal(literal, &other) {
         report_enum(typing, found);
+    }
+}
+
+/// A set of text choices, or a union of closed ones (`"A" | "B"` read off
+/// one of several records) as the one set they make together.
+fn choices_of(ty: &Ty) -> Option<Ty> {
+    match ty {
+        Ty::Enum { .. } => Some(ty.clone()),
+        Ty::Union(members) => {
+            let mut options: Vec<String> = Vec::new();
+            for member in members.iter() {
+                let Ty::Enum { options: own, open: None } = member else { return None };
+                options.extend(own.iter().filter(|option| !options.contains(option)).cloned().collect::<Vec<_>>());
+            }
+            Some(Ty::Enum { options, open: None })
+        }
+        _ => None,
     }
 }
 
