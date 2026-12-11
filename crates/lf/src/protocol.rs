@@ -194,11 +194,19 @@ pub enum RpcError {
     /// `RemoteTransportError`: a non-2xx answer.
     Transport { status: u16, method: String },
     /// `RemoteProtocolError`: the server's `{ ok: false, error }`.
-    /// `refusal` is the error's `refusal` member as the module sent it, passed
-    /// on whole: the engine, not the host, judges it.
+    /// `refusal` is the error's `refusal` member as the module sent it; the
+    /// host hands the engine what has the stated shape (`refusal_kind`, and
+    /// `remote.rs` `refusal_detail`), and the engine decides what a program
+    /// handles.
     Protocol { code: String, message: String, method: String, refusal: Option<Js> },
     /// `RemoteResponseShapeError`: an answer that is not the protocol's.
     Shape(String),
+}
+
+/// The kind of a module's refusal: non empty text, in an object. Anything else
+/// is no refusal.
+pub fn refusal_kind(refusal: &Js) -> Option<&str> {
+    refusal.get("kind").and_then(Js::as_str).filter(|kind| !kind.is_empty())
 }
 
 impl RpcError {
@@ -206,7 +214,7 @@ impl RpcError {
         match self {
             RpcError::Unreachable(message) | RpcError::Shape(message) => message.clone(),
             RpcError::Transport { status, method } => format!("Remote adapter transport error (HTTP {status}) for method \"{method}\""),
-            RpcError::Protocol { code, message, method, refusal } => match refusal.as_ref().and_then(|r| r.get("kind")).and_then(Js::as_str) {
+            RpcError::Protocol { code, message, method, refusal } => match refusal.as_ref().and_then(refusal_kind) {
                 Some(kind) => format!("Remote adapter error for method \"{method}\": {code} ({kind}) — {message}"),
                 None => format!("Remote adapter error for method \"{method}\": {code} — {message}"),
             },

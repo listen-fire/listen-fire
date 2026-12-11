@@ -277,9 +277,29 @@ pub struct WriteRefused {
     pub record_type: String,
 }
 
+/// What a failed call says of the write it was.
+#[derive(Clone, Copy)]
+pub struct FailedWrite<'a> {
+    pub write: Option<WriteOutcome>,
+    pub refusal_kind: Option<&'a str>,
+    pub record_type: Option<&'a str>,
+}
+
 impl WriteRefused {
     pub fn js(&self) -> Js {
         Js::Obj(obj! { "kind" => Js::str(&self.kind), "recordType" => Js::str(&self.record_type) })
+    }
+
+    /// The refusal of a failed call, when the call created or updated a record
+    /// (a refusal names a kind the record type declares; another call that
+    /// carries a record type is not a write of one).
+    pub fn of_call(method: &str, failed: FailedWrite) -> Option<WriteRefused> {
+        match (method, failed) {
+            ("createRecord" | "updateRecord", FailedWrite { write: Some(WriteOutcome::NotApplied), refusal_kind: Some(kind), record_type: Some(record_type) }) => {
+                Some(WriteRefused { kind: kind.to_string(), record_type: record_type.to_string() })
+            }
+            _ => None,
+        }
     }
 
     /// `writeRefused` as a settled outcome keeps it.
@@ -1685,10 +1705,7 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
             let message = failed.message().to_string();
             let mut errors = host.host_errors.borrow_mut();
             let write = WriteOutcome::of(&method, failed.code());
-            let refused = match (write, failed.refusal_kind(), call_args.get("recordType").and_then(Hv::as_str)) {
-                (Some(WriteOutcome::NotApplied), Some(kind), Some(record_type)) => Some(WriteRefused { kind: kind.to_string(), record_type: record_type.to_string() }),
-                _ => None,
-            };
+            let refused = WriteRefused::of_call(&method, FailedWrite { write, refusal_kind: failed.refusal_kind(), record_type: call_args.get("recordType").and_then(Hv::as_str) });
             errors.push(HostFailure { message, name: failed.name().map(str::to_string), lease_lost: false, write, refused });
             let mut error = match failed.answer() {
                 Js::Obj(map) => map,
@@ -1851,6 +1868,20 @@ fn is_text_type(content_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_reported_only_for_the_creation_or_the_update_of_a_record() {
+        let not_applied = FailedWrite { write: Some(WriteOutcome::NotApplied), refusal_kind: Some("LegalHold"), record_type: Some("Note") };
+        let refused = |method| WriteRefused::of_call(method, not_applied);
+        assert_eq!(refused("createRecord"), Some(WriteRefused { kind: "LegalHold".into(), record_type: "Note".into() }));
+        assert!(refused("updateRecord").is_some());
+        for method in ["deleteRecord", "getRecord", "listRecords", "describe"] {
+            assert_eq!(refused(method), None, "{method}");
+        }
+        assert_eq!(WriteRefused::of_call("createRecord", FailedWrite { write: Some(WriteOutcome::MayHaveApplied), ..not_applied }), None);
+        assert_eq!(WriteRefused::of_call("createRecord", FailedWrite { refusal_kind: None, ..not_applied }), None);
+        assert_eq!(WriteRefused::of_call("createRecord", FailedWrite { record_type: None, ..not_applied }), None);
+    }
 
     #[test]
     fn a_write_failure_is_read_from_its_code_and_method() {

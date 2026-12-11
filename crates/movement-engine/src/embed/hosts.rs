@@ -391,8 +391,9 @@ pub struct AdapterCall {
 pub struct AdapterError {
     pub kind: String,
     pub message: String,
-    /// The refusal a module met a write with, passed on whole: the engine,
-    /// not the host, judges its kind.
+    /// The refusal a module met a write with, in the one shape every host
+    /// hands on (`{ kind, message, fields }`). The engine, not the host,
+    /// decides whether a handler takes it.
     pub refusal: Option<WriteRefusal>,
 }
 
@@ -424,8 +425,14 @@ impl AdapterReply {
         AdapterReply { outcome: Err(AdapterError { kind: kind.into(), message: message.into(), refusal: None }), cost: Vec::new() }
     }
     /// The system refused a write with a kind the record type declares
-    /// (`write_not_applied`: nothing changed there).
+    /// (`write_not_applied`: nothing changed there). A refusal with an empty
+    /// kind is none: the failure is a plain `adapter_error` with the sentence,
+    /// as every host reads it (crates/lf `remote.rs` `refusal_detail`,
+    /// engine-contracts `writeRefusalOf`).
     pub fn refused(refusal: WriteRefusal) -> AdapterReply {
+        if refusal.kind.is_empty() {
+            return AdapterReply::error("adapter_error", refusal.message);
+        }
         let message = format!("write_not_applied ({}) — {}", refusal.kind, refusal.message);
         AdapterReply { outcome: Err(AdapterError { kind: "adapter_error".into(), message, refusal: Some(refusal) }), cost: Vec::new() }
     }

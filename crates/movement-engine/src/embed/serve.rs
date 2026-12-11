@@ -463,6 +463,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_with_no_fields_hands_on_an_empty_object() {
+        let mut session = Session::new(String::new());
+        let envelope = session.adapter_envelope(AdapterReply::refused(WriteRefusal { kind: "Locked".into(), message: "Locked".into(), fields: serde_json::Map::new() }));
+        assert_eq!(envelope["error"]["detail"]["refusal"], json!({ "kind": "Locked", "message": "Locked", "fields": {} }));
+    }
+
+    #[test]
+    fn a_refusal_with_an_empty_kind_is_a_plain_failure() {
+        let mut session = Session::new(String::new());
+        let envelope = session.adapter_envelope(AdapterReply::refused(WriteRefusal { kind: String::new(), message: "Held".into(), fields: serde_json::Map::new() }));
+        assert_eq!(envelope, json!({ "error": { "kind": "adapter_error", "message": "Held", "ref": 0 } }));
+    }
+
+    #[test]
     fn an_error_reply_without_a_refusal_answers_as_today() {
         let mut session = Session::new(String::new());
         let envelope = session.adapter_envelope(AdapterReply::error("not_found", "no such record"));

@@ -77,9 +77,9 @@ interface HostErrorDetail {
   status?: number;          // the HTTP status the remote answered
   code?: string;            // the module's error code (`write_not_applied`)
   refusal?: {               // present when the module refused a write with a kind (adapter protocol, `write_not_applied`)
-    kind: string;           // the module's kind, passed on as sent
+    kind: string;           // the module's kind: non empty text
     message: string;        // the module's own sentence, not the host's wrapped one
-    fields?: Record<string, unknown>;  // as the module sent them
+    fields: Record<string, unknown>;   // an object: as the module sent them, `{}` when it sent none
   };
 }
 
@@ -875,7 +875,12 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 
 ## Changes
 
-- **Version 3, still: a refusal on an adapter failure.** `HostErrorDetail` gains an optional `refusal` beside `code`. A host copies what the module sent and judges nothing; absent, the failure reads as before. The host's own `message` names the kind after the code (`write_not_applied (LegalHold) — <module sentence>`).
+- **Version 3, still: a refusal on an adapter failure.** `HostErrorDetail` gains an optional `code` and `refusal`; absent, the failure reads as before. Every host does the same three things, and the host never decides whether a refusal reaches a handler (the engine does):
+  - **It copies** the module's `code`, and from a refusal its `kind`, the module's own sentence (`message`) and its `fields`.
+  - **It hands on one shape**: `{ "kind": "LegalHold", "message": "Held for case C-7", "fields": { "caseId": "C-7" } }`, with `fields` always an object (`{}` when the module sent none).
+  - **It drops** a refusal that is not an object or whose `kind` is not non empty text, so the failure is a plain write not applied; and `fields` that is not an object becomes `{}`.
+
+  The host's own `message` names the kind after the code (`write_not_applied (LegalHold) — <module sentence>`).
 - **Within version 3, the optional `runs` family (`fire`).** Additive: an optional family, so the version stays. A host without it fails a run that reaches a `fire`, naming the family. Its request carries `imported`, so a host can hold an imported function to its file's exports and leave a library's own neighbour reachable.
 
 - **Version 3, unchanged:** `trace.append` carries a recording option's places, addresses and kinds when the run's input asks for them (`RunInput.recording`, [run-trace.md](run-trace.md)); with none, its entries and requests are today's.

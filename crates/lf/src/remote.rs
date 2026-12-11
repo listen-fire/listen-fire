@@ -22,7 +22,7 @@ use crate::file_ref::{Owner, descriptor_of, owned_file_source, owner_of, wire_po
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::project::Project;
-use crate::protocol::RpcError;
+use crate::protocol::{RpcError, refusal_kind};
 use crate::secrets::{Credential, Credentials, credential_for, signer_of};
 use crate::wire::{Hv, json_of_js};
 use module_wire::results as wire_results;
@@ -192,16 +192,20 @@ impl From<RpcError> for CallFailure {
     }
 }
 
-/// The module's refusal as the engine's error detail carries it: its kind, the
-/// module's own sentence (the host's message wraps it in its own), and its
-/// fields as sent. A refusal without a text kind is none.
+/// The module's refusal as the engine's error detail carries it, the one shape
+/// every host hands on: `{ kind, message, fields }`, the kind non empty text,
+/// the module's own sentence (the host's message wraps it in its own), `fields`
+/// an object (`{}` when the module sent none, or not an object). A refusal that
+/// is not an object, or whose kind is not non empty text, is none: the failure
+/// is a plain write not applied. The TypeScript host writes the same rule
+/// (engine-contracts `writeRefusalOf`), the embedding entry too (`AdapterReply::refused`).
 fn refusal_detail(refusal: &Js, module_message: &str) -> Option<Js> {
-    let kind = refusal.get("kind").and_then(Js::as_str)?;
-    let mut out = obj! { "kind" => Js::str(kind), "message" => Js::str(module_message) };
-    if let Some(fields @ Js::Obj(_)) = refusal.get("fields") {
-        out.insert("fields".into(), fields.clone());
-    }
-    Some(Js::Obj(out))
+    let kind = refusal_kind(refusal)?;
+    let fields = match refusal.get("fields") {
+        Some(fields @ Js::Obj(_)) => fields.clone(),
+        _ => Js::Obj(Obj::new()),
+    };
+    Some(Js::Obj(obj! { "kind" => Js::str(kind), "message" => Js::str(module_message), "fields" => fields }))
 }
 
 /// One instance a segment resolved.
@@ -1017,10 +1021,24 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_without_a_text_kind_is_none() {
-        let failed = protocol_failure(Some(r#"{"kind":7}"#));
-        assert_eq!(failed.refusal_kind(), None);
-        assert!(failed.answer().get("detail").and_then(|d| d.get("refusal")).is_none());
+    fn a_refusal_that_is_not_an_object_with_a_non_empty_text_kind_is_none() {
+        for refusal in [r#"{"kind":7}"#, r#"{"kind":""}"#, r#"{"fields":{}}"#, r#"["LegalHold"]"#, r#""LegalHold""#, "null"] {
+            let failed = protocol_failure(Some(refusal));
+            assert_eq!(failed.refusal_kind(), None, "{refusal}");
+            assert_eq!(
+                failed.answer().to_json(),
+                r#"{"kind":"adapter_error","message":"Remote adapter error for method \"updateRecord\": write_not_applied — Held for case C-7","name":"RemoteProtocolError","detail":{"code":"write_not_applied"}}"#,
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_has_its_fields_as_an_object_whatever_the_module_sent() {
+        for refusal in [r#"{"kind":"LegalHold"}"#, r#"{"kind":"LegalHold","fields":"C-7"}"#, r#"{"kind":"LegalHold","fields":["C-7"]}"#, r#"{"kind":"LegalHold","fields":null}"#] {
+            let detail = protocol_failure(Some(refusal)).answer().get("detail").and_then(|d| d.get("refusal")).unwrap().to_json();
+            assert_eq!(detail, r#"{"kind":"LegalHold","message":"Held for case C-7","fields":{}}"#, "{refusal}");
+        }
     }
 
     #[test]

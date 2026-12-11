@@ -46,7 +46,7 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
   - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, the vendor refused the write as wrong and the module says so, or the vendor refused the credential on a write. A refused credential gives it only when no earlier request of the same call was applied. Saying so is the module's duty ([Errors](contracts/adapter-protocol.md#errors)).
   - `mayHaveApplied`: the write may have been applied. Its answer was lost, the vendor answered with a server error, or the call made one request the vendor took before it failed.
   - `null`: the run failed elsewhere, or the module said neither. A write the vendor turned down as wrong (400, 409, 422) is `notApplied` when the module says so, as Airtable does, and `null` when the module throws its own error for it, as the other bundled modules do.
-- `writeRefused` is present only when the run failed on a write its module refused with a kind and nothing in the program handled it: `{ "kind": "LegalHold", "recordType": "Case" }`. `kind` is the module's, `recordType` is the type that was written. Its `writeFailed` is `notApplied`. A run that failed any other way has no `writeRefused` member.
+- `writeRefused` is present only when the run failed on a write its module refused with a kind and nothing in the program handled it: `{ "kind": "LegalHold", "recordType": "Case" }`. `kind` is the module's, `recordType` is the type that was written. Its `writeFailed` is `notApplied`. It is set only when the failed call created or updated a record. A run that failed any other way has no `writeRefused` member.
 - `--record <none|places|values>` says what the run's trace records of each step ([run-trace.md](contracts/run-trace.md)). Without it nothing extra is recorded, and the stored trace is as before. The run keeps its level, so its resumes and reruns record the same. `runs show` prints a recorded step at its file and line.
 - `writeRecords` lists each write this entry into the run made, in order, in the same form as `runs show` (below). A dry run's writes have `committed` false. Without `--json`, a line for each write follows the run's line.
 - `redelivered` has a line for each listen that had already seen the event's idempotency key.
@@ -80,7 +80,7 @@ With `--fired` it cancels the run and every open run it fired, and those runs fi
   "costMicrodollars": 0.0, "traceEntries": 0, "trace": [ … ],
   "parked": [{ "address": "…", "reason": "timer", "wakeAt": "…" }],
   "stranded": [{ "waitId": "…", "adapterType": "slack", "edge": "Interactions", "key": "C1:…", "at": "…", "says": "waiting on Interactions of slack C1:… — its record was deleted, so nothing will arrive; a race with a sleep is the way out" }],
-  "attempts": [{ "attempt": 1, "status", "startedAt", "finishedAt", "writes", "writeRecords", "error", "writeFailed" }],
+  "attempts": [{ "attempt": 1, "status", "startedAt", "finishedAt", "writes", "writeRecords", "error", "writeFailed", "writeRefused" }],
   "cancelRequested": false, "cancelReason": null } }
 ```
 
@@ -100,12 +100,12 @@ With `--fired` it cancels the run and every open run it fired, and those runs fi
   - `notApplied`: running again cannot apply it twice. The vendor answered "slow down" until the retries were spent, the connection was never made, the vendor refused the write as wrong and the module says so, or the vendor refused the credential on a write. A refused credential gives it only when no earlier request of the same call was applied. Saying so is the module's duty ([Errors](contracts/adapter-protocol.md#errors)).
   - `mayHaveApplied`: the write may have been applied. Its answer was lost, the vendor answered with a server error, or the call made one request the vendor took before it failed.
   - `null`: the run failed elsewhere, or the module said neither. A write the vendor turned down as wrong (400, 409, 422) is `notApplied` when the module says so, as Airtable does, and `null` when the module throws its own error for it, as the other bundled modules do.
-- `writeRefused` is present only when the run failed on a write its module refused with a kind and nothing in the program handled it: `{ "kind": "LegalHold", "recordType": "Case" }`. `kind` is the module's, `recordType` is the type that was written. Its `writeFailed` is `notApplied`. A run that failed any other way has no `writeRefused` member.
+- `writeRefused` is present only when the run failed on a write its module refused with a kind and nothing in the program handled it: `{ "kind": "LegalHold", "recordType": "Case" }`. `kind` is the module's, `recordType` is the type that was written. Its `writeFailed` is `notApplied`. It is set only when the failed call created or updated a record. A run that failed any other way has no `writeRefused` member.
 - `returned` is what the program returned, in the forms listed under `listen-fire run` above. Every run records it, however it was started.
 - `trace` is `null` when the run's store can't hand entries back, as with a store module over its wire. `traceEntries` is always the count.
 - `parked` is what the run waits on now. It is empty unless `status` is `parked`.
 - `stranded` lists each wait the run is parked on whose record was deleted, so nothing will arrive on it. It is empty unless `status` is `parked`. `key` is `null` for a record already gone when the wait opened. `at` is when the store found the wait parked on a deleted record ([stranded waits](contracts/stranded-waits.md)).
-- `attempts` lists every attempt of the run, oldest first. The last is the latest, with the run's own `status`, `writes`, `error` and `writeFailed`. A run that was never rerun has one.
+- `attempts` lists every attempt of the run, oldest first. The last is the latest, with the run's own `status`, `writes`, `error`, `writeFailed` and `writeRefused`. A run that was never rerun has one.
 - Without `--json`, `listen-fire runs show <id>` prints text: the status and error, `fired by run <id> at <address>` and a `fired run <id> (<function>)` line for each run it fired (`(unknown: its row could not be read)` for one whose row cannot be read, and `fired runs could not be listed: <message>` when the list cannot be read), the event once (each record that arrived, with the fields its record type declares), a line for each write and each trace entry, what the run is parked on, and its attempts when there were several.
 
 ## `listen-fire runs rerun <run-id> [--force] --json`
