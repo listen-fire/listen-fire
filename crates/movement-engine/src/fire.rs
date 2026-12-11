@@ -193,6 +193,9 @@ struct DeclaringFile<'p> {
     catalog: &'p CatalogSnapshot,
     /// An import's alias to the name it imports (adapters, credentials).
     originals: HashMap<String, String>,
+    /// How many aliases `wanted_name` is inside: a bound where the checker
+    /// did not refuse an alias that names itself.
+    aliases_followed: std::cell::Cell<usize>,
 }
 
 impl<'p> DeclaringFile<'p> {
@@ -210,7 +213,7 @@ impl<'p> DeclaringFile<'p> {
             }
         }
         let scopes = link.files.iter().map(|(path, linked)| (path.clone(), FileScope::of(&linked.program))).collect();
-        DeclaringFile { program, scope: FileScope::of(program), link, scopes, catalog, originals }
+        DeclaringFile { program, scope: FileScope::of(program), link, scopes, catalog, originals, aliases_followed: Default::default() }
     }
 
     /// Why the node `name`, as `file` reads it (None: the declaring file),
@@ -351,7 +354,13 @@ impl<'p> DeclaringFile<'p> {
     fn wanted_name(&self, written: &str, checked: Option<&Position>) -> Wanted {
         let name = written.trim().trim_matches('`');
         if let Some(aliased) = self.scope.alias(name) {
-            return self.wanted(aliased, checked);
+            if self.aliases_followed.get() >= 16 {
+                return Wanted::Unjudged(format!("takes `{name}`, an alias that names itself"));
+            }
+            self.aliases_followed.set(self.aliases_followed.get() + 1);
+            let wanted = self.wanted(aliased, checked);
+            self.aliases_followed.set(self.aliases_followed.get() - 1);
+            return wanted;
         }
         match name {
             "file" => Wanted::File,

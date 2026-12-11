@@ -72,11 +72,11 @@ pub struct Checker<'c> {
     /// Whether each function a call can vouch for hands a value back, by its
     /// symbol: a movement's body, or a closure bound to a name.
     pub function_returns: std::collections::HashMap<crate::scope::SymbolId, bool>,
-    /// Each function's record parameters' need cells (`FieldsNeed`).
     /// `type Score = <number | null>`: what each alias names and the scope
     /// it is read in, typed where it is used (an alias may name a record of
     /// a connection bound after it).
     pub aliases: std::collections::HashMap<crate::scope::SymbolId, (ParamTypeRef, ScopeId)>,
+    /// Each function's record parameters' need cells (`FieldsNeed`).
     pub param_needs: std::cell::RefCell<std::collections::HashMap<crate::binding_types::NeedOwner, std::collections::HashMap<String, crate::types::position::NeedRef>>>,
     /// Functions declared with a name, typed as the closures they are when
     /// read as values.

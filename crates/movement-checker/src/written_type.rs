@@ -115,7 +115,7 @@ fn fits_budget(ty: &Ty, visited: &mut usize) -> bool {
         }
         Ty::Dict { of, shape } => fits_budget(of, visited) && shape.as_ref().is_none_or(|shape| shape.0.values().all(|part| slot(part, visited))),
         Ty::Union(members) => members.iter().all(|member| fits_budget(member, visited)),
-        _ => true,
+        Ty::Text | Ty::Number | Ty::Boolean | Ty::Date | Ty::Datetime | Ty::File | Ty::Json | Ty::Absent | Ty::Never | Ty::Enum { .. } | Ty::Owned(_) | Ty::Record(_) | Ty::HeldRecord(_) => true,
     }
 }
 

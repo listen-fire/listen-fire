@@ -5195,8 +5195,6 @@ impl Parser {
     }
 }
 
-/// A `<…>` type marker → `TypeRef`.
-/// Why `| null` cannot follow a type written out in full, and what to write.
 /// The refusal of `|` after a written value type: `null` (`null_next`) is
 /// the only member that may follow, and a list takes none.
 fn value_type_never_null(member: &ValueType, null_next: bool) -> String {
@@ -5250,6 +5248,7 @@ fn matching_paren(units: &[u16], open: usize) -> Option<usize> {
     None
 }
 
+/// A `<…>` type marker → `TypeRef`.
 fn type_ref_from_marker(marker: Marker) -> TypeRef {
     TypeRef {
         graph: marker.text,
