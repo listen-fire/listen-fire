@@ -1320,10 +1320,16 @@ impl<'a> Typing<'a> {
                 },
                 Vec::new(),
             ),
-            Expression::Property { property_type_id, .. } => match position {
+            Expression::Property { property_type_id, field_only } => match position {
                 None => {
                     self.bare_names.insert(key(expr), property_type_id.clone());
                     (self.bare_name_type(property_type_id), Vec::new())
+                }
+                // A bare name read against a record (a template's hole in a
+                // hop's WHERE): binding first, field second, as the engine
+                // reads it and as the bracket's own bare names are read.
+                Some(_) if !field_only && (self.scalar_type(property_type_id).is_some() || self.env.name_in_scope(property_type_id)) => {
+                    (self.scalar_type(property_type_id), Vec::new())
                 }
                 Some(_) => (self.read_property(position, property_type_id), Vec::new()),
             },
